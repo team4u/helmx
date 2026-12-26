@@ -1,10 +1,9 @@
 /** Fail-closed launcher reader of the Hub's activity heartbeat file. */
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { controlRequest, readHubControlRecord } from '@helmx/env-io'
+import { controlRequest, readHubControlRecord, readProcessStartTime, type HubPidRecord } from '@helmx/env-io'
 import { HUB_ACTIVITY_FILENAME, isHubActivityBusy, type HubActivityCounts, type HubActivityFile } from '@helmx/protocol'
 import { DEFAULTS } from './layout.js'
-import { readProcessStartTime, type HubPidRecord } from './records.js'
 import { isAliveOf, type LauncherIo } from './io.js'
 
 export type HubActivityGate =

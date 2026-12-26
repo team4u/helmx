@@ -9,8 +9,8 @@ import { EventEmitter } from 'node:events'
 import type http from 'node:http'
 import type { HubListenInfo } from '@helmx/kernel'
 import { waitFor } from '@helmx/test-kit'
-import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
-import { makeEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
+import { startHub, writeWebResponse } from '../src/index.js'
+import { expectHttpError, makeEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
 
 class MockServerRes extends EventEmitter {
   writable = true
@@ -35,15 +35,6 @@ class MockServerRes extends EventEmitter {
   }
   destroy(): this { return this }
 }
-
-const makeStubKernel = (
-  overrides: { verifyToken?: (t: string) => Promise<boolean>; events?: HttpEventHub } & Partial<NodeServerKernelTarget> = {},
-): NodeServerKernelTarget =>
-  createHttpTestKernel({
-    auth: { verifyToken: overrides.verifyToken ?? (async () => true) },
-    events: overrides.events ?? makeEventHub().hub,
-    ...overrides,
-  }) as unknown as NodeServerKernelTarget
 
 test('writeWebResponse: null-body finish & multi-value set-cookie, end error, and stream error cancellation', async () => {
   const okRes = new MockServerRes('ok')
@@ -78,7 +69,7 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
   const urls: string[] = []
   const infos: HubListenInfo[] = []
   const hub = await startHub({
-    kernel: makeStubKernel({ setHubUrl: (u) => urls.push(u), setHubListenInfo: (i) => infos.push(i) }),
+    kernel: createHttpTestKernel({ setHubUrl: (u) => urls.push(u), setHubListenInfo: (i) => infos.push(i) }),
     port: 0,
   })
   try {
@@ -87,14 +78,13 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
     assert.deepEqual(urls, [hub.url])
     assert.deepEqual([infos.length, infos[0]!.host, infos[0]!.port, infos[0]!.resolvedAddress], [1, '127.0.0.1', port, undefined])
   } finally { await hub.close() }
-  await (await startHub({ kernel: makeStubKernel(), port: 0 })).close()
+  await (await startHub({ kernel: createHttpTestKernel({}), port: 0 })).close()
 
   // Bearer gate & CORS preflight
-  const authHub = await startHub({ kernel: makeStubKernel({ verifyToken: async () => false }), port: 0 })
+  const authHub = await startHub({ kernel: createHttpTestKernel({ auth: { verifyToken: async () => false } }), port: 0 })
   try {
     const unauth = await fetch(`${authHub.url}/api/conversations`)
-    assert.equal(unauth.status, 401)
-    assert.equal(((await unauth.json()) as any).error.code, 'unauthorized')
+    await expectHttpError(unauth, 401, 'unauthorized')
     const pre = await fetch(`${authHub.url}/api/conversations`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3201' } })
     assert.equal(pre.status, 204)
     assert.equal(pre.headers.get('access-control-allow-origin'), 'http://localhost:3201')
@@ -102,7 +92,7 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
 
   // Client disconnect & hub.close() both release SSE subscriptions promptly
   const events = makeEventHub().hub
-  const sseHub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
+  const sseHub = await startHub({ kernel: createHttpTestKernel({ events, auth: { verifyToken: async () => true } }), port: 0 })
   try {
     const client = new AbortController()
     const s1 = await fetch(`${sseHub.url}/api/events`, { headers: { authorization: 'Bearer t' }, signal: client.signal })

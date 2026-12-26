@@ -3,29 +3,27 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
-import type { PluginClientHostPort } from '@helmx/plugin-client'
 import {
   CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_PLUGIN_ID,
   type ContextReceiptHistoryResult, type ContextReceiptRecord, type ContextReceiptSessionDoc,
 } from '../../plugins/src/context-receipt/contracts.js'
 import { parseReceiptHistoryResult, parseReceiptRecord } from '../../plugins/src/context-receipt/client/models.js'
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
-import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, ensureHappyDom, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { actClick, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 ensureHappyDom()
-const { PluginClientContext, PluginClientHostContext } = await import('@helmx/plugin-client')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-let rawModule: Record<string, unknown>
-let ContextReceiptPill: (props: ComposerStatusSlotProps) => React.ReactElement | null
+const rawModule = await importBuiltinClientModule(CONTEXT_RECEIPT_PLUGIN_ID)
+const ContextReceiptPill = rawModule.ContextReceiptPill as (props: ComposerStatusSlotProps) => React.ReactElement | null
 
 const hex = (ch: string) => ch.repeat(64)
 const makeConv = (id: number, contextUsage?: ConversationSummary['contextUsage'], extra: Partial<ConversationSummary> = {}) =>
@@ -46,9 +44,9 @@ const makeReceipt = (overrides: Partial<ContextReceiptRecord> = {}): ContextRece
 })
 
 function createSessionDocHarness(initialValue?: ContextReceiptSessionDoc | null) {
-  const { hostPort, setDocValue } = createSessionDocHost(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC)
-  if (initialValue !== undefined) setDocValue(10, initialValue)
-  return { hostPort, setDoc: setDocValue }
+  const harness = createSessionDocHost(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC)
+  if (initialValue !== undefined) harness.setDocValue(10, initialValue)
+  return harness
 }
 
 const makeCtx = (opts: { locale?: 'en' | 'zh-CN'; onHistory?: (input: unknown) => Promise<unknown> } = {}) =>
@@ -66,12 +64,11 @@ const assertReadingPill = (trigger: HTMLButtonElement, text: string, tone: '' | 
 }
 
 async function withReceiptPill(
-  opts: { hostPort: PluginClientHostPort; ctx: PluginClientContextType; conversation?: ConversationSummary },
+  opts: { harness: ReturnType<typeof createSessionDocHarness>; ctx: PluginClientContextType; conversation?: ConversationSummary },
   fn: (api: { container: HTMLElement; rerenderConv: (c?: ConversationSummary) => Promise<void>; pill: () => HTMLButtonElement | null }) => Promise<void> | void,
 ) {
-  const wrap = (conv?: ConversationSummary) =>
-    e(PluginClientHostContext.Provider, { value: opts.hostPort }, e(PluginClientContext.Provider, { value: opts.ctx }, e(ContextReceiptPill, { conversation: conv })))
-  await withMountedRoot(wrap(opts.conversation), ({ container, rerender }) =>
+  const wrap = (conversation?: ConversationSummary) => e(ContextReceiptPill, { conversation })
+  await opts.harness.withRoot(opts.ctx, wrap(opts.conversation), ({ container, rerender }) =>
     fn({ container, rerenderConv: (c) => rerender(wrap(c)), pill: () => container.querySelector<HTMLButtonElement>('button.context-receipt-trigger') }),
   )
 }
@@ -89,11 +86,6 @@ test('receipt decoding keeps optional metadata tolerance and rejects incomplete 
 })
 
 describe('context-receipt-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces({ realHooks: true })
-    rawModule = await importBuiltinClientModule(CONTEXT_RECEIPT_PLUGIN_ID, 'index.tsx')
-    ContextReceiptPill = rawModule['ContextReceiptPill'] as typeof ContextReceiptPill
-  })
   afterEach(resetHappyDom)
 
   test('Fast Refresh export invariant, standby/empty null render, and cold-open neutral pill + EmptyState Popover', async () => {
@@ -101,7 +93,7 @@ describe('context-receipt-client-interactions', () => {
     const ctx = makeCtx({ locale: 'en' })
     const harness = createSessionDocHarness(null)
 
-    await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: undefined }, async ({ container, rerenderConv, pill }) => {
+    await withReceiptPill({ harness, ctx, conversation: undefined }, async ({ container, rerenderConv, pill }) => {
       assert.equal(container.innerHTML, '')
       await rerenderConv(makeConv(10))
       assert.equal(container.innerHTML, '')
@@ -136,7 +128,7 @@ describe('context-receipt-client-interactions', () => {
     const harness = createSessionDocHarness({ latest: drifted, historyCount: 1 })
     const ctx = makeCtx({ locale: 'en' })
 
-    await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 18_200, contextWindow: 200_000 }) }, async ({ pill, rerenderConv }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 18_200, contextWindow: 200_000 }) }, async ({ pill, rerenderConv }) => {
       // A drift / warn / failed receipt keeps the textual reading plus the dot even at low occupancy.
       const lowPill = pill()!
       assertReadingPill(lowPill, '9.1%/200k', '')
@@ -175,7 +167,7 @@ describe('context-receipt-client-interactions', () => {
       assert.ok(!cp.querySelector('svg') && !cp.querySelector('[data-context-receipt-dot="true"]'))
 
       // Unknown usage after compaction with a clean receipt is honest but not an alarm: `?/100k` with no tone.
-      await act(async () => harness.setDoc(10, { latest: makeReceipt({ seq: 3, warnCount: 0 }), historyCount: 1 }))
+      await act(async () => harness.setDocValue(10, { latest: makeReceipt({ seq: 3, warnCount: 0 }), historyCount: 1 }))
       await rerenderConv(makeConv(10, { tokens: null, contextWindow: 100_000 }))
       assertReadingPill(pill()!, '?/100k', '', /^Context \?\/100k, request #3$/)
 
@@ -200,7 +192,7 @@ describe('context-receipt-client-interactions', () => {
       },
     })
 
-    await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }, async ({ pill }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }, async ({ pill }) => {
       const trigger = pill()!
       assertReadingPill(trigger, '12.0%/100k', '', /^上下文 12\.0%\/100k，第 2 次请求$/)
       await actClick(trigger)
@@ -231,7 +223,7 @@ describe('context-receipt-client-interactions', () => {
     const harness = createSessionDocHarness({ latest: r2Pending, historyCount: 2 })
     const ctx = makeCtx({ locale: 'zh-CN', onHistory: async () => ({ conversationId: 10, receipts: [settled ? r2Settled : r2Pending, r1], totalStored: 2 }) })
 
-    await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 0, contextWindow: 200_000 }) }, async ({ pill }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 0, contextWindow: 200_000 }) }, async ({ pill }) => {
       const p = pill()!
       assert.equal(p.textContent, '~6.3%/200k')
       assert.ok(!p.classList.contains('helmx-toolbar-pill--warn') && p.querySelector('[data-context-receipt-dot="true"]'))
@@ -241,18 +233,18 @@ describe('context-receipt-client-interactions', () => {
       assert.ok(/请求中/.test(openPop.textContent ?? '') && /\+2\.5k/.test(openPop.textContent ?? ''))
 
       settled = true
-      await act(async () => harness.setDoc(10, { latest: r2Settled, historyCount: 2 }))
+      await act(async () => harness.setDocValue(10, { latest: r2Settled, historyCount: 2 }))
       assert.ok(ctx.actionCalls.length >= 2)
       assert.equal(p.textContent, '6.2%/200k')
       for (const pat of [/2\.4s/, /4\.0%/, /读 500 \/ 写 1k \/ 新输入 10\.9k/, /\+2\.4k/]) assert.match(openPop.textContent ?? '', pat)
 
-      await act(async () => harness.setDoc(10, { latest: makeReceipt({ seq: 2, outcome: 'ok', warnCount: 0, measuredUsage: { inputTokens: 150, cacheReadTokens: 39_850, cacheWriteTokens: 0, promptTokens: 40_000, outputTokens: 80, cacheHitRate: 0.9963 } }), historyCount: 1 }))
+      await act(async () => harness.setDocValue(10, { latest: makeReceipt({ seq: 2, outcome: 'ok', warnCount: 0, measuredUsage: { inputTokens: 150, cacheReadTokens: 39_850, cacheWriteTokens: 0, promptTokens: 40_000, outputTokens: 80, cacheHitRate: 0.9963 } }), historyCount: 1 }))
       assert.ok(/99\.6%/.test(openPop.textContent ?? '') && !(openPop.textContent ?? '').includes('100%'))
 
-      await act(async () => harness.setDoc(10, { latest: makeReceipt({ seq: 3, outcome: 'ok', warnCount: 0 }), historyCount: 1 }))
+      await act(async () => harness.setDocValue(10, { latest: makeReceipt({ seq: 3, outcome: 'ok', warnCount: 0 }), historyCount: 1 }))
       assert.ok(/供应商未上报实测用量/.test(openPop.textContent ?? '') && !/缓存命中/.test(openPop.textContent ?? ''))
 
-      await act(async () => harness.setDoc(10, { latest: makeReceipt({ seq: 4, outcome: 'error', durationMs: 5_200, warnCount: 0, errorMessage: 'upstream rate limit exceeded' }), historyCount: 1 }))
+      await act(async () => harness.setDocValue(10, { latest: makeReceipt({ seq: 4, outcome: 'error', durationMs: 5_200, warnCount: 0, errorMessage: 'upstream rate limit exceeded' }), historyCount: 1 }))
       assert.ok(!p.classList.contains('helmx-toolbar-pill--warn') && p.querySelector('[data-context-receipt-dot="true"]') && /失败/.test(openPop.textContent ?? '') && /upstream rate limit exceeded/.test(openPop.textContent ?? '') && !EMOJI_RE.test(openPop.textContent ?? ''))
     })
   })
@@ -266,7 +258,7 @@ describe('context-receipt-client-interactions', () => {
     const harness = createSessionDocHarness({ latest: noCacheR2, historyCount: 2 })
     const ctx = makeCtx({ locale: 'en', onHistory: async () => ({ conversationId: 10, receipts: receiptsForHistory, totalStored: receiptsForHistory.length }) })
 
-    await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 1_260, contextWindow: 100_000 }) }, async ({ pill }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 1_260, contextWindow: 100_000 }) }, async ({ pill }) => {
       assertReadingPill(pill()!, '1.3%/100k', '', /^Context 1\.3%\/100k, request #2$/)
       await actClick(pill()!)
       const popover = mustQuery(document.body, '.context-receipt-popover')
@@ -274,7 +266,7 @@ describe('context-receipt-client-interactions', () => {
       assert.deepEqual([...popover.querySelectorAll('.context-receipt-history button')].map((b) => b.textContent), ['#2', '#1'])
 
       receiptsForHistory = [noCacheR2, cachedR1]
-      await act(async () => harness.setDoc(10, { latest: { ...noCacheR2, outcome: 'ok' }, historyCount: 2 }))
+      await act(async () => harness.setDocValue(10, { latest: { ...noCacheR2, outcome: 'ok' }, historyCount: 2 }))
       await actClick(mustQuery(popover, '.context-receipt-popover-header button'))
       await actClick(pill()!)
       const reopened = mustQuery(document.body, '.context-receipt-popover')
@@ -289,9 +281,9 @@ describe('context-receipt-client-interactions', () => {
       ],
       modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true, executionMode: 'agent_turn' as const }],
     }
-    const hostWithModels = { ...harness.hostPort, getModels: () => modelsSlice, subscribeModels: () => () => {} } as unknown as PluginClientHostPort
+    harness.hostPort.getModels = () => modelsSlice
     const usage = { tokens: 50_000, contextWindow: 200_000 }
-    await withReceiptPill({ hostPort: hostWithModels, ctx, conversation: makeConv(10, usage, { model: 'acp/codex/o3' }) }, async ({ pill, rerenderConv }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, usage, { model: 'acp/codex/o3' }) }, async ({ pill, rerenderConv }) => {
       assert.ok(pill() === null)
       await rerenderConv(makeConv(10, usage, { model: 'tier/coding' }))
       assert.ok(pill() === null)

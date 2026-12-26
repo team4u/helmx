@@ -10,8 +10,7 @@ import {
   createTestFabric,
   detailsOf,
   isHelmx,
-  startFabricHub,
-  startRealDaemon,
+  startTestHub,
 } from './helpers/envfabric-fixtures.js'
 
 function holdProcess(target: string): { pid: number; stop: () => Promise<void> } {
@@ -27,10 +26,7 @@ async function startHubWithFakeNode(
   envPathUsage: ((input: { path: string }) => Promise<unknown>) | undefined,
   options?: { platform?: string },
 ) {
-  const hub = await startFabricHub({
-    t,
-    authenticate: (nodeId, token) => nodeId === 'node-old' && token === 'node-old:secret',
-  })
+  const hub = await startTestHub(t, 'node-old')
   const peer = await connectRawBirpcNode(t, hub.wsUrl, {
     nodeId: 'node-old',
     secret: 'secret',
@@ -50,11 +46,8 @@ test('real daemon: envPathUsage scans on the node side via WS RPC', async (t) =>
   const rootDir = useTempDir(t, 'helmx-pathusage-rpc-')
   const target = join(rootDir, 'wt')
   mkdirSync(target, { recursive: true })
-  const hub = await startFabricHub({
-    t,
-    authenticate: (nodeId, token) => nodeId === 'node-b' && token === 'node-b:secret-b',
-  })
-  await startRealDaemon(t, hub.baseUrl, 'node-b', 'secret-b')
+  const hub = await startTestHub(t, 'node-b', 'secret-b')
+  await hub.startDaemon()
 
   if (process.platform !== 'linux') {
     await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-b', target), isHelmx('path_usage_not_supported', 501))

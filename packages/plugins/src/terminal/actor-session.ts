@@ -42,7 +42,8 @@ import {
   type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
-  type TerminalStatusStrategy,
+  type ReadTerminalInput,
+  type TerminalProcessState,
 } from './contracts.js'
 import { TerminalRingBuffer, stripAnsiAndControl } from './ring-buffer.js'
 import {
@@ -175,7 +176,6 @@ export class TerminalActor {
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
   readonly #hasDirectNonShellRoot: boolean
-  #statusStrategy: TerminalStatusStrategy
   readonly #resizeDebounceMs: number
   readonly #controlCommandTimeoutMs: number
   readonly #reconnectBackoffMs: readonly number[]
@@ -228,7 +228,6 @@ export class TerminalActor {
     this.#session = { ...options.session }
     this.#probe = options.probe
     this.#provider = options.provider
-    this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     const rootCmd = options.launch?.command ?? options.preset?.command
     this.#hasDirectNonShellRoot = typeof rootCmd === 'string' && rootCmd.trim().length > 0 && !isInteractiveShellCommand(rootCmd)
     this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
@@ -285,24 +284,14 @@ export class TerminalActor {
   isInSendGrace(): boolean { return this.#stateMachine.isInSendGrace() }
   isKnownTuiOrAgentSession(): boolean { return this.#stateMachine.isHeuristicAgentActive() || this.#stateMachine.effectiveStatusStrategy !== 'shell' }
 
-  updatePresetPolicy(policy: TerminalPresetPolicy): void {
-    this.#statusStrategy = policy.statusStrategy ?? 'shell'
-    const baseChanged = this.#stateMachine.updatePresetPolicy(policy)
-    const rtChanged = this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand)
-    if ((baseChanged || rtChanged) && this.#shouldInspectScreen()) void this.#inspectScreen().catch(() => undefined)
-  }
-
-  refreshRuntimePresetPolicy(): void {
-    if (this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand) && this.#shouldInspectScreen()) {
-      void this.#inspectScreen().catch(() => undefined)
-    }
+  updatePresetPolicy(policy?: TerminalPresetPolicy): void {
+    const baseChanged = policy && this.#stateMachine.updatePresetPolicy(policy)
+    const runtimeChanged = this.#syncRuntimePresetPolicy(this.#stateMachine.foregroundCommand)
+    if ((baseChanged || runtimeChanged) && this.#shouldInspectScreen()) void this.#inspectScreen().catch(() => undefined)
   }
 
   #syncRuntimePresetPolicy(fg: string | undefined): boolean {
-    if (!this.#resolveForegroundPresetPolicy) return false
-    const t = fg?.trim() ?? ''
-    if (!t || isInteractiveShellCommand(t) || this.#statusStrategy !== 'shell') return this.#stateMachine.setRuntimePresetPolicy(null)
-    return this.#stateMachine.setRuntimePresetPolicy(this.#resolveForegroundPresetPolicy(t))
+    return !!this.#resolveForegroundPresetPolicy && this.#stateMachine.syncForegroundPolicy(fg, this.#resolveForegroundPresetPolicy)
   }
 
   getDetailedRuntime(): TerminalDetailedRuntime {
@@ -344,7 +333,7 @@ export class TerminalActor {
 
   clearUnreadAttention(): boolean { return !this.#disposed && this.#stateMachine.clearUnreadAttention() }
 
-  markProcessState(state: 'starting' | 'running' | 'exited' | 'offline' | 'error', meta?: { exitCode?: number | null; errorMessage?: string }): void {
+  markProcessState(state: TerminalProcessState, meta?: { exitCode?: number | null; errorMessage?: string }): void {
     this.#stateMachine.setProcessState(state, meta)
     if (state === 'offline') this.#broadcastControl({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
   }
@@ -532,7 +521,7 @@ export class TerminalActor {
   }
 
   #updateForeground(meta: PaneSubscriptionMetadata, inspect: boolean): void {
-    const changed = meta.foregroundCommand !== this.#stateMachine.snapshot.foregroundCommand
+    const changed = meta.foregroundCommand !== this.#stateMachine.foregroundCommand
     if (changed) this.#syncRuntimePresetPolicy(meta.foregroundCommand)
     this.#stateMachine.onTmuxMetadata(meta)
     if (changed && inspect) this.#handleForegroundTransition(meta.foregroundCommand)
@@ -553,7 +542,7 @@ export class TerminalActor {
     this.#stateMachine.flushPendingTransition()
   }
 
-  async readOutput(options?: { lines?: number; ansi?: boolean; offset?: number; grep?: string; caseSensitive?: boolean; contextLines?: number }): Promise<TerminalReadResult> {
+  async readOutput(options?: Omit<ReadTerminalInput, 'id'>): Promise<TerminalReadResult> {
     const requestedLines = Math.max(1, Math.min(MAX_READ_LINES, Math.floor(options?.lines ?? DEFAULT_READ_LINES)))
     const offset = assertBoundedInt(options?.offset ?? 0, 0, MAX_READ_OFFSET, 'read offset')
     let grep: string | undefined
@@ -567,7 +556,7 @@ export class TerminalActor {
     const caseSensitive = options?.caseSensitive === true
     const ansi = options?.ansi === true
     const hasHistoryQuery = offset > 0 || grep !== undefined
-    const runtime = this.getDetailedRuntime()
+    const { processState } = this.#stateMachine
 
     const paginateLive = (lines: readonly string[], matchCount?: number): TerminalReadResult => {
       const totalLines = lines.length
@@ -576,7 +565,7 @@ export class TerminalActor {
       const slice = lines.slice(start, end)
       return {
         id: this.#session.id, content: slice.join('\n'), lines: slice.length, truncated: start > 0 || offset > 0,
-        source: 'live_tmux', processState: this.getDetailedRuntime().processState, generation: this.#session.generation,
+        source: 'live_tmux', processState: this.#stateMachine.processState, generation: this.#session.generation,
         offset, totalLines, hasMore: start > 0, alternateScreen: this.#alternateOn,
         ...(matchCount !== undefined ? { matchCount } : {}),
       }
@@ -615,7 +604,7 @@ export class TerminalActor {
     const cached = this.#ringBuffer.getText(requestedLines)
     return {
       id: this.#session.id, content: cached.content, lines: cached.lines, truncated: cached.truncated, source: 'cached_tail',
-      processState: runtime.processState, generation: this.#session.generation, offset: 0, totalLines: this.#ringBuffer.lineCount,
+      processState, generation: this.#session.generation, offset: 0, totalLines: this.#ringBuffer.lineCount,
       hasMore: cached.truncated, alternateScreen: false,
     }
   }
@@ -727,7 +716,7 @@ export class TerminalActor {
     await this.refreshMetadata().catch(() => undefined)
     if (this.#alternateOn) { await this.triggerRedraw(); return { clearedHistory: false, alternateScreen: true } }
     const target = this.#paneTarget()
-    if (this.#stateMachine.snapshot.processState !== 'exited') {
+    if (this.#stateMachine.processState !== 'exited') {
       await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'C-l')).catch(() => undefined)
     }
     if (this.#adapter.clearHistoryMode === 'exec') {
@@ -963,15 +952,15 @@ export class TerminalActor {
   }
 
   #shouldInspectScreen(): boolean {
-    if (this.#disposed || !this.#pipe || this.#stateMachine.snapshot.processState !== 'running') return false
+    if (this.#disposed || !this.#pipe || this.#stateMachine.processState !== 'running') return false
     if (this.#stateMachine.isHeuristicAgentActive()) return true
-    const fg = this.#stateMachine.snapshot.foregroundCommand?.trim() ?? ''
+    const fg = this.#stateMachine.foregroundCommand?.trim() ?? ''
     return fg.length > 0 && !isInteractiveShellCommand(fg)
   }
 
   #scheduleThrottledScreenInspect(): void {
     const canInspect = this.#shouldInspectScreen()
-    const needsFallback = !this.#probe.control.supportsSubscription && !this.#disposed && this.#pipe !== undefined && this.#stateMachine.snapshot.processState === 'running'
+    const needsFallback = !this.#probe.control.supportsSubscription && !this.#disposed && this.#pipe !== undefined && this.#stateMachine.processState === 'running'
     if (!canInspect && !needsFallback) return
     if (canInspect) {
       this.#outputDirtyForInspect = true
@@ -995,7 +984,7 @@ export class TerminalActor {
   }
 
   async #inspectScreen(): Promise<void> {
-    if (this.#disposed || !this.#pipe || this.#screenInspectInFlight || this.#stateMachine.snapshot.processState !== 'running') return
+    if (this.#disposed || !this.#pipe || this.#screenInspectInFlight || this.#stateMachine.processState !== 'running') return
     this.#screenInspectInFlight = true; this.#outputDirtyForInspect = false; this.#lastScreenInspectAt = this.#now()
     try {
       const res = await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }))
@@ -1013,7 +1002,7 @@ export class TerminalActor {
       this.#lastProbedForeground = undefined; this.#runtimeProbeSeq += 1
       if (this.#stateMachine.activeAgentKind === null) {
         if (this.#baselineDescendantPids !== undefined) void this.#runBgProcessCheck('shell')
-        else if (this.#stateMachine.snapshot.processState === 'running' && this.#stateMachine.snapshot.agentSignal.kind === 'idle_hint' && !this.#stateMachine.isInSendGrace() && !this.#pendingShellBgCheck) {
+        else if (this.#stateMachine.processState === 'running' && this.#stateMachine.signalKind === 'idle_hint' && !this.#stateMachine.isInSendGrace() && !this.#pendingShellBgCheck) {
           this.#baselineDirty = false; void this.#refreshProcessBaseline()
         }
       } else this.#baselineDirty = true
@@ -1021,7 +1010,7 @@ export class TerminalActor {
     }
     if (this.#stateMachine.isHeuristicAgentActive()) {
       this.#baselineDirty = true
-      if (this.#stateMachine.snapshot.agentSignal.kind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+      if (this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
       void this.#inspectScreen().catch(() => undefined)
       return
     }
@@ -1033,7 +1022,7 @@ export class TerminalActor {
   #setPanePid(pid: number): void {
     if (this.#panePid === pid) return
     this.#panePid = pid; this.#baselineDescendantPids = undefined; this.#lastObservedDescendantPids = undefined; this.#baselineDirty = true
-    if (this.#stateMachine.snapshot.processState === 'running' && this.#stateMachine.snapshot.agentSignal.kind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && !this.#stateMachine.isInSendGrace()) {
+    if (this.#stateMachine.processState === 'running' && this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && !this.#stateMachine.isInSendGrace()) {
       this.#baselineDirty = false; void this.#refreshProcessBaseline()
     }
   }
@@ -1051,8 +1040,8 @@ export class TerminalActor {
 
   async #refreshProcessBaseline(options?: { allowDuringSendGrace?: boolean }): Promise<void> {
     const canCapture = () => {
-      const s = this.#stateMachine.snapshot
-      return s.processState === 'running' && s.agentSignal.kind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && (options?.allowDuringSendGrace === true || !this.#stateMachine.isInSendGrace())
+      const s = this.#stateMachine
+      return s.processState === 'running' && s.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive() && (options?.allowDuringSendGrace === true || !this.#stateMachine.isInSendGrace())
     }
     if (this.#disposed || this.#panePid === undefined || !canCapture()) return
     const seq = ++this.#baselineCaptureSeq
@@ -1090,7 +1079,7 @@ export class TerminalActor {
   }
 
   async #pollBgProcessesOnce(): Promise<void> {
-    if (this.#disposed || !this.#pipe || !this.#stateMachine.isBackgroundWorkActive() || this.#stateMachine.snapshot.processState !== 'running') return
+    if (this.#disposed || !this.#pipe || !this.#stateMachine.isBackgroundWorkActive() || this.#stateMachine.processState !== 'running') return
     const seq = ++this.#bgCheckSeq
     const cur = await this.#queryDescendantPids()
     if (this.#disposed || seq !== this.#bgCheckSeq || !this.#stateMachine.isBackgroundWorkActive()) return
@@ -1106,20 +1095,20 @@ export class TerminalActor {
     if (pid !== undefined && node?.online && node.platform !== 'win32') {
       try {
         const res = await this.#provider.exec(this.#session.nodeId, 'ps', ['-eo', 'pid=,ppid=,args='], { timeoutMs: 3_000, detachable: true })
-        if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+        if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.foregroundCommand?.trim() !== expectedFg) return
         if (res.exitCode === 0 && res.stdout.trim()) {
           const info = extractDirectChildProcessInfo(res.stdout, pid)
           if (info.processName !== null) this.#stateMachine.setDetectedRuntimeProcess(info.processName)
           if (info.detectedAgent !== null) {
             this.#stateMachine.setDetectedRuntimeAgent(info.detectedAgent); this.#baselineDirty = true
-            if (this.#stateMachine.snapshot.agentSignal.kind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+            if (this.#stateMachine.signalKind !== 'working' && !this.#stateMachine.isBackgroundWorkActive()) void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
             await this.#inspectScreen().catch(() => undefined)
             return
           }
         }
       } catch { /* fall through to screen check */ }
     }
-    if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
+    if (this.#disposed || seq !== this.#runtimeProbeSeq || this.#stateMachine.foregroundCommand?.trim() !== expectedFg) return
     await this.#inspectScreen().catch(() => undefined)
   }
 }

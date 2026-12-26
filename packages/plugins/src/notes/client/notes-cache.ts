@@ -2,15 +2,14 @@
  * Module-scoped shared SWR cache for `builtin:notes` (`NotesLibraryScreen`),
  * stored on `globalThis` via `Symbol.for(...)` so multi-doc tabs share vaults & index in 0ms.
  */
+import type { NotesIndexResult, NotesVaultsResult } from '../contracts.js'
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import {
   isNodeOfflineError,
   vaultActionParam,
   type NoteReadResult,
-  type NotesIndexResult,
   type NotesVaultInfo,
-  type NotesVaultsResult,
 } from './models.ts'
 
 export interface CachedVaultIndexEntry {

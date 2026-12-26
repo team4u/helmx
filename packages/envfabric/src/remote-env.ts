@@ -21,7 +21,8 @@ import {
   type TextLineReader,
   type WatchTarget,
 } from '@earendil-works/pi-durable/env'
-import { HelmxError, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
+import { withinRpcDeadline } from '@helmx/env-io'
+import { HelmxError, pickDefinedFields, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
 import { openRemoteWatch, type StopWatch } from './remote-watch.js'
 
@@ -113,47 +114,19 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     throw new Error(`node ${this.#nodeId} is offline`)
   }
 
-  #isCurrentRpc(rpc: NodeEnvRpcFunctions): boolean {
-    return this.#resolver.getNodeEnvRpc(this.#nodeId) === rpc
-  }
-
-  #staleReaderError(path: string): FileError {
-    return new FileError(
-      'unknown',
-      `node ${this.#nodeId} connection was replaced; reader handle's generation has ended (must not be reused across generations): ${path}`,
-      path,
-    )
-  }
-
-  async #rpcBounded(context: Context): Promise<NodeEnvRpcFunctions> {
+  #rpcBounded(context: Context): Promise<NodeEnvRpcFunctions> {
     const child = new AbortController()
     const parent = context.abortSignal
-    const onParentAbort = () => child.abort(parent?.reason)
-    if (parent?.aborted) child.abort(parent.reason)
-    else parent?.addEventListener('abort', onParentAbort, { once: true })
-    const rpcPromise = this.#rpc(withAbortSignal(child.signal, context))
-    rpcPromise.catch(() => undefined)
-    let timer: NodeJS.Timeout | undefined
-    try {
-      return await Promise.race([
-        rpcPromise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            child.abort()
-            reject(new HelmxError(
-              'node_offline',
-              `node ${this.#nodeId} is offline; reconnect wait exceeded ${this.#rpcWaitTimeoutMs}ms (file operations do not wait unboundedly)`,
-              409,
-              { nodeId: this.#nodeId },
-            ))
-          }, this.#rpcWaitTimeoutMs)
-          timer.unref?.()
-        }),
-      ])
-    } finally {
-      clearTimeout(timer)
-      parent?.removeEventListener('abort', onParentAbort)
-    }
+    const signal = parent ? AbortSignal.any([parent, child.signal]) : child.signal
+    return withinRpcDeadline(this.#rpc(withAbortSignal(signal, context)), this.#rpcWaitTimeoutMs, () => {
+      child.abort()
+      throw new HelmxError(
+        'node_offline',
+        `node ${this.#nodeId} is offline; reconnect wait exceeded ${this.#rpcWaitTimeoutMs}ms (file operations do not wait unboundedly)`,
+        409,
+        { nodeId: this.#nodeId },
+      )
+    }, { unref: true })
   }
 
   async #call<T>(fn: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<T>>, context: Context, path?: string): Promise<Result<T, FileError>> {
@@ -170,7 +143,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     }
   }
 
-  async #callVoid(fn: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<unknown>>, context: Context, path?: string): Promise<Result<void, FileError>> {
+  async #callVoid(fn: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<null>>, context: Context, path?: string): Promise<Result<void, FileError>> {
     const r = await this.#call(fn, context, path)
     return r.ok ? VOID_OK : r
   }
@@ -195,12 +168,16 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     }, path, context)
     if (!opened.ok) return opened
     const readerId = opened.value
+    const current = () => this.#resolver.getNodeEnvRpc(this.#nodeId) === rpc
     const call = async <T>(fn: () => Promise<RpcResult<T>>, respectAbort = false): Promise<Result<T, FileError>> => {
-      if (!this.#isCurrentRpc(rpc)) return { ok: false, error: this.#staleReaderError(path) }
+      if (!current()) {
+        const message = `node ${this.#nodeId} connection was replaced; reader handle's generation has ended (must not be reused across generations): ${path}`
+        return { ok: false, error: new FileError('unknown', message, path) }
+      }
       return this.#invokeFile(fn, path, respectAbort ? context : undefined)
     }
     const close = async (): Promise<void> => {
-      try { if (this.#isCurrentRpc(rpc)) await closeRpc(rpc, readerId) } catch { /* reclaimed on disconnect */ }
+      try { if (current()) await closeRpc(rpc, readerId) } catch { /* reclaimed on disconnect */ }
     }
     return { ok: true, value: build(rpc, readerId, call, close) }
   }
@@ -385,23 +362,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
         execId,
         command,
         cwd: options?.cwd ?? this.cwd,
-        ...(options?.env === undefined ? {} : { env: options.env }),
-        ...(options?.inheritEnv === undefined ? {} : { inheritEnv: options.inheritEnv }),
-        ...(options?.timeout === undefined ? {} : { timeout: options.timeout }),
-        ...(options?.spill === undefined ? {} : { spill: options.spill }),
-        ...(options?.window === undefined ? {} : { window: options.window }),
+        ...pickDefinedFields(options ?? {}, 'env', 'inheritEnv', 'timeout', 'spill', 'window'),
       })
       if (context.abortSignal?.aborted) return { ok: false, error: new ExecutionError('aborted', 'Command aborted') }
-      if (result.ok) {
-        return {
-          ok: true,
-          value: {
-            exitCode: result.value.exitCode,
-            ...(result.value.spillPath === undefined ? {} : { spillPath: result.value.spillPath }),
-          },
-        }
-      }
-      return { ok: false, error: execErrorFromRpc(result.error) }
+      if (!result.ok) return { ok: false, error: execErrorFromRpc(result.error) }
+      const { exitCode, spillPath } = result.value
+      return { ok: true, value: spillPath === undefined ? { exitCode } : { exitCode, spillPath } }
     } catch (error) {
       if (context.abortSignal?.aborted) return { ok: false, error: new ExecutionError('aborted', 'Command aborted') }
       return { ok: false, error: new ExecutionError('unknown', lostMessage(this.#nodeId, error)) }

@@ -3,16 +3,11 @@ import { test } from 'vitest'
 import { withTimeout } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { testRegistryOf } from '../src/testing.js'
-import { isHelmx, startFabricHub, startRealDaemon, startTcpServer } from './helpers/envfabric-fixtures.js'
+import { isHelmx, startTestHub, startTcpServer } from './helpers/envfabric-fixtures.js'
 
 async function startTunnelHub(t: CleanupRegistrar, nodeId: string) {
-  const hub = await startFabricHub({
-    t,
-    authenticate: (id, token) => id === nodeId && token === `${nodeId}:secret`,
-    withTunnelGateway: true,
-  })
-  const daemon = await startRealDaemon(t, hub.baseUrl, nodeId)
-  return { fabric: hub.fabric, daemon }
+  const hub = await startTestHub(t, nodeId, 'secret', 'tunnel')
+  return { fabric: hub.fabric, daemon: await hub.startDaemon() }
 }
 
 test('arbitrary TCP: host pass-through + 4 MiB binary payload round-trips byte-for-byte', async (t) => {

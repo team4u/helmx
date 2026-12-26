@@ -12,7 +12,7 @@ import { createHubHandler, type SseTransportOptions } from '../src/index.js'
 import { createStreamAdmission } from '../src/sse.js'
 import { makeConversationSummary, waitFor as waitForCondition, withTimeout } from '@helmx/test-kit'
 import { makeTempDir, cleanupDir } from '@helmx/test-kit/node'
-import { collectSse, createHttpTestKernel, makeEventHub, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
+import { expectHttpError, collectSse, createHttpTestKernel, makeEventHub, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
 
 let dataDir: string
 let token: string
@@ -117,8 +117,7 @@ test('wire protocol: SSE headers, snapshot/delta frames, abort/cancel/close tear
   // Snapshot structured error (503) & unhandled error (500 without secret leak)
   const h503 = makeHub({ snapshot: () => { throw new HelmxError('snapshot_unavailable', 'closing', 503) } }).hub
   const r503 = await makeHandler(h503)(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` } }))
-  assert.equal(r503.status, 503)
-  assert.equal(((await r503.json()) as any).error.code, 'snapshot_unavailable')
+  await expectHttpError(r503, 503, 'snapshot_unavailable')
   assert.equal(h503.subscriberCount, 0)
 
   const h500 = makeHub({ snapshot: () => { throw new Error('boom sk-secret-value') } }).hub
@@ -146,8 +145,7 @@ test('resume credentials: malformed 400, ring replay + live ordering, large pull
     'afterSeq=1&afterSeq=2&bootId=b1', 'afterSeq=1', 'bootId=b1',
   ]) {
     const res = await handler(new Request(`http://127.0.0.1:3202/api/events?${q}`, { headers: { authorization: `Bearer ${token}` } }))
-    assert.equal(res.status, 400, q)
-    assert.equal(((await res.json()) as any).error.code, 'invalid_input')
+    await expectHttpError(res, 400, 'invalid_input', q)
     assert.equal(hub.subscriberCount, 0)
   }
 
@@ -310,8 +308,7 @@ test('stalled streams release their admission and subscriptions without new even
   const slow = await handler(request())
   assert.equal(hub.subscriberCount, 1)
   const rejected = await handler(request())
-  assert.equal(rejected.status, 429)
-  assert.equal(((await rejected.json()) as { error: { code: string } }).error.code, 'stream_capacity_exceeded')
+  await expectHttpError(rejected, 429, 'stream_capacity_exceeded')
   await waitFor(() => hub.subscriberCount === 0, 'stalled snapshot released')
   await assert.rejects(slow.body!.getReader().read(), /stopped reading/)
   const resumed = await handler(request())

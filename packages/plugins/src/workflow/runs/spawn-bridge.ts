@@ -22,7 +22,6 @@ import {
   type EnvExecResponse,
   type HelmxHostApi,
   type HostSkillReadOptions,
-  type MaybePromise,
   type NotificationEvent,
 } from '@helmx/protocol'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES } from '../budgets.js'
@@ -38,7 +37,8 @@ import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
-import type { ActiveRun, WorkflowServiceHost } from './types.js'
+import type { RunCoordinatorCore } from './run-coordinator.js'
+import type { ActiveRun, DslWorkflowRunHeader, WorkflowServiceHost } from './types.js'
 
 export type { WorkflowServiceHost } from './types.js'
 
@@ -304,13 +304,6 @@ export function readConversationModelSpec(
   }
 }
 
-export function readConversationModel(
-  host: Pick<WorkflowServiceHost, 'getConversation'>,
-  conversationId: number,
-): string | undefined {
-  return readConversationModelSpec(host, conversationId).model
-}
-
 /** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_seq_conflict` retry on guarded aborts. */
 export function createWorkflowEngineHost(deps: {
   host: EngineHostPorts
@@ -427,45 +420,59 @@ export function abortChildConversation(
   return pending
 }
 
-export interface EngineHostBridgeDeps {
-  host: WorkflowServiceHost
-  redact: (text: string) => string
-  isClosed(): boolean
-  isCancelling(conversationId: number): boolean
-  isSuspending(run: ActiveRun): boolean
-  ensureSpawnParentConversation(run: ActiveRun): Promise<number>
-  persistChildConversationFact(run: ActiveRun, conversationId: number): void
-  loadWorkflowRef(ref: WorkflowScriptRef): MaybePromise<WorkflowScriptSource>
-}
-
 /** Build the DSL `WorkflowHost` adapter for one active workflow run. */
 export function buildEngineHost(
-  deps: EngineHostBridgeDeps,
+  core: RunCoordinatorCore,
   run: ActiveRun,
   parent: ConversationSummary | undefined,
+  ensureParent: () => Promise<number>,
 ): WorkflowHost {
+  const { host, redact, cancellation } = core
+  const loadWorkflowRef = async (ref: WorkflowScriptRef): Promise<WorkflowScriptSource> => {
+    try {
+      const header = run.header as DslWorkflowRunHeader
+      let effectiveParent = parent
+      if (run.conversationId !== undefined) {
+        try { effectiveParent = host.getConversation(run.conversationId) } catch { /* fall back to launch snapshot */ }
+        if (effectiveParent === undefined && ref.scriptPath !== undefined) {
+          throw new HelmxError(
+            'not_found',
+            `会话 ${run.conversationId} 不存在，无法校验嵌套 workflow({ scriptPath }) 的工作目录边界`,
+            404,
+            { conversationId: run.conversationId },
+          )
+        }
+      }
+      const target = run.conversationId === undefined ? header : effectiveParent ?? {}
+      const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal })
+      return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
+    } catch (error) {
+      return { ok: false, message: errorMessageOf(error) }
+    }
+  }
+
   const conversationByAgent = new Map<string, number>()
 
   const invokeSpawn = async (request: WorkflowSpawnRequest, isResume: boolean): Promise<WorkflowSpawnResult> => {
-    if (deps.host.isHostClosing?.() === true) {
+    if (core.isHostClosing()) {
       run.abort.abort()
-      return { ok: false, error: deps.isSuspending(run) ? 'Workflow suspended.' : 'Workflow aborted.' }
+      return { ok: false, error: core.isRunSuspending(run) ? 'Workflow suspended.' : 'Workflow aborted.' }
     }
-    if (deps.isClosed() || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
+    if (core.closed || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
     const isTreeCancelling = (extraId?: number): boolean =>
-      (extraId !== undefined && deps.isCancelling(extraId)) ||
-      (run.conversationId !== undefined && deps.isCancelling(run.conversationId)) ||
-      (run.carrierConversationId !== undefined && deps.isCancelling(run.carrierConversationId))
+      (extraId !== undefined && cancellation.isCancelling(extraId)) ||
+      (run.conversationId !== undefined && cancellation.isCancelling(run.conversationId)) ||
+      (run.carrierConversationId !== undefined && cancellation.isCancelling(run.carrierConversationId))
     if (isTreeCancelling()) return { ok: false, error: '[aborted] 发起会话所在任务树正在取消，拒绝派生子代理' }
 
     let parentConversationId: number
     try {
-      parentConversationId = await deps.ensureSpawnParentConversation(run)
+      parentConversationId = await ensureParent()
     } catch (error) {
-      if (deps.host.isHostClosing?.() === true) run.abort.abort()
+      if (core.isHostClosing()) run.abort.abort()
       return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message}` : errorMessageOf(error) }
     }
-    if (deps.isClosed() || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
+    if (core.closed || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
     if (isTreeCancelling(parentConversationId)) return { ok: false, error: '[aborted] 发起会话所在任务树正在取消，拒绝派生子代理' }
 
     const nativeAgentId = `${run.runId}:${request.agentId}`
@@ -479,8 +486,8 @@ export function buildEngineHost(
     let gateResult: AgentGateResult | undefined
     const refreshResolvedModel = (): void => {
       if (executionInfo?.conversationId === undefined) return
-      const latest = readConversationModelSpec(deps.host, executionInfo.conversationId)
-      if (latest.model !== undefined) resolvedModel = deps.redact(latest.model)
+      const latest = readConversationModelSpec(host, executionInfo.conversationId)
+      if (latest.model !== undefined) resolvedModel = redact(latest.model)
       resolvedThinkingLevel = latest.thinkingLevel
     }
 
@@ -498,13 +505,13 @@ export function buildEngineHost(
         timedOut = true
         controller.abort(new DOMException(`子代理回合超过 ${timeoutMs}ms 上限`, 'TimeoutError'))
         const childId = executionInfo?.conversationId ?? conversationByAgent.get(request.agentId)
-        if (childId !== undefined) timeoutAborts.add(abortChildConversation(deps.host, run, childId))
+        if (childId !== undefined) timeoutAborts.add(abortChildConversation(host, run, childId))
       }, timeoutMs)
       timeoutTimer.unref?.()
     }
     const timeoutMessage = (cause?: unknown): string =>
       `[agent_timeout] 子代理 ${request.label} 回合超过 ${timeoutMs}ms 上限；已请求取消` +
-      (cause === undefined ? '' : `\n${deps.redact(errorMessageOf(cause).slice(0, 8192))}`)
+      (cause === undefined ? '' : `\n${redact(errorMessageOf(cause).slice(0, 8192))}`)
 
     const freshTitle =
       isFresh && typeof request.label === 'string'
@@ -539,9 +546,9 @@ export function buildEngineHost(
           conversationByAgent.set(request.agentId, info.conversationId)
           run.childConversations.add(info.conversationId)
           refreshResolvedModel()
-          if (run.abort.signal.aborted && !deps.isSuspending(run)) abortChildConversation(deps.host, run, info.conversationId)
-          else if (timedOut) timeoutAborts.add(abortChildConversation(deps.host, run, info.conversationId))
-          deps.persistChildConversationFact(run, info.conversationId)
+          if (run.abort.signal.aborted && !core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
+          else if (timedOut) timeoutAborts.add(abortChildConversation(host, run, info.conversationId))
+          core.persistChildConversationFact(run, info.conversationId)
         }
         request.onResolved?.(info, resolvedModel, resolvedThinkingLevel)
       },
@@ -560,7 +567,7 @@ export function buildEngineHost(
       compactObj({ executionInfo, model: resolvedModel, thinkingLevel: resolvedThinkingLevel, gate: gateResult })
 
     try {
-      const raw = await trackRunWork(run, deps.host.spawnAgent(proto))
+      const raw = await trackRunWork(run, host.spawnAgent(proto))
       refreshResolvedModel()
       if (timedOut) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
@@ -575,7 +582,7 @@ export function buildEngineHost(
     } catch (error) {
       refreshResolvedModel()
       const retained = retainedSnapshot()
-      if (deps.host.isHostClosing?.() === true) run.abort.abort()
+      if (core.isHostClosing()) run.abort.abort()
       if (timedOut) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(error), timedOut: true, ...retained }
@@ -596,25 +603,25 @@ export function buildEngineHost(
       invokeSpawn(compactObj({ agentId, index: -1, prompt, label: agentId, agentType: '', ...options }), true),
     abortAgent(agentId: string): void {
       const convId = conversationByAgent.get(agentId)
-      if (convId !== undefined) abortChildConversation(deps.host, run, convId)
+      if (convId !== undefined) abortChildConversation(host, run, convId)
     },
     runGate:
-      deps.host.runGate !== undefined
+      host.runGate !== undefined
         ? (command: string, options: { agentId: string; cwd?: string; gateTimeoutMs?: number }) => {
             const convId = conversationByAgent.get(options.agentId) ?? run.conversationId ?? run.carrierConversationId
             let carrierCwd: string | undefined
             if (parent === undefined && run.carrierConversationId !== undefined) {
-              try { carrierCwd = deps.host.getConversation(run.carrierConversationId).cwd } catch { carrierCwd = undefined }
+              try { carrierCwd = host.getConversation(run.carrierConversationId).cwd } catch { carrierCwd = undefined }
             }
             const wfCwd = run.header.kind === 'workflow' ? run.header.cwd : undefined
-            return deps.host.runGate!(
+            return host.runGate!(
               command,
               compactObj({ cwd: options.cwd ?? parent?.cwd ?? carrierCwd ?? wfCwd, conversationId: convId, signal: run.abort.signal, gateTimeoutMs: options.gateTimeoutMs }),
             )
           }
         : undefined,
-    prepareAction: (actionId, input) => prepareEngineAction(deps.host, run, actionId, input),
-    invokeAction: (actionId, input, context) => invokeEngineAction(deps.host, deps.redact, run, actionId, input, context),
+    prepareAction: (actionId, input) => prepareEngineAction(host, run, actionId, input),
+    invokeAction: (actionId, input, context) => invokeEngineAction(host, redact, run, actionId, input, context),
     runNodeScript: async (req) => {
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
       return trackRunWork(run, runTargetNodeScript(
@@ -626,12 +633,12 @@ export function buildEngineHost(
           cwd: req.cwd ?? parent?.cwd ?? wfHeader?.cwd,
           timeoutMs: req.timeoutMs,
           signal: req.signal,
-          host: deps.host,
-          redact: deps.redact,
+          host,
+          redact,
           onOutput: req.onOutput,
         }),
       ))
     },
-    loadWorkflow: (ref) => trackRunWork(run, Promise.resolve(deps.loadWorkflowRef(ref))),
+    loadWorkflow: (ref) => trackRunWork(run, loadWorkflowRef(ref)),
   })
 }

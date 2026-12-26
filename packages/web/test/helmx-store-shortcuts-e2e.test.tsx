@@ -1,18 +1,18 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndWait, navigateHash } from './helpers/shell-interactions.js'
 import { describe, afterEach, test } from 'vitest'
 import { act } from 'react'
-import type { PluginUiContribution } from '@helmx/protocol'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, getByText, openListboxAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import {
   findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
 import {
-  createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit,
+  createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, planCommand, withShortcutListener,
 } from './helpers/shortcuts-harness.js'
 import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
-import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
+import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 
 const { App } = await import('../src/App.js')
 const harness = createShortcutsAppHarness(undefined, App)
@@ -54,10 +54,6 @@ describe('helmx-store-shortcuts-e2e', () => {
   })
 
   test('Mod+I, New Topic focus, Chinese IME keyCode 229 and Ctrl+; across primary/split/drawer/standby', async () => {
-    const imeUi: PluginUiContribution[] = [{
-      pluginId: 'ext:plan-like', surface: 'commandPalette',
-      spec: { id: 'toggle-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} },
-    }]
     await harness.mountApp(
       '#/c/1?right=c/2',
       () => harness.getHost()?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
@@ -69,7 +65,7 @@ describe('helmx-store-shortcuts-e2e', () => {
           makeShortcutConversation(2, { title: 'Split conv', cwd: '/repo-two' }),
           makeShortcutConversation(3, { title: 'Drawer conv', cwd: '/repo-three' }),
         ],
-        ui: imeUi,
+        ui: planCommand(),
       },
     )
 
@@ -128,13 +124,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     drawerTa.blur()
     assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented && document.activeElement === drawerTa)
 
-    const seenDrawer: HelmxShortcutDetail[] = []
-    const onDrawer = (ev: Event) => {
-      const d = (ev as CustomEvent<HelmxShortcutDetail>).detail
-      if (d?.action === 'toggle-plus-menu') seenDrawer.push(d)
-    }
-    window.addEventListener('helmx:shortcut', onDrawer)
-    try {
+    await withShortcutListener(async seenDrawer => {
       drawerTa.focus()
       await openPlus(drawerTa)
       assert.deepEqual(seenDrawer[0], { action: 'toggle-plus-menu', panel: 'split' })
@@ -148,7 +138,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null &&
         host.querySelector('.right-stage-conv-frame [data-composer-draft-managed="true"]') !== null)
       assert.equal(seenDrawer.length, beforeCollapse)
-    } finally { window.removeEventListener('helmx:shortcut', onDrawer) }
+    }, { observe: d => d.action === 'toggle-plus-menu' })
 
     // Navigate to #/c/2 -> Mod+I skips hidden #/c/1, Cmd+K Focus message input works
     await actHashChange('#/c/2')
@@ -186,10 +176,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     overviewSearch.focus()
     assert.equal(dispatchWindowKey({ key: 'Process', code: 'Slash', keyCode: 229, isComposing: false }, overviewSearch).defaultPrevented, false)
 
-    const seenShortcuts: HelmxShortcutDetail[] = []
-    const onShortcut = (ev: Event) => seenShortcuts.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
-    window.addEventListener('helmx:shortcut', onShortcut)
-    try {
+    await withShortcutListener(async seenShortcuts => {
       assert.equal(dispatchWindowKey({ ...modInit('Process'), code: 'Slash', keyCode: 229, isComposing: true }, overviewSearch).defaultPrevented, false)
       assert.equal(dispatchWindowKey({ ...modInit('Process'), code: 'Slash', keyCode: 229, isComposing: false }, overviewSearch).defaultPrevented, true)
       await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
@@ -201,19 +188,17 @@ describe('helmx-store-shortcuts-e2e', () => {
       const n = seenShortcuts.length
       assert.equal(dispatchWindowKey({ key: 'Process', code: 'Period', keyCode: 229, ctrlKey: true, isComposing: false }, overviewSearch).defaultPrevented, true)
       assert.deepEqual(seenShortcuts.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])
-    } finally { window.removeEventListener('helmx:shortcut', onShortcut) }
+    })
 
     // Sidebar & Overview dropdowns + Cmd+K Open agent
     await openListboxAndClick(host.querySelector('.sidebar-topic-actions .new-topic-profile-trigger'), 'Coder')
     await waitStandbyFocus('coder')
 
-    await actHashChange('#/overview')
-    await waitForCondition(() => primaryPane.querySelector('button.overview-newtopic-btn') !== null)
+    await navigateHash('#/overview', () => primaryPane.querySelector('button.overview-newtopic-btn') !== null)
     await openListboxAndClick(primaryPane.querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitStandbyFocus('assistant')
 
-    await actHashChange('#/overview')
-    await waitForCondition(() => primaryPane.querySelector('.overview-search-box input') !== null)
+    await navigateHash('#/overview', () => primaryPane.querySelector('.overview-search-box input') !== null)
     const search2 = primaryPane.querySelector<HTMLInputElement>('.overview-search-box input')!
     search2.focus()
     dispatchWindowKey(modInit('k'), search2)
@@ -277,8 +262,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     assert.ok(document.activeElement === second)
     assert.deepEqual([second.tabIndex, third.tabIndex], [0, -1])
     assert.equal((await actKey(second, 'Enter')).defaultPrevented, false)
-    await actClick(second)
-    await waitForCondition(() => hash() === '#/c/2')
+    await clickAndWait(second, () => hash() === '#/c/2')
 
     await act(async () => second.focus())
     await actKey(second, 'ArrowRight')

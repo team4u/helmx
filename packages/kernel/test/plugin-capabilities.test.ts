@@ -1,9 +1,10 @@
 /** Typed capability registry (`ctx.provide`/`ctx.consume`/`ctx.onCapabilityChanged`) and `helmx.model-tiers` tests. */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import type { ModelTiersCapability, ModelTierSpec } from '@helmx/protocol'
-import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 test('ctx.provide / ctx.consume: typed sharing, manual release, disable/re-enable, and disabled/rollback zero-leak', async (t) => {

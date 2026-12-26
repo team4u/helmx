@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
-import { assertRejectsCode, cleanupDir, useTempDir } from './helpers.js'
+import { withResource, assertRejectsCode, cleanupDir, useTempDir } from './helpers.js'
 import { installCleanModelEnv } from './helpers/conv-fixture.js'
-import { submitAndWait, openCatalogRuntime, openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { writeProfile } from './helpers/store-fixture.js'
+import { submitAndWait, openCatalogRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 installCleanModelEnv()
 
@@ -53,16 +54,12 @@ describe('global model source priority', () => {
     process.env['HELMX_MODEL'] = 'faux/faux-1'
     t.onTestFinished(() => { delete process.env['HELMX_MODEL'] })
 
-    const k1 = await openCatalogRuntime(dir, both)
-    let convId = 0
-    try {
+    const convId = await withResource(openCatalogRuntime(dir, both), async (k1) => {
       const conv = await k1.conversations.createConversation({})
-      convId = conv.id
       assert.equal(conv.model, 'faux/faux-1')
-      await sendAndAssertModel(k1, convId, 'env answer', 'faux', 'faux-1')
-    } finally {
-      await k1.close()
-    }
+      await sendAndAssertModel(k1, conv.id, 'env answer', 'faux', 'faux-1')
+      return conv.id
+    })
 
     const k2 = await openCatalogRuntime(dir, both, 'faux/faux-2')
     t.onTestFinished(() => k2.close())
@@ -90,13 +87,10 @@ describe('Profile.model, assistant precedence, and validation', () => {
   it('conversation #1 uses assistant Profile.model (above global) and persists after restart without global config', async (t) => {
     const dir = useTempDir(t, 'helmx-model-cfg-p4-')
     writeProfile(dir, 'assistant', { name: 'assist', model: 'faux/faux-2' })
-    const k1 = await openCatalogRuntime(dir, both, 'faux/faux-1')
-    try {
+    await withResource(openCatalogRuntime(dir, both, 'faux/faux-1'), async (k1) => {
       assert.equal(k1.conversations.getConversation(1).model, 'faux/faux-2')
       await sendAndAssertModel(k1, 1, 'conversation answer', 'faux', 'faux-2')
-    } finally {
-      await k1.close()
-    }
+    })
 
     const k2 = await openCatalogRuntime(dir, both)
     t.onTestFinished(() => k2.close())

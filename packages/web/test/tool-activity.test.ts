@@ -4,8 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, test } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import * as React from 'react'
-import { act, useContext } from 'react'
+import { Fragment, StrictMode, act, createElement as e, type ReactNode, useContext } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { ToolActivityContext } from '@helmx/plugin-client'
@@ -22,7 +21,6 @@ import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 
-const e = React.createElement
 
 describe('tool-activity', () => {
   let dir = ''
@@ -65,10 +63,10 @@ describe('tool-activity', () => {
     e(PluginUiView, { key, pluginId, spec: { client: { module, export: exportName } }, slotProps: props })
 
   async function mount() {
-    const mounted = await mountDomRoot(e(React.Fragment))
+    const mounted = await mountDomRoot(e(Fragment))
     return {
       host: mounted.host,
-      render: (content: React.ReactNode, store: HelmxExternalStore = makeTestStore()) =>
+      render: (content: ReactNode, store: HelmxExternalStore = makeTestStore()) =>
         mounted.rerender(e(HostStoreProviders, { value: store }, content)),
       close: mounted.unmount,
     }
@@ -85,7 +83,7 @@ describe('tool-activity', () => {
     const ui = await mount()
     const out = () => ui.host.querySelector('output')?.textContent
     const renderPair = (a: boolean, b: boolean, activeA = true, activeB = true, callId?: string) =>
-      ui.render(e(React.StrictMode, null, e(ToolActivityProvider, null, e(Probe),
+      ui.render(e(StrictMode, null, e(ToolActivityProvider, null, e(Probe),
         a ? view({ callId, active: activeA, label: 'a' }, 'a') : null,
         b ? view({ callId, active: activeB, label: 'b' }, 'b') : null)))
     try {
@@ -115,13 +113,13 @@ describe('tool-activity', () => {
       } finally { console.error = origErr }
 
       // Provider scoping isolation
-      await ui.render(e(React.Fragment, null,
+      await ui.render(e(Fragment, null,
         view({ callId: 'same', active: true }, 'workbench'),
         e(ToolActivityProvider, null, e('section', { 'data-turn': 'first' }, e(Probe), view({ callId: 'same', active: true }, 'timeline'))),
         e(ToolActivityProvider, null, e('section', { 'data-turn': 'second' }, e(Probe))),
       ))
       assert.ok(ui.host.querySelector('[data-turn="first"] output')?.textContent === 'same' && ui.host.querySelector('[data-turn="second"] output')?.textContent === '')
-      await ui.render(e(React.Fragment, null, view({ callId: 'same', active: true }, 'workbench'), e(ToolActivityProvider, null, e(Probe))))
+      await ui.render(e(Fragment, null, view({ callId: 'same', active: true }, 'workbench'), e(ToolActivityProvider, null, e(Probe))))
       assert.equal(out(), '')
     } finally { ui.close() }
   })

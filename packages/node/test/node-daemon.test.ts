@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
-import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity } from '../src/daemon/index.js';
-import { defaultServiceExec, getNodeServiceStatus, renderServiceSpec } from '../src/daemon/service.js';
+import {
+  bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity,
+  defaultServiceExec, getNodeServiceStatus, renderServiceSpec,
+} from '../src/index.js';
 import {
   assertRpcErr,
   cliFail,

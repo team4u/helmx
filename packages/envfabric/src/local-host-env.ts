@@ -16,7 +16,7 @@ import {
   type ShellExecOptions,
   type ShellExecResult,
 } from '@earendil-works/pi-durable/env'
-import type { BoundedFileReadResult, FileCasResult, ScopedFileReadOptions } from '@helmx/protocol'
+import { pickDefinedFields, type BoundedFileReadResult, type FileCasResult, type ScopedFileReadOptions } from '@helmx/protocol'
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
 import {
   adaptDirScanner,
@@ -44,25 +44,12 @@ interface LocalHostExecutionEnvOptions {
 const toFileError = (f: DirScanFailure): FileError => new FileError(f.code, f.message, f.path, f.cause)
 
 export class LocalHostExecutionEnv extends NodeExecutionEnv implements ExecutionEnv {
-  readonly #explicitShellPath?: string
-  readonly #shellEnv?: NodeJS.ProcessEnv
-  readonly #watchOptions?: NodeWatchOptions
-  readonly #shellProbeIo?: ShellProbeIo
-  readonly #dirScanIo?: DirScanIo
+  readonly #options: Omit<LocalHostExecutionEnvOptions, 'cwd'>
   readonly #activeShellEnvs = new Set<NodeExecutionEnv>()
 
   constructor(options: LocalHostExecutionEnvOptions) {
-    super({
-      cwd: options.cwd,
-      ...(options.shellPath === undefined ? {} : { shellPath: options.shellPath }),
-      ...(options.shellEnv === undefined ? {} : { shellEnv: options.shellEnv }),
-      ...(options.watch === undefined ? {} : { watch: options.watch }),
-    })
-    this.#explicitShellPath = options.shellPath
-    this.#shellEnv = options.shellEnv
-    this.#watchOptions = options.watch
-    this.#shellProbeIo = options.shellProbeIo
-    this.#dirScanIo = options.dirScanIo
+    super({ cwd: options.cwd, ...pickDefinedFields(options, 'shellPath', 'shellEnv', 'watch') })
+    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'watch', 'shellProbeIo', 'dirScanIo')
   }
 
   async readScopedFile(path: string, options: ScopedFileReadOptions, context: Context): Promise<Result<BoundedFileReadResult, FileError>> {
@@ -77,14 +64,14 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
   override async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
     const resolved = await super.absolutePath(path, context)
     if (!resolved.ok) return resolved
-    const scanned = await scanDirectory(resolved.value, context.abortSignal, this.#dirScanIo)
+    const scanned = await scanDirectory(resolved.value, context.abortSignal, this.#options.dirScanIo)
     return scanned.ok ? { ok: true, value: scanned.value } : err(toFileError(scanned.error))
   }
 
   override async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
     const resolved = await super.absolutePath(path, context)
     if (!resolved.ok) return resolved
-    const opened = await openDirScanner(resolved.value, context.abortSignal, this.#dirScanIo)
+    const opened = await openDirScanner(resolved.value, context.abortSignal, this.#options.dirScanIo)
     return opened.ok ? { ok: true, value: adaptDirScanner<Context, FileError>(opened.value, toFileError) } : err(toFileError(opened.error))
   }
 
@@ -115,16 +102,15 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     options: ShellExecOptions | undefined,
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> {
-    const execOptions = ensureExecOptionsNodePath(this.#shellEnv, options)
-    const shellRes = await resolveHardenedShell(command, this.#explicitShellPath, this.#shellProbeIo, context.abortSignal)
+    const execOptions = ensureExecOptionsNodePath(this.#options.shellEnv, options)
+    const shellRes = await resolveHardenedShell(command, this.#options.shellPath, this.#options.shellProbeIo, context.abortSignal)
     if (!shellRes.ok) return err(new ExecutionError(shellRes.code, shellRes.message))
     if (shellRes.useDefault) return super.exec(command, execOptions, context)
 
     const runner = new NodeExecutionEnv({
       cwd: this.cwd,
       shellPath: shellRes.shellPath,
-      ...(this.#shellEnv === undefined ? {} : { shellEnv: this.#shellEnv }),
-      ...(this.#watchOptions === undefined ? {} : { watch: this.#watchOptions }),
+      ...pickDefinedFields(this.#options, 'shellEnv', 'watch'),
     })
     this.#activeShellEnvs.add(runner)
     try {

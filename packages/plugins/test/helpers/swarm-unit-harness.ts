@@ -196,7 +196,7 @@ export function watchDispatch({ host }: ReturnType<typeof makeFakeSwarmCtx>['raw
   }
 }
 
-export const scanFixturePosts = (posts: BoardPost[]): ScanPosts => (groupId, options = {}) => {
+const scanFixturePosts = (posts: BoardPost[]): ScanPosts => (groupId, options = {}) => {
   const result = posts.filter((p) => p.groupId === groupId && p.seq > (options.sinceSeq ?? 0) && p.seq < (options.beforeSeq ?? Infinity) &&
     (options.from === undefined || p.from === options.from) && (options.kind === undefined || p.kind === options.kind) &&
     (options.seqs === undefined || options.seqs.includes(p.seq)) && (options.target === undefined || p.resolvedTargets.includes(options.target)))
@@ -222,8 +222,7 @@ export function makeFakeGroupCoordinator(
     isActive: () => true, isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
-    readMemberRuntime: (member: GroupMemberState) => convs.get(member.conversationId),
-    settlingWorkers: new Set<string>(opts.settlingWorkers ?? []),
+    settlingWorkers: new Map(Array.from(opts.settlingWorkers ?? [], (key) => [key, 1])),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
@@ -253,21 +252,23 @@ const fakeMemberUpdate = (group: CollabGroupRecord) => async (_id: string, membe
   return group.status === 'active' && target !== undefined ? fn(target) !== false : false
 }
 
-export function makeFakeHealingPair(
-  fakeCtx: HelmxPluginContext,
-  fakeCoordinator: SwarmCoordinator,
+export function makeHealingHarness(
   group: CollabGroupRecord,
+  convs: Map<number, Record<string, unknown>>,
   posts: BoardPost[],
-  opts: {
+  opts: Pick<NonNullable<Parameters<typeof makeFakeGroupCoordinator>[2]>, 'reportError' | 'waitForWorkerSettled'> & {
+    host?: FakeSwarmCtxOptions['host']
     resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
     onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
     beforeMemberUpdate?: () => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
 ) {
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: opts.host })
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts, ...opts })
   const healing = createMemberHealing({
     ctx: fakeCtx, getCoordinator: () => fakeCoordinator, isAlive: () => true,
-    getGroup: fakeCoordinator.groups.getGroup, scanPosts: scanFixturePosts(posts),
+    getGroup: fakeCoordinator.groups.getGroup, scanPosts: fakeCoordinator.groups.scanPosts,
     updateGroupMeta: fakeCoordinator.groups.updateGroupMeta,
     updateMember: async (...args) => {
       if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
@@ -285,7 +286,7 @@ export function makeFakeHealingPair(
     getBusyActiveMemberNames: () => new Set<string>(),
     onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed,
   })
-  return { dispatcher: healing.dispatcher, healing }
+  return { fakeCtx, fakeCoordinator, dispatcher: healing.dispatcher, healing }
 }
 
 export function makeMockCollabRuntime(
@@ -307,7 +308,7 @@ export function makeMockCollabRuntime(
     getDocs: () => ({ index, boardBadges, boardState: boardViewDoc }),
     settlingWorkers: opts.settlingWorkers ?? new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
-    readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
+    readConversationOrUndefined: reader,
   } as unknown as SwarmCoordinator
   const runtime = createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator)
   fakeCoordinator.groups = runtime

@@ -1,8 +1,7 @@
-import { mkdir, mkdtemp } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createReactDomHarness, ensureHappyDom, mustQuery } from '@helmx/test-kit/dom'
-import { cleanupDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { ElementNode } from '@openuidev/lang-core'
@@ -15,15 +14,13 @@ import {
 } from './plugin-client-runtime.js'
 
 export const openUiClientRoot = fileURLToPath(new URL('../../src/openui/client/', import.meta.url))
-const cacheRoot = fileURLToPath(new URL('../../../../node_modules/.cache/helmx-test-plugin-clients/', import.meta.url))
 
 export async function setupOpenUiClient() {
   ensureHappyDom()
   const deps = await loadSharedPluginClientDeps()
   syncSharedPluginClientGlobals(deps)
 
-  await mkdir(cacheRoot, { recursive: true })
-  const cacheDir = await mkdtemp(join(cacheRoot, 'openui-'))
+  const cacheDir = await makeTempDir('openui-')
   afterAll(() => cleanupDir(cacheDir))
 
   const loadBundle = <T>(entry: string): Promise<T> =>

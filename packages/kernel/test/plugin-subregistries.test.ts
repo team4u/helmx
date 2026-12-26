@@ -1,6 +1,7 @@
 /**
  * Direct unit tests for decoupled sub-registries: PluginDocRegistry, CapabilityRegistry, and UiRegistry.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
@@ -10,7 +11,7 @@ import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { assertUiCompleterActionBindings } from '../src/plugins/ui-validation.js'
 import { PluginTaskTracker } from '../src/plugins/tracking.js'
 import { MemoryDocStore } from './helpers.js'
-import { MemorySessionDocStore, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { MemorySessionDocStore, makeConversation } from './helpers/plugin-fixture.js'
 
 class TrackedDocStore extends MemoryDocStore {
   flushed = false

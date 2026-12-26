@@ -1,149 +1,63 @@
-/**
- * 测试当前 worktree 内置插件（changes / swarm / triggers / magpie / tiers / plan / steps / port-forward / token-speed …）的真实 client
- * 编译产物（tsx 执行 kernel 编译器源码；浏览器 ESM 经 data: URL 导入，共享宿主
- * React/SDK）。默认只替换数据 hooks 以构造状态；上下文始终读取真实 Provider。
- */
+/** Compile the worktree's actual clients against the production SDK and host port. */
+import assert from 'node:assert/strict'
 import * as React from 'react'
-import { act, useContext, useState, useSyncExternalStore } from 'react'
+import { onTestFinished } from 'vitest'
+import { act, useState } from 'react'
 import { fileURLToPath } from 'node:url'
 import * as HelmxPluginClient from '@helmx/plugin-client'
-import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import type { HelmxLocale } from '@helmx/ui'
 import type {
   ConversationSummary,
-  HostModelsSlice,
-  HostNodesSlice,
   OpenWorkspaceFileOptions,
   PluginClientContext as PluginClientContextType,
-  PluginSummary,
   ScreenProps,
 } from '@helmx/protocol/browser'
-import { createKeyedReactivePort, createReactivePort } from '@helmx/test-kit'
-import { actClick, flushMacrotask, mountDomRoot, withMountedRoot } from './dom-harness.js'
+import { requireClientExport } from '../../src/lib/plugin-client.js'
+import { createPluginClientHostPort } from '../../src/lib/plugin-client-host.js'
+import { makePlugin, makeTestStore, type TestStoreOverrides } from './fixtures.js'
+import { HelmxExternalStoreContext } from './store.js'
+import { withStoreRoot } from './host-store.js'
+import { withTestStore } from './center-harness.js'
+import { actClick, flushMacrotask, mountDomRoot } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
-export async function loadTestActivityLine() {
-  const [{ ConversationActivityLineView }, { buildTimelineItems }, { selectConversationActivity }] = await Promise.all([
-    import('../../src/conversation/ConversationActivityLine.js'),
-    import('../../src/conversation/timeline-model.js'),
-    import('../../src/conversation/tool-execution-model.js'),
-  ])
-  return function TestActivityLine({ conversationId, status, className }: HelmxPluginClient.ConversationActivityLineProps) {
-    const { detail, live, pendingAsks } = HelmxPluginClient.useConversation(conversationId, { includeDetail: false })
-    const locale = HelmxPluginClient.usePluginLocale()
-    const turn = buildTimelineItems(detail?.entries ?? [], { live, working: true }).findLast((item) => item.kind === 'assistant')
-    const ask = pendingAsks[0]
-    const activity = status === 'blocked' || ask !== undefined
-      ? { kind: 'blocked' as const, text: ask ? resolveLocalizedText(ask.title, locale) : undefined }
-      : selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live)
-    return React.createElement(ConversationActivityLineView, { activity, className })
-  }
-}
+const e = React.createElement
 
-export interface BuiltinClientStubOptions {
-  /** docName → doc 值（usePluginDoc 按 docName 路由返回）。 */
-  docs?: Record<string, unknown>
-  /** 非敏感插件配置投影（usePluginConfig 返回值，缺省在无真实宿主时回落空对象）。 */
-  config?: Record<string, unknown>
-  /** 宿主模型目录切片（显式提供时覆盖；缺省优先读真实 PluginClientHostContext）。 */
-  hostModels?: HostModelsSlice
-  /** 宿主计算节点切片（显式提供时覆盖；未显式覆盖且无真实宿主时返回 undefined）。 */
-  hostNodes?: HostNodesSlice
-  /** 会话摘要列表（useConversations 返回值，显式提供时覆盖宿主上下文）。 */
-  conversations?: ReadonlyArray<ConversationSummary>
-}
-
-let stub: BuiltinClientStubOptions = {}
-let realHooks = false
-
-const NOOP_SUBSCRIBE = (): (() => void) => () => {}
-const UNDEFINED_SNAPSHOT = (): undefined => undefined
-const EMPTY_CONVERSATIONS: ConversationSummary[] = []
-const EMPTY_CONVERSATIONS_SNAPSHOT = (): ConversationSummary[] => EMPTY_CONVERSATIONS
-const EMPTY_CONFIG: Record<string, unknown> = Object.freeze({})
-
-export function setBuiltinClientStub(options: BuiltinClientStubOptions = {}): void {
-  stub = options
-}
-
-const NOOP_RETRY = (): void => {}
-
-const sharedPluginClientNamespace = {
-  ...HelmxPluginClient,
-  usePluginDoc: (name: string, pluginId?: string) => (realHooks ? HelmxPluginClient.usePluginDoc(name, pluginId) : stub.docs?.[name]),
-  usePluginDocState: (name: string, pluginId?: string) =>
-    realHooks
-      ? HelmxPluginClient.usePluginDocState(name, pluginId)
-      : { data: stub.docs?.[name], status: 'ready' as const, retry: NOOP_RETRY },
-  usePluginSessionDoc: (name: string, options?: { conversationId?: number; pluginId?: string }) =>
-    realHooks ? HelmxPluginClient.usePluginSessionDoc(name, options) : undefined,
-  usePluginSessionDocState: (name: string, options?: HelmxPluginClient.PluginSessionDocOptions) =>
-    realHooks
-      ? HelmxPluginClient.usePluginSessionDocState(name, options)
-      : { data: undefined, status: 'ready' as const, retry: NOOP_RETRY },
-  usePluginConfig: () => {
-    const host = useContext(HelmxPluginClient.PluginClientHostContext)
-    const ctx = useContext(HelmxPluginClient.PluginClientContext)
-    const live = useSyncExternalStore(
-      host?.subscribePlugins ?? NOOP_SUBSCRIBE,
-      () => {
-        const plugin = host?.getPluginsSnapshot().plugins.find((item) => item.id === ctx?.pluginId)
-        return (plugin?.publicConfig ?? EMPTY_CONFIG) as Record<string, unknown>
-      },
-      () => EMPTY_CONFIG,
-    )
-    if (realHooks || (stub.config === undefined && host !== null && ctx !== null)) {
-      return live
-    }
-    return stub.config ?? EMPTY_CONFIG
-  },
-  useHostModels: () => {
-    const host = useContext(HelmxPluginClient.PluginClientHostContext)
-    const live = useSyncExternalStore(
-      host?.subscribeModels ?? NOOP_SUBSCRIBE,
-      host?.getModels ?? UNDEFINED_SNAPSHOT,
-      UNDEFINED_SNAPSHOT,
-    )
-    if (realHooks) return live
-    return stub.hostModels !== undefined ? stub.hostModels : live
-  },
-  useHostNodes: () => {
-    const host = useContext(HelmxPluginClient.PluginClientHostContext)
-    const live = useSyncExternalStore(
-      host?.subscribeNodes ?? NOOP_SUBSCRIBE,
-      host?.getNodes ?? UNDEFINED_SNAPSHOT,
-      UNDEFINED_SNAPSHOT,
-    )
-    if (realHooks) return live
-    return 'hostNodes' in stub ? stub.hostNodes : live
-  },
-  useConversations: () => {
-    const host = useContext(HelmxPluginClient.PluginClientHostContext)
-    const live = useSyncExternalStore(
-      host?.subscribeConversations ?? NOOP_SUBSCRIBE,
-      host?.getConversations ?? EMPTY_CONVERSATIONS_SNAPSHOT,
-      EMPTY_CONVERSATIONS_SNAPSHOT,
-    )
-    if (realHooks) return live
-    return stub.conversations !== undefined ? stub.conversations : live
-  },
-}
-
-export function mountSharedPluginNamespaces(options: { realHooks?: boolean } = {}): void {
-  realHooks = options.realHooks === true
-  mountPluginNamespaceGlobals({ ...sharedPluginClientNamespace })
+export function mountSharedPluginNamespaces({ realHooks }: { realHooks: true }): void {
+  assert.equal(realHooks, true)
+  mountPluginNamespaceGlobals(HelmxPluginClient)
 }
 
 export async function importBuiltinClientModule(pluginId: string, moduleRef = 'index.tsx'): Promise<Record<string, unknown>> {
   const name = /^builtin:([a-z0-9-]+)$/.exec(pluginId)?.[1]
   if (!name) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
+  mountPluginNamespaceGlobals(HelmxPluginClient)
   const root = fileURLToPath(new URL(`../../../plugins/src/${name}/client`, import.meta.url))
   return importCompiledPluginClient(pluginId, root, moduleRef)
+}
+
+/** Verify each export at its module boundary before using the typed components or hooks. */
+export async function loadBuiltinExports<T extends object>(
+  pluginId: string, files: Record<keyof T, string>, exact: boolean | readonly string[] = false,
+): Promise<T> {
+  const entries = Object.entries<string>(files)
+  const exports: Record<string, unknown> = {}
+  const modules = new Set(entries.map(([, file]) => file))
+  await Promise.all([...modules].map(async file => {
+    const mod = await importBuiltinClientModule(pluginId, file)
+    const names = entries.filter(([, source]) => source === file).map(([name]) => name)
+    if (exact === true || (exact && exact.includes(file))) {
+      assert.deepEqual(Object.keys(mod).filter(k => k !== '__helmxClientCss').sort(), names.sort(), file)
+    }
+    for (const name of names) exports[name] = requireClientExport(pluginId, file, name, mod)
+  }))
+  return exports as T
 }
 
 type ScreenPatch = Parameters<ScreenProps['setParams']>[0]
 type ScreenPatchOptions = Parameters<ScreenProps['setParams']>[1]
 
-function useTestScreenParams(
+export function useTestScreenParams(
   initial: Readonly<Record<string, string>>,
   recordPatch: (patch: ScreenPatch, options: ScreenPatchOptions) => void,
 ) {
@@ -162,16 +76,56 @@ function useTestScreenParams(
   return { params, setParams, setParamsState, isSplit: false }
 }
 
+export type BuiltinData = Pick<TestStoreOverrides,
+  'models' | 'modelDefaults' | 'nodes' | 'conversations' | 'conversationLives' | 'plugins' | 'pendingAsks' | 'profiles' |
+  'uiContributions' | 'pluginDocs' | 'uiState' | 'primaryTarget' | 'rightTarget' | 'rightCollapsed' | 'focusedPanel'
+> & {
+  docs?: Record<string, unknown>
+  config?: Record<string, unknown>
+}
+
+function builtinStoreOptions(pluginId: string, locale: HelmxLocale, data: BuiltinData): TestStoreOverrides {
+  const { docs, config, ...store } = data
+  const plugins = [...(store.plugins ?? [])]
+  if (config) {
+    const index = plugins.findIndex(p => p.id === pluginId)
+    if (index < 0) plugins.push(makePlugin({ id: pluginId, publicConfig: config }))
+    else plugins[index] = { ...plugins[index]!, publicConfig: config }
+  }
+  return {
+    ...store, locale,
+    assetsLoaded: store.models !== undefined,
+    nodesLoaded: store.nodes !== undefined,
+    profilesLoaded: store.profiles !== undefined,
+    plugins,
+    pluginDocs: { ...data.pluginDocs, ...Object.fromEntries(Object.entries(docs ?? {}).map(([name, value]) => [`${pluginId}/${name}`, value])) },
+    actionOverrides: { ensurePluginDoc: async () => undefined, loadConversationDetail: async () => undefined },
+  }
+}
+
 export function withBuiltinContext<T>(
+  data: BuiltinData,
   ctx: PluginClientContextType,
   element: React.ReactElement,
   run: (host: HTMLElement) => T | Promise<T>,
 ): Promise<T> {
-  const tree = React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, element)
-  return withMountedRoot(tree, async ({ host }) => {
+  const tree = e(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, element)
+  return withTestStore(tree, builtinStoreOptions(ctx.pluginId, ctx.locale, data), async ({ container }) => {
     await flushMacrotask(0)
-    return run(host)
+    return run(container)
   })
+}
+
+export function withPluginProbe<T>(
+  store: ReturnType<typeof makeTestStore>, ctx: PluginClientContextType, use: () => T,
+  run: (read: () => T | undefined) => void | Promise<void>,
+) {
+  let captured: T | undefined
+  function Probe() {
+    captured = use()
+    return null
+  }
+  return withStoreRoot(store, e(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, e(Probe)), () => run(() => captured))
 }
 
 interface BuiltinScreenTestHandle {
@@ -184,6 +138,7 @@ interface BuiltinScreenTestHandle {
 type BuiltinScreenScope = Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'>
 
 export function withBuiltinScreen<T>(
+  data: BuiltinData,
   ctx: PluginClientContextType,
   render: (scope: BuiltinScreenScope) => React.ReactElement,
   run: (handle: BuiltinScreenTestHandle) => T | Promise<T>,
@@ -196,7 +151,7 @@ export function withBuiltinScreen<T>(
     const { params, setParams, isSplit } = latest
     return render({ params, setParams, isSplit })
   }
-  return withBuiltinContext(ctx, React.createElement(Harness), (host) => run({
+  return withBuiltinContext(data, ctx, React.createElement(Harness), (host) => run({
     host, patches,
     get params() { return latest.params },
     setParams: (next) => { act(() => latest.setParamsState(next)) },
@@ -205,6 +160,7 @@ export function withBuiltinScreen<T>(
 
 export function createBuiltinModelHarness<Model>(screenId: string, useModel: (props: ScreenProps, hosted: boolean) => Model) {
   return function withModel<T>(
+    data: BuiltinData,
     ctx: PluginClientContextType,
     run: (handle: Pick<BuiltinScreenTestHandle, 'patches' | 'setParams'> & { readonly model: Model }) => T | Promise<T>,
     initialParams: Record<string, string> = {},
@@ -215,7 +171,7 @@ export function createBuiltinModelHarness<Model>(screenId: string, useModel: (pr
       latest = useModel(props, hosted)
       return null
     }
-    return withBuiltinScreen(ctx, (scope) => React.createElement(Probe, { ...scope, screenId, pluginId: ctx.pluginId }),
+    return withBuiltinScreen(data, ctx, (scope) => React.createElement(Probe, { ...scope, screenId, pluginId: ctx.pluginId }),
       ({ patches, setParams }) => run({ get model() { return latest }, patches, setParams }), initialParams)
   }
 }
@@ -230,15 +186,24 @@ export async function runBuiltinAction(run: () => void | Promise<void>): Promise
   await flushMacrotask(0)
 }
 
-export interface BuiltinHostHarnessLogs {
+export function pluginTree(
+  store: ReturnType<typeof makeTestStore>,
+  port: HelmxPluginClient.PluginClientHostPort,
+  ctx: PluginClientContextType,
+  child: React.ReactElement,
+) {
+  return e(HelmxExternalStoreContext.Provider, { value: store },
+    e(HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
+      e(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, child)))
+}
+
+interface BuiltinHostHarnessLogs {
   actions: Array<{ pluginId: string; actionId: string; input: Record<string, unknown> }>
   submissions: Array<{ conversationId: number; text: string; whenBusy?: string }>
   screens: string[]
   splitScreens: string[]
   workbenchOpens: Array<{ panelId?: string; conversationId?: number; params?: Record<string, unknown> }>
   workspaceFileOpens: OpenWorkspaceFileOptions[]
-  workbenchCloses: number
-  events: string[]
   paramUpdates: Array<{ patch: Record<string, string | undefined>; push?: boolean }>
   notices: Array<{ message: string; tone: string }>
 }
@@ -250,18 +215,15 @@ export interface BuiltinHostMountHandle {
   unmount: () => Promise<void>
 }
 
-export function createBuiltinHostHarness(options: {
+export function createBuiltinHostHarness(options: BuiltinData & {
   pluginId: string
   locale?: HelmxLocale
   conversationId?: number
-  conversations?: ConversationSummary[]
-  plugins?: PluginSummary[]
   onAction?: (pluginId: string, actionId: string, input: Record<string, unknown>) => unknown
 }) {
-  const e = React.createElement
-  const locale = options.locale ?? 'en'
-  const conversations = createReactivePort([...(options.conversations ?? [])])
-  const summaryUpdates = createKeyedReactivePort<number, void>()
+  const { pluginId, locale = 'en', conversationId, onAction, ...data } = options
+  const store = makeTestStore(builtinStoreOptions(pluginId, locale, data))
+  onTestFinished(() => store.dispose())
   const logs: BuiltinHostHarnessLogs = {
     actions: [],
     submissions: [],
@@ -269,63 +231,31 @@ export function createBuiltinHostHarness(options: {
     splitScreens: [],
     workbenchOpens: [],
     workspaceFileOpens: [],
-    workbenchCloses: 0,
-    events: [],
     paramUpdates: [],
     notices: [],
   }
-  const emptyAsks: [] = []
-  const pluginsSnapshot = { plugins: options.plugins ?? [], screens: [] }
   const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
-
-  const navigation = { active: false, canCompare: false, toggle() {}, openIfEmpty: () => false }
   const port: HelmxPluginClient.PluginClientHostPort = {
-    workbenchNavigation: () => ({ getSnapshot: () => navigation, subscribe: NOOP_SUBSCRIBE }),
-    getAuthenticated: () => true,
-    subscribeAuthenticated: NOOP_SUBSCRIBE,
-    getTheme: () => 'dark',
-    getLocale: () => locale,
-    subscribePrefs: NOOP_SUBSCRIBE,
-    getConversations: conversations.get,
-    subscribeConversations: conversations.subscribe,
-    getConversationSummary: (id) => conversations.get().find((c) => c.id === id),
-    subscribeConversationSummary: summaryUpdates.subscribe,
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: NOOP_SUBSCRIBE,
-    getConversationLive: () => undefined,
-    subscribeConversationLive: NOOP_SUBSCRIBE,
-    getConversationPendingAsks: () => emptyAsks,
-    subscribeConversationPendingAsks: NOOP_SUBSCRIBE,
-    getLoadError: () => undefined,
-    subscribeLoadError: NOOP_SUBSCRIBE,
-    getPluginsSnapshot: () => pluginsSnapshot,
-    subscribePlugins: NOOP_SUBSCRIBE,
-    getPluginDocValue: () => undefined,
-    subscribePluginDoc: NOOP_SUBSCRIBE,
-    ensurePluginDoc: async () => undefined,
+    ...createPluginClientHostPort(store),
+    // Some tests publish docs through their own port. The SDK must read presence from that same source.
+    hasPluginDoc: undefined,
+    retryPluginDoc: undefined,
     getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: NOOP_SUBSCRIBE,
+    subscribeSessionDoc: () => () => {},
     getSessionDocState: () => docState,
-    subscribeActionCatalog: () => () => {},
-    isActionCatalogReady: () => true,
-    getActionManifest: () => undefined,
+    retainSessionDoc: undefined,
+    retrySessionDoc: undefined,
+    requestPluginChannelTicket: undefined,
+    fetchPluginRoute: undefined,
     invokePluginAction: async (pluginId, actionId, input) => {
       const rec = (input ?? {}) as Record<string, unknown>
       logs.actions.push({ pluginId, actionId, input: rec })
-      return options.onAction ? options.onAction(pluginId, actionId, rec) : {}
+      return onAction ? onAction(pluginId, actionId, rec) : {}
     },
     submitConversationInput: async (conversationId, input) => {
       logs.submissions.push({ conversationId, text: input.text, whenBusy: input.whenBusy })
     },
-    openTarget: (target, opts) => {
-      if (opts?.split === true) {
-        logs.events.push(`openSplitScreen:${target}`)
-        logs.splitScreens.push(target)
-      } else {
-        logs.events.push(`openScreen:${target}`)
-        logs.screens.push(target)
-      }
-    },
+    openTarget: (target, opts) => { (opts?.split ? logs.splitScreens : logs.screens).push(target) },
     openAgentStandby: () => {},
     openConversationInSplit: () => {},
     openArtifactPreview: () => {},
@@ -334,41 +264,37 @@ export function createBuiltinHostHarness(options: {
       return true
     },
     openWorkbench: (opts) => {
-      logs.events.push(`openWorkbench:${opts?.tab ?? ''}`)
       logs.workbenchOpens.push({
         ...(opts?.tab !== undefined ? { panelId: opts.tab } : {}),
         ...(opts?.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
         ...(opts?.params !== undefined ? { params: opts.params } : {}),
       })
     },
-    setWorkbenchOpen: (open) => {
-      if (!open) {
-        logs.events.push('closeWorkbench')
-        logs.workbenchCloses += 1
-      }
-    },
+    setWorkbenchOpen: () => {},
     setWorkbenchTab: () => {},
     notify: (message, tone) => { logs.notices.push({ message, tone }) },
-    loadConversationDetail: () => undefined,
-    slots: { collectItems: () => [], renderItem: () => null },
     groupActivity: ({ children }) => children(undefined),
     groupComposer: () => null,
-    conversationActivityLine: () => null,
     markdown: {
       view: ({ text }: { text: string }) => e('div', null, text),
       codeBlock: ({ code }: { code: string }) => e('pre', null, code),
     },
   }
 
-  const ctx = HelmxPluginClient.createPluginClientContext(port, options.pluginId, options.conversationId)
+  const ctx = HelmxPluginClient.createPluginClientContext(port, pluginId, conversationId)
 
   function setConversationSummary(next: ConversationSummary | undefined, id = next?.id) {
     if (id === undefined) return
-    conversations.set(current => {
-      if (!next) return current.filter(item => item.id !== id)
-      return current.some(item => item.id === id) ? current.map(item => item.id === id ? next : item) : [...current, next]
+    store.updateLive(live => {
+      const current = live.conversations
+      const conversations = !next ? current.filter(item => item.id !== id)
+        : current.some(item => item.id === id) ? current.map(item => item.id === id ? next : item) : [...current, next]
+      return { ...live, conversations }
     })
-    summaryUpdates.set(id, undefined)
+  }
+
+  function publishDoc(name: string, value: unknown, owner = pluginId) {
+    store.updateLive(live => ({ ...live, pluginDocs: { ...live.pluginDocs, [`${owner}/${name}`]: value } }))
   }
 
   const updateConversation = (next: ConversationSummary) => runBuiltinAction(() => setConversationSummary(next))
@@ -377,33 +303,23 @@ export function createBuiltinHostHarness(options: {
     element: React.ReactElement,
     initialParams?: Record<string, string>,
   ): Promise<BuiltinHostMountHandle> => {
-    let setExternalParams: ((next: Record<string, string>) => void) | undefined
-    let setExternalElement: ((next: React.ReactElement) => void) | undefined
-
-    function Wrapper() {
-      const scope = useTestScreenParams(initialParams ?? {}, (patch, opts) => {
+    let scope: ReturnType<typeof useTestScreenParams>
+    function Wrapper({ child }: { child: React.ReactElement }) {
+      scope = useTestScreenParams(initialParams ?? {}, (patch, opts) => {
         logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
       })
-      const [currentElement, setCurrentElement] = useState<React.ReactElement>(element)
-      setExternalParams = scope.setParamsState
-      setExternalElement = setCurrentElement
-      return e(
-        HelmxPluginClient.PluginClientHostContext.Provider,
-        { value: port },
-        e(
-          HelmxPluginClient.PluginClientContext.Provider,
-          { value: ctx },
-          e(HelmxPluginClient.ScreenParamsContext.Provider, { value: scope }, currentElement),
-        ),
-      )
+      return e(HelmxPluginClient.ScreenParamsContext.Provider, { value: scope }, child)
     }
-
-    const { container, unmount } = await mountDomRoot(e(Wrapper))
+    const wrap = (child: React.ReactElement) => pluginTree(store, port, ctx, e(Wrapper, { child }))
+    const { container, rerender, unmount } = await mountDomRoot(wrap(element))
     await act(async () => { await flushMacrotask(0) })
     return {
       container,
-      setParams: (next) => runBuiltinAction(() => setExternalParams?.(next)),
-      rerender: (next) => runBuiltinAction(() => setExternalElement?.(next)),
+      setParams: (next) => runBuiltinAction(() => scope.setParamsState(next)),
+      rerender: async (next) => {
+        await rerender(wrap(next))
+        await flushMacrotask(0)
+      },
       unmount,
     }
   }
@@ -421,5 +337,5 @@ export function createBuiltinHostHarness(options: {
     }
   }
 
-  return { port, ctx, logs, setConversationSummary, updateConversation, mount, withMount }
+  return { store, port, ctx, logs, publishDoc, setConversationSummary, updateConversation, mount, withMount }
 }

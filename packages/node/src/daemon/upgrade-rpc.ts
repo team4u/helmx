@@ -19,8 +19,10 @@ import {
   UpgradeCommitUnconfirmedError,
   UpgradeCooldownError,
   UpgradeRejectedError,
-  checkNodeUpgrade,
   filterRpcRegistryUrl,
+} from '@helmx/env-io';
+import {
+  checkNodeUpgrade,
   getNodeVersion,
   performNodeUpgrade,
   type PerformNodeUpgradeOptions,

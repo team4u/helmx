@@ -3,26 +3,27 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
 import { useTempDir as makeDir, sanitizedHostEnv, type CleanupRegistrar } from '@helmx/test-kit/node';
-import { readCurrentRelease } from '@helmx/env-io';
+import { readCurrentRelease, readHubPidRecord, writeHubPidRecord } from '@helmx/env-io';
 import { defaultHubUpdateCore } from '@helmx/env-io/hub-payload';
 import { cmdCheck, cmdStart, cmdStop, cmdRestart, cmdUpdate, readLocalHubSnapshot } from '../../src/launcher/commands.js';
-import { readPidRecord, writePidRecord } from '../../src/launcher/records.js';
-import { assertUsageError, captureIo, cleanupPid, commitFixtureRelease, createFakeCore, createFakeRegistry, FAKE_PKG, fixtureTarballPacker, freePort, getJson, spawnAlienProcess, startFakeControlServer, stopStartedFixtureHub, waitUntilDead, writeFakePayload } from './fixtures.js';
+import {
+  assertUsageError, captureIo, cleanupPid, commitFixtureRelease, createFakeCore, createFakeRegistry,
+  FAKE_PKG, fixtureTarballPacker, freePort, getJson, spawnAlienProcess, startFakeControlServer,
+  stopStartedFixtureHub, waitUntilDead, releaseFixture,
+} from './fixtures.js';
 
 const ioWith = (root: string) => captureIo(sanitizedHostEnv({ HELMX_HUB_INSTALL_ROOT: root, HELMX_PAYLOAD_PACKAGE: FAKE_PKG }));
 
 async function installAndStartV1(t: CleanupRegistrar, prefix: string, latest = '1.0.0') {
   const root = makeDir(t, prefix);
-  const dataDir = makeDir(t, `${prefix}data-`);
-  const payloads = new Map<string, string>();
-  const core = createFakeCore({ pkgName: FAKE_PKG, latest, payloads });
+  const install = releaseFixture(t, root, latest, { HELMX_HUB_INSTALL_ROOT: root });
+  const { dataDir, core } = install;
   const port = await freePort();
-  const tarball = await fixtureTarballPacker()(await writeFakePayload({ dir: path.join(root, 'payload-1.0.0'), pkgName: FAKE_PKG, version: '1.0.0' }));
-  const install = ioWith(root);
+  const tarball = await fixtureTarballPacker()(await install.addPayload('1.0.0'));
   assert.equal(await cmdUpdate({ root, io: install.io, core }, { tarball, version: '1.0.0', port, dataDir }), 0);
-  const pidRecord = (await readPidRecord(root))!;
+  const pidRecord = (await readHubPidRecord(root))!;
   t.onTestFinished(() => cleanupPid(pidRecord.pid));
-  return { root, dataDir, payloads, core, port, install, pidRecord };
+  return { ...install, port, pidRecord };
 }
 
 describe('launcher-commands', { concurrent: true }, () => {
@@ -40,7 +41,7 @@ describe('launcher-commands', { concurrent: true }, () => {
 
   it('check with a fake core reports current/latest as JSON and text', async (t) => {
     const root = makeDir(t, 'helmx-launcher-clicheck-');
-    const core = createFakeCore({ pkgName: FAKE_PKG, latest: '2.0.0', payloads: new Map() });
+    const core = createFakeCore('2.0.0');
     const json = ioWith(root);
     assert.equal(await cmdCheck({ root, io: json.io, core }, { json: true }), 0);
     const p = JSON.parse(json.outText()) as { currentVersion: string | null; latestVersion: string; updateAvailable: boolean };
@@ -53,9 +54,9 @@ describe('launcher-commands', { concurrent: true }, () => {
   });
 
   it('local control: install and start, report status, and stop under the platform identity contract', async (t) => {
-    const { root, core, port, install, pidRecord } = await installAndStartV1(t, 'helmx-launcher-clie2e-');
-    assert.match(install.outText(), /updated: \(none\) -> 1\.0\.0/);
-    assert.match(install.outText(), /hub started \(pid \d+/);
+    const { root, core, port, outText, pidRecord } = await installAndStartV1(t, 'helmx-launcher-clie2e-');
+    assert.match(outText(), /updated: \(none\) -> 1\.0\.0/);
+    assert.match(outText(), /hub started \(pid \d+/);
     assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
     const snap = await readLocalHubSnapshot({ root, io: ioWith(root).io });
@@ -73,20 +74,20 @@ describe('launcher-commands', { concurrent: true }, () => {
     const sp = JSON.parse(stop.outText()) as { ok: boolean; wasRunning: boolean; pid?: number; escalated: boolean; cleanedStalePid: boolean };
     assert.deepEqual([sp.ok, sp.wasRunning, sp.escalated, sp.cleanedStalePid, typeof sp.pid], [true, true, false, false, 'number']);
     await waitUntilDead(pidRecord.pid);
-    assert.equal(await readPidRecord(root), null);
+    assert.equal(await readHubPidRecord(root), null);
   });
 
   it('local control: upgrade of a running hub restarts it and stop reports the pid', async (t) => {
     if (process.platform !== 'linux') t.skip('stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)');
-    const { root, dataDir, payloads, core, port, pidRecord } = await installAndStartV1(t, 'helmx-launcher-clie2e-', '1.1.0');
-    payloads.set('1.1.0', await writeFakePayload({ dir: path.join(root, 'payload-1.1.0'), pkgName: FAKE_PKG, version: '1.1.0' }));
+    const { root, dataDir, addPayload, core, port, pidRecord } = await installAndStartV1(t, 'helmx-launcher-clie2e-', '1.1.0');
+    await addPayload('1.1.0');
     assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
 
     const update = ioWith(root);
     assert.equal(await cmdUpdate({ root, io: update.io, core }, { dataDir }), 0);
     assert.match(update.outText(), /1\.0\.0 -> 1\.1\.0/);
     assert.match(update.outText(), /hub restarted/);
-    const updatedPid = (await readPidRecord(root))!;
+    const updatedPid = (await readHubPidRecord(root))!;
     t.onTestFinished(() => cleanupPid(updatedPid.pid));
     await waitUntilDead(pidRecord.pid);
     assert.deepEqual(await getJson(port, '/__version'), { version: '1.1.0' });
@@ -96,23 +97,22 @@ describe('launcher-commands', { concurrent: true }, () => {
     const sp = JSON.parse(stop.outText()) as { wasRunning: boolean; pid?: number; escalated: boolean };
     assert.deepEqual([sp.wasRunning, sp.escalated, sp.pid], [true, false, updatedPid.pid]);
     await waitUntilDead(updatedPid.pid);
-    assert.equal(await readPidRecord(root), null);
+    assert.equal(await readHubPidRecord(root), null);
   });
 
   it('stop prefers the verified control channel when the hub wrote a control record', async (t) => {
     const root = makeDir(t, 'helmx-launcher-chanstop-');
     const dataDir = makeDir(t, 'helmx-launcher-chanstop-data-');
-    const alienPid = spawnAlienProcess();
-    t.onTestFinished(() => cleanupPid(alienPid));
+    const alienPid = spawnAlienProcess(t);
     await startFakeControlServer(t, dataDir, { instanceId: 'd'.repeat(32), pid: alienPid, port: 4_321, onStop: async () => { process.kill(alienPid, 'SIGTERM'); } });
-    await writePidRecord(root, { pid: alienPid, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 4_321, dataDir, startedAt: new Date().toISOString() });
+    await writeHubPidRecord(root, { pid: alienPid, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 4_321, dataDir, startedAt: new Date().toISOString() });
 
     const io = ioWith(root);
     assert.equal(await cmdStop({ root, io: io.io }, { json: true }), 0);
     const p = JSON.parse(io.outText()) as { ok: boolean; wasRunning: boolean; via: string };
     assert.deepEqual([p.ok, p.wasRunning, p.via], [true, true, 'control-channel']);
     await waitUntilDead(alienPid);
-    assert.equal(await readPidRecord(root), null);
+    assert.equal(await readHubPidRecord(root), null);
   });
 
   it('start -d starts detached and restart stops then starts with a fresh pid', async (t) => {
@@ -122,14 +122,14 @@ describe('launcher-commands', { concurrent: true }, () => {
     if (process.platform !== 'linux') {
       await assertUsageError(cmdRestart({ root, io: restart.io, core }, {}), 'hub_identity_unverifiable');
       assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
-      assert.equal((await readPidRecord(root))?.pid, firstPid);
+      assert.equal((await readHubPidRecord(root))?.pid, firstPid);
       cleanupPid(firstPid); await waitUntilDead(firstPid);
       return;
     }
     assert.equal(await cmdRestart({ root, io: restart.io, core }, {}), 0);
     assert.match(restart.outText(), /hub pid \d+ stopped/);
     assert.match(restart.outText(), /hub started \(pid \d+/);
-    const secondPid = (await readPidRecord(root))!.pid;
+    const secondPid = (await readHubPidRecord(root))!.pid;
     assert.notEqual(secondPid, firstPid);
     t.onTestFinished(() => cleanupPid(secondPid));
     await waitUntilDead(firstPid);
@@ -143,25 +143,24 @@ describe('launcher-commands', { concurrent: true }, () => {
 
   it('start -d refuses to adopt a live recorded hub, but settles a dead record and starts', async (t) => {
     const root = makeDir(t, 'helmx-launcher-adopt-');
-    const core = createFakeCore({ pkgName: FAKE_PKG, latest: '1.0.0', payloads: new Map() });
+    const core = createFakeCore('1.0.0');
     const port = await freePort();
     await commitFixtureRelease(root, '1.0.0');
 
-    const alienPid = spawnAlienProcess();
-    t.onTestFinished(() => cleanupPid(alienPid));
+    const alienPid = spawnAlienProcess(t);
     const alienRecord = { pid: alienPid, version: '0.9.0', entryPath: '/nowhere/start.mjs', port, startedAt: new Date().toISOString() };
-    await writePidRecord(root, alienRecord);
+    await writeHubPidRecord(root, alienRecord);
     const refused = ioWith(root);
     await assertUsageError(cmdStart({ root, io: refused.io, core }, { detached: true, json: true, port }), 'start_refuses_existing_hub', new RegExp(`a hub is already running \\(pid ${alienPid}, version 0\\.9\\.0\\)`));
     assert.equal(refused.outText(), '');
     process.kill(alienPid, 0);
-    assert.deepEqual(await readPidRecord(root), alienRecord);
+    assert.deepEqual(await readHubPidRecord(root), alienRecord);
 
     cleanupPid(alienPid); await waitUntilDead(alienPid);
     const started = ioWith(root);
     assert.equal(await cmdStart({ root, io: started.io, core }, { detached: true, port }), 0);
     assert.match(started.outText(), /hub started \(pid \d+/);
-    const record = (await readPidRecord(root))!;
+    const record = (await readHubPidRecord(root))!;
     assert.notEqual(record.pid, alienPid);
     t.onTestFinished(() => cleanupPid(record.pid));
     assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });

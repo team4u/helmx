@@ -8,14 +8,14 @@ import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import type { EnvWatchOpen, NodeEnvRpcFunctions } from '@helmx/protocol'
 import { RemoteExecutionEnv } from '../src/remote-env.js'
-import { connectRawBirpcNode, startFabricHub, startRealDaemon } from './helpers/envfabric-fixtures.js'
+import { connectRawBirpcNode, startFabricHub, startTestHub } from './helpers/envfabric-fixtures.js'
 
 const target = [{ path: '.', recursive: true, exclude: { hidden: true, names: ['ignored'] } }]
 
 test('local and real daemon report filesystem changes, stop and disconnect', async t => {
   const cwd = useTempDir(t, 'helmx-watch-')
-  const hub = await startFabricHub({ t, authenticate: (id, token) => id === 'watcher' && token === 'watcher:secret' })
-  const daemon = await startRealDaemon(t, hub.baseUrl, 'watcher')
+  const hub = await startTestHub(t, 'watcher')
+  const daemon = await hub.startDaemon()
   assert.equal(hub.registry.get('watcher')?.capabilities?.envWatch, true)
   for (const id of ['local', 'watcher']) {
     const env = hub.fabric.execution.envFor(id, cwd)
@@ -40,7 +40,7 @@ test('local and real daemon report filesystem changes, stop and disconnect', asy
 })
 
 test('birpc queues early changes, collapses overflow, validates events and isolates generations', async t => {
-  const hub = await startFabricHub({ t, authenticate: () => true })
+  const hub = await startFabricHub(t, () => true)
   const env = hub.fabric.execution.envFor('peer', '/repo')
   const changes: FileChange[] = []
   const stops: string[] = []

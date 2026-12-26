@@ -3,7 +3,7 @@
  */
 import { strict as assert } from 'node:assert'
 import { afterAll, beforeAll, describe, it, test } from 'vitest'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
@@ -11,13 +11,13 @@ import { PluginHost, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget, startHub } from '@helmx/hub-http'
 import { AccountService } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createWorkflowPlugin } from '../src/workflow.js'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore } from '../src/workflow/runs/index.js'
 import {
   assertRejectsCode, cleanupDir, deferred,
-  MemoryDocStore, MemoryKvStore, MemorySessionDocStore, useTempDir,
+  MemoryDocStore, MemoryKvStore, useTempDir,
 } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, runDetailPath, WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { runAndWait, makeWorkflowServiceHost, runDetailPath, WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { nodeInvocation, repoRoot } from './helpers/plugin-seeder.js'
 import { runCli, workflowCliInvocation } from './helpers/workflow-recovery-harness.js'
 
@@ -26,10 +26,8 @@ const makeServiceHost = () => makeWorkflowServiceHost({ spawnAgent: async () => 
 
 async function runTwoSettledRuns(dataDir: string, kv: WorkflowKvStore<RunHeader>) {
   const service = new WorkflowService({ dataDir, host: makeServiceHost(), kv })
-  const r1 = await service.run({ conversationId: 1, script: `${META('hist-int-1')}return 1` })
-  await service.wait(r1.id)
-  const r2 = await service.run({ conversationId: 1, script: `${META('hist-int-2')}return 2` })
-  await service.wait(r2.id)
+  const r1 = await runAndWait(service, { conversationId: 1, script: `${META('hist-int-1')}return 1` })
+  const r2 = await runAndWait(service, { conversationId: 1, script: `${META('hist-int-2')}return 2` })
   return { service, ids: [r1.id, r2.id] }
 }
 
@@ -63,8 +61,7 @@ describe('WorkflowService listRuns integrity', () => {
 
     const older = await service.run({ conversationId: 1, script: `${META('ord-a')}return await agent("hang-a")` })
     await ready[0]!.promise
-    const settled = await service.run({ conversationId: 1, script: `${META('ord-mid')}return 1` })
-    await service.wait(settled.id)
+    const settled = await runAndWait(service, { conversationId: 1, script: `${META('ord-mid')}return 1` })
     const newer = await service.run({ conversationId: 1, script: `${META('ord-b')}return await agent("hang-b")` })
     await ready[1]!.promise
 
@@ -166,30 +163,26 @@ describe('workflow listRuns failure visibility over HTTP', () => {
   afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
   it('returns 500 workflow_record_corrupt for corrupt KV row and corrupt detail file (404 kept for missing)', async (t) => {
-    const kv1 = new MemoryKvStore()
-    kv1.put('builtin:workflow', 'runs', 'wf_http_bad00001', JSON.stringify({ id: 'wf_http_bad00001', status: 'weird' }))
-    const host1 = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: join(dataDir, 'corrupt-kv'), host: new WorkflowPluginBackendStub(), kv: kv1, deferServices: true, docs: new MemoryDocStore(), sessionDocs: new MemorySessionDocStore() })
-    t.onTestFinished(() => host1.dispose().catch(() => {}))
-    await host1.register(createWorkflowPlugin())
-    const h1 = createHubHandler({ dataDir, auth, events: new NoopEventHub(), plugins: host1 } as unknown as KernelHttpTarget)
-    const r1 = await postAction(h1, 'runs', {})
-    assert.equal(r1.status, 500)
-    assert.equal(((await r1.json()) as { error: { code: string } }).error.code, 'workflow_record_corrupt')
+    const handlerFor = async (fixture: ReturnType<typeof workflowPluginFixture>, deferServices = false) => {
+      const plugins = await fixture.open({ deferServices })
+      return createHubHandler({ dataDir, auth, events: new NoopEventHub(), plugins } as unknown as KernelHttpTarget)
+    }
+    const assertCorrupt = async (response: Response) => {
+      assert.equal(response.status, 500)
+      assert.equal(((await response.json()) as { error: { code: string } }).error.code, 'workflow_record_corrupt')
+    }
+    const badIndex = workflowPluginFixture(t, 'wf-corrupt-kv-')
+    badIndex.kv.put('builtin:workflow', 'runs', 'wf_http_bad00001', JSON.stringify({ id: 'wf_http_bad00001', status: 'weird' }))
+    await assertCorrupt(await postAction(await handlerFor(badIndex, true), 'runs', {}))
 
-    const pluginDir = join(dataDir, 'corrupt-detail')
-    const engineDir = join(pluginDir, 'plugins', 'builtin%3Aworkflow')
-    const kv2 = new MemoryKvStore()
+    const badDetail = workflowPluginFixture(t, 'wf-corrupt-detail-')
+    const engineDir = join(badDetail.dataDir, 'plugins', 'builtin%3Aworkflow')
     const victim = 'wf_http_detail01'
-    kv2.put('builtin:workflow', 'runs', victim, JSON.stringify(makeValidHeader({ id: victim, journalPath: join(engineDir, 'runs', `${victim}.jsonl`) })))
+    badDetail.kv.put('builtin:workflow', 'runs', victim, JSON.stringify(makeValidHeader({ id: victim, journalPath: join(engineDir, 'runs', `${victim}.jsonl`) })))
     mkdirSync(join(engineDir, 'runs'), { recursive: true })
     writeFileSync(runDetailPath(engineDir, victim), '{bad-json', 'utf8')
-    const host2 = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: pluginDir, host: new WorkflowPluginBackendStub(), kv: kv2, docs: new MemoryDocStore(), sessionDocs: new MemorySessionDocStore() })
-    t.onTestFinished(() => host2.dispose().catch(() => {}))
-    await host2.register(createWorkflowPlugin())
-    const h2 = createHubHandler({ dataDir, auth, events: new NoopEventHub(), plugins: host2 } as unknown as KernelHttpTarget)
-    const r2 = await postAction(h2, 'inspect', { runId: victim })
-    assert.equal(r2.status, 500)
-    assert.equal(((await r2.json()) as { error: { code: string } }).error.code, 'workflow_record_corrupt')
+    const h2 = await handlerFor(badDetail)
+    await assertCorrupt(await postAction(h2, 'inspect', { runId: victim }))
     assert.equal((await postAction(h2, 'inspect', { runId: 'wf_nosuchrun0000' })).status, 404)
   })
 })
@@ -205,15 +198,8 @@ test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错�
   const victim = runsList.runs[0]!.id
   await h1.close()
 
-  let detailFile = ''
-  const locate = (dir: string): void => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.name === `${victim}.detail.json`) detailFile = join(dir, e.name)
-      else if (e.isDirectory() && e.name !== 'cli-home') locate(join(dir, e.name))
-    }
-  }
-  locate(dataDir)
-  assert.ok(detailFile !== '')
+  const detailFile = runDetailPath(join(dataDir, 'plugins', 'builtin%3Aworkflow'), victim)
+  assert.ok(existsSync(detailFile))
   writeFileSync(detailFile, '{corrupt', 'utf8')
 
   const h2 = await openWorkflowRuntime({ t, autoStart: true, dataDir })

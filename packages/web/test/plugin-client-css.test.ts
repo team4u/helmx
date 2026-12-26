@@ -5,7 +5,8 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'vitest'
+import { isolatePluginLoader, serveClientModules } from './helpers/plugin-client-serving.js'
+import { beforeEach, describe, test } from 'vitest'
 import React from 'react'
 import { compilePluginClientModule, scopePluginCss } from '@helmx/plugin-build'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -25,28 +26,10 @@ const { CodeBlockRenderer } = await import('../src/conversation/CodeBlockRendere
 const { withStoreRoot } = await import('./helpers/host-store.js')
 
 const e = React.createElement
-const orig = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL }
 
 describe('plugin-client-css', () => {
-  afterEach(() => {
-    globalThis.fetch = orig.fetch; URL.createObjectURL = orig.create; URL.revokeObjectURL = orig.revoke
-    resetPluginClientCache()
-  })
+  beforeEach(isolatePluginLoader)
 
-  let moduleSeq = 0; let nextDataUrl: string | undefined; let nextCode = ''; let nextHash = ''; let objectUrlCalls = 0
-  function installServing(): void {
-    globalThis.fetch = async () => new Response(nextCode, { headers: { 'x-helmx-client-hash': nextHash } })
-    URL.createObjectURL = (() => {
-      objectUrlCalls += 1
-      if (nextDataUrl === undefined) throw new Error('意外的重复 import')
-      const url = nextDataUrl; nextDataUrl = undefined; return url
-    }) as typeof URL.createObjectURL
-    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
-  }
-  function serve(code: string, hash: string): void {
-    nextHash = hash; nextCode = code
-    nextDataUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(`/*helmx-css-${++moduleSeq}*/\n${code}`)}`
-  }
   const cssExport = (css: string) => `export const __helmxClientCss = ${JSON.stringify(css)}\n`
   const PANEL = 'export function Panel() { return "panel" }\n'
   const GATED = 'await new Promise((resolve) => { globalThis.__helmxCssGate = resolve })\n'
@@ -57,18 +40,19 @@ describe('plugin-client-css', () => {
   const assertInvalidated = (pr: Promise<unknown>) => assert.rejects(pr, (err: unknown) => err instanceof PluginClientError && err.code === 'client_module_invalidated')
 
   test('样式装载、并发去重、原位更新/移除、停用回收与缓存失效通知', async () => {
-    installServing()
+    const modules = serveClientModules()
+    const { serve } = modules
     const scopedCss = scopePluginCss('.a { color: red }', 'p')
-    serve(`${cssExport(scopedCss)}${PANEL}`, 'h1'); objectUrlCalls = 0
+    serve(`${cssExport(scopedCss)}${PANEL}`, 'h1')
     const [first, second] = await Promise.all([loadPluginClientModule('p', 'index.tsx'), loadPluginClientModule('p', 'index.tsx')])
-    assert.ok(first.module === second.module && objectUrlCalls === 1 && first.contentHash === 'h1' && first.module.__helmxClientCss === scopedCss)
+    assert.ok(first.module === second.module && modules.imports === 1 && first.contentHash === 'h1' && first.module.__helmxClientCss === scopedCss)
     assert.equal(getCachedClientComponent('p', 'index.tsx', 'Panel'), first.module.Panel)
 
     const style = pluginStyle('p', 'index.tsx')!
     assert.ok(style instanceof HTMLStyleElement && style.isConnected && document.head.contains(style))
     assert.deepEqual([style.getAttribute('data-helmx-plugin-css-plugin'), style.getAttribute('data-helmx-plugin-css-hash'), style.textContent], ['p', 'h1', scopedCss])
     assert.equal((await loadPluginClientModule('p', 'index.tsx')).module, first.module)
-    assert.ok(objectUrlCalls === 1 && pluginStyle('p', 'index.tsx') === style)
+    assert.ok(modules.imports === 1 && pluginStyle('p', 'index.tsx') === style)
 
     serve(`${cssExport('.v2 { color: blue }')}${PANEL}`, 'h2'); await loadPluginClientModule('p', 'index.tsx')
     assert.ok(pluginStyle('p', 'index.tsx') === style && allStyles().length === 1 && style.textContent === '.v2 { color: blue }' && style.getAttribute('data-helmx-plugin-css-hash') === 'h2')
@@ -96,8 +80,9 @@ describe('plugin-client-css', () => {
   })
 
   test('确定性 gate/epoch 隔离、导入报错重试、非法 CSS 契约、requireClientExport 与 seed', async () => {
+    const { serve } = serveClientModules()
     for (const invalidate of [() => evictPluginClientCache('p'), () => resetPluginClientCache()]) {
-      installServing(); serve(`${GATED}${cssExport('.late { color: red }')}${PANEL}`, 'h1')
+      serve(`${GATED}${cssExport('.late { color: red }')}${PANEL}`, 'h1')
       const pending = loadPluginClientModule('p', 'index.tsx')
       const resume = await waitGate(); invalidate(); resume()
       await assertInvalidated(pending)
@@ -105,7 +90,7 @@ describe('plugin-client-css', () => {
       assert.ok(allStyles().length === 0 && getCachedClientComponent('p', 'index.tsx', 'Panel') === undefined)
     }
 
-    installServing(); serve(`${GATED}${cssExport('.old { color: red }')}${PANEL}`, 'h1')
+    serve(`${GATED}${cssExport('.old { color: red }')}${PANEL}`, 'h1')
     const stale = loadPluginClientModule('p', 'index.tsx'); const resumeStale = await waitGate()
     evictPluginClientCache('p'); serve(`${cssExport('.new { color: blue }')}${PANEL}`, 'h2'); await loadPluginClientModule('p', 'index.tsx')
     const fresh = pluginStyle('p', 'index.tsx')!
@@ -176,7 +161,8 @@ describe('plugin-client-css', () => {
     writeFileSync(join(clientRoot, 'index.tsx'), "import './styles.css'\nexport function ChipPanel() { return <div className=\"e2e-chip\" data-testid=\"e2e-plugin-chip\">Plugin</div> }\n")
 
     const compiled = await compilePluginClientModule('e2e:css', clientRoot, 'index.tsx', join(workDir, 'cache'))
-    installServing(); serve(compiled.code, compiled.contentHash); await loadPluginClientModule('e2e:css', 'index.tsx', compiled.contentHash)
+    serveClientModules().serve(compiled.code, compiled.contentHash)
+    await loadPluginClientModule('e2e:css', 'index.tsx', compiled.contentHash)
     const styleEl = pluginStyle('e2e:css', 'index.tsx')!
     assert.ok(/^@layer plugin-ui \{[\s\S]*\}$/.test(styleEl.textContent ?? '') && (styleEl.textContent ?? '').includes(':where([data-plugin-id="e2e:css"]) .e2e-chip'))
     styleEl.textContent = (styleEl.textContent ?? '').replace(/^@layer plugin-ui \{\n?([\s\S]*)\n?\}$/, '$1')

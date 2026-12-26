@@ -1,8 +1,8 @@
 /**
  * 动作发现运行时集成验证（真实 createHelmx + faux provider 最终模型请求断言）。
  */
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
-import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
 import type { ConversationEntry, PluginDefinition } from '@helmx/protocol'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, useTempDir } from '@helmx/test-kit/node'
@@ -10,32 +10,16 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
-import { managementOf, openHubTestEnv, runTurn, type HubTestEnv } from './helpers/hub-test-env.js'
+import { captureTurn, managementOf, openHubTestEnv, runTurn, type HubTestEnv } from './helpers/hub-test-env.js'
 
 let env: HubTestEnv
-const requests: Array<{ toolNames: string[]; sectionsById: Record<string, string | null> }> = []
 beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-action-discovery-' }) })
 afterAll(async () => { await env?.close() })
 
-const capture = (): FauxResponseStep => (ctx) => {
-  const sectionsById: Record<string, string | null> = {}
-  for (const m of ctx.messages as unknown as Array<Record<string, unknown>>) {
-    if (m.role === 'system' && m.sections && typeof m.sections === 'object') Object.assign(sectionsById, m.sections)
-  }
-  requests.push({ toolNames: getCurrentTools(ctx.messages as never).map((t) => t.name), sectionsById })
-  return fauxAssistantMessage('captured')
-}
-const tc = (name: string, input: Record<string, unknown>): FauxResponseStep =>
-  () => fauxAssistantMessage([fauxToolCall(name, input as Record<string, never>)], { stopReason: 'toolUse' })
+const tc = (name: string, input: Record<string, unknown>) => () => fauxToolMsg(name, input)
 const actionsSection = (r: { sectionsById: Record<string, string | null> }) => r.sectionsById['prompt.actions']
 const toolResultTexts = (entries: ConversationEntry[]) =>
   entries.filter((e) => e.kind === 'pi.tool-result').flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>).map((m) => JSON.stringify(m)).join('\n')
-
-async function captureTurn(convId: number, text: string) {
-  requests.length = 0
-  await runTurn(env, convId, text, [capture()])
-  return requests[0]!
-}
 
 test('动作目录生命周期：普通插件启用进目录、XML 转义与紧凑签名、停用清空；磁盘外部插件 rescan/启停同步', async () => {
   const host = env.kernel.plugins
@@ -52,17 +36,17 @@ test('动作目录生命周期：普通插件启用进目录、XML 转义与紧�
   }, { enabled: true })
 
   try {
-    const sec = actionsSection(await captureTurn(conv.id, 'one turn'))!
+    const sec = actionsSection(await captureTurn(env, conv.id, 'one turn'))!
     for (const s of ['<available_actions>', 'demo:plain.greet', '&lt;xml&gt;', '&amp;', 'name: string(required)', 'times: number(optional)', 'config: object(embed set)(describe query)(optional)', 'tags: string[](optional)', 'CLI: helmx demo:plain greet', 'describe: true', 'not via bash']) {
       assert.ok(sec.includes(s), `missing ${s}`)
     }
     assert.ok(!sec.includes('\nsecond row') && !sec.includes('helmx actions list --json'))
 
     await host.disable('demo:plain')
-    const r2 = await captureTurn(conv.id, 'second turn')
+    const r2 = await captureTurn(env, conv.id, 'second turn')
     assert.ok(!(actionsSection(r2) ?? '').includes('demo:plain'))
     for (const [id, text] of Object.entries(r2.sectionsById)) if (id !== 'prompt.actions') assert.ok(!(text ?? '').includes('demo:plain.greet'))
-    assert.ok(!(actionsSection(await captureTurn(conv.id, 'third turn')) ?? '').includes('&lt;xml&gt;'))
+    assert.ok(!(actionsSection(await captureTurn(env, conv.id, 'third turn')) ?? '').includes('&lt;xml&gt;'))
   } finally { await host.disable('demo:plain').catch(() => {}) }
 
   // 磁盘外部插件
@@ -72,12 +56,12 @@ test('动作目录生命周期：普通插件启用进目录、XML 转义与紧�
   writeFileSync(join(extDir, 'index.mjs'), `export default { id: 'external-notice', definePlugin(ctx) { ctx.action({ id: 'send', description: 'disk ext notify', promptGuidelines: ['EXTERNAL_NOTICE_GUIDE guide'], inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false }, outputSchema: { type: 'object', properties: { delivered: { type: 'boolean' } }, required: ['delivered'] }, handler: () => ({ delivered: true }) }) } }`)
   try {
     assert.ok((await managementOf(env.kernel).rescan()).registered.includes('external-notice'))
-    assert.ok(!actionsSection(await captureTurn(conv.id, 'before enable'))?.includes('external-notice'))
+    assert.ok(!actionsSection(await captureTurn(env, conv.id, 'before enable'))?.includes('external-notice'))
     await host.enable('external-notice')
-    const sec = actionsSection(await captureTurn(conv.id, 'after enable'))!
+    const sec = actionsSection(await captureTurn(env, conv.id, 'after enable'))!
     assert.ok(sec.includes('external-notice.send') && sec.includes('EXTERNAL_NOTICE_GUIDE') && sec.includes('CLI: helmx external-notice send'))
     await host.disable('external-notice')
-    const after = await captureTurn(conv.id, 'after disable')
+    const after = await captureTurn(env, conv.id, 'after disable')
     assert.ok(!actionsSection(after)?.includes('external-notice') && !JSON.stringify(after.sectionsById).includes('EXTERNAL_NOTICE_GUIDE'))
   } finally { await host.disable('external-notice').catch(() => {}) }
 })
@@ -95,9 +79,9 @@ test('作用域裁剪与 before_turn 剥离：不匹配会话不进目录不泄�
     },
   }, { enabled: true })
   try {
-    const out = await captureTurn(plainConv.id, 'outside scope')
+    const out = await captureTurn(env, plainConv.id, 'outside scope')
     assert.ok(!(actionsSection(out) ?? '').includes('demo:scoped') && !out.toolNames.some((n) => n.includes('direct_scoped')) && out.toolNames.includes('run_action'))
-    const inside = await captureTurn(alphaConv.id, 'inside scope')
+    const inside = await captureTurn(env, alphaConv.id, 'inside scope')
     assert.ok(actionsSection(inside)?.includes('demo:scoped.plain_scoped') && !actionsSection(inside)!.includes('demo:scoped.direct_scoped') && inside.toolNames.some((n) => n.includes('direct_scoped')))
   } finally { await host.disable('demo:scoped') }
 
@@ -119,12 +103,12 @@ test('作用域裁剪与 before_turn 剥离：不匹配会话不进目录不泄�
   }, { enabled: true })
   try {
     const stripConv = await env.kernel.conversations.createConversation({ title: 'strip-scope' })
-    const stripped = await captureTurn(stripConv.id, 'strip turn')
+    const stripped = await captureTurn(env, stripConv.id, 'strip turn')
     assert.equal(actionsSection(stripped), undefined)
     assert.ok(!stripped.toolNames.includes('run_action') && !stripped.toolNames.some((n) => n.includes('direct_one')) && !Object.values(stripped.sectionsById).join('\n').includes('demo:reach.direct_one'))
 
     await host.disable('demo:stripper')
-    const restored = await captureTurn(stripConv.id, 'restore turn')
+    const restored = await captureTurn(env, stripConv.id, 'restore turn')
     assert.ok(restored.toolNames.includes('run_action') && actionsSection(restored)?.includes('demo:reach.probe') && restored.toolNames.some((n) => n.includes('direct_one')))
   } finally {
     await host.disable('demo:stripper').catch(() => {})
@@ -145,7 +129,7 @@ test('指引单次注入、CLI 覆写/隐藏、元数据重载更新与 describe
     },
   }, { enabled: true })
   try {
-    const req = await captureTurn(conv.id, 'guide turn')
+    const req = await captureTurn(env, conv.id, 'guide turn')
     const sec = actionsSection(req)!
     const directSec = Object.entries(req.sectionsById).filter(([id]) => id.startsWith('prompt.tools.')).map(([, t]) => t ?? '').join('\n')
     assert.ok(directSec.includes('DIRECT_SNIPPET_MARKER') && directSec.includes('DIRECT_GUIDELINE_MARKER') && !directSec.includes('PLAIN_SNIPPET_MARKER'))
@@ -163,10 +147,10 @@ test('指引单次注入、CLI 覆写/隐藏、元数据重载更新与 describe
   })
   await host.register(makeDef(), { enabled: true })
   try {
-    assert.ok(actionsSection(await captureTurn(conv.id, 'before'))!.includes('OLD_DESC_MARKER'))
+    assert.ok(actionsSection(await captureTurn(env, conv.id, 'before'))!.includes('OLD_DESC_MARKER'))
     description = 'NEW_DESC_MARKER'
     await host.disable('demo:refresh'); await host.unregister('demo:refresh'); await host.register(makeDef()); await host.enable('demo:refresh')
-    const refreshed = actionsSection(await captureTurn(conv.id, 'after'))!
+    const refreshed = actionsSection(await captureTurn(env, conv.id, 'after'))!
     assert.ok(refreshed.includes('NEW_DESC_MARKER') && !refreshed.includes('OLD_DESC_MARKER'))
   } finally { await host.disable('demo:refresh').catch(() => {}) }
 
@@ -180,28 +164,28 @@ test('指引单次注入、CLI 覆写/隐藏、元数据重载更新与 describe
     },
   }, { enabled: true })
   try {
-    await runTurn(env, conv.id, 'query schema', [tc('run_action', { actionId: 'demo:describe.nested', describe: true }), capture()])
+    await captureTurn(env, conv.id, 'query schema', [tc('run_action', { actionId: 'demo:describe.nested', describe: true })])
     assert.equal(runs, 0)
     const desc = toolResultTexts((await env.kernel.conversations.getConversationDetail(conv.id)).entries)
     assert.ok(['demo:describe', 'nested', 'payload', 'deep', 'outputSchema'].every((s) => desc.includes(s)))
 
-    await runTurn(env, conv.id, 'exec', [tc('run_action', { actionId: 'demo:describe.nested', input: { payload: { deep: 'x' } } }), capture()])
+    await captureTurn(env, conv.id, 'exec', [tc('run_action', { actionId: 'demo:describe.nested', input: { payload: { deep: 'x' } } })])
     assert.equal(runs, 1)
 
     const scopedConv = await env.kernel.conversations.createConversation({ title: 'describe-scoped' })
-    await runTurn(env, scopedConv.id, 'out scope', [tc('run_action', { actionId: 'demo:describe.alpha_only', describe: true }), capture()])
+    await captureTurn(env, scopedConv.id, 'out scope', [tc('run_action', { actionId: 'demo:describe.alpha_only', describe: true })])
     assert.ok(toolResultTexts((await env.kernel.conversations.getConversationDetail(scopedConv.id)).entries).includes('scope'))
 
     await host.disable('demo:describe')
     const disConv = await env.kernel.conversations.createConversation({ title: 'describe-disabled' })
-    await runTurn(env, disConv.id, 'disabled', [tc('run_action', { actionId: 'demo:describe.nested', describe: true }), capture()])
+    await captureTurn(env, disConv.id, 'disabled', [tc('run_action', { actionId: 'demo:describe.nested', describe: true })])
     assert.ok(toolResultTexts((await env.kernel.conversations.getConversationDetail(disConv.id)).entries).includes('does not declare action'))
   } finally { await host.disable('demo:describe').catch(() => {}) }
 })
 
 test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 与 workflow_steer 静态稳定暴露', async (t) => {
   const conv = await env.kernel.conversations.createConversation({ title: 'worktree-actions-dir' })
-  const req = await captureTurn(conv.id, 'show actions')
+  const req = await captureTurn(env, conv.id, 'show actions')
   assert.equal(actionsSection(req), undefined)
   assert.ok(req.toolNames.includes('cleanup_worktree') && req.toolNames.includes('workflow_steer') && env.kernel.plugins.listTools().some((x) => x.name === 'cleanup_worktree'))
   for (const text of Object.values(req.sectionsById)) {
@@ -209,7 +193,7 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
   }
 
   const guardConv = await env.kernel.conversations.createConversation({ title: 'visibility-guard' })
-  await runTurn(env, guardConv.id, 'probe', [
+  await captureTurn(env, guardConv.id, 'probe', [
     tc('run_action', { actionId: 'builtin:worktree.list_worktrees', input: {} }),
     tc('run_action', { actionId: 'builtin:tiers.list', describe: true }),
     tc('run_action', { actionId: 'builtin:worktree.acquire_worktree', describe: true }),
@@ -217,7 +201,6 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
     tc('run_action', { actionId: 'builtin:worktree.release_worktree_hold', input: { worktreeId: 'local:/x', holdId: 'h' } }),
     tc('run_action', { actionId: 'builtin:tiers.replace', describe: true }),
     tc('run_action', { actionId: 'builtin:tiers.replace', input: { tiers: {} } }),
-    capture(),
   ])
   const resTexts = toolResultTexts((await env.kernel.conversations.getConversationDetail(guardConv.id)).entries)
   assert.ok(resTexts.includes('\\"worktrees\\":[]') && resTexts.includes('\\"pluginId\\": \\"builtin:tiers\\"') && resTexts.includes('\\"id\\": \\"list\\"'))
@@ -230,7 +213,7 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
   const caller = { surface: 'plugin' as const, callerPluginId: 'test:wt-gate' }
   const acquired = (await env.kernel.plugins.invokeAction('builtin:worktree', 'acquire_worktree', { conversationId: wtChild.id, parentConversationId: wtParent.id, hold: { holdId: 'h1', label: 'gate' } }, {}, caller)) as { worktreeId: string }
   try {
-    const activeReq = await captureTurn(wtParent.id, 'active wt')
+    const activeReq = await captureTurn(env, wtParent.id, 'active wt')
     assert.ok(activeReq.toolNames.includes('cleanup_worktree') && actionsSection(activeReq) === undefined)
   } finally {
     await env.kernel.plugins.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: acquired.worktreeId, holdId: 'h1' }, {}, caller)
@@ -240,7 +223,7 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
     }
     await env.kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', PROCESS_SCAN_SUPPORTED ? cleanupInput : { ...cleanupInput, allowUnverifiedUsage: true })
   }
-  assert.ok((await captureTurn(wtParent.id, 'after cleanup')).toolNames.includes('cleanup_worktree'))
+  assert.ok((await captureTurn(env, wtParent.id, 'after cleanup')).toolNames.includes('cleanup_worktree'))
 })
 
 test('卡片校验失败仅返回诊断，成功后从原会话与分叉历史取回同一份长源码', async () => {

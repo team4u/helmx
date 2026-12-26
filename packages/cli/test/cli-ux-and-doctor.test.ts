@@ -7,18 +7,19 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
 import {
-  atomicWriteJson,
-  controlEndpoint,
-  createControlServer,
   writeCurrentRelease,
   writeHubPidRecord,
   type ServiceExec,
+  type ServiceOperationOptions,
 } from '@helmx/env-io'
+import { startFakeControlServer } from './launcher/fixtures.js'
 import type { StdinSource } from '../src/options.js'
 import { resolveCliServiceEntry, runHubServiceAction } from '../src/commands/service.js'
 import {
   assertMatches,
+  captureCommand,
   makeActionManifest,
+  pipedStdin,
   makeCliEnv,
   openMockHubCli,
   openOfflineCli,
@@ -31,7 +32,6 @@ const ttySecretStdin = (secret: string, prompts: string[] = []): StdinSource => 
   readAll: () => Promise.reject(new Error('must not call readAll in TTY mode')),
   readSecret: async (prompt: string) => { prompts.push(prompt); return secret },
 })
-const pipedStdin = (text: string): StdinSource => ({ isTTY: false, readAll: () => Promise.resolve(text) })
 
 test('status offline, resolveCliServiceEntry, and doctor diagnostics', async (t) => {
   const dir = useTempDir(t, 'helmx-status-offline-')
@@ -183,95 +183,64 @@ test('helmx service install/uninstall: detached Hub takeover, linger warnings, o
   await fsp.mkdir(lingerDir, { recursive: true })
   await fsp.writeFile(fakeEntry, '// cli\n')
 
-  const makeCtx = (json: boolean) => {
-    let out = ''
-    let err = ''
-    const env = makeCliEnv('http://127.0.0.1:3202', dataDir)
-    return {
-      get out() { return out },
-      get err() { return err },
-      ctx: {
-        io: { env, out: (s: string) => { out += s }, err: (s: string) => { err += s }, fetchImpl: fetch, stdin: { isTTY: false, readAll: () => Promise.resolve('') } },
-        env, json, args: [], flags: new Map<string, unknown>(), positionals: [], dataDir, cwd: dir,
-        hub: () => Promise.reject(new Error('unexpected hub client call')),
-      },
-    }
+  const env = makeCliEnv('http://127.0.0.1:3202', dataDir)
+  async function service(action: Parameters<typeof runHubServiceAction>[0], serviceOptions: Partial<ServiceOperationOptions>, state?: { alive: boolean }) {
+    const { ctx, read } = captureCommand({ env, json: !!state, dataDir, cwd: dir })
+    const code = await runHubServiceAction(action, ctx, undefined, {
+      serviceEntry: fakeEntry, serviceOptions,
+      ...(state ? { launcherRoot, isAlive: () => state.alive } : action === 'status' ? {} : { launcherRoot: absentRoot }),
+    })
+    assert.equal(code, 0)
+    return read()
   }
   const execDenyLinger: ServiceExec = {
     run: async (cmd, args) => args.includes('is-active') ? { code: 3, stdout: 'inactive', stderr: '' } : cmd === 'loginctl' ? { code: 1, stdout: '', stderr: 'Access denied' } : { code: 0, stdout: '', stderr: '' },
   }
-  const spawnMockDetachedHub = async (instanceId: string, pid: number, launchId: string) => {
-    await fsp.mkdir(launcherRoot, { recursive: true })
-    const endpoint = controlEndpoint(dataDir, instanceId, 'helmx-hub')
-    const state = { alive: true, stops: 0 }
-    const srv = createControlServer({
-      endpoint, instanceId,
-      onStatus: () => ({ pid, state: 'serving', version: '0.5.0' }),
-      onStop: async () => { state.stops += 1; state.alive = false },
-    })
-    await srv.listening
-    t.onTestFinished(() => srv.close())
-    const startedAt = new Date().toISOString()
-    await writeHubPidRecord(launcherRoot, { pid, launchId, version: '0.5.0', entryPath: fakeEntry, port: 3202, dataDir, startedAt })
-    await atomicWriteJson(path.join(dataDir, 'hub-control.json'), { instanceId, endpoint, pid, version: '0.5.0', port: 3202, startedAt }, { mode: 0o600 })
-    return state
-  }
+  const linux = { platform: 'linux', serviceHome: home, execCommand: execDenyLinger } as const
+  const install = { ...linux, nodePath: '/usr/bin/node', lingerDir, lingerUsername: 'alice' }
 
   // 1. Fresh install with disabled linger + absent launcherRoot
-  const fresh = makeCtx(false)
-  assert.equal(await runHubServiceAction('install', fresh.ctx, undefined, {
-    serviceEntry: fakeEntry, launcherRoot: absentRoot,
-    serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, lingerDir, lingerUsername: 'alice', execCommand: execDenyLinger },
-  }), 0)
+  const fresh = await service('install', install)
   assert.equal(await fsp.stat(absentRoot).then(() => true, () => false), false)
-  assertMatches(fresh.out, [/linger:\s+disabled \(service will stop on SSH logout\)/, /\n\nWARNING: systemd user lingering is disabled for alice/])
+  assertMatches(fresh, [/linger:\s+disabled \(service will stop on SSH logout\)/, /\n\nWARNING: systemd user lingering is disabled for alice/])
 
   // 1b. Auto-enabled linger
-  const auto = makeCtx(false)
-  assert.equal(await runHubServiceAction('install', auto.ctx, undefined, {
-    serviceEntry: fakeEntry, launcherRoot: absentRoot,
-    serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, lingerDir, lingerUsername: 'root', execCommand: { run: async (_c, a) => a.includes('is-active') ? { code: 3, stdout: 'inactive', stderr: '' } : { code: 0, stdout: '', stderr: '' } } },
-  }), 0)
-  assert.match(auto.out, /linger:\s+enabled \(auto-enabled\)/)
-  assert.equal(auto.out.includes('WARNING:'), false)
+  const auto = await service('install', {
+    ...install, lingerUsername: 'root',
+    execCommand: { run: async (_c, a) => a.includes('is-active') ? { code: 3, stdout: 'inactive', stderr: '' } : { code: 0, stdout: '', stderr: '' } },
+  })
+  assert.match(auto, /linger:\s+enabled \(auto-enabled\)/)
+  assert.equal(auto.includes('WARNING:'), false)
 
   // 2. Status linger warning
-  const st = makeCtx(false)
-  await runHubServiceAction('status', st.ctx, undefined, {
-    serviceEntry: fakeEntry,
-    serviceOptions: { platform: 'linux', serviceHome: home, lingerDir, lingerUsername: 'alice', execCommand: { run: async () => ({ code: 0, stdout: 'active', stderr: '' }) } },
+  const status = await service('status', {
+    ...linux, lingerDir, lingerUsername: 'alice', execCommand: { run: async () => ({ code: 0, stdout: 'active', stderr: '' }) },
   })
-  assert.match(st.out, /warn:\s+systemd user lingering is disabled for alice/)
+  assert.match(status, /warn:\s+systemd user lingering is disabled for alice/)
 
-  // 3. Install takes over detached Hub
-  const s1 = await spawnMockDetachedHub('a1b2c3d4'.repeat(4), 999_991, 'launch-1')
-  const takeover = makeCtx(true)
-  await runHubServiceAction('install', takeover.ctx, undefined, {
-    serviceEntry: fakeEntry, launcherRoot, isAlive: () => s1.alive,
-    serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, lingerDir, lingerUsername: 'alice', execCommand: execDenyLinger },
-  })
-  assert.deepEqual((({ ok, stoppedPreviousPid }) => ({ ok, stoppedPreviousPid }))(JSON.parse(takeover.out)), { ok: true, stoppedPreviousPid: 999_991 })
-  assert.equal(s1.stops, 1)
-  assert.equal(await fsp.stat(path.join(launcherRoot, 'hub.pid')).then(() => true, () => false), false)
+  // Install takes over a detached Hub and uninstall cleans up an orphan.
+  for (const [action, instanceId, pid, launchId, opts] of [
+    ['install', 'a1b2c3d4'.repeat(4), 999_991, 'launch-1', install],
+    ['uninstall', 'e5f60718'.repeat(4), 999_992, 'launch-2', linux],
+  ] as const) {
+    await fsp.mkdir(launcherRoot, { recursive: true })
+    const state = { alive: true, stops: 0 }
+    const record = { pid, version: '0.5.0', port: 3202, startedAt: new Date().toISOString() }
+    await startFakeControlServer(t, dataDir, {
+      ...record, instanceId, onStop: async () => { state.stops += 1; state.alive = false },
+    })
+    await writeHubPidRecord(launcherRoot, { ...record, launchId, entryPath: fakeEntry, dataDir })
+    const result = JSON.parse(await service(action, opts, state))
+    assert.equal(result.ok, true)
+    assert.equal(result.stoppedPreviousPid, pid)
+    assert.equal(state.stops, 1)
+    assert.equal(await fsp.stat(path.join(launcherRoot, 'hub.pid')).then(() => true, () => false), false)
+  }
 
-  // 4. Uninstall cleans up orphan detached Hub
-  const s2 = await spawnMockDetachedHub('e5f60718'.repeat(4), 999_992, 'launch-2')
-  const uninst = makeCtx(true)
-  await runHubServiceAction('uninstall', uninst.ctx, undefined, {
-    serviceEntry: fakeEntry, launcherRoot, isAlive: () => s2.alive,
-    serviceOptions: { platform: 'linux', serviceHome: home, execCommand: execDenyLinger },
+  // Windows startWarning
+  const win = await service('install', {
+    platform: 'win32', nodePath: 'C:\\Program Files\\nodejs\\node.exe', serviceHome: path.join(dir, 'win-home'),
+    execCommand: { run: async (_c, a) => a.includes('/Query') ? { code: 1, stdout: '', stderr: 'not found' } : a.includes('/Run') ? { code: 1, stdout: '', stderr: 'No interactive logon session.' } : { code: 0, stdout: '', stderr: '' } },
   })
-  assert.equal((JSON.parse(uninst.out) as { stoppedPreviousPid?: number }).stoppedPreviousPid, 999_992)
-  assert.equal(await fsp.stat(path.join(launcherRoot, 'hub.pid')).then(() => true, () => false), false)
-
-  // 5. Windows startWarning
-  const win = makeCtx(false)
-  await runHubServiceAction('install', win.ctx, undefined, {
-    serviceEntry: fakeEntry, launcherRoot: absentRoot,
-    serviceOptions: {
-      platform: 'win32', nodePath: 'C:\\Program Files\\nodejs\\node.exe', serviceHome: path.join(dir, 'win-home'),
-      execCommand: { run: async (_c, a) => a.includes('/Query') ? { code: 1, stdout: '', stderr: 'not found' } : a.includes('/Run') ? { code: 1, stdout: '', stderr: 'No interactive logon session.' } : { code: 0, stdout: '', stderr: '' } },
-    },
-  })
-  assert.match(win.out, /warn:\s+service registered for logon, but immediate start failed/)
+  assert.match(win, /warn:\s+service registered for logon, but immediate start failed/)
 })

@@ -4,7 +4,6 @@
 import { safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
-  dispatchCoreDeps,
   type WorkflowDispatchDeps,
   WorkflowDispatchError,
   executeSubagentDispatch,
@@ -26,17 +25,14 @@ export const SUBAGENT_TOOL_NAME = 'subagent' as const
 export const SUBAGENT_WORKFLOW_TOOL_NAME = 'SubagentWorkflow' as const
 export const WORKFLOW_DISPATCH_TOOL_NAMES: readonly string[] = [SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME]
 
-export interface WorkflowToolDeps extends WorkflowDispatchDeps {}
-
 function toolOutput(value: unknown, backgroundStatus?: string) {
   const blocks = [{ type: 'text' as const, text: safeResultText(value) }]
   if (backgroundStatus === 'running') blocks.push({ type: 'text', text: BACKGROUND_STARTED_INSTRUCTION })
   return blocks
 }
 
-export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToolDeps): void {
-  const coreDeps = dispatchCoreDeps(deps)
-  const { workflows } = coreDeps
+export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDispatchDeps): void {
+  const { workflows } = deps
 
   function failure(kind: 'workflow' | 'subagent', error: unknown, context: PluginToolContext, resolved?: AgentExecutionInfo) {
     if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && context.signal?.aborted) throw error
@@ -73,7 +69,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     async execute(args, context) {
       let resolved: AgentExecutionInfo | undefined
       try {
-        const payload = await executeSubagentDispatch(ctx, coreDeps, args, {
+        const payload = await executeSubagentDispatch(ctx, deps, args, {
           conversationId: context.conversationId,
           callId: context.callId,
           signal: context.signal,
@@ -118,7 +114,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     presentationMetaSchema: workflowPresentationMetaSchema,
     async execute(args, context) {
       try {
-        const payload = await executeWorkflowGraphDispatch(coreDeps, args, context)
+        const payload = await executeWorkflowGraphDispatch(deps, args, context)
         const { summary: run, background } = payload
         return {
           output: toolOutput(background ? payload : run, background ? run.status : undefined),

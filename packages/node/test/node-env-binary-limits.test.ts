@@ -36,6 +36,23 @@ test('binary reader, write/append (base64 & UTF-8), and read enforce 64 MiB tran
   assert.equal((await fs.stat(path.join(dir, 'edge.bin'))).size, LIMIT);
 });
 
+test('conditional binary writes check revision before payload and never replace a conflicting file', async (t) => {
+  const { dir, server } = openEnvRpcServer(t, 'cas-wire-');
+  const file = path.join(dir, 'data.bin');
+  await fs.writeFile(file, '');
+  const request = { path: 'data.bin', encoding: 'base64' as const, content: 'not base64', expectedSha256: 'bad' };
+  assertRpcErr(await server.envWriteFileCas(request), 'invalid', /expectedSha256/);
+  request.expectedSha256 = '0'.repeat(64);
+  assertRpcErr(await server.envWriteFileCas(request), 'invalid', /base64/);
+  request.content = 'AP8=';
+  const conflict = await server.envWriteFileCas(request);
+  assert.ok(conflict.ok && !conflict.value.written && conflict.value.actualSha256);
+  assert.equal((await fs.stat(file)).size, 0);
+  request.expectedSha256 = conflict.value.actualSha256;
+  assert.deepEqual(await server.envWriteFileCas(request), { ok: true, value: { written: true } });
+  assert.deepEqual(await fs.readFile(file), Buffer.from([0, 255]));
+});
+
 test('envReadTextFile enforces 64MiB cap; LRU envs, maxOpenReaders, and readerIdleTtlMs bounds hold', async (t) => {
   const { dir, server } = openEnvRpcServer(t, 'helmx-text-readers-bounds-', {
     maxCachedEnvs: 2,

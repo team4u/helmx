@@ -1,14 +1,13 @@
+import { isHelmxError } from './helpers/errors.js'
 import { beforeAll, afterAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import http from 'node:http'
+import { openNodeGateway, connectProbe } from './helpers/node-fixture.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { WebSocket } from 'ws'
-import { createBirpc } from 'birpc'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import { HelmxError, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
-import { attachNodeWsGateway, createEnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
+import { HelmxError, type NodeRegisterInput } from '@helmx/protocol'
+import { createEnvFabric } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import { createReadTool, createEditTool, createWriteTool, resolveTargetPath, runShell } from '../src/runtime/tools.js'
 import { normalizePathForTarget, targetPlatformForNode } from '../src/runtime/target-platform.js'
@@ -17,8 +16,9 @@ import { testRegistryOf } from '@helmx/envfabric/testing'
 import {
   makeMockToolApi as makeApi,
   makeRecordingFileEnv as makeSharedRecordingFileEnv,
+  makePlatformFabric,
   makeTestToolDeps,
-} from './helpers/runtime-fixture.js'
+} from './helpers/tool-fixture.js'
 
 let rootDir: string
 beforeAll(() => { rootDir = mkdtempSync(join(tmpdir(), 'helmx-target-platform-')) })
@@ -39,22 +39,6 @@ function makeRecordingShellEnv() {
 }
 
 const makeRecordingFileEnv = (files: Map<string, string>) => makeSharedRecordingFileEnv({ files, missingFileInfoAsNotFound: true })
-
-function makePlatformFabric(opts: { platform?: string; hubPlatform?: string; online?: boolean; env?: unknown }): ExecutionTargetPort {
-  const online = opts.online ?? true
-  return {
-    hubPlatform: () => opts.hubPlatform ?? process.platform,
-    envFor: () => opts.env as never,
-    envForTarget: () => opts.env as never,
-    isOnline: () => online,
-    waitForOnline: () => Promise.resolve(online),
-    getNodeHubUrl: () => undefined,
-    nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : opts.platform),
-    openTunnel: () => { throw new Error('unused') },
-    inspectPathUsage: () => { throw new Error('unused') },
-    evictConversation: () => undefined,
-  } as never
-}
 
 const makeDeps = (sub: string, envFabric?: ExecutionTargetPort, nodeIdOf?: (id: number) => string) =>
   makeTestToolDeps(join(rootDir, sub), { envFabric, nodeIdOf })
@@ -197,31 +181,19 @@ describe('NodeManager.resolveExecTarget & live WS EnvFabric.nodePlatformOf', () 
     )
     assert.throws(
       () => makeManager(makePlatformFabric({ platform: undefined, online: false })).resolveExecTarget({ nodeId: 'off-node', cwd: '/mnt/d/proj' }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+      isHelmxError('node_offline', 409),
     )
   })
 
   it('EnvFabric.nodePlatformOf reflects live WS registration and clears on disconnect', async () => {
     const TOKEN = 'fake:secret'
     const fabric = createEnvFabric({ authenticate: (_id, tok) => tok === TOKEN, heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 60_000 })
-    const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as { port: number }).port
-    const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
+    const gateway = await openNodeGateway(testRegistryOf(fabric))
 
-    const registerFakeNode = async (input: NodeRegisterInput): Promise<WebSocket> => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/node?nodeId=${input.nodeId}`)
-      await new Promise<void>((resolve) => ws.once('open', () => resolve()))
-      const rpc = createBirpc<{ register(i: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
-        { onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined },
-        {
-          post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
-          on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* noop */ } }) },
-          serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
-        },
-      )
-      assert.equal((await rpc.register(input)).ok, true)
-      return ws
+    const registerFakeNode = async (input: NodeRegisterInput) => {
+      const connection = await connectProbe(gateway.wsUrl, input.nodeId)
+      assert.equal((await connection.rpc.register(input)).ok, true)
+      return connection
     }
 
     try {
@@ -246,7 +218,6 @@ describe('NodeManager.resolveExecTarget & live WS EnvFabric.nodePlatformOf', () 
       assert.ok(!targetPlatformForNode(fabric.execution, 'fake-win').known)
     } finally {
       await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
       await fabric.dispose()
     }
   })

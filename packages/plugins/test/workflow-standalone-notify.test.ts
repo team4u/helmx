@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import type { WorkflowPreset, WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import {
   buildStandaloneLaunchNotification,
@@ -15,7 +15,7 @@ import {
   standaloneRunViewTarget,
 } from '../src/workflow/standalone-notify.js'
 import { useTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const baseRun = (over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => ({
   id: 'wf_1', name: 'sync-ledger', kind: 'workflow', status: 'running', createdAt: 1_000, updatedAt: 1_000, ...over,
@@ -88,22 +88,18 @@ describe('standalone workflow notifications', () => {
 
   it('fires onRunStarted before onRunSettled and exposes resultPreview on WorkflowPresetLastRun', async (t) => {
     const lifecycleEvents: string[] = []
-    const service = new WorkflowService({
+    const service = openTestService(t, {
       dataDir: useTempDir(t, 'helmx-wf-preset-preview-'),
-      kv: createMemoryKvStore(),
-      presetsKv: createMemoryKvStore<WorkflowPreset>(),
       host: makeWorkflowServiceHost({
         onRunStarted: (s) => { lifecycleEvents.push(`started:${s.id}:${s.status}`) },
         onRunSettled: (s) => { lifecycleEvents.push(`settled:${s.id}:${s.status}`) },
       }),
     })
-    t.onTestFinished(() => service.close())
 
     await service.init()
     await service.save({ script: 'export const meta = { name: "quick-check", description: "Quick check" }\nreturn "Synced 7 items successfully"' })
     await service.savePreset({ id: 'preset_quick', name: 'Quick Check', workflowName: 'quick-check' })
-    const started = await service.run({ preset: 'preset_quick' })
-    await service.wait(started.id)
+    const started = await runAndWait(service, { preset: 'preset_quick' })
 
     const presets = service.listPresets()
     assert.equal(presets.length, 1)
@@ -142,8 +138,7 @@ describe('standalone workflow notifications', () => {
       await service.close()
     })
 
-    const original = await service.run({ script })
-    await service.wait(original.id)
+    const original = await runAndWait(service, { script })
     const request = { resumeFromRunId: original.id, skill: { skillId: 'example', path: 'replay.js' } }
     const first = service.run(request)
     const second = service.run(request)

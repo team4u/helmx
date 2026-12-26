@@ -16,7 +16,7 @@ import {
   TabCount, Tabs, TabsList, TabsTrigger, Tooltip, WORKING_SET_ROW_TRIGGER_SELECTOR,
   WorkingSetActionBar, WorkingSetControlRow, WorkingSetGroupTrigger, WorkingSetList, WorkingSetRow,
   WorkingSetSection, createNavigableItemHandlers, formatShortcutDisplay, isImeComposingEvent,
-  usePersistedState, useScreenSidebarHosted, useScreenTabHost, type HelmxIconName,
+  usePersistedState, useScreenSidebarHosted, useScreenTabHost,
 } from '@helmx/ui'
 import {
   useHostNodes, usePluginClientHost, usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
@@ -25,17 +25,16 @@ import {
 import {
   TERMINAL_COPY, buildChangesSplitTarget, buildTerminalScreenTarget, isPluginActive, parsePersistedCollapsedNodes,
   resolvePresetIcon, type TerminalListItem,
-  type TerminalOverviewStatusFilter, type TerminalPreset,
+  TERMINAL_STATUS_FILTERS, type TerminalOverviewStatusFilter,
 } from './types.ts'
 import {
-  buildTerminalNodeOptions, buildTerminalProjectOptions, collectTerminalProjectKeys, computeTerminalStatusCounts,
-  groupTerminalItems, isTerminalEmphasized, matchesTerminalSearch, parsePersistedTerminalGroupBy,
-  resolveCollapsedTerminalGroupTone, resolveTerminalItemDisplay, resolveTerminalProjectKey,
+  computeTerminalStatusCounts, matchesScope, parsePersistedTerminalGroupBy,
+  resolveCollapsedTerminalGroupTone, statusFilters, terminalFilterOptions, type TerminalCollection,
   type TerminalCreateSeed, type TerminalGroupBy,
 } from './list-model.ts'
 import {
   buildNodeDisplayNames, getTerminalScreenRuntime,
-  type TerminalItemActions, useNowTick, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
+  type TerminalItemActions, useTerminalCollection, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
   useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
@@ -56,12 +55,10 @@ export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   xtermCtors?: XtermAddonConstructors
 }
 
-interface SidebarListProps extends Required<TerminalItemActions> {
-  items: readonly TerminalListItem[]; presets: readonly TerminalPreset[]; activeId: string; isOverviewMode: boolean
-  createDialogOpen: boolean; groupBy: TerminalGroupBy; onGroupByChange: (next: TerminalGroupBy) => void
-  searchQuery: string; onSearchChange: (q: string) => void; nodeNames: ReadonlyMap<string, string>
-  nodeOnlineMap: ReadonlyMap<string, boolean>; collapsedGroups: Readonly<Record<string, boolean>>
-  onToggleGroup: (groupKey: string) => void; onOpenOverview: () => void; onSelectTerminal: (id: string) => void
+interface SidebarListProps extends TerminalCollection, Required<TerminalItemActions> {
+  activeId: string; isOverviewMode: boolean; createDialogOpen: boolean
+  onGroupByChange: (next: TerminalGroupBy) => void; onSearchChange: (q: string) => void
+  onOpenOverview: () => void; onSelectTerminal: (id: string) => void
   onOpenCreate: (seed?: TerminalCreateSeed) => void
 }
 
@@ -71,50 +68,36 @@ function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLEleme
   return interactive !== null && interactive !== rowEl
 }
 
+function terminalGroupOptions(t: ReturnType<typeof usePluginTranslator>) {
+  return [
+    { value: 'status', label: t(TERMINAL_COPY.groupByStatus), icon: 'activity' },
+    { value: 'project', label: t(TERMINAL_COPY.groupByProject), icon: 'folder' },
+    { value: 'node', label: t(TERMINAL_COPY.groupByNode), icon: 'server' },
+  ] as const
+}
+
 function TerminalSidebar(props: SidebarListProps): ReactNode {
   const {
-    items, presets, activeId, isOverviewMode, createDialogOpen, groupBy, onGroupByChange, searchQuery, onSearchChange,
-    nodeNames, nodeOnlineMap, collapsedGroups, onToggleGroup, onOpenOverview, onSelectTerminal, onOpenSplitTerminal,
+    items, activeId, isOverviewMode, createDialogOpen, groupBy, onGroupByChange, searchQuery, onSearchChange,
+    collapsedGroups, onToggleGroup, onOpenOverview, onSelectTerminal, onOpenSplitTerminal,
     onOpenCreate,
   } = props
-  const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const now = useNowTick()
+  const { groups, searchActive, display } = useTerminalCollection(props)
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
   const listContainerRef = useRef<HTMLDivElement | null>(null)
 
-  const presetNameById = useMemo(() => new Map(presets.map((p) => [p.id, p.name])), [presets])
-  const allProjectKeys = useMemo(() => collectTerminalProjectKeys(items), [items])
-  const searchActive = searchQuery.trim() !== ''
   const filterOpen = searchOpen || searchActive
-
-  const filtered = useMemo(
-    () => (searchActive ? items.filter((i) => matchesTerminalSearch(i, searchQuery, nodeNames, presetNameById)) : items),
-    [items, searchActive, searchQuery, nodeNames, presetNameById],
-  )
-  const groups = useMemo(
-    () => groupTerminalItems({ items: filtered, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys }),
-    [filtered, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys],
-  )
-  const visibleItemIds = useMemo(() => {
-    const visible = new Set<string>()
-    for (const g of groups) if (searchActive || collapsedGroups[g.key] !== true) for (const i of g.items) visible.add(i.id)
-    return visible
-  }, [groups, searchActive, collapsedGroups])
-
-  const menus = useTerminalItemMenus(props, 'terminal-sidebar', WORKING_SET_ROW_TRIGGER_SELECTOR, filtered, visibleItemIds)
+  const visibleItems = useMemo(() => groups.flatMap((group) =>
+    searchActive || collapsedGroups[group.key] !== true ? group.items : []), [groups, searchActive, collapsedGroups])
+  const menus = useTerminalItemMenus(props, 'terminal-sidebar', WORKING_SET_ROW_TRIGGER_SELECTOR, visibleItems)
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus({ preventScroll: true }) }, [searchOpen])
 
-  const groupByOptions: ReadonlyArray<{ value: TerminalGroupBy; label: string; icon: HelmxIconName }> = [
-    { value: 'status', label: t(TERMINAL_COPY.groupByStatus), icon: 'activity' },
-    { value: 'project', label: t(TERMINAL_COPY.groupByProject), icon: 'folder' },
-    { value: 'node', label: t(TERMINAL_COPY.groupByNode), icon: 'server' },
-  ]
+  const groupByOptions = terminalGroupOptions(t)
   const currentGroupLabel = groupByOptions.find((o) => o.value === groupBy)?.label ?? t(TERMINAL_COPY.groupByStatus)
-  const localNodeLabel = t(TERMINAL_COPY.localNode)
 
   return (
     <div className="term-sidebar" data-testid="terminal-sidebar">
@@ -223,7 +206,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
               >
                 <WorkingSetList role="list" keyboardNav={false}>
                   {group.items.map((item) => {
-                    const d = resolveTerminalItemDisplay(item, { locale, now, localNodeLabel, nodeNames, presetNameById, allProjectKeys })
+                    const d = display(item)
                     const metaSpan = (key: string, cls: string, text: string, title?: string): ReactNode => (
                       <span key={key} className={`term-sidebar-meta-item ${cls}`} title={title ?? text}>{text}</span>
                     )
@@ -246,7 +229,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
                     return (
                       <WorkingSetRow
                         key={item.id} role="listitem" data-terminal-row-id={item.id} data-sidebar-nav-close="true"
-                        title={item.title} titleTitle={item.title} active={item.id === activeId} quiet={!isTerminalEmphasized(item)}
+                        title={item.title} titleTitle={item.title} active={item.id === activeId} quiet={d.quiet}
                         triggerProps={{ 'data-sidebar-nav-close': 'true', ...buttonHandlers }}
                         status={d.status.tone !== null ? <TerminalStatusLight status={d.status} /> : undefined}
                         actionsProps={{ 'data-sidebar-nav-close': 'false' }}
@@ -375,19 +358,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   useEffect(() => setTitlePopoverOpen(false), [activeTerminalId])
 
-  const nodeOptions = useMemo(() => buildTerminalNodeOptions(terminals, nodeNames, locale), [terminals, nodeNames, locale])
-  const projectOptions = useMemo(() => buildTerminalProjectOptions(terminals, locale), [terminals, locale])
+  const { nodeOptions, projectOptions } = useMemo(() => terminalFilterOptions(terminals, nodeNames, locale), [terminals, nodeNames, locale])
+  useEffect(() => { if (selectedNodeFilter !== 'all' && !nodeOptions.some((o) => o.value === selectedNodeFilter)) setSelectedNodeFilter('all') }, [selectedNodeFilter, nodeOptions])
+  useEffect(() => { if (selectedProjectFilter !== 'all' && !projectOptions.some((o) => o.value === selectedProjectFilter)) setSelectedProjectFilter('all') }, [selectedProjectFilter, projectOptions])
 
-  useEffect(() => { if (selectedNodeFilter !== 'all' && !nodeOptions.some((o) => o.nodeId === selectedNodeFilter)) setSelectedNodeFilter('all') }, [selectedNodeFilter, nodeOptions])
-  useEffect(() => { if (selectedProjectFilter !== 'all' && !projectOptions.some((o) => o.key === selectedProjectFilter)) setSelectedProjectFilter('all') }, [selectedProjectFilter, projectOptions])
-
-  const overviewStatusCounts = useMemo(
-    () => computeTerminalStatusCounts(terminals.filter((i) =>
-      (selectedNodeFilter === 'all' || i.nodeId === selectedNodeFilter) &&
-      (selectedProjectFilter === 'all' || resolveTerminalProjectKey(i) === selectedProjectFilter),
-    )),
-    [terminals, selectedNodeFilter, selectedProjectFilter],
-  )
+  const overviewStatusCounts = useMemo(() => computeTerminalStatusCounts(
+    terminals.filter((item) => matchesScope(item, selectedNodeFilter, selectedProjectFilter)),
+  ), [terminals, selectedNodeFilter, selectedProjectFilter])
 
   const handleSelectTerminal = useCallback((id: string): void => {
     setSidebarPopoverOpen(false)
@@ -444,11 +421,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     onOpenSplitTerminal: handleOpenSplitTerminal, onRequestNewFromTerminal: handleNewFromTerminal,
     onRequestRestart: actions.restart, onRequestRename: actions.startRename, onRequestClose: actions.requestClose,
   }
+  const collection = { items: terminals, presets, nodeNames, nodeOnlineMap }
   const sidebarElement = (
     <TerminalSidebar
-      items={terminals} presets={presets} activeId={activeTerminal?.id ?? ''} isOverviewMode={isOverviewMode}
+      {...collection} activeId={activeTerminal?.id ?? ''} isOverviewMode={isOverviewMode}
       createDialogOpen={createDialogOpen} groupBy={sidebarGroupBy} onGroupByChange={setSidebarGroupBy}
-      searchQuery={sidebarSearchQuery} onSearchChange={setSidebarSearchQuery} nodeNames={nodeNames} nodeOnlineMap={nodeOnlineMap}
+      searchQuery={sidebarSearchQuery} onSearchChange={setSidebarSearchQuery}
       collapsedGroups={sidebarCollapsedGroups} onToggleGroup={(k) => setSidebarCollapsedGroups({ ...sidebarCollapsedGroups, [k]: !sidebarCollapsedGroups[k] })}
       onOpenOverview={handleOpenOverview} onSelectTerminal={handleSelectTerminal} {...itemActions}
       onOpenCreate={(seed) => handleOpenCreateDialog(seed?.nodeId, seed?.cwd)}
@@ -491,14 +469,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     </>
   )
 
-  const statusTabs: ReadonlyArray<{ value: TerminalOverviewStatusFilter; label: string; count: number; show: boolean }> = [
-    { value: 'all', label: t(TERMINAL_COPY.statusFilterAll), count: overviewStatusCounts.all, show: true },
-    { value: 'attention', label: t(TERMINAL_COPY.statusFilterAttention), count: overviewStatusCounts.attention, show: true },
-    { value: 'running', label: t(TERMINAL_COPY.statusFilterRunning), count: overviewStatusCounts.running, show: true },
-    { value: 'unread', label: t(TERMINAL_COPY.statusFilterUnread), count: overviewStatusCounts.unread, show: overviewStatusCounts.unread > 0 || statusFilter === 'unread' },
-    { value: 'idle', label: t(TERMINAL_COPY.statusFilterIdle), count: overviewStatusCounts.idle, show: overviewStatusCounts.idle > 0 || statusFilter === 'idle' },
-    { value: 'exited', label: t(TERMINAL_COPY.statusFilterExited), count: overviewStatusCounts.exited, show: true },
-  ]
+  const statusTabs = statusFilters.filter((value) =>
+    (value !== 'unread' && value !== 'idle') || overviewStatusCounts[value] > 0 || statusFilter === value,
+  )
 
   const overviewToolbar = isOverviewMode ? (
     <ScreenToolbar
@@ -513,9 +486,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     >
       <Tabs variant="segmented" size="sm" value={statusFilter} onValueChange={(next) => setStatusFilter(next as TerminalOverviewStatusFilter)}>
         <TabsList aria-label={t(TERMINAL_COPY.allTerminalsOverview)}>
-          {statusTabs.filter((tab) => tab.show).map((tab) => (
-            <TabsTrigger key={tab.value} value={tab.value} data-testid={`terminal-overview-filter-${tab.value}`}>
-              {tab.label}<TabCount>{tab.count}</TabCount>
+          {statusTabs.map((value) => (
+            <TabsTrigger key={value} value={value} data-testid={`terminal-overview-filter-${value}`}>
+              {t(TERMINAL_STATUS_FILTERS[value])}<TabCount>{overviewStatusCounts[value]}</TabCount>
             </TabsTrigger>
           ))}
         </TabsList>
@@ -524,25 +497,21 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         {projectOptions.length > 0 || selectedProjectFilter !== 'all' ? (
           <Select
             size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.projectFilterLabel)} value={selectedProjectFilter}
-            options={[{ value: 'all', label: t(TERMINAL_COPY.projectFilterAll) }, ...projectOptions.map((o) => ({ value: o.key, label: o.label }))]}
+            options={[{ value: 'all', label: t(TERMINAL_COPY.projectFilterAll) }, ...projectOptions]}
             onChange={(e) => setSelectedProjectFilter(e.target.value || 'all')}
           />
         ) : null}
         {nodeOptions.length >= 2 || selectedNodeFilter !== 'all' ? (
           <Select
             size="sm" className="term-overview-filter-select" aria-label={t(TERMINAL_COPY.nodeFilterLabel)} value={selectedNodeFilter}
-            options={[{ value: 'all', label: t(TERMINAL_COPY.allNodes) }, ...nodeOptions.map((o) => ({ value: o.nodeId, label: o.label }))]}
+            options={[{ value: 'all', label: t(TERMINAL_COPY.allNodes) }, ...nodeOptions]}
             onChange={(e) => setSelectedNodeFilter(e.target.value || 'all')}
           />
         ) : null}
         <Select<TerminalGroupBy>
           size="sm" className="term-overview-filter-select term-overview-group-select" prefixIcon="layers"
           aria-label={t(TERMINAL_COPY.groupByLabel)} value={overviewGroupBy}
-          options={[
-            { value: 'status', label: t(TERMINAL_COPY.groupByStatus) },
-            { value: 'project', label: t(TERMINAL_COPY.groupByProject) },
-            { value: 'node', label: t(TERMINAL_COPY.groupByNode) },
-          ]}
+          options={terminalGroupOptions(t).map(({ value, label }) => ({ value, label }))}
           onChange={(e) => setOverviewGroupBy(e.target.value as TerminalGroupBy)}
         />
       </div>
@@ -609,7 +578,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             </div>
           ) : (
             <TerminalOverviewStage
-              items={terminals} presets={presets} nodeNames={nodeNames} nodeOnlineMap={nodeOnlineMap}
+              {...collection}
               groupBy={overviewGroupBy} collapsedGroups={overviewCollapsedGroups}
               onToggleGroup={(k) => setOverviewCollapsedGroups({ ...overviewCollapsedGroups, [k]: !overviewCollapsedGroups[k] })}
               selectedNodeFilter={selectedNodeFilter} selectedProjectFilter={selectedProjectFilter} onSelectProjectFilter={setSelectedProjectFilter}

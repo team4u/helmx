@@ -1,4 +1,5 @@
 /** PluginProviderOptions (executionMode/location hints/turnTrace/compactionModel gate), disableAutoCompaction, and TurnRequestContext. */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -278,6 +279,6 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     assert.deepEqual(statelessResolutions, [undefined])
 
     await kernel.plugins.disable('test:turn-ctx', { force: true })
-    assert.throws(() => capturedResolve(undefined), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_context_expired' && e.status === 409)
+    assert.throws(() => capturedResolve(undefined), isHelmxError('plugin_context_expired', 409))
   })
 })

@@ -4,12 +4,11 @@ import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import { Screen, ScreenToolbar, SearchBox, SegmentedControl, TabCount, Tabs, TabsContent, TabsList, TabsTrigger } from '../src/index.js'
-import { actClick, actEvent, actKey, actRender, flushMacrotask, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { assertMatchesAll, actClick, actEvent, actKey, actRender, flushMacrotask, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
 
-const assertMatches = (html: string, patterns: readonly RegExp[]) => { for (const re of patterns) assert.match(html, re) }
 const simpleTabs = (props: Record<string, unknown>, triggers: Array<{ value: string; label: string; disabled?: boolean }>, listLabel?: string) =>
   e(Tabs, props as React.ComponentProps<typeof Tabs>,
     e(TabsList, listLabel ? { 'aria-label': listLabel } : null,
@@ -22,21 +21,21 @@ const makeControlledTabs = (items: Array<{ value: string; label: string }>, chan
   }
 
 test('SSR：Tabs 默认下划线、variant="segmented"、variant="pills" 与 SegmentedControl 语义与类名契约', () => {
-  assertMatches(
+  assertMatchesAll(
     renderToString(e(Tabs, { value: 'tab1' },
       e(TabsList, { 'aria-label': 'Main navigation' }, e(TabsTrigger, { value: 'tab1' }, '选项卡一'), e(TabsTrigger, { value: 'tab2' }, '选项卡二')),
       e(TabsContent, { value: 'tab1' }, '内容一'), e(TabsContent, { value: 'tab2' }, '内容二'))),
     [/role="tablist"/, /role="tab"/, /role="tabpanel"/, /class="[^"]*tabs-bar[^"]*"/, /class="[^"]*tab-btn[^"]*tab-btn-active[^"]*"/, /data-state="active"/, /data-state="inactive"/, /aria-selected="true"/, /aria-selected="false"/, /内容一/],
   )
-  assertMatches(
+  assertMatchesAll(
     renderToString(simpleTabs({ value: 'rich', variant: 'segmented' }, [{ value: 'rich', label: 'Rich text' }, { value: 'source', label: '源码' }], 'View mode')),
     [/class="[^"]*segmented-control[^"]*"/, /class="[^"]*segmented-control-btn[^"]*is-active[^"]*"/, /data-state="active"/],
   )
-  assertMatches(
+  assertMatchesAll(
     renderToString(e(SegmentedControl, { value: 'all', 'aria-label': '状态筛选', className: 'provider-filters', items: [{ value: 'all', label: '全部', title: '查看全部供应商' }, { value: 'configured', label: '已配置', disabled: true }, { value: 'unconfigured', label: '待配置' }] })),
     [/class="[^"]*segmented-control[^"]*provider-filters[^"]*"/, /data-state="active"/, /title="查看全部供应商"/, /disabled=""/, /data-disabled=""/],
   )
-  assertMatches(
+  assertMatchesAll(
     renderToString(simpleTabs({ value: 'enabled', variant: 'pills' }, [{ value: 'all', label: 'All' }, { value: 'enabled', label: 'Enabled' }, { value: 'disabled', label: 'Disabled', disabled: true }], 'Filter plugins')),
     [/class="[^"]*helmx-tabs-pills[^"]*"/, /class="[^"]*tabs-pills[^"]*"/, /role="tablist"/, /class="[^"]*tabs-pill[^"]*is-active[^"]*"/, /data-state="active"/, /aria-selected="true"/, /data-disabled=""/],
   )

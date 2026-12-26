@@ -15,18 +15,16 @@ import {
   buildSlashMenuItems, commandActionPluginId, commandHint, commandsForConversation, executePluginSlashAction,
   insertAtCaret, isValidPluginSlash, matchPluginSlash, pluginSlashCommandsFor, removeTokenBeforeCaret, replaceSlashToken,
 } from '../src/lib/commands-model.js'
-import { readComposerText, setComposerSelection, typeComposerText as typeDraft, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { readComposerText, setComposerSelection, typeComposerText as typeDraft } from './helpers/composer-editor-harness.js'
 import { actKey, flushAct } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { deferred, makeConversation } from './helpers/fixtures.js'
-import { withStoreRoot } from './helpers/host-store.js'
-import { makeTestStore, stubStoreActions } from './helpers/store.js'
-
-const { Composer } = await import('../src/conversation/Composer.js')
+import { deferred } from './helpers/fixtures.js'
+import { coderConversation, composerStore, withComposerEditor } from './helpers/composer-app.js'
+import { stubStoreActions } from './helpers/store.js'
 
 const conv = (id: number, tags: string[] = []): ConversationSummary =>
-  makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', tags, cwd: '/tmp', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
+  coderConversation(id, { tags, cwd: '/tmp' })
 const summary = (id: number, status: ConversationSummary['status'] = 'idle'): ConversationSummary => ({ ...conv(id), status })
 const cmd = (pluginId: string, spec: Record<string, unknown>) => ({ pluginId, spec: { id: `cmd-${pluginId}`, title: `命令 ${pluginId}`, ...spec } })
 
@@ -114,8 +112,8 @@ type SpyStore = HelmxExternalStore & { actionCalls: Array<{ pluginId: string; ac
 
 function makeStore(conversation: ConversationSummary, ui: PluginUiContribution[] = []): SpyStore {
   const actionCalls: SpyStore['actionCalls'] = []
-  return Object.assign(makeTestStore({
-    conversations: [conversation], uiContributions: ui, primaryTarget: { kind: 'conversation', conversationId: conversation.id },
+  return Object.assign(composerStore(conversation, {
+    uiContributions: ui,
     actionOverrides: { invokePluginAction: async (pluginId, actionId, input, conversationId) => { actionCalls.push({ pluginId, actionId, input, conversationId }); return { ok: true } } },
   }), { actionCalls })
 }
@@ -132,9 +130,8 @@ async function withComposer(
     if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
     captured.push({ method: String(init?.method ?? 'GET'), path, body: init?.body ? JSON.parse(String(init.body)) : {} })
     return okRef.ok ? jsonOk({ submissionId: 1 }, 202) : jsonOk({ error: { code: 'validation_error', message: '服务端拒绝' } }, 400)
-  }, () => withStoreRoot(store, React.createElement(Composer, { conversation, prefill: null }), async ({ host }) => {
-    await fn({ host, ta: await waitForComposerEditor(host), store, captured, okRef })
-  }))
+  }, () => withComposerEditor(store, conversation, ({ host, initialEditor }) =>
+    fn({ host, ta: initialEditor, store, captured, okRef })))
 }
 
 const pressEnter = (ta: HTMLElement, init?: KeyboardEventInit) => actKey(ta, 'Enter', init)

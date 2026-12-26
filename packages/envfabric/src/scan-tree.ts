@@ -4,7 +4,7 @@
  */
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { scanLocalDirectoryTree, validateScanTreeOptions } from '@helmx/env-io'
+import { scanLocalDirectoryTree, validateScanTreeOptions, withinRpcDeadline } from '@helmx/env-io'
 import {
   HelmxError,
   compileValidator,
@@ -69,28 +69,6 @@ function validateRpcScanTreeResult(nodeId: string, value: unknown): EnvScanTreeR
   return { entries, ...(value.dirs === undefined ? {} : { dirs: value.dirs.map((d) => d.replace(/\\/g, '/')) }), truncated: value.truncated }
 }
 
-function raceWithAbortAndTimeout<T>(promise: Promise<T>, nodeId: string, timeoutMs: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) {
-    promise.catch(() => undefined)
-    return Promise.reject(new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId }))
-  }
-  return new Promise<T>((resolve, reject) => {
-    let settled = false
-    const done = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      fn()
-    }
-    const onAbort = () => done(() => reject(new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId })))
-    const timer = setTimeout(() => done(() => reject(new HelmxError('timeout', `node ${nodeId} envScanTree timed out after ${timeoutMs}ms`, 504, { nodeId }))), timeoutMs)
-    timer.unref?.()
-    signal?.addEventListener('abort', onAbort, { once: true })
-    promise.then((v) => done(() => resolve(v)), (e) => done(() => reject(e)))
-  })
-}
-
 function errorMessageOf(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === 'object' && error !== null) {
@@ -131,13 +109,8 @@ export async function scanNodeTree(
     effectivePath = normalized.path
   }
 
-  const scanOpts = {
-    ...(validated.ignoreDirs === undefined ? {} : { ignoreDirs: validated.ignoreDirs }),
-    ignoreHidden: validated.ignoreHidden,
-    ...(validated.extensions === undefined ? {} : { extensions: validated.extensions }),
-    ...(validated.includeDirs ? { includeDirs: true } : {}),
-    maxEntries: validated.maxEntries,
-  }
+  const { rootPath: _root, includeDirs, ...filters } = validated
+  const scanOpts = includeDirs ? { ...filters, includeDirs } : filters
 
   if (nodeId === 'local') {
     let localTarget = effectivePath
@@ -158,7 +131,10 @@ export async function scanNodeTree(
 
   let rawResult: unknown
   try {
-    rawResult = await raceWithAbortAndTimeout(rpc.envScanTree({ path: effectivePath, ...scanOpts }), nodeId, deps.remoteTimeoutMs ?? REMOTE_SCAN_TREE_TIMEOUT_MS, signal)
+    const timeoutMs = deps.remoteTimeoutMs ?? REMOTE_SCAN_TREE_TIMEOUT_MS
+    rawResult = await withinRpcDeadline(rpc.envScanTree({ path: effectivePath, ...scanOpts }), timeoutMs, () => {
+      throw new HelmxError('timeout', `node ${nodeId} envScanTree timed out after ${timeoutMs}ms`, 504, { nodeId })
+    }, { unref: true, signal, abortError: () => new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId }) })
   } catch (error) {
     if (error instanceof HelmxError && error.code === 'aborted') throw error
     const transportUnavailable = error instanceof NodeTransportClosedError || (rpc as { readonly $closed?: boolean }).$closed === true || !deps.isOnline(nodeId)

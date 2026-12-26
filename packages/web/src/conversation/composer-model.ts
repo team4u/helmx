@@ -1,11 +1,10 @@
-import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
+import { createTemplateSession, type ContextReference, type ConversationStatus, type PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { extractUserMessageText, type EditRequestTarget } from './timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
-import { createTemplateSession } from './template-slots-model.js'
 
 export interface PendingAttachment {
   artifactId: string

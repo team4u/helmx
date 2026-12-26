@@ -5,10 +5,10 @@
  * multi-line & cross-window-boundary redaction, local/remote diff parity, and 64 KiB meta preflight.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { useTempDir } from './helpers.js'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   EDIT_TOOL_RESULT_SCHEMA,
@@ -19,12 +19,10 @@ import {
   validateOrThrow,
   type EditToolResult,
 } from '@helmx/protocol'
-import type { ExecutionTargetPort } from '@helmx/kernel'
 import { computeMultiEditDiff, computeTextEditDiff } from '@helmx/env-io/text-edit-diff'
 import { createEditTool } from '../src/runtime/tools.js'
-import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
-import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { makeMockToolApi, makeTestToolDeps } from './helpers/tool-fixture.js'
+import { SecretStash } from '../src/services/index.js'
+import { makeMockToolApi, makeRemoteEditEnv, makeTestToolDeps, remoteEditFabric } from './helpers/tool-fixture.js'
 
 const idRedact = (s: string) => s
 const numbered = (n: number) => Array.from({ length: n }, (_, i) => `l${i + 1}`).join('\n') + '\n'
@@ -33,30 +31,6 @@ const diffOf = (orig: string, oldT: string, newT: string, redact = idRedact) => 
   return computeMultiEditDiff(orig, orig.slice(0, off) + newT + orig.slice(off + oldT.length), [{ matchOffset: off, replacedLength: oldT.length, insertedLength: newT.length }], redact)
 }
 const checkSchema = (v: unknown): EditToolResult => { validateOrThrow(EDIT_TOOL_RESULT_SCHEMA, v, 'EDIT_TOOL_RESULT_SCHEMA'); return v as EditToolResult }
-
-function makeRemoteEnv(files: Map<string, string>) {
-  return {
-    id: 'remote:test-node',
-    absolutePath: async (p: string) => ({ ok: true as const, value: p }),
-    joinPath: async (parts: string[]) => {
-      const segs: string[] = []
-      for (const s of parts.join('/').split('/')) { if (!s || s === '.') continue; if (s === '..') segs.pop(); else segs.push(s) }
-      return { ok: true as const, value: '/' + segs.join('/') }
-    },
-    canonicalPath: async (p: string) => (files.has(p) ? { ok: true as const, value: p } : { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${p}` } }),
-    readTextFile: async (p: string) => { const c = files.get(p); return c === undefined ? { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${p}` } } : { ok: true as const, value: c } },
-    writeFile: async (p: string, c: string) => { files.set(p, c); return { ok: true as const, value: void 0 } },
-    createDir: async () => ({ ok: true as const, value: void 0 }),
-  }
-}
-const stubFabric = (env: unknown): ExecutionTargetPort => ({
-  envFor: () => env as never, envForTarget: () => env as never, isOnline: () => true, waitForOnline: async () => true,
-  getNodeHubUrl: () => 'http://10.0.0.5:3202', hubPlatform: () => process.platform, nodePlatformOf: () => undefined, evictConversation: () => undefined,
-}) as never
-
-let rootDir: string
-beforeAll(() => { rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-edit-diff-'))) })
-afterAll(() => { rmSync(rootDir, { recursive: true, force: true }) })
 
 describe('computeMultiEditDiff pure function', () => {
   it('line numbers, ±3 context windows, multi-line & pure deletions, CRLF/EOF/empty-line/duplicate-context boundaries', () => {
@@ -209,9 +183,8 @@ describe('computeMultiEditDiff pure function', () => {
 })
 
 describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget preflight', () => {
-  it('keeps sparse edits in a large file and caps rows for a larger batch', async () => {
-    const dir = join(rootDir, 'large-edit')
-    await ensureDataDir(dir)
+  it('keeps sparse edits in a large file and caps rows for a larger batch', async (t) => {
+    const dir = useTempDir(t, 'helmx-edit-diff-large-edit-')
     const tool = createEditTool(await makeTestToolDeps(dir))
     const api = makeMockToolApi(dir)
     const lines = Array.from({ length: 840 }, (_, index) => `line ${index + 1}: ${'x'.repeat(55)}`)
@@ -251,11 +224,10 @@ describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget 
     ])
   })
 
-  it('local literal write ($&), error paths, SecretStash redaction, remote parity, CJK budget, and extreme-path preflight', async () => {
-    const dir = join(rootDir, 'tool-all'); mkdirSync(dir, { recursive: true })
+  it('local literal write ($&), error paths, SecretStash redaction, remote parity, CJK budget, and extreme-path preflight', async (t) => {
+    const dir = useTempDir(t, 'helmx-edit-diff-tool-all-')
     const stash = new SecretStash(); stash.addRedaction('hunter2-super-secret')
-    await ensureDataDir(dir)
-    const deps: HelmxToolDeps = { ...(await makeTestToolDeps(dir)), redact: (t) => stash.redact(t), artifacts: new ArtifactService(dir, new InMemoryArtifactRepository(), stash) }
+    const deps = await makeTestToolDeps(dir, { stash })
     const tool = createEditTool(deps)
 
     // Literal $& write + schema parity on details
@@ -284,7 +256,7 @@ describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget 
     writeFileSync(join(dir, 'same.txt'), content)
     const locRes = checkSchema((await tool.execute({ path: 'same.txt', oldText: 'five', newText: 'FIVE' }, makeMockToolApi(dir), BACKGROUND_CONTEXT)).structuredOutput)
     const files = new Map([['/workspace/same.txt', content], ['/workspace/x.txt', 'a\nb\n']])
-    const remTool = createEditTool({ ...deps, envFabric: stubFabric(makeRemoteEnv(files)), nodeIdOf: () => 'test-node' })
+    const remTool = createEditTool({ ...deps, envFabric: remoteEditFabric(makeRemoteEditEnv(files)), nodeIdOf: () => 'test-node' })
     const remRes = checkSchema((await remTool.execute({ path: 'same.txt', oldText: 'five', newText: 'FIVE' }, makeMockToolApi('/workspace'), BACKGROUND_CONTEXT)).structuredOutput)
     assert.deepEqual(remRes.diff, locRes.diff); assert.equal(remRes.nodeId, 'test-node'); assert.equal(files.get('/workspace/same.txt'), content.replace('five', 'FIVE'))
     assert.equal((await remTool.execute({ path: 'x.txt', oldText: 'zzz', newText: 'y' }, makeMockToolApi('/workspace'), BACKGROUND_CONTEXT)).isError, true)
@@ -308,9 +280,9 @@ describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget 
     const extremePath = `/workspace/${'p'.repeat(65_600)}.txt`
     const exFiles = new Map([[extremePath, 'before\n']])
     let writes = 0
-    const inner = makeRemoteEnv(exFiles)
+    const inner = makeRemoteEditEnv(exFiles)
     const tracked = { ...inner, writeFile: async (p: string, c: string) => { writes++; return inner.writeFile(p, c) } }
-    const exFail = await createEditTool({ ...deps, envFabric: stubFabric(tracked), nodeIdOf: () => 'test-node' }).execute({ path: extremePath, oldText: 'before', newText: 'after' }, makeMockToolApi('/workspace'), BACKGROUND_CONTEXT)
+    const exFail = await createEditTool({ ...deps, envFabric: remoteEditFabric(tracked), nodeIdOf: () => 'test-node' }).execute({ path: extremePath, oldText: 'before', newText: 'after' }, makeMockToolApi('/workspace'), BACKGROUND_CONTEXT)
     assert.equal(exFail.isError, true); assert.equal(writes, 0); assert.equal(exFiles.get(extremePath), 'before\n')
   })
 })

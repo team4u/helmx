@@ -7,7 +7,6 @@ import {
   omitUndefined,
   createEventSnapshotAssembler,
   parseUiPreferencesOrNull,
-  type PublicArtifactMetadata,
   type ConversationLive,
   type ConversationSummary,
   type HelmxEvent,
@@ -33,7 +32,7 @@ import {
   applyTransientLiveDeltaFrame,
   applyTransientLiveFrame,
   extractDocErrorPluginId,
-  isConfigOnlyPluginChange,
+  withoutKeys,
   isPluginSummaryActive,
   omitPluginDocLoadErrors,
   parseResumedConversationLives,
@@ -97,16 +96,6 @@ function observeOptionalEpoch(serverTime: unknown): void {
   if (typeof serverTime === 'number' && Number.isFinite(serverTime) && serverTime > 0) observeServerEpoch(serverTime)
 }
 
-function omitKeys<T>(prev: Record<string, T>, shouldDrop: (key: string) => boolean): Record<string, T> {
-  let changed = false
-  const next: Record<string, T> = {}
-  for (const [k, v] of Object.entries(prev)) {
-    if (shouldDrop(k)) changed = true
-    else next[k] = v
-  }
-  return changed ? next : prev
-}
-
 function syncDeletedConversationNav(
   store: HelmxExternalStore,
   deletedId: number,
@@ -133,6 +122,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const { store, unreadSync } = ctx
   const prevLive = store.getLiveState()
   const prevDetails = prevLive.conversationDetails
+  const prevPlugins = store.getState().pluginById
   const nextConvIds = new Set(snap.conversations.map((c) => c.id))
   const deletedConvs = new Map<number, ConversationSummary>()
   for (const c of prevLive.conversations) if (!nextConvIds.has(c.id)) deletedConvs.set(c.id, c)
@@ -144,19 +134,18 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   reconcilePluginClientCache(snap.plugins)
   reconcileAnchoredStandbyDrafts(snap.conversations)
 
-  const prevPluginById = new Map(prevLive.plugins.map((p) => [p.id, p]))
-  const nextPluginById = new Map(snap.plugins.map((p) => [p.id, p]))
   const stalePluginIds = new Set<string>()
+  const nextPlugins = new Map(snap.plugins.map(p => [p.id, p]))
   for (const prev of prevLive.plugins) {
-    const next = nextPluginById.get(prev.id)
-    const inactive = !next || !isPluginSummaryActive(next)
-    if (inactive || !sameClientHashes(prev.clientHashes, next.clientHashes) || !isPluginSummaryActive(prev)) {
+    const next = nextPlugins.get(prev.id)
+    if (!next || !isPluginSummaryActive(next) || !isPluginSummaryActive(prev) || !sameClientHashes(prev.clientHashes, next.clientHashes)) {
       stalePluginIds.add(prev.id)
     }
-    if (inactive) evictSessionDocSubscriptions(prev.id)
   }
-  for (const next of snap.plugins) {
-    if (!isPluginSummaryActive(next)) { stalePluginIds.add(next.id); evictSessionDocSubscriptions(next.id) }
+  for (const next of snap.plugins) if (!isPluginSummaryActive(next)) stalePluginIds.add(next.id)
+  for (const id of stalePluginIds) {
+    const next = nextPlugins.get(id)
+    if (!next || !isPluginSummaryActive(next)) evictSessionDocSubscriptions(id)
   }
   for (const id of deletedConvs.keys()) {
     evictSessionDocsOfConversation(id)
@@ -165,13 +154,12 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   }
   for (const next of snap.plugins) {
     if (!isPluginSummaryActive(next)) continue
-    const prev = prevPluginById.get(next.id)
-    const becameOrReloaded = !prev || !isPluginSummaryActive(prev) || !sameClientHashes(prev.clientHashes, next.clientHashes)
+    const becameOrReloaded = !prevPlugins.has(next.id) || stalePluginIds.has(next.id)
     restoreSessionDocSubscriptions(next.id, { includePermanentErrors: becameOrReloaded })
   }
 
   store.setLoadErrors((prev) =>
-    omitKeys(prev, (key) => {
+    withoutKeys(prev, Object.keys(prev).filter(key => {
       const docPluginId = extractDocErrorPluginId(key)
       if (docPluginId !== undefined) return stalePluginIds.has(docPluginId)
       if (key.startsWith('conversation:') || key.startsWith('history:') || key.startsWith('artifacts:')) {
@@ -179,7 +167,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
         return Number.isInteger(id) && !nextConvIds.has(id)
       }
       return false
-    }),
+    })),
   )
 
   store.updateLive((state) => applySnapshot(state, snap))
@@ -192,16 +180,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
   store.setKernelBootId(snap.bootId)
 
-  store.setConversationArtifacts((prev) => {
-    let changed = false
-    const next: Record<number, PublicArtifactMetadata[]> = {}
-    for (const [k, list] of Object.entries(prev)) {
-      const numId = Number(k)
-      if (nextConvIds.has(numId)) next[numId] = list
-      else changed = true
-    }
-    return changed ? next : prev
-  })
+  store.setConversationArtifacts(prev => withoutKeys(prev, Object.keys(prev).map(Number).filter(id => !nextConvIds.has(id))))
 
   for (const [id, summary] of deletedConvs) syncDeletedConversationNav(store, id, summary)
   ctx.resetRetry()
@@ -210,7 +189,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const artifactsMap = store.getConversationArtifactsMap()
   for (const id of unreadSync.visibleConversationIds()) {
     const prevDetail = prevDetails[id]
-    const nextSummary = snap.conversations.find((c) => c.id === id)
+    const nextSummary = store.getConversationSummary(id)
     const unchanged =
       prevDetail !== undefined &&
       nextSummary !== undefined &&
@@ -314,7 +293,7 @@ function dispatchFrameSideEffects(
     if (store.getLiveState().plugins.some((p) => p.id === event.doc.pluginId && isPluginSummaryActive(p))) {
       const key = `doc:${event.doc.pluginId}/${event.doc.name}`
       store.requests.clearDocFailure(key)
-      store.setLoadErrors((prev) => omitKeys(prev, (k) => k === key))
+      store.reportLoad(key)
     }
   }
   if (event.type === 'models.changed' || event.type === 'profile.changed' || event.type === 'templates.changed') {
@@ -365,18 +344,12 @@ function dispatchFrameSideEffects(
   if (deletedId !== undefined) {
     unreadSync.unreadClearInFlight.current.delete(deletedId)
     unreadSync.unreadClearedSeq.current.delete(deletedId)
-    const dropKeys = new Set([`conversation:${deletedId}`, `history:${deletedId}`, `artifacts:${deletedId}`])
-    for (const k of dropKeys) store.requests.abortRequestKey(k)
+    const dropKeys = store.requests.abortConversation(deletedId)
     store.requests.artifactsWatermarks.delete(deletedId)
     store.requests.prevVisibleConversationIds.delete(deletedId)
     syncDeletedConversationNav(store, deletedId, deletedSummary)
-    store.setLoadErrors((prev) => omitKeys(prev, (k) => dropKeys.has(k)))
-    store.setConversationArtifacts((prev) => {
-      if (!Object.hasOwn(prev, deletedId)) return prev
-      const next = { ...prev }
-      delete next[deletedId]
-      return next
-    })
+    store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
+    store.setConversationArtifacts(prev => withoutKeys(prev, [deletedId]))
     evictSessionDocsOfConversation(deletedId)
   }
 }
@@ -390,27 +363,15 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
   const { store } = ctx
   const prevLive = store.getLiveState()
   const oldSeq = prevLive.seq
-  const deletedEvent = frame.event.type === 'conversation.deleted' && 'conversationId' in frame.event ? frame.event : undefined
-  const deletedSummary = deletedEvent ? prevLive.conversations.find((c) => c.id === deletedEvent.conversationId) : undefined
-  const upsertEvent = frame.event.type === 'conversation.upsert' && 'conversation' in frame.event ? frame.event : undefined
-  const prevUpserted = upsertEvent ? prevLive.conversations.find((c) => c.id === upsertEvent.conversation.id) : undefined
-  const archivedSummary =
-    upsertEvent && prevUpserted && !isConversationArchived(prevUpserted) && isConversationArchived(upsertEvent.conversation)
-      ? upsertEvent.conversation
-      : undefined
-  const pluginChanged = frame.event.type === 'plugin.changed' && 'plugin' in frame.event ? frame.event : undefined
-  const configOnlyPluginChange =
-    pluginChanged !== undefined &&
-    Array.isArray(pluginChanged.ui) &&
-    isConfigOnlyPluginChange(
-      prevLive.plugins.find((p) => p.id === pluginChanged.plugin.id),
-      prevLive.uiContributions.filter((item) => item.pluginId === pluginChanged.plugin.id),
-      pluginChanged.plugin,
-      pluginChanged.ui,
-    )
+  const { event } = frame
+  const deletedId = event.type === 'conversation.deleted' && 'conversationId' in event ? event.conversationId : undefined
+  const deletedSummary = deletedId === undefined ? undefined : store.getConversationSummary(deletedId)
+  const changed = event.type === 'conversation.upsert' && 'conversation' in event ? event.conversation : undefined
+  const before = changed && store.getConversationSummary(changed.id)
+  const archivedSummary = changed && before && !isConversationArchived(before) && isConversationArchived(changed) ? changed : undefined
 
   store.updateLive((s) => applyEventFrame(s, frame, { pendingDetailIds: store.requests.loadingDetailIds }))
-  const nextSeq = store.getLiveState().seq
+  const { seq: nextSeq, uiContributions } = store.getLiveState()
   if (store.sseCursor && nextSeq > store.sseCursor.seq) store.sseCursor = { bootId: store.sseCursor.bootId, seq: nextSeq }
   if (ctx.streamState.mode === 'resumed' && nextSeq >= ctx.streamState.resumedHeadSeq) {
     if (ctx.streamState.pendingResumedLives !== null) {
@@ -421,7 +382,8 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
     ctx.announceLive()
   }
   if (frame.seq <= oldSeq) return
-  dispatchFrameSideEffects(frame.event, deletedEvent?.conversationId, deletedSummary, archivedSummary, configOnlyPluginChange, ctx)
+  // A plugin.changed frame keeps the contribution array only for a config-only change.
+  dispatchFrameSideEffects(event, deletedId, deletedSummary, archivedSummary, uiContributions === prevLive.uiContributions, ctx)
 }
 
 export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSseEventsOptions): void {

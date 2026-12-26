@@ -15,8 +15,7 @@ const usageKeyOf = (c: ConversationSummary) => JSON.stringify(c.contextUsage ?? 
 
 async function openTracked(t: CleanupRegistrar, prefix: string) {
   const kernel = await openTestRuntime(t, { prefix })
-  const rec = recordUpserts(kernel, 1)
-  t.onTestFinished(rec.stop)
+  const rec = recordUpserts(kernel, 1, t)
   return { kernel, frames: rec.frames }
 }
 
@@ -121,8 +120,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
       assert.equal(late.stateChangeSeq, frozenLast.stateChangeSeq)
     }
 
-    const rec2 = recordUpserts(kernel, 1)
-    t.onTestFinished(rec2.stop)
+    const rec2 = recordUpserts(kernel, 1, t)
     kernel.__faux.setResponses([
       fauxToolMsg('bash', { command: 'sleep 5 && echo done' }),
     ])

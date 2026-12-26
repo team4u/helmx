@@ -11,9 +11,9 @@ import { HelmxError } from '@helmx/protocol'
 import { ModelRegistry } from '../src/runtime/model-registry.js'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, useTempDir } from './helpers.js'
+import { withResource, assertRejectsCode, useTempDir as allocTempDir } from './helpers.js'
 import { assertThinking, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
-import { submitAndWait, createTempDir, openCatalogRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openCatalogRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
 installCleanModelEnv()
@@ -21,7 +21,7 @@ installCleanModelEnv()
 const openTwoModel = (dir: string) => openCatalogRuntime(dir, ['faux-1', 'faux-2'])
 
 async function openFixture(t: TestContext) {
-  const dir = await createTempDir(t, 'helmx-thinking-')
+  const dir = allocTempDir(t, 'helmx-thinking-')
   const kernel = await openTwoModel(dir)
   t.onTestFinished(() => kernel.close().catch(() => {}))
   const chk = (id: number, eff: string, ov?: string) => assertThinking(kernel, id, eff, ov)
@@ -62,8 +62,7 @@ it('global thinking changes keep model, propagate past model override, emit even
   const inherited = await convs.createConversation()
   const modelOv = await convs.createConversation({ model: 'faux/faux-2' })
   const seq = modelOv.stateChangeSeq
-  const upserts = recordUpserts(kernel, modelOv.id)
-  t.onTestFinished(upserts.stop)
+  const upserts = recordUpserts(kernel, modelOv.id, t)
 
   await models.setDefaultModel(undefined, 'high')
   assert.deepEqual([readCfg(dir)['model'], (await models.listModels()).defaultModel], ['faux/faux-1', 'faux/faux-1'])
@@ -131,8 +130,7 @@ it('restarts recompute root/regular inheritance and preserve modelOverride & thi
   const { dir, kernel, convs, models } = await openFixture(t)
   await models.setDefaultModel('faux/faux-1', 'low')
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', model: 'faux/faux-2' })
-  const upserts = recordUpserts(kernel)
-  t.onTestFinished(upserts.stop)
+  const upserts = recordUpserts(kernel, undefined, t)
 
   const [inherited, overridden, cleared, profInh, explicitModel] = [
     await convs.createConversation(),
@@ -158,8 +156,7 @@ it('restarts recompute root/regular inheritance and preserve modelOverride & thi
   await kernel.close()
 
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-2', thinkingLevel: 'medium' }))
-  const r1 = await openTwoModel(dir)
-  try {
+  await withResource(openTwoModel(dir), async (r1) => {
     for (const [id, eff, ov] of [[1, 'max', 'max'], [inherited.id, 'medium'], [overridden.id, 'off', 'off'], [cleared.id, 'medium']] as const) {
       await assertThinking(r1, id, eff, ov)
     }
@@ -169,9 +166,7 @@ it('restarts recompute root/regular inheritance and preserve modelOverride & thi
     )
     await r1.conversations.updateConversation(1, { thinkingLevel: null })
     await r1.services.profiles.save({ id: 'assistant', name: 'assist', thinkingLevel: 'high' })
-  } finally {
-    await r1.close()
-  }
+  })
 
   const r2 = await openTwoModel(dir)
   t.onTestFinished(() => r2.close())
@@ -274,15 +269,12 @@ it('per-model defaults: precedence, persistence, atomic validation, slashed star
   assert.equal('modelThinkingLevels' in readCfg(dir), false)
 
   // Startup loads slashed model IDs; corrupt shapes fail explicitly
-  const dir2 = useTempDir(t, 'helmx-thinking-permodel-')
+  const dir2 = allocTempDir(t, 'helmx-thinking-permodel-')
   writeFileSync(join(dir2, 'config.json'), JSON.stringify({ model: 'faux/faux-1', modelThinkingLevels: { 'faux/faux-1': 'high', 'faux/vendored/nested': 'max' } }))
-  const k2 = await openTwoModel(dir2)
-  try {
+  await withResource(openTwoModel(dir2), async (k2) => {
     await assertThinking(k2, (await k2.conversations.createConversation()).id, 'high')
     await assertThinking(k2, (await k2.conversations.createConversation({ model: 'faux/vendored/nested' })).id, 'max')
-  } finally {
-    await k2.close()
-  }
+  })
   for (const bad of [{ 'faux/faux-1': '' }, { 'no-slash-ref': 'high' }, { 'faux/faux-1': 7 }, ['faux/faux-1']]) {
     writeFileSync(join(dir2, 'config.json'), JSON.stringify({ modelThinkingLevels: bad }))
     await assertRejectsCode(() => openTwoModel(dir2), 'config_corrupt')
@@ -290,7 +282,7 @@ it('per-model defaults: precedence, persistence, atomic validation, slashed star
 })
 
 it('ModelRegistry preserves defaults, emits tier diagnostics, names corrupt fields, and checks disabled models', async (t) => {
-  const dir = useTempDir(t, 'helmx-model-reg-fixes-')
+  const dir = allocTempDir(t, 'helmx-model-reg-fixes-')
   const diagnostics: Array<{ source: string; error?: string }> = []
   let failAlign = false
   const registry = makeRegistry(

@@ -1,5 +1,6 @@
 /** Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`. */
 import { omitUndefined, escapeXml, HelmxError, isJsonObject, type ConversationEntry } from '@helmx/protocol'
+import { textBlocks } from '../conversation-text.js'
 import {
   BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
   BTW_UPSTREAM_CONTEXT_MAX_TURNS, BTW_UPSTREAM_PLAN_MAX_CHARS, BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS,
@@ -38,18 +39,7 @@ export function sliceEntriesAfterBaseline(
 }
 
 function summarizeToolResultContent(content: unknown, redact: (text: string) => string): string | undefined {
-  let raw = ''
-  if (typeof content === 'string') {
-    raw = content
-  } else if (Array.isArray(content)) {
-    const parts: string[] = []
-    for (const block of content) {
-      if (isJsonObject(block) && block['type'] === 'text' && typeof block['text'] === 'string' && block['text'].trim() !== '') {
-        parts.push(block['text'])
-      }
-    }
-    raw = parts.join(' ')
-  }
+  const raw = typeof content === 'string' ? content : textBlocks(content).filter(t => t.trim()).join(' ')
   const collapsed = redact(raw).replace(/\s+/g, ' ').trim()
   return collapsed ? truncateText(collapsed, BTW_MAX_TOOL_SUMMARY_CHARS) : undefined
 }
@@ -69,14 +59,7 @@ function addUsage(acc: BtwUsageSummary, rawUsage: unknown): boolean {
 }
 
 function collectAssistantMsgText(msg: Record<string, unknown>, redact: (text: string) => string): string | undefined {
-  const content = msg['content']
-  if (!Array.isArray(content)) return undefined
-  const texts: string[] = []
-  for (const block of content) {
-    if (isJsonObject(block) && block['type'] === 'text' && typeof block['text'] === 'string' && block['text'] !== '') {
-      texts.push(block['text'])
-    }
-  }
+  const texts = textBlocks(msg['content'])
   return texts.length > 0 ? redact(texts.join('\n')) : undefined
 }
 
@@ -246,14 +229,9 @@ export function buildCrossProfileBtwPrompt(input: CrossProfileBtwPromptInput): s
   const maxPlanChars = input.maxPlanChars ?? BTW_UPSTREAM_PLAN_MAX_CHARS
   const { redact } = input
 
-  let resetIdx = -1
-  for (let i = input.parentEntries.length - 1; i >= 0; i -= 1) {
-    if (input.parentEntries[i]?.kind === 'pi.reset') { resetIdx = i; break }
-  }
-  const activeEntries = resetIdx >= 0 ? input.parentEntries.slice(resetIdx + 1) : input.parentEntries
-
+  const start = input.parentEntries.findLastIndex(entry => entry?.kind === 'pi.reset') + 1
   const neutralLines: string[] = []
-  for (const entry of activeEntries) {
+  for (const entry of input.parentEntries.slice(start)) {
     if (entry.kind === 'helmx.input' && isJsonObject(entry.data)) {
       const rawText = nonEmptyTrimmed(entry.data, 'text')
       if (rawText) neutralLines.push(`${entry.data['origin'] === 'human' ? '[User]' : '[Input]'}: ${redact(rawText)}`)

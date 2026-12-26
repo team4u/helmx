@@ -27,7 +27,6 @@ import {
   type Deferred,
   type WaitForOptions,
 } from '@helmx/test-kit'
-import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { disposeTestStores, makeTestStore, stubStoreActions, type TestStoreOverrides } from './store.js'
 
 export {
@@ -184,11 +183,6 @@ export function makeSnapshot(overrides: Partial<HelmxSnapshot> = {}): HelmxSnaps
 /** 将 `HelmxSnapshot` 序列化为标准 SSE `event: snapshot` 帧文本。 */
 export function makeSnapshotFrame(overrides: Partial<HelmxSnapshot> = {}): string {
   return `event: snapshot\ndata: ${JSON.stringify(makeSnapshot(overrides))}\n\n`
-}
-
-/** 构造真实 `HelmxExternalStore` 测试实例（`makeTestStore` 别名，随 `resetHappyDom` 清理）。 */
-export function makeMockStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
-  return makeTestStore(overrides)
 }
 
 export type SpyHostOverrides = Partial<PluginClientContext>

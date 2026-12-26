@@ -7,7 +7,7 @@ import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { agentJournalKey } from '../src/workflow/dsl/index.js'
 import { META, runAudited } from './helpers/workflow-dsl-harness.js'
-import { makeWorkflowServiceEnv } from './helpers/workflow-plugin-host-harness.js'
+import { runAndWait, makeWorkflowServiceEnv } from './helpers/workflow-plugin-host-harness.js'
 
 describe('workflow agent attachments: worker & host boundary', () => {
   it.each([
@@ -107,17 +107,16 @@ describe('workflow agent attachments: service adapter', () => {
       spawns.push(req)
       req.onResolved?.({ conversationId: 1 + spawns.length })
       return `text:${req.prompt}`
-    }, undefined, undefined, 'wf-att-svc-')
+    }, undefined, { prefix: 'wf-att-svc-' })
 
     // 1) 初调 + resume 透传
-    const s1 = await service.run({
+    const s1 = await runAndWait(service, {
       conversationId: 1,
       script:
         `${META('att-svc-resume')}` +
         'const a = await agent("first", { label: "a", attachments: ["art-1", "art-2"] })\n' +
         'const b = await agent("again", { resume: "a", attachments: ["art-new"] })\nreturn [a, b]',
     })
-    await service.wait(s1.id)
     assert.equal(service.getRun(s1.id).status, 'completed')
     assert.equal(spawns.length, 2)
     assert.deepEqual(spawns[0]!.attachments, ['art-1', 'art-2'])
@@ -125,11 +124,10 @@ describe('workflow agent attachments: service adapter', () => {
     assert.deepEqual(spawns[1]!.attachments, ['art-new'])
 
     // 2) artifact_forbidden 浮现在节点错误（不吞错）
-    const s2 = await service.run({
+    const s2 = await runAndWait(service, {
       conversationId: 1,
       script: `${META('att-svc-deny')}return await agent("p", { attachments: ["foreign"] })`,
     })
-    await service.wait(s2.id)
     const run = service.getRun(s2.id)
     assert.equal(run.status, 'completed')
     const node = run.nodes?.find((n) => n.kind === 'agent')

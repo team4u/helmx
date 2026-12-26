@@ -3,15 +3,14 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { HostModelsSlice } from '@helmx/protocol/browser'
 import type { TiersManagerModel } from '../../plugins/src/tiers/client/useTiersManagerModel.ts'
 import type { StarterTierPreset, TierItemView, TierTemplateView } from '../../plugins/src/tiers/client/models.ts'
 import {
-  clickBuiltinControl as click, createBuiltinModelHarness, importBuiltinClientModule, mountSharedPluginNamespaces,
-  runBuiltinAction as runAndFlush, setBuiltinClientStub, withBuiltinContext as withElement,
+  clickBuiltinControl as click, createBuiltinModelHarness, loadBuiltinExports,
+  runBuiltinAction as runAndFlush, withBuiltinContext as withElement,
 } from './helpers/builtin-clients.js'
 import { buttonByText, ensureHappyDom, mustQuery, queryByText } from './helpers/dom-harness.js'
 import { makeSpyHost } from './helpers/fixtures.js'
@@ -19,19 +18,20 @@ import { makeSpyHost } from './helpers/fixtures.js'
 const e = React.createElement
 ensureHappyDom()
 
-interface LoadedModules {
+const loaded = await loadBuiltinExports<{
   useTiersManagerModel: (props: Record<string, unknown>) => TiersManagerModel
   TiersRoster: (p: Record<string, unknown>) => React.ReactElement
   TierTemplatesRoster: (p: Record<string, unknown>) => React.ReactElement
-}
-
-let loaded: LoadedModules
+}>('builtin:tiers', {
+  useTiersManagerModel: 'useTiersManagerModel.ts',
+  TiersRoster: 'list.tsx',
+  TierTemplatesRoster: 'list.tsx',
+}, true)
 
 const TEST_MODELS = [
   { id: 'faux/fast', provider: 'faux', modelId: 'fast', available: true, thinkingLevels: ['off', 'low', 'high'], disabled: true },
   { id: 'faux/workhorse', provider: 'faux', modelId: 'workhorse', available: true, thinkingLevels: ['off', 'medium', 'high'] },
 ]
-const HOST_MODELS = { models: TEST_MODELS } as unknown as HostModelsSlice
 const STATE_DOC = {
   tiers: {
     coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily coding workhorse' },
@@ -49,31 +49,14 @@ const makeSpyCtx = (failAction?: string) =>
 
 const withModel = createBuiltinModelHarness('main', (props, hosted) =>
   loaded.useTiersManagerModel(hosted ? { ...props } : { screenId: props.screenId, params: props.params }))
-const useDocs = () => setBuiltinClientStub({ docs: { state: STATE_DOC }, hostModels: HOST_MODELS })
+const sample = { docs: { state: STATE_DOC }, models: TEST_MODELS }
 
 describe('tiers-manager-model', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [modelMod, listMod] = await Promise.all([
-      importBuiltinClientModule('builtin:tiers', 'useTiersManagerModel.ts'),
-      importBuiltinClientModule('builtin:tiers', 'list.tsx'),
-    ])
-    assert.deepEqual(Object.keys(modelMod).filter((k) => k !== '__helmxClientCss').sort(), ['useTiersManagerModel'])
-    assert.deepEqual(Object.keys(listMod).filter((k) => k !== '__helmxClientCss').sort(), ['TierTemplatesRoster', 'TiersRoster'])
-    loaded = {
-      useTiersManagerModel: modelMod['useTiersManagerModel'] as LoadedModules['useTiersManagerModel'],
-      TiersRoster: listMod['TiersRoster'] as LoadedModules['TiersRoster'],
-      TierTemplatesRoster: listMod['TierTemplatesRoster'] as LoadedModules['TierTemplatesRoster'],
-    }
-  })
-
   test('model: loading gate, tier synthesis, URL-backed tab & local fallback, search filtering', async () => {
     const ctx = makeSpyCtx()
-    setBuiltinClientStub({ docs: {}, hostModels: undefined })
-    await withModel(ctx, ({ model }) => assert.deepEqual([model.loading, model.hostModels], [true, undefined]))
+    await withModel({ docs: {}, models: undefined }, ctx, ({ model }) => assert.deepEqual([model.loading, model.hostModels], [true, undefined]))
 
-    useDocs()
-    await withModel(ctx, async (h) => {
+    await withModel(sample, ctx, async (h) => {
       assert.deepEqual([h.model.loading, h.model.activeTab, h.model.parsed.activeTemplate, h.model.starterPresets.length], [false, 'templates', 'daily', 5])
       assert.deepEqual(h.model.tierItems.map((i) => [i.id, i.status]), [['coder', 'available'], ['broken', 'unavailable'], ['muted', 'disabled']])
       assert.deepEqual([...h.model.existingIds].sort(), ['broken', 'coder', 'muted'])
@@ -95,7 +78,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual([h.model.filteredItems.length, ctx.actionCalls.length], [0, 0])
     }, { tab: 'templates' })
 
-    await withModel(ctx, async (h) => {
+    await withModel(sample, ctx, async (h) => {
       assert.equal(h.model.activeTab, 'tiers')
       act(() => h.model.setActiveTab('templates'))
       assert.deepEqual(h.patches, [])
@@ -105,8 +88,7 @@ describe('tiers-manager-model', () => {
 
   test('model: create/edit drawers, validation-gated saveTier, presets, remove & staged-state reset', async () => {
     const ctx = makeSpyCtx()
-    useDocs()
-    await withModel(ctx, async (h) => {
+    await withModel(sample, ctx, async (h) => {
       assert.deepEqual([h.model.dialogOpen, h.model.dirty, h.model.formError], [false, false, null])
       const coderPreset = h.model.starterPresets.find((p) => p.id === 'coder')!
       act(() => h.model.openCreateDialog(coderPreset))
@@ -129,7 +111,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual([h.model.dialogOpen, h.model.selectedStarterId], [false, undefined])
     })
 
-    await withModel(ctx, (h) => {
+    await withModel(sample, ctx, (h) => {
       assert.deepEqual([h.model.creating, h.model.draft], [true, { id: '', model: '', thinkingLevel: '', suggestedThinkingLevel: '', description: '' }])
       const arch = h.model.starterPresets.find((p) => p.id === 'architect')!
       act(() => h.model.applyPreset(arch))
@@ -139,7 +121,7 @@ describe('tiers-manager-model', () => {
     }, { create: '1' })
 
     const editCtx = makeSpyCtx()
-    await withModel(editCtx, async (h) => {
+    await withModel(sample, editCtx, async (h) => {
       assert.deepEqual([h.model.creating, h.model.editingId, h.model.editingItem?.status, h.model.dirty, h.model.formError], [false, 'coder', 'available', false, null])
       assert.deepEqual(h.model.draft, { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', suggestedThinkingLevel: '', description: 'Daily coding workhorse' })
       act(() => h.model.patchDraft({ description: 'Daily coding' }))
@@ -150,7 +132,7 @@ describe('tiers-manager-model', () => {
       assert.equal(h.model.dialogOpen, false)
     }, { edit: 'coder' })
 
-    await withModel(editCtx, async (h) => {
+    await withModel(sample, editCtx, async (h) => {
       act(() => h.model.requestDeleteTier(h.model.editingItem!))
       assert.equal(h.model.pendingDeleteTier?.id, 'coder')
       await runAndFlush(() => h.model.confirmDeleteTier())
@@ -158,7 +140,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
     }, { edit: 'coder' })
 
-    await withModel(makeSpyCtx(), async (h) => {
+    await withModel(sample, makeSpyCtx(), async (h) => {
       await runAndFlush(() => h.model.saveTier())
       assert.notEqual(h.model.formError, null)
       act(() => h.model.requestDeleteTier(h.model.tierItems.find((i) => i.id === 'broken')!))
@@ -170,9 +152,8 @@ describe('tiers-manager-model', () => {
 
   test('model: template save / apply / delete, error slot without notice, and Roster components', async () => {
     const failCtx = makeSpyCtx('save_template')
-    useDocs()
     let sourceModel!: TiersManagerModel
-    await withModel(failCtx, async (h) => {
+    await withModel(sample, failCtx, async (h) => {
       sourceModel = h.model
       const tpl = h.model.parsed.templates[0]!
       const broken = h.model.tierItems.find((i) => i.id === 'broken')!
@@ -198,7 +179,7 @@ describe('tiers-manager-model', () => {
     })
 
     const ok = makeSpyCtx()
-    await withModel(ok, async (h) => {
+    await withModel(sample, ok, async (h) => {
       act(() => h.model.openSaveTemplate())
       await runAndFlush(() => h.model.saveTemplate({ id: 'weekly', name: 'Weekly', description: 'd' }))
       assert.deepEqual(ok.actionCalls, [{ actionId: 'save_template', input: { id: 'weekly', name: 'Weekly', description: 'd' } }])
@@ -214,7 +195,7 @@ describe('tiers-manager-model', () => {
     })
 
     const creates: Array<StarterTierPreset | undefined> = []
-    await withElement(ok, e(loaded.TiersRoster, baseRoster({ selectedStarterId: 'coder', onCreate: (p?: StarterTierPreset) => creates.push(p) })), async (host) => {
+    await withElement(sample, ok, e(loaded.TiersRoster, baseRoster({ selectedStarterId: 'coder', onCreate: (p?: StarterTierPreset) => creates.push(p) })), async (host) => {
       assert.match(host.textContent ?? '', /No model tiers yet/)
       const starters = [...host.querySelectorAll<HTMLElement>('[data-starter-tier]')]
       assert.deepEqual(starters.map((r) => r.getAttribute('data-starter-tier')), ['scout', 'coder', 'senior', 'architect', 'reviewer'])
@@ -226,14 +207,14 @@ describe('tiers-manager-model', () => {
     })
 
     let resets = 0
-    await withElement(ok, e(loaded.TiersRoster, baseRoster({ hasItems: true, onResetQuery: () => { resets += 1 } })), async (host) => {
+    await withElement(sample, ok, e(loaded.TiersRoster, baseRoster({ hasItems: true, onResetQuery: () => { resets += 1 } })), async (host) => {
       assert.ok(/No matching tiers/.test(host.textContent ?? '') && host.querySelectorAll('[data-starter-tier]').length === 0)
       await click(buttonByText(host, /^Reset filters$/))
       assert.equal(resets, 1)
     })
 
     const [deletes, edits]: [string[], string[]] = [[], []]
-    await withElement(ok, e(loaded.TiersRoster, baseRoster({ items: filteredItems, hasItems: true, selectedStarterId: 'coder', editingId: 'coder', onEdit: (id: string) => edits.push(id), onRequestDelete: (i: TierItemView) => deletes.push(i.id) })), async (host) => {
+    await withElement(sample, ok, e(loaded.TiersRoster, baseRoster({ items: filteredItems, hasItems: true, selectedStarterId: 'coder', editingId: 'coder', onEdit: (id: string) => edits.push(id), onRequestDelete: (i: TierItemView) => deletes.push(i.id) })), async (host) => {
       assert.ok(host.querySelectorAll('[data-tier-id]').length === 3 && host.querySelectorAll('[data-starter-tier]').length === 0 && host.querySelector('[data-tier-id="coder"].is-selected'))
       assert.deepEqual([...host.querySelectorAll('.helmx-status-light')].map((el) => el.getAttribute('data-tone')), ['done', 'aborted', 'blocked'])
       assert.ok(/Daily coding workhorse/.test(host.textContent ?? '') && /workhorse· high/.test(host.querySelector('[data-tier-id="coder"]')?.textContent ?? '') && /Unavailable/.test(host.querySelector('[data-tier-id="broken"]')?.textContent ?? '') && /Model disabled/.test(host.querySelector('[data-tier-id="muted"]')?.textContent ?? ''))
@@ -242,7 +223,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual([deletes, edits], [['broken'], ['muted']])
     })
 
-    await withElement(ok, e(loaded.TiersRoster, baseRoster({ items: filteredItems, hasItems: true, busy: true, pendingKey: 'remove:coder' })), (host) => {
+    await withElement(sample, ok, e(loaded.TiersRoster, baseRoster({ items: filteredItems, hasItems: true, busy: true, pendingKey: 'remove:coder' })), (host) => {
       for (const c of host.querySelectorAll<HTMLButtonElement>('button.tiers-row-delete-btn')) assert.equal(c.disabled, true)
     })
 
@@ -251,22 +232,22 @@ describe('tiers-manager-model', () => {
       onApply: () => assert.fail('unexpected apply'), onRequestDelete: () => assert.fail('unexpected delete'), onSaveTemplate: () => assert.fail('unexpected save'), ...ov,
     })
     let saves = 0
-    await withElement(ok, e(loaded.TierTemplatesRoster, baseTpl({ onSaveTemplate: () => { saves += 1 } })), (host) =>
+    await withElement(sample, ok, e(loaded.TierTemplatesRoster, baseTpl({ onSaveTemplate: () => { saves += 1 } })), (host) =>
       assert.ok(/No templates yet/.test(host.textContent ?? '') && queryByText(host, /^Save template$/, 'button') === null),
     )
-    await withElement(ok, e(loaded.TierTemplatesRoster, baseTpl({ hasItems: true, onSaveTemplate: () => { saves += 1 } })), async (host) => {
+    await withElement(sample, ok, e(loaded.TierTemplatesRoster, baseTpl({ hasItems: true, onSaveTemplate: () => { saves += 1 } })), async (host) => {
       await click(buttonByText(host, /^Save template$/))
       assert.equal(saves, 1)
     })
     const [applies, tplDeletes]: [string[], string[]] = [[], []]
-    await withElement(ok, e(loaded.TierTemplatesRoster, baseTpl({ templates, activeTemplate: 'daily', hasItems: true, onApply: (t: TierTemplateView) => applies.push(t.id), onRequestDelete: (t: TierTemplateView) => tplDeletes.push(t.id) })), async (host) => {
+    await withElement(sample, ok, e(loaded.TierTemplatesRoster, baseTpl({ templates, activeTemplate: 'daily', hasItems: true, onApply: (t: TierTemplateView) => applies.push(t.id), onRequestDelete: (t: TierTemplateView) => tplDeletes.push(t.id) })), async (host) => {
       const row = mustQuery(host, '[data-template-id="daily"]')
       assert.ok(/Active/.test(row.textContent ?? '') && /tier\/coder → workhorse · high/.test(row.textContent ?? '') && /Weekday setup/.test(row.textContent ?? '') && !host.querySelector('[data-template-id="daily"].helmx-list-row-interactive'))
       await click(buttonByText(row, /^Apply$/))
       await click(buttonByText(row, /^Delete$/))
       assert.deepEqual([applies, tplDeletes], [['daily'], ['daily']])
     })
-    await withElement(ok, e(loaded.TierTemplatesRoster, baseTpl({ templates, hasItems: true, busy: true, pendingKey: 'apply-tpl:daily' })), (host) => {
+    await withElement(sample, ok, e(loaded.TierTemplatesRoster, baseTpl({ templates, hasItems: true, busy: true, pendingKey: 'apply-tpl:daily' })), (host) => {
       const row = mustQuery(host, '[data-template-id="daily"]')
       assert.ok(buttonByText(row, /^Apply$/).disabled && buttonByText(row, /^Delete$/).disabled)
     })

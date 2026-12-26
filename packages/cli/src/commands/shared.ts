@@ -1,23 +1,19 @@
 /**
  * Shared foundation for static core commands: CommandSpec/CommandContext contracts and cross-domain helpers.
  */
-import { checkSchema, type JsonSchema } from '@helmx/protocol'
+import { checkSchema, isAbsoluteTargetPath, type JsonSchema } from '@helmx/protocol'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
-import { booleanPositionalHint, flagValue, type FlagSpec } from '../args.js'
+import { booleanPositionalHint, flagValue, type FlagSpec, type ParsedArgs } from '../args.js'
 import { CliError } from '../errors.js'
 import type { HubClient } from '../hub-client.js'
 import type { Io } from '../options.js'
 import { printText, printValue } from '../output.js'
 
-export interface CommandContext {
+export interface CommandContext extends ParsedArgs {
   io: Io
   env: NodeJS.ProcessEnv
   json: boolean
-  args: string[]
-  flags: Map<string, unknown>
-  positionals: string[]
-  doubleDashIndex?: number
   dataDir: string
   cwd: string
   hub(): Promise<HubClient>
@@ -126,10 +122,6 @@ export function assertArrayResponse(value: unknown, message: string): void {
   if (!Array.isArray(value)) throw new CliError(message, 'invalid_response')
 }
 
-export function defineSafeProperty(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
-}
-
 export function parseStringListFlag(
   raw: unknown,
   flagName: string,
@@ -195,37 +187,47 @@ export function parseKeyValues(rawItems: readonly string[], flagName: string): R
           : /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))
             ? Number(raw)
             : raw
-    defineSafeProperty(out, item.slice(0, eq), val)
+    out[item.slice(0, eq)] = val
   }
   return out
 }
 
-export function expandHome(raw: string, env: NodeJS.ProcessEnv): string {
+function expandHome(raw: string, env: NodeJS.ProcessEnv): string {
   const home = env['HOME'] ?? env['USERPROFILE']
   if (raw === '~') return home ?? raw
   if ((raw.startsWith('~/') || raw.startsWith('~\\')) && home !== undefined) return path.join(home, raw.slice(2))
   return raw
 }
 
-export async function readLocalTextFile(flagName: string, rawPath: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+const isPathLike = (raw: string): boolean =>
+  raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('.\\') || raw.startsWith('..\\') ||
+  raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') || isAbsoluteTargetPath(raw)
+
+/** Only a bare, missing positional can be interpreted as a literal value. */
+export function readLocalTextFile(ctx: CommandContext, name: string, raw: string): Promise<string>
+export function readLocalTextFile(ctx: CommandContext, name: string, raw: string, positional: true): Promise<string | undefined>
+export async function readLocalTextFile(ctx: CommandContext, name: string, raw: string, positional = false): Promise<string | undefined> {
   const fsp = await import('node:fs/promises')
-  const target = path.resolve(cwd, expandHome(rawPath, env))
+  const target = path.resolve(ctx.cwd, expandHome(raw, ctx.env))
+  const label = positional ? `positional argument <${name}>` : `--${name}`
+  const kind = positional ? 'positional' : 'flag'
   let stat: Awaited<ReturnType<typeof fsp.stat>>
   try {
     stat = await fsp.stat(target)
   } catch (err) {
     if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new CliError(`--${flagName} file not found: ${rawPath}`, 'flag_file_not_found')
+      if (positional && !isPathLike(raw)) return undefined
+      throw new CliError(`${label} ${positional ? 'points to a missing path' : 'file not found'}: ${raw}`, `${kind}_file_not_found`)
     }
-    throw new CliError(`--${flagName} failed to stat ${rawPath}: ${errMessage(err)}`, 'flag_file_unreadable')
+    throw new CliError(`${label} failed to ${positional ? 'read' : 'stat'} ${raw}: ${errMessage(err)}`, `${kind}_file_unreadable`)
   }
   if (!stat.isFile()) {
-    throw new CliError(`--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`, 'flag_not_a_file')
+    throw new CliError(`${label} does not point to a regular file (${raw}${stat.isDirectory() ? ', is a directory' : ''})`, `${kind}_not_a_file`)
   }
   try {
     return await fsp.readFile(target, 'utf-8')
   } catch (err) {
-    throw new CliError(`--${flagName} failed to read file ${rawPath}: ${errMessage(err)}`, 'flag_file_unreadable')
+    throw new CliError(`${label} failed to read file ${raw}: ${errMessage(err)}`, `${kind}_file_unreadable`)
   }
 }
 
@@ -235,7 +237,7 @@ export async function readJsonFileOrStdin(flagName: string, rawPath: string, ctx
     if (ctx.io.stdin.isTTY) throw new CliError(`--${flagName} - requires piped stdin (stdin is a TTY)`, 'missing_stdin')
     rawText = await ctx.io.stdin.readAll()
   } else {
-    rawText = await readLocalTextFile(flagName, rawPath, ctx.cwd, ctx.env)
+    rawText = await readLocalTextFile(ctx, flagName, rawPath)
   }
   try {
     return JSON.parse(rawText) as unknown
@@ -272,25 +274,15 @@ export function validateEnum(raw: unknown, values: readonly string[], flagName: 
   return raw
 }
 
-export function resolveCallerPath(ctx: CommandContext, requested: string): { resolvedPath: string; sessionCwd?: string } {
-  const resolvedPath = path.resolve(ctx.cwd, requested)
+export function resolveCallerPath(ctx: CommandContext, requestedPath: string) {
+  const resolvedPath = path.resolve(ctx.cwd, requestedPath)
   const managed = ctx.env['HELMX_ENV'] === '1' ? ctx.env['HELMX_CWD'] : undefined
-  return { resolvedPath, sessionCwd: managed && managed !== ctx.cwd ? managed : undefined }
+  const sessionCwd = managed && managed !== ctx.cwd ? managed : undefined
+  const details = { requestedPath, resolvedPath, cliCwd: ctx.cwd, ...(sessionCwd ? { sessionCwd } : {}) }
+  const diag = `\n  requested path=${requestedPath}\n  resolved path=${resolvedPath}\n  CLI cwd=${ctx.cwd}` +
+    (sessionCwd ? `\n  conversation cwd (HELMX_CWD)=${sessionCwd} (directory difference is normal when cd'ing; relative paths still resolve against CLI cwd)` : '')
+  return { resolvedPath, details, diag }
 }
-
-export const pathDetails = (requested: string, resolvedPath: string, ctx: CommandContext, sessionCwd?: string): Record<string, string> => ({
-  requestedPath: requested,
-  resolvedPath,
-  cliCwd: ctx.cwd,
-  ...(sessionCwd !== undefined ? { sessionCwd } : {}),
-})
-
-export const pathDiagLines = (requested: string, resolvedPath: string, ctx: CommandContext, sessionCwd?: string): string =>
-  `\n  requested path=${requested}\n  resolved path=${resolvedPath}\n  CLI cwd=${ctx.cwd}${
-    sessionCwd !== undefined
-      ? `\n  conversation cwd (HELMX_CWD)=${sessionCwd} (directory difference is normal when cd'ing; relative paths still resolve against CLI cwd)`
-      : ''
-  }`
 
 const WRITE_ERRNO_HINTS: Readonly<Record<string, string>> = {
   EEXIST: ' (parent path exists and is not a directory)',
@@ -305,9 +297,7 @@ const WRITE_ERRNO_HINTS: Readonly<Record<string, string>> = {
 async function writeDownloadedOutput(ctx: CommandContext, response: Response, output: string, what: string): Promise<void> {
   const fsp = await import('node:fs/promises')
   const { randomUUID } = await import('node:crypto')
-  const { resolvedPath, sessionCwd } = resolveCallerPath(ctx, output)
-  const diag = pathDiagLines(output, resolvedPath, ctx, sessionCwd)
-  const details = pathDetails(output, resolvedPath, ctx, sessionCwd)
+  const { resolvedPath, diag, details } = resolveCallerPath(ctx, output)
   const writeFailure = (err: unknown): CliError => {
     const code = err && typeof err === 'object' ? (err as NodeJS.ErrnoException).code : undefined
     return new CliError(`failed to write ${what} file (${errMessage(err)})${code ? (WRITE_ERRNO_HINTS[code] ?? '') : ''}${diag}`, 'write_failed', 1, details)

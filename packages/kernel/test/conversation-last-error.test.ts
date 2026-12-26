@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { withResource, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
 import { apiCall } from './helpers/http-api.js'
 import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
@@ -26,8 +26,7 @@ const sdkModel = async (k: TestRuntime, cid: number) => {
 
 async function openTracked(t: CleanupRegistrar, prefix: string) {
   const k = await openTestRuntime(t, { prefix })
-  const rec = recordUpserts(k, 1)
-  t.onTestFinished(rec.stop)
+  const rec = recordUpserts(k, 1, t)
   return { k, upserts: rec.frames }
 }
 
@@ -66,13 +65,10 @@ test('lastError passes through to summary & upsert, updates on changed error, cl
 
 test('failure durability & clearError: persists across restart, toggles false/true, and new failure reports', async (t) => {
   const dir = useTempDir(t, 'helmx-last-error-restart-')
-  const k1 = await openRuntime(dir)
-  try {
+  await withResource(openRuntime(dir), async (k1) => {
     await failTurn(k1, 1, 'before restart', 'upstream authentication failed')
     assert.ok(k1.conversations.getConversation(1).lastError?.includes('upstream authentication failed'))
-  } finally {
-    await k1.close()
-  }
+  })
 
   // Survives restart before acknowledgement.
   const k2 = await openRuntime(dir)
@@ -120,8 +116,7 @@ test('failure durability & clearError: persists across restart, toggles false/tr
 
 test('clearError no-op bumps seq without masking next failure; display flags preserve runtimeModelOverride; CAS enforces expectedStateSeq', async (t) => {
   const k = await openTestRuntime(t, { fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] }, prefix: 'helmx-last-error-cas-' })
-  const rec = recordUpserts(k, 1)
-  t.onTestFinished(rec.stop)
+  const rec = recordUpserts(k, 1, t)
 
   // No-op clearError on clean conversation.
   const before = k.conversations.getConversation(1)

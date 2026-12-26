@@ -284,31 +284,29 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     }
   }
 
-  const commitFileWrite = async (r: ResolvedRoot, absPath: string, normRel: string, data: string | Uint8Array, size: number): Promise<ScopedFsWriteResult> => {
-    unwrap(await r.env.writeFile(absPath, data, r.ctx), normRel)
-    return readWriteResult(r, absPath, data, size)
-  }
-
-  const readWriteResult = async (r: ResolvedRoot, absPath: string, data: string | Uint8Array, size: number): Promise<ScopedFsWriteResult> => {
-    const afterInfo = await r.env.fileInfo(absPath, r.ctx)
-    return { size, mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(), sha256: sha256Digest(data) }
-  }
-
   const createWriteConflict = (normRel: string, expectedSha256: string, reason: string, actualSha256: string | null) => new HelmxError(
     'conflict', `CAS mismatch for '${normRel}': ${reason}`, 409, { nodeId, path: normRel, expectedSha256, actualSha256 },
   )
 
-  const commitGuardedText = async (r: ResolvedRoot, path: string, normRel: string, content: string, size: number, expectedSha256: string): Promise<ScopedFsWriteResult> => {
-    if (r.env.writeFileCas === undefined) {
-      throw new HelmxError('not_supported', 'execution environment does not support conditional file writes', 501, { nodeId, path: normRel })
+  type WritePayload = { data: string; expectedSha256?: string } | { data: Uint8Array; expectedSha256?: never }
+  const commitWrite = async (
+    r: ResolvedRoot & { normRel: string }, path: string, size: number, { data, expectedSha256 }: WritePayload,
+  ): Promise<ScopedFsWriteResult> => {
+    const { env, ctx, normRel } = r
+    if (expectedSha256 === undefined) {
+      unwrap(await env.writeFile(path, data, ctx), normRel)
+    } else {
+      if (env.writeFileCas === undefined) {
+        throw new HelmxError('not_supported', 'execution environment does not support conditional file writes', 501, { nodeId, path: normRel })
+      }
+      const written = unwrap(await env.writeFileCas(path, data, expectedSha256, ctx), normRel)
+      if (!written.written) {
+        const reason = written.actualSha256 === null ? 'file disappeared before write' : 'file was modified concurrently'
+        throw createWriteConflict(normRel, expectedSha256, reason, written.actualSha256)
+      }
     }
-    const written = unwrap(await r.env.writeFileCas(path, content, expectedSha256, r.ctx), normRel)
-    if (!written.written) {
-      const { actualSha256 } = written
-      const reason = actualSha256 === null ? 'file disappeared before write' : 'file was modified concurrently'
-      throw createWriteConflict(normRel, expectedSha256, reason, actualSha256)
-    }
-    return readWriteResult(r, path, content, size)
+    const afterInfo = await env.fileInfo(path, ctx)
+    return { size, mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(), sha256: sha256Digest(data) }
   }
 
   const resolveExistingContained = async (
@@ -492,9 +490,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       // The queue serializes Helmx writers. Recheck a versioned request against outside writers too.
       if (revision !== undefined) validate(await read())
       const writePath = revision === undefined ? absPath : current.canonicalPath
-      const written = opts?.expectedSha256 === undefined
-        ? await commitFileWrite(r, writePath, r.normRel, nextContent, nextByteSize)
-        : await commitGuardedText(r, writePath, r.normRel, nextContent, nextByteSize, opts.expectedSha256)
+      const written = await commitWrite(r, writePath, nextByteSize, { data: nextContent, expectedSha256: opts?.expectedSha256 })
       return { ...written, canonicalPath: current.canonicalPath, content: nextContent, changed: true }
     })
   }
@@ -514,9 +510,8 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       if (exclusive && existingInfo !== undefined) {
         throw new HelmxError('already_exists', `file already exists on node ${nodeId}: ${normRel}`, 409, { nodeId, path: normRel })
       }
-      if (expectedSha256 === undefined) return commitFileWrite(r, absPath, normRel, content, byteSize)
-      if (existingInfo === undefined) throw createWriteConflict(normRel, expectedSha256, 'file does not exist', null)
-      return commitGuardedText(r, absPath, normRel, content, byteSize, expectedSha256)
+      if (expectedSha256 !== undefined && existingInfo === undefined) throw createWriteConflict(normRel, expectedSha256, 'file does not exist', null)
+      return commitWrite(r, absPath, byteSize, { data: content, expectedSha256 })
     })
   }
 
@@ -660,7 +655,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       assertWithinMaxBytes(bytes.byteLength, normRel, opts?.maxBytes, 'binary payload for')
       return withResolvedTarget(normRel, { signal: opts?.signal, lock: true }, async (r) => {
         const { absPath } = await prepareWriteTarget(r, normRel, opts?.mkdirParents === true)
-        return commitFileWrite(r, absPath, normRel, bytes, bytes.byteLength)
+        return commitWrite(r, absPath, bytes.byteLength, { data: bytes })
       })
     },
 

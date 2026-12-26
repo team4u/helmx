@@ -15,7 +15,7 @@ import {
   SCHEMA_FIELD_COPY, buildEnumSelectOptions, buildResourceSelectOptions, buildNodeSelectOptions, buildProfileSelectOptions,
   formatStringListDraft, splitStringListDraft,
   type SchemaFieldControlCopy, type SchemaFieldControlCopyOverride, type SchemaFieldDraftValue,
-  type SchemaFieldSelectOption, type SchemaFieldSpec,
+  type BuildCatalogSelectOptionsConfig, type SchemaFieldSelectOption, type SchemaFieldSpec,
 } from './schema-field-model.js'
 import { useOptionalHostNodes, useOptionalHostProfiles } from './use-optional-host-slice.js'
 
@@ -49,10 +49,8 @@ interface CatalogProps {
   copy: SchemaFieldControlCopy
 }
 
-function CatalogSelectField({ base, options, searchable = options.length > 4 }: {
-  base: SelectBase; options: ReadonlyArray<SchemaFieldSelectOption>; searchable?: boolean
-}) {
-  return <Select {...base} searchable={searchable} options={options} />
+function catalogSelect(base: SelectBase, options: readonly SchemaFieldSelectOption[]) {
+  return <Select {...base} searchable={options.length > 4} options={options} />
 }
 
 function TimezoneField({ spec, copy, base, locale }: CatalogProps & { locale: HelmxLocale }) {
@@ -65,50 +63,52 @@ function TimezoneField({ spec, copy, base, locale }: CatalogProps & { locale: He
     return choices
   }, [base.value, zones, spec.allowUnset, spec.unsetLabel, copy.unsetOption])
   const placeholder = base.placeholder ?? (locale === 'zh-CN' ? '选择时区…' : 'Select time zone…')
-  return <CatalogSelectField base={{ ...base, placeholder }} options={options} searchable />
+  return <Select {...base} placeholder={placeholder} options={options} searchable />
 }
 
-function NodeCatalogField({ spec, copy, base }: CatalogProps) {
-  const nodes = useOptionalHostNodes() ?? []
-  const options = useMemo(
-    () => buildNodeSelectOptions(nodes, base.value, copy, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel }),
-    [nodes, base.value, copy, spec.allowUnset, spec.unsetLabel],
-  )
-  return <CatalogSelectField base={base} options={options} />
+function catalogField<T>(
+  useItems: () => readonly T[] | undefined,
+  choices: (items: readonly T[], current: string, copy: SchemaFieldControlCopy, spec: BuildCatalogSelectOptionsConfig) => SchemaFieldSelectOption[],
+) {
+  return function CatalogField({ spec, copy, base }: CatalogProps) {
+    const items = useItems()
+    const { allowUnset, unsetLabel } = spec
+    const options = useMemo(() => choices(items ?? [], base.value, copy, { allowUnset, unsetLabel }),
+      [items, base.value, copy, allowUnset, unsetLabel])
+    return catalogSelect(base, options)
+  }
 }
 
-function ProfileCatalogField({ spec, copy, base }: CatalogProps) {
-  const profiles = useOptionalHostProfiles() ?? []
-  const options = useMemo(
-    () => buildProfileSelectOptions(profiles, base.value, copy, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel }),
-    [profiles, base.value, copy, spec.allowUnset, spec.unsetLabel],
-  )
-  return <CatalogSelectField base={base} options={options} />
-}
-
-function ConversationCatalogField({ spec, copy, base }: CatalogProps) {
+function useConversationsCatalog() {
   const port = useContext(PluginClientHostContext)
-  const conversations = useHostSubscription(port, port?.subscribeConversations, port?.getConversations, undefined, UNDEFINED_SNAPSHOT)
-  const options = useMemo(() => buildResourceSelectOptions(
-    (conversations ?? []).map(({ id, title }) => ({ id: String(id), label: title ? `${title} (#${id})` : `#${id}` })),
-    base.value, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel ?? copy.unsetOption },
-  ), [conversations, base.value, spec.allowUnset, spec.unsetLabel, copy.unsetOption])
-  return <CatalogSelectField base={base} options={options} />
+  return useHostSubscription(port, port?.subscribeConversations, port?.getConversations, undefined, UNDEFINED_SNAPSHOT)
 }
 
 const catalogs = {
-  node: NodeCatalogField,
-  profile: ProfileCatalogField,
-  conversation: ConversationCatalogField,
+  node: catalogField(useOptionalHostNodes, buildNodeSelectOptions),
+  profile: catalogField(useOptionalHostProfiles, buildProfileSelectOptions),
+  conversation: catalogField(useConversationsCatalog, (conversations, value, copy, spec) => buildResourceSelectOptions(
+    conversations.map(({ id, title }) => ({ id: String(id), label: title ? `${title} (#${id})` : `#${id}` })),
+    value, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel ?? copy.unsetOption },
+  )),
   timezone: TimezoneField,
 }
 
 const UNIT_MS = { ms: 1, s: 1000, min: 60000, h: 3600000 } as const
 
-function UnitField({ spec, value, onChange, locale, ...input }: {
-  spec: Extract<SchemaFieldSpec, { kind: 'number' }>; value: string; onChange: (value: string) => void
-  locale: HelmxLocale; size: 'sm' | 'md'; id?: string; invalid?: boolean; disabled: boolean; 'aria-label'?: string; placeholder?: string
-}) {
+interface DraftInputProps<T = string> {
+  value: T
+  onChange: (value: T) => void
+  locale: HelmxLocale
+  size: 'sm' | 'md'
+  disabled: boolean
+  invalid?: boolean
+  id?: string
+  'aria-label'?: string
+  placeholder?: string
+}
+
+function UnitField({ spec, value, onChange, locale, ...input }: DraftInputProps & { spec: Extract<SchemaFieldSpec, { kind: 'number' }> }) {
   const unitId = useId()
   const baseUnit = spec.unit ?? 'ms'
   const [unit, setUnit] = useState<keyof typeof UNIT_MS>(baseUnit)
@@ -128,10 +128,7 @@ function UnitField({ spec, value, onChange, locale, ...input }: {
   )
 }
 
-function OffsetDateTimeField({ type, value, onChange, locale, ...input }: {
-  type: 'date-time' | 'time'; value: string; onChange: (value: string) => void; locale: HelmxLocale
-  size: 'sm' | 'md'; id?: string; invalid?: boolean; disabled: boolean; 'aria-label'?: string; placeholder?: string
-}) {
+function OffsetDateTimeField({ type, value, onChange, locale, ...input }: DraftInputProps & { type: 'date-time' | 'time' }) {
   const offsetId = useId()
   const localPattern = type === 'time'
     ? /^(\d{2}:\d{2}(?::[0-5]\d(?:\.\d+)?)?)(.*)$/
@@ -165,10 +162,7 @@ function OffsetDateTimeField({ type, value, onChange, locale, ...input }: {
   )
 }
 
-function TagsField({ value, onChange, locale, size, ...input }: {
-  value: string[]; onChange: (next: string[]) => void; locale: HelmxLocale; size: 'sm' | 'md'
-  id?: string; 'aria-label'?: string; placeholder?: string; invalid?: boolean; disabled: boolean
-}) {
+function TagsField({ value, onChange, locale, size, ...input }: DraftInputProps<string[]>) {
   const [editing, setEditing] = useState(false)
   const draft = editing ? value.at(-1) ?? '' : ''
   const committed = editing ? value.slice(0, -1) : value
@@ -202,13 +196,12 @@ function TagsField({ value, onChange, locale, size, ...input }: {
   </Stack>
 }
 
-function ModelFieldControl({
-  spec, value, id, ariaLabel, size, invalid, disabled, copy, onNotice, onChange,
-}: {
-  spec: Extract<SchemaFieldSpec, { kind: 'model' }>; value: string; id?: string; ariaLabel?: string
-  size: 'sm' | 'md'; invalid?: boolean; disabled: boolean; copy: SchemaFieldControlCopy
-  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void; onChange: (next: string) => void
-}) {
+function ModelFieldControl({ spec, value, id, ariaLabel, size, invalid, disabled, copy, onNotice, onChange }: {
+  spec: Extract<SchemaFieldSpec, { kind: 'model' }>
+  copy: SchemaFieldControlCopy
+  onNotice?: SchemaFieldControlProps['onNotice']
+  ariaLabel?: string
+} & Omit<DraftInputProps, 'locale' | 'aria-label' | 'placeholder'>) {
   const port = useContext(PluginClientHostContext)
   const unsetText = spec.placeholderLabel ?? copy.modelUnset
   if (port === null) {
@@ -234,87 +227,55 @@ export function SchemaFieldControl({
   const hostLocale = usePluginLocale()
   const locale = localeProp ?? hostLocale
   const copy = useResolvedCopy(SCHEMA_FIELD_COPY, locale, copyOverride)
-  const common = { id, invalid, disabled, 'aria-label': ariaLabel, placeholder }
-
+  const control = { id, invalid, disabled, 'aria-label': ariaLabel }
   if (spec.kind === 'boolean') {
     const checked = value === true
-    return (
-      <Switch
-        id={id} checked={checked} invalid={invalid} disabled={disabled} aria-label={ariaLabel}
-        onChange={onChange} label={spec.switchLabel ?? (checked ? copy.switchOn : copy.switchOff)}
-      />
-    )
+    const label = spec.switchLabel ?? (checked ? copy.switchOn : copy.switchOff)
+    return <Switch {...control} checked={checked} onChange={onChange} label={label} />
   }
 
+  const common = { ...control, placeholder }
+  const select = { ...common, size, inline, popoverClassName }
+  const selected = Array.isArray(value) ? value : []
   if (spec.kind === 'multi-select') {
-    const selected = Array.isArray(value) ? value : []
-    return (
-      <MultiSelect
-        {...common} size={size} inline={inline} popoverClassName={popoverClassName} searchable={spec.options.length > 8}
-        value={selected} options={buildEnumSelectOptions(spec.options, selected, copy)} onValuesChange={onChange}
-      />
-    )
+    return <MultiSelect {...select} searchable={spec.options.length > 8} value={selected}
+      options={buildEnumSelectOptions(spec.options, selected, copy)} onValuesChange={onChange} />
   }
-
   if (spec.kind === 'string-list') {
-    if (spec.tags) return <TagsField {...common} size={size} locale={locale} value={Array.isArray(value) ? value : []} onChange={onChange} />
-    return (
-      <Textarea
-        {...common} rows={spec.rows ?? 3} value={formatStringListDraft(value)}
-        onChange={(e) => onChange(splitStringListDraft(e.target.value))}
-      />
-    )
+    if (spec.tags) return <TagsField {...common} size={size} locale={locale} value={selected} onChange={onChange} />
+    return <Textarea {...common} rows={spec.rows ?? 3} value={formatStringListDraft(value)}
+      onChange={event => onChange(splitStringListDraft(event.target.value))} />
   }
 
   const scalar = formatScalarDraft(value)
-
+  const input = { ...common, value: scalar, onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(event.target.value) }
+  const draft = { size, invalid, disabled, id, value: scalar, onChange }
   if (spec.kind === 'select' || spec.kind === 'node' || spec.kind === 'profile' || spec.kind === 'conversation' || spec.kind === 'timezone') {
-    const base: SelectBase = { ...common, size, inline, popoverClassName, value: scalar, onChange: (e) => onChange(e.target.value) }
+    const base: SelectBase = { ...select, value: scalar, onChange: (e) => onChange(e.target.value) }
     if (spec.kind === 'select') {
       const options = buildEnumSelectOptions(spec.options, scalar === '' ? [] : [scalar], copy, spec)
-      return <CatalogSelectField base={base} options={options} />
+      return catalogSelect(base, options)
     }
     const Catalog = catalogs[spec.kind]
     return <Catalog spec={spec} copy={copy} base={base} locale={locale} />
   }
 
   if (spec.kind === 'number') {
-    if (spec.unit !== undefined) return <UnitField {...common} spec={spec} value={scalar} onChange={onChange} locale={locale} size={size} />
-    return (
-      <Input
-        {...common} type="number" size={size} min={spec.minimum} max={spec.maximum}
-        step={spec.integer === true ? 1 : 'any'} value={scalar} onChange={(e) => onChange(e.target.value)}
-      />
-    )
+    if (spec.unit !== undefined) return <UnitField {...draft} spec={spec} locale={locale} aria-label={ariaLabel} placeholder={placeholder} />
+    return <Input {...input} type="number" size={size} min={spec.minimum} max={spec.maximum} step={spec.integer === true ? 1 : 'any'} />
   }
-
   if (spec.kind === 'model') {
-    return (
-      <ModelFieldControl
-        spec={spec} value={scalar} id={id} ariaLabel={ariaLabel} size={size}
-        invalid={invalid} disabled={disabled} copy={copy} onNotice={onNotice} onChange={onChange}
-      />
-    )
+    return <ModelFieldControl {...draft} spec={spec} ariaLabel={ariaLabel} copy={copy} onNotice={onNotice} />
   }
-
   if (spec.kind === 'directory' || spec.kind === 'file') {
-    return (
-      <DirectoryInput
-        id={id} size={size} invalid={invalid} disabled={disabled} inline={inline} mode={spec.kind}
-        ariaLabel={ariaLabel} placeholder={placeholder} nodeId={spec.nodeId ?? browseNodeId ?? 'local'}
-        locale={localeProp} browseDisabledReason={browseDisabledReason} value={scalar} onChange={onChange}
-      />
-    )
+    return <DirectoryInput {...draft} inline={inline} mode={spec.kind} ariaLabel={ariaLabel} placeholder={placeholder}
+      nodeId={spec.nodeId ?? browseNodeId ?? 'local'} locale={localeProp} browseDisabledReason={browseDisabledReason} />
   }
 
-  if (spec.multiline) return <Textarea {...common} rows={3} mono={spec.mono} maxLength={spec.maxLength} value={scalar} onChange={(event) => onChange(event.target.value)} />
+  if (spec.multiline) return <Textarea {...input} rows={3} mono={spec.mono} maxLength={spec.maxLength} />
   if (spec.inputType === 'date-time' || spec.inputType === 'time') {
-    return <OffsetDateTimeField {...common} size={size} type={spec.inputType} value={scalar} onChange={onChange} locale={locale} />
+    return <OffsetDateTimeField {...draft} type={spec.inputType} locale={locale} aria-label={ariaLabel} placeholder={placeholder} />
   }
-  return (
-    <Input
-      {...common} size={size} mono={spec.mono === true || spec.secret === true}
-      type={spec.secret === true ? 'password' : spec.inputType ?? 'text'} maxLength={spec.maxLength} value={scalar} onChange={(e) => onChange(e.target.value)}
-    />
-  )
+  return <Input {...input} size={size} mono={spec.mono === true || spec.secret === true}
+    type={spec.secret === true ? 'password' : spec.inputType ?? 'text'} maxLength={spec.maxLength} />
 }

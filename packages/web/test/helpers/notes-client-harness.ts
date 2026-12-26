@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act, useEffect, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 import { beforeAll, beforeEach } from 'vitest'
 import type { CloseScreenOptions, ConversationSummary, OpenAgentStandbyOptions, OpenScreenOptions, PluginClientContext as PluginClientContextType, PluginUiContribution, ScreenProps } from '@helmx/protocol/browser'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
@@ -14,10 +13,10 @@ import {
   type MarkdownWysiwygEditorOptions, type ScreenBeforeTabCloseHandler, type ScreenHostState, type ScreenTabMetaUpdate,
   type ScreenTopbarNavigationState,
 } from '@helmx/ui'
-import { PluginClientContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './builtin-clients.js'
+import { PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
+import { createBuiltinHostHarness, importBuiltinClientModule, useTestScreenParams, pluginTree, type BuiltinData } from './builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, flushAct, flushMacrotask, makeRect, mockMatchMedia, mountDomRoot, settle, waitForCondition, withMockClipboard } from './dom-harness.js'
-import { deferred as createDeferred, makeConversation, makePlugin, makeTestStore } from './fixtures.js'
+import { deferred as createDeferred, makeConversation, makePlugin } from './fixtures.js'
 
 export { actClick, actKey, actType, buttonByText, createDeferred, flushAct, flushMacrotask, makeRect, mockMatchMedia, settle, waitForCondition, withMockClipboard }
 export const e = React.createElement
@@ -356,7 +355,6 @@ export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
 }
 export const getNotesComponents = (): NotesClientComponents => components
 export async function loadNotesComponents(): Promise<NotesClientComponents> {
-  mountSharedPluginNamespaces()
   components = { NotesLibraryScreen: (await importBuiltinClientModule('builtin:notes', 'screen.tsx'))['NotesLibraryScreen'] as NotesClientComponents['NotesLibraryScreen'] }
   return components
 }
@@ -367,6 +365,9 @@ export function setupNotesTestSuite(): void {
 }
 
 export interface NotesHarnessOptions {
+  metaRev?: number
+  sources?: { vaults: Array<Record<string, unknown> | undefined> }
+  nodes?: BuiltinData['nodes']
   locale?: HelmxLocale; isSplit?: boolean; hostedSidebar?: boolean; observeHost?: boolean; initialActive?: boolean
   /** Host-injected merged navigation (narrow right-stage overlay) consumed by the frame topbar. */
   hostNavigation?: ScreenTopbarNavigationState
@@ -385,27 +386,27 @@ function noteScreenTarget(params: Record<string, string> = {}) {
   return { kind: 'screen' as const, pluginId: NOTES_HOST_PLUGIN, screenId: 'library', params }
 }
 
-export function createHarness(options: NotesHarnessOptions) {
+export function createNotesClient(options: NotesHarnessOptions, workspace?: BuiltinData) {
+  const base = createBuiltinHostHarness({
+    pluginId: NOTES_HOST_PLUGIN, locale: options.locale, conversations: options.conversations, nodes: options.nodes,
+    plugins: [makePlugin({ id: NOTES_HOST_PLUGIN, name: { en: 'Notes', 'zh-CN': '笔记' }, version: '0.1.0' })],
+    ...workspace,
+    docs: { meta: options.metaRev === undefined ? undefined : { rev: options.metaRev }, sources: options.sources },
+    onAction: (_pid, actionId, input) => options.onAction(actionId, input),
+  })
   const logs = {
-    actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>, fetches: [] as Array<{ path: string; method: string }>,
-    screens: [] as string[], openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
-    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>, splitScreens: [] as string[],
-    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>, notices: [] as Array<{ message: string; tone: string }>,
-    paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
+    ...base.logs,
+    fetches: [] as Array<{ path: string; method: string }>,
+    openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
+    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
+    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
     sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>, tabMetaUpdates: [] as ScreenTabMetaUpdate[],
     pinCount: 0, closeTabCalls: [] as Array<{ force?: boolean } | undefined>, mobileCloses: 0,
     titleClaims: [] as Array<{ claimed: boolean; hideIcon: boolean }>,
   }
   const followNavigation = !options.observeHost
-  let navigateHost: ((target: string, opts?: OpenScreenOptions & { split?: boolean }) => void) | undefined
-  let closeHost: ((target: string, opts?: CloseScreenOptions) => void) | undefined
   let navigate: (target: string, split: boolean) => void = () => {}
   let beforeTabCloseHandler: ScreenBeforeTabCloseHandler | null = null
-  const base = createBuiltinHostHarness({
-    pluginId: 'builtin:notes', locale: options.locale ?? 'en', conversations: options.conversations ?? [],
-    plugins: [makePlugin({ id: 'builtin:notes', name: { en: 'Notes', 'zh-CN': '笔记' }, version: '0.1.0' })],
-    onAction: (_pid, actionId, input) => { logs.actions.push({ actionId, input }); return options.onAction(actionId, input) },
-  })
   const fetchRoute = async (routePath: string, init?: RequestInit): Promise<Response> => {
     logs.fetches.push({ path: routePath, method: (init?.method ?? 'GET').toUpperCase() })
     if (options.onFetchRoute) return options.onFetchRoute(routePath, init)
@@ -414,7 +415,7 @@ export function createHarness(options: NotesHarnessOptions) {
   const port = Object.assign(base.port, {
     fetchPluginRoute: (_pid: string, routePath: string, init?: RequestInit) => fetchRoute(routePath, init),
     openTarget: (target: string, opts?: OpenScreenOptions & { split?: boolean }) => {
-      if (navigateHost) navigateHost(target, opts)
+      if (workspace) base.store.actions.openTarget(target, opts)
       else if (followNavigation) navigate(target, opts?.split === true)
       if (opts?.split === true) { logs.splitScreens.push(target); return }
       logs.screens.push(target)
@@ -424,19 +425,21 @@ export function createHarness(options: NotesHarnessOptions) {
     },
     closeTarget: (target: string, opts?: CloseScreenOptions) => {
       logs.closeScreens.push({ target, ...(opts !== undefined ? { options: opts } : {}) })
-      if (closeHost) closeHost(target, opts)
+      if (workspace) base.store.actions.closeTarget(target, opts)
       else if (followNavigation && target.startsWith('screen:builtin:notes/library?')) navigate('screen:builtin:notes/library', options.isSplit === true)
     },
     openAgentStandby: (profileId: string, opts?: OpenAgentStandbyOptions) => logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
-    notify: (message: string, tone: string) => logs.notices.push({ message, tone }),
     markdown: { view: options.markdownView ?? TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   })
-  const ctx: PluginClientContextType = Object.assign(base.ctx, {
-    ...(options.requestChannelTicket ? { requestChannelTicket: options.requestChannelTicket } : {}),
-    fetchRoute, openScreen: (target: string, opts?: OpenScreenOptions) => port.openTarget(target, opts),
-    closeScreen: (target: string, opts?: CloseScreenOptions) => port.closeTarget?.(target, opts),
-  })
+  const { ctx } = base
+  if (options.requestChannelTicket) ctx.requestChannelTicket = options.requestChannelTicket
+  function publishMeta(rev: number) {
+    base.publishDoc('meta', { rev })
+  }
   const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
+  function NotesClient(props: Partial<ScreenProps>) {
+    return e(components.NotesLibraryScreen, { ...props, inlineDialog: true, editorLoader: activeEditorLoader, autoSaveDelayMs: options.autoSaveDelayMs })
+  }
   const observedFrame = options.observeHost === true
 
   const mount = async (initialParams: Record<string, string> = {}) => {
@@ -451,28 +454,23 @@ export function createHarness(options: NotesHarnessOptions) {
       sidebarSlot.addEventListener('click', (ev) => { if (ev.target instanceof Element && ev.target.closest('[data-sidebar-nav-close="true"]')) logs.mobileCloses += 1 })
       host.appendChild(sidebarSlot)
     }
-    const stageHost = Object.assign(document.createElement('div'), { className: 'test-stage-host' }); host.appendChild(stageHost)
-    const root = createRoot(stageHost); const uiStateStore = new UiStateStore({ autoBindUnload: false })
-    let currentParams = { ...initialParams }; let setActiveExternal: ((n: boolean) => void) | null = null; let rerenderExternal: (() => void) | null = null; let unmounted = false
+    const uiStateStore = new UiStateStore({ autoBindUnload: false })
+    let scope: ReturnType<typeof useTestScreenParams>
+    let setActiveExternal: (n: boolean) => void
+    let unmounted = false
 
     function Wrapper() {
-      const [params, setParamsState] = useState<Record<string, string>>(initialParams)
+      scope = useTestScreenParams(initialParams, (patch, opts) => {
+        logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
+      })
+      const { params, setParams, setParamsState } = scope
       navigate = (target, split) => {
         const [screen, search] = target.split('?')
         if (screen !== 'screen:builtin:notes/library' || split !== (options.isSplit === true)) return
-        currentParams = Object.fromEntries(new URLSearchParams(search))
-        setParamsState(currentParams)
+        setParamsState(Object.fromEntries(new URLSearchParams(search)))
       }
       const [tabActive, setTabActive] = useState<boolean>(options.initialActive !== false)
-      const [, setTick] = useState(0); setActiveExternal = setTabActive; rerenderExternal = () => setTick((n) => n + 1)
-      const setParams = (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
-        logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
-        setParamsState((prev) => {
-          const next = { ...prev }
-          for (const [k, v] of Object.entries(patch)) { if (v === undefined || v === '') delete next[k]; else next[k] = v }
-          currentParams = next; return next
-        })
-      }
+      setActiveExternal = setTabActive
       const injectedFrame: ScreenHostState = observedFrame
         ? { hosted: true, active: tabActive, headerActionsSlot: topbarActionsSlot, headerTitleSlot, onHeaderTitleClaimChange: (claimed, opts) => logs.titleClaims.push({ claimed, hideIcon: opts?.hideIcon === true }), sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
         : options.hostedSidebar === true
@@ -487,91 +485,32 @@ export function createHarness(options: NotesHarnessOptions) {
           })
         },
       } : injectedFrame
-      const screenNode = e(components.NotesLibraryScreen, {
-        pluginId: 'builtin:notes', screenId: 'library', isSplit: options.isSplit === true, params, setParams,
-        inlineDialog: true, editorLoader: activeEditorLoader, ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
-      })
-      return e(UiStateProvider, { store: uiStateStore }, e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
-        e(ScreenHostContext.Provider, { value: screenHostValue }, e(PluginClientHostContext.Provider, { value: port },
-          e(PluginClientContext.Provider, { value: ctx }, e(ScreenParamsContext.Provider, { value: { isSplit: options.isSplit === true, params, setParams } },
-            e(ScreenTopbarNavigationContext.Provider, { value: options.hostNavigation ?? {} },
-              options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode)))))))
+      const screenNode = e(NotesClient, { pluginId: NOTES_HOST_PLUGIN, screenId: 'library', isSplit: options.isSplit === true, params, setParams })
+      return e(ScreenHostContext.Provider, { value: screenHostValue },
+        e(ScreenParamsContext.Provider, { value: { isSplit: options.isSplit === true, params, setParams } },
+          e(ScreenTopbarNavigationContext.Provider, { value: options.hostNavigation ?? {} },
+            options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode)))
     }
-    await act(async () => { root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper)) })
+    const tree = pluginTree(base.store, port, ctx, e(UiStateProvider, { store: uiStateStore },
+      e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true }, e(Wrapper))))
+    const mounted = await mountDomRoot(options.strictMode ? e(React.StrictMode, null, tree) : tree, { container: host, className: 'test-stage-host' })
     return {
-      host, stageHost, sidebarSlot, topbarActionsSlot: topbarActionsSlot!, headerTitleSlot,
-      getParams: () => currentParams, getBeforeTabClose: () => beforeTabCloseHandler,
-      setActive: async (next: boolean) => { await act(async () => setActiveExternal?.(next)); await settle() },
-      rerender: async () => { await act(async () => rerenderExternal?.()); await settle() },
-      unmount: () => { if (unmounted) return; unmounted = true; act(() => root.unmount()); uiStateStore.dispose(); host.remove() },
-    }
-  }
-  const mountHost = async (params: Record<string, string> = {}, uiState?: UiStateStore) => {
-    const [
-      { seedPluginClientModule }, { HostStoreProviders }, { useLocationTargets },
-      { ScreenWindowStage }, { ScreenHost }, { RightStageShell },
-      { WorkspaceTabBar }, { ScreenSidebarSlotProvider }, { Sidebar },
-    ] = await Promise.all([
-      import('../../src/lib/plugin-client.js'), import('./host-store.js'), import('../../src/lib/store-context.js'),
-      import('../../src/screens/ScreenWindowStage.js'), import('../../src/screens/ScreenHost.js'), import('../../src/conversation/RightStageShell.js'),
-      import('../../src/shell/WorkspaceTabBar.js'), import('../../src/shell/ScreenSidebarSlotProvider.js'), import('../../src/shell/Sidebar.js'),
-    ])
-    const hash = `notes-test-${++hostModuleSequence}`
-    const contributions: PluginUiContribution[] = [{
-      pluginId: NOTES_HOST_PLUGIN, surface: 'screen', spec: {
-        id: 'library', label: 'Notes', icon: 'book-open',
-        workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' },
-        client: { module: NOTES_HOST_MODULE, export: 'NotesLibraryScreen' },
+      host, stageHost: mounted.host, sidebarSlot, topbarActionsSlot: topbarActionsSlot!, headerTitleSlot,
+      getParams: () => scope.params, getBeforeTabClose: () => beforeTabCloseHandler,
+      setActive: async (next: boolean) => { await act(async () => setActiveExternal(next)); await settle() },
+      updateMeta: async (rev: number) => { await act(async () => publishMeta(rev)); await settle() },
+      unmount: () => {
+        if (unmounted) return
+        unmounted = true
+        mounted.unmount()
+        uiStateStore.dispose()
+        host.remove()
       },
-    }]
-    function NotesClient(props: Partial<ScreenProps>) {
-      return e(PluginClientHostContext.Provider, { value: port }, e(PluginClientContext.Provider, { value: ctx },
-        e(components.NotesLibraryScreen, { ...props, inlineDialog: true, editorLoader: activeEditorLoader, autoSaveDelayMs: options.autoSaveDelayMs })))
-    }
-    seedPluginClientModule(NOTES_HOST_PLUGIN, NOTES_HOST_MODULE, { NotesLibraryScreen: NotesClient }, hash)
-    const target = noteScreenTarget(params)
-    const split = options.isSplit === true
-    const store = makeTestStore({
-      localePreference: options.locale ?? 'en', plugins: [makePlugin({ id: NOTES_HOST_PLUGIN, clientHashes: { [NOTES_HOST_MODULE]: hash } })],
-      uiState, uiContributions: contributions, primaryTarget: split ? { kind: 'overview' } : target,
-      ...(split ? { rightTarget: target, rightCollapsed: false, focusedPanel: 'split' } : {}),
-    })
-    navigateHost = (next, opts) => store.actions.openTarget(next, opts)
-    closeHost = (next, opts) => store.actions.closeTarget(next, opts)
-    function NotesStages() {
-      const { primaryTarget } = useLocationTargets()
-      return e(ScreenSidebarSlotProvider, null, e('div', { className: 'helmx-shell' },
-        !split && options.hostedSidebar ? e(Sidebar) : null,
-        e('main', { className: 'helmx-main-stage' }, split
-          ? e(RightStageShell, { inline: true, activeConversationId: undefined, renderTargetPane: (entry, frame) => entry.kind === 'screen'
-              ? e(ScreenHost, { ...frame, pluginId: entry.pluginId, screenId: entry.screenId, targetOverride: entry, isSplit: true }) : null })
-          : e(React.Fragment, null, e(WorkspaceTabBar), e('div', { className: 'helmx-primary-pane', 'data-helmx-panel': 'primary' },
-            e(ScreenWindowStage, { activeScreenTarget: primaryTarget.kind === 'screen' ? primaryTarget : null }))))))
-    }
-    const stage = e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(NotesStages)))
-    const mounted = await mountDomRoot(options.strictMode ? e(React.StrictMode, null, stage) : stage)
-    const pane = (): HTMLElement => {
-      const selector = split ? '[data-right-frame-visible="true"]' : '[data-screen-frame-visible="true"]'
-      const active = mounted.host.querySelector<HTMLElement>(selector)
-      assert.ok(active, `missing active Notes frame (${selector})`)
-      return active
-    }
-    const getParams = () => {
-      const nav = store.getNavSlice()
-      const active = split ? nav.rightTarget : nav.primaryTarget
-      return active?.kind === 'screen' ? active.params ?? {} : {}
-    }
-    return {
-      host: mounted.host, store, pane, getParams,
-      openNote: async (path?: string, tabMode: 'pinned' | 'preview' = 'pinned') => {
-        await act(async () => store.actions.openTarget(noteScreenTarget(path ? { path } : {}), { split, tabMode }))
-      },
-      unmount: () => { mounted.unmount(); store.dispose() },
     }
   }
   const calls = (actionId: string, path?: string) => logs.actions.filter(call =>
     call.actionId === actionId && (path === undefined || call.input['path'] === path))
-  return { logs, port, ctx, mount, mountHost, calls }
+  return { logs, port, ctx, mount, store: base.store, NotesClient, calls, publishMeta }
 }
 
 export function createNotesMemoryActions(opts: {
@@ -640,24 +579,88 @@ export function createNotesMemoryActions(opts: {
   return { noteStore, indexData, onAction, holdNext, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
 }
 
-export type NotesHarness = ReturnType<typeof createHarness>
+export type NotesHarness = ReturnType<typeof createNotesClient>
 export type NotesMounted = Awaited<ReturnType<NotesHarness['mount']>>
 export async function withNotesMounted<T>(
-  options: NotesHarnessOptions & { metaRev?: number }, initialParams: Record<string, string>,
+  options: NotesHarnessOptions, initialParams: Record<string, string>,
   fn: (ctx: NotesMounted & { harness: NotesHarness }) => T | Promise<T>,
 ): Promise<T> {
-  if (options.metaRev !== undefined) setBuiltinClientStub({ docs: { meta: { rev: options.metaRev } }, conversations: options.conversations ?? [] })
-  const harness = createHarness(options)
+  const harness = createNotesClient(options)
   const mounted = await harness.mount(initialParams)
   try { return await fn({ ...mounted, harness }) } finally { mounted.unmount() }
 }
 
+/** A detached client may mount several tabs. A workspace receives its UI storage at mount time. */
+export function createHarness(options: NotesHarnessOptions) {
+  return {
+    mount: (params?: Record<string, string>) => createNotesClient(options).mount(params),
+    mountHost: (params?: Record<string, string>, uiState?: UiStateStore) => mountNotesWorkspace(options, params, uiState),
+  }
+}
+
+async function mountNotesWorkspace(options: NotesHarnessOptions, params: Record<string, string> = {}, uiState?: UiStateStore) {
+  const [
+    { seedPluginClientModule }, { HostStoreProviders }, { useLocationTargets },
+    { ScreenWindowStage }, { ScreenHost }, { RightStageShell },
+    { WorkspaceTabBar }, { ScreenSidebarSlotProvider }, { Sidebar },
+  ] = await Promise.all([
+    import('../../src/lib/plugin-client.js'), import('./host-store.js'), import('../../src/lib/store-context.js'),
+    import('../../src/screens/ScreenWindowStage.js'), import('../../src/screens/ScreenHost.js'), import('../../src/conversation/RightStageShell.js'),
+    import('../../src/shell/WorkspaceTabBar.js'), import('../../src/shell/ScreenSidebarSlotProvider.js'), import('../../src/shell/Sidebar.js'),
+  ])
+  const hash = `notes-test-${++hostModuleSequence}`
+  const contributions: PluginUiContribution[] = [{
+    pluginId: NOTES_HOST_PLUGIN, surface: 'screen', spec: {
+      id: 'library', label: 'Notes', icon: 'book-open',
+      workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' },
+      client: { module: NOTES_HOST_MODULE, export: 'NotesLibraryScreen' },
+    },
+  }]
+  const target = noteScreenTarget(params)
+  const split = options.isSplit === true
+  const harness = createNotesClient(options, {
+    uiState, plugins: [makePlugin({ id: NOTES_HOST_PLUGIN, clientHashes: { [NOTES_HOST_MODULE]: hash } })],
+    uiContributions: contributions, primaryTarget: split ? { kind: 'overview' } : target,
+    ...(split ? { rightTarget: target, rightCollapsed: false, focusedPanel: 'split' } : {}),
+  })
+  const { store, port, NotesClient } = harness
+  seedPluginClientModule(NOTES_HOST_PLUGIN, NOTES_HOST_MODULE, { NotesLibraryScreen: NotesClient }, hash)
+  function NotesStages() {
+    const { primaryTarget } = useLocationTargets()
+    return e(ScreenSidebarSlotProvider, null, e('div', { className: 'helmx-shell' },
+      !split && options.hostedSidebar ? e(Sidebar) : null,
+      e('main', { className: 'helmx-main-stage' }, split
+        ? e(RightStageShell, { inline: true, activeConversationId: undefined, renderTargetPane: (entry, frame) => entry.kind === 'screen'
+            ? e(ScreenHost, { ...frame, pluginId: entry.pluginId, screenId: entry.screenId, targetOverride: entry, isSplit: true }) : null })
+        : e(React.Fragment, null, e(WorkspaceTabBar), e('div', { className: 'helmx-primary-pane', 'data-helmx-panel': 'primary' },
+          e(ScreenWindowStage, { activeScreenTarget: primaryTarget.kind === 'screen' ? primaryTarget : null }))))))
+  }
+  const stage = e(HostStoreProviders, { value: store }, e(PluginClientHostContext.Provider, { value: port }, e(TooltipProvider, null, e(NotesStages))))
+  const mounted = await mountDomRoot(options.strictMode ? e(React.StrictMode, null, stage) : stage)
+  const pane = (): HTMLElement => {
+    const selector = split ? '[data-right-frame-visible="true"]' : '[data-screen-frame-visible="true"]'
+    const active = mounted.host.querySelector<HTMLElement>(selector)
+    assert.ok(active, `missing active Notes frame (${selector})`)
+    return active
+  }
+  const getParams = () => {
+    const nav = store.getNavSlice()
+    const active = split ? nav.rightTarget : nav.primaryTarget
+    return active?.kind === 'screen' ? active.params ?? {} : {}
+  }
+  return {
+    host: mounted.host, store, pane, getParams, harness,
+    openNote: async (path?: string, tabMode: 'pinned' | 'preview' = 'pinned') => {
+      await act(async () => store.actions.openTarget(noteScreenTarget(path ? { path } : {}), { split, tabMode }))
+    },
+    unmount: () => { mounted.unmount(); store.dispose() },
+  }
+}
+
 export async function withNotesHost<T>(
-  options: NotesHarnessOptions & { metaRev?: number }, params: Record<string, string>,
-  fn: (host: Awaited<ReturnType<NotesHarness['mountHost']>> & { harness: NotesHarness }) => T | Promise<T>,
+  options: NotesHarnessOptions, params: Record<string, string>,
+  fn: (host: Awaited<ReturnType<typeof mountNotesWorkspace>>) => T | Promise<T>,
 ): Promise<T> {
-  if (options.metaRev !== undefined) setBuiltinClientStub({ docs: { meta: { rev: options.metaRev } }, conversations: options.conversations ?? [] })
-  const harness = createHarness(options)
-  const mounted = await harness.mountHost(params)
-  try { return await fn({ ...mounted, harness }) } finally { mounted.unmount() }
+  const mounted = await createHarness(options).mountHost(params)
+  try { return await fn(mounted) } finally { mounted.unmount() }
 }

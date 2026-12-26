@@ -1,45 +1,25 @@
-/**
- * 测试 store 工厂（纯 web 模块，不引入 @helmx/plugin-client 的 Radix 依赖图）：
- * happy-dom 环境下需要交互式展开 Radix 浮层的测试遵循「GlobalRegistrator.register()
- * 之后再动态加载」约定；本模块可被静态导入而不破坏该约定。Provider 栈见
- * helpers/host-store.ts（复用生产 PluginClientHostBridge，需按约定动态加载）。
- *
- * 工厂构造真实 HelmxExternalStore 并水合确定性默认值 + 用例覆写：
- * - live / artifacts / loadErrors 经公开同步 setter（updateLive 等，与 SSE 同链路）；
- * - auth / prefs / catalog / nav / notices 经 store 内部补丁方法（TS private 仅编译期，
- *   这里以结构化类型访问并做运行时守卫；store 内部改名时此处显式报错而非静默造假）；
- * - 动作函数不可覆写——真实 store 提供真实动作，用例经可观察状态断言行为。
- */
-import { createMemoryStorage } from '@helmx/test-kit/dom'
+/** Test stores use the same batched state transitions as live authentication and SSE. */
+import { createMemoryStorage, onDomReset } from '@helmx/test-kit/dom'
 import {
   UI_STATE_STORAGE_PREFIX,
   UiStateStore,
-  type UiStateStorageLike,
 } from '@helmx/ui'
 import { activeRightStageFrame, normalizeRightStageState } from '../../src/lib/right-stage-model.js'
 import {
   HelmxExternalStore,
-  type AuthSlice,
   type CatalogSlice,
   type HelmxStoreActions,
-  type NavSlice,
-  type PrefsSlice,
 } from '../../src/lib/helmx-store.js'
-import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
-import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
-import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
+import { emptyLiveState } from '../../src/lib/live-state.js'
+import { deriveNextAuthPatch, deriveNextPrefsPatch } from '../../src/lib/store/zustand-state.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
 import { HelmxExternalStoreContext } from '../../src/lib/store-context.js'
-import type { HelmxStoreValue, ToastNotice } from '../../src/lib/types.js'
-import { testResetCallbacks } from './store-reset-registry.js'
+import type { HelmxStoreValue } from '../../src/lib/types.js'
 
-export { HelmxExternalStoreContext }
+import { resetSharedTimings } from './dom-harness.js'
 
-/** Create an isolated in-memory Storage implementation for `UiStateStore` unit tests. */
-export function createMemoryUiStateStorage(): UiStateStorageLike {
-  return createMemoryStorage()
-}
+export { HelmxExternalStoreContext, createMemoryStorage as createMemoryUiStateStorage }
 
 /** Clear all `UiStateStore` keys (`helmx:state:v1:*`) from browser Web Storage when available. */
 export function clearWindowUiStateStorage(): void {
@@ -66,29 +46,20 @@ export function clearWindowUiStateStorage(): void {
 
 const activeTestStores = new Set<HelmxExternalStore>()
 
-/** 恢复所有可测试覆盖的 Web 时序默认值。 */
-export function resetWebTestTimings(): void {
-  resetSseClientTimings()
-  resetSessionDocTimings()
-  resetVersionWatchTimings()
+function resetStores(): void {
+  for (const store of [...activeTestStores]) store.dispose()
+  activeTestStores.clear()
+  clearWindowUiStateStorage()
   resetCompletionQueryDebounceMs()
   resetOverviewSearchDebounceMs()
 }
 
-/** 清理通过 `makeTestStore()` 创建且尚未手动释放的测试 store（消除泄漏定时器）。 */
-export function disposeTestStores(): void {
-  for (const store of [...activeTestStores]) {
-    store.dispose()
-  }
-  activeTestStores.clear()
-  clearWindowUiStateStorage()
-  resetWebTestTimings()
-}
+onDomReset(resetStores)
 
-testResetCallbacks.add(disposeTestStores)
-// 仅在 dom-shared 预加载器已初始化集合时登记（禁写 globalThis 属性，避免影响 AST 纯度分池）。
-const domResetCallbacks = (globalThis as { __helmxDomResetCallbacks?: Set<() => void> }).__helmxDomResetCallbacks
-domResetCallbacks?.add(disposeTestStores)
+export function disposeTestStores(): void {
+  resetStores()
+  resetSharedTimings()
+}
 
 /** 状态覆写面：沿用历史字段名；groupedUi 由 store 从 uiContributions 派生（与生产同链路），
  * `actionOverrides` 允许按需覆写特定动作桩（亦可经 `stubStoreActions`），避免各测试散落 `as unknown as`。 */
@@ -118,25 +89,6 @@ export function stubStoreActions(
       actions[key] = orig
     }
   }
-}
-
-/** HelmxExternalStore 的内部补丁面（仅测试水合使用）。 */
-interface StoreHydrationSurface {
-  patchAuth(patch: Partial<AuthSlice>): void
-  patchPrefs(patch: Partial<PrefsSlice>): void
-  patchCatalog(patch: Partial<CatalogSlice>): void
-  patchNav(patch: Partial<NavSlice>): void
-  setNotices(update: ToastNotice[] | ((prev: ToastNotice[]) => ToastNotice[])): void
-}
-
-function hydrationSurface(store: HelmxExternalStore): StoreHydrationSurface {
-  const surface = store as unknown as StoreHydrationSurface
-  for (const key of ['patchAuth', 'patchPrefs', 'patchCatalog', 'patchNav', 'setNotices'] as const) {
-    if (typeof surface[key] !== 'function') {
-      throw new Error(`HelmxExternalStore hydration surface changed: ${key} missing; update test/helpers/store.ts`)
-    }
-  }
-  return surface
 }
 
 export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
@@ -169,8 +121,8 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
   const storeUiState =
     uiState ??
     new UiStateStore({
-      sessionStorage: createMemoryUiStateStorage(),
-      localStorage: createMemoryUiStateStorage(),
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
       autoBindUnload: false,
     })
 
@@ -182,10 +134,9 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     },
     { uiState: storeUiState },
   )
-  const hydrate = hydrationSurface(store)
 
   store.runInBatch(() => {
-    hydrate.patchAuth({
+    store.commitInternal(deriveNextAuthPatch(store.getState(), {
       authReady: authReady ?? true,
       authConfigured: authConfigured ?? true,
       authenticated: authenticated ?? true,
@@ -195,15 +146,15 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
       ssePhase: ssePhase ?? ((sseConnected ?? true) ? 'connected' : 'disconnected'),
       sseReconnectAttempt: sseReconnectAttempt ?? 0,
       kernelBootId: kernelBootId ?? null,
-    })
-    hydrate.patchPrefs({
+    }))
+    store.commitInternal(deriveNextPrefsPatch(store.getState(), {
       theme: theme ?? 'dark',
       themePreference: themePreference ?? 'system',
       locale: locale ?? 'en',
       localePreference: localePreference ?? locale ?? 'en',
       quietNotifyEnabled: quietNotifyEnabled ?? false,
-    })
-    hydrate.patchCatalog({
+    }))
+    store.patchCatalog({
       profiles: profiles ?? [],
       profilesLoaded: profilesLoaded ?? true,
       assetsLoaded: assetsLoaded ?? true,
@@ -216,7 +167,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
       pluginConfigCatalog: pluginConfigCatalog ?? [],
       templates: templates ?? [],
     })
-    hydrate.patchNav({
+    store.patchNav({
       ...(initialRightStage !== undefined ? { rightStage: initialRightStage } : {}),
       ...(rightCollapsed !== undefined ? { rightCollapsed } : {}),
       focusedPanel: focusedPanel ?? 'primary',
@@ -246,7 +197,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     }))
     if (conversationArtifacts !== undefined) store.setConversationArtifacts(conversationArtifacts)
     if (loadErrors !== undefined) store.setLoadErrors(loadErrors)
-    if (notices !== undefined) hydrate.setNotices(notices)
+    if (notices !== undefined) store.setNotices(notices)
   })
   if (actionOverrides !== undefined) {
     stubStoreActions(store, actionOverrides)

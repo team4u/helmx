@@ -7,7 +7,7 @@
 import { asRecord, readString, readTrimmedString } from '@helmx/plugin-client'
 import type { HelmxIconName, LocalizedText } from '@helmx/ui'
 import {
-  BASE_KEY_SPECS, FN_SEQS, encodeNamedKeyToAnsi,
+  BASE_KEY_SPECS, FN_SEQS, encodeNamedKeyToAnsi, KEYBINDING_ICON_PATTERN, PROCESS_SCOPE_PATTERN,
   DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, MAX_STEP_TEXT_LENGTH,
   TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings, isAllowedNamedKey,
 } from '../shortcuts.js'
@@ -17,7 +17,8 @@ import type {
 } from '../contracts.js'
 import { INTERACTIVE_SHELL_COMMANDS, bracketedPasteFrame, normalizeCommandName, sanitizeBracketedPasteText } from '../terminal-input.js'
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
-import { opt, readFiniteNum, readUniqueStringList } from './parse-helpers.ts'
+import { compactObj } from '../terminal-values.js'
+import { readFiniteNum, readUniqueStringList } from './parse-helpers.ts'
 
 export { sanitizeBracketedPasteText, encodeNamedKeyToAnsi }
 export { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings }
@@ -27,7 +28,7 @@ export const MIN_SENDBOX_HEIGHT = 30
 export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
-export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export { PROCESS_SCOPE_PATTERN }
 export const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set([...INTERACTIVE_SHELL_COMMANDS, 'xonsh'])
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
@@ -184,11 +185,10 @@ export function getToolbarItemLocalizedLabel(id: string, resolved: ResolvedMobil
   return copy ? translate(copy) : resolved?.label ?? id
 }
 
-export interface ResolvedMobileToolbarItem {
-  id: string; kind: 'builtin' | 'keybinding'; label: string; sequence?: string
-  modifier?: MobileModifierName; specialAction?: BuiltinMobileToolbarSpecialAction
-  icon?: HelmxIconName; displayMode?: MobileToolbarDisplayMode
-  direct?: boolean; repeatable?: boolean; danger?: boolean; keybinding?: TerminalKeybinding
+export interface ResolvedMobileToolbarItem extends Omit<BuiltinMobileToolbarItem, 'category' | 'sequence'> {
+  kind: 'builtin' | 'keybinding'
+  sequence?: string
+  keybinding?: TerminalKeybinding
 }
 const BUILTIN_TOOLBAR_BY_ID = new Map(BUILTIN_MOBILE_TOOLBAR_ITEMS.map((item) => [item.id, item]))
 const TOOLBAR_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -197,16 +197,13 @@ const TOOLBAR_ID_ALIASES: Readonly<Record<string, string>> = {
 export function resolveMobileToolbarItem(id: string, keybindings: readonly TerminalKeybinding[]): ResolvedMobileToolbarItem | null {
   if (id.startsWith('kb:')) {
     const kb = keybindings.find((e) => e.id === id.slice(3))
-    return kb ? { id, kind: 'keybinding', label: kb.label, ...opt('icon', kb.icon as HelmxIconName | undefined), keybinding: kb } : null
+    return kb ? { id, kind: 'keybinding', label: kb.label, ...(kb.icon !== undefined ? { icon: kb.icon as HelmxIconName } : {}), keybinding: kb } : null
   }
   const stripped = id.startsWith('builtin:') ? id.slice(8) : id
   const b = BUILTIN_TOOLBAR_BY_ID.get(TOOLBAR_ID_ALIASES[stripped] ?? stripped)
   if (!b) return null
-  return {
-    id: b.id, kind: 'builtin', label: b.label, sequence: b.sequence,
-    ...opt('modifier', b.modifier), ...opt('specialAction', b.specialAction), ...opt('icon', b.icon), ...opt('displayMode', b.displayMode),
-    ...(b.direct === true ? { direct: true } : {}), ...(b.repeatable === true ? { repeatable: true } : {}), ...(b.danger === true ? { danger: true } : {}),
-  }
+  const { category: _category, ...item } = b
+  return { ...item, kind: 'builtin' }
 }
 
 // --- Defensive Preferences, Process Scopes & Draft Builders ---
@@ -231,13 +228,14 @@ export function normalizeProcessScope(raw: string | undefined): string {
   return PROCESS_SCOPE_PATTERN.test(base) ? base : ''
 }
 function collectUniqueScopes(items: Iterable<unknown>, max = Infinity): string[] {
-  const seen = new Set<string>(), out: string[] = []
+  const seen = new Set<string>()
   for (const entry of items) {
     if (typeof entry !== 'string') continue
     const norm = normalizeProcessScope(entry)
-    if (norm !== '' && !seen.has(norm)) { seen.add(norm); out.push(norm); if (out.length >= max) break }
+    if (norm) seen.add(norm)
+    if (seen.size >= max) break
   }
-  return out
+  return [...seen]
 }
 export function parseProcessScopesInput(raw: string): string[] { return collectUniqueScopes(raw.split(/[\s,，;；]+/)) }
 export function parsePersistedProcessOverride(raw: unknown): string | null | undefined {
@@ -256,14 +254,14 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
       const steps: TerminalKeybindingStep[] = []
       for (const s of item['steps']) { if (steps.length >= MAX_KEYBINDING_STEPS) break; const p = parseKeybindingStep(s); if (p) steps.push(p) }
       if (steps.length === 0) continue
-      const rawIcon = readTrimmedString(item, 'icon'), icon = rawIcon && /^[a-z0-9][a-z0-9-]{0,31}$/.test(rawIcon) ? rawIcon : undefined
+      const rawIcon = readTrimmedString(item, 'icon'), icon = rawIcon && KEYBINDING_ICON_PATTERN.test(rawIcon) ? rawIcon : undefined
       const processes = Array.isArray(item['processes']) ? collectUniqueScopes(item['processes'], 16) : []
       const target: TerminalKeybindingTarget | undefined = item['target'] === 'sendbox' || item['target'] === 'terminal' ? item['target'] : undefined
       seenIds.add(id)
-      keybindings.push({
-        id, label: label.slice(0, 48), ...opt('icon', icon), steps, showInDesktop: item['showInDesktop'] !== false,
-        ...opt('processes', processes.length > 0 ? processes : undefined), ...opt('target', target), ...(item['builtin'] === true ? { builtin: true } : {}),
-      })
+      keybindings.push(compactObj({
+        id, label: label.slice(0, 48), icon, steps, showInDesktop: item['showInDesktop'] !== false,
+        processes: processes.length ? processes : undefined, target, builtin: item['builtin'] === true ? true : undefined,
+      }))
     }
   } else keybindings = cloneDefaultKeybindings()
   const mobileToolbarIds = Array.isArray(rec['mobileToolbarIds']) ? readUniqueStringList(rec, 'mobileToolbarIds') : [...DEFAULT_MOBILE_TOOLBAR_IDS]
@@ -359,11 +357,11 @@ export function resolveTerminalProcessContext(options?: TerminalProcessContextOp
   const normFg = rawFg !== '' ? (CLIENT_INTERACTIVE_SHELLS.has(rawFg) ? 'shell' : rawFg) : ''
   const detectedProcess = normActive || normFg || normPreset || undefined
   const manual = normalizeProcessScope(options?.processOverride ?? undefined)
-  if (manual !== '') return { mode: 'manual', ...opt('detectedProcess', detectedProcess), effectiveProcess: manual, activeScopes: [manual] }
+  if (manual !== '') return compactObj({ mode: 'manual', detectedProcess, effectiveProcess: manual, activeScopes: [manual] })
   const activeScopes: string[] = []
   if (detectedProcess) activeScopes.push(detectedProcess)
   if (normPreset !== '' && normPreset !== 'shell' && !activeScopes.includes(normPreset)) activeScopes.push(normPreset)
-  return { mode: 'auto', ...opt('detectedProcess', detectedProcess), ...opt('effectiveProcess', detectedProcess), activeScopes }
+  return compactObj({ mode: 'auto', detectedProcess, effectiveProcess: detectedProcess, activeScopes })
 }
 export function collectConfiguredProcessScopes(bindings: readonly TerminalKeybinding[]): string[] {
   return collectUniqueScopes(bindings.flatMap((kb) => kb.processes ?? []))

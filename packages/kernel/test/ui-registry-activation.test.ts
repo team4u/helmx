@@ -1,3 +1,4 @@
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError } from '@helmx/protocol'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { deferred, useTempDir } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 // Suspend both persistence calls so the preflight -> await -> commit window overlaps deterministically.
 test('concurrent enable with duplicate slash publishes only one plugin, rolls back loser toggle, and leaves zero UI contribution', async (t) => {

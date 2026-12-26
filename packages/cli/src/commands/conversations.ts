@@ -7,7 +7,6 @@ import {
   runConversationBulkDelete,
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
-  type ConversationBulkDeleteResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
@@ -16,7 +15,7 @@ import { CliError, describeError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming, projectConversationForHuman } from '../timing.js'
 import { conversationsWatchCommand, eventsWatchCommand } from './conversations-watch.js'
-import { commandsFromOperations, requestCoreRoute, schemaFlagsForOperation, type CommandsFromOperationsOptions } from './from-operations.js'
+import { commandsFromOperations, operation, requestCoreRoute, schemaFlagsForOperation, type CommandsFromOperationsOptions } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -37,18 +36,13 @@ import {
 
 const SEND_PROPERTIES = REQUEST_SCHEMAS.conversationInput.properties
 
-type ConversationDomainOp = Exclude<
-  (typeof CONVERSATION_CORE_OPERATIONS)[number],
-  { key: 'conversations.search' | 'conversations.artifacts_list' }
->
-
 const TURN_OP_KEYS = new Set<string>([
   'conversations.send', 'conversations.rewrite', 'conversations.continue', 'conversations.withdraw', 'conversations.promote',
   'conversations.abort', 'conversations.reset', 'conversations.compact', 'conversations.fork',
 ])
 const CONVERSATION_OPS = CONVERSATION_CORE_OPERATIONS.filter(
   (op) => op.key !== 'conversations.search' && op.key !== 'conversations.artifacts_list',
-) as ReadonlyArray<ConversationDomainOp>
+)
 const TURN_OPS = CONVERSATION_OPS.filter((op) => TURN_OP_KEYS.has(op.key))
 const CRUD_OPS = CONVERSATION_OPS.filter((op) => !TURN_OP_KEYS.has(op.key))
 
@@ -328,7 +322,7 @@ const CONVERSATIONS_CONFIG = {
   customHandlers: {
     'conversations delete': {
       description: 'Delete one or more conversations (POST /api/conversations/bulk-delete)',
-      flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(CRUD_OPS.find(op => op.key === 'conversations.bulk_delete')!)],
+      flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(operation('conversations.bulk_delete'))],
       positional: '[id...]',
       async run(ctx) {
         const ids = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
@@ -342,7 +336,7 @@ const CONVERSATIONS_CONFIG = {
         const expectedArchived = flagValue<boolean>(ctx.flags, 'expected-archived')
         const hub = await ctx.hub()
         const result = await runConversationBulkDelete(ids, batch =>
-          requestCoreRoute<ConversationBulkDeleteResponse>(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
+          requestCoreRoute(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
         if (result.interruption) {
           const { unknownIds, skippedIds, cause } = result.interruption
           const { message, code, exitCode, details } = describeError(cause)

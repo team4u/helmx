@@ -38,7 +38,7 @@ import {
   type RightStageState,
 } from '../right-stage-model.js'
 import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch } from '../space-navigation.js'
-import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type HelmxStoreValue, type ResolvedTarget } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavSlice, StoreUpdater } from './types.js'
@@ -48,14 +48,42 @@ import { applyUpdater, ESC_ABORT_NOTICE_ID } from './zustand-state.js'
 /** `force` skips `Screen.onBeforeTabClose` guards (used after the user confirmed discarding a draft). */
 export interface RightStageCloseOptions { force?: boolean }
 
-export interface PublicStoreNavActions extends Pick<HelmxStoreValue,
-  | 'setFocusedPanel' | 'setSidebarCollapsed' | 'toggleSidebarCollapsed' | 'setFocusMode' | 'toggleFocusMode'
-  | 'openRightConversation' | 'openRightWorkbench' | 'collapseRightStage' | 'expandRightStage'
-  | 'activateRightTab' | 'pinRightTab' | 'reorderRightTab' | 'closeRightTab' | 'closeOtherRightTabs'
-  | 'closeRightTabsToRight' | 'promoteRightTargetToPrimary' | 'openFilePreview' | 'openArtifactPreview'
-  | 'closeRightStage' | 'setRightMaximized' | 'toggleRightMaximized' | 'setRightLocked' | 'toggleRightLocked'
-  | 'focusSearchAnchor' | 'clearSearchFocusAnchor' | 'openTarget' | 'openSpace' | 'setScreenParams'
-> {
+interface NavigationCommands {
+  /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
+  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
+  setFocusedPanel(panel: FocusedPanel): void
+  setSidebarCollapsed(collapsed: boolean): void
+  toggleSidebarCollapsed(): void
+  setFocusMode(enabled: boolean): void
+  toggleFocusMode(): void
+  setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
+  setWorkbenchOpen(open: boolean): void
+  setWorkbenchTab(tab: string): void
+  openRightConversation(conversationId: number): void
+  openRightWorkbench(options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
+  collapseRightStage(): void
+  expandRightStage(): void
+  activateRightTab(key: string): void
+  pinRightTab(key: string): void
+  reorderRightTab(fromKey: string, toIndex: number): void
+  closeRightTab(key: string, opts?: { force?: boolean }): void
+  closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
+  closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
+  promoteRightTargetToPrimary(key?: string): void
+  openFilePreview(options: import('../preview-model.js').FilePreviewRequest): void
+  openArtifactPreview(options: import('../preview-model.js').ArtifactPreviewRequest): void
+  closeRightStage(opts?: { force?: boolean }): void
+  setRightMaximized(maximized: boolean): void
+  toggleRightMaximized(): void
+  setRightLocked(locked: boolean): void
+  toggleRightLocked(): void
+  openSpace(space: SidebarSpace): void
+  setActiveModal(modal: ActiveModal): void
+  focusSearchAnchor(anchorId: string): void
+  clearSearchFocusAnchor(): void
+}
+
+export interface PublicStoreNavActions extends NavigationCommands {
   setWorkbenchOpen: (update: StoreUpdater<boolean>) => void
   setWorkbenchTab: (update: StoreUpdater<string>) => void
   setActiveModal: (update: StoreUpdater<ActiveModal>) => void
@@ -77,7 +105,7 @@ export function createStoreNavActions(
   store: HelmxExternalStore,
   tabs: StoreWorkspaceTabsController,
   options: { escAbortWindowMs: number },
-): { navActions: StoreNavActions; publicNavActions: PublicStoreNavActions } {
+): { navActions: StoreNavActions; publicNavActions: NavigationCommands } {
   let escAbortTimer: ReturnType<typeof setTimeout> | null = null
   let searchFocusSeq = 0
   let entryLookup: NavSlice['highlightedEntry'] = null

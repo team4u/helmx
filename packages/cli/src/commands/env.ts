@@ -6,7 +6,11 @@ import { runWithSignalAbort } from '../stream.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationTarget } from './shared.js'
 
+type Exit = Pick<EnvExecResponse, 'ok' | 'exitCode' | 'timedOut'>
 const isExitCode = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0)
+
+const isExit = (v: Record<string, unknown>): v is Record<string, unknown> & Exit =>
+  typeof v.ok === 'boolean' && isExitCode(v.exitCode) && typeof v.timedOut === 'boolean'
 
 function commandFromEnvExecContext(ctx: CommandContext): string | string[] {
   const { positionals, doubleDashIndex } = ctx
@@ -25,7 +29,7 @@ function commandFromEnvExecContext(ctx: CommandContext): string | string[] {
   return after.length === 1 && /\s/.test(after[0]!) ? after[0]! : [...after]
 }
 
-function executionFailure(result: Pick<EnvExecResponse, 'ok' | 'exitCode' | 'timedOut'>): CliError | undefined {
+function executionFailure(result: Exit): CliError | undefined {
   if (result.ok && result.exitCode === 0 && !result.timedOut) return undefined
   return new CliError(
     `command failed${result.timedOut ? '(timeout)' : ''}:exitCode=${String(result.exitCode)}`,
@@ -55,12 +59,12 @@ async function runStreamed(ctx: CommandContext, body: EnvExecRequest): Promise<v
           return
         }
         if (value['type'] === 'exit') {
-          if (typeof value['ok'] !== 'boolean' || !isExitCode(value['exitCode']) || typeof value['timedOut'] !== 'boolean') {
+          if (!isExit(value)) {
             throw new CliError('Hub exit frame has invalid fields', 'invalid_response')
           }
           terminal = true
           if (ctx.json) ctx.io.out(`${JSON.stringify(value)}\n`)
-          failure = executionFailure(value as Pick<EnvExecResponse, 'ok' | 'exitCode' | 'timedOut'>)
+          failure = executionFailure(value)
           return
         }
         if (value['type'] === 'error') {
@@ -80,46 +84,41 @@ async function runStreamed(ctx: CommandContext, body: EnvExecRequest): Promise<v
   if (failure) throw failure
 }
 
-export function envCommands(): CommandSpec[] {
-  return [
-    {
-      path: ['env', 'exec'],
-      description: 'Execute a command directly across nodes (POST /api/env/exec)',
-      flags: [
-        { name: 'node', type: 'string', help: 'target node ID (defaults to current conversation node, or local)' },
-        { name: 'cwd', type: 'string', help: 'working directory on the target node (absolute path)' },
-        { name: 'timeout', type: 'number', help: `command timeout in milliseconds (positive integer, max ${ENV_EXEC_MAX_TIMEOUT_MS})` },
-        { name: 'stream', type: 'boolean', help: 'stream stdout/stderr and terminal exit frames incrementally' },
-        { name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID as the conversation context' },
-      ],
-      positional: '-- <command...>',
-      async run(ctx: CommandContext) {
-        const body: EnvExecRequest = { command: commandFromEnvExecContext(ctx) }
-        const nodeId = flagValue<string>(ctx.flags, 'node')
-        const cwd = flagValue<string>(ctx.flags, 'cwd')
-        const timeout = flagValue<number>(ctx.flags, 'timeout')
-        if (nodeId !== undefined) {
-          if (!nodeId.trim()) throw new CliError('--node must be a non-empty node ID', 'invalid_flag_value')
-          body.nodeId = nodeId
-        }
-        if (cwd !== undefined) body.cwd = cwd
-        if (timeout !== undefined) {
-          if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new CliError(`--timeout must be a positive integer, got "${String(timeout)}"`, 'invalid_flag_value')
-          if (timeout > ENV_EXEC_MAX_TIMEOUT_MS) throw new CliError(`--timeout cannot exceed ${ENV_EXEC_MAX_TIMEOUT_MS}ms`, 'validation_error', 2)
-          body.timeoutMs = timeout
-        }
-        if (ctx.flags.get('current') === true) body.conversationId = resolveConversationTarget(ctx.flags, undefined, ctx.env)
-        if (ctx.flags.get('stream') === true) { body.stream = true; return runStreamed(ctx, body) }
-        const raw = await (await ctx.hub()).request<unknown>('POST', '/api/env/exec', { body, timeoutMs: 0 })
-        if (!isPlainObject(raw) || typeof raw['ok'] !== 'boolean' || !isExitCode(raw['exitCode']) || typeof raw['timedOut'] !== 'boolean' || typeof raw['output'] !== 'string') {
-          throw new CliError('Hub returned an invalid EnvExecResponse shape', 'invalid_response')
-        }
-        const typed = raw as unknown as EnvExecResponse
-        if (ctx.json) printResult(ctx, typed)
-        else if (typed.output !== '') ctx.io.out(typed.output.endsWith('\n') ? typed.output : `${typed.output}\n`)
-        const failure = executionFailure(typed)
-        if (failure) throw failure
-      },
-    },
-  ]
+export const envCommand: CommandSpec = {
+  path: ['env', 'exec'],
+  description: 'Execute a command directly across nodes (POST /api/env/exec)',
+  flags: [
+    { name: 'node', type: 'string', help: 'target node ID (defaults to current conversation node, or local)' },
+    { name: 'cwd', type: 'string', help: 'working directory on the target node (absolute path)' },
+    { name: 'timeout', type: 'number', help: `command timeout in milliseconds (positive integer, max ${ENV_EXEC_MAX_TIMEOUT_MS})` },
+    { name: 'stream', type: 'boolean', help: 'stream stdout/stderr and terminal exit frames incrementally' },
+    { name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID as the conversation context' },
+  ],
+  positional: '-- <command...>',
+  async run(ctx: CommandContext) {
+    const body: EnvExecRequest = { command: commandFromEnvExecContext(ctx) }
+    const nodeId = flagValue<string>(ctx.flags, 'node')
+    const cwd = flagValue<string>(ctx.flags, 'cwd')
+    const timeout = flagValue<number>(ctx.flags, 'timeout')
+    if (nodeId !== undefined) {
+      if (!nodeId.trim()) throw new CliError('--node must be a non-empty node ID', 'invalid_flag_value')
+      body.nodeId = nodeId
+    }
+    if (cwd !== undefined) body.cwd = cwd
+    if (timeout !== undefined) {
+      if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new CliError(`--timeout must be a positive integer, got "${String(timeout)}"`, 'invalid_flag_value')
+      if (timeout > ENV_EXEC_MAX_TIMEOUT_MS) throw new CliError(`--timeout cannot exceed ${ENV_EXEC_MAX_TIMEOUT_MS}ms`, 'validation_error', 2)
+      body.timeoutMs = timeout
+    }
+    if (ctx.flags.get('current') === true) body.conversationId = resolveConversationTarget(ctx.flags, undefined, ctx.env)
+    if (ctx.flags.get('stream') === true) { body.stream = true; return runStreamed(ctx, body) }
+    const raw = await (await ctx.hub()).request<unknown>('POST', '/api/env/exec', { body, timeoutMs: 0 })
+    if (!isPlainObject(raw) || !isExit(raw) || typeof raw['output'] !== 'string') {
+      throw new CliError('Hub returned an invalid EnvExecResponse shape', 'invalid_response')
+    }
+    if (ctx.json) printResult(ctx, raw)
+    else if (raw.output !== '') ctx.io.out(raw.output.endsWith('\n') ? raw.output : `${raw.output}\n`)
+    const failure = executionFailure(raw)
+    if (failure) throw failure
+  },
 }

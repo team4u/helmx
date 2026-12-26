@@ -1,10 +1,9 @@
 /** Shared prompt-template quick-chip strip for standby hero and empty timelines. */
 import type * as React from 'react'
-import type { ProfileStarterPrompt } from '@helmx/protocol/browser'
+import { parsePromptTemplate, type ProfileStarterPrompt } from '@helmx/protocol/browser'
 import { HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { presetOfTemplate, templateActionIcon, type PromptTemplateModelPreset } from './prompt-templates-model.js'
-import { parsePromptTemplate } from './template-slots-model.js'
 
 export interface StarterPromptListProps {
   starters: ReadonlyArray<ProfileStarterPrompt>

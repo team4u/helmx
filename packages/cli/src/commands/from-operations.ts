@@ -7,11 +7,13 @@ import {
   compileValidator,
   CORE_OPERATIONS,
   formatValidationIssues,
+  pickDefinedFields,
+  type CoreCliCommandPath,
   type CoreHttpRequestTarget,
   type CoreHttpRouteKey,
+  type CoreRpcInput,
   type CoreRpcOutput,
   type CoreOperationKey,
-  type CoreOperationPositionalSpec,
   type CoreOperationSpec,
 } from '@helmx/protocol'
 import type { FlagSpec } from '../args.js'
@@ -20,18 +22,15 @@ import type { HubClient } from '../hub-client.js'
 import {
   compileInputFlags,
   assertMutuallyExclusive,
-  coercePositionalValue,
-  flagsFromSchema,
+  applyPositionals,
+  type PositionalCoercers,
   formatPositionalSynopsis,
 } from '../schema-flags.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
-  assertNoExtraPositionals,
   assertResponseSchema,
   CURRENT_CONVERSATION_FLAG,
-  parsePositiveInt,
   printResult,
-  requirePositional,
   resolveConversationTarget,
 } from './shared.js'
 
@@ -49,7 +48,7 @@ interface CommandOptions<Result> {
   readonly mutuallyExclusive?: readonly (readonly [string, string])[]
   readonly skipSchemaValidation?: boolean
   readonly auth?: false | 'optional'
-  readonly coercePositionals?: Readonly<Record<string, (raw: string, pos: CoreOperationPositionalSpec, ctx: CommandContext) => unknown>>
+  readonly coercePositionals?: PositionalCoercers
   readonly parsePositionals?: (input: Input, ctx: CommandContext) => void
   readonly validateInput?: InputHook
   readonly validateResponse?: string | ((result: unknown, input: Input, ctx: CommandContext) => void)
@@ -61,13 +60,28 @@ interface CommandOptions<Result> {
 type CustomCommand = Pick<CommandSpec, 'run'> & Partial<Omit<CommandSpec, 'path' | 'run'>>
 export type CommandsFromOperationsOptions<TOps extends readonly CoreOperationSpec[]> =
   { [K in CoreOperationKey<TOps>]?: CommandOptions<K extends CoreHttpRouteKey ? CoreRpcOutput<K> : unknown> } & {
-    readonly customHandlers?: Readonly<Record<string, CustomCommand>>
+    readonly customHandlers?: Partial<Record<CoreCliCommandPath, CustomCommand>>
     readonly extraCommands?: readonly CommandSpec[]
   }
 
-export function schemaFlagsForOperation(spec: CoreOperationSpec, extraOmitFields: readonly string[] = []): FlagSpec[] {
-  const omitFields = new Set([...(spec.cli.positional ?? []).map((p) => p.field), ...extraOmitFields])
-  return flagsFromSchema(spec.inputSchema, { aliases: spec.cli.flagAliases, omitFields }).flags
+function operationFlags(spec: CoreOperationSpec, options: Pick<CommandOptions<unknown>, 'flagAliases' | 'omitFlags'> = {}) {
+  return compileInputFlags(spec.inputSchema, spec.cli.jsonFileFields, {
+    aliases: { ...spec.cli.flagAliases, ...options.flagAliases },
+    omitFields: new Set([...(spec.cli.positional ?? []).map(p => p.field), ...(options.omitFlags ?? [])]),
+  })
+}
+
+export const schemaFlagsForOperation = (spec: CoreOperationSpec) => operationFlags(spec).flags
+
+export function schemaFlag(spec: CoreOperationSpec, name: string, overrides: Pick<FlagSpec, 'help' | 'required'> = {}): FlagSpec {
+  const base = schemaFlagsForOperation(spec).find(f => f.name === name)
+  if (!base) {
+    throw new CliError(
+      `static command table internal error: core operation "${spec.key}" (helmx ${spec.cli.command.join(' ')}) does not expose flag --${name}; declare a CLI-local flag explicitly instead of a hand-typed fallback`,
+      'command_table_conflict',
+    )
+  }
+  return { ...base, ...pickDefinedFields(overrides, 'help', 'required') }
 }
 
 const missingCliPathParam = (field: string): never => {
@@ -86,15 +100,21 @@ function requestTarget(spec: CoreOperationSpec, input: Readonly<Record<string, u
   )
 }
 
-export function requestCoreRoute<T = unknown>(
+export function operation<K extends CoreHttpRouteKey>(key: K) {
+  return CORE_OPERATIONS.find((op): op is Extract<typeof op, { key: K }> => op.key === key)!
+}
+
+type RequestOptions = { readonly timeoutMs?: number; readonly auth?: false | 'optional' }
+
+export function requestCoreRoute<K extends CoreHttpRouteKey>(
   hub: HubClient,
-  key: CoreHttpRouteKey,
-  input: Readonly<Record<string, unknown>> = {},
-  opts?: { readonly timeoutMs?: number; readonly auth?: false | 'optional' },
-): Promise<T> {
-  const spec = CORE_OPERATIONS.find((operation) => operation.key === key)!
-  const { method, path, body } = requestTarget(spec, input)
-  return hub.request<T>(method, path, { body, ...opts })
+  key: K,
+  ...[input, opts]: Record<string, never> extends CoreRpcInput<K>
+    ? [input?: CoreRpcInput<K>, opts?: RequestOptions]
+    : [input: CoreRpcInput<K>, opts?: RequestOptions]
+): Promise<CoreRpcOutput<K>> {
+  const { method, path, body } = requestTarget(operation(key), { ...input })
+  return hub.request<CoreRpcOutput<K>>(method, path, { body, ...opts })
 }
 
 function resolveFinalFlags(
@@ -135,10 +155,7 @@ function buildStandardCommand<Result>(
 ): CommandSpec {
   const positionals = spec.cli.positional ?? []
   const isCurrentTarget = positionals.length === 1 && positionals[0]?.field === 'conversationId' && !positionals[0].required
-  const omitFields = new Set([...positionals.map((p) => p.field), ...(options.omitFlags ?? [])])
-  const bindings = compileInputFlags(spec.inputSchema, spec.cli.jsonFileFields, {
-    aliases: { ...spec.cli.flagAliases, ...options.flagAliases }, omitFields,
-  })
+  const bindings = operationFlags(spec, options)
   const { flags: finalFlags, overriddenNames } = resolveFinalFlags(
     spec, bindings.flags,
     [...(isCurrentTarget ? [CURRENT_CONVERSATION_FLAG] : []), ...bindings.fileFlags, ...(options.extraFlags ?? [])],
@@ -157,34 +174,8 @@ function buildStandardCommand<Result>(
       if (exclusivePairs) assertMutuallyExclusive(ctx.flags, exclusivePairs)
       const input: Record<string, unknown> = {}
       await bindings.apply(ctx, input, overriddenNames)
-      const customParse = options.parsePositionals
-      if (customParse) {
-        customParse(input, ctx)
-      } else {
-        const coercers = options.coercePositionals
-        for (const [index, pos] of positionals.entries()) {
-          const raw = ctx.positionals[index]
-          const label = pos.label ?? pos.field
-          if (raw === undefined) {
-            if (pos.required === true && input[pos.field] === undefined) requirePositional(ctx.positionals, index, label, 'missing_id')
-            continue
-          }
-          let coerced: unknown
-          const coerce = coercers?.[pos.field]
-          if (coerce !== undefined) coerced = coerce(raw, pos, ctx)
-          else if (isCurrentTarget && pos.field === 'conversationId') {
-            if (ctx.flags.get('current') === true) throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
-            coerced = parsePositiveInt(raw, 'conversation ID')
-          } else {
-            coerced = coercePositionalValue(raw, label, bindings.properties[pos.field])
-          }
-          if (input[pos.field] !== undefined) {
-            throw new CliError(`field "${pos.field}" specified by both flag and positional <${label}>: provide only one`, 'conflicting_positional')
-          }
-          input[pos.field] = coerced
-        }
-        assertNoExtraPositionals(ctx.positionals, positionals.length)
-      }
+      if (options.parsePositionals) options.parsePositionals(input, ctx)
+      else await applyPositionals(ctx, input, bindings.properties, positionals, { current: isCurrentTarget, coerce: options.coercePositionals })
       if (isCurrentTarget && input['conversationId'] === undefined) {
         input['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
       }
@@ -210,11 +201,8 @@ function buildStandardCommand<Result>(
       if (typeof respCheck === 'string') assertResponseSchema(spec.outputSchema, result, respCheck)
       else respCheck?.(result, validatedInput, ctx)
 
-      const formatResult = options.formatResult
-      if (formatResult) return await formatResult(ctx, result, validatedInput)
-      if (ctx.json) return printResult(ctx, result)
-      const human = options.formatHuman
-      if (human) human(ctx, result, validatedInput)
+      if (options.formatResult) return options.formatResult(ctx, result, validatedInput)
+      if (!ctx.json && options.formatHuman) options.formatHuman(ctx, result, validatedInput)
       else printResult(ctx, result)
     },
   }
@@ -228,7 +216,7 @@ export function commandsFromOperations<const TOps extends readonly CoreOperation
   const seenShared = new Set<string>()
   for (const spec of operations) {
     const cmdPath = spec.cli.command.join(' ')
-    const custom = options.customHandlers?.[cmdPath]
+    const custom = options.customHandlers?.[cmdPath as CoreCliCommandPath]
     const shared = spec.cli.sharedCommand === true
     if (shared) {
       if (seenShared.has(cmdPath)) continue

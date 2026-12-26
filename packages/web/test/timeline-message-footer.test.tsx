@@ -4,16 +4,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { serverNow } from '../src/lib/server-clock.js'
-import { actClick, actEvent, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
-ensureHappyDom()
-const e = React.createElement
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')

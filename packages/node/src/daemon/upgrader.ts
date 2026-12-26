@@ -21,26 +21,6 @@ import {
 } from '@helmx/env-io';
 import { detectNodeInstallMode } from '../service-entry.js';
 
-export {
-  UpgradeRejectedError,
-  UpgradeCooldownError,
-  UpgradeCommitUnconfirmedError,
-  compareSemver,
-  normalizeTargetVersion,
-  filterRpcRegistryUrl,
-  runNpm,
-  readCurrentRelease,
-  writeCurrentRelease,
-  deleteCurrentRelease,
-  readBlockedRelease,
-  writeBlockedRelease,
-  clearBlockedRelease,
-  type BlockedReleaseRecord,
-  type CheckForUpdateOptions,
-  type CurrentReleaseRecord,
-  type PreparedReplacement,
-  type StageReleaseOptions,
-} from '@helmx/env-io';
 export type StagedNodeRelease = StagedRelease;
 export type PreparedNodeReplacement = PreparedReplacement;
 export type PerformNodeUpgradeOptions = PerformUpdateOptions;

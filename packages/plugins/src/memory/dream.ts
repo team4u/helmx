@@ -12,7 +12,8 @@ import {
 } from '@helmx/protocol'
 import { assertNotSymlink, memoryTarget, projectIdOf, projectKey, type ProjectMemory } from './project.js'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
-import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation, resolveCatalogExecutionMode } from '../shared-helpers.js'
+import { agentTurnModel } from '../conversation-guards.js'
+import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
   boundTopicDescription, collapseTopicDescription, deriveTopicDescription, isMemoryNotFoundError, isValidTopicId,
   MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE,
@@ -386,28 +387,23 @@ function buildDreamCompactUserText(
   return lines.join('\n')
 }
 
-const isUnsupportedListError = (err: unknown): boolean =>
-  err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported')
-
 export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOptions = {}): DreamRuntime {
   const modelTimeoutMs = options.modelTimeoutMs ?? DREAM_MODEL_TIMEOUT_MS
-  const inflight = new Map<string, Promise<DreamRunSummary>>()
+  const inflight = new Map<string, {
+    controller: AbortController
+    promise: Promise<DreamRunSummary>
+    followUp?: DreamTriggerSource
+  }>()
   const collecting = new Map<number, Set<Promise<void>>>()
-  const runControllers = new Map<string, AbortController>()
   const projects = ports.projects
   const scopeQueue = createKeyedQueue<string>()
-  const pendingSerialized = new Set<Promise<unknown>>()
   const lastAutoFailureAt = new Map<string, number>()
-  const pendingAutoTrigger = new Map<string, DreamTriggerSource>()
 
-  const allCollectingPromises = (): Promise<void>[] => [...collecting.values()].flatMap((set) => [...set])
-  const serialized = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
-    const task = scopeQueue.enqueue(key, fn)
-    pendingSerialized.add(task)
-    const done = () => pendingSerialized.delete(task)
-    void task.then(done, done)
-    return task
-  }
+  // Every queued write is awaited by its run, collection or scheduler sweep.
+  const pendingWork = () => [
+    ...Array.from(inflight.values(), run => run.promise),
+    ...[...collecting.values()].flatMap(set => [...set]),
+  ]
 
   const candidateDir = async (key: string): Promise<string> => {
     if (typeof key !== 'string') throw new HelmxError('validation_error', 'Expected a memory scope key', 400)
@@ -441,22 +437,24 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     return list as DreamCandidate[]
   }
 
-  const mutateCandidates = <T>(key: string, fn: (cur: DreamCandidate[]) => { next?: DreamCandidate[]; result: T } | undefined): Promise<T | undefined> =>
-    serialized(key, async () => {
+  const mutateCandidates = (key: string, fn: (cur: DreamCandidate[]) => DreamCandidate[] | undefined) =>
+    scopeQueue.enqueue(key, async () => {
       const dir = await candidateDir(key)
       const id = projectIdOf(key)
       const mutate = async () => {
-        const outcome = fn(await readRawCandidates(key, dir))
-        if (!outcome) return undefined
-        if (outcome.next !== undefined) {
-          if (!id) await mkdir(dir, { recursive: true })
-          await ports.atomicWriteFile(join(dir, 'candidates.json'), JSON.stringify({ version: 1, candidates: outcome.next }))
-        }
-        return outcome.result
+        const next = fn(await readRawCandidates(key, dir))
+        if (!next) return
+        if (!id) await mkdir(dir, { recursive: true })
+        await ports.atomicWriteFile(join(dir, 'candidates.json'), JSON.stringify({ version: 1, candidates: next }))
+        return next
       }
       return id && projects ? projects.write(id, 'dream', mutate) : mutate()
     })
 
+  const retainCandidates = (key: string, keep: (c: DreamCandidate) => boolean) => mutateCandidates(key, cur => {
+    const next = cur.filter(keep)
+    return next.length === cur.length ? undefined : next
+  })
   const isFresh = (c: DreamCandidate, now: number): boolean =>
     Boolean(c && typeof c === 'object' && typeof c.id === 'string' && typeof c.humanText === 'string' && now - (c.collectedAt ?? 0) < CANDIDATE_TTL_MS)
   const readDoc = (): DreamDoc => parseDreamDoc(ports.doc.get())
@@ -488,7 +486,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (scheduler.isStopping() || !autoEnabled(key) || !ports.isMemoryEnabled(key)) return
     const lastFail = lastAutoFailureAt.get(key)
     if (lastFail !== undefined && scheduler.clock.now() - lastFail < AUTO_TRIGGER_FAILURE_COOLDOWN_MS) return
-    if (inflight.has(key)) { pendingAutoTrigger.set(key, trigger); return }
+    const existing = inflight.get(key)
+    if (existing) { existing.followUp = trigger; return }
     void dreamFor(key, trigger).catch(() => undefined)
   }
 
@@ -525,10 +524,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       for (const key of keys) {
         if (scheduler.isStopping()) return
         try {
-          await mutateCandidates(key, (cur) => {
-            const next = cur.filter((c) => isFresh(c, scheduler.clock.now()))
-            return next.length !== cur.length ? { next, result: undefined } : { result: undefined }
-          })
+          await retainCandidates(key, c => isFresh(c, scheduler.clock.now()))
         } catch (err) {
           ports.emitError(`memory dream candidate pruning of scope '${key}' failed`, err)
         }
@@ -554,11 +550,12 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
 
   const dreamFor = (key: string, trigger: DreamTriggerSource = 'manual'): Promise<DreamRunSummary> => {
     const existing = inflight.get(key)
-    if (existing) return existing
+    if (existing) return existing.promise
+    const controller = new AbortController()
     let appliedOk = false
-    const task = runDream(key, trigger)
+    const promise = runDream(key, trigger, controller)
       .then((summary) => {
-        if (summary.conflict) { lastAutoFailureAt.set(key, scheduler.clock.now()); pendingAutoTrigger.delete(key) }
+        if (summary.conflict) lastAutoFailureAt.set(key, scheduler.clock.now())
         else if (summary.applied) { appliedOk = true; lastAutoFailureAt.delete(key) }
         return summary
       })
@@ -568,25 +565,22 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           lastAutoFailureAt.set(key, scheduler.clock.now())
           notifyRunFailure(key, err)
         }
-        pendingAutoTrigger.delete(key)
         throw err
       })
       .finally(() => {
+        const followUp = inflight.get(key)?.followUp
         inflight.delete(key)
-        runControllers.delete(key)
-        const followUpTrigger = pendingAutoTrigger.get(key)
-        pendingAutoTrigger.delete(key)
-        if (followUpTrigger !== undefined && appliedOk && !scheduler.isStopping()) triggerBackgroundDream(key, followUpTrigger)
+        if (followUp && appliedOk && !scheduler.isStopping()) triggerBackgroundDream(key, followUp)
       })
-    inflight.set(key, task)
-    return task
+    inflight.set(key, { controller, promise })
+    return promise
   }
 
-  const runDream = async (key: string, trigger: DreamTriggerSource): Promise<DreamRunSummary> => {
+  const runDream = async (key: string, trigger: DreamTriggerSource, controller: AbortController): Promise<DreamRunSummary> => {
     if (scheduler.isStopping()) throw new HelmxError('plugin_stopping', 'the dream engine is stopping; no new dream can start', 409, memoryTarget(key))
     const now = scheduler.clock.now()
-    const controller = new AbortController()
-    runControllers.set(key, controller)
+    const { signal } = controller
+    const checkAborted = () => { if (signal.aborted) throw dreamAbortedError() }
 
     const finish = async (reason: string, opts: { ran?: boolean; candidateCount?: number; beforeChars?: number } = {}): Promise<DreamRunSummary> => {
       const ran = opts.ran ?? false
@@ -604,7 +598,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       if (isMemoryNotFoundError(err)) return finish('memory_missing')
       throw err
     }
-    if (controller.signal.aborted) throw dreamAbortedError()
+    checkAborted()
 
     const candidates = (await readRawCandidates(key)).filter((c) => isFresh(c, now))
     const baseOpts = { candidateCount: candidates.length, beforeChars: snapshot.memory.length }
@@ -630,7 +624,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       throw err
     }
 
-    if (controller.signal.aborted) throw dreamAbortedError()
+    checkAborted()
     const configuredModel = ports.getDreamModel?.()?.trim() || undefined
     const skipForAgentTurnModel = async (modelRef: string | undefined): Promise<DreamRunSummary> => {
       process.stderr.write(`[memory-dream] skipping dream for scope=${key}: effective model ${modelRef ? `'${ports.redact(modelRef)}'` : 'default model'} is an external agent_turn model and no dedicated LLM dreamModel is configured\n`)
@@ -638,80 +632,66 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     }
 
     if (configuredModel === undefined && typeof ports.listModels === 'function') {
-      let catalog: ModelCatalog | undefined
-      try { catalog = await ports.listModels() } catch (err) { if (!isUnsupportedListError(err)) throw err }
-      if (controller.signal.aborted) throw dreamAbortedError()
-      if (catalog !== undefined) {
-        const profileModel = modelConv.model?.trim() ? undefined : (await ports.profiles.list()).find((p) => p.id === modelConv.profileId)?.model?.trim()
-        const effectiveModelRef = modelConv.model?.trim() || profileModel || catalog.defaultModel?.trim() || undefined
-        if (effectiveModelRef !== undefined && resolveCatalogExecutionMode(catalog, effectiveModelRef) === 'agent_turn') return skipForAgentTurnModel(effectiveModelRef)
-      }
+      const external = await agentTurnModel(ports, modelConv.model,
+        async () => (await ports.profiles.list()).find(p => p.id === modelConv.profileId)?.model,
+        checkAborted,
+      )
+      if (external) return skipForAgentTurnModel(external)
     }
 
     if (!canRun()) return finish(blockedReason(), baseOpts)
     const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
     deadline.unref?.()
-    const callModel = async (systemPrompt: string, text: string): Promise<string> => {
-      if (controller.signal.aborted) throw dreamAbortedError()
-      return raceModelWithAbort(
-        ports.completeText({ conversationId: modelConv.id, ...(configuredModel ? { model: configuredModel } : {}), systemPrompt, text, maxTokens: DREAM_MAX_TOKENS, signal: controller.signal }),
-        controller.signal,
-      )
-    }
-    const failModelCall = (err: unknown) => {
-      clearTimeout(deadline)
-      return failRun(err instanceof HelmxError ? err : new HelmxError('dream_model_failed', ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 300), 502))
-    }
-
-    let raw1: string
-    try {
-      raw1 = await callModel(buildDreamSystemPrompt(coreBudget, !!projectId), buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget))
-    } catch (err) {
-      if (configuredModel === undefined && err instanceof HelmxError && (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')) {
-        clearTimeout(deadline)
-        return skipForAgentTurnModel(modelConv.model)
-      }
-      return failModelCall(err)
-    }
-
-    const validationOpts: ValidateDreamOutputOptions = {
+    const validationOpts = {
       redact: ports.redact,
-      existingTopics: new Set(snapshot.topics.map((t) => t.topic)),
-      indexOnlyTopics: new Set(indexOnlyTopics.map((t) => t.topic)),
+      existingTopics: new Set(snapshot.topics.map(t => t.topic)),
+      indexOnlyTopics: new Set(indexOnlyTopics.map(t => t.topic)),
     }
     let patch: DreamMemoryCommitPatch
-    const v1 = validateDreamModelOutput(raw1, coreBudget, validationOpts)
-    if (v1.ok) {
+    try {
+      let repair: { draft: DreamMemoryCommitPatch; error: HelmxError } | undefined
+      for (;;) {
+        let raw: string
+        try {
+          const systemPrompt = repair ? buildDreamCompactSystemPrompt(coreBudget, !!projectId) : buildDreamSystemPrompt(coreBudget, !!projectId)
+          const text = repair
+            ? buildDreamCompactUserText(snapshot.memory, repair.draft, repair.error, coreBudget, {
+                writableTopics: shownTopics.map(t => t.topic), indexOnlyTopics: indexOnlyTopics.map(t => t.topic),
+              })
+            : buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget)
+          checkAborted()
+          raw = await raceModelWithAbort(ports.completeText({
+            conversationId: modelConv.id, ...(configuredModel ? { model: configuredModel } : {}),
+            systemPrompt, text, maxTokens: DREAM_MAX_TOKENS, signal,
+          }), signal)
+        } catch (err) {
+          if (!repair && !configuredModel && err instanceof HelmxError && (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')) {
+            return skipForAgentTurnModel(modelConv.model)
+          }
+          if (err instanceof HelmxError) return failRun(err)
+          const message = ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err))
+          return failRun(new HelmxError('dream_model_failed', message.slice(0, 300), 502))
+        }
+        const result = validateDreamModelOutput(raw, coreBudget, validationOpts)
+        if (result.ok) {
+          patch = result.patch
+          break
+        }
+        if (repair || !result.repairableDraft) return failRun(result.error)
+        if (!canRun()) return finish(blockedReason(), { ran: true, ...baseOpts })
+        repair = { draft: result.repairableDraft, error: result.error }
+      }
+    } finally {
       clearTimeout(deadline)
-      patch = v1.patch
-    } else if (v1.repairableDraft) {
-      if (!canRun()) { clearTimeout(deadline); return finish(blockedReason(), { ran: true, ...baseOpts }) }
-      let raw2: string
-      try {
-        raw2 = await callModel(
-          buildDreamCompactSystemPrompt(coreBudget, !!projectId),
-          buildDreamCompactUserText(snapshot.memory, v1.repairableDraft, v1.error, coreBudget, {
-            writableTopics: shownTopics.map((t) => t.topic),
-            indexOnlyTopics: indexOnlyTopics.map((t) => t.topic),
-          }),
-        )
-      } catch (err) { return failModelCall(err) }
-      clearTimeout(deadline)
-      const v2 = validateDreamModelOutput(raw2, coreBudget, validationOpts)
-      if (!v2.ok) return failRun(v2.error)
-      patch = v2.patch
-    } else {
-      clearTimeout(deadline)
-      return failRun(v1.error)
     }
 
     if (!canRun()) return finish(blockedReason(), { ran: true, ...baseOpts })
-    if (controller.signal.aborted) throw dreamAbortedError()
+    checkAborted()
 
     let committed: DreamCommitResult
     try {
       committed = await ports.store.commitDreamSnapshot(key, snapshot.hash, patch, {
-        guard: () => !controller.signal.aborted && !scheduler.isStopping() && canRun(),
+        guard: () => !signal.aborted && !scheduler.isStopping() && canRun(),
       })
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'memory_limit_exceeded' || err.code === 'memory_topic_limit_exceeded')) {
@@ -725,7 +705,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       throw err
     }
 
-    if (committed.guarded) return finish(controller.signal.aborted || scheduler.isStopping() ? 'aborted' : blockedReason(), { ran: true, ...baseOpts })
+    if (committed.guarded) return finish(signal.aborted || scheduler.isStopping() ? 'aborted' : blockedReason(), { ran: true, ...baseOpts })
     if (!committed.applied) {
       await recordRun(key, { lastRunAt: now, ran: true, applied: false, conflict: true, ...baseOpts, trigger, error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept' })
       ports.emitWarning(`memory dream of scope '${key}' hit a write-back conflict (memory changed during the dream; candidates kept)`, 'write-back abandoned by CAS, no data lost')
@@ -740,12 +720,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       await bestEffort('change preview', async () => projects.update(projectId, { lastChange: { ...change, at: scheduler.clock.now() } }))
     }
     const consumed = new Set(sent.map((c) => c.id))
-    await bestEffort('candidate consumption', () =>
-      mutateCandidates(key, (cur) => {
-        const next = cur.filter((c) => !consumed.has(c.id))
-        return next.length !== cur.length ? { next, result: undefined } : { result: undefined }
-      }),
-    )
+    await bestEffort('candidate consumption', () => retainCandidates(key, c => !consumed.has(c.id)))
 
     const stats = {
       ran: true, applied: true, ...baseOpts,
@@ -796,8 +771,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         const writtenList = await mutateCandidates(key, (cur) => {
           if (!ports.isMemoryEnabled(key)) return undefined
           if (cur.some((c) => c.conversationId === candidate.conversationId && c.humanText === candidate.humanText)) return undefined
-          const next = pruneCandidatesToCap([...cur.filter((c) => isFresh(c, now)), candidate], MAX_CANDIDATES)
-          return { next, result: next }
+          return pruneCandidatesToCap([...cur.filter(c => isFresh(c, now)), candidate])
         })
         if (writtenList) {
           const totalChars = writtenList.reduce((sum, c) => sum + candidatePayloadChars(c), 0)
@@ -834,9 +808,12 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   return {
     collectFromSettledTurn,
     forget(key) {
-      pendingAutoTrigger.delete(key)
       lastAutoFailureAt.delete(key)
-      runControllers.get(key)?.abort()
+      const run = inflight.get(key)
+      if (run) {
+        delete run.followUp
+        run.controller.abort()
+      }
     },
     dreamFor,
     async status(focusProfileId?: string): Promise<DreamStatusView> {
@@ -885,10 +862,9 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     start: () => scheduler.start(),
     async stop() {
       scheduler.beginStop()
-      pendingAutoTrigger.clear()
-      for (const c of runControllers.values()) c.abort()
-      const pending = [...inflight.values(), ...allCollectingPromises()]
-      if (pending.length > 0) await Promise.allSettled(pending)
+      for (const run of inflight.values()) run.controller.abort()
+      const pending = pendingWork()
+      if (pending.length) await Promise.allSettled(pending)
       await scopeQueue.drain()
       await scheduler.stop()
     },
@@ -898,8 +874,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       ...(scheduler.isRunning() ? ['memory-dream:sweep'] : []),
     ],
     async settle() {
-      for (let i = 0; i < 100 && (inflight.size > 0 || collecting.size > 0 || pendingSerialized.size > 0 || scheduler.isRunning()); i += 1) {
-        await Promise.allSettled([...inflight.values(), ...allCollectingPromises(), ...pendingSerialized])
+      for (let i = 0; i < 100 && (inflight.size > 0 || collecting.size > 0 || scheduler.isRunning()); i += 1) {
+        await Promise.allSettled(pendingWork())
         await scheduler.settle()
         await new Promise((r) => setImmediate(r))
       }

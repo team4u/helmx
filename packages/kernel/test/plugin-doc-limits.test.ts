@@ -3,6 +3,7 @@
  * 2 MiB default cap (`413 plugin_doc_too_large`), exact boundary success, custom `maxDocJsonBytes`,
  * unserializable values, single-pass JSON serialization, and transient boundary clone isolation.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@helmx/protocol'
@@ -10,7 +11,7 @@ import { PLUGIN_DOC_MAX_JSON_BYTES, type PluginHostBackend } from '../src/plugin
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { createPluginDoctorHost } from '../src/plugins/plugin-doctor-host.js'
 import { MemoryDocStore, useTempDir } from './helpers.js'
-import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost } from './helpers/plugin-fixture.js'
 
 const MAX = PLUGIN_DOC_MAX_JSON_BYTES
 

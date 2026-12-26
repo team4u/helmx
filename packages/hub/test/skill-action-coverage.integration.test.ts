@@ -2,13 +2,13 @@
  * Contract-driven gate for Skill-First action coverage, anti-phantom boundaries,
  * parity allowlists, byte-size budgets, and zero-spill live discovery/skill loading.
  */
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
 import { CORE_OPERATIONS, type CoreOperationSpec } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
-import { openHubTestEnv, runTurn, type HubTestEnv } from './helpers/hub-test-env.js'
+import { openHubTestEnv, captureTurn, type HubTestEnv } from './helpers/hub-test-env.js'
 
 const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:changes.inspect_workspace': 'Web Changes panel / CLI; agents use bash or discover',
@@ -57,33 +57,11 @@ const ALLOWED_BUILTIN_UI_ONLY_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:tiers.replace': 'Web Model Tiers Center atomic full-table form save',
 }
 
-interface CapturedRequest {
-  sectionsById: Record<string, string | null>
-  toolResults: Array<{ toolName: string; isError: boolean; text: string }>
-}
-
 let env: HubTestEnv
-const captured: CapturedRequest[] = []
 beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' }) })
 afterAll(async () => { await env?.close() })
 
-const toolCallStep = (name: string, input: Record<string, unknown>): FauxResponseStep =>
-  () => fauxAssistantMessage([fauxToolCall(name, input as Record<string, never>)], { stopReason: 'toolUse' })
-
-const capture = (): FauxResponseStep => (ctx) => {
-  const sectionsById: Record<string, string | null> = {}
-  const toolResults: CapturedRequest['toolResults'] = []
-  for (const raw of ctx.messages as unknown as Array<Record<string, unknown>>) {
-    if (raw.role === 'system' && raw.sections && typeof raw.sections === 'object') Object.assign(sectionsById, raw.sections)
-    if (raw.role === 'toolResult' || raw.role === 'tool') {
-      const content = raw.content as Array<{ type?: string; text?: string }> | string | undefined
-      const text = Array.isArray(content) ? content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text!).join('\n') : typeof content === 'string' ? content : ''
-      toolResults.push({ toolName: typeof raw.toolName === 'string' ? raw.toolName : '', isError: raw.isError === true, text })
-    }
-  }
-  captured.push({ sectionsById, toolResults })
-  return fauxAssistantMessage('captured turn')
-}
+const toolCallStep = (name: string, input: Record<string, unknown>) => () => fauxToolMsg(name, input)
 
 async function loadManagedSkillDocs() {
   const skills = await env.kernel.skills.list()
@@ -197,14 +175,12 @@ test('byte budgets & zero-spill runtime: managed skills bounded; unfiltered disc
   })
   try {
     const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill' })
-    captured.length = 0
-    await runTurn(env, conv.id, 'discover and load', [
+    const { toolResults } = await captureTurn(env, conv.id, 'discover and load', [
       toolCallStep('run_action', { discover: true }),
       toolCallStep('run_action', { discover: true, query: 'port-forward' }),
       toolCallStep('load_skill', { skillId: fixtureId, path: 'references/large.md' }),
-      capture(),
-    ])
-    const [allRes, filtRes, loadRes] = captured[0]!.toolResults
+    ], 'captured turn')
+    const [allRes, filtRes, loadRes] = toolResults
     const discoverBytes = Buffer.byteLength(allRes?.text ?? '', 'utf8')
     assert.ok(allRes && !allRes.isError && allRes.toolName === 'run_action' && !allRes.text.includes('[Artifact]') && discoverBytes < 31 * 1024,
       `Action discovery returned ${discoverBytes} bytes`)
@@ -231,21 +207,20 @@ test('byte budgets & zero-spill runtime: managed skills bounded; unfiltered disc
 test('lifecycle: builtin:port-forward skill appears in <available_skills> and disappears cleanly on disable', async () => {
   const conv = await env.kernel.conversations.createConversation({ title: 'pf-skill-lifecycle' })
   try {
-    captured.length = 0
-    await runTurn(env, conv.id, 'load port-forward', [toolCallStep('load_skill', { skillId: 'port-forward' }), capture()])
-    const enabledCat = captured[0]!.sectionsById['profile.skills'] ?? ''
+    const load = (prompt: string) => captureTurn(env, conv.id, prompt, [toolCallStep('load_skill', { skillId: 'port-forward' })], 'captured turn')
+    const enabled = await load('load port-forward')
+    const enabledCat = enabled.sectionsById['profile.skills'] ?? ''
     assert.ok(enabledCat.includes('- port-forward:') && enabledCat.includes('- nodes:'))
-    const [loaded] = captured[0]!.toolResults
+    const [loaded] = enabled.toolResults
     assert.ok(loaded && !loaded.isError)
     for (const aid of ['list', 'create', 'update', 'delete', 'start', 'stop', 'stop_all', 'pause_runtime']) {
       assert.ok(loaded.text.includes(`builtin:port-forward.${aid}`))
     }
 
     await env.kernel.plugins.disable('builtin:port-forward')
-    captured.length = 0
-    await runTurn(env, conv.id, 'try disabled', [toolCallStep('load_skill', { skillId: 'port-forward' }), capture()])
-    assert.equal((captured[0]!.sectionsById['profile.skills'] ?? '').includes('- port-forward'), false)
-    const last = captured[0]!.toolResults.at(-1)!
+    const disabled = await load('try disabled')
+    assert.equal((disabled.sectionsById['profile.skills'] ?? '').includes('- port-forward'), false)
+    const last = disabled.toolResults.at(-1)!
     assert.ok(last.isError && last.text.includes('skill_not_available'))
   } finally { await env.kernel.plugins.enable('builtin:port-forward').catch(() => {}) }
 })

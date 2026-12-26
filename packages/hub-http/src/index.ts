@@ -2,7 +2,15 @@
  * `@helmx/hub-http`: Hub HTTP/SSE/WS transport boundary (Web Standard `Request` -> `Response`) and node adapter.
  */
 export * from './hub.js'
-export * from './routes.js'
+export {
+  handleApi, verifyBearerToken, parseEventResumeQuery,
+  handleAuthDomain, handleAsksDomain, handleSearchDomain, handleProfilesDomain, handlePreferencesDomain,
+  handleTemplatesDomain, handleModelsDomain, handleProvidersDomain, handleCredentialsDomain, handleOmniboxDomain,
+  handleConversationsDomain, handleSkillsDomain, handleNodeDomain, handlePluginsDomain,
+  type HttpEventHub, type VerifiedTokenAuth, type AuthRoutesTarget, type ConversationRoutesTarget, type AssetRoutesTarget,
+  type ConversationArtifactUploadTarget, type ProfileRoutesTarget, type PreferenceRoutesTarget, type TemplateRoutesTarget,
+  type ModelRoutesTarget, type NodeRoutesTarget, type OmniboxRoutesTarget, type CoreRoutesTarget, type HandleApiOptions,
+} from './routes.js'
 export {
   handleArtifactsDomain,
   handleEnvExecDomain,

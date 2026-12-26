@@ -8,24 +8,16 @@ import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
 import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot, SessionDocMultiplexFrame } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
-import { EventHub, SessionDocEventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
-import { RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
+import { EventHub, SessionDocEventHub, type SseFrame } from '../src/runtime/events.js'
+import { emptySnapshot, makeEventHub, RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { makeConversationSummary } from './helpers.js'
 
 const summary = (id: number, title: string, doing?: string): ConversationSummary =>
   makeConversationSummary({ id, title, createdAt: 1_000, updatedAt: 1_000, ...(doing !== undefined ? { doing } : {}) })
 
 function makeFixture(opts?: { initialSeq?: number; emitDiagnostic?: KernelDiagnosticEmitter }) {
-  const persistedSeqs: number[] = []
-  const initialSeq = opts?.initialSeq ?? 0
-  const snapshotValue: ReturnType<SnapshotProvider> = { seq: initialSeq, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }
-  const hub = new EventHub({
-    initialSeq,
-    snapshot: () => snapshotValue,
-    persistSeq: (seq) => persistedSeqs.push(seq),
-    ...(opts?.emitDiagnostic !== undefined ? { emitDiagnostic: opts.emitDiagnostic } : {}),
-  })
-  return { hub, snapshotValue, persistedSeqs }
+  const snapshotValue = emptySnapshot(opts?.initialSeq)
+  return { ...makeEventHub({ ...opts, snapshot: () => snapshotValue }), snapshotValue }
 }
 
 function openModeStream(mode: 'global' | 'single' | 'multiplex', sink: RecordingEventSink) {
@@ -210,7 +202,7 @@ describe('event stream handoff, backpressure, and fault isolation', () => {
       initialSeq: 0, persistSeq: () => {},
       snapshot: () => {
         if (!reent) { reent = true; for (let i = 0; i < 600; i++) ovfHub.publish('notification', { level: 'info', title: `r${i}` }) }
-        return { bootId: 'b', seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }
+        return { bootId: 'b', ...emptySnapshot() }
       },
     })
     const oSink = new RecordingEventSink(); const oH = ovfHub.openStream(oSink)

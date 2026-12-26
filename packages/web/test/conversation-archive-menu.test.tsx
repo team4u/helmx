@@ -4,29 +4,26 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { Fragment, act, createElement as e, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import { eventStreamResponse, hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
+import { conversationFeed, stubConversationReads } from './helpers/conversation-feed.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, getByRole, openMenuAndClick, queryAllByRole, queryByRole } from './helpers/dom-interactions.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { jsonOk } from './helpers/fetch-stub.js'
 import { archiveListFixture, setOverviewBatchMode } from './helpers/overview-harness.js'
-import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
+import { makeConversation } from './helpers/fixtures.js'
 import type { ResolvedTarget, RightStageState } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
-const e = React.createElement
 
 let mounted: MountedDomRoot | undefined
 let restoreFetch: (() => void) | undefined
-let sendEvent: SseFrameSender | undefined
+const feed = conversationFeed(() => ({ conversations }))
 let observed: { primary: ResolvedTarget; split: ResolvedTarget | null; rightStage: RightStageState; notices: Array<{ title: string; level: string }> } | undefined
 let navigateTo: ((target: ResolvedTarget) => void) | undefined
 let patchRequests: Array<{ url: string; method: string; body: { tags?: string[] } }> = []
@@ -40,22 +37,12 @@ let eventSeq = 2
 
 const summary = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: `会话 ${id}`, cwd: '/tmp', model: 'faux/model', createdAt: id, updatedAt: id, ...overrides })
-const eventFrame = (event: unknown) => new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq: eventSeq++, event })}\n\n`)
 
 function installFetch(): void {
   restoreFetch?.()
-  restoreFetch = stubFetch(async (input, init) => {
-    const url = String(input)
-    const method = init?.method ?? 'GET'
-    if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+  const detail = (id: number) => ({ ...(conversations.find(c => c.id === id) ?? summary(id)), entries: [] })
+  restoreFetch = stubConversationReads(feed, detail, async (url, method, init) => {
     if (url.startsWith('/api/conversations?') && method === 'GET') return jsonOk(archiveListFixture(conversations, url.slice(url.indexOf('?'))))
-    if (url === '/api/events') {
-      return eventStreamResponse(hangingEventStream(send => {
-        sendEvent = send
-        send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations })))
-      }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }))
-    }
-    if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url) && method === 'GET') return jsonOk([])
     const match = /^\/api\/conversations\/(\d+)$/.exec(url)
     if (match && method === 'PATCH') {
       const body = init?.body ? (JSON.parse(String(init.body)) as { tags?: string[] }) : {}
@@ -63,40 +50,35 @@ function installFetch(): void {
       const id = Number(match[1])
       const updated = { ...conversations.find((c) => c.id === id)!, ...body } as ConversationSummary
       if (holdPatch) await new Promise<void>(complete => pendingPatches.push({ complete }))
-      sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: updated }))
+      feed.emit?.(eventSeq++, { type: 'conversation.upsert', conversation: updated })
       return jsonOk(updated)
     }
     if (url === '/api/conversations/bulk-delete' && method === 'POST') {
       const ids = init?.body ? ((JSON.parse(String(init.body)) as { ids?: number[] }).ids ?? []) : []
       deleteRequests.push(url)
       conversations = conversations.filter((c) => !ids.includes(c.id))
-      for (const id of ids) sendEvent?.(eventFrame({ type: 'conversation.deleted', conversationId: id }))
+      for (const id of ids) feed.emit?.(eventSeq++, { type: 'conversation.deleted', conversationId: id })
       return jsonOk({ deleted: ids, failures: [] })
     }
     if (match && method === 'DELETE') {
       const id = Number(match[1])
       deleteRequests.push(url)
       await new Promise<void>(complete => { pendingDelete = { conversationId: id, complete } })
-      sendEvent?.(eventFrame({ type: 'conversation.deleted', conversationId: id }))
+      feed.emit?.(eventSeq++, { type: 'conversation.deleted', conversationId: id })
       return jsonOk({})
-    }
-    const dm = /^\/api\/conversations\/(\d+)/.exec(url)
-    if (dm && method === 'GET') {
-      const cid = Number(dm[1])
-      return jsonOk({ ...(conversations.find((x) => x.id === cid) ?? summary(cid)), entries: [] })
     }
     return jsonOk(method === 'GET' ? [] : {})
   })
 }
 
-function App(): React.ReactNode {
+function App(): ReactNode {
   const store = useHelmxStore()
   observed = { primary: store.primaryTarget, split: store.rightTarget, rightStage: store.rightStage, notices: store.notices.map((n) => ({ title: n.title, level: n.level })) }
   navigateTo = (t) => store.openTarget(t)
   const pane = (t: ResolvedTarget | null, prefix: string, props: { isSplit?: boolean } = {}) =>
     t?.kind === 'conversation' ? e(ConversationPane, { key: `${prefix}:${t.conversationId}`, conversationId: t.conversationId, ...props }) : null
   return e(
-    React.Fragment, null,
+    Fragment, null,
     store.primaryTarget.kind === 'overview' ? e(ConversationOverview, { key: 'primary:overview' }) : pane(store.primaryTarget, 'primary'),
     pane(store.rightTarget, 'split', { isSplit: true }),
   )
@@ -113,7 +95,7 @@ async function mount(hash: string) {
 const menuTrigger = (paneIndex = 0) => queryAllByRole<HTMLButtonElement>(document, 'button', { name: 'More conversation actions', exact: true })[paneIndex]!
 const openMenu = async (paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await actPointerDown(btn) }
 const archiveMenuAction = async (label: string, paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await openMenuAndClick(btn, label); await settle() }
-const pushUpsert = async (conv: ConversationSummary) => { await act(async () => { sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: conv })); await flushMacrotask(0) }); await settle() }
+const pushUpsert = async (conv: ConversationSummary) => { await act(async () => { feed.emit?.(eventSeq++, { type: 'conversation.upsert', conversation: conv }); await flushMacrotask(0) }); await settle() }
 
 async function clickDelete(paneIndex: number, id: number): Promise<void> {
   const btn = document.querySelectorAll<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')[paneIndex]
@@ -151,9 +133,10 @@ describe('conversation-archive-menu', () => {
     mounted?.unmount(); mounted = undefined
     window.history.replaceState(null, '', '/')
     restoreFetch?.(); restoreFetch = undefined
+    feed.reset()
     clearWindowUiStateStorage()
     resetHappyDom()
-    sendEvent = observed = navigateTo = pendingDelete = undefined
+    observed = navigateTo = pendingDelete = undefined
     patchRequests = []; deleteRequests = []; holdPatch = false; pendingPatches = []; historyLog = []; eventSeq = 2
   })
 

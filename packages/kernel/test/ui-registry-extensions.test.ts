@@ -3,11 +3,11 @@
  * `commandPalette` slash/reserved/duplicates/tracks, `sidebar.item` badge prototype safety,
  * `assertCrossPluginUnique` (slashes, Mod/Ctrl & scoped shortcuts), inactive probes, and clear/remove.
  */
+import { throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
-import { throwsCode } from './helpers/plugin-fixture.js'
 
 const CLIENT_ROOT = '/tmp/helmx-test-client-root'
 const makeUi = () => new UiRegistry(createPluginBuildProvider())

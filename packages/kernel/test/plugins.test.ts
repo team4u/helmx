@@ -2,6 +2,7 @@
  * PluginHost core tests: HookPipeline ordering/results/isolation, action bus schemas, LocalizedText copy,
  * configSchema validation, $async schema guards, hook payload boundary tightening, and action guard capability.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
@@ -14,7 +15,7 @@ import {
 import { PluginHost, actionToolAlias, validatePluginInput } from '../src/plugins/index.js'
 import { HookPipeline } from '../src/plugins/hooks.js'
 import { prepareInput } from '../src/runtime/conversation-service/input-rewind.js'
-import { makeTestPlugin, makeConversation, makeInput, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, makeConversation, makeInput, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const beforeTurnPayload = (conv = makeConversation(1), inputs: unknown[] = []) => ({
   conversation: conv, inputs: inputs as never[], tools: [], sections: [], messages: [],

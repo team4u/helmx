@@ -11,25 +11,21 @@ import {
 } from '@helmx/protocol'
 import { CliError } from '../errors.js'
 import { formatTableHuman, resolveDisplayString } from '../output.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
+import { commandsFromOperations, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
 import { pluginsBuildCommand } from './plugins-build.js'
 import { pluginsClientCommand, pluginsDocCommand } from './plugins-doc.js'
 import { pluginsInitCommand } from './plugins-init.js'
 import { pluginsTypesCommand } from './plugins-types.js'
-import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
   coerceMetaFlag,
-  defineSafeProperty,
   errMessage,
   parseKeyValues,
   printResult,
   repeatedValues,
   requirePositional,
 } from './shared.js'
-
-const PLUGIN_UPDATE_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.update')!
 
 const renderActionsTable = formatTableHuman<ActionManifest>([
   { label: 'action', value: (a) => `${a.pluginId}.${a.id}` },
@@ -96,10 +92,11 @@ async function runPluginsConfig(ctx: CommandContext): Promise<void> {
   for (const key of unsets) {
     if (Object.hasOwn(setValues, key)) throw new CliError(`--set and --unset cannot target the same key: ${key}`, 'conflicting_flags')
   }
+  // A null prototype keeps keys such as __proto__ ordinary data during patching.
   const values: Record<string, unknown> = Object.create(null)
-  if (hasInput) for (const [k, v] of Object.entries(coerceMetaFlag(ctx.flags.get('input'), 'input'))) defineSafeProperty(values, k, v)
-  for (const [k, v] of Object.entries(setValues)) defineSafeProperty(values, k, v)
-  for (const key of unsets) defineSafeProperty(values, key, null)
+  if (hasInput) Object.assign(values, coerceMetaFlag(ctx.flags.get('input'), 'input'))
+  Object.assign(values, setValues)
+  for (const key of unsets) values[key] = null
   printResult(ctx, await requestCoreRoute(hub, 'plugins.config_set', { id, values }))
 }
 
@@ -116,26 +113,21 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
   const source = typeof rawSource === 'string' ? rawSource.trim() : undefined
   const hub = await ctx.hub()
   const ver = (v: string): string => v || 'unknown version'
-  if (!all) {
-    const result = await requestCoreRoute<PluginUpdateResult>(hub, 'plugins.update', { id, source })
+  if (id !== undefined) {
+    const result = await requestCoreRoute(hub, 'plugins.update', { id, source })
     if (ctx.json) return printResult(ctx, result)
     const line = result.changed
       ? `Updated ${result.record.pluginId}: ${ver(result.previousVersion)} -> ${ver(result.record.version)}\n`
       : `${result.record.pluginId} source unchanged; no update (current ${ver(result.record.version)})\n`
     return ctx.io.out(`${line}Install directory (Hub host): ${result.record.installPath}; status: ${result.summary.enabled ? 'enabled' : 'disabled'}\n`)
   }
-  const list = await requestCoreRoute<PluginSummary[]>(hub, 'plugins.list')
+  const list = await requestCoreRoute(hub, 'plugins.list')
   const managed = Array.isArray(list) ? list.filter((p) => p.managed !== undefined) : []
-  if (managed.length === 0) {
-    if (ctx.json) printResult(ctx, { total: 0, updated: 0, unchanged: 0, failed: 0, results: [] })
-    else ctx.io.out('No managed external plugins installed.\n')
-    return
-  }
   const results: Array<{ pluginId: string; status: 'updated' | 'unchanged' | 'failed'; result?: PluginUpdateResult; error?: { code: string; message: string } }> = []
   let updated = 0, unchanged = 0, failed = 0
   for (const [i, plugin] of managed.entries()) {
     try {
-      const result = await requestCoreRoute<PluginUpdateResult>(hub, 'plugins.update', { id: plugin.id })
+      const result = await requestCoreRoute(hub, 'plugins.update', { id: plugin.id })
       if (result.changed) updated += 1
       else unchanged += 1
       results.push({ pluginId: plugin.id, status: result.changed ? 'updated' : 'unchanged', result })
@@ -155,6 +147,7 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
     }
   }
   if (ctx.json) printResult(ctx, { total: managed.length, updated, unchanged, failed, results })
+  else if (!managed.length) ctx.io.out('No managed external plugins installed.\n')
   else ctx.io.out(`Summary: ${updated} updated, ${unchanged} unchanged, ${failed} failed (${managed.length} total)\n`)
   if (failed > 0) throw new CliError(`${failed} of ${managed.length} plugin update(s) failed`, 'plugin_update_partial_failed')
 }
@@ -278,7 +271,7 @@ export function pluginsCommands(): CommandSpec[] {
         description: 'Update an installed external plugin package (or --all managed packages) and reload',
         flags: [
           { name: 'all', type: 'boolean', help: 'update all managed external plugins sequentially (mutually exclusive with <id> and --source)' },
-          schemaFlag(PLUGIN_UPDATE_SPEC, 'source', { help: 'optional new package source to switch/upgrade to (single plugin only)' }),
+          schemaFlag(operation('plugins.update'), 'source', { help: 'optional new package source to switch/upgrade to (single plugin only)' }),
         ],
         positional: '[<id>]',
         run: runPluginsUpdate,

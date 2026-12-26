@@ -3,8 +3,12 @@
  * HTTP call helpers, SSE parser, and PluginHost harness for `@helmx/hub-http` tests.
  */
 import assert from 'node:assert/strict'
+import { vi } from 'vitest'
+import { AccountService } from '@helmx/platform'
 import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
 import {
+  ArtifactService,
+  InMemoryArtifactRepository,
   PluginHost,
   ProcessTokenAuthority,
   SecretStash,
@@ -18,16 +22,9 @@ import {
   createHubHandler,
   handleApi,
   type CoreRoutesTarget,
-  type HttpEventHub,
-  type KernelHttpTarget,
+  type NodeServerKernelTarget,
   type ProductRouteHandler,
 } from '../../src/index.js'
-
-class NoopEventHub implements HttpEventHub {
-  openStream(): never {
-    throw new HelmxError('not_implemented', 'global event stream is not wired in this test kernel', 501)
-  }
-}
 
 export function makeEventHub(options: Partial<ConstructorParameters<typeof EventHub>[0]> = {}) {
   const initialSeq = options.initialSeq ?? 0
@@ -43,21 +40,32 @@ export function makeSummary(id: number, title = `conversation ${id}`, overrides:
   return makeConversationSummary({ id, title, model: 'faux/model', createdAt: now, updatedAt: now, ...overrides })
 }
 
-export function createHttpTestKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
-  return createMockRoutesKernel(undefined, overrides as Partial<CoreRoutesTarget>) as unknown as KernelHttpTarget
+// Test doubles implement only the ports exercised by the scenario. Validate supplied
+// methods at the call site and confine the partial-host assertion to this boundary.
+export type HttpTestPorts = {
+  [K in keyof NodeServerKernelTarget]?: K extends 'setHubUrl' | 'setHubListenInfo'
+    ? NodeServerKernelTarget[K] : Partial<NodeServerKernelTarget[K]>
+}
+
+export function createHttpTestKernel(ports: HttpTestPorts): NodeServerKernelTarget {
+  return ports as NodeServerKernelTarget
+}
+
+export function createHttpServices(dataDir: string) {
+  const stash = new SecretStash()
+  return {
+    dataDir, stash, auth: new AccountService(dataDir), processTokens: new ProcessTokenAuthority(dataDir),
+    artifacts: new ArtifactService(dataDir, new InMemoryArtifactRepository(), stash),
+  }
 }
 
 export interface CallHubOptions {
+  signal?: AbortSignal
   body?: unknown; raw?: string; rawBody?: BodyInit; auth?: boolean; token?: string
   contentType?: string; headers?: Record<string, string>; origin?: string; host?: string; baseUrl?: string
 }
 
-export async function callHubHandler(
-  handler: (req: Request) => Promise<Response>,
-  method: string,
-  path: string,
-  opts?: CallHubOptions,
-): Promise<{ status: number; body: any; headers: Headers; text: string }> {
+export function hubRequest(method: string, path: string, opts?: CallHubOptions): Request {
   const headers: Record<string, string> = { ...(opts?.headers ?? {}) }
   if (opts?.body !== undefined || opts?.raw !== undefined) headers['content-type'] = opts?.contentType ?? headers['content-type'] ?? 'application/json'
   else if (opts?.contentType !== undefined) headers['content-type'] = opts.contentType
@@ -65,11 +73,26 @@ export async function callHubHandler(
   if (opts?.host !== undefined) headers.host = opts.host
   if (opts?.auth !== false && opts?.token !== undefined) headers.authorization = `Bearer ${opts.token}`
   const body: BodyInit | undefined = opts?.rawBody ?? opts?.raw ?? (opts?.body !== undefined ? JSON.stringify(opts.body) : undefined)
-  const response = await handler(new Request(`${opts?.baseUrl ?? 'http://127.0.0.1:3202'}${path}`, { method, headers, ...(body !== undefined ? { body } : {}) }))
+  return new Request(`${opts?.baseUrl ?? 'http://127.0.0.1:3202'}${path}`, { method, headers, body, signal: opts?.signal })
+}
+
+export async function callHubHandler<T = unknown>(
+  handler: (req: Request) => Promise<Response>,
+  method: string,
+  path: string,
+  opts?: CallHubOptions,
+): Promise<{ status: number; body: T; headers: Headers; text: string }> {
+  const response = await handler(hubRequest(method, path, opts))
   const text = await response.text()
-  let parsed: any
+  let parsed: unknown
   try { parsed = text.length > 0 ? JSON.parse(text) : null } catch { parsed = text }
-  return { status: response.status, body: parsed, headers: response.headers, text }
+  return { status: response.status, body: parsed as T, headers: response.headers, text }
+}
+
+export async function expectHttpError(response: Response, status: number, code: string | number, label?: string) {
+  assert.equal(response.status, status, label)
+  const { error } = await response.json() as { error: { code: unknown } }
+  assert.equal(error.code, code, label)
 }
 
 /** Parse accumulated SSE text into `{ event, data }` frames (keepalive comment lines yield `null` data). */
@@ -103,12 +126,8 @@ export function collectSse(reader: ReadableStreamDefaultReader<Uint8Array>) {
   return { readLoop, text: () => text, frames }
 }
 
-export interface PluginHostHttpHarness {
-  readonly kernel: KernelHttpTarget; readonly dataDir: string; readonly host: PluginHost; readonly processTokens: ProcessTokenAuthority
-  readonly stash: SecretStash | undefined; readonly handle: (req: Request) => Promise<Response>
-  req(path: string, init?: RequestInit): Promise<Response>
-  postMcp(body: unknown, opts?: { token?: string; origin?: string; host?: string; rawBody?: string }): Promise<Response>
-}
+export type McpOptions = Pick<CallHubOptions, 'token' | 'origin' | 'host'> & { rawBody?: string }
+export type PluginHostHttpHarness = Awaited<ReturnType<typeof createPluginHostHarness>>
 
 export async function createPluginHostHarness(
   t: CleanupRegistrar,
@@ -117,7 +136,7 @@ export async function createPluginHostHarness(
     prefix?: string; token?: string; stash?: SecretStash | null; redactText?: (text: string) => string
     extraCoreActions?: (host: PluginHost) => void; productRoutes?: ProductRouteHandler
   } = {},
-): Promise<PluginHostHttpHarness> {
+) {
   const dataDir = await makeTempDir(opts.prefix ?? 'helmx-plugin-http-')
   const processTokens = new ProcessTokenAuthority(dataDir)
   const stash = opts.stash === null ? undefined : (opts.stash ?? new SecretStash())
@@ -139,10 +158,7 @@ export async function createPluginHostHarness(
   for (const def of plugins) await host.register(def, { enabled: true })
   opts.extraCoreActions?.(host)
   const kernel = createHttpTestKernel({ dataDir, auth: { verifyToken: async (tok: string) => tok === expectedToken }, processTokens, plugins: host, stash })
-  const handle = createHubHandler({
-    kernel,
-    ...(opts.productRoutes !== undefined ? { productRoutes: opts.productRoutes } : {}),
-  })
+  const handle = createHubHandler({ kernel, productRoutes: opts.productRoutes })
   return {
     kernel, dataDir, host, processTokens, stash, handle,
     req(path: string, init: RequestInit = {}) {
@@ -150,126 +166,98 @@ export async function createPluginHostHarness(
       if (!headers.has('authorization')) headers.set('authorization', `Bearer ${expectedToken}`)
       return handle(new Request(`http://hub.local${path}`, { ...init, headers }))
     },
-    postMcp(body, mcpOpts = {}) {
-      const headers = new Headers({ 'content-type': 'application/json' })
-      if (mcpOpts.token !== '') headers.set('authorization', `Bearer ${mcpOpts.token ?? expectedToken}`)
-      if (mcpOpts.origin !== undefined) headers.set('origin', mcpOpts.origin)
-      if (mcpOpts.host !== undefined) headers.set('host', mcpOpts.host)
-      return handle(new Request('http://127.0.0.1:3202/api/mcp', { method: 'POST', headers, body: mcpOpts.rawBody ?? JSON.stringify(body) }))
+    postMcp(body: unknown, mcpOpts: McpOptions = {}) {
+      return handle(hubRequest('POST', '/api/mcp', {
+        ...mcpOpts, body, auth: mcpOpts.token !== '', token: mcpOpts.token ?? expectedToken, contentType: 'application/json',
+      }))
     },
   }
 }
 
-type MockCallLog = Record<string, unknown[]>
-const ASYNC_VOID = async (): Promise<void> => {}
-const EMPTY_ARR = (): unknown[] => []
-
-export function createMockRoutesKernel(
-  calls: MockCallLog = {},
-  overrides: Partial<CoreRoutesTarget> = {},
-): CoreRoutesTarget {
+export function createMockRoutesKernel() {
   let modelThinkingLevels: Record<string, string> = {}
-  // Record only the route arguments under test, excluding the optional execution context.
-  function record<A extends unknown[]>(key: string, arity: number, fn: (...args: A) => unknown = ASYNC_VOID) {
-    const log: unknown[] = []
-    calls[key] = log
-    return (...args: A) => {
-      log.push(arity === 1 ? args[0] : args.slice(0, arity))
-      return fn(...args)
-    }
-  }
-
-  return {
-    dataDir: '/tmp/helmx-schema-parity',
+  const ports = {
     auth: {
-      status: async () => ({ configured: true }),
-      verifyToken: async () => true,
-      setup: record('authSetup', 1, async () => ({ token: 'issued-token' })),
-      login: record('authLogin', 1, async () => ({ token: 'issued-token' })),
+      setup: vi.fn(async () => ({ token: 'issued-token' })),
+      login: vi.fn(async () => ({ token: 'issued-token' })),
     },
-    events: new NoopEventHub(),
-    profiles: {},
     scopedSkills: {
       listHub: async () => [],
       readHubForCaller: async () => ({ text: '' }),
     },
     skills: {
-      saveCustomSkill: record('skillSave', 2, async (id: string) => ({ id, name: id, references: [] })),
-      deleteCustomSkill: record('skillDelete', 1),
+      saveCustomSkill: vi.fn(async (id: string) => ({ id, name: id, references: [] })),
+      deleteCustomSkill: vi.fn<CoreRoutesTarget['skills']['deleteCustomSkill']>(async () => {}),
     },
-    credentials: { set: record('credentialSet', 2) },
-    providers: { save: record('providersSave', 1, async (items: unknown) => items) },
+    credentials: { set: vi.fn(async () => {}) },
+    providers: { save: vi.fn<CoreRoutesTarget['providers']['save']>(async items => items) },
     plugins: {
       getManifest: (id: string) => ({
         id, name: id, enabled: true, status: 'active', dependencies: [], hooks: [], actions: [],
         tools: [], ui: [], routes: [], docs: [], configFields: [], providers: [], services: [], clientModules: [],
       }),
-      listRoutes: EMPTY_ARR,
-      list: EMPTY_ARR,
-      consumeCapability: EMPTY_ARR,
-      disable: record('pluginDisable', 2),
-      invokeAction: record('actionInvoke', 4, async () => null),
-      setConfig: record('pluginConfig', 2, () => {}),
-      getConfig: () => ({}),
-      getConfigSchema: () => ({}),
-      getConfigSources: () => ({}),
-      getPublicDoc: async () => ({ pluginId: 'p', name: 'n', value: {} }),
+      list: () => [],
+      disable: vi.fn(async () => {}),
+      invokeAction: vi.fn<CoreRoutesTarget['plugins']['invokeAction']>(async () => null),
+      setConfig: vi.fn(async () => {}),
+      getPublicDoc: () => ({ pluginId: 'p', name: 'n', value: {} }),
       getPublicSessionDoc: () => { throw new HelmxError('not_found', 'doc not found', 404) },
     },
     conversations: {
-      listConversations: EMPTY_ARR,
-      alignProfileConversations: ASYNC_VOID,
-      getConversation: (id: number) => ({ id, stateChangeSeq: 0 }),
-      setConversationRuntimeModel: record('runtimeModel', 2, async (id: number, target: unknown) => ({ id, runtimeModelOverride: target !== null ? true : undefined })),
-      submitInput: record('submitInput', 3, async () => ({ submissionId: 'sub-1' })),
-      withdrawQueuedInput: record('withdrawQueuedInput', 2, async () => ({ status: 'withdrawn' })),
-      promoteQueuedInput: record('promoteQueuedInput', 2, async () => ({ status: 'promoted' })),
-      resetConversation: record('resetConversation', 2, async (id: number) => ({ id })),
-      forkConversation: record('forkConversation', 2, async (id: number) => ({ id: id + 100 })),
+      listConversations: () => [],
+      alignProfileConversations: async () => {},
+      getConversation: (id: number) => makeSummary(id),
+      setConversationRuntimeModel: vi.fn(async (id: number) => makeSummary(id)),
+      submitInput: vi.fn(async () => ({ status: 'accepted' as const, submissionId: 1 })),
+      withdrawQueuedInput: vi.fn(async () => ({ status: 'withdrawn' as const })),
+      promoteQueuedInput: vi.fn(async () => ({ status: 'promoted' as const })),
+      resetConversation: vi.fn(async (id: number) => makeSummary(id)),
+      forkConversation: vi.fn(async (id: number) => makeSummary(id + 100)),
     },
     asks: {
-      listAsks: record('listAsks', 1, EMPTY_ARR),
-      answerAsk: record('answerAsk', 2, async (id: string) => ({ id })),
+      listAsks: vi.fn<CoreRoutesTarget['asks']['listAsks']>(() => []),
+      answerAsk: vi.fn<CoreRoutesTarget['asks']['answerAsk']>(async id => ({
+        id, conversationId: 1, kind: 'approval', title: 'Approve', inputSchema: {}, initialValues: {}, status: 'answered', createdAt: 0,
+      })),
     },
-    stash: { redact: (text: string) => text },
     models: {
       listModels: async () => ({
         models: [], thinkingLevels: {},
         ...(Object.keys(modelThinkingLevels).length > 0 ? { modelThinkingLevels: { ...modelThinkingLevels } } : {}),
       }),
-      setDisabledModels: record('setDisabledModels', 2, async () => ({ models: [], thinkingLevels: {} })),
-      reloadModels: ASYNC_VOID,
-      setDefaultModel: record('setDefaultModel', 6, async (
-        _model: unknown, _thinking: unknown, _compact: unknown, _compactThinking: unknown,
-        levels?: Record<string, string>, update?: { model: string; level: string },
-      ) => {
+      setDisabledModels: vi.fn(async () => ({ models: [], thinkingLevels: {} })),
+      reloadModels: async () => {},
+      setDefaultModel: vi.fn<CoreRoutesTarget['models']['setDefaultModel']>(async (...args) => {
+        const [, , , , levels, update] = args
         if (levels) modelThinkingLevels = { ...levels }
         if (update) {
           if (update.level === '') delete modelThinkingLevels[update.model]
           else modelThinkingLevels[update.model] = update.level
         }
       }),
-      setModelThinkingDefault: record('setModelThinkingDefault', 2),
-      refreshModels: record('refreshModels', 1, async () => ({ refreshed: [] })),
-      testProviderConnection: record('testProviderConnection', 1, async (provider: string) => ({
+      setModelThinkingDefault: vi.fn(async () => {}),
+      refreshModels: vi.fn<CoreRoutesTarget['models']['refreshModels']>(async () => ({
+        providers: [], aborted: false, errors: {}, models: [], providerCatalog: [],
+      })),
+      testProviderConnection: vi.fn<CoreRoutesTarget['models']['testProviderConnection']>(async provider => ({
         provider, ok: true, status: 'ok', reachable: true, authenticated: true,
         modelCount: 2, latencyMs: 5, protocol: 'openai-completions', message: 'ok',
       })),
     },
     nodes: {
-      issueNodeToken: record('issueNodeToken', 2, async (nodeId: string) => ({ nodeId, token: 'node-token', createdAt: 0 })),
+      issueNodeToken: vi.fn(async (nodeId: string) => ({ nodeId, token: 'node-token', createdAt: 0 })),
       checkNodeUpgrade: async () => ({ currentVersion: '1.0.0', latestVersion: '1.0.0', updateAvailable: false }),
-      upgradeNode: record('upgradeNode', 2, async () => ({ ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true })),
-      execEnv: record('execEnv', 1, async () => ({ ok: true, exitCode: 0, stdout: '', stderr: '', timedOut: false })),
+      upgradeNode: vi.fn(async () => ({ ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true })),
+      execEnv: vi.fn<CoreRoutesTarget['nodes']['execEnv']>(async () => ({ ok: true, exitCode: 0, output: '', timedOut: false })),
     },
     nodeForward: {
-      start: record('startNodeForward', 2, async (nodeId: string) => ({
+      start: vi.fn<CoreRoutesTarget['nodeForward']['start']>(async (nodeId: string) => ({
         forwardId: 'fwd-11111111-2222-3333-4444-555555555555',
-        nodeId, listenHost: '127.0.0.1', listenPort: 1, targetPort: 2, activeConnections: 0, totalConnections: 0,
+        nodeId, listenHost: '127.0.0.1', listenPort: 1, targetHost: '127.0.0.1', targetPort: 2, activeConnections: 0, totalConnections: 0,
       })),
     },
-    ...overrides,
-  } as unknown as CoreRoutesTarget
+  } satisfies HttpTestPorts
+  return { kernel: createHttpTestKernel(ports), ports }
 }
 
 export async function callMockApi(
@@ -279,13 +267,8 @@ export async function callMockApi(
   body?: unknown,
 ): Promise<{ status: number; code?: string; json: Record<string, unknown> }> {
   try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
-      }),
-      kernel,
-    )
+    const options = typeof body === 'string' ? { raw: body } : { body }
+    const response = await handleApi(hubRequest(method, path, { baseUrl: 'http://hub', ...options }), kernel)
     const json = (await response.json().catch(() => undefined)) as Record<string, unknown> & { error?: { code?: string } }
     return { status: response.status, code: json?.error?.code, json }
   } catch (error) {

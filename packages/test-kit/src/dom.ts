@@ -100,12 +100,20 @@ export function getBaselineFetch(): typeof globalThis.fetch {
   return baseline?.fetch ?? globalThis.fetch
 }
 
+// Suite helpers and Vitest's file teardown share the same native module instance.
+const resetListeners = new Set<() => void>()
+export function onDomReset(listener: () => void): () => void {
+  resetListeners.add(listener)
+  return () => { resetListeners.delete(listener) }
+}
+
 /**
  * Reset shared happy-dom DOM, storage, history, and baseline browser globals without tearing down
  * the global `Window` singleton (safe for `--test-isolation=none` cross-file execution).
  */
 export function resetHappyDom(options?: HappyDomOptions): void {
   ensureHappyDom(options)
+  for (const listener of resetListeners) listener()
   baseline?.restore()
   globalThis.ResizeObserver = NoopResizeObserver
   resetDomEnvironment()

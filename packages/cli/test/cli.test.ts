@@ -71,7 +71,7 @@ test('thinkingLevel CLI passthrough: global default, per-model, conversation ove
 })
 
 test('conversations create/send/abort/update/delete paths, bodies, validation, and --current', async (t) => {
-  const { hub, ok, json, jsonRequest, fail, run, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, jsonRequest, fail, run, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
     'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
     'POST /api/conversations/7/abort': () => ({ body: { ok: true } }),
@@ -132,8 +132,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   assert.deepEqual(await json(['conversations', 'delete', '7']), { deleted: [7], failures: [] })
   assert.deepEqual(lastHit()?.body, { ids: [7] })
 
-  await json(['conversations', 'delete', '--current', '--expected-archived=false'], cur7)
-  assert.deepEqual(lastHit()?.body, { ids: [7], expectedArchived: false })
+  assert.deepEqual(await requestBody(['conversations', 'delete', '--current', '--expected-archived=false'], cur7), { ids: [7], expectedArchived: false })
   await fail(['conversations', 'delete', '7', '--expected-archived=no'], 'invalid_flag_value')
   const ids = Array.from({ length: 1001 }, (_, i) => i + 1)
   const many = await run(['conversations', 'delete', ...ids.map(String), '--expected-archived', '--json'])
@@ -156,8 +155,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   await fail(['conversations', 'delete', '42', '7'], 'self_delete_forbidden', { extraEnv: { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '42' } })
   await fail(['conversations', 'delete', '7', '--current'], 'conflicting_flags', cur7)
   await fail(['conversations', 'delete'], 'missing_conversation_target')
-  await json(['conversations', 'delete', '--current'], cur7)
-  assert.deepEqual(lastHit()?.body, { ids: [7] })
+  assert.deepEqual(await requestBody(['conversations', 'delete', '--current'], cur7), { ids: [7] })
 
   await fail(['send', '--current', 'x'], 'current_conversation_missing')
   await fail(['send', 'abc', 'x'], 'invalid_id')
@@ -165,7 +163,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
 })
 
 test('asks, skills read, providers/credentials, and artifacts', async (t) => {
-  const { ok, json, fail, lastHit } = await openMockHubCli(t, {
+  const { ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/asks/ask-1/answer': () => ({ body: { askId: 'ask-1', answers: {}, answeredAt: 1 } }),
     'GET /api/asks': () => ({ body: [] }),
     'GET /api/asks?conversationId=21&status=pending': () => ({ body: [] }),
@@ -182,8 +180,10 @@ test('asks, skills read, providers/credentials, and artifacts', async (t) => {
     'GET /api/artifacts/a1/content': () => ({ body: 'abc' }),
   })
 
-  await json(['asks', 'answer', 'ask-1', '--answers', '{"field":"value","tags":["a","b"]}', '--expected-state-seq', '10'])
-  assert.deepEqual(lastHit()?.body, { answers: { field: 'value', tags: ['a', 'b'] }, expectedStateSeq: 10 })
+  assert.deepEqual(
+    await requestBody(['asks', 'answer', 'ask-1', '--answers', '{"field":"value","tags":["a","b"]}', '--expected-state-seq', '10']),
+    { answers: { field: 'value', tags: ['a', 'b'] }, expectedStateSeq: 10 },
+  )
 
   await json(['asks', 'list'])
   assert.equal(lastHit()?.path, '/api/asks')
@@ -195,8 +195,7 @@ test('asks, skills read, providers/credentials, and artifacts', async (t) => {
   await fail(['asks', 'list', '--conversation', '0'], 'invalid_flag_value')
   await fail(['asks', 'list', '--status', 'done'], 'invalid_flag_value')
 
-  await json(['send', '1', 'hello', '--when-pending-ask', 'reject'])
-  assert.deepEqual(lastHit()?.body, { text: 'hello', whenPendingAsk: 'reject' })
+  assert.deepEqual(await requestBody(['send', '1', 'hello', '--when-pending-ask', 'reject']), { text: 'hello', whenPendingAsk: 'reject' })
   await fail(['send', '1', 'hello', '--when-pending-ask', 'answer'], 'invalid_flag_value')
 
   assert.ok((await ok(['skills', 'read', 'demo'])).out.startsWith('# title'))
@@ -205,8 +204,7 @@ test('asks, skills read, providers/credentials, and artifacts', async (t) => {
 
   await json(['providers', 'set', '--input', '[{"id":"gw","protocol":"openai","baseUrl":"https://x","models":["m"],"enabled":true}]'])
   assert.ok(Array.isArray((lastHit()?.body as { providers?: unknown }).providers))
-  await json(['credentials', 'set', 'openai', '--value', 'sk-1'])
-  assert.deepEqual(lastHit()?.body, { value: 'sk-1' })
+  assert.deepEqual(await requestBody(['credentials', 'set', 'openai', '--value', 'sk-1']), { value: 'sk-1' })
   await json(['credentials', 'delete', 'openai'])
 
   assert.equal((await json<Array<{ id: string }>>(['artifacts', 'list', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '3' } }))[0]?.id, 'a1')
@@ -304,20 +302,13 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
   }
 
   const hitsBeforeBadRefresh = hub.hits.length
-  for (const [argv, code] of [
-    [['models', 'refresh', '--provider', 'magpie', '--providers', 'magpie,openai'], 'conflicting_flags'],
-    [['models', 'refresh', '--provider', ''], 'invalid_flag_value'],
-    [['models', 'refresh', '--provider', '   '], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', ''], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '   '], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', 'magpie,,openai'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', 'magpie,'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[]'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[""]'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '["magpie", "  "]'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[123]'], 'invalid_flag_value'],
-    [['models', 'refresh', '--providers', '[invalid'], 'invalid_flag_value'],
-  ] as const) await fail(argv, code)
+  await fail(['models', 'refresh', '--provider', 'magpie', '--providers', 'magpie,openai'], 'conflicting_flags')
+  for (const flag of ['--provider', '--providers']) {
+    for (const empty of ['', '   ']) await fail(['models', 'refresh', flag, empty], 'invalid_flag_value')
+  }
+  for (const malformed of ['magpie,,openai', 'magpie,', '[]', '[""]', '["magpie", "  "]', '[123]', '[invalid']) {
+    await fail(['models', 'refresh', '--providers', malformed], 'invalid_flag_value')
+  }
   assert.equal(hub.hits.length, hitsBeforeBadRefresh)
 
   assert.equal((await json<{ provider: string }>(['models', 'test', 'openai'])).provider, 'openai')

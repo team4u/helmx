@@ -4,7 +4,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_BATCH_PATCH_CONCURRENCY, clearErrorBatchNotice, markConversationsRead, resolveErrorJumpTarget, resolveUnreadFinalResultTarget } from '../src/overview/overview-actions-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -13,7 +12,7 @@ import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForConditi
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
-import { archiveListFixture, batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -25,10 +24,12 @@ const enterBatchSelectAll = async (c: HTMLElement) => {
   await setOverviewBatchMode(c, true)
   await actClick(batchBarBtn(c, 'Select all')!)
 }
-const runAct = (fn: () => void | Promise<void>) => act(async () => { await fn() })
-async function withMutationStub<T>(fn: (stub: ReturnType<typeof installConversationMutationStub>) => Promise<T>): Promise<T> {
+async function withBatchScenario(fn: (container: HTMLElement, store: ReturnType<typeof batchScenarioStore>, stub: ReturnType<typeof installConversationMutationStub>) => Promise<void>) {
   const stub = installConversationMutationStub()
-  try { return await fn(stub) } finally { stub.restore() }
+  try {
+    const store = batchScenarioStore()
+    await withOverview(store, ({ container }) => fn(container, store, stub))
+  } finally { stub.restore() }
 }
 
 test('ConversationOverview 批量模式：选卡/退出、批量归档、批量删除确认与筛选边界裁切', async () => {
@@ -62,48 +63,39 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
     assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 1 })
   })
 
-  await withMutationStub(async (stub) => {
-    const s = batchScenarioStore()
-    await withOverview(s, async ({ container }) => {
-      await enterBatchSelectAll(container)
-      await actClick(batchBarBtn(container, 'Archive (2)')!)
-      await overviewSettle()
-      assert.deepEqual(stub.patches.map((p) => p.id).sort(), [1, 2])
-      assert.ok(stub.patches.every((p) => p.tags?.includes(ARCHIVED_TAG)) && s.getNotices().some((n) => n.title === 'Archived 2 conversations') && container.querySelector('.overview-batch-bar') === null)
-    })
+  await withBatchScenario(async (container, store, stub) => {
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, 'Archive (2)')!)
+    await overviewSettle()
+    assert.deepEqual(stub.patches.map((p) => p.id).sort(), [1, 2])
+    assert.ok(stub.patches.every((p) => p.tags?.includes(ARCHIVED_TAG)) && store.getNotices().some((n) => n.title === 'Archived 2 conversations') && container.querySelector('.overview-batch-bar') === null)
   })
 
-  await withMutationStub(async (stub) => {
-    const s = batchScenarioStore()
-    await withOverview(s, async ({ container }) => {
-      await enterBatchSelectAll(container)
-      const deleteBtn = batchBarBtn(container, /^Delete/)!
-      await actClick(deleteBtn); await overviewSettle()
-      const dialog = document.querySelector('[role="alertdialog"]')!
-      assert.ok(dialog.textContent?.includes('Delete 3 selected conversations?'))
-      await actClick(buttonByText(dialog, 'Cancel')!); await overviewSettle()
-      assert.deepEqual([stub.deletes, stub.bulkDeletes], [[], []])
+  await withBatchScenario(async (container, store, stub) => {
+    await enterBatchSelectAll(container)
+    const deleteBtn = batchBarBtn(container, /^Delete/)!
+    await actClick(deleteBtn); await overviewSettle()
+    const dialog = document.querySelector('[role="alertdialog"]')!
+    assert.ok(dialog.textContent?.includes('Delete 3 selected conversations?'))
+    await actClick(buttonByText(dialog, 'Cancel')!); await overviewSettle()
+    assert.deepEqual([stub.deletes, stub.bulkDeletes], [[], []])
 
-      await actClick(deleteBtn); await overviewSettle()
-      await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation')!); await overviewSettle()
-      assert.deepEqual([stub.bulkDeletes, stub.deletes], [[[1, 2, 4]], []])
-      assert.ok(s.getNotices().some((n) => n.level === 'success' && n.title === 'Deleted 3 conversations') && container.querySelector('.overview-batch-bar') === null)
-    })
+    await actClick(deleteBtn); await overviewSettle()
+    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation')!); await overviewSettle()
+    assert.deepEqual([stub.bulkDeletes, stub.deletes], [[[1, 2, 4]], []])
+    assert.ok(store.getNotices().some((n) => n.level === 'success' && n.title === 'Deleted 3 conversations') && container.querySelector('.overview-batch-bar') === null)
   })
 
-  await withMutationStub(async (stub) => {
-    const s = batchScenarioStore()
-    await withOverview(s, async ({ container }) => {
-      await enterBatchSelectAll(container)
-      await actClick(batchBarBtn(container, 'Delete (3)')!)
-      assert.ok(document.querySelector('[role="alertdialog"]') !== null)
-      await runAct(() => s.actions.setScreenParams({ profile: 'coder' }, {})); await overviewSettle()
-      assert.ok(container.textContent?.includes('1 selected') && document.querySelector('[role="alertdialog"]') === null && cardById(container, 2)?.classList.contains('is-selected'))
-      const archiveBtn = batchBarBtn(container, /^Archive/)!
-      assert.equal(archiveBtn.textContent, 'Archive (1)')
-      await actClick(archiveBtn); await overviewSettle()
-      assert.deepEqual(stub.patches.map((p) => p.id), [2])
-    })
+  await withBatchScenario(async (container, store, stub) => {
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, 'Delete (3)')!)
+    assert.ok(document.querySelector('[role="alertdialog"]') !== null)
+    await runAct(() => store.actions.setScreenParams({ profile: 'coder' }, {})); await overviewSettle()
+    assert.ok(container.textContent?.includes('1 selected') && document.querySelector('[role="alertdialog"]') === null && cardById(container, 2)?.classList.contains('is-selected'))
+    const archiveBtn = batchBarBtn(container, /^Archive/)!
+    assert.equal(archiveBtn.textContent, 'Archive (1)')
+    await actClick(archiveBtn); await overviewSettle()
+    assert.deepEqual(stub.patches.map((p) => p.id), [2])
   })
 })
 
@@ -195,17 +187,7 @@ test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一�
   const store = overviewStore({ ...fixture, conversations, pluginDocs: { 'demo:teams/roster': directory },
     primaryTarget: { kind: 'overview', params: { scope, fixed: '1', bucket: 'archived' } } })
   const sent: number[] = []
-  await withFetchJson({
-    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
-    'POST /api/conversations/bulk-delete': ({ json }: RecordedFetchCall) => {
-      const { ids } = json as { ids: number[] }
-      sent.push(...ids)
-      store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': {
-        ...directory, revision: directory.revision + 1, byConversation: { ...directory.byConversation, 1: 'b' },
-      } } }))
-      return { deleted: ids, failures: [] }
-    },
-  }, () => withOverview(store, async ({ container }) => {
+  await withArchiveOverview(store, async ({ container }) => {
     await enterBatchSelectAll(container)
     await actClick(batchBarBtn(container, /^Delete/))
     await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation'))
@@ -213,22 +195,21 @@ test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一�
     assert.equal(sent.length, 1000)
     assert.ok(!sent.includes(1))
     assert.match(store.getNotices().at(-1)?.body ?? '', /Not sent \(1\).*scope/s)
-  }))
+  }, ({ json }) => {
+    const { ids } = json as { ids: number[] }
+    sent.push(...ids)
+    store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': {
+      ...directory, revision: directory.revision + 1, byConversation: { ...directory.byConversation, 1: 'b' },
+    } } }))
+    return { deleted: ids, failures: [] }
+  })
 })
 
 test('归档全选覆盖未加载页，确认时断线或恢复使确认失效，滞后 SSE 由逐批服务端条件保护', async () => {
   const conversations = Array.from({ length: 1002 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))
   const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   const requests: Array<{ ids: number[]; expectedArchived?: boolean }> = []
-  await withFetchJson({
-    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
-    'POST /api/conversations/bulk-delete': ({ json }: RecordedFetchCall) => {
-      const body = json as typeof requests[number]
-      requests.push(body)
-      const failures = body.ids.includes(2) ? [{ id: 2, code: 'archive_state_conflict', message: 'restored' }] : []
-      return { deleted: body.ids.filter(id => id !== 2), failures }
-    },
-  }, () => withOverview(store, async ({ container }) => {
+  await withArchiveOverview(store, async ({ container }) => {
     await enterBatchSelectAll(container)
     const dialog = () => document.querySelector('[role="alertdialog"]')
     const request = () => actClick(batchBarBtn(container, /^Delete/)!)
@@ -255,21 +236,24 @@ test('归档全选覆盖未加载页，确认时断线或恢复使确认失效�
     const notice = store.getNotices().at(-1)
     assert.equal(notice?.level, 'warning')
     assert.match(notice?.body ?? '', /1000 succeeded, 1 failed.*archive_state_conflict/s)
-  }))
+  }, ({ json }) => {
+    const body = json as typeof requests[number]
+    requests.push(body)
+    const failures = body.ids.includes(2) ? [{ id: 2, code: 'archive_state_conflict', message: 'restored' }] : []
+    return { deleted: body.ids.filter(id => id !== 2), failures }
+  })
 })
 
 test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分节折叠搜索', async () => {
   const menuSel = '.overview-card-actions button[aria-haspopup="menu"]'
-  await withMutationStub(async (stub) => {
-    await withOverview(batchScenarioStore(), async ({ container }) => {
-      assert.ok(cardById(container, 4)!.querySelector<HTMLButtonElement>(menuSel) !== null)
-      await openDropdownTrigger(cardById(container, 1)!.querySelector<HTMLButtonElement>(menuSel)!); await overviewSettle()
-      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      assert.ok(items.some((i) => i.textContent?.includes('Delete conversation')))
-      await actClick(items.find((i) => i.textContent?.includes('Archive conversation'))!); await overviewSettle()
-      assert.deepEqual(stub.patches.map((p) => p.id), [1])
-      assert.ok(stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
-    })
+  await withBatchScenario(async (container, _store, stub) => {
+    assert.ok(cardById(container, 4)!.querySelector<HTMLButtonElement>(menuSel) !== null)
+    await openDropdownTrigger(cardById(container, 1)!.querySelector<HTMLButtonElement>(menuSel)!); await overviewSettle()
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    assert.ok(items.some((i) => i.textContent?.includes('Delete conversation')))
+    await actClick(items.find((i) => i.textContent?.includes('Archive conversation'))!); await overviewSettle()
+    assert.deepEqual(stub.patches.map((p) => p.id), [1])
+    assert.ok(stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
   })
 
   const autoStore = overviewStore({

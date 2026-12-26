@@ -2,6 +2,8 @@
  * Shared tool execution fixtures (`makeTestToolDeps`, `makeMockToolApi`, `makeRecordingFileEnv`)
  * for `@helmx/kernel` tool unit tests.
  */
+import { posix } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@earendil-works/chord/context'
 import { LineScanner, type LineScan } from '@earendil-works/pi-durable/env'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -97,10 +99,10 @@ const sharedLocalExecution = createEnvFabric({}).execution
 /** Shared minimal `HelmxToolDeps` builder for unit tests. */
 export async function makeTestToolDeps(
   dir: string,
-  options: { envFabric?: ExecutionTargetPort; nodeIdOf?: (id: number) => string } = {},
-): Promise<HelmxToolDeps> {
+  options: { envFabric?: ExecutionTargetPort; nodeIdOf?: (id: number) => string; stash?: SecretStash } = {},
+): Promise<HelmxToolDeps & { artifacts: ArtifactService }> {
   await ensureDataDir(dir)
-  const stash = new SecretStash()
+  const stash = options.stash ?? new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
   return {
     dataDir: dir,
@@ -141,4 +143,69 @@ export function makeMockToolApi(cwd: string, conversationId = 1) {
     },
     () => UNUSED_TOOL_API,
   ) as never
+}
+
+/** File, shell and platform tests share the same local-versus-remote platform rules. */
+export function makePlatformFabric(opts: {
+  platform?: string
+  hubPlatform?: string
+  online?: boolean
+  env?: unknown
+}): ExecutionTargetPort {
+  const online = opts.online ?? true
+  const fabric: Partial<ExecutionTargetPort> = {
+    hubPlatform: () => opts.hubPlatform ?? process.platform,
+    envFor: () => opts.env as ReturnType<ExecutionTargetPort['envFor']>,
+    envForTarget: () => opts.env as ReturnType<ExecutionTargetPort['envForTarget']>,
+    isOnline: () => online,
+    waitForOnline: () => Promise.resolve(online),
+    getNodeHubUrl: () => undefined,
+    nodePlatformOf: (nodeId: string) => nodeId === 'local' ? process.platform : opts.platform,
+    openTunnel: () => { throw new Error('unused') },
+    inspectPathUsage: () => { throw new Error('unused') },
+    evictConversation: () => undefined,
+  }
+  return fabric as ExecutionTargetPort
+}
+
+/** A text-only node. Missing directories matter for canonical file mutation keys. */
+export function makeRemoteEditEnv(files: Map<string, string>, options: {
+  directories?: readonly string[]
+  delays?: ReadonlyMap<string, number>
+} = {}) {
+  const notFound = (path: string) => ({ ok: false as const, error: { code: 'not_found', message: `ENOENT: ${path}` } })
+  return {
+    id: 'remote:test-node',
+    absolutePath: async (path: string) => ({ ok: true as const, value: path }),
+    joinPath: async (parts: string[]) => ({ ok: true as const, value: posix.resolve('/', parts.join('/')) }),
+    canonicalPath: async (path: string) => files.has(path) || options.directories?.includes(path)
+      ? { ok: true as const, value: path } : notFound(path),
+    async readTextFile(path: string) {
+      const ms = options.delays?.get(path)
+      if (ms !== undefined) await delay(ms)
+      const value = files.get(path)
+      return value === undefined ? notFound(path) : { ok: true as const, value }
+    },
+    async writeFile(path: string, value: string) {
+      const ms = options.delays?.get(path)
+      if (ms !== undefined) await delay(ms)
+      files.set(path, value)
+      return { ok: true as const, value: undefined }
+    },
+    createDir: async () => ({ ok: true as const, value: undefined }),
+  }
+}
+
+export function remoteFileFabric(env: object, hubUrl?: string): ExecutionTargetPort {
+  return {
+    ...makePlatformFabric({ env }),
+    envForTarget: () => { throw new Error('unused') },
+    getNodeHubUrl: () => hubUrl,
+    nodePlatformOf: () => undefined,
+  }
+}
+
+export function remoteEditFabric(env: ReturnType<typeof makeRemoteEditEnv>): ExecutionTargetPort {
+  const fabric = makePlatformFabric({ env })
+  return { ...fabric, getNodeHubUrl: () => 'http://10.0.0.5:3202', nodePlatformOf: () => undefined }
 }

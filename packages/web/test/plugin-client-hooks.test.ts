@@ -15,10 +15,10 @@ import { createMemoryUiStateStorage, makeTestStore, stubStoreActions } from './h
 import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
 import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
-import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
+import { HostStoreProviders } from './helpers/host-store.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, withPluginProbe } from './helpers/builtin-clients.js'
 import { makeAsk, makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -55,10 +55,6 @@ function renderProbe<T>(store: HelmxExternalStore, use: () => T): T | undefined 
   return captured
 }
 
-async function withProbe<T>(store: HelmxExternalStore, use: () => T, fn: (res: () => T | undefined) => void | Promise<void>): Promise<void> {
-  let captured: T | undefined
-  await withStoreRoot(store, e(PluginClientContext.Provider, { value: stubCtx }, e(() => { captured = use(); return null })), () => fn(() => captured))
-}
 
 const spyLoadDetail = (store: HelmxExternalStore, calls: Array<{ id: number; force: boolean }>) =>
   stubStoreActions(store, { loadConversationDetail: async (id, force) => { calls.push({ id, force: force === true }); return undefined } })
@@ -86,7 +82,7 @@ test('useConversations / useConversation：引用一致性、按需加载、防�
   const calls: Array<{ id: number; force: boolean }> = []
   const missingStore = makeTestStore({ conversations: [summary(11, 'working')] })
   spyLoadDetail(missingStore, calls)
-  await withProbe(missingStore, () => useConversation(11), (res) => {
+  await withPluginProbe(missingStore, stubCtx, () => useConversation(11), (res) => {
     assert.deepEqual(calls, [{ id: 11, force: false }])
     assert.equal(res()!.summary?.id, 11)
     assert.equal(res()!.detail, undefined)
@@ -98,7 +94,7 @@ test('useConversations / useConversation：引用一致性、按需加载、防�
   const detail = { ...summary(11, 'idle'), entries: [], nextCursor: undefined }
   const loadedStore = makeTestStore({ conversationDetails: { 11: detail } })
   spyLoadDetail(loadedStore, calls)
-  await withProbe(loadedStore, () => useConversation(11), (res) => {
+  await withPluginProbe(loadedStore, stubCtx, () => useConversation(11), (res) => {
     assert.deepEqual(calls, [])
     assert.equal(res()!.detail, detail)
     act(() => { res()!.reload() })
@@ -108,7 +104,7 @@ test('useConversations / useConversation：引用一致性、按需加载、防�
   calls.length = 0
   const failedStore = makeTestStore({ loadErrors: { 'conversation:12': '网络中断' } })
   spyLoadDetail(failedStore, calls)
-  await withProbe(failedStore, () => useConversation(12), (res) => {
+  await withPluginProbe(failedStore, stubCtx, () => useConversation(12), (res) => {
     assert.deepEqual(calls, [])
     assert.equal(res()!.loadError, '网络中断')
   })
@@ -128,7 +124,7 @@ test('useConversations / useConversation：引用一致性、按需加载、防�
   calls.length = 0
   const emptyStore = makeTestStore({})
   spyLoadDetail(emptyStore, calls)
-  await withProbe(emptyStore, () => useConversation(undefined), (res) => {
+  await withPluginProbe(emptyStore, stubCtx, () => useConversation(undefined), (res) => {
     assert.deepEqual(calls, [])
     assert.equal(res()!.summary, undefined)
     assert.equal(res()!.detail, undefined)

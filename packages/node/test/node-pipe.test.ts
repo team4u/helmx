@@ -8,8 +8,8 @@ import { NODE_PIPE_FRAME } from '@helmx/protocol';
 import { deferred, waitFor } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
 import { createDaemonConnectionManager, type HubSideFunctions } from '../src/daemon/connection.js';
-import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
-import { NodePipeFrameDecoder, encodeNodePipeFrame, openNodePipeStream } from '../src/daemon/pipe-client.js';
+import { openNodeWsStream } from '../src/daemon/ws-stream-client.js';
+import { decodeWsRawData, PipeFrameDecoder, encodePipeFrame } from '@helmx/env-io';
 import {
   assertRpcErr,
   duplexPair,
@@ -21,7 +21,7 @@ import {
 } from './helpers/node-cli-helpers.js';
 
 function collectPipe(stream: Duplex) {
-  const decoder = new NodePipeFrameDecoder();
+  const decoder = new PipeFrameDecoder();
   const stdout: Buffer[] = [];
   const exit = deferred<{ exitCode: number | null; signal: string | null }>();
   stream.on('data', (chunk: Buffer) => {
@@ -82,14 +82,14 @@ test('nodePipeOpen applies unsetEnv to inherited baseline before shellEnv and in
   assert.equal(res.ok, true);
 
   const pipe = collectPipe(hubSide);
-  hubSide.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
+  hubSide.write(encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
   await pipe.exit;
   assert.deepEqual(JSON.parse(pipe.text()), {
     host: null, glob: null, overlay: 'explicit-input', shellEnv: 'daemon-shellenv', hub: 'http://hub.test',
   });
 });
 
-test('openNodePipeStream hello handshake: ok, error frame, and retired generation', async (t) => {
+test('openNodeWsStream pipe hello handshake: ok, error frame, and retired generation', async (t) => {
   let mode: 'ok' | 'reject' = 'ok';
   let seenHello: unknown;
   const { wsUrl } = await startWsServer(t, (ws) => {
@@ -101,7 +101,7 @@ test('openNodePipeStream hello handshake: ok, error frame, and retired generatio
   });
 
   const open = (pipeId: string, active = true) =>
-    openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:tok', pipeId, isGenerationActive: () => active });
+    openNodeWsStream({ label: 'pipe', wsUrl, nodeId: 'n1', token: 'n1:tok', id: pipeId, isGenerationActive: () => active });
   const stream = await open('pipe-1');
   assert.deepEqual(seenHello, { pipeId: 'pipe-1', nodeId: 'n1', token: 'n1:tok' });
   stream.destroy();
@@ -137,8 +137,8 @@ test('draining tears down detachable pipes, excludes them from blocking count, k
 
   const blkEnded = new Promise<void>((resolve) => blkHub.once('end', resolve));
   const blocking = collectPipe(blkHub);
-  blkHub.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.from('ping-in-drain')));
-  blkHub.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
+  blkHub.write(encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.from('ping-in-drain')));
+  blkHub.write(encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
   await blkEnded;
   assert.deepEqual(await blocking.exit, { exitCode: 0, signal: null });
   assert.ok(blocking.text().includes('ping-in-drain'));
@@ -222,7 +222,7 @@ test('bridgeChildProcessToPipeStream terminates child and cleans activePipes on 
     ws.once('message', () => { serverWs = ws; ws.send(JSON.stringify({ type: 'ok' })); });
   });
   const { dir, server } = openEnvRpcServer(t, 'helmx-node-pipe-eof-', {
-    openPipeStream: (pipeId, signal) => openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', pipeId, signal, isGenerationActive: () => true }),
+    openPipeStream: (pipeId, signal) => openNodeWsStream({ label: 'pipe', wsUrl, nodeId: 'n1', token: 'n1:sec', id: pipeId, signal, isGenerationActive: () => true }),
   });
 
   const pidFile = path.join(dir, 'child.pid');

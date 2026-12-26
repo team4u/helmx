@@ -2,24 +2,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, it } from 'vitest';
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
-import { createNodeEnvRpcServer, type NodeEnvRpcServer } from '../src/index.js';
+import { describe, it } from 'vitest';
+import { useTempDir } from '@helmx/test-kit/node';
 import { LocalExecutionEnv } from '../src/daemon/local-env.js';
-import { assertRpcErr, openEnvRpcServer, saveEnv } from './helpers/node-cli-helpers.js';
-
-let rootDir: string;
-let server: NodeEnvRpcServer;
-
-beforeAll(async () => {
-  rootDir = await makeTempDir('helmx-node-pathusage-');
-  server = createNodeEnvRpcServer({ defaultCwd: rootDir });
-});
-
-afterAll(async () => {
-  await server.dispose().catch(() => undefined);
-  await cleanupDir(rootDir);
-});
+import { assertRpcErr, openEnvRpcServer, saveEnv, openEnvRpcAt } from './helpers/node-cli-helpers.js';
 
 function holdProcess(target: string): { pid: number; stop: () => Promise<void> } {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { cwd: target, stdio: 'ignore' });
@@ -31,7 +17,8 @@ function holdProcess(target: string): { pid: number; stop: () => Promise<void> }
 }
 
 describe('envPathUsage', () => {
-  it('real /proc: matches child cwd and open fd, clears after exit (not_supported off Linux)', async () => {
+  it('real /proc: matches child cwd and open fd, clears after exit (not_supported off Linux)', async (t) => {
+    const { dir: rootDir, server } = openEnvRpcServer(t, 'helmx-node-pathusage-');
     const wtA = join(rootDir, 'wt-a'), wtB = join(rootDir, 'wt-b');
     mkdirSync(wtA, { recursive: true });
     mkdirSync(wtB, { recursive: true });
@@ -71,12 +58,11 @@ describe('envPathUsage', () => {
   });
 
   it('fixture procRoot deduplicates cwd/fd, enforces segment boundaries, validates platform & input', async (t) => {
+    const { dir: rootDir, server } = openEnvRpcServer(t, 'helmx-node-pathusage-');
     const target = join(rootDir, 'real-wt');
     mkdirSync(target, { recursive: true });
     if (process.platform !== 'linux') {
-      const gated = createNodeEnvRpcServer({ defaultCwd: rootDir });
-      t.onTestFinished(() => gated.dispose().catch(() => undefined));
-      assertRpcErr(await gated.envPathUsage!({ path: target }), 'not_supported', new RegExp(process.platform));
+      assertRpcErr(await server.envPathUsage!({ path: target }), 'not_supported', new RegExp(process.platform));
     } else {
       const fakeProc = join(rootDir, 'fake-proc');
       mkdirSync(join(fakeProc, '42', 'fd'), { recursive: true });
@@ -85,8 +71,7 @@ describe('envPathUsage', () => {
       writeFileSync(join(target, 'file.txt'), 'x');
       symlinkSync(join(target, 'sub'), join(fakeProc, '42', 'cwd'));
       symlinkSync(join(target, 'file.txt'), join(fakeProc, '42', 'fd', '3'));
-      const fixtureServer = createNodeEnvRpcServer({ defaultCwd: rootDir, pathUsage: { procRoot: fakeProc } });
-      t.onTestFinished(() => fixtureServer.dispose().catch(() => undefined));
+      const fixtureServer = openEnvRpcAt(t, rootDir, { pathUsage: { procRoot: fakeProc } });
 
       const r = await fixtureServer.envPathUsage!({ path: target });
       assert.ok(r.ok);
@@ -96,8 +81,7 @@ describe('envPathUsage', () => {
     }
 
     for (const platform of ['darwin', 'win32']) {
-      const s = createNodeEnvRpcServer({ defaultCwd: rootDir, pathUsage: { platform: () => platform } });
-      t.onTestFinished(() => s.dispose().catch(() => undefined));
+      const s = openEnvRpcAt(t, rootDir, { pathUsage: { platform: () => platform } });
       assertRpcErr(await s.envPathUsage!({ path: '/wt' }), 'not_supported', new RegExp(platform));
     }
 
@@ -112,6 +96,7 @@ describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', () =
 
   it('strips daemon host managed vars in envExec and LocalExecutionEnv.exec while honoring explicit caller injections', async (t) => {
     saveEnv(t, { HELMX_TOKEN: 'daemon-own-secret', HELMX_EXECUTION_SCOPE: 'stale-daemon-scope' });
+    const rootDir = useTempDir(t, 'helmx-node-pathusage-');
     const c1: string[] = [];
     const { server: s1 } = openEnvRpcServer(t, { onExecOutput: (e) => c1.push(e.text) });
     assert.equal((await s1.envExec({ execId: 'strip-1', command: probeCmd })).ok, true);

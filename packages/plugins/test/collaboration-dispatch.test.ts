@@ -18,7 +18,7 @@ const peer = (id: number, patch: Partial<ConversationSummary> = {}) => makeConve
 const request = { text: 'review', requestId: 'r1', targetConversationId: 2 }
 type Delivery = { id: number; text: string; opts: HelmxAgentReportOptions & { whenPendingAsk?: string; expectedStateSeq?: number } }
 
-function fixture(t: TestContext) {
+function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   const group: CollaborationScope = {
     id: scope.id, mainConversationId: 1, defaultProfileId: 'reviewer', defaultWorkspaceId: 'repo',
     workspaces: [{ id: 'repo', nodeId: 'remote', cwd: '/repo/app' }],
@@ -133,8 +133,15 @@ function fixture(t: TestContext) {
   return { boot, group, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
-test('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async t => {
-  const f = fixture(t), h = await f.boot()
+type DispatchFixture = ReturnType<typeof fixture>
+type DispatchHost = Awaited<ReturnType<DispatchFixture['boot']>>
+const dispatchTest = test.extend<{ f: DispatchFixture; h: DispatchHost; standalone: DispatchHost }>({
+  f: async ({ onTestFinished }, provide) => provide(fixture({ onTestFinished })),
+  h: async ({ f }, provide) => provide(await f.boot()),
+  standalone: async ({ f }, provide) => provide(await f.boot(false)),
+})
+
+dispatchTest('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async ({ f, h }) => {
   const input = { text: 'implement', title: 'Worker', isolation: 'worktree', requestId: 'create' }
   const [first, second] = await Promise.all([h.dispatch(input), h.dispatch(input)])
   assert.deepEqual(second, first)
@@ -157,8 +164,7 @@ test('dispatch creates one foreground peer using the scope defaults, tracks, iso
   assert.equal((await h.list()).total, 2)
 })
 
-test('only top-level peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('only top-level peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async ({ f, h }) => {
   await assertRejectsCode(() => h.dispatch(request, 4), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 3 }), 'validation_error')
   await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId: 4 }), 'conversation_scope_violation')
@@ -189,8 +195,7 @@ test('only top-level peers can delegate or report, and the dispatch guard, node,
   assert.ok(h.coordination.pending(2))
 })
 
-test('reports are durable before delivery and move to the new main across deletion and reboot, with no reply loop', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('reports are durable before delivery and move to the new main across deletion and reboot, with no reply loop', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   const blocked = { kind: 'blocked', entryId: 10, requestId: 'wait' }
   let persisted = false
@@ -234,8 +239,7 @@ test('reports are durable before delivery and move to the new main across deleti
   assert.equal(f.sent.length, 4)
 })
 
-test('direct requests return to their source, never to a replacement main. Ordinary turns, queued work and incoming reports create no reports', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('direct requests return to their source, never to a replacement main. Ordinary turns, queued work and incoming reports create no reports', async ({ f, h }) => {
   await h.settle(2, {})
   assert.equal(f.sent.length, 0)
   const { dispatchId } = await h.dispatch(request, 3)
@@ -268,8 +272,7 @@ test('direct requests return to their source, never to a replacement main. Ordin
   assert.equal((await h.list()).total, 0)
 })
 
-test('a settled turn is not a final result. A main receiving its own explicit result just retains the report', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('a settled turn is not a final result. A main receiving its own explicit result just retains the report', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   f.group.mainConversationId = 2
   const meta = f.sent[0]!.opts.meta
@@ -288,8 +291,7 @@ test('a settled turn is not a final result. A main receiving its own explicit re
   assert.equal(task.reports[0]?.summary, 'finished')
 })
 
-test('retry after lost admission invalidates the exact dispatch once, and completion remains distinct from a result', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('retry after lost admission invalidates the exact dispatch once, and completion remains distinct from a result', async ({ f, h }) => {
   f.members.clear()
   f.options.after = async () => { f.options.failLookup = true; throw new Error('lost response') }
   await assert.rejects(h.dispatch(), /lookup failed/)
@@ -314,8 +316,7 @@ test('retry after lost admission invalidates the exact dispatch once, and comple
   assert.equal(completed.reports.length, 0)
 })
 
-test('ambiguous dispatch and report admissions are reconciled against the original submission, even after the main changes', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('ambiguous dispatch and report admissions are reconciled against the original submission, even after the main changes', async ({ f, h }) => {
   f.options.after = async () => { f.options.failLookup = true; throw new Error('lost response') }
   await assert.rejects(h.dispatch(), /lookup failed/)
   assert.equal((await h.list()).dispatches[0]?.status, 'sending')
@@ -340,8 +341,7 @@ test('ambiguous dispatch and report admissions are reconciled against the origin
   assert.equal(f.sent.length, 2)
 })
 
-test('uncommitted tasks require explicit retry and use the reserved target. Deleted targets purge dispatches and all report pages', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('uncommitted tasks require explicit retry and use the reserved target. Deleted targets purge dispatches and all report pages', async ({ f, h }) => {
   const input = { text: 'create', requestId: 'new' }
   f.options.before = async () => { throw new HelmxError('conversation_state_conflict', 'state changed', 409) }
   await assertRejectsCode(() => h.dispatch(input), 'conversation_state_conflict')
@@ -370,8 +370,7 @@ test('uncommitted tasks require explicit retry and use the reserved target. Dele
   for (const ns of ['dispatches', 'dispatch-reports']) assert.equal(f.kv.list(COLLABORATION_PLUGIN_ID, ns, {}).items.length, 0)
 })
 
-test('service tracks in-flight directory change redelivery until admission', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('service tracks in-flight directory change redelivery until admission', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   delete f.group.mainConversationId
   await h.report(dispatchId, 'ready')
@@ -386,8 +385,7 @@ test('service tracks in-flight directory change redelivery until admission', asy
   assert.equal((await h.list()).dispatches[0]?.reports[0]?.delivery, 'delivered')
 })
 
-test('creation receipt lost before attach is repaired on restart without creating another conversation or submitting automatically', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('creation receipt lost before attach is repaired on restart without creating another conversation or submitting automatically', async ({ f, h }) => {
   const input = { requestId: 'create', text: 'long job' }
   h.hooks.createConversation = async init => {
     h.conversations.set(7, peer(7, { tags: init.tags, profileId: init.profileId, cwd: init.cwd, ownedBy: 'human' }))
@@ -404,8 +402,7 @@ test('creation receipt lost before attach is repaired on restart without creatin
   assert.equal(f.sent.length, 1)
 })
 
-test('an interrupted dispatch is reported once across duplicate settlement and startup, then accepts an explicit result', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('an interrupted dispatch is reported once across duplicate settlement and startup, then accepts an explicit result', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   const key = `2/${f.sent[0]!.opts.requestId}`
   f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered' })
@@ -424,8 +421,7 @@ test('an interrupted dispatch is reported once across duplicate settlement and s
   assert.equal(resumed.coordination.pending(2), false)
 })
 
-test('derived tools project only timeline metadata and do not leak text or re-dispatch on a replayed call', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('derived tools project only timeline metadata and do not leak text or re-dispatch on a replayed call', async ({ f, h }) => {
   const tools = h.host.listTools(h.conversations.get(1))
   const dispatch = tools.find(tool => tool.name === 'collaboration_dispatch')!
   const report = tools.find(tool => tool.name === 'collaboration_report')!
@@ -443,8 +439,7 @@ test('derived tools project only timeline metadata and do not leak text or re-di
   assert.equal(f.sent.length, 2)
 })
 
-test('保留未投递成果直至换主，跳过已失效阻塞，重启后不要求原目标仍在', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('保留未投递成果直至换主，跳过已失效阻塞，重启后不要求原目标仍在', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   delete f.group.mainConversationId
   await h.report(dispatchId, 'wait', { kind: 'blocked' })
@@ -463,8 +458,7 @@ test('保留未投递成果直至换主，跳过已失效阻塞，重启后不�
   assert.equal(resumed.coordination.pending(2), false)
 })
 
-test('重试时拒绝更换过角色或目录的目标，首次投递失败不会创建跟进', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('重试时拒绝更换过角色或目录的目标，首次投递失败不会创建跟进', async ({ f, h }) => {
   f.options.before = async () => { throw new HelmxError('node_offline', 'Node went offline', 409) }
   const input = { text: 'New', requestId: 'never-accepted' }
   await assertRejectsCode(() => h.dispatch(input), 'node_offline')
@@ -476,8 +470,7 @@ test('重试时拒绝更换过角色或目录的目标，首次投递失败不�
   assert.equal(f.sent.length, 0)
 })
 
-test('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async ({ f, h }) => {
   f.tracking.set(2, 'open')
   const first = await h.dispatch(), second = await h.dispatch({ ...request, requestId: 'also', text: 'two' })
   await h.report(first.dispatchId, 'Need help', { kind: 'blocked' })
@@ -491,8 +484,7 @@ test('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请�
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
-test('用户撤回排队输入后解除占用；忙碌主会话的回报保留在发件箱中直至可送达', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('用户撤回排队输入后解除占用；忙碌主会话的回报保留在发件箱中直至可送达', async ({ f, h }) => {
   f.options.after = async d => {
     const key = `${d.id}/${d.opts.requestId}`
     f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
@@ -515,8 +507,7 @@ test('用户撤回排队输入后解除占用；忙碌主会话的回报保留�
   assert.equal(f.sent.at(-1)?.opts.whenBusy, 'reject')
 })
 
-test('显式跨范围委托仅投递文本和必要身份，回原会话，范围和会话过滤严格相交', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('显式跨范围委托仅投递文本和必要身份，回原会话，范围和会话过滤严格相交', async ({ f, h }) => {
   f.members.set(5, { id: 'other', workspaces: [], mainConversationId: 5 })
   const direct = await h.dispatch({ ...request, targetConversationId: 5 })
   const scoped = await h.dispatch({ ...request, requestId: 'same' })
@@ -556,10 +547,9 @@ test('显式跨范围委托仅投递文本和必要身份，回原会话，范�
   assert.equal(again.coordination.latest(2)?.summary, 'verified')
 })
 
-test('最近回报按最终回报时间和委托 ID 分页，同一会话的各次委托独立保留真实投递状态', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('最近回报按最终回报时间和委托 ID 分页，同一会话的各次委托独立保留真实投递状态', async ({ f, h, onTestFinished }) => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
-  t.onTestFinished(() => { clock.mockRestore() })
+  onTestFinished(() => { clock.mockRestore() })
   const first = await h.dispatch()
   await h.report(first.dispatchId, 'earlier issue', { kind: 'blocked' })
   clock.mockReturnValue(200)
@@ -594,8 +584,7 @@ test('最近回报按最终回报时间和委托 ID 分页，同一会话的各�
   await assertRejectsCode(() => h.list({ orderBy: 'invalid' }), 'validation_error')
 })
 
-test('最近回报先核验原范围和当前目标，再计数分页，不能用委托 ID 绕过归属校验', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('最近回报先核验原范围和当前目标，再计数分页，不能用委托 ID 绕过归属校验', async ({ f, h }) => {
   const kept = await h.dispatch()
   const moved = await h.dispatch({ ...request, requestId: 'moved', targetConversationId: 3 })
   const direct = await h.dispatch({ ...request, requestId: 'direct', targetConversationId: 5 })
@@ -620,8 +609,7 @@ test('最近回报先核验原范围和当前目标，再计数分页，不能�
   assert.deepEqual(await h.list(query), { total: 0, dispatches: [] })
 })
 
-test('无范围提供者时可以新建和复用会话，拒绝无效工作区、伪造范围和钩子重入', async t => {
-  const f = fixture(t), h = await f.boot(false)
+dispatchTest('无范围提供者时可以新建和复用会话，拒绝无效工作区、伪造范围和钩子重入', async ({ f, standalone: h }) => {
   await assertRejectsCode(() => h.dispatch({ ...request, scope }), 'validation_error')
   await assertRejectsCode(() => h.dispatch({ text: 'new', workspaceId: 'repo' }), 'validation_error')
   f.options.before = async () => { await assertRejectsCode(() => h.dispatch(), 'dispatch_write_reentrant') }
@@ -639,8 +627,7 @@ test('无范围提供者时可以新建和复用会话，拒绝无效工作区�
   assert.equal(f.tracking.get(task.targetConversationId), 'open')
 })
 
-test('提供者停用期间主路由不回退，直接委托独立运行，复启与重复通知仅送达一次', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('提供者停用期间主路由不回退，直接委托独立运行，复启与重复通知仅送达一次', async ({ f, h }) => {
   const main = await h.dispatch()
   await h.host.disable(scope.pluginId)
   assert.deepEqual(await h.dispatch(), main)
@@ -667,8 +654,7 @@ test('提供者停用期间主路由不回退，直接委托独立运行，复�
   assert.equal((await h.list({ dispatchId: main.dispatchId })).dispatches[0]?.reports[0]?.recipientConversationId, 3)
 })
 
-test('隐式新会话更换范围后不能借重试变成跨范围投递', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('隐式新会话更换范围后不能借重试变成跨范围投递', async ({ f, h }) => {
   f.options.before = async () => { throw new Error('failed before admission') }
   const input = { text: 'new', requestId: 'reserved' }
   await assert.rejects(h.dispatch(input), /failed before admission/)
@@ -680,8 +666,7 @@ test('隐式新会话更换范围后不能借重试变成跨范围投递', async
   assert.equal(h.createdConversations.length, 1)
 })
 
-test('跨范围自动阻塞回报不转发目标的错误内容或无关条目', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关条目', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch({ ...request, targetConversationId: 5 })
   const meta = f.sent[0]!.opts.meta
   const conversation = h.conversations.get(5)!
@@ -696,8 +681,7 @@ test('跨范围自动阻塞回报不转发目标的错误内容或无关条目',
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
 })
 
-test('删除目标后保留未投递的成果，目录换主触发投递后清理历史并解除删除守卫', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('删除目标后保留未投递的成果，目录换主触发投递后清理历史并解除删除守卫', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   delete f.group.mainConversationId
   await h.report(dispatchId, 'verified')
@@ -713,8 +697,7 @@ test('删除目标后保留未投递的成果，目录换主触发投递后清�
   assert.equal((await h.list()).total, 0)
 })
 
-test('协作插件停用期间范围被删除，复启后保留成果，不把原来源当成主会话', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('协作插件停用期间范围被删除，复启后保留成果，不把原来源当成主会话', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   delete f.group.mainConversationId
   await h.report(dispatchId, 'verified')
@@ -729,8 +712,7 @@ test('协作插件停用期间范围被删除，复启后保留成果，不把�
   assert.equal(f.sent.length, 1)
 })
 
-test('an unrelated input cannot settle a request by copying its metadata', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('an unrelated input cannot settle a request by copying its metadata', async ({ f, h }) => {
   await h.dispatch()
   const { meta, requestId } = f.sent[0]!.opts
   const fail = (id: string) => h.host.runHook('turn_settled', {
@@ -744,8 +726,7 @@ test('an unrelated input cannot settle a request by copying its metadata', async
   assert.equal(h.coordination.latest(2)?.kind, 'blocked')
 })
 
-test('reactivation respects manual follow-up edits and revokes stale capability references', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('reactivation respects manual follow-up edits and revokes stale capability references', async ({ f, h }) => {
   await h.dispatch()
   const second = await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
   f.tracking.delete(2)
@@ -784,8 +765,7 @@ test('scoped requests cannot deliver to a moved sender or carry a moved target�
   }
 })
 
-test('a stored result remains inspectable by the target when a direct sender has gone away', async t => {
-  const f = fixture(t), h = await f.boot(false)
+dispatchTest('a stored result remains inspectable by the target when a direct sender has gone away', async ({ standalone: h }) => {
   const { dispatchId } = await h.dispatch()
   h.conversations.delete(1)
   await h.deleted(1)
@@ -798,8 +778,7 @@ test('a stored result remains inspectable by the target when a direct sender has
   assert.equal((await h.list()).total, 0)
 })
 
-test('withdrawing the last ordinary queued input wakes just the affected recipient’s pending reports', async t => {
-  const f = fixture(t), h = await f.boot(false)
+dispatchTest('withdrawing the last ordinary queued input wakes just the affected recipient’s pending reports', async ({ f, standalone: h }) => {
   const { dispatchId } = await h.dispatch()
   f.options.before = async () => { throw new HelmxError('conversation_busy', 'queued', 409) }
   assert.equal((await h.report(dispatchId, 'Ready')).delivery, 'pending')
@@ -812,8 +791,7 @@ test('withdrawing the last ordinary queued input wakes just the affected recipie
   assert.equal((await h.list()).dispatches[0]?.reports[0]?.delivery, 'delivered')
 })
 
-test('a deletion queued during a scope provider change reacquires its lock and releases the remaining sender', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('a deletion queued during a scope provider change reacquires its lock and releases the remaining sender', async ({ f, h }) => {
   await h.host.disable(scope.pluginId)
   const first = await h.dispatch()
   const entered = deferred(), release = deferred()
@@ -830,10 +808,9 @@ test('a deletion queued during a scope provider change reacquires its lock and r
   assert.ok(!h.emittedEvents.some(e => e.type === 'notification'))
 })
 
-test('回报翻页锚定最后一项，新增和移出目标都不会挤掉尚未查看的结果', async t => {
-  const f = fixture(t), h = await f.boot()
+dispatchTest('回报翻页锚定最后一项，新增和移出目标都不会挤掉尚未查看的结果', async ({ f, h, onTestFinished }) => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
-  t.onTestFinished(() => { clock.mockRestore() })
+  onTestFinished(() => { clock.mockRestore() })
   const query = { scope, orderBy: 'resultAt', limit: 1 }
   const older = await h.dispatch({ ...request, text: 'a'.repeat(32000) })
   await h.report(older.dispatchId, 'b'.repeat(8000))
@@ -861,8 +838,7 @@ test('回报翻页锚定最后一项，新增和移出目标都不会挤掉尚�
   await assertRejectsCode(() => h.list({ ...query, afterResult, offset: 1 }), 'validation_error')
 })
 
-test('pending delivery diagnostics and history removal publish revisions only for visible changes', async t => {
-  const f = fixture(t), h = await f.boot(false)
+dispatchTest('pending delivery diagnostics and history removal publish revisions only for visible changes', async ({ f, standalone: h }) => {
   const { dispatchId } = await h.dispatch()
   await h.upsert(1, { status: 'working' })
   assert.equal((await h.report(dispatchId, 'ready')).delivery, 'pending')
@@ -880,8 +856,7 @@ test('pending delivery diagnostics and history removal publish revisions only fo
   assert.equal(h.revision(), delivered + 1)
 })
 
-test('自动提问解除只更新对应委托，重放保留历史，不恢复过期阻塞或覆盖手动阻塞', async t => {
-  const f = fixture(t), h = await f.boot(false)
+dispatchTest('自动提问解除只更新对应委托，重放保留历史，不恢复过期阻塞或覆盖手动阻塞', async ({ f, standalone: h }) => {
   const first = await h.dispatch()
   const second = await h.dispatch({ ...request, requestId: 'other' })
   const completedKey = `2/${f.sent[0]!.opts.requestId}`

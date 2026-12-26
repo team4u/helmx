@@ -1,21 +1,20 @@
 /**
  * 会话上下文（reset/compact/fork/withdraw/replaceFromEntryId）、跨平台 cwd 收口与多模态附件端到端集成测试。
  */
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { Harness } from '@earendil-works/pi-durable'
+import { fauxToolMsg } from '@helmx/kernel/testing'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { FileNotFoundError } from '@helmx/env-io'
 import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
-import { HelmxError, type NodeRegisterInput, type NodeRegisterResult, type PluginDefinition } from '@helmx/protocol'
-import { createBirpc } from 'birpc'
+import { HelmxError, type PluginDefinition } from '@helmx/protocol'
+import { openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
-import WebSocket from 'ws'
 import {
   isHelmxErr,
   messageTextsOf,
-  openHubHttpEnv,
+  openHubTestEnv,
   runTurn,
+  sdkContext,
   sdkEntrySummaries,
   waitFor,
   type HubHttpTestEnv,
@@ -24,32 +23,20 @@ import {
 let env: HubHttpTestEnv
 const nodeClosers: Array<() => void> = []
 
-async function registerFakeNode(hubUrl: string, nodeId: string, token: string, platform: string): Promise<() => void> {
-  const ws = new WebSocket(`${hubUrl.replace(/^http/, 'ws')}/ws/node?nodeId=${nodeId}`)
-  await new Promise<void>((res, rej) => { ws.once('open', res); ws.once('error', rej) })
-  const rpc = createBirpc<{ register(input: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
-    { onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined },
-    {
-      post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
-      on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch {} }) },
-      serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
-    },
-  )
-  const outcome = await rpc.register({ nodeId, token, hostname: 'fake', platform })
-  assert.ok(outcome.ok, JSON.stringify(outcome))
-  return () => { try { rpc.$close() } catch {} ws.close() }
-}
-
 beforeAll(async () => {
-  env = await openHubHttpEnv({ builtinFactories: [], prefix: 'helmx-conv-ctx-', swallowCloseError: true, hubPlatform: () => 'linux' })
+  env = await openHubTestEnv({ transport: 'http', builtinFactories: [], prefix: 'helmx-conv-ctx-', swallowCloseError: true, hubPlatform: () => 'linux' })
   for (const [id, plat] of [['win-build', 'win32'], ['silent-node', '']] as const) {
     const { token } = await env.kernel.nodes.issueNodeToken(id)
-    nodeClosers.push(await registerFakeNode(env.hubUrl, id, token, plat))
+    const conn = await openNodeWsConnection<HubConnectionLocal>(env.hubUrl.replace(/^http/, 'ws'), id, {
+      onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined,
+    })
+    nodeClosers.push(conn.close)
+    const outcome = await conn.rpc.register({ nodeId: id, token, hostname: 'fake', platform: plat })
+    assert.ok(outcome.ok, JSON.stringify(outcome))
   }
 })
 afterAll(async () => { for (const c of nodeClosers) c(); await env?.close() })
 
-const harnessOf = () => (env.kernel as unknown as { harness: Harness }).harness
 const hasLiveWork = (id: number) => (env.kernel as unknown as { tracker: { hasLiveWork(id: number): boolean } }).tracker.hasLiveWork(id)
 const PNG_BYTES = Uint8Array.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -142,7 +129,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
 
     releaseFirst()
     await env.kernel.conversations.waitForIdle(conv.id)
-    const texts = messageTextsOf((await (await harnessOf().conversation(conv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
+    const texts = messageTextsOf((await sdkContext(env.kernel, conv.id)).messages)
     assert.ok(!texts.some((t) => t.includes('queue up in input')) && texts.some((t) => t.includes('first answer')))
     assert.equal((await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: subId })).status, 'settled')
     await assert.rejects(env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: 999999 }), isHelmxErr('not_found', 404))
@@ -184,7 +171,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
   const rwInput = (await sdkEntrySummaries(env.kernel, rwConv.id)).find((e) => e.kind === 'helmx.input' && e.text === 'http issue')!
   assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'http override heavy', entryId: rwInput.id, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 202)
   await env.kernel.conversations.waitForIdle(rwConv.id)
-  const rwTexts = messageTextsOf((await (await harnessOf().conversation(rwConv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
+  const rwTexts = messageTextsOf((await sdkContext(env.kernel, rwConv.id)).messages)
   assert.ok(!rwTexts.some((t) => t.includes('http issue')) && rwTexts.some((t) => t.includes('http override heavy')))
   assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'x', entryId: 0, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 400)
   assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'x', entryId: 888888, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 404)
@@ -273,7 +260,7 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
   for (const readerId of [parent.id, other.id]) {
     let seen = ''
     await runTurn(env, readerId, 'read peer artifact', [
-      () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
+      () => fauxToolMsg('read_artifact', { id: ownId }),
       (ctx) => { seen = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
     ])
     assert.ok(seen.includes('own'))
@@ -299,7 +286,7 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
       assert.ok(!prompt.includes('./notes.md') && !prompt.includes('inlined=true'))
       const id = prompt.match(/^- notes\.md \(id=([^,]+),/m)?.[1]
       assert.equal(id, txtArtId)
-      return fauxAssistantMessage([fauxToolCall('read_artifact', { id })], { stopReason: 'toolUse' })
+      return fauxToolMsg('read_artifact', { id })
     },
     (ctx) => { textRead = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
   ])
@@ -320,7 +307,7 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
   env.faux.setResponses([
     (ctx) => {
       imagePrompt = ctx.messages.filter((m) => m.role === 'user').at(-1)?.content
-      return fauxAssistantMessage([fauxToolCall('read_artifact', { id: sideId })], { stopReason: 'toolUse' })
+      return fauxToolMsg('read_artifact', { id: sideId })
     },
     (ctx) => { sideRead = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
   ])

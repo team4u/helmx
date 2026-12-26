@@ -1,13 +1,15 @@
+import { isHelmxError } from './helpers/errors.js'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type HelmxHostApi, type NodeDirectoryListing } from '@helmx/protocol'
+import { HelmxError, type NodeDirectoryListing } from '@helmx/protocol'
 import { handleApi } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxModels, useTempDir } from './helpers.js'
+import { captureHostApi } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restrictToCwd enforces same-node & lexical/canonical cwd containment', async (t) => {
@@ -45,7 +47,7 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
   ]) {
     await assert.rejects(
       () => runtime.plugins.invokeAction('core:nodes', 'dirs', blockedInput, { conversationId: restrictedConv.id }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'path_outside_workspace' && e.status === 403,
+      isHelmxError('path_outside_workspace', 403),
     )
   }
 
@@ -65,8 +67,7 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   await Promise.all([mkdir(dataDir, { recursive: true }), mkdir(repoDir, { recursive: true })])
 
   const runtime = await openTestRuntime(t, { dir: dataDir, cwd: repoDir, useFaux: false, buildProvider: createPluginBuildProvider() })
-  let host!: HelmxHostApi
-  await runtime.plugins.register({ id: 'test:cross-node-fs', definePlugin: (ctx) => { host = ctx.host } }, { enabled: true })
+  const host = await captureHostApi(runtime.plugins, 'test:cross-node-fs')
 
   const fs = host.scopedFs({ nodeId: 'local', rootPath: repoDir })
   const created = await fs.createExclusive('notes/demo.md', '# v1\n', { mkdirParents: true })
@@ -79,7 +80,7 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   const gate = new Promise<void>((r) => { release = r })
   const inFlight = fs.updateTextCas('notes/demo.md', async ({ content }) => { enter(); await gate; return `${content}line-2\n` }, { expectedSha256: created.sha256 })
   await entered
-  await assert.rejects(() => runtime.plugins.disable('test:cross-node-fs'), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_has_live_tasks' && e.status === 409)
+  await assert.rejects(() => runtime.plugins.disable('test:cross-node-fs'), isHelmxError('plugin_has_live_tasks', 409))
   release()
   const updated = await inFlight
   assert.equal(updated.changed, true)
@@ -116,12 +117,11 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
 test('ctx.host.completeText: stateless completion (explicit model, global defaultModel, and 409 when unconfigured)', async (t) => {
   const { models, faux } = makeFauxModels()
   const runtime = await openTestRuntime(t, { prefix: 'helmx-stateless-complete-', models, buildProvider: createPluginBuildProvider() })
-  let hostApi!: HelmxHostApi
-  await runtime.plugins.register({ id: 'test:stateless-complete', definePlugin: (ctx) => { hostApi = ctx.host } }, { enabled: true })
+  const hostApi = await captureHostApi(runtime.plugins, 'test:stateless-complete')
 
   await assert.rejects(
     () => hostApi.completeText({ systemPrompt: 'Rewrite cleanly.', text: 'draft text' }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'model_not_configured' && e.status === 409,
+    isHelmxError('model_not_configured', 409),
   )
 
   faux.setResponses([fauxAssistantMessage('rewritten via explicit model')])

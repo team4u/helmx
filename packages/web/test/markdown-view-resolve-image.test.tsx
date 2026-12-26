@@ -4,20 +4,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import { deferred } from '@helmx/test-kit'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
-import { actClick, flushMacrotask, mountDomRoot } from './helpers/dom-harness.js'
+import { flushPreview as flush } from './helpers/preview.js'
+import { actClick, mountDomRoot } from './helpers/dom-harness.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-const e = React.createElement
 
 type ResolveResult = Awaited<ReturnType<NonNullable<MarkdownViewProps['resolveImage']>>>
-const flush = async (rounds = 8) => { for (let i = 0; i < rounds; i += 1) await flushMacrotask(0) }
 
 describe('MarkdownView generic resolveImage port', () => {
   test('loading chip -> thumbnail -> lightbox, linked bare <img>, unmount/src-change abort & dispose', async () => {

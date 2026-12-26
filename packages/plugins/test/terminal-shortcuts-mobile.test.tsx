@@ -19,7 +19,7 @@ import {
   makeKeybindingItem, mustQuery, setNativeControlValue, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 import { drainTerminalClock, startTerminalClock } from './helpers/terminal-dom-clock.js'
-import type { TerminalKeybinding, TerminalPreferencesDoc } from '../src/terminal/contracts.js'
+import type { TerminalPreferencesDoc } from '../src/terminal/contracts.js'
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
 const kb = await import('../src/terminal/client/keybindings.ts')
@@ -479,7 +479,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         await actKey(textarea, 'Escape'); assert.ok(!hasTestId(document.body, 'terminal-sendbox-mentions') && closeCount === 0)
 
         await actType(textarea, 'inspect @act'); await advance(35)
-        assert.ok(harness.actionCalls.some((c) => c.actionId === 'list_workspace_files' && (c.input as { query?: string }).query === 'act'))
+        assert.ok(harness.inputs('list_workspace_files').some((input) => input.query === 'act'))
         const option = mustQuery<HTMLButtonElement>(byTestId(document.body, 'terminal-sendbox-mentions'), 'button[role="option"]')
         assert.ok((option.textContent ?? '').includes('packages/plugins/src/terminal/actor.ts'))
         await actClick(option)
@@ -681,15 +681,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('KeybindingManagerDrawer gates Reset Defaults with ConfirmDialog and SendBox supports ArrowUp/ArrowDown sent history recall', async () => {
-    const savedCalls: unknown[] = []
-    const harness = createHarness({
-      locale: 'en', docs: { [PREFS_DOC_KEY]: kb.parsePreferencesDoc(undefined) },
-      onAction: async (id, input) => { if (id === 'preferences_save') savedCalls.push(input); return { ok: true } },
-    })
+    const harness = createHarness({ locale: 'en', docs: { [PREFS_DOC_KEY]: kb.parsePreferencesDoc(undefined) }, defaultActionMocks: false })
     await mountDrawer({ initialTab: 'macros' }, harness, async ({ container }) => {
-      await clickTestId(container, 'terminal-kb-reset-defaults'); assert.equal(savedCalls.length, 0)
+      await clickTestId(container, 'terminal-kb-reset-defaults'); assert.equal(harness.inputs('preferences_save').length, 0)
       const confirmBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Reset Defaults' && b.className.includes('danger'))
-      assert.ok(confirmBtn !== undefined); await actClick(confirmBtn); assert.equal(savedCalls.length, 1)
+      assert.ok(confirmBtn !== undefined); await actClick(confirmBtn); assert.equal(harness.inputs('preferences_save').length, 1)
     })
     const sent: string[] = []
     await mountSendBox({ mode: 'desktop', onSendSequence: (s: string) => sent.push(s) }, harness, async ({ textarea: ta }) => {
@@ -712,10 +708,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await actType(byTestId<HTMLInputElement>(container, 'terminal-kb-label-input'), 'Interrupt Now')
       await actClick(mustQuery<HTMLButtonElement>(container, 'button[role="switch"][aria-label="Pin to mobile keybar"]'))
       await clickTestId(container, 'terminal-kb-save-btn')
-      const saveCalls = harness.actionCalls.filter((c) => c.actionId === 'preferences_save')
+      const saveCalls = harness.inputs('preferences_save')
       assert.equal(saveCalls.length, 1)
-      const payload = saveCalls[0]!.input as { keybindings: Array<{ id: string; label: string }>; mobileToolbarIds?: string[] }
-      const created = payload.keybindings.find((item) => item.label === 'Interrupt Now')
+      const payload = saveCalls[0]!
+      const created = payload.keybindings?.find((item) => item.label === 'Interrupt Now')
       assert.ok(created !== undefined && payload.mobileToolbarIds?.includes(`kb:${created.id}`))
     })
     let closedToolbar = 0
@@ -725,7 +721,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await actClick(mustButtonByText(tbDrawer, '^L', { selector: 'button.helmx-toggle-chip' }))
       await actClick(mustButtonByText(container, 'Save'))
       assert.equal(closedToolbar, 1)
-      assert.ok((harness.actionCalls.filter((c) => c.actionId === 'preferences_save').at(-1)?.input as { mobileToolbarIds: string[] }).mobileToolbarIds.includes('ctrl-l'))
+      assert.ok(harness.inputs('preferences_save').at(-1)?.mobileToolbarIds?.includes('ctrl-l'))
     })
   })
 
@@ -1009,7 +1005,6 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
   })
 
   test('Process-scoped shortcuts auto-follow activeProcess, support manual process override in DesktopShortcutPopover, and allow custom process names in TerminalShortcutsDialog', async () => {
-    const savedPayloads: unknown[] = []
     const prefs: TerminalPreferencesDoc = {
       keybindings: [
         makeKeybindingItem({ id: 'kb-common-esc', label: 'Esc', icon: 'shield', steps: [{ kind: 'key', value: 'Escape' }] }),
@@ -1018,7 +1013,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       ],
       mobileToolbarIds: [...kb.DEFAULT_MOBILE_TOOLBAR_IDS], updatedAt: 1,
     }
-    const harness = createHarness({ locale: 'zh-CN', docs: { [PREFS_DOC_KEY]: prefs }, onAction: async (id, input) => { if (id === 'preferences_save') savedPayloads.push(input); return { ok: true } } })
+    const harness = createHarness({ locale: 'zh-CN', docs: { [PREFS_DOC_KEY]: prefs }, defaultActionMocks: false })
     function PopoverHarness(): React.JSX.Element {
       const [override, setOverride] = React.useState<string | null>(null)
       return React.createElement(DesktopShortcutPopover, { open: true, activePresetId: 'shell', activeProcess: 'pi', processOverride: override, onProcessOverrideChange: setOverride, preferencesOverride: prefs, onSendSequence: () => {} })
@@ -1042,8 +1037,9 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         await actType(byTestId<HTMLTextAreaElement>(container, 'terminal-kb-command-input'), '/model')
         await actType(byTestId<HTMLInputElement>(container, 'terminal-kb-process-custom-input'), '/usr/bin/VIM')
         await clickTestId(container, 'terminal-kb-process-custom-add'); await clickTestId(container, 'terminal-kb-save-btn')
+        const savedPayloads = harness.inputs('preferences_save')
         assert.equal(savedPayloads.length, 1)
-        assert.deepEqual((savedPayloads[0] as { keybindings: TerminalKeybinding[] }).keybindings.at(-1)?.processes, ['pi', 'vim'])
+        assert.deepEqual(savedPayloads[0]?.keybindings?.at(-1)?.processes, ['pi', 'vim'])
       })
     } finally { harness.uiStore.dispose() }
   })

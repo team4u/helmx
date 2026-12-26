@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
-import { scrollListItemIntoView, useArrowItemNavigation } from './roving-nav.js'
+import { scrollListItemIntoView, useArrowItemNavigation, isPlainNavKey } from './roving-nav.js'
 import { VirtualRows, type VirtualRowsHandle } from './VirtualRows.js'
 
 type Key = string | number
@@ -124,7 +123,7 @@ export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSect
     return rows[row]!.items[column]
   }
   const onKeyDown = (event: KeyboardEvent<HTMLElement>, row: number) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isImeComposingEvent(event)) return
+    if (!isPlainNavKey(event)) return
     const { key, target, currentTarget } = event
     if (!(target instanceof Element) || !currentTarget.contains(target) || !(target.closest(triggerSelector) || (actionSelector && target.closest(actionSelector)))) return
     const item = itemAt(row, currentTarget, target)

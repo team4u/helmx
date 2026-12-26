@@ -6,6 +6,7 @@ import os from 'node:os';
 import process from 'node:process';
 import { WebSocket } from 'ws';
 import { createBirpc, type BirpcReturn } from 'birpc';
+import { withinRpcDeadline } from '@helmx/env-io';
 import type {
   DaemonNodeCapabilities,
   DaemonNodeRegisterInput,
@@ -26,8 +27,7 @@ import type {
 import { createSocketBirpcEvents } from './birpc-events.js';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer, type NodeEnvRpcServerOptions } from './env-rpc-server.js';
 import type { NodeIdentity } from './identity.js';
-import { openNodePipeStream } from './pipe-client.js';
-import { openNodeTunnelStream } from './tunnel-client.js';
+import { openNodeWsStream } from './ws-stream-client.js';
 import { getNodeVersion } from './upgrader.js';
 
 export interface HubSideFunctions {
@@ -70,16 +70,6 @@ export async function collectNodeHealth(targetDir?: string): Promise<NodeHealthS
   return snapshot;
 }
 
-async function withinBudget<T>(operation: Promise<T>, timeoutMs: number, expired: T): Promise<T> {
-  operation.catch(() => undefined);
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([operation, new Promise<T>((r) => { timer = setTimeout(() => r(expired), timeoutMs); })]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export interface DaemonConnectionManagerDeps {
   hub: URL;
   hubUrl: string;
@@ -112,8 +102,6 @@ export interface DaemonConnectionManager {
 export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps): DaemonConnectionManager {
   const { hub, hubUrl, identity, dataDir, envServer, reconnectBaseDelayMs, reconnectMaxDelayMs, log } = deps;
   const wsBase = `${hub.protocol === 'https:' ? 'wss' : 'ws'}://${hub.host}${hub.pathname.replace(/\/+$/, '')}`;
-  const tunnelWsUrl = `${wsBase}/ws/node-tunnel`;
-  const pipeWsUrl = `${wsBase}/ws/node-pipe`;
   const nodeWsUrl = `${wsBase}/ws/node?nodeId=${encodeURIComponent(identity.nodeId)}`;
   const baseShellEnv: Record<string, string | undefined> = { HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: dataDir, ...(envServer.shellEnv ?? {}) };
 
@@ -175,7 +163,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       inFlight = true;
       const commit = commitAcked ? undefined : deps.getUpgradeCommit();
       type BeatRes = { kind: 'ack'; alive: boolean } | { kind: 'timeout' } | { kind: 'error' };
-      void withinBudget<BeatRes>(
+      void withinRpcDeadline<BeatRes>(
         (async (): Promise<BeatRes> => {
           const beat = await collectNodeHealth(dataDir).catch(() => undefined);
           if (closed || generation !== gen || !gen.registered) return { kind: 'error' };
@@ -183,7 +171,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
           return { kind: 'ack', alive: (await gen.hubRpc.heartbeat(identity.nodeId, input)) === true };
         })(),
         budget,
-        { kind: 'timeout' },
+        () => ({ kind: 'timeout' }),
       )
         .catch((error: unknown): BeatRes => { log(`heartbeat failed: ${error instanceof Error ? error.message : String(error)}`); return { kind: 'error' }; })
         .then((r) => {
@@ -206,11 +194,10 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
 
   const startConnect = (): void => {
     const socket = new WebSocket(nodeWsUrl);
-    const genHandle: { current?: ConnectionGeneration } = {};
-    const isGenerationActive = (): boolean => {
-      const g = genHandle.current;
-      return !closed && g !== undefined && generation === g && g.registered === true;
-    };
+    const dial = (label: 'pipe' | 'tunnel') => (id: string, signal?: AbortSignal) => openNodeWsStream({
+      label, wsUrl: `${wsBase}/ws/node-${label}`, id, signal, nodeId: identity.nodeId, token: identity.token,
+      isGenerationActive: () => !closed && generation === gen && gen.registered,
+    });
     const server = createNodeEnvRpcServer({
       defaultCwd: dataDir,
       ...envServer,
@@ -232,10 +219,8 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
           });
         } catch (error) { onGone('stream send failed'); throw error; }
       },
-      openTunnelStream: (tunnelId, signal) =>
-        openNodeTunnelStream({ tunnelWsUrl, nodeId: identity.nodeId, token: identity.token, tunnelId, signal, isGenerationActive }),
-      openPipeStream: (pipeId, signal) =>
-        openNodePipeStream({ pipeWsUrl, nodeId: identity.nodeId, token: identity.token, pipeId, signal, isGenerationActive }),
+      openTunnelStream: dial('tunnel'),
+      openPipeStream: dial('pipe'),
     });
     if (drainingGlobally) server.setDraining(true);
 
@@ -262,7 +247,6 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
 
     const gen: ConnectionGeneration = { server, hubRpc, socket, registered: false };
     generation = gen;
-    genHandle.current = gen;
     let gone = false;
 
     const onGone = (reason: string): void => {
@@ -284,7 +268,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
         const health = await collectNodeHealth(dataDir).catch(() => undefined);
         if (closed || generation !== gen) return;
         type RegRes = { kind: 'ack'; result: NodeRegisterResult } | { kind: 'timeout' } | { kind: 'error' };
-        const ack = await withinBudget<RegRes>(
+        const ack = await withinRpcDeadline<RegRes>(
           hubRpc.register({
             nodeId: identity.nodeId,
             token: identity.token,
@@ -298,7 +282,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
             capabilities: DAEMON_CAPABILITIES,
           }).then((result) => ({ kind: 'ack', result })),
           REGISTER_TIMEOUT_MS,
-          { kind: 'timeout' },
+          () => ({ kind: 'timeout' }),
         ).catch((): RegRes => ({ kind: 'error' }));
         if (closed || generation !== gen) return;
         if (ack.kind !== 'ack') {
@@ -375,7 +359,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
           if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined; }
           if (generation) retireGeneration(generation);
           resolveRegisterWaiters(false);
-          const drained = await withinBudget(Promise.all([...settlingDisposes]).then(() => true), CLOSE_SETTLE_TIMEOUT_MS, false);
+          const drained = await withinRpcDeadline(Promise.all([...settlingDisposes]).then(() => true), CLOSE_SETTLE_TIMEOUT_MS, () => false);
           if (!drained) throw new Error('timed out cleaning up node connection resources; in-flight resources remain open');
           if (cleanupErrors.length > 0) throw new AggregateError(cleanupErrors, 'failed to clean up node connection resources');
         })();

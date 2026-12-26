@@ -1,4 +1,4 @@
-import { decodeWsRawData } from './env-rpc-shared.js';
+import { decodeWsRawData } from '@helmx/env-io';
 
 export interface SocketBirpcEvents {
   on(callback: (data: unknown) => void): void;

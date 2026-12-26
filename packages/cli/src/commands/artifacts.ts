@@ -1,18 +1,13 @@
 /** Artifact commands: list / put / get. */
-import { CONVERSATION_CORE_OPERATIONS } from '@helmx/protocol'
 import path from 'node:path'
 import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, operation } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals, CURRENT_CONVERSATION_FLAG, downloadOrReadText, errMessage,
-  pathDetails, pathDiagLines, printResult, requirePositional, resolveCallerPath, resolveConversationTarget,
+  printResult, requirePositional, resolveCallerPath, resolveConversationTarget,
 } from './shared.js'
-
-const ARTIFACTS_LIST_OPS = CONVERSATION_CORE_OPERATIONS.filter(
-  (op) => op.key === 'conversations.artifacts_list',
-) as ReadonlyArray<Extract<(typeof CONVERSATION_CORE_OPERATIONS)[number], { key: 'conversations.artifacts_list' }>>
 
 const ARTIFACTS_PUT_COMMAND: CommandSpec = {
   path: ['artifacts', 'put'],
@@ -28,17 +23,17 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
     const id = resolveConversationTarget(ctx.flags, ctx.positionals[1], ctx.env)
     assertNoExtraPositionals(ctx.positionals, 2, 'positional argument')
     const fsp = await import('node:fs/promises')
-    const { resolvedPath, sessionCwd } = resolveCallerPath(ctx, filePath)
+    const { resolvedPath, diag, details } = resolveCallerPath(ctx, filePath)
     let bytes: Uint8Array
     try {
       if (!(await fsp.stat(resolvedPath)).isFile()) {
-        throw new CliError(`upload source is not a regular file (directory/device)${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`, 'read_failed', 1, pathDetails(filePath, resolvedPath, ctx, sessionCwd))
+        throw new CliError(`upload source is not a regular file (directory/device)${diag}`, 'read_failed', 1, details)
       }
       const buf = await fsp.readFile(resolvedPath)
       bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
     } catch (err) {
       if (err instanceof CliError) throw err
-      throw new CliError(`failed to read upload file (${errMessage(err)})${pathDiagLines(filePath, resolvedPath, ctx, sessionCwd)}`, 'read_failed', 1, pathDetails(filePath, resolvedPath, ctx, sessionCwd))
+      throw new CliError(`failed to read upload file (${errMessage(err)})${diag}`, 'read_failed', 1, details)
     }
     const metadata = await (await ctx.hub()).uploadArtifact(id, flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath), bytes, flagValue<string>(ctx.flags, 'mime-type'))
     printResult(ctx, metadata)
@@ -63,7 +58,7 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
 }
 
 export function artifactsCommands(): CommandSpec[] {
-  return commandsFromOperations(ARTIFACTS_LIST_OPS, {
+  return commandsFromOperations([operation('conversations.artifacts_list')], {
     extraCommands: [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND],
   })
 }

@@ -1,8 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, type ReactNode } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ArtifactMetadata, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import type { TimelineItem } from '../src/conversation/timeline-model.js'
@@ -12,7 +11,6 @@ import {
   actClick,
   actKey,
   buttonByText,
-  ensureHappyDom,
   flushMacrotask,
   flushMicrotasks,
   mockMatchMedia,
@@ -22,14 +20,13 @@ import {
   withMockClipboard,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { actPointerDown } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
-
-ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
@@ -38,7 +35,6 @@ const { BoundWorkbenchPane, RightStageShell } = await import('../src/conversatio
 const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { HELMX_ARTIFACT_DRAG_MIME } = await import('../src/conversation/composer-drag-drop.js')
 
-const e = React.createElement
 const origCreateObjectUrl = URL.createObjectURL
 const origRevokeObjectUrl = URL.revokeObjectURL
 const mountedRoots: MountedDomRoot[] = []
@@ -61,7 +57,7 @@ const makeArtifact = (id: string, kind: ArtifactMetadata['kind'], name: string, 
 const detailsMap = (convs: ConversationSummary[]) => Object.fromEntries(convs.map((c) => [c.id, { ...c, entries: [] }]))
 
 const openPickerMenu = async (btn: HTMLButtonElement) => {
-  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await actPointerDown(btn)
   await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
   return [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
 }
@@ -71,49 +67,38 @@ const closePickerMenu = async (el: HTMLElement | null | undefined) => {
   await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
 }
 
-const makeTimelineWithProcessTurns = (p: string): TimelineItem[] => [
-  {
-    kind: 'assistant', key: `${p}:turn:1`, entryIds: [1], live: false,
-    segments: [
-      {
-        kind: 'step-group', key: `${p}:steps:1`, stepCount: 2,
-        steps: [
-          { kind: 'thinking', thinking: { key: `${p}:think:1`, text: `${p}-早期思考内容` } },
-          { kind: 'tool', tool: { key: `${p}:tool:1`, callId: `${p}:call-1`, toolName: 'read_file', input: { path: 'README.md' }, status: 'done', isError: false, resultText: 'README' } },
-        ],
-      },
-      { kind: 'text', key: `${p}:txt:1`, text: `${p} 第一轮答复` },
-    ],
-  },
-  {
-    kind: 'assistant', key: `${p}:turn:2`, entryIds: [2], live: false,
-    segments: [
-      {
-        kind: 'step-group', key: `${p}:steps:2`, stepCount: 2,
-        steps: [
-          { kind: 'thinking', thinking: { key: `${p}:think:2`, text: `${p}-最新思考推理详情` } },
-          { kind: 'tool', tool: { key: `${p}:tool:2`, callId: `${p}:call-2`, toolName: 'bash', input: { command: 'pnpm test' }, status: 'done', isError: false, resultText: 'pass' } },
-        ],
-      },
-      { kind: 'text', key: `${p}:txt:2`, text: `${p} 最新一轮答复` },
-    ],
-  },
-  { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [3], live: false, segments: [{ kind: 'text', key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
-]
+function makeTimelineWithProcessTurns(p: string): TimelineItem[] {
+  function processTurn(id: number, thought: string, toolName: string, input: Record<string, string>, resultText: string, answer: string): TimelineItem {
+    return {
+      kind: 'assistant', key: `${p}:turn:${id}`, entryIds: [id], live: false,
+      segments: [
+        {
+          kind: 'step-group', key: `${p}:steps:${id}`, stepCount: 2,
+          steps: [
+            { kind: 'thinking', thinking: { key: `${p}:think:${id}`, text: `${p}-${thought}` } },
+            { kind: 'tool', tool: { key: `${p}:tool:${id}`, callId: `${p}:call-${id}`, toolName, input, status: 'done', isError: false, resultText } },
+          ],
+        },
+        { kind: 'text', key: `${p}:txt:${id}`, text: `${p} ${answer}` },
+      ],
+    }
+  }
+  return [
+    processTurn(1, '早期思考内容', 'read_file', { path: 'README.md' }, 'README', '第一轮答复'),
+    processTurn(2, '最新思考推理详情', 'bash', { command: 'pnpm test' }, 'pass', '最新一轮答复'),
+    { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [3], live: false, segments: [{ kind: 'text', key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
+  ]
+}
 
-function mountNode() {
-  let cur: MountedDomRoot | undefined
+const rightStage = (activeConversationId = 1) => e(RightStageShell, { activeConversationId, inline: true, renderTargetPane: () => null })
+const tree = (value: HelmxExternalStore, node: ReactNode) => e(HostStoreProviders, { value }, node)
+
+async function mountNode(store: HelmxExternalStore, node: ReactNode) {
+  const root = await mountDomRoot(tree(store, node))
+  mountedRoots.push(root)
   return {
-    get host() { return cur!.host },
-    render: async (store: HelmxExternalStore, node: React.ReactNode) => {
-      const el = e(HostStoreProviders, { value: store }, node)
-      if (!cur) {
-        cur = await mountDomRoot(el)
-        mountedRoots.push(cur)
-      } else {
-        await cur.rerender(el)
-      }
-    },
+    host: root.host,
+    render: (nextStore: HelmxExternalStore, next: ReactNode) => root.rerender(tree(nextStore, next)),
   }
 }
 
@@ -136,8 +121,7 @@ describe('timeline-workbench-ux', () => {
       segments: [{ kind: 'step-group', key: 'drawer:steps:1', stepCount: 1, steps: [{ kind: 'thinking', thinking: { key: 'drawer:think:1', text: '抽屉内单条思考' } }] }],
     }]
     const store = makeTestStore({ conversations: [convPrimary, convSplit, convDrawer], conversationDetails: detailsMap([convPrimary, convSplit, convDrawer]) })
-    const ui = mountNode()
-    await ui.render(store, e('div', null,
+    const ui = await mountNode(store, e('div', null,
       e('div', { 'data-helmx-panel': 'primary', id: 'panel-primary' },
         e(ConversationTimeline, { conversation: convPrimary, detailEntries: [], timelineItems: makeTimelineWithProcessTurns('primary'), onRequestEdit: () => {} }),
         e('div', { className: 'conversation-drawer', id: 'panel-drawer' },
@@ -203,8 +187,7 @@ describe('timeline-workbench-ux', () => {
       conversationDetails: detailsMap([conv]),
       conversationArtifacts: { 42: [makeArtifact('spill-only', 'spill', 'tool-out.txt')] },
     })
-    const ui = mountNode()
-    await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
+    const ui = await mountNode(baseStore, e(ConversationPane, { conversationId: 42 }))
     // New topic never becomes a second top bar button (it is a `···` menu item sharing the tab bar `+` commit);
     // the conversation top bar keeps only the workbench toggle.
     assert.ok(ui.host.querySelector('button[aria-label^="New topic"]') === null && ui.host.querySelector('.conv-new-topic-btn') === null)
@@ -213,6 +196,8 @@ describe('timeline-workbench-ux', () => {
     assert.equal(workbenchBtn.getAttribute('aria-pressed'), 'false')
     assert.equal(workbenchBtn.getAttribute('data-badge-tone'), null)
 
+    const toggleTitle = () => actClick(ui.host.querySelector('.pane-title-btn'))
+    const titlePopup = () => document.body.querySelector('.pane-title-popover')!
     const titleButton = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')!
     assert.match(ui.host.querySelector('.env-subtitle-full')?.textContent ?? '', /^Build Assistant · @gpu-box-1:/)
     await actClick(titleButton)
@@ -258,10 +243,10 @@ describe('timeline-workbench-ux', () => {
 
     await ui.render(storeRel, e(ConversationPane, { key: 'forked', conversationId: 48 }))
     assert.ok(ui.host.querySelector('.pane-fork-link, .pane-fork-deleted') === null)
-    await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
-    assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /Forked from.*#41 · entry #12/s)
+    await toggleTitle()
+    assert.match(titlePopup().textContent ?? '', /Forked from.*#41 · entry #12/s)
     await act(async () => { storeRel.setLocale('zh-CN') })
-    assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /分叉自.*#41 · 条目 #12/s)
+    assert.match(titlePopup().textContent ?? '', /分叉自.*#41 · 条目 #12/s)
     await actClick(document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link.mono')!)
     assert.deepEqual(storeRel.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
 
@@ -279,19 +264,19 @@ describe('timeline-workbench-ux', () => {
     await actClick(tBtn)
     assert.match(ui.host.querySelector('.env-subtitle-full')?.textContent ?? '', /^unlisted-agent · /)
     assert.equal(document.body.querySelector('.pane-title-popover .conversation-preview-facts')?.textContent, 'unlisted-agent · @local')
-    assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /#41 · entry #9 \(deleted\)/)
+    assert.match(titlePopup().textContent ?? '', /#41 · entry #9 \(deleted\)/)
     await act(async () => { orphanStore.setLocale('zh-CN') })
-    assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /#41 · 条目 #9（已删除）/)
+    assert.match(titlePopup().textContent ?? '', /#41 · 条目 #9（已删除）/)
     assert.ok(document.body.querySelector('.pane-title-popover button.pane-title-meta-link.mono') === null)
     await actClick(tBtn)
 
     await act(async () => { orphanStore.setLocale('en') })
     await ui.render(orphanStore, e(ConversationPane, { key: 'orphan-45', conversationId: 45 }))
-    await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
-    const pop2 = document.body.querySelector('.pane-title-popover')!.textContent ?? ''
+    await toggleTitle()
+    const pop2 = titlePopup().textContent ?? ''
     assert.match(pop2, /#41 \(deleted\)/)
     assert.doesNotMatch(pop2, /entry #/)
-    await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+    await toggleTitle()
 
     // 右侧舞台隐藏父会话返回芯片、血缘归入可点击标题浮层；分叉来源在主/右舞台都不占顶栏
     const allConvs = [
@@ -318,7 +303,7 @@ describe('timeline-workbench-ux', () => {
       })
       await ui.render(store, e(ConversationPane, { key: 'rs-46', conversationId: 46, isSplit: true }))
       assert.ok(ui.host.querySelector('.pane-parent-link') === null)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
       const pLink = document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link')!
       assert.match(pLink.textContent ?? '', /#41 · 源会话/)
       await actClick(pLink)
@@ -327,15 +312,15 @@ describe('timeline-workbench-ux', () => {
 
       await ui.render(store, e(ConversationPane, { key: 'rs-42', conversationId: 42, isSplit: true }))
       assert.ok(ui.host.querySelector('.pane-parent-link, .pane-fork-link, .pane-fork-deleted') === null)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
       assert.match(document.body.querySelector('.pane-title-popover')?.textContent ?? '', /#41 · entry #5/)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
 
       await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
       for (const [cid, expectedText, expectedRight] of [[15, /#12 · 中间子代理/, 12], [42, /#41 · entry #5/, 41]] as const) {
         await ui.render(store, e(ConversationPane, { key: `rs-${cid}-nav`, conversationId: cid, isSplit: true }))
         assert.ok(ui.host.querySelector('.pane-parent-link') === null && ui.host.querySelector('.pane-fork-link') === null)
-        await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+        await toggleTitle()
         const link = document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link')!
         assert.match(link.textContent ?? '', expectedText)
         await actClick(link)
@@ -344,15 +329,15 @@ describe('timeline-workbench-ux', () => {
       }
 
       await ui.render(store, e(ConversationPane, { key: 'rs-47', conversationId: 47, isSplit: true }))
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
       const delPop = document.body.querySelector('.pane-title-popover')!
       assert.match(delPop.textContent ?? '', /#999 · entry #3 \(deleted\)/)
       assert.ok(delPop.querySelector('button.pane-title-meta-link') === null)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
 
       await ui.render(store, e(ConversationPane, { key: 'primary-fork', conversationId: 42 }))
       assert.ok(ui.host.querySelector('.pane-fork-link, .pane-fork-deleted') === null)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
       assert.match(document.body.querySelector('.pane-title-popover button.pane-title-meta-link.mono')?.textContent ?? '', /#41 · entry #5/)
       await actClick(document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link.mono')!)
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
@@ -360,11 +345,11 @@ describe('timeline-workbench-ux', () => {
       await ui.render(store, e(ConversationPane, { key: 'primary-child-forked', conversationId: 44 }))
       const primaryParentBtn = ui.host.querySelector<HTMLButtonElement>('.pane-parent-link')!
       assert.ok(primaryParentBtn !== null && ui.host.querySelector('.pane-fork-link') === null)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
-      const childPop = document.body.querySelector('.pane-title-popover')!.textContent ?? ''
+      await toggleTitle()
+      const childPop = titlePopup().textContent ?? ''
       assert.match(childPop, /#40 · 父会话/)
       assert.match(childPop, /#41 · entry #7/)
-      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      await toggleTitle()
       await actClick(primaryParentBtn)
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 40 })
     })
@@ -378,8 +363,7 @@ describe('timeline-workbench-ux', () => {
     store.actions.openTarget(envStandby)
     updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/draft' }), { text: 'unsent' })
     store.actions.openTarget({ kind: 'conversation', conversationId: 42 })
-    const ui = mountNode()
-    await ui.render(store, e(ConversationPane, { conversationId: 42 }))
+    const ui = await mountNode(store, e(ConversationPane, { conversationId: 42 }))
     await act(async () => { ui.host.querySelector<HTMLButtonElement>('.pane-more-menu button')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
     const items = [...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
     assert.equal(items[0]?.textContent, 'New topic (/new)')
@@ -398,16 +382,14 @@ describe('timeline-workbench-ux', () => {
   })
 
   test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', () => {
-    const origMatchMedia = window.matchMedia
-    const origInnerWidth = window.innerWidth
+    let viewport: ReturnType<typeof mockMatchMedia> | undefined
     const setWidth = (width: number) => {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
-      window.matchMedia = ((query: string): MediaQueryList => {
+      viewport?.restore()
+      viewport = mockMatchMedia(query => {
         const minM = /\(min-width:\s*(\d+)px\)/.exec(query)
         const maxM = /\(max-width:\s*(\d+)px\)/.exec(query)
-        const matches = minM ? width >= Number(minM[1]) : maxM ? width <= Number(maxM[1]) : false
-        return { matches, media: query, onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false } as MediaQueryList
-      }) as typeof window.matchMedia
+        return minM ? width >= Number(minM[1]) : maxM ? width <= Number(maxM[1]) : false
+      }, { innerWidth: width })
     }
 
     try {
@@ -468,8 +450,7 @@ describe('timeline-workbench-ux', () => {
         }
       }
     } finally {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth })
-      window.matchMedia = origMatchMedia
+      viewport?.restore()
     }
   })
 
@@ -496,12 +477,12 @@ describe('timeline-workbench-ux', () => {
         pluginId: 'builtin:workflow', surface: 'workbench.panel',
         spec: { id: 'tasks', label: '任务图谱', icon: 'git-branch', order: 10, client: { module: 'index.tsx', export: 'TasksPanel' } },
       }
-      const store = makeTestStore({
+      const workbench = (workbenchTab: string) => makeTestStore({
         conversations: [conv], plugins: [plugin], uiContributions: [wfPanel],
-        workbenchOpen: true, workbenchTab: 'artifacts', conversationArtifacts: { 1: [reg, up, spill1, spill2] },
+        workbenchOpen: true, workbenchTab, conversationArtifacts: { 1: [reg, up, spill1, spill2] },
       })
-      const ui = mountNode()
-      await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      const store = workbench('artifacts')
+      const ui = await mountNode(store, rightStage())
       await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
 
       assert.ok(ui.host.querySelector('.helmx-workbench-view .tabs-bar') === null && ui.host.querySelector('.right-stage-wb-header') === null)
@@ -568,7 +549,7 @@ describe('timeline-workbench-ux', () => {
         conversations: [conv, makeConv(2)], workbenchOpen: true, workbenchTab: 'artifacts',
         conversationArtifacts: { 1: [reg, up, spill1, spill2], 2: [spill1] },
       })
-      await ui.render(spillOnlyStore, e(RightStageShell, { activeConversationId: 2, inline: true, renderTargetPane: () => null }))
+      await ui.render(spillOnlyStore, rightStage(2))
       await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
       assert.equal(ui.host.querySelector('.right-stage-tab-bar [role="tab"]')?.textContent?.trim(), 'Artifacts')
       assert.match(ui.host.textContent ?? '', /No deliverables in this conversation yet/)
@@ -580,14 +561,11 @@ describe('timeline-workbench-ux', () => {
       await flushMacrotask(0)
 
       // 插件工作台页签
-      const wfStore = makeTestStore({
-        conversations: [conv], plugins: [plugin], uiContributions: [wfPanel],
-        workbenchOpen: true, workbenchTab: 'plugin:builtin:workflow/tasks', conversationArtifacts: { 1: [reg, up, spill1, spill2] },
-      })
+      const wfStore = workbench('plugin:builtin:workflow/tasks')
       seedPluginClientModule('builtin:workflow', 'index.tsx', {
         TasksPanel: ({ conversation }: { conversation?: { id?: number } }) => e('div', null, `工作流任务树面板 #${conversation?.id ?? 0}`),
       })
-      await ui.render(wfStore, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      await ui.render(wfStore, rightStage())
       await waitForCondition(() => (ui.host.textContent ?? '').includes('工作流任务树面板 #1'))
       assert.ok(ui.host.querySelector('.right-stage-tab-bar [role="tab"] svg.lucide-git-branch') !== null)
       const wfPickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
@@ -602,13 +580,13 @@ describe('timeline-workbench-ux', () => {
         locale: 'zh-CN', conversations: [conv], workbenchOpen: true, workbenchTab: 'artifacts',
         conversationArtifacts: { 1: [makeArtifact('art-zh-reg', 'registered', 'report.md', 'text/markdown', 512)] },
       })
-      await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      await ui.render(storeZh, rightStage())
       await waitForCondition(() => ui.host.querySelector('[aria-label="工作台面板"]') !== null)
       for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')))
       for (const pat of [/正式产物/, /report.md/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
       await act(async () => { storeZh.setLocale('en') })
-      await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      await ui.render(storeZh, rightStage())
       assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null && ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')))
       assert.match(ui.host.textContent ?? '', /Deliverable/)
@@ -639,13 +617,12 @@ describe('timeline-workbench-ux', () => {
         client: { module: 'roster.tsx', export: 'Roster' },
       } }],
     })
-    const ui = mountNode()
     await withFetchStub(async (input) => {
       if (String(input) !== '/api/plugins/sample/docs/teams') return jsonResponse({})
       if (++attempts === 1) return pending.promise
       return jsonResponse({ key: 'teams', value: { members: { 1: 'alpha' } } })
     }, async () => {
-      await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      const ui = await mountNode(store, rightStage())
       const body = () => ui.host.querySelector('.workbench-body')!
       assert.ok(body().querySelector('[role="status"]'))
       assert.equal(body().getAttribute('aria-label'), 'Team membership')
@@ -687,9 +664,8 @@ describe('timeline-workbench-ux', () => {
       const store = makeTestStore({ sseConnected: false, workbenchOpen: true, workbenchTab: requested, plugins: [makePlugin({ id: 'sample', name: 'Sample' })] })
       const realSetTab = store.actions.setWorkbenchTab
       stubStoreActions(store, { setWorkbenchTab: (tab) => { selections.push(tab); realSetTab(tab) } })
-      const ui = mountNode()
-      const rightEl = e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null })
-      await ui.render(store, rightEl)
+      const rightEl = rightStage()
+      const ui = await mountNode(store, rightEl)
       assert.deepEqual(selections, [])
 
       await act(async () => {
@@ -738,7 +714,7 @@ describe('timeline-workbench-ux', () => {
         uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'tasks', label: 'Tasks', order: 10, client: { module: 'index.tsx', export: 'FocusPanel' } } }],
       })
       pStore.actions.openRightWorkbench({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_first' } })
-      await ui.render(pStore, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      await ui.render(pStore, rightStage())
       await waitForCondition(() => ui.host.querySelector('[data-testid="focus-panel"]')?.textContent === 'wf_first')
       assert.deepEqual(receivedParams.at(-1), { runId: 'wf_first' })
       await act(async () => { pStore.actions.openRightWorkbench({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_second' } }) })
@@ -775,8 +751,7 @@ describe('timeline-workbench-ux', () => {
       store.actions.openRightConversation(11)
       store.actions.activateRightTab('wb:primary:artifacts')
 
-      const ui = mountNode()
-      await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      const ui = await mountNode(store, rightStage())
       await waitForCondition(() => ui.host.querySelector('.right-stage-wb-picker-btn')?.getAttribute('data-badge-tone') === 'warn')
       const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
       assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down'))
@@ -831,8 +806,7 @@ describe('timeline-workbench-ux', () => {
     })
     const frame = { kind: 'workbench' as const, conversationId: 1, tab: 'plugin:sample/queue', params: { item: '42' } }
     store.actions.openRightWorkbench(frame)
-    const ui = mountNode()
-    await ui.render(store, <><ConversationPane conversationId={1}/><RightStageShell activeConversationId={1} inline renderTargetPane={() => null}/></>)
+    const ui = await mountNode(store, <><ConversationPane conversationId={1}/><RightStageShell activeConversationId={1} inline renderTargetPane={() => null}/></>)
     const trigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
     await actClick(trigger)
     assert.ok(store.getNavSlice().rightCollapsed)
@@ -848,8 +822,7 @@ describe('timeline-workbench-ux', () => {
     const convs = [makeConv(1), makeConv(2)]
     const store = makeTestStore({ conversations: convs, conversationDetails: detailsMap(convs) })
     store.actions.openRightConversation(2)
-    const ui = mountNode()
-    await ui.render(store, e(ConversationPane, { conversationId: 1 }))
+    const ui = await mountNode(store, e(ConversationPane, { conversationId: 1 }))
     const trigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
     assert.equal(trigger.getAttribute('aria-pressed'), 'false')
     assert.doesNotMatch(trigger.title, /\bJ\b/)
@@ -897,8 +870,7 @@ describe('timeline-workbench-ux', () => {
     store.actions.openRightConversation(2)
     const patches: Array<Record<string, string | undefined>> = []
     const dirty: boolean[] = []
-    const ui = mountNode()
-    await ui.render(store, e(BoundWorkbenchPane, {
+    const ui = await mountNode(store, e(BoundWorkbenchPane, {
       conversationId: 2, tab: panel, params: { file: 'initial.md' }, visible: true,
       onPaneParams: (patch) => patches.push(patch), onDirtyChange: (value) => dirty.push(value),
     }))
@@ -947,8 +919,7 @@ describe('timeline-workbench-ux', () => {
         conversationArtifacts: { 1: arts1, 2: [makeArtifact('art-child', 'registered', 'sub-result.md', 'text/markdown', 90, 2)] },
         workbenchOpen: true, workbenchTab: 'artifacts',
       })
-      const ui = mountNode()
-      await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      const ui = await mountNode(store, rightStage())
       await waitForCondition(() => ui.host.querySelector('.workbench-artifacts-controls') !== null)
 
       const searchInput = ui.host.querySelector<HTMLInputElement>('.workbench-artifacts-controls input')!
@@ -1014,7 +985,7 @@ describe('timeline-workbench-ux', () => {
       const unregisterChild = registerComposerInsertTarget({ conversationId: 2, panel: 'split', isActive: () => true, apply: (payload) => childInserts.push(payload) })
       try {
         await act(async () => store.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 2 }))
-        await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+        await ui.render(store, rightStage())
         const parentToggle = () => ui.host.querySelector<HTMLButtonElement>('[data-right-frame-visible="true"] .artifact-related-section .artifact-spill-toggle')
         await waitForCondition(() => Boolean(parentToggle()?.textContent?.includes('Parent conversation #1 artifacts')))
         assert.match(parentToggle()?.textContent ?? '', /Parent conversation #1 artifacts6/)

@@ -16,7 +16,7 @@ import {
   resolveEffectiveNodeVersion,
   stageReleaseFromNpm,
   writeCurrentRelease,
-} from '../src/daemon/upgrader.js';
+} from '../src/index.js';
 import { detectNodeInstallMode } from '../src/service-entry.js';
 import { resolveDaemonLaunchTarget } from '../src/launcher.js';
 import { seedStagedRelease, withEnv } from './helpers/node-cli-helpers.js';

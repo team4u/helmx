@@ -125,6 +125,9 @@ describe('git-diff validators and -z parsers', () => {
       '',
     ].join('\0')
 
+    const unusual = 'new\tname\nwith spaces.ts'
+    assert.deepEqual(parseNameStatusZ(['C100', 'old', unusual, 'R095', 'incomplete'].join('\0')), [{ status: 'C', oldPath: 'old', path: unusual }])
+    assert.deepEqual(parseNumstatZ(`1\t0\t${unusual}\0-\t-\t\0incomplete`), [{ additions: 1, deletions: 0, binary: false, path: unusual }])
     const stats = parseNumstatZ(numstat)
     assert.equal(stats.length, 3)
     assert.equal(stats[1]!.binary, true)

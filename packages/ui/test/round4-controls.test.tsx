@@ -5,16 +5,15 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { actClick, actKey, actRender, actType, mockViewport, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { BatchBar, CompletionPopoverShell, MasterDetail, Popover, PopoverHeader, PopoverItem, ScreenSection, UiLocaleProvider, scrollListItemIntoView, useListKeyboardNav } from '../src/index.js'
+import { assertMatchesAll, actClick, actKey, actRender, actType, makeRect, mockViewport, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { BatchBar, CompletionPopoverShell, MasterDetail, Popover, PopoverHeader, PopoverItem, ScreenSection, UiLocaleProvider, scrollListItemIntoView, useListKeyboardNav, type UseListKeyboardNavOptions } from '../src/index.js'
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
 
-const assertMatchesAll = (html: string, res: readonly RegExp[]) => { for (const re of res) assert.match(html, re) }
 
 test('MasterDetail renders landmarks, mobilePane state, and numeric/string masterWidth CSS variable', () => {
   const html = renderToString(e(MasterDetail, {
@@ -185,138 +184,125 @@ test('CompletionPopoverShell interactive search mode handles subtle SearchBox, d
   }
 })
 
+function navigationFixture() {
+  let latest!: ReturnType<typeof useListKeyboardNav>
+  function Navigation({ hover, ...options }: UseListKeyboardNavOptions & { hover?: boolean }) {
+    const nav = useListKeyboardNav(options)
+    latest = nav
+    if (options.activeIndex !== undefined) return <div>{String(nav.activeIndex)}</div>
+    const buttons = Array.from({ length: options.count }, (_, index) => (
+      <button key={index} ref={nav.getItemRef(index)} type="button"
+        className={hover ? `nav-opt-${index}` : `nav-item${index === nav.activeIndex ? ' is-active' : ''}`}
+        onMouseEnter={hover ? event => nav.hoverIndex(index, event) : undefined}>
+        {hover ? 'Opt' : 'Item'} {index}
+      </button>
+    ))
+    return <div data-active-index={hover ? undefined : nav.activeIndex}>
+      <input className="nav-input" onKeyDown={nav.onKeyDown} />
+      {hover ? <div className="nav-list" style={{ overflowY: 'auto', paddingTop: '4px', paddingBottom: '4px' }}>{buttons}</div> : buttons}
+    </div>
+  }
+  return { Navigation, current: () => latest }
+}
+
 test('useListKeyboardNav: wrapping, clamping, Home/End, Enter, IME, shrinking, disabled, scroll', async () => {
-  const scrollCalls: Array<ScrollIntoViewOptions | boolean | undefined> = []
-  const origScroll = window.HTMLElement.prototype.scrollIntoView
-  window.HTMLElement.prototype.scrollIntoView = function (arg?: ScrollIntoViewOptions | boolean) { scrollCalls.push(arg) }
-  try {
-    const selected: number[] = []
-    let latestNav!: ReturnType<typeof useListKeyboardNav>
-    function Harness({ count, loop = true, enabled = true, initialIndex = -1 }: { count: number; loop?: boolean; enabled?: boolean; initialIndex?: number }) {
-      const nav = useListKeyboardNav({ count, loop, enabled, initialIndex, onSelect: (i) => selected.push(i) })
-      latestNav = nav
-      return e('div', { 'data-active-index': String(nav.activeIndex) },
-        e('input', { className: 'nav-input', onKeyDown: (ev: React.KeyboardEvent<HTMLInputElement>) => nav.onKeyDown(ev) }),
-        Array.from({ length: count }, (_, i) =>
-          e('button', { key: i, ref: nav.getItemRef(i), type: 'button', className: `nav-item${i === nav.activeIndex ? ' is-active' : ''}` }, `Item ${i}`)))
+  const scroll = vi.spyOn(window.HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+  const selected: number[] = []
+  const { Navigation, current } = navigationFixture()
+  const render = (options: UseListKeyboardNavOptions) => <Navigation {...options} onSelect={index => selected.push(index)} />
+  await withMountedRoot(render({ count: 3, loop: true }), async ({ host, rerender }) => {
+    const input = mustQuery<HTMLInputElement>(host, '.nav-input')
+    assert.equal(current().activeIndex, -1)
+    await actRender(() => current().onKeyDown({ key: 'ArrowDown', keyCode: 229, isComposing: true, preventDefault: () => { throw new Error('IME must not preventDefault') } }))
+    assert.equal(current().activeIndex, -1)
+
+    await actKey(input, 'ArrowDown')
+    assert.equal(current().activeIndex, 0)
+    assert.ok(scroll.mock.calls.length >= 1)
+    assert.deepEqual(scroll.mock.calls.at(-1)?.[0], { block: 'nearest' })
+
+    for (const [k, exp] of [['End', 2], ['ArrowDown', 0], ['ArrowUp', 2], ['Home', 0]] as const) {
+      await actKey(input, k)
+      assert.equal(current().activeIndex, exp)
     }
-    await withMountedRoot(e(Harness, { count: 3, loop: true }), async ({ host, rerender }) => {
-      const input = mustQuery<HTMLInputElement>(host, '.nav-input')
-      assert.equal(latestNav.activeIndex, -1)
-      await actRender(() => latestNav.onKeyDown({ key: 'ArrowDown', keyCode: 229, isComposing: true, preventDefault: () => { throw new Error('IME must not preventDefault') } }))
-      assert.equal(latestNav.activeIndex, -1)
+    await actKey(input, 'Enter')
+    assert.deepEqual(selected, [0])
 
-      await actKey(input, 'ArrowDown')
-      assert.equal(latestNav.activeIndex, 0)
-      assert.ok(scrollCalls.length >= 1)
-      assert.deepEqual(scrollCalls.at(-1), { block: 'nearest' })
+    await actRender(() => current().setActiveIndex(2))
+    assert.equal(current().activeIndex, 2)
+    await rerender(render({ count: 2, loop: false }))
+    assert.equal(current().activeIndex, 1)
+    for (const [k, exp] of [['ArrowDown', 1], ['ArrowUp', 0], ['ArrowUp', 0]] as const) {
+      await actKey(input, k)
+      assert.equal(current().activeIndex, exp)
+    }
+    await rerender(render({ count: 2, enabled: false, initialIndex: -1 }))
+    assert.equal(current().activeIndex, -1)
+    await actKey(input, 'ArrowDown')
+    assert.equal(current().activeIndex, -1)
+    await rerender(render({ count: 0, enabled: true }))
+    assert.equal(current().activeIndex, -1)
 
-      for (const [k, exp] of [['End', 2], ['ArrowDown', 0], ['ArrowUp', 2], ['Home', 0]] as const) {
-        await actKey(input, k)
-        assert.equal(latestNav.activeIndex, exp)
-      }
-      await actKey(input, 'Enter')
-      assert.deepEqual(selected, [0])
-
-      await actRender(() => latestNav.setActiveIndex(2))
-      assert.equal(latestNav.activeIndex, 2)
-      await rerender(e(Harness, { count: 2, loop: false }))
-      assert.equal(latestNav.activeIndex, 1)
-      for (const [k, exp] of [['ArrowDown', 1], ['ArrowUp', 0], ['ArrowUp', 0]] as const) {
-        await actKey(input, k)
-        assert.equal(latestNav.activeIndex, exp)
-      }
-      await rerender(e(Harness, { count: 2, enabled: false, initialIndex: -1 }))
-      assert.equal(latestNav.activeIndex, -1)
-      await actKey(input, 'ArrowDown')
-      assert.equal(latestNav.activeIndex, -1)
-      await rerender(e(Harness, { count: 0, enabled: true }))
-      assert.equal(latestNav.activeIndex, -1)
-
-      const changes: number[] = []
-      function Controlled({ activeIndex }: { activeIndex: number }) {
-        latestNav = useListKeyboardNav({ count: 3, activeIndex, onActiveIndexChange: (n) => changes.push(n) })
-        return e('div', null, String(latestNav.activeIndex))
-      }
-      await rerender(e(Controlled, { activeIndex: 1 }))
-      await actRender(() => latestNav.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} }))
-      assert.deepEqual(changes, [2])
-    })
-  } finally { window.HTMLElement.prototype.scrollIntoView = origScroll }
+    const changes: number[] = []
+    await rerender(<Navigation key="controlled" count={3} activeIndex={1} onActiveIndexChange={n => changes.push(n)} />)
+    await actRender(() => current().onKeyDown({ key: 'ArrowDown', preventDefault: () => {} }))
+    assert.deepEqual(changes, [2])
+  })
 })
 
 test('useListKeyboardNav hover guard & scrollListItemIntoView: blocks scroll-synthesized hover, unlocks on real mousemove, scrolls only vertical container', async () => {
-  const scrollIntoViewCalls: HTMLElement[] = []
-  const origScroll = window.HTMLElement.prototype.scrollIntoView
-  window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrollIntoViewCalls.push(this) }
-  try {
-    let latestNav!: ReturnType<typeof useListKeyboardNav>
-    function HoverHarness() {
-      const nav = useListKeyboardNav({ count: 4, initialIndex: 0, loop: true })
-      latestNav = nav
-      return e('div', null,
-        e('input', { className: 'nav-input', onKeyDown: (ev: React.KeyboardEvent<HTMLInputElement>) => nav.onKeyDown(ev) }),
-        e('div', { className: 'nav-list', style: { overflowY: 'auto', paddingTop: '4px', paddingBottom: '4px' } },
-          Array.from({ length: 4 }, (_, i) =>
-            e('button', {
-              key: i, ref: nav.getItemRef(i), type: 'button', className: `nav-opt-${i}`,
-              onMouseEnter: (ev: React.MouseEvent<HTMLButtonElement>) => nav.hoverIndex(i, ev),
-            }, `Opt ${i}`))))
-    }
-    await withMountedRoot(e(HoverHarness), async ({ host }) => {
-      const input = mustQuery<HTMLInputElement>(host, '.nav-input')
-      const list = mustQuery<HTMLDivElement>(host, '.nav-list')
-      const opts = [0, 1, 2, 3].map((i) => mustQuery<HTMLButtonElement>(host, `.nav-opt-${i}`))
+  const scroll = vi.spyOn(window.HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+  const { Navigation, current } = navigationFixture()
+  await withMountedRoot(<Navigation count={4} initialIndex={0} loop hover />, async ({ host }) => {
+    const input = mustQuery<HTMLInputElement>(host, '.nav-input')
+    const list = mustQuery<HTMLDivElement>(host, '.nav-list')
+    const opts = [0, 1, 2, 3].map((i) => mustQuery<HTMLButtonElement>(host, `.nav-opt-${i}`))
 
-      let listScrollTop = 0
-      let listScrollLeft = 12
-      Object.defineProperties(list, {
-        clientHeight: { configurable: true, get: () => 80 },
-        scrollHeight: { configurable: true, get: () => 240 },
-        clientTop: { configurable: true, get: () => 0 },
-        scrollTop: { configurable: true, get: () => listScrollTop, set: (v: number) => { listScrollTop = v } },
-        scrollLeft: { configurable: true, get: () => listScrollLeft, set: (v: number) => { listScrollLeft = v } },
-      })
-      list.getBoundingClientRect = () => ({ top: 100, bottom: 180, left: 0, right: 200, width: 200, height: 80, x: 0, y: 100, toJSON: () => ({}) } as DOMRect)
-      opts.forEach((el, i) => {
-        el.getBoundingClientRect = () => {
-          const top = 104 + i * 40 - listScrollTop
-          return { top, bottom: top + 40, left: 0, right: 200, width: 200, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect
-        }
-      })
-
-      // 1. Direct hover works before keyboard nav and does not scroll the container.
-      await actRender(() => latestNav.hoverIndex(1, { clientX: 50, clientY: 130 }))
-      assert.equal(latestNav.activeIndex, 1)
-      assert.equal(listScrollTop, 0)
-
-      // 2. Keyboard navigation scrolls strictly the list container's scrollTop (never scrollLeft or scrollIntoView).
-      scrollIntoViewCalls.length = 0
-      await actKey(input, 'ArrowDown')
-      assert.equal(latestNav.activeIndex, 2)
-      assert.ok(listScrollTop > 0)
-      assert.equal(listScrollLeft, 12)
-      assert.equal(scrollIntoViewCalls.length, 0)
-
-      // 3. Synthetic hover at the stationary cursor is blocked while locked.
-      await actRender(() => latestNav.hoverIndex(0, { clientX: 50, clientY: 130 }))
-      assert.equal(latestNav.activeIndex, 2)
-
-      // 4. Zero-displacement mousemove keeps hover locked; real pointer displacement unlocks & syncs target row without scrolling.
-      const scrollBeforeMove = listScrollTop
-      await actRender(() => { window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50, clientY: 130, bubbles: true })) })
-      await actRender(() => latestNav.hoverIndex(0, { clientX: 50, clientY: 130 }))
-      assert.equal(latestNav.activeIndex, 2)
-
-      await actRender(() => { opts[1]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 52, clientY: 130, bubbles: true })) })
-      assert.equal(latestNav.activeIndex, 1)
-      assert.equal(listScrollTop, scrollBeforeMove)
-
-      // 5. Sub-pixel deadband (<= 1px) does not mutate scrollTop.
-      listScrollTop = 10
-      opts[0]!.getBoundingClientRect = () => ({ top: 103.4, bottom: 143.4, left: 0, right: 200, width: 200, height: 40, x: 0, y: 103.4, toJSON: () => ({}) } as DOMRect)
-      scrollListItemIntoView(opts[0]!, list)
-      assert.equal(listScrollTop, 10)
+    let listScrollTop = 0
+    let listScrollLeft = 12
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, get: () => 80 },
+      scrollHeight: { configurable: true, get: () => 240 },
+      clientTop: { configurable: true, get: () => 0 },
+      scrollTop: { configurable: true, get: () => listScrollTop, set: (v: number) => { listScrollTop = v } },
+      scrollLeft: { configurable: true, get: () => listScrollLeft, set: (v: number) => { listScrollLeft = v } },
     })
-  } finally { window.HTMLElement.prototype.scrollIntoView = origScroll }
+    list.getBoundingClientRect = () => makeRect(200, 80, { top: 100 })
+    opts.forEach((el, i) => {
+      el.getBoundingClientRect = () => makeRect(200, 40, { top: 104 + i * 40 - listScrollTop })
+    })
+
+    // 1. Direct hover works before keyboard nav and does not scroll the container.
+    await actRender(() => current().hoverIndex(1, { clientX: 50, clientY: 130 }))
+    assert.equal(current().activeIndex, 1)
+    assert.equal(listScrollTop, 0)
+
+    // 2. Keyboard navigation scrolls strictly the list container's scrollTop (never scrollLeft or scrollIntoView).
+    scroll.mockClear()
+    await actKey(input, 'ArrowDown')
+    assert.equal(current().activeIndex, 2)
+    assert.ok(listScrollTop > 0)
+    assert.equal(listScrollLeft, 12)
+    assert.equal(scroll.mock.calls.length, 0)
+
+    // 3. Synthetic hover at the stationary cursor is blocked while locked.
+    await actRender(() => current().hoverIndex(0, { clientX: 50, clientY: 130 }))
+    assert.equal(current().activeIndex, 2)
+
+    // 4. Zero-displacement mousemove keeps hover locked; real pointer displacement unlocks & syncs target row without scrolling.
+    const scrollBeforeMove = listScrollTop
+    await actRender(() => { window.dispatchEvent(new MouseEvent('mousemove', { clientX: 50, clientY: 130, bubbles: true })) })
+    await actRender(() => current().hoverIndex(0, { clientX: 50, clientY: 130 }))
+    assert.equal(current().activeIndex, 2)
+
+    await actRender(() => { opts[1]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 52, clientY: 130, bubbles: true })) })
+    assert.equal(current().activeIndex, 1)
+    assert.equal(listScrollTop, scrollBeforeMove)
+
+    // 5. Sub-pixel deadband (<= 1px) does not mutate scrollTop.
+    listScrollTop = 10
+    opts[0]!.getBoundingClientRect = () => makeRect(200, 40, { top: 103.4 })
+    scrollListItemIntoView(opts[0]!, list)
+    assert.equal(listScrollTop, 10)
+  })
 })

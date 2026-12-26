@@ -6,7 +6,7 @@ import { credentialsPath, updateCliCredentials } from '../credentials.js'
 import { CliError } from '../errors.js'
 import type { LocalHubSnapshot } from '../launcher/index.js'
 import { printValue } from '../output.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, printResult, resolveSecretValue } from './shared.js'
 
@@ -50,16 +50,13 @@ export function authCommands(): CommandSpec[] {
         description: 'View authentication status (GET /api/auth/status) plus local Hub snapshot',
         async run(ctx: CommandContext) {
           assertNoExtraPositionals(ctx.positionals, 0)
-          const { readLocalHubSnapshot, resolveInstallRoot } = await import('../launcher/index.js')
-          const installRoot = resolveInstallRoot(ctx.env)
-          const readSnapshot = (): Promise<LocalHubSnapshot | null> =>
-            existsSync(installRoot)
-              ? readLocalHubSnapshot({ io: { env: ctx.env, out: () => {}, err: () => {} }, root: installRoot, ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}) })
-              : Promise.resolve(null)
+          const { readLocalHubSnapshot, launcherContext } = await import('../launcher/index.js')
+          const local = launcherContext(ctx.io)
+          const readSnapshot = async () => existsSync(local.root) ? readLocalHubSnapshot(local) : null
           const hub = await ctx.hub()
           let res: AuthStatus
           try {
-            res = await hub.request<AuthStatus>('GET', '/api/auth/status', { auth: 'optional' })
+            res = await requestCoreRoute(hub, 'auth.status', {}, { auth: 'optional' })
           } catch (err) {
             if (!(err instanceof CliError) || err.code !== 'hub_unreachable') throw err
             const snapshot = await readSnapshot().catch(() => null)

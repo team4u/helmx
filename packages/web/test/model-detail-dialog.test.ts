@@ -1,10 +1,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import React, { act } from 'react'
+import { act, createElement as e } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT } from '@helmx/protocol'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText } from './helpers/dom-harness.js'
 import { withApiStubs, jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, stubStoreActions } from './helpers/fixtures.js'
 import { withTestStore } from './helpers/center-harness.js'
@@ -15,9 +15,6 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import type { ProviderItem, ProviderModelItem } from '../src/models/model-center-model.js'
 import { ModelDetailDialog, type ModelDetailDialogProps as DrawerProps } from '../src/models/ModelDetailDialog.js'
 
-ensureHappyDom()
-
-const e = React.createElement
 const drawerEl = (props: Partial<DrawerProps> & { provider: ProviderItem | null }) =>
   e(ModelDetailDialog, { open: true, inline: true, onClose: () => {}, ...props })
 const renderDrawerHtml = (props: Partial<DrawerProps> & { provider: ProviderItem | null }, storeOpts?: TestStoreOverrides) =>

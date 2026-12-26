@@ -8,7 +8,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -18,8 +17,8 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { withTimeout } from '@helmx/test-kit'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { fauxToolMsg, deferred, makeFauxModels, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, createBarrier, deferred, makeFauxModels, useTempDir, type CleanupRegistrar } from './helpers.js'
+import { closeWhileGated, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { extractContentText } from './helpers/conv-fixture.js'
 import { runSeederUntilSigkill } from './helpers/crash-seeder.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -68,14 +67,6 @@ async function reopenAndCaptureReplay(
   await runtime.conversations.waitForIdle(1)
   assert.equal(await runtime.conversations.getLastAssistantText(1), replyText)
   return { runtime, results: collectToolResults(captured) }
-}
-
-async function closeWhileGated(rt: TestRuntime, entered: Promise<void>, release: () => void): Promise<void> {
-  await entered
-  const closing = rt.close()
-  await delay(80)
-  release()
-  await closing
 }
 
 test('openHelmxDatabase: storage.close() preserves shared db; init failure closes db in catch', async (t) => {
@@ -129,32 +120,32 @@ test('replay: safe read-only tools read and read_artifact replay automatically a
   const r1 = await openTestRuntime(t, { dir: dataDir, autoResume: true })
   const art = await r1.artifacts.writeUploaded(1, { name: 'report.txt', bytes: Buffer.from('ARTIFACT_REPLAY_OK_CONTENT\n', 'utf8') })
   const origEnv = r1.envFabric.envForTarget.bind(r1.envFabric)
-  const readEntered = deferred<void>()
-  const gateRead = deferred<void>()
+  const readGate = createBarrier()
   r1.envFabric.envForTarget = ((target: Parameters<typeof origEnv>[0]) => {
     const base = origEnv(target)
     const origOpen = base.openBinaryReader.bind(base)
     return Object.assign(Object.create(base) as typeof base, {
       openBinaryReader: async (p: Parameters<typeof origOpen>[0], o: Parameters<typeof origOpen>[1], c: Parameters<typeof origOpen>[2]) => {
-        if (p.endsWith('note.txt')) { readEntered.resolve(); await gateRead.promise }
+        if (p.endsWith('note.txt')) { await readGate.wait() }
         return origOpen(p, o, c)
       },
     })
   }) as typeof r1.envFabric.envForTarget
   r1.__faux.setResponses([fauxToolMsg('read', { path: 'note.txt' }, { id: 'read-gate-1' })])
   void r1.conversations.submitInput(1, 'read note.txt').catch(() => {})
-  await closeWhileGated(r1, readEntered.promise, () => gateRead.resolve())
+  await readGate.entered
+  await closeWhileGated(r1, readGate.release, 80)
 
   const { runtime: r2, results: readRes } = await reopenAndCaptureReplay(t, dataDir, 'read replay succeeded', false)
   assert.ok(readRes.some((tr) => !tr.isError && tr.text.includes('READ_REPLAY_OK_CONTENT')))
 
   const origSlice = r2.artifacts.readSlice.bind(r2.artifacts)
-  const artEntered = deferred<void>()
-  const gateSlice = deferred<void>()
-  r2.artifacts.readSlice = (async (...args: Parameters<typeof origSlice>) => { artEntered.resolve(); await gateSlice.promise; return origSlice(...args) }) as typeof r2.artifacts.readSlice
+  const sliceGate = createBarrier()
+  r2.artifacts.readSlice = (async (...args: Parameters<typeof origSlice>) => { await sliceGate.wait(); return origSlice(...args) }) as typeof r2.artifacts.readSlice
   r2.__faux.setResponses([fauxToolMsg('read_artifact', { id: art.id })])
   void r2.conversations.submitInput(1, 'read artifact').catch(() => {})
-  await closeWhileGated(r2, artEntered.promise, () => gateSlice.resolve())
+  await sliceGate.entered
+  await closeWhileGated(r2, sliceGate.release, 80)
 
   const { results: artRes } = await reopenAndCaptureReplay(t, dataDir, 'read_artifact replay succeeded', false)
   assert.ok(artRes.some((tr) => !tr.isError && tr.text.includes('ARTIFACT_REPLAY_OK_CONTENT')))

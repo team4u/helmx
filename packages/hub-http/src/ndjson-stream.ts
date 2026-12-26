@@ -1,8 +1,8 @@
-import { DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
+import { DEFAULT_STREAM_STALL_MS, frameCost, type SseTransportOptions } from './sse.js'
 
 const encoder = new TextEncoder()
 const overflow = encoder.encode('{"type":"error","error":{"code":"stream_backpressure","message":"Stream output exceeded the unread byte budget"}}\n')
-const frameCost = (bytes: number): number => Math.max(128, bytes)
+const reserved = frameCost(overflow.byteLength)
 
 type NdjsonWriter = (frame: unknown) => void
 type NdjsonProducer = (write: NdjsonWriter, signal: AbortSignal, finish: () => void) => void | (() => void) | Promise<void>
@@ -70,7 +70,6 @@ export function ndjsonStreamResponse(request: Request, options: SseTransportOpti
     if (ended || closed) return
     const json = `${JSON.stringify(frame)}\n`
     const bytes = Buffer.byteLength(json)
-    const reserved = frameCost(overflow.byteLength)
     if (unreadCost + frameCost(bytes) + reserved <= options.maxPendingBytes) queue(encoder.encode(json))
     else if (unreadCost + reserved <= options.maxPendingBytes) { queue(overflow); finish() }
     else close(new Error('Stream output exceeded the unread byte budget'))

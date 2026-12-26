@@ -193,8 +193,6 @@ export class TerminalViewportSession {
   private readonly timers = new TimeoutSlots<'copied' | 'settle'>()
   private sendBoxInsertSeq = 0
   private fileDragDepth = 0
-  private syntheticDispatchDepth = 0
-  private syntheticDataBatch: string[] | null = null
   private readonly uploadAborts = new Set<AbortController>()
   private readonly desktopKeybindingRunner: KeybindingRunner
 
@@ -301,16 +299,15 @@ export class TerminalViewportSession {
     })
     this.wsClient = wsClient
 
+    // Nested wheel events share a batch only within this socket's synchronous dispatch.
+    let syntheticBatch: string[] | null = null
     const runSyntheticDispatch = (run: () => void): void => {
-      if (this.syntheticDispatchDepth === 0) this.syntheticDataBatch = []
-      this.syntheticDispatchDepth += 1
+      if (syntheticBatch) return run()
+      syntheticBatch = []
       try { run() } finally {
-        this.syntheticDispatchDepth -= 1
-        if (this.syntheticDispatchDepth === 0) {
-          const batch = this.syntheticDataBatch
-          this.syntheticDataBatch = null
-          if (batch?.length) wsClient.sendData(batch.join(''))
-        }
+        const pending = syntheticBatch
+        syntheticBatch = null
+        if (pending?.length) wsClient.sendData(pending.join(''))
       }
     }
 
@@ -322,26 +319,7 @@ export class TerminalViewportSession {
       isMobile: () => this.host.isMobileLayout,
       copyOnSelectEnabled: this.host.copyOnSelect,
       ctors: xtermCtors,
-      onData: (data) => {
-        const isSyn = this.syntheticDispatchDepth > 0
-        if (wsClient.isInputLocked) {
-          const probe = stripTerminalQueryResponses(data)
-          if (!isSyn && probe && !isNonKeyboardTerminalData(probe)) this.revealTransientStatusNow()
-          return
-        }
-        let out = data
-        if (!isSyn && hasActiveMobileModifier(this.snap.modifiers) && !isNonKeyboardTerminalData(data)) {
-          out = applyMobileModifiersToInput(data, this.snap.modifiers)
-          const nextMods = consumeOneShotModifiers(this.snap.modifiers)
-          if (nextMods !== this.snap.modifiers) this.patch({ modifiers: nextMods })
-        }
-        out = stripTerminalQueryResponses(out)
-        if (!out) return
-        if (out === '\x1a' && this.host.props.terminal.presetId !== 'shell') out = '\x1f'
-        if (!isSyn && !isNonKeyboardTerminalData(out)) this.mobilePanBus.resetToCursor(resolvePanResetModeForInput(out))
-        if (isSyn && this.syntheticDataBatch !== null) { this.syntheticDataBatch.push(out); return }
-        wsClient.sendData(out)
-      },
+      onData: (data) => this.dispatchInput(wsClient, data, 'xterm', syntheticBatch),
       onResize: (cols, rows) => wsClient.sendResize(cols, rows),
       canHandleKeys: this.canControl,
       onClipboardCopy: () => this.flashCopiedNotice(),
@@ -440,7 +418,7 @@ export class TerminalViewportSession {
         this.runtime = undefined
         runtime.keepAlive?.unregister()
         detachTouch()
-        this.syntheticDataBatch = null
+        syntheticBatch = null
         panController.dispose()
         this.controls?.dispose()
         this.controls = undefined
@@ -706,14 +684,26 @@ export class TerminalViewportSession {
 
   sendSequence = (seq: string): void => {
     const cleaned = stripTerminalQueryResponses(seq)
-    if (!cleaned || !this.canControl()) return
-    const payload = cleaned === '\x1a' && this.host.props.terminal.presetId !== 'shell' ? '\x1f' : cleaned
-    if (this.wsClient?.isInputLocked) {
-      if (!isNonKeyboardTerminalData(payload)) this.revealTransientStatusNow()
+    if (cleaned && this.canControl()) this.dispatchInput(this.wsClient, cleaned, 'shortcut')
+  }
+
+  private dispatchInput(client: TerminalWsClient | null, data: string, source: 'xterm' | 'shortcut', batch?: string[] | null): void {
+    const native = source === 'xterm'
+    if (client?.isInputLocked) {
+      const probe = native ? stripTerminalQueryResponses(data) : data
+      if (!batch && probe && !isNonKeyboardTerminalData(probe)) this.revealTransientStatusNow()
       return
     }
+    if (native && !batch && hasActiveMobileModifier(this.snap.modifiers) && !isNonKeyboardTerminalData(data)) {
+      data = applyMobileModifiersToInput(data, this.snap.modifiers)
+      this.patch({ modifiers: consumeOneShotModifiers(this.snap.modifiers) })
+    }
+    const cleaned = native ? stripTerminalQueryResponses(data) : data
+    if (!cleaned) return
+    const payload = cleaned === '\x1a' && this.host.props.terminal.presetId !== 'shell' ? '\x1f' : cleaned
+    if (batch) { batch.push(payload); return }
     if (!isNonKeyboardTerminalData(payload)) this.mobilePanBus.resetToCursor(resolvePanResetModeForInput(payload))
-    this.wsClient?.sendData(payload)
+    client?.sendData(payload)
   }
 
   runDesktopKeybinding = (binding: TerminalKeybinding, inputLocked: boolean): void => {

@@ -8,16 +8,13 @@ import {
   type NodeForwardSession,
   type NodeInfo,
   type NodeIssuedToken,
-  type NodeUpgradeCheckResult,
-  type NodeUpgradeResult,
 } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import type { Io } from '../options.js'
 import { formatTableHuman, printTableColumns, printText } from '../output.js'
 import { runWithSignalAbort, type StreamRunResult } from '../stream.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
-import { schemaFlag } from './schema-flag-overrides.js'
+import { commandsFromOperations, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertArrayResponse, assertNoExtraPositionals, errMessage, printResult, requirePositional } from './shared.js'
 
@@ -79,7 +76,7 @@ function printIssuedToken(io: Io, issued: NodeIssuedToken): void {
   printText(io, lines.join('\n'))
 }
 
-const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
+const NODE_UPGRADE_SPEC = operation('nodes.upgrade')
 const UPGRADE_FLAGS: readonly FlagSpec[] = [
   { name: 'check', type: 'boolean', help: 'check for available updates only (mutually exclusive with --version/--force)' },
   schemaFlag(NODE_UPGRADE_SPEC, 'version', { help: 'target version (strict SemVer, optional v prefix; defaults to latest)' }),
@@ -103,7 +100,7 @@ function resolveNodeTarget(flags: Map<string, unknown>, positionalId: string | u
   throw new CliError('missing node target: provide <nodeId> or --current (reads HELMX_NODE_ID)', 'missing_node_target')
 }
 
-function parseEndpoint(raw: string, what: string, allowBarePort: boolean): { host?: string; port: number } {
+function parseEndpoint(raw: string, what: string): { host?: string; port: number } {
   const trimmed = raw.trim()
   if (!trimmed) throw new CliError(`${what} must be in host:port format (e.g. 127.0.0.1:8080)`, 'invalid_flag_value')
   let host: string | undefined
@@ -115,7 +112,6 @@ function parseEndpoint(raw: string, what: string, allowBarePort: boolean): { hos
   } else {
     const lastColon = trimmed.lastIndexOf(':')
     if (lastColon === -1) {
-      if (!allowBarePort) throw new CliError(`${what} must be in host:port format (e.g. 127.0.0.1:8080)`, 'invalid_flag_value')
       if (!/^\d+$/.test(trimmed)) throw new CliError(`${what} must be a port number or host:port`, 'invalid_flag_value')
       portText = trimmed
     } else {
@@ -142,10 +138,7 @@ async function runNodesUpgrade(ctx: CommandContext): Promise<void> {
   if (check && force) throw new CliError('--check and --force are mutually exclusive', 'invalid_flag_value')
   const hub = await ctx.hub()
   if (check) {
-    const checked = await requestCoreRoute<NodeUpgradeCheckResult>(hub, 'nodes.upgrade_check', {
-      id: nodeId,
-      ...(registryUrl !== undefined ? { registryUrl } : {}),
-    })
+    const checked = await requestCoreRoute(hub, 'nodes.upgrade_check', { id: nodeId, registryUrl })
     if (!isPlainObject(checked) || typeof checked.currentVersion !== 'string' || typeof checked.latestVersion !== 'string' || typeof checked.updateAvailable !== 'boolean') {
       throw new CliError('Hub upgrade check response is missing fields (currentVersion/latestVersion/updateAvailable)', 'invalid_response')
     }
@@ -162,12 +155,9 @@ async function runNodesUpgrade(ctx: CommandContext): Promise<void> {
   if (version !== undefined && version.trim() === '') {
     throw new CliError('--version must be a non-empty version (omit to upgrade to latest)', 'invalid_flag_value')
   }
-  const upgraded = await requestCoreRoute<NodeUpgradeResult>(
-    hub,
-    'nodes.upgrade',
-    { id: nodeId, ...(version !== undefined ? { targetVersion: version } : {}), ...(registryUrl !== undefined ? { registryUrl } : {}), ...(force ? { force: true } : {}) },
-    { timeoutMs: 0 },
-  )
+  const upgraded = await requestCoreRoute(hub, 'nodes.upgrade', {
+    id: nodeId, targetVersion: version, registryUrl, force: force || undefined,
+  }, { timeoutMs: 0 })
   if (!upgraded || typeof upgraded !== 'object' || typeof upgraded.ok !== 'boolean') throw new CliError('Hub upgrade response is invalid', 'invalid_response')
   if (!upgraded.ok) throw new CliError(`node ${nodeId} upgrade did not complete (${upgraded.previousVersion} -> ${upgraded.targetVersion})`, 'node_upgrade_failed')
   if (ctx.json) return printResult(ctx, upgraded)
@@ -186,8 +176,8 @@ const NODE_FORWARD_COMMAND: CommandSpec = {
     const explicitNodeId = ctx.positionals.length >= 3 ? first : useCurrent || !first || first.includes(':') || /^\d+$/.test(first) ? undefined : first
     const nodeId = resolveNodeTarget(ctx.flags, explicitNodeId, ctx.env)
     const listenIndex = useCurrent ? 0 : 1
-    const listen = parseEndpoint(requirePositional(ctx.positionals, listenIndex, '[listenHost:]listenPort'), '<[listenHost:]listenPort>', true)
-    const target = parseEndpoint(requirePositional(ctx.positionals, listenIndex + 1, '[targetHost:]targetPort'), '<[targetHost:]targetPort>', true)
+    const listen = parseEndpoint(requirePositional(ctx.positionals, listenIndex, '[listenHost:]listenPort'), '<[listenHost:]listenPort>')
+    const target = parseEndpoint(requirePositional(ctx.positionals, listenIndex + 1, '[targetHost:]targetPort'), '<[targetHost:]targetPort>')
     assertNoExtraPositionals(ctx.positionals, listenIndex + 2)
     const hub = await ctx.hub()
     const forward = await hub.post<NodeForwardSession>(`/api/nodes/${encodeURIComponent(nodeId)}/forward`, {

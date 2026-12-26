@@ -6,8 +6,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import { UiStateStore } from '@helmx/ui'
 import { actClick, flushMicrotasks, settle as flushSettle } from './helpers/dom-harness.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -17,14 +16,12 @@ import { withStoreRoot } from './helpers/host-store.js'
 import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 import { createMemoryUiStateStorage, disposeTestStores, makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { HelmxExternalStore } = await import('../src/lib/helmx-store.js')
 const { EMPTY_RIGHT_STAGE, isSameRightStageFrame, openRightStageTab, rightStageFrameAsResolvedTarget, setRememberedTabRightStage, withoutRightStageEntryAnchors } = await import('../src/lib/right-stage-model.js')
 const { resolveTargetString } = await import('../src/lib/types.js')
 const { formatLocationHash, formatResolvedTargetToken, formatRightFrameToken, isSameLocationState, parseLocationHash, parseResolvedTargetToken, parseRightFrameToken, shouldPushLocationHistory } = await import('../src/lib/url-hash-model.js')
 const { loadWorkspaceScene, serializeTabRightStage } = await import('../src/lib/workspace-scene-model.js')
-const e = React.createElement
 
 const plain = (conversationId: number) => ({ kind: 'conversation' as const, conversationId })
 const anchored = (conversationId: number, entryId: number) => ({ kind: 'conversation' as const, conversationId, entryId })

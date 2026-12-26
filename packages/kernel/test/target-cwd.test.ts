@@ -1,6 +1,6 @@
+import { isHelmxError } from './helpers/errors.js'
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError } from '@helmx/protocol'
 import {
   normalizeCwdForPlatform,
   normalizeSessionCwd,
@@ -40,10 +40,10 @@ describe('runtime/target-cwd: platform resolution and cwd normalization', () => 
   it('normalizeCwdForPlatform & normalizeSessionCwd reject relative/unmappable paths and normalize per platform', () => {
     for (const bad of ['relative/ws', './here', '..', 'C:relative', 'c:']) {
       for (const plat of ['posix', 'win32'] as const) {
-        assert.throws(() => normalizeCwdForPlatform(bad, plat, 'test'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
+        assert.throws(() => normalizeCwdForPlatform(bad, plat, 'test'), isHelmxError('validation_error'))
       }
     }
-    assert.throws(() => normalizeSessionCwd('rel', { nodeId: 'unknown-node', entry: 'test' }), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
+    assert.throws(() => normalizeSessionCwd('rel', { nodeId: 'unknown-node', entry: 'test' }), isHelmxError('validation_error'))
 
     for (const [input, plat, expected] of [
       ['/mnt/c/work', undefined, '/mnt/c/work'],
@@ -58,7 +58,7 @@ describe('runtime/target-cwd: platform resolution and cwd normalization', () => 
     }
 
     for (const bad of ['/home/user', '/tmp', '/', '/mnt/cdrom', '/mnt']) {
-      assert.throws(() => normalizeCwdForPlatform(bad, 'win32', 'test'), (e: unknown) => e instanceof HelmxError && e.code === 'unmappable_posix_root')
+      assert.throws(() => normalizeCwdForPlatform(bad, 'win32', 'test'), isHelmxError('unmappable_posix_root'))
     }
 
     const source = (id: string) => (id === 'win-node' ? 'win32' : undefined)

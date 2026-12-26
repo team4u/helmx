@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { withAbortSignal, type Context } from '@earendil-works/chord/context'
 import { FileError, type FileChange, type FileWatcher, type Result, type WatchTarget } from '@earendil-works/pi-durable/env'
+import { withinRpcDeadline } from '@helmx/env-io'
 import { isEnvWatchOpen, isEnvWatchResult, type EnvWatchEvent, type NodeEnvRpcFunctions } from '@helmx/protocol'
 import type { NodeRpcResolver } from './remote-env.js'
 
@@ -42,13 +43,9 @@ export async function openRemoteWatch(
     closing = Promise.resolve().then(async () => {
       // birpc orders stop after open even if the open response has not arrived yet.
       if (!owner || resolver.getNodeEnvRpc(nodeId) !== owner) return
-      let deadline: NodeJS.Timeout | undefined
       try {
-        await Promise.race([owner.envWatchStop!({ watchId }), new Promise<void>(done => {
-          deadline = setTimeout(done, timeoutMs)
-        })])
+        await withinRpcDeadline(owner.envWatchStop!({ watchId }), timeoutMs, () => undefined)
       } catch { /* transport loss tears down the generation's watch manager */ }
-      finally { clearTimeout(deadline) }
     }).finally(() => active.delete(stopHandle))
     controller.abort(reason)
     return closing

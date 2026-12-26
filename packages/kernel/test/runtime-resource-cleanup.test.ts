@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
-import { assertRejectsCode, deferred, sleep, useTempDir } from './helpers.js'
+import { assertRejectsCode, createBarrier, sleep, useTempDir } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
@@ -120,8 +120,7 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
   for (const shouldFail of [false, true]) {
     it(shouldFail ? 'concurrent close() callers share teardown rejection' : 'concurrent close() callers wait without double-running', async (t) => {
       const kernel = await openTestRuntime(t, { autoResume: false, prefix: 'helmx-resclean-' })
-      const stopEntered = deferred<void>()
-      const releaseStop = deferred<void>()
+      const stop = createBarrier(t)
       let stopCalls = 0
       await kernel.plugins.register(makeTestPlugin(shouldFail ? 'test:fail-close' : 'test:slow-close', (ctx) => {
         ctx.service({
@@ -129,8 +128,7 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
           start() {},
           async stop() {
             stopCalls += 1
-            stopEntered.resolve()
-            await releaseStop.promise
+            await stop.wait()
             if (shouldFail) throw new Error('simulated teardown stop failure')
           },
         })
@@ -141,16 +139,16 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
       const second = kernel.close()
       assert.strictEqual(first, second)
       assert.equal(kernel.isClosing, true)
-      await stopEntered.promise
+      await stop.entered
 
       if (!shouldFail) {
         const state = await Promise.race([second.then(() => 'settled'), sleep(30).then(() => 'pending')])
         assert.equal(state, 'pending')
-        releaseStop.resolve()
+        stop.release()
         await Promise.all([first, second])
         await kernel.close()
       } else {
-        releaseStop.resolve()
+        stop.release()
         const [r1, r2] = await Promise.allSettled([first, second])
         assert.equal(r1.status, 'rejected')
         assert.equal(r2.status, 'rejected')

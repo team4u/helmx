@@ -5,15 +5,15 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
+const { createShellRoot } = await import('./helpers/shell-root.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
 const e = React.createElement
 
 const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
@@ -35,29 +35,20 @@ const makeStore = (): HelmxExternalStore => makeTestStore({
   profiles: DEFAULT_PROFILES, uiContributions: [HERDR_VIEW], primaryTarget: { kind: 'conversation', conversationId: 1 },
 })
 
-let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | null = null
-
-const LiveSidebar = ({ onClose }: { onClose?: () => void }) =>
-  onClose ? e(Sidebar as React.ComponentType<{ onClose?: () => void }>, { onClose }) : e(Sidebar)
+const { render, dispose } = createShellRoot()
 const NavBubbleWrap = ({ onBubble, children }: { onBubble: () => void; children?: React.ReactNode }) =>
   e('div', { onClick: (ev: React.MouseEvent<HTMLDivElement>) => { if ((ev.target as HTMLElement).closest('.nav-item')) onBubble() } }, children)
 
 afterEach(() => {
-  mounted?.unmount(); mounted = undefined
-  activeStore?.dispose(); activeStore = null
+  dispose()
   document.body.innerHTML = ''
 })
 
-async function render(store: HelmxExternalStore, element: React.ReactElement): Promise<void> {
-  mounted?.unmount(); activeStore?.dispose(); activeStore = store
-  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, element))
-}
 const findRow = (needle: string): HTMLElement => getByText(document.body, needle, '.sidebar-overview-item')
 
 test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空间与设置空间跳转', async () => {
   const store = makeStore()
-  await render(store, e(LiveSidebar))
+  await render(store, <Sidebar />)
   const body = document.body
   assert.ok(body.querySelector('.activity-rail') && body.querySelector('.sidebar-overview-group'))
   assert.ok(body.querySelector('.sidebar-header button[aria-label*="search"], .sidebar-header button[aria-label*="搜索"]') === null)
@@ -94,7 +85,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
     conversations: [conv({ id: 1, title: '正在跑的任务', status: 'working', doing: '跑测试', createdAt: 500, updatedAt: 500 }), ...quietConvs],
   })
   let closeCount = 0
-  await render(store, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
+  await render(store, <Sidebar onClose={() => { closeCount += 1 }} />)
   assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 10 && document.body.textContent!.includes('历史会话 100') && !document.body.textContent!.includes('历史会话 101'))
 
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
@@ -130,7 +121,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
     ],
   })
   closeCount = 0
-  await render(archStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
+  await render(archStore, <Sidebar onClose={() => { closeCount += 1 }} />)
   await actClick(buttonByText(document.body, '查看全部会话'))
   assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview' })
   assert.equal(closeCount, 1)
@@ -144,7 +135,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
   // Single vs multi-profile New Topic
   const singleStore = makeTestStore({ locale: 'zh-CN', conversations: [], profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'agent', profileId: 'assistant' } })
   closeCount = 0
-  await render(singleStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
+  await render(singleStore, <Sidebar onClose={() => { closeCount += 1 }} />)
   const singleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!
   assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
   await actClick(singleBtn)
@@ -153,7 +144,7 @@ test('Sidebar 当前会话保留、搜索透传、总览入口与单/多角色�
 
   const multiStore = makeStore()
   let multiClose = 0, navBubble = 0
-  await render(multiStore, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { multiClose += 1 } })))
+  await render(multiStore, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, <Sidebar onClose={() => { multiClose += 1 }} />))
   await actClick(document.body.querySelector<HTMLButtonElement>('.sidebar-topic-actions .new-topic-profile-trigger')!)
   assert.ok(navBubble === 0 && multiClose === 0)
   const picker = document.querySelector('.profile-picker-popover')!
@@ -181,7 +172,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
     ],
   })
   let closeCount = 0, shellBubble = 0
-  await render(store, e(NavBubbleWrap, { onBubble: () => { shellBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
+  await render(store, e(NavBubbleWrap, { onBubble: () => { shellBubble += 1 } }, <Sidebar onClose={() => { closeCount += 1 }} />))
   assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '未读完成', '进行中', '最近'])
   assert.ok(!document.body.textContent!.includes('累计'))
 
@@ -221,7 +212,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
     profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [conv({ id: 1, title: '个人助理', updatedAt: 3000 }), conv({ id: 2, title: '周末计划', nodeId: 'remote-a', updatedAt: 2000 }), conv({ id: 3, title: '代码评审', updatedAt: 1000 })],
   })
-  await render(rowStore, e(LiveSidebar))
+  await render(rowStore, <Sidebar />)
   const rows = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')]
   const weekendRow = findRow('周末计划')
   await actClick(weekendRow.querySelector('.sidebar-overview-meta-node'))
@@ -244,7 +235,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   })
   const realSet = store.actions.setLocalePreference
   stubStoreActions(store, { setLocalePreference: (p) => { prefCalls.push(p); realSet(p) } })
-  await render(store, e(LiveSidebar))
+  await render(store, <Sidebar />)
 
   // 轨道底部只剩一个「更多工具」触发器：不再并排偏好 / 快捷键 / 版本三个重复按钮，菜单项打开时才渲染。
   const footer = document.body.querySelector<HTMLElement>('.activity-rail-footer')!
@@ -311,7 +302,7 @@ test('侧栏键盘焦点、筛选与分屏导航', async () => {
     profiles: DEFAULT_PROFILES, uiContributions: [HERDR_VIEW], primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [conv({ id: 1, title: '主对话', updatedAt: 10_000 }), conv({ id: 2, title: '子任务', parentConversationId: 1, updatedAt: 9500 }), conv({ id: 3, title: '代码评审', profileId: 'coder', updatedAt: 9000 })],
   })
-  await render(kbStore, e(LiveSidebar))
+  await render(kbStore, <Sidebar />)
   const railBtns = [...document.body.querySelectorAll<HTMLButtonElement>('.activity-rail button.rail-btn, .activity-rail .activity-rail-footer button')]
   assert.ok(railBtns.length >= 4 && railBtns.filter((b) => b.tabIndex === 0).length === 1)
   await act(async () => railBtns[0]!.focus())

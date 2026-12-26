@@ -2,15 +2,14 @@
  * client.tsx 轨道 Web 侧编译产物动态 import、共享实例断言与 renderToString 真实渲染测试。
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, describe, test } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { describe, test } from 'vitest'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { useTempDir } from '@helmx/test-kit/node'
 import { join } from 'node:path'
 import * as React from 'react'
 import * as ReactJsxRuntime from 'react/jsx-runtime'
-import * as LucideReact from 'lucide-react'
 import { renderToString } from 'react-dom/server'
-import { compilePluginClientModule } from '@helmx/plugin-build'
+import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './helpers/plugin-namespace.js'
 import * as HelmxUi from '@helmx/ui'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import { requireClientExport } from '../src/lib/plugin-client.js'
@@ -19,12 +18,9 @@ const e = React.createElement
 const g = globalThis as unknown as Record<string, unknown>
 
 describe('plugin-client-render', () => {
-  let dataDir: string
-  let clientRoot: string
-
-  beforeAll(async () => {
-    dataDir = await mkdtemp(join(tmpdir(), 'helmx-web-client-'))
-    clientRoot = join(dataDir, 'src')
+  test('编译产物共享依赖、协议 Props renderToString 真实渲染与 requireClientExport 报错', async (t) => {
+    const dataDir = useTempDir(t, 'helmx-web-client-')
+    const clientRoot = join(dataDir, 'src')
     await mkdir(clientRoot, { recursive: true })
     await writeFile(join(clientRoot, 'client.tsx'), `
 import { useState } from 'react'
@@ -45,20 +41,8 @@ export const sharedReact = { useState }
 export const sharedUi = { Button }
 export const sharedHooks = { usePluginContext, usePluginDoc }
 `)
-  })
-
-  afterAll(async () => { await rm(dataDir, { recursive: true, force: true }) })
-
-  test('编译产物共享依赖、协议 Props renderToString 真实渲染与 requireClientExport 报错', async () => {
-    Object.assign(g, {
-      __helmx_shared_react: React,
-      __helmx_shared_react_jsx_runtime: ReactJsxRuntime,
-      __helmx_shared_lucide_react: LucideReact,
-      __helmx_shared_ui: HelmxUi,
-      __helmx_shared_plugin_client: HelmxPluginClient,
-    })
-    const { code } = await compilePluginClientModule('test:web-client', clientRoot, 'client.tsx', dataDir)
-    const mod = (await import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)) as Record<string, unknown>
+    mountPluginNamespaceGlobals(HelmxPluginClient)
+    const mod = await importCompiledPluginClient('test:web-client', clientRoot, 'client.tsx', dataDir)
 
     assert.equal(typeof mod.ScreenPanel, 'function')
     assert.equal(typeof mod.ToolCard, 'function')

@@ -40,11 +40,11 @@ export function StatusCallout({
 }
 
 export interface ToolbarActionProps extends Omit<ButtonProps, 'size' | 'children' | 'icon'> {
-  label: React.ReactNode; icon: HelmxIconName; spin?: boolean
+  label: string; icon: HelmxIconName; spin?: boolean
 }
 export function ToolbarAction({ label, icon, spin, variant = 'secondary', ...rest }: ToolbarActionProps): React.JSX.Element {
   const iconProp = spin !== undefined ? <HelmxIcon name={icon} size={12} className={spin ? 'spin' : undefined} /> : icon
-  return <Button variant={variant} size="sm" icon={iconProp} {...rest}><span className="pane-action-label">{label}</span></Button>
+  return <Button variant={variant} size="sm" icon={iconProp} aria-label={label} title={label} {...rest}><span className="pane-action-label">{label}</span></Button>
 }
 
 export interface CenterTabOption<T extends string = string> { value: T; icon: HelmxIconName; label: React.ReactNode; count?: number; title?: string }

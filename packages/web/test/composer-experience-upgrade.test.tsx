@@ -4,8 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ArtifactMetadata, ConversationDetail, ConversationLive, ConversationSummary, Profile, QueuedConversationInput } from '@helmx/protocol'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, HELMX_MAX_ATTACHMENT_BYTES } from '../src/conversation/composer-drag-drop.js'
@@ -25,19 +24,17 @@ import {
 import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/conversation-stores.js'
 import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { withComposerEditor } from './helpers/composer-app.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
-
-ensureHappyDom()
 
 const { conversationsApi } = await import('../src/lib/api.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { CommandPopover } = await import('../src/conversation/ComposerPopover.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
-const e = React.createElement
 
 const makeConv = (id: number, extra: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `Topic ${id}`, profileId: 'coder', nodeId: 'gpu-1', cwd: '/work/helmx', model: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'medium', createdAt: 100, updatedAt: 200, ...extra })
@@ -83,8 +80,7 @@ describe('composer experience upgrades', () => {
       primaryTarget: { kind: 'conversation', conversationId: 11 },
     })
 
-    await withStoreRoot(store, e(Composer, { conversation: convChild, prefill: null }), async ({ host }) => {
-      const ta = await waitForComposerEditor(host)
+    await withComposerEditor(store, convChild, async ({ host, initialEditor: ta }) => {
       const box = host.querySelector<HTMLElement>('.composer-box')!
 
       // Plain drag ignored; supported MIME shows quiet drop overlay
@@ -207,8 +203,7 @@ describe('composer experience upgrades', () => {
     const readDraft = (scopeKey: string) => store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, null, { tier: 'session' })
     store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeB }, { text: 'saved draft for B', references: [], updatedAt: 10 }, { tier: 'session' })
 
-    await withStoreRoot(store, e(Composer, { conversation: convA, prefill: null }), async ({ host }) => {
-      const ta = await waitForComposerEditor(host)
+    await withComposerEditor(store, convA, async ({ host, initialEditor: ta }) => {
       await typeComposerText(ta, 'unsent draft after reload'); await flushAct()
       assert.deepEqual([localStorage.length, readDraft(scopeA)?.text], [0, 'unsent draft after reload'])
       // Credential clears persisted draft immediately, then restore normal draft
@@ -220,8 +215,7 @@ describe('composer experience upgrades', () => {
     })
 
     // Remount -> recovery banner -> Restore -> History popover -> Switch A->B->C
-    await withStoreRoot(store, e(Composer, { conversation: convA, prefill: null }), async ({ host, rerender }) => {
-      await waitForComposerEditor(host)
+    await withComposerEditor(store, convA, async ({ host, show }) => {
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), '')
       const banner = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
       assert.ok(banner.textContent?.includes('unsent draft after reload'))
@@ -229,16 +223,16 @@ describe('composer experience upgrades', () => {
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'unsent draft after reload')
 
       // Switch A -> B -> C preserves B's draft and keeps C clean
-      await rerender(e(Composer, { conversation: convB, prefill: null })); await flushAct()
+      await show(convB); await flushAct()
       assert.deepEqual([readDraft(scopeA)?.text, readDraft(scopeB)?.text], ['unsent draft after reload', 'saved draft for B'])
       const bannerB = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
       await actClick(buttonByText(bannerB, 'Restore draft'))
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'saved draft for B')
-      await rerender(e(Composer, { conversation: convC, prefill: null })); await flushAct()
+      await show(convC); await flushAct()
       assert.deepEqual([readDraft(scopeC), readComposerText(findVisibleComposerEditor(host)!)], [null, ''])
 
       // History popover on convA (desktop): reached from the `+` menu; `+` trigger is the sm anchor with neutral open state
-      await rerender(e(Composer, { conversation: convA, prefill: null })); await flushAct()
+      await show(convA); await flushAct()
       assert.ok(host.querySelector('.composer-history-trigger') === null)
       const histBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
       assert.ok(histBtn.classList.contains('btn-icon-sm') && !histBtn.classList.contains('is-active') && histBtn.getAttribute('data-state') === 'closed')
@@ -347,8 +341,7 @@ describe('composer experience upgrades', () => {
         primaryTarget: { kind: 'conversation', conversationId: 30 },
       })
 
-      await withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host, rerender }) => {
-        const ta = await waitForComposerEditor(host)
+      await withComposerEditor(store, conv, async ({ host, show, initialEditor: ta }) => {
         // Telemetry only reports what the top bar subtitle cannot: a non-default (remote, offline) node and its full directory.
         const tel = host.querySelector<HTMLElement>('.composer-env-telemetry-row')!
         assert.ok(tel.textContent?.includes('gpu-box') && !tel.textContent?.includes('gpu-worker-01') && tel.getAttribute('title')?.includes('gpu-box (gpu-worker-01)') && tel.textContent?.includes('offline') && tel.textContent?.includes('/srv/project'))
@@ -371,7 +364,7 @@ describe('composer experience upgrades', () => {
 
         // Model switch Session vs Temp without info toast (on idle conv without runtimeModelOverride)
         const idleConv = makeConv(30, { status: 'idle', model: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'medium' })
-        await rerender(e(Composer, { conversation: idleConv, prefill: null }))
+        await show(idleConv)
         const notices0 = store.getNotices().length
         const modelBtn = host.querySelector<HTMLButtonElement>('button.composer-model-button')!
         assert.ok(modelBtn.title.includes('claude-sonnet-4-6') && (modelBtn.getAttribute('aria-label') ?? '').includes('claude-sonnet-4-6'))
@@ -444,8 +437,7 @@ describe('composer experience upgrades', () => {
         conversationDetails: { 50: { ...conv, entries: [{ id: 1, kind: 'helmx.input', createdAt: 100, data: { text: 'prior mobile prompt', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
         primaryTarget: { kind: 'conversation', conversationId: 50 },
       })
-      await withStoreRoot(mobStore, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
-        const ta = await waitForComposerEditor(host)
+      await withComposerEditor(mobStore, conv, async ({ host, initialEditor: ta }) => {
         const shell = host.querySelector<HTMLElement>('.composer-shell')!
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         assert.deepEqual([host.querySelectorAll('.composer-quick-trigger-btn').length, host.querySelector('.composer-history-trigger'), host.querySelector('.composer-expand-btn'), plusBtn.title], [0, null, null, 'Attachments and modes'])
@@ -587,8 +579,7 @@ describe('composer experience upgrades', () => {
         conversationDetails: { 77: { ...tplConv, entries: [{ id: 1, kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
         primaryTarget: { kind: 'conversation', conversationId: 77 },
       })
-      await withStoreRoot(tplStore, e(Composer, { conversation: tplConv, prefill: null }), async ({ host }) => {
-        const ta = await waitForComposerEditor(host)
+      await withComposerEditor(tplStore, tplConv, async ({ host, initialEditor: ta }) => {
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         const menu = await openPlusMenu(plusBtn)
         const labels = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((x) => x.textContent ?? '')
@@ -648,8 +639,7 @@ describe('composer experience upgrades', () => {
 
       // 5. zh-CN <=860px narrow busy queue dropdown omits kbd & uses unified queue terminology
       mediaMatcher = (q) => q === '(max-width: 860px)'
-      await withStoreRoot(splitStore, e(Composer, { conversation: splitConv, prefill: null }), async ({ host }) => {
-        const ta = await waitForComposerEditor(host)
+      await withComposerEditor(splitStore, splitConv, async ({ host, initialEditor: ta }) => {
         assert.equal(ta.placeholder, '插话或排队指令…')
         await typeComposerText(ta, '测试')
         assert.equal(host.querySelector('.composer-split-main')?.getAttribute('title'), '当前步骤结束后发送')

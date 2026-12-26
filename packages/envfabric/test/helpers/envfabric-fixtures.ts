@@ -5,12 +5,12 @@ import net from 'node:net'
 import { createBirpc } from 'birpc'
 import { WebSocket, type WebSocket as WsSocket } from 'ws'
 import { FileError, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
-import { HelmxError, type NodeCapabilities, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
+import { HelmxError, pickDefinedFields, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
-import { cleanupDir, makeTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+import { useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import {
   attachNodePipeGateway, attachNodeTunnelGateway, attachNodeWsGateway, createEnvFabric, NodeRegistry,
-  type EnvFabric, type HubConnectionLocal, type NodeRegistryOptions,
+  type EnvFabric, type HubConnectionLocal, type NodeRegistryOptions, type NodePipeGatewayOptions,
 } from '../../src/index.js'
 
 export type FabricOpts = Parameters<typeof createEnvFabric>[0]
@@ -46,7 +46,7 @@ export function createTestFabric(t: CleanupRegistrar, options: FabricOpts = {}):
 export async function registerFakeNode(
   registry: NodeRegistry,
   nodeId: string,
-  options: { rpc?: Record<string, unknown>; capabilities?: NodeCapabilities; hostname?: string; platform?: string; version?: string; installMode?: NodeRegisterInput['installMode']; health?: NodeRegisterInput['health'] } = {},
+  options: Partial<Pick<NodeRegisterInput, 'hostname' | 'platform' | 'version' | 'installMode' | 'health' | 'capabilities'>> & { rpc?: Record<string, unknown> } = {},
 ): Promise<FakeSocket> {
   const socket = new FakeSocket()
   const rpc: Record<string, unknown> = { $close() {}, ...(options.rpc ?? {}) }
@@ -54,10 +54,7 @@ export async function registerFakeNode(
     socket as unknown as WsSocket,
     {
       nodeId, token: `${nodeId}:secret`, hostname: options.hostname ?? 'h', platform: options.platform ?? 'linux',
-      ...(options.version !== undefined ? { version: options.version } : {}),
-      ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
-      ...(options.health !== undefined ? { health: options.health } : {}),
-      ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
+      ...pickDefinedFields(options, 'version', 'installMode', 'health', 'capabilities'),
     },
     () => rpc as never,
   )
@@ -84,35 +81,44 @@ export async function startTcpServer(t: CleanupRegistrar, onConn: (socket: net.S
   return { port: (server.address() as net.AddressInfo).port, server }
 }
 
-export async function startFabricHub(options: {
-  authenticate: (nodeId: string, token: string) => boolean
-  withTunnelGateway?: boolean; withPipeGateway?: boolean; attachAll?: boolean; t?: CleanupRegistrar
-}) {
-  const fabric = createEnvFabric({ authenticate: options.authenticate, heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 60_000 })
-  const { server, port, close: closeServer } = await listenHttpServer()
-  const registry = testRegistryOf(fabric)
-  const closers: Array<() => Promise<void>> = []
-  if (options.attachAll) {
-    const all = fabric.control.attach(server); closers.push(() => all.close())
-  } else {
-    const gw = attachNodeWsGateway(server, { registry }); closers.push(() => gw.close())
-    if (options.withTunnelGateway) { const tgw = attachNodeTunnelGateway(server, { registry }); closers.push(() => tgw.close()) }
-    if (options.withPipeGateway) { const pgw = attachNodePipeGateway(server, { registry }); closers.push(() => pgw.close()) }
-  }
-  const close = async () => { for (const fn of closers.reverse()) await fn(); await closeServer(); await fabric.dispose() }
-  options.t?.onTestFinished(close)
-  return { baseUrl: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/node`, server, fabric, registry, close }
+export async function openStreamGateway(
+  t: CleanupRegistrar, kind: 'pipe' | 'tunnel',
+  { registry: registryOptions, ...options }: Omit<NodePipeGatewayOptions, 'registry'> & { registry?: NodeRegistryOptions },
+) {
+  const registry = createTestRegistry(t, registryOptions)
+  const { server, port } = await listenHttpServer(t)
+  const attach = kind === 'pipe' ? attachNodePipeGateway : attachNodeTunnelGateway
+  const gateway = attach(server, { registry, ...options })
+  t.onTestFinished(() => gateway.close())
+  return { registry, url: `ws://127.0.0.1:${port}/ws/node-${kind}` }
 }
 
-export async function startRealDaemon(t: CleanupRegistrar, hubUrl: string, nodeId: string, secret = 'secret', extra?: Partial<Parameters<typeof createNodeDaemon>[0]>): Promise<NodeDaemon> {
-  const dataDir = await makeTempDir(`helmx-node-${nodeId}-`)
-  const daemon = await createNodeDaemon({
-    hubUrl, identity: { nodeId, token: `${nodeId}:${secret}` }, dataDir,
-    reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200, log: () => undefined, ...extra,
-  })
-  t.onTestFinished(async () => { await daemon.close(); await cleanupDir(dataDir) })
-  assert.equal(await daemon.waitUntilRegistered(10_000), true, `daemon ${nodeId} should register`)
-  return daemon
+export async function startFabricHub(t: CleanupRegistrar, authenticate: NodeRegistryOptions['authenticate'], mode: 'node' | 'tunnel' | 'all' = 'node') {
+  const fabric = createTestFabric(t, { authenticate, heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 60_000 })
+  const { server, port } = await listenHttpServer(t)
+  const registry = testRegistryOf(fabric)
+  const gateway = mode === 'all' ? fabric.control.attach(server) : attachNodeWsGateway(server, { registry })
+  t.onTestFinished(() => gateway.close())
+  if (mode === 'tunnel') {
+    const tunnel = attachNodeTunnelGateway(server, { registry })
+    t.onTestFinished(() => tunnel.close())
+  }
+  return { baseUrl: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/node`, fabric, registry }
+}
+
+export async function startTestHub(t: CleanupRegistrar, nodeId: string, secret = 'secret', mode: 'node' | 'tunnel' | 'all' = 'node') {
+  const token = `${nodeId}:${secret}`
+  const hub = await startFabricHub(t, (id, value) => id === nodeId && value === token, mode)
+  async function startDaemon(): Promise<NodeDaemon> {
+    const daemon = await createNodeDaemon({
+      hubUrl: hub.baseUrl, identity: { nodeId, token }, dataDir: makeDir(t, `helmx-node-${nodeId}-`),
+      reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200, log: () => undefined,
+    })
+    t.onTestFinished(() => daemon.close())
+    assert.equal(await daemon.waitUntilRegistered(10_000), true, `daemon ${nodeId} should register`)
+    return daemon
+  }
+  return { ...hub, startDaemon }
 }
 
 export async function openWs(url: string): Promise<WebSocket> {
@@ -140,18 +146,18 @@ export async function connectRawBirpcNode(
 ) {
   const ws = await openWs(`${wsUrl}?nodeId=${encodeURIComponent(opts.nodeId)}`)
   const receivedFrames: unknown[] = []
-  const local: Record<string, unknown> = { onEnvExecOutput: () => undefined, onIpcEvent: () => undefined, onIpcClosed: () => undefined, ...(opts.handlers ?? {}) }
-  const rpc = createBirpc<HubConnectionLocal & { register(input: NodeRegisterInput): Promise<NodeRegisterResult> }, Record<string, (...args: unknown[]) => unknown>>(local as never, {
+  const local = { onEnvExecOutput: () => undefined, onIpcEvent: () => undefined, onIpcClosed: () => undefined, ...opts.handlers }
+  const rpc = createBirpc<HubConnectionLocal & { register(input: NodeRegisterInput): Promise<NodeRegisterResult> }, typeof local>(local, {
     post: (data) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)) },
     on: (fn) => {
       ws.on('message', (raw) => {
         try {
           const parsed = JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8'))
-          receivedFrames.push(parsed); fn(parsed as never)
+          receivedFrames.push(parsed); fn(parsed)
         } catch { /* ignore non-JSON */ }
       })
     },
-    serialize: (d) => d, deserialize: (d) => d as never, timeout: 10_000,
+    serialize: (d) => d, deserialize: (d) => d, timeout: 10_000,
   })
   const close = () => { try { rpc.$close() } catch { /* closed */ } ws.terminate() }
   t.onTestFinished(close)
@@ -172,22 +178,13 @@ export function trackUnhandled(t: CleanupRegistrar): unknown[] {
   return unhandled
 }
 
-export async function readNodeStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-  return Buffer.concat(chunks)
-}
-
 export async function readWebStream(stream: ReadableStream<Uint8Array>): Promise<{ chunks: Uint8Array[]; bytes: Uint8Array }> {
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
   try {
     for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value) }
   } finally { reader.releaseLock() }
-  const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0))
-  let offset = 0
-  for (const c of chunks) { bytes.set(c, offset); offset += c.byteLength }
-  return { chunks, bytes }
+  return { chunks, bytes: new Uint8Array(Buffer.concat(chunks)) }
 }
 
 export type MockFsEntry = { kind: 'file' | 'directory' | 'symlink'; bytes?: Uint8Array; canonical?: string }

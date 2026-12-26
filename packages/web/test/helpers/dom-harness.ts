@@ -7,12 +7,11 @@
 import { onTestFinished } from 'vitest'
 import * as React from 'react'
 import type { Root } from 'react-dom/client'
-import { createReactDomHarness } from '@helmx/test-kit/dom'
+import { createReactDomHarness, onDomReset } from '@helmx/test-kit/dom'
 import { resetServerClock } from '../../src/lib/server-clock.js'
 import { resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
-import { testResetCallbacks } from './store-reset-registry.js'
 
 const harness = createReactDomHarness<Root, React.ReactElement>({
   react: React,
@@ -21,33 +20,22 @@ const harness = createReactDomHarness<Root, React.ReactElement>({
   syncUnmount: true,
 })
 
-function resetSharedTimings(): void {
+export function resetSharedTimings(): void {
   resetSseClientTimings()
   resetSessionDocTimings()
   resetVersionWatchTimings()
 }
 
-testResetCallbacks.add(resetSharedTimings)
-;(globalThis as { __helmxDomResetCallbacks?: Set<() => void> }).__helmxDomResetCallbacks?.add(
-  resetSharedTimings,
-)
+onDomReset(resetSharedTimings)
+onDomReset(resetServerClock)
 
 export * from '@helmx/test-kit/dom'
 export const {
-  ensureHappyDom, mountDomRoot, withMountedRoot,
+  ensureHappyDom, resetHappyDom, mountDomRoot, withMountedRoot,
   actEvent, actClick, actKey, actType, actChange,
   flushAct, flushMicrotasks, flushMacrotask, settle, waitForCondition,
 } = harness
 export type MountedDomRoot = Awaited<ReturnType<typeof mountDomRoot>>
-
-/** 复位共享 happy-dom、Web 计时器回调与服务端时钟偏置（安全支持 `--test-isolation=none`）。 */
-export function resetHappyDom(): void {
-  for (const cb of [...testResetCallbacks]) {
-    cb()
-  }
-  harness.resetHappyDom()
-  resetServerClock()
-}
 
 /** 在 React act 作用域内调用 `root.render(element)`。 */
 export async function actRender(root: Root, element: React.ReactElement): Promise<void> {

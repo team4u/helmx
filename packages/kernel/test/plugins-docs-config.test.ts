@@ -2,12 +2,13 @@
  * PluginHost docs & config tests: doc namespace isolation, JSON-safe boundaries, doc epoch guards,
  * transient ctx.doc/ctx.sessionDoc (durable: false), 2 MiB single-pass writes, ctx.getConfig(), and publicConfig redaction.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import type { PluginDocHandle, PluginSessionDocHandle, PluginSummary } from '@helmx/protocol'
 import type { PluginDocStore, PluginSessionDocStore } from '../src/plugins/index.js'
 import { MemoryConfigStore, MemoryDocStore } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 test('doc namespace isolation, clone safety, and setConfig 501 / persistence', async (t) => {
   const { host, docs } = await openTestPluginHost(t)

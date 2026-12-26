@@ -13,7 +13,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
-import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { makeDomainCtx } from './helpers/omnibox-context.js'
 import { deferred } from '@helmx/test-kit'
 import { contextualTopicTarget, startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
@@ -78,7 +78,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import {
   HelmxExternalStoreContext,
   clearWindowUiStateStorage,
@@ -87,7 +87,7 @@ import {
   stubStoreActions,
 } from './helpers/store.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { snapshotRoute } from './helpers/shell-api.js'
 
 const { renderToString } = await import('react-dom/server')
 const { TooltipProvider } = await import('@helmx/ui')
@@ -1072,16 +1072,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   test('App.tsx placement & desktop inline rightMaximized hides/restores <WorkspaceTabBar />', async () => {
     cleanups.push(mockMatchMedia((q) => q.includes('min-width: 1024px'), { act: actDo }).restore)
     const convs = [makeConv(1, { title: 'Primary Working', status: 'working' }), makeConv(2, { title: 'Second Conv', status: 'idle' })]
-    const enc = new TextEncoder()
     cleanups.push(stubFetchJson([
       { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
-      {
-        match: '/api/events',
-        respond: (call: RecordedFetchCall) =>
-          new Response(hangingEventStream((send) => send(enc.encode(makeSnapshotFrame({ bootId: 'tabs-boot', seq: 1, conversations: convs }))), { signal: call.signal }), {
-            status: 200, headers: { 'content-type': 'text/event-stream' },
-          }),
-      },
+      snapshotRoute({ bootId: 'tabs-boot', conversations: convs }),
       {
         match: /^\/api\/conversations\/(\d+)(?:\?|$)/,
         respond: (call: RecordedFetchCall) => {
@@ -1272,18 +1265,15 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // Omnibox Open badge & Reopen command + resolveRightFrameIcon
     const groupedUi = groupUiContributions(NOTES_UI)
     const conv1 = makeConv(1, { title: 'Open Conv', status: 'idle' })
-    const ctx: OmniboxDomainBuildContext = {
-      activeTarget: convT(1), activePanel: 'primary', activeSurface: resolveOmniboxSurfaceContext(convT(1)), activeConversation: conv1,
-      workbenchOpen: false, rightOpen: false, sidebarCollapsed: false, themePreference: 'dark', localePref: 'en', quietNotifyEnabled: false,
-      conversations: [conv1, makeConv(2, { title: 'Working Conv', status: 'working' })], background: new Map(), profiles: DEFAULT_PROFILES,
-      templates: [], providers: [], credentials: [], models: [], skills: [], nodes: [], plugins: [mkPlugin('builtin:notes')], enabledPluginIds: new Set(['builtin:notes']),
-      actions: [], pluginConfigCatalog: [], groupedUi, scopedPluginCommands: [],
+    const ctx = makeDomainCtx({
+      activeTarget: convT(1), activeSurface: resolveOmniboxSurfaceContext(convT(1)), activeConversation: conv1,
+      themePreference: 'dark', localePref: 'en', profiles: DEFAULT_PROFILES,
+      conversations: [conv1, makeConv(2, { title: 'Working Conv', status: 'working' })],
+      plugins: [mkPlugin('builtin:notes')], enabledPluginIds: new Set(['builtin:notes']), groupedUi, scopedPluginCommands: [],
       openWorkspaceTabKeys: new Set(['c/1', 'overview', 'screen:builtin:notes/library', 'settings:models']),
       reopenableWorkspaceTab: { key: 'c/3', label: 'Closed Conv 3' },
-      locale: 'en', t: createWebTranslator('en'),
-      setWorkbenchOpen: () => {}, closeRightStage: () => {}, reopenLastClosedWorkspaceTab: () => {},
-      onInvokePluginCommand: () => {}, openTargetRaw: () => {}, openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
-    }
+      reopenLastClosedWorkspaceTab: () => {},
+    })
     const catalog = collectOmniboxDomainCatalog(ctx)
     assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'new-topic' })
     const OPEN = { label: 'Open', tone: 'neutral' }
@@ -1836,15 +1826,21 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // Deleted profile auto-prunes clean agent tabs, protects dirty standby & load errors
     resetStandbyDrafts()
     const profStore = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [makeConv(1)], profiles: [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }] })
-    const internal = profStore as unknown as { patchCatalog: (p: Record<string, unknown>) => void; setLoadErrors: (e: Record<string, string>) => void }
     profStore.actions.openTarget(agentT('coder'), { tabMode: 'pinned' })
     profStore.actions.openTarget(agentT('assistant'), { tabMode: 'pinned' })
     updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: 'unsaved draft' })
     profStore.actions.activateWorkspaceTab('c/1')
 
-    profStore.runInBatch(() => { internal.setLoadErrors({ 'assets:profiles': '500' }); internal.patchCatalog({ profiles: [], profilesLoaded: true }) })
+    profStore.runInBatch(() => {
+      profStore.setLoadErrors({ 'assets:profiles': '500' })
+      profStore.patchCatalog({ profiles: [], profilesLoaded: true })
+    })
     assert.deepEqual(tabKeys(profStore), ['c/1', 'agent:coder', 'agent:assistant'])
-    profStore.runInBatch(() => { internal.setLoadErrors({}); internal.patchCatalog({ profiles: [{ id: 'reviewer', name: 'Reviewer', systemPrompt: '' }], profilesLoaded: true }) })
+    profStore.runInBatch(() => {
+      const reviewer = { id: 'reviewer', name: 'Reviewer', systemPrompt: '' }
+      profStore.setLoadErrors({})
+      profStore.patchCatalog({ profiles: [reviewer], profilesLoaded: true })
+    })
     assert.deepEqual(tabKeys(profStore), ['c/1', 'agent:assistant'])
   })
 })

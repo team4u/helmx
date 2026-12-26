@@ -3,32 +3,29 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
   ComposerController, ComposerScopeProps, ConversationLive,
   ConversationSummary, PluginClientContext as PluginClientContextType, TimelineRendererProps,
 } from '@helmx/protocol'
-import { createKeyedReactivePort } from '@helmx/test-kit'
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { BTW_COPY } from '../../plugins/src/btw/client/copy.ts'
 import { BTW_COMMAND_ID, BTW_JOIN_REPORT_RENDERER, BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_TAG, type BtwSessionState } from '../../plugins/src/btw/client/types.ts'
-import { loadTestActivityLine, importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 ensureHappyDom()
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const { ComposerCommandContext, PluginClientContext, PluginClientHostContext, createComposerCommandRegistry } = HelmxPluginClient
-const { mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
+const { createComposerCommandRegistry } = await import('@helmx/plugin-client')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-let rawModule: Record<string, unknown>
-let BtwDockTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
-let BtwJoinReportCard: (p: TimelineRendererProps) => React.ReactElement | null
+const rawModule = await importBuiltinClientModule(BTW_PLUGIN_ID)
+const BtwDockTray = rawModule.BtwDockTray as (p: Partial<ComposerScopeProps>) => React.ReactElement | null
+const BtwJoinReportCard = rawModule.BtwJoinReportCard as (p: TimelineRendererProps) => React.ReactElement | null
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id, title: `Conv #${id}`, profileId: 'assistant', cwd: '/repo', model: 'openai/gpt-5', stateChangeSeq: 1, completionSeq: 1, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides })
@@ -62,18 +59,15 @@ const makeSpyCtx = (overrides: Partial<PluginClientContextType> = {}, nextBtwId 
     ...overrides,
   })
 
-const conversationActivityLine = await loadTestActivityLine()
-
 function createHarness() {
-  const { hostPort, setDocValue, setConversationSummary } = createSessionDocHost(BTW_PLUGIN_ID, BTW_SESSION_DOC)
-  const live = createKeyedReactivePort<number, ConversationLive>()
+  const session = createSessionDocHost(BTW_PLUGIN_ID, BTW_SESSION_DOC)
   const loadDetailCalls: number[] = []
-  hostPort.conversationActivityLine = conversationActivityLine
-  hostPort.getConversationLive = live.get
-  hostPort.subscribeConversationLive = live.subscribe
-  hostPort.loadConversationDetail = async (id) => { loadDetailCalls.push(id); return undefined }
-  hostPort.markdown.view = ({ text }) => e('div', { className: 'stub-markdown' }, text)
-  return { hostPort, loadDetailCalls, setDocValue, setConversationSummary, setLiveValue: live.set }
+  session.hostPort.loadConversationDetail = async (id) => { loadDetailCalls.push(id); return undefined }
+  session.hostPort.markdown.view = ({ text }) => e('div', { className: 'stub-markdown' }, text)
+  const setLiveValue = (id: number, value: ConversationLive) => session.store.updateLive(live => ({
+    ...live, conversationLives: { ...live.conversationLives, [id]: value },
+  }))
+  return { ...session, loadDetailCalls, setLiveValue }
 }
 
 async function withTray<T>(
@@ -83,22 +77,10 @@ async function withTray<T>(
   harness = createHarness(),
 ): Promise<T> {
   const commandRegistry = createComposerCommandRegistry()
-  return withMountedRoot(
-    e(PluginClientHostContext.Provider, { value: harness.hostPort },
-      e(ComposerCommandContext.Provider, { value: commandRegistry },
-        e(PluginClientContext.Provider, { value: ctx }, e(BtwDockTray, props)))),
-    ({ host }) => fn({ host, harness, commandRegistry }),
-  )
+  return harness.withRoot(ctx, e(BtwDockTray, props), ({ host }) => fn({ host, harness, commandRegistry }), commandRegistry)
 }
 
 describe('btw-client-interactions', () => {
-  beforeAll(async () => {
-    mountPluginNamespaceGlobals({ ...HelmxPluginClient })
-    rawModule = await importBuiltinClientModule(BTW_PLUGIN_ID)
-    BtwDockTray = rawModule['BtwDockTray'] as typeof BtwDockTray
-    BtwJoinReportCard = rawModule['BtwJoinReportCard'] as typeof BtwJoinReportCard
-  })
-
   test('Fast Refresh exports and zero Emoji', () => {
     assert.deepEqual(Object.keys(rawModule).filter((k) => k !== '__esModule' && k !== '__helmxClientCss').sort(), ['BtwDockTray', 'BtwJoinReportCard'])
     assert.equal(EMOJI_RE.test(JSON.stringify(BTW_COPY)), false)
@@ -254,11 +236,8 @@ describe('btw-client-interactions', () => {
         },
       },
     }
-    const renderCard = (entry: typeof joinEntry) =>
-      e(PluginClientHostContext.Provider, { value: cardHarness.hostPort },
-        e(PluginClientContext.Provider, { value: cardCtx }, e(BtwJoinReportCard, { entry, conversationId: 10 })))
-
-    await withMountedRoot(renderCard(joinEntry), async ({ host, rerender }) => {
+    const renderCard = () => e(BtwJoinReportCard, { entry: joinEntry, conversationId: 10 })
+    await cardHarness.withRoot(cardCtx, renderCard(), async ({ host, rerender }) => {
       for (const s of ['Peer assist', '@reviewer', '2 turns', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
 
@@ -271,7 +250,7 @@ describe('btw-client-interactions', () => {
       assert.deepEqual(cardCtx.openConversationInSplitCalls, [88])
 
       await act(async () => cardHarness.setConversationSummary(undefined, 88))
-      await rerender(renderCard(joinEntry))
+      await rerender(renderCard())
       assert.ok(host.querySelector('button.helmx-timeline-row-navigation[title="Open side thread"]') === null)
     })
   })

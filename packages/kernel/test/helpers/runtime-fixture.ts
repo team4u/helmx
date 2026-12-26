@@ -1,16 +1,13 @@
 /**
  * Shared `KernelRuntime` faux-provider fixtures for `packages/kernel/test/*.test.ts`.
- * Re-exports store and tool fixtures so existing imports stay backwards-compatible.
  */
+import { setTimeout as delay } from 'node:timers/promises'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPlatform } from '@helmx/platform'
 import { seedCoreSkills } from '../../src/testing/core-skills.js'
 import { KernelRuntime, type KernelRuntimeOptions } from '../../src/runtime/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor, type CleanupRegistrar } from '../helpers.js'
-
-export * from './store-fixture.js'
-export * from './tool-fixture.js'
 
 export type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 export type TestRuntime = KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }
@@ -47,6 +44,14 @@ export async function openRuntime(dir: string, opts: OpenRuntimeOpts = {}): Prom
     __faux: fauxBundle?.faux as FauxHandle,
     __fabric: createdFabric as EnvFabric,
   })
+}
+
+/** Start shutdown with the tool still running, then let it return while close is draining. */
+export async function closeWhileGated(runtime: KernelRuntime, release: () => void, holdMs: number) {
+  const closing = runtime.close()
+  await delay(holdMs)
+  release()
+  await closing
 }
 
 export async function openCatalogRuntime(dir: string, ids: string[], model?: string) {
@@ -110,4 +115,11 @@ export function waitForConversationStatus(
   timeoutMs = 10_000,
 ): Promise<void> {
   return waitFor(() => runtime.conversations.getConversation(conversationId).status === status, timeoutMs)
+}
+
+/** A pending request can appear before the mirror reports the conversation blocked. */
+export async function waitForPendingAsk(runtime: KernelRuntime, blockedConversationId?: number) {
+  await waitFor(() => runtime.asks.listAsks('pending').length === 1 &&
+    (blockedConversationId === undefined || runtime.conversations.getConversation(blockedConversationId).status === 'blocked'))
+  return runtime.asks.listAsks('pending')[0]!
 }

@@ -1,7 +1,10 @@
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { resetHappyDom } from '@helmx/test-kit/dom'
 import { test } from 'vitest'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, HelmxSnapshot, NodeInfo } from '@helmx/protocol'
+import { StoreRequestManager } from '../src/lib/request-manager.js'
 import { deferred } from '@helmx/test-kit'
 import {
   applyConversationEntry,
@@ -17,6 +20,7 @@ import {
   mergeConversationDetail,
   omitPluginDocLoadErrors,
   parseResumedConversationLives,
+  patchSseClientTimings,
   reconcilePluginsState,
   sortNodes,
   sseClientTimings,
@@ -25,7 +29,7 @@ import {
 import { ENTRY_WINDOW_MAX_BYTES, ENTRY_WINDOW_MAX_ENTRIES, ENTRY_WINDOW_TRIM_RATIO, PENDING_ENTRIES_LIMIT, readEntryWindow } from '../src/conversation/entry-window-model.js'
 import { assetsApi, conversationsApi, coreRpc, getAuthTokenEpoch, normalizeModelCatalogInfo, setStoredToken } from '../src/lib/api.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 
 const conv: ConversationSummary = makeConversation(1, { title: '助理', profileId: 'assistant', cwd: '/tmp', model: '', thinkingLevel: '', pinned: true, createdAt: 0, updatedAt: 0 })
 const snapshot: HelmxSnapshot = { bootId: 'test-boot', seq: 10, conversations: [conv], pendingAsks: [], plugins: [], ui: [] }
@@ -35,6 +39,90 @@ const queuedLive: ConversationLive = {
   conversationId: 1, text: '', tools: [], updatedAt: 50,
   queuedInputs: [{ id: 'req-1', submissionId: 12, text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
 }
+
+test('the shared worker DOM reset disposes Web stores and restores timing overrides', () => {
+  const store = makeTestStore()
+  const { idleTimeoutMs } = sseClientTimings
+  patchSseClientTimings({ idleTimeoutMs: idleTimeoutMs + 1 })
+  resetHappyDom()
+  assert.ok(store.isDisposed())
+  assert.equal(sseClientTimings.idleTimeoutMs, idleTimeoutMs)
+})
+
+test('request ownership survives synchronous failure, re-entry and a late release after replacement', async () => {
+  const requests = new StoreRequestManager()
+  const key = 'conversation:41'
+  const errors: unknown[] = []
+  const failed = new Error('sync')
+  await requests.runControlled({ key, exec: () => { throw failed }, onError: error => errors.push(error) })
+  assert.deepEqual(errors, [failed])
+  const again = () => requests.runControlled({ key, exec: async () => 'new' })
+  assert.equal(await again(), 'new')
+
+  const gate = deferred<string>()
+  let nested: Promise<string | undefined> | undefined
+  const first = requests.runControlled({ key, onStart: () => { nested = again() }, exec: () => gate.promise })
+  assert.ok(nested === first)
+  requests.abortRequestKey(key)
+  const second = deferred<string>()
+  const current = requests.runControlled({ key, exec: () => second.promise })
+  gate.resolve('old')
+  assert.equal(await first, undefined)
+  assert.ok(again() === current)
+  second.resolve('latest')
+  assert.equal(await current, 'latest')
+
+  const released = requests.runControlled({ key, exec: async ({ release }) => {
+    release()
+    await again()
+    return 'released'
+  } })
+  assert.equal(await released, undefined)
+})
+
+test.each(['logout', 'snapshot', 'dispose'])('%s rejects synchronous retries from abort listeners', async reset => {
+  const store = makeTestStore({ conversations: [conv] })
+  const gate = deferred()
+  const load = () => store.actions.loadConversationDetail(conv.id, true)
+  const retries: ReturnType<typeof load>[] = []
+  let calls = 0
+  await withFetchStub(async (_url, init) => {
+    calls++
+    init?.signal?.addEventListener('abort', () => { retries.push(load()) }, { once: true })
+    await gate.promise
+    return jsonOk({ ...conv, entries: [] })
+  }, async () => {
+    const first = load()
+    if (reset === 'logout') { store.prepareLogoutHistoryReset(); store.finishLogoutStateReset() }
+    else if (reset === 'snapshot') store.requests.resetOnSnapshot()
+    else store.dispose()
+    const pending = store.requests.loadingDetailIds.has(conv.id)
+    gate.resolve()
+    await Promise.all([first, ...retries])
+    assert.equal(retries.length, 1)
+    assert.equal(store.getConversationDetail(conv.id), undefined)
+    assert.equal(pending, false)
+    assert.equal(calls, 1)
+    if (reset === 'snapshot') assert.equal((await load())?.id, conv.id)
+  }, 'test-token')
+})
+
+test('logout blocks retries started by the catalog cancellation callback', () => {
+  const requests = new StoreRequestManager()
+  const original = requests.beginAssetRefresh()
+  assert.ok(original)
+  let retried: AbortController | undefined
+  let started = false
+  original.signal.addEventListener('abort', () => {
+    retried = requests.beginAssetRefresh()
+    void requests.runControlled({ key: 'nodes', exec: async () => { started = true } })
+  })
+  requests.resetOnLogout()
+  assert.ok(original.signal.aborted)
+  assert.ok(!retried || retried.signal.aborted)
+  assert.equal(started, false)
+  assert.ok(requests.beginAssetRefresh())
+})
 
 test('SseParser：分段 CRLF、多 data 行、注释、200 chunk 线性拼接与超 4 MiB 上限抛错', () => {
   const msgs: Array<{ event: string; data: string }> = []

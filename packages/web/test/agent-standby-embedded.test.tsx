@@ -7,9 +7,10 @@ import { ScreenHostContext, UiScope, UiStateScope } from '@helmx/ui'
 import {
   getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/conversation-stores.js'
-import { actClick, actType, ensureHappyDom, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actType, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import type { AgentTarget } from '../src/lib/target-path-model.js'
 import { bindPaneShortcutScope, PaneShortcutContext } from '../src/lib/pane-shortcuts.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
@@ -17,7 +18,6 @@ import {
   DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
 
-ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
@@ -61,6 +61,13 @@ async function mountProject(split = false) {
   mounted = await mountDomRoot(view())
   if (!getStandbyDraft(key).templateSession) await waitForComposerEditor(mounted.host)
   return { store, root: mounted, view }
+}
+
+function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: string, next: AgentTarget, text: string) {
+  assert.deepEqual(store.getPrimaryTarget(), next)
+  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === source))
+  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, text)
+  assert.equal(getStandbyDraft(key).text, '')
 }
 
 test('group host follows changed defaults only after the current draft is clear', async () => {
@@ -162,18 +169,20 @@ for (const change of ['inactive', 'reactivated', 'unmounted', 'navigated', 'coll
   })
 }
 
-test('explicit profile selection from an embed transfers the scoped draft and keeps the project tab', async () => {
-  const { store } = await mountProject()
-  const source = store.getWorkspaceTabs().strip.activeKey
+async function switchToCoder() {
   await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'follow me')
   await actClick(q('.agent-standby-profile-trigger'))
   await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
+}
+
+test('explicit profile selection from an embed transfers the scoped draft and keeps the project tab', async () => {
+  const { store } = await mountProject()
+  const source = store.getWorkspaceTabs().strip.activeKey
+  await switchToCoder()
   const next = { kind: 'agent' as const, ...draft, profileId: 'coder' }
-  assert.deepEqual(store.getPrimaryTarget(), next)
+  assertDraftMoved(store, source, next, 'follow me')
   assert.equal(store.pendingHistoryMode, 'push')
-  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === source))
-  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, 'follow me')
-  assert.equal(getStandbyDraft(key).text, '')
+
   assert.equal(getStandbyFocusRequest()?.profileId, 'coder')
 })
 
@@ -218,9 +227,7 @@ test('switching the embedded role preserves access to the displaced environment 
     updateStandbyDraft(otherKey, { text: 'other draft' })
     store.actions.openTarget(project)
   })
-  await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'follow me')
-  await actClick(q('.agent-standby-profile-trigger'))
-  await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
+  await switchToCoder()
   const notice = store.getNotices().at(-1)
   assert.ok(notice?.action && notice.body?.includes('/other'))
   await act(async () => { await notice.action!.onAction() })
@@ -235,9 +242,7 @@ test('resetting the embedded project environment moves the draft to the regular 
   await actClick(q('.agent-standby-env-bar'))
   await actClick(q('.agent-standby-env-actions button'))
   const next = { kind: 'agent' as const, profileId: draft.profileId, draftScope: draft.draftScope }
-  assert.deepEqual(store.getPrimaryTarget(), next)
-  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === source))
-  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, 'keep this')
-  assert.equal(getStandbyDraft(key).text, '')
+  assertDraftMoved(store, source, next, 'keep this')
+
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, draft.draftScope)
 })

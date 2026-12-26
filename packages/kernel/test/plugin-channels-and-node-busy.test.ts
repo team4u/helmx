@@ -3,6 +3,7 @@
  * resource-bound single-use tickets (scope lock, mismatch burn, injectable TTL, epoch revocation),
  * `(4009, 'plugin_stopped')` teardown on disable/stop, and `describeNodeBusy` aggregation/redaction.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type PluginChannelConnection, type PluginChannelSpec } from '@helmx/protocol'
@@ -14,7 +15,7 @@ import {
   type KernelDiagnosticInput,
 } from '../src/index.js'
 import type { CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 interface FakeChannelConnection extends PluginChannelConnection {

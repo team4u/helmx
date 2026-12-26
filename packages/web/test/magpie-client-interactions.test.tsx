@@ -3,16 +3,16 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
-import { actClick, buttonByText, ensureHappyDom, mountDomRoot, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, mountDomRoot, mustQuery } from './helpers/dom-harness.js'
 import { deferred, makeConversation as makeBaseConv, makeSpyHost } from './helpers/fixtures.js'
 
 ensureHappyDom()
-const { PluginClientContext } = await import('@helmx/plugin-client')
-const { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } = await import('./helpers/builtin-clients.js')
+import type { BuiltinData } from './helpers/builtin-clients.js'
+const { loadBuiltinExports, withBuiltinContext, createBuiltinHostHarness, pluginTree } = await import('./helpers/builtin-clients.js')
 const {
   inlineSummaryWindows, isAccountExhausted, selectModelQuotas, resolveEffectiveMagpieModel,
   resolveRefreshIntervalSec, resolveShowQuotaStatus, shouldShowInlineWindowLabel,
@@ -21,8 +21,10 @@ const { parseStatus } = await import('../../plugins/src/magpie/client/models.js'
 const { createMagpieAutoRefreshCoordinator } = await import('../../plugins/src/magpie/client/auto-refresh.js')
 
 const e = React.createElement
-let MagpieSettingsPanel: () => React.ReactElement
-let MagpieComposerQuotaStatus: (props: ComposerStatusSlotProps) => React.ReactElement | null
+const { MagpieSettingsPanel, MagpieComposerQuotaStatus } = await loadBuiltinExports<{
+  MagpieSettingsPanel: () => React.ReactElement
+  MagpieComposerQuotaStatus: (props: ComposerStatusSlotProps) => React.ReactElement | null
+}>('builtin:magpie', { MagpieSettingsPanel: 'settings.tsx', MagpieComposerQuotaStatus: 'composer-quota.tsx' })
 
 const makeSpyCtx = (locale: 'en' | 'zh-CN' = 'en', callAction?: PluginClientContextType['callAction']) =>
   makeSpyHost({ pluginId: 'builtin:magpie', theme: 'dark', locale, ...(callAction ? { callAction } : {}) })
@@ -30,11 +32,11 @@ const makeSpyCtx = (locale: 'en' | 'zh-CN' = 'en', callAction?: PluginClientCont
 const makeConv = (model: string): ConversationSummary =>
   makeBaseConv(1, { title: 'Conv 1', cwd: '/tmp', model, thinkingLevel: '', completionSeq: 0, createdAt: 0, updatedAt: 0 })
 
-const withSettings = <T,>(ctx: PluginClientContextType, fn: (host: HTMLElement) => Promise<T> | T) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, e(MagpieSettingsPanel, {})), async ({ host }) => { await act(async () => {}); return fn(host) })
+const withSettings = <T,>(data: BuiltinData, ctx: PluginClientContextType, fn: (host: HTMLElement) => Promise<T> | T) =>
+  withBuiltinContext(data, ctx, e(MagpieSettingsPanel), fn)
 
-const withComposerQuota = <T,>(ctx: PluginClientContextType, props: ComposerStatusSlotProps, fn: (host: HTMLElement) => Promise<T> | T) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, e(MagpieComposerQuotaStatus, props)), async ({ host }) => { await act(async () => {}); return fn(host) })
+const withComposerQuota = <T,>(data: BuiltinData, ctx: PluginClientContextType, props: ComposerStatusSlotProps, fn: (host: HTMLElement) => Promise<T> | T) =>
+  withBuiltinContext(data, ctx, e(MagpieComposerQuotaStatus, props), fn)
 
 /** Ordinary quota: the trigger always shows its window readings as text and carries no attention tone. */
 const assertTextQuotaTrigger = (host: HTMLElement): HTMLButtonElement => {
@@ -87,24 +89,15 @@ const MULTI_ACCOUNT_DOC = {
 }
 
 describe('magpie-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [settingsMod, quotaMod] = await Promise.all([
-      importBuiltinClientModule('builtin:magpie', 'settings.tsx'),
-      importBuiltinClientModule('builtin:magpie', 'composer-quota.tsx'),
-    ])
-    MagpieSettingsPanel = settingsMod['MagpieSettingsPanel'] as typeof MagpieSettingsPanel
-    MagpieComposerQuotaStatus = quotaMod['MagpieComposerQuotaStatus'] as typeof MagpieComposerQuotaStatus
-    setBuiltinClientStub({ docs: { status: STATUS_DOC } })
-  })
-  afterEach(() => setBuiltinClientStub({ docs: { status: STATUS_DOC }, config: {} }))
+
+  const settings = { docs: { status: STATUS_DOC } }
 
   test('前台自动刷新：默认 5s 生效、分屏双实例单飞去重不重复发请求', async () => {
-    setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 5 } })
+    const { store, port } = createBuiltinHostHarness({ pluginId: 'builtin:magpie', docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 5 } })
     const firstGate = deferred<void>()
     const spy = makeSpyCtx('en', async () => { await firstGate.promise; return { refreshed: true, modelCount: 6, reachable: true } })
-    const pane1 = await mountDomRoot(e(PluginClientContext.Provider, { value: spy }, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/gemini-4-carbon') })))
-    const pane2 = await mountDomRoot(e(PluginClientContext.Provider, { value: spy }, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/glm-5.3') })))
+    const pane1 = await mountDomRoot(pluginTree(store, port, spy, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/gemini-4-carbon') })))
+    const pane2 = await mountDomRoot(pluginTree(store, port, spy, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/glm-5.3') })))
     try {
       await act(async () => {})
       assert.deepEqual(spy.actionCalls, [{ actionId: 'refresh', input: { onlyIfChanged: true } }])
@@ -114,7 +107,7 @@ describe('magpie-client-interactions', () => {
   })
 
   test('SettingsPanel：KV 状态概览、紧凑诊断/配额列表、离线缓存标注、刷新与失败报错、加载/空态及 zh-CN', async () => {
-    await withSettings(makeSpyCtx(), (host) => {
+    await withSettings(settings, makeSpyCtx(), (host) => {
       assert.ok(!host.querySelector('.screen-container') && !host.querySelector('.screen-header') && !host.querySelector('table') && host.querySelector('.screen-section .kv-grid'))
       assert.equal(mustQuery(host, '.helmx-list.helmx-list-compact[aria-label="Quotas"]').querySelectorAll('[role="listitem"]').length, 2)
       const text = host.textContent ?? ''
@@ -122,37 +115,33 @@ describe('magpie-client-interactions', () => {
       for (const pat of [/Route groups/, /Models \(cached\)/, /Last error/, /Route history/]) assert.doesNotMatch(text, pat)
     })
 
-    await withSettings(makeSpyCtx('zh-CN'), (host) => {
+    await withSettings(settings, makeSpyCtx('zh-CN'), (host) => {
       const text = host.textContent ?? ''
       for (const pat of [/Magpie 网关/, /刷新模型目录/, /本机 loopback/, /自动刷新间隔/, /5s/, /无诊断信息/, /配额/]) assert.match(text, pat)
       assert.doesNotMatch(text, /路由轨迹|路由组数/)
     })
 
-    setBuiltinClientStub({ docs: { status: { ...STATUS_DOC, reachable: false, modelCount: 5, summaryText: 'Magpie · 未连接', lastError: 'connect ECONNREFUSED', diagnostics: ['配额不可用：timeout'] } } })
-    await withSettings(makeSpyCtx(), (host) => {
+    await withSettings({ docs: { status: { ...STATUS_DOC, reachable: false, modelCount: 5, summaryText: 'Magpie · 未连接', lastError: 'connect ECONNREFUSED', diagnostics: ['配额不可用：timeout'] } } }, makeSpyCtx(), (host) => {
       assert.ok(!host.querySelector('table') && mustQuery(host, '.helmx-list.helmx-list-compact[aria-label="Diagnostics"]').querySelectorAll('[role="listitem"]').length === 1)
       for (const pat of [/Models \(cached\)/, /connect ECONNREFUSED/, /配额不可用：timeout/, /Magpie · 未连接/]) assert.match(host.textContent ?? '', pat)
     })
 
-    setBuiltinClientStub({ docs: { status: STATUS_DOC } })
     const spy = makeSpyCtx()
-    await withSettings(spy, async (host) => {
+    await withSettings(settings, spy, async (host) => {
       await actClick(buttonByText(host, /Refresh model catalog/))
       assert.deepEqual(spy.actionCalls, [{ actionId: 'refresh', input: {} }])
       assert.equal(host.querySelector('.callout-ok [role="status"]')?.textContent, 'Magpie model catalog refreshed.')
       assert.deepEqual(spy.notifyCalls, [])
     })
     const failing = makeSpyCtx('en', async () => { throw new Error('网关不可达') })
-    await withSettings(failing, async (host) => {
+    await withSettings(settings, failing, async (host) => {
       await actClick(buttonByText(host, /Refresh model catalog/))
       await act(async () => {})
       assert.ok(/网关不可达/.test(host.textContent ?? '') && failing.notifyCalls.length === 0)
     })
 
-    setBuiltinClientStub({ docs: { status: undefined } })
-    await withSettings(makeSpyCtx(), (host) => assert.match(host.textContent ?? '', /Loading gateway status…/))
-    setBuiltinClientStub({ docs: { status: { ...STATUS_DOC, quotas: [], diagnostics: [], summaryText: '' } } })
-    await withSettings(makeSpyCtx(), (host) => {
+    await withSettings({ docs: { status: undefined } }, makeSpyCtx(), (host) => assert.match(host.textContent ?? '', /Loading gateway status…/))
+    await withSettings({ docs: { status: { ...STATUS_DOC, quotas: [], diagnostics: [], summaryText: '' } } }, makeSpyCtx(), (host) => {
       const t = host.textContent ?? ''
       assert.ok(/No quota data/.test(t) && /No diagnostics/.test(t) && !/Route history|Loading gateway status/.test(t))
     })
@@ -161,28 +150,28 @@ describe('magpie-client-interactions', () => {
   test('showQuotaStatus 开关、非 Magpie 模型隐藏、单/多账号状态栏与 Popover、待命 tier 解引用与报错', async () => {
     assert.deepEqual([resolveShowQuotaStatus(undefined), resolveShowQuotaStatus({}), resolveShowQuotaStatus({ showQuotaStatus: true }), resolveShowQuotaStatus({ showQuotaStatus: false })], [true, true, true, false])
 
-    setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { showQuotaStatus: false, refreshIntervalSec: 5 } })
+    const hidden = { docs: { status: MULTI_ACCOUNT_DOC }, config: { showQuotaStatus: false, refreshIntervalSec: 5 } }
     const offSpy = makeSpyCtx('zh-CN')
-    await withComposerQuota(offSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, (host) => assert.ok(host.textContent === '' && offSpy.actionCalls.length === 0))
-    await withSettings(offSpy, (host) => assert.ok(/Magpie 网关/.test(host.textContent ?? '') && /已关闭/.test(host.textContent ?? '') && !/配额/.test(host.textContent ?? '')))
+    await withComposerQuota(hidden, offSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, (host) => assert.ok(host.textContent === '' && offSpy.actionCalls.length === 0))
+    await withSettings(hidden, offSpy, (host) => assert.ok(/Magpie 网关/.test(host.textContent ?? '') && /已关闭/.test(host.textContent ?? '') && !/配额/.test(host.textContent ?? '')))
 
-    setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
+    const multi = { docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } }
     const spy = makeSpyCtx('zh-CN')
-    await withComposerQuota(spy, { conversation: makeConv('anthropic/claude-sonnet-4-6') }, (host) => assert.ok(host.textContent === '' && spy.actionCalls.length === 0))
+    await withComposerQuota(multi, spy, { conversation: makeConv('anthropic/claude-sonnet-4-6') }, (host) => assert.ok(host.textContent === '' && spy.actionCalls.length === 0))
 
     // Ordinary quotas always show their window readings as text; MCP/image side windows stay filtered out.
-    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/glm-5.3') }, (host) => {
+    await withComposerQuota(multi, spy, { conversation: makeConv('magpie/auto/glm-5.3') }, (host) => {
       const trigger = assertTextQuotaTrigger(host)
       const t = trigger.textContent ?? ''
       assert.ok(/5h/.test(t) && /99%/.test(t) && /\(4h\)/.test(t) && !/MCP|zhipu/.test(t) && !trigger.querySelector('.magpie-quota-trigger-more'))
       assert.equal(spy.actionCalls.length, 0)
     })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
+    await withComposerQuota(multi, spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
       const t = assertTextQuotaTrigger(host).textContent ?? ''
       assert.ok(/5h/.test(t) && /88%/.test(t) && !/Image/.test(t))
     })
 
-    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
+    await withComposerQuota(multi, spy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
       const trigger = assertTextQuotaTrigger(host)
       const tt = trigger.textContent ?? ''
       assert.ok(/5h.*96%.*\(2h\)/.test(tt) && /7d.*99%/.test(tt) && /\+1/.test(tt) && !/Claude|ites|zhipu|codex/.test(tt))
@@ -201,21 +190,21 @@ describe('magpie-client-interactions', () => {
       assert.ok(document.body.querySelector('.magpie-quota-popover') === null)
     })
 
-    setBuiltinClientStub({
+    const tier = {
       docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 },
-      hostModels: { models: [], modelTiers: [{ id: 'architect', model: 'magpie/auto/gemini-4-carbon', available: true, thinkingLevels: ['high'] }] },
-    })
+      models: [], modelDefaults: { modelTiers: [{ id: 'architect', model: 'magpie/auto/gemini-4-carbon', available: true, thinkingLevels: ['high'] }] },
+    }
     const enSpy = makeSpyCtx('en')
-    await withComposerQuota(enSpy, { effectiveModel: 'tier/architect', profileId: 'assistant' }, (host) => {
+    await withComposerQuota(tier, enSpy, { effectiveModel: 'tier/architect', profileId: 'assistant' }, (host) => {
       const t = assertTextQuotaTrigger(host).textContent ?? ''
       assert.ok(/5h.*96%/.test(t) && /\+1/.test(t))
     })
     // Unbounded credit balances without a percentage show their balance reading as text.
-    await withComposerQuota(enSpy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
+    await withComposerQuota(tier, enSpy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
       const t = assertTextQuotaTrigger(host).textContent ?? ''
       assert.ok(/0 \/ 6900/.test(t) && /∞/.test(t))
     })
-    await withComposerQuota(enSpy, { conversation: makeConv('magpie/ai-studio/gemini-flash') }, async (host) => {
+    await withComposerQuota(tier, enSpy, { conversation: makeConv('magpie/ai-studio/gemini-flash') }, async (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       assert.match(trigger.textContent ?? '', /Quota n\/a/)
       // An account-level error without readings is already explicit text, not a stale-reading flag.
@@ -226,11 +215,11 @@ describe('magpie-client-interactions', () => {
 
     // Cached readings for the same gateway + a known gateway error must not pass for a live quota:
     // the trigger keeps the windows but takes the warn tone, an issue dot and the error in its accessible name.
-    setBuiltinClientStub({
+    const offline = {
       docs: { status: { ...MULTI_ACCOUNT_DOC, reachable: false, lastError: 'connect ECONNREFUSED 127.0.0.1:3425', summaryText: 'Magpie · 未连接' } },
       config: { refreshIntervalSec: 0 },
-    })
-    await withComposerQuota(enSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
+    }
+    await withComposerQuota(offline, enSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       assert.ok(trigger.getAttribute('data-magpie-quota-stale') === 'true')
       assert.match(trigger.textContent ?? '', /5h\s*96%/)
@@ -240,7 +229,6 @@ describe('magpie-client-interactions', () => {
       await actClick(trigger)
       assert.match(mustQuery(document.body, '.magpie-quota-popover [role="alert"]').textContent ?? '', /ECONNREFUSED/)
     })
-    setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
   })
 
   test('quota-model 与 auto-refresh 纯逻辑：版本专属池优先、间隔钳位、单飞抑制、耗尽账号让位与紧凑双窗摘要', async () => {
@@ -276,9 +264,9 @@ describe('magpie-client-interactions', () => {
         { provider: 'antigravity-bridge', account: 'randal', windowLabel: 'Gemini · 7 days', pool: 'Gemini', remainingPercent: 100, resetText: '2026-11-28' },
       ],
     }
-    setBuiltinClientStub({ docs: { status: exhaustedFirstDoc }, config: { refreshIntervalSec: 0 } })
+    const exhausted = { docs: { status: exhaustedFirstDoc }, config: { refreshIntervalSec: 0 } }
     const spy = makeSpyCtx('zh-CN')
-    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gpt-6.2-sol') }, async (host) => {
+    await withComposerQuota(exhausted, spy, { conversation: makeConv('magpie/auto/gpt-6.2-sol') }, async (host) => {
       assert.deepEqual([shouldShowInlineWindowLabel('Subscription'), shouldShowInlineWindowLabel('Quota'), shouldShowInlineWindowLabel('5h'), shouldShowInlineWindowLabel('Credits')], [false, false, true, true])
       const trigger = assertTextQuotaTrigger(host)
       assert.ok(!/Subscription/.test(trigger.textContent ?? '') && /78%.*\(2h\)/.test(trigger.textContent ?? '') && /\+1/.test(trigger.textContent ?? ''))
@@ -287,7 +275,7 @@ describe('magpie-client-interactions', () => {
       assert.match(pop.textContent ?? '', /Subscription/)
       assert.deepEqual([...pop.querySelectorAll('.magpie-quota-account-name')].map((el) => el.textContent), ['fjay', 'blue'])
     })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gemini-4-neon') }, (host) => {
+    await withComposerQuota(exhausted, spy, { conversation: makeConv('magpie/auto/gemini-4-neon') }, (host) => {
       // The exhausted account yields to the healthy one but stays counted (+1); its zeros remain visible in the popover.
       const t = assertTextQuotaTrigger(host).textContent ?? ''
       assert.ok(/5h.*100%/.test(t) && /7d.*100%/.test(t) && /\+1/.test(t))
@@ -356,23 +344,23 @@ describe('magpie-client-interactions', () => {
     assert.deepEqual([inlineSummaryWindows(wbAcc).visible.map((w) => w.label), inlineSummaryWindows(wbAcc).hiddenCount], [['Total credits', 'Extra credits'], 1])
 
     // Three windows: the trigger summarizes the two inline windows plus the account count; the third stays in the popover.
-    setBuiltinClientStub({ docs: { status: threeWinDoc }, config: { refreshIntervalSec: 0 } })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, async (host) => {
+    const threeWindows = { docs: { status: threeWinDoc }, config: { refreshIntervalSec: 0 } }
+    await withComposerQuota(threeWindows, spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, async (host) => {
       const trigger = assertTextQuotaTrigger(host)
       assert.ok(/5h\s*88%/.test(trigger.textContent ?? '') && /7d\s*92%/.test(trigger.textContent ?? '') && !/30d/.test(trigger.textContent ?? '') && /\+1/.test(trigger.textContent ?? ''))
       await actClick(trigger)
       assert.match(document.body.querySelector('.magpie-quota-popover')?.textContent ?? '', /30d/)
     })
-    setBuiltinClientStub({ docs: { status: { ...threeWinDoc, quotas: threeWinDoc.quotas.map((q, i) => (i === 0 ? { ...q, remainingPercent: 16 } : q)) } }, config: { refreshIntervalSec: 0 } })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
+    const nearLimit = { docs: { status: { ...threeWinDoc, quotas: threeWinDoc.quotas.map((q, i) => (i === 0 ? { ...q, remainingPercent: 16 } : q)) } }, config: { refreshIntervalSec: 0 } }
+    await withComposerQuota(nearLimit, spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
       // Near-limit windows (<20% warn / <5% err) add the attention tone; reset countdown and account count stay visible.
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       const text = trigger.textContent ?? ''
       assert.ok(/5h\s*16%/.test(text) && /\(1h\)/.test(text) && /7d\s*92%/.test(text) && !/30d/.test(text) && /\+1/.test(text))
     })
 
-    setBuiltinClientStub({ docs: { status: wbDoc }, config: { refreshIntervalSec: 0 } })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
+    const workbuddy = { docs: { status: wbDoc }, config: { refreshIntervalSec: 0 } }
+    await withComposerQuota(workbuddy, spy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'err')
       const text = trigger.textContent ?? ''
       assert.ok(/Total credits\s*94%/.test(text) && /Extra credits\s*100%/.test(text) && !/(?:^|[^a-z])Credits\s*0%/i.test(text) && /\+1/.test(text))

@@ -6,14 +6,13 @@ import { deferred } from '@helmx/test-kit'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import type { NoteChoice, NoteScopeChoice, NoteSelection, NotesPickerProps, NotesVaultInfo, NotesVaultsResult, NoteTreeNode } from '../../plugins/src/notes/contracts.js'
 import { startQueryClock } from './helpers/plugin-query-clock.js'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:notes'
 let Picker: ComponentType<NotesPickerProps>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
   Picker = (await importBuiltinClientModule(pluginId, 'notes-picker.tsx')).NotesPicker as typeof Picker
 })
 beforeEach(() => resetHappyDom())

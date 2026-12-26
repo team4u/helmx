@@ -1,4 +1,5 @@
 /** Deterministic plugin lifecycle race tests: enable persistence window, getEnabled errors, in-lock config RMW, TOCTOU disable/unregister gates, startup barrier, and hook activation gates. */
+import { rejectsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -8,8 +9,8 @@ import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import { HelmxError } from '@helmx/protocol'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
-import { deferred, useTempDir } from './helpers.js'
-import { MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { createBarrier, deferred, useTempDir } from './helpers.js'
+import { MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 const inputPayload = (id = 'e1') => makeInput({ input: { id, text: 'x', origin: 'human', whenBusy: 'steer', createdAt: 1 } })
@@ -48,11 +49,10 @@ test('enable persistence window hides capabilities until commit, and rolls back 
   await host.register(racePlugin('builtin:herdr', marks), { enabled: false })
 
   // 1. Pending window stays unavailable until setEnabled resolves
-  const entered1 = deferred<void>()
-  const release1 = deferred<void>()
-  store.onSetEnabled = () => { entered1.resolve(); return release1.promise }
+  const commit = createBarrier()
+  store.onSetEnabled = commit.wait
   const enabling1 = host.enable('builtin:herdr')
-  await entered1.promise
+  await commit.entered
   try {
     assert.deepEqual(marks, ['svc-start'])
     await rejectsCode(() => host.invokeAction('builtin:herdr', 'ping', {}), 'plugin_disabled')
@@ -62,7 +62,7 @@ test('enable persistence window hides capabilities until commit, and rolls back 
     assert.deepEqual(host.listUi(), [])
     assert.equal(host.get('builtin:herdr')!.enabled, false)
   } finally {
-    release1.resolve()
+    commit.release()
     await enabling1
   }
   assert.deepEqual(await host.invokeAction('builtin:herdr', 'ping', {}), { ok: true })
@@ -78,14 +78,13 @@ test('enable persistence window hides capabilities until commit, and rolls back 
   store.enabled.delete('builtin:herdr')
   marks.splice(0)
   events.splice(0)
-  const entered2 = deferred<void>()
-  const gate2 = deferred<void>()
-  store.onSetEnabled = () => { entered2.resolve(); return gate2.promise }
+  const failure = createBarrier()
+  store.onSetEnabled = failure.wait
   const enabling2 = host.enable('builtin:herdr')
-  await entered2.promise
+  await failure.entered
   await rejectsCode(() => host.invokeAction('builtin:herdr', 'ping', {}), 'plugin_disabled')
   assert.deepEqual(host.listUi(), [])
-  gate2.reject(new Error('network disconnected'))
+  failure.reject(new Error('network disconnected'))
   await rejectsCode(() => enabling2, 'plugin_enabled_persist_failed', undefined, /network disconnected/)
 
   assert.equal(host.get('builtin:herdr')!.enabled, false)
@@ -185,14 +184,13 @@ test('concurrent host.setConfig writes serialize without clobbering, materializi
     } })
   }), { enabled: true })
 
-  const entered = deferred<void>()
-  const release = deferred<void>()
-  cfg.interpose = async () => { entered.resolve(); await release.promise }
+  const writing = createBarrier()
+  cfg.interpose = async () => { await writing.wait() }
 
   const w1 = host.setConfig('p:concurrent-cfg', { endpoint: 'https://plugin.local' })
-  await entered.promise
+  await writing.entered
   const w2 = host.setConfig('p:concurrent-cfg', { retries: 7, apiKey: 'secret-from-http' })
-  release.resolve()
+  writing.release()
   await Promise.all([w1, w2])
 
   const saved = (readJson()['plugins'] as Record<string, Record<string, unknown>>)['p:concurrent-cfg']!
@@ -337,21 +335,21 @@ test('hook gate: failed-while-enabled skips hooks, in-flight hooks keep live-tas
 
   // Part B: in-flight hooks keep live-task guard after dep failure; deactivating excludes hooks
   const { host: h2 } = await openTestPluginHost(t, { prefix: 'helmx-races-hook2-' })
-  const inEntered = deferred<void>(), inRelease = deferred<void>()
-  const spEntered = deferred<void>(), spRelease = deferred<void>()
-  const stEntered = deferred<void>(), stRelease = deferred<void>()
+  const inputGate = createBarrier()
+  const spawnGate = createBarrier()
+  const stopGate = createBarrier()
   let holdHooks = true, holdStop = false
   const ran: string[] = []
   await h2.register(makeTestPlugin('p:base'))
   await h2.register(makeTestPlugin('p:dep', (ctx) => {
-    ctx.hook.onInput(async (p) => { ran.push(`input:${p.input.id}`); if (holdHooks) { inEntered.resolve(); await inRelease.promise } return { action: 'continue' } })
-    ctx.hook.onAgentSpawn(async (r, next) => { ran.push(`spawn:${r.prompt}`); if (holdHooks) { spEntered.resolve(); await spRelease.promise } await next(r) })
-    ctx.service({ id: 'svc', start() {}, stop: async () => { if (holdStop) { stEntered.resolve(); await stRelease.promise } } })
+    ctx.hook.onInput(async (p) => { ran.push(`input:${p.input.id}`); if (holdHooks) { await inputGate.wait() } return { action: 'continue' } })
+    ctx.hook.onAgentSpawn(async (r, next) => { ran.push(`spawn:${r.prompt}`); if (holdHooks) { await spawnGate.wait() } await next(r) })
+    ctx.service({ id: 'svc', start() {}, stop: async () => { if (holdStop) { await stopGate.wait() } } })
   }, { dependencies: ['p:base'] }))
 
   const flIn = h2.runHook('input', inputPayload('inflight-1'))
   const flSp = h2.runHookAround('agent_spawn', spawnPayload('inflight-s1'), async (r) => ({ prompt: r.prompt }))
-  await Promise.all([inEntered.promise, spEntered.promise])
+  await Promise.all([inputGate.entered, spawnGate.entered])
   assert.equal(h2.activeTaskCount('p:dep'), 2)
 
   await h2.disable('p:base', { force: true })
@@ -362,7 +360,7 @@ test('hook gate: failed-while-enabled skips hooks, in-flight hooks keep live-tas
   assert.deepEqual(await h2.runHookAround('agent_spawn', spawnPayload('after-fail-s'), async (r) => ({ fallback: r.prompt })), { fallback: 'after-fail-s' })
   assert.deepEqual(ran, ['input:inflight-1', 'spawn:inflight-s1'])
 
-  inRelease.resolve(); spRelease.resolve()
+  inputGate.release(); spawnGate.release()
   await flIn
   assert.deepEqual(await flSp, { prompt: 'inflight-s1' })
   assert.equal(h2.activeTaskCount('p:dep'), 0)
@@ -371,48 +369,49 @@ test('hook gate: failed-while-enabled skips hooks, in-flight hooks keep live-tas
   await h2.disable('p:dep'); await h2.enable('p:base'); await h2.enable('p:dep')
   ran.length = 0; holdStop = true
   const disabling = h2.disable('p:dep')
-  await stEntered.promise
+  await stopGate.entered
   try {
     assert.deepEqual(await h2.runHook('input', inputPayload('mid-deactivate')), { action: 'continue' })
     assert.deepEqual(await h2.runHookAround('agent_spawn', spawnPayload('mid-deactivate-s'), async (r) => ({ ok: r.prompt })), { ok: 'mid-deactivate-s' })
     assert.deepEqual(ran, [])
     assert.equal(h2.activeTaskCount('p:dep'), 0)
   } finally {
-    stRelease.resolve()
+    stopGate.release()
     await disabling
   }
 })
 
 test('unregister rejects plugin_in_use, catches TOCTOU live tasks, never forces liveTasks, and rollbackIsolatedPlugin flips phase synchronously', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-races-unreg-' })
-  const hookEntered = deferred<void>(), hookRelease = deferred<void>()
+  const hookGate = createBarrier()
   await host.register(makeTestPlugin('p:managed', (ctx) => {
     ctx.service({ id: 'res', inUse: () => [{ kind: 'lease', id: 'l-1', label: 'active lease' }], start() {}, stop() {} })
   }))
   await host.register(makeTestPlugin('p:busy', (ctx) => {
-    ctx.hook.onInput(async () => { hookEntered.resolve(); await hookRelease.promise; return { action: 'continue' } })
+    ctx.hook.onInput(async () => { await hookGate.wait(); return { action: 'continue' } })
   }))
 
   await rejectsCode(() => host.unregister('p:managed'), 'plugin_in_use', 409)
   assert.ok(host.get('p:managed'))
 
-  const probeEntered = deferred<void>(), probeRelease = deferred<void>(), actionGate = deferred<void>()
+  const probeGate = createBarrier()
+  const actionGate = deferred<void>()
   await host.register(makeTestPlugin('p:race-unreg', (ctx) => {
     ctx.action({ id: 'hold', description: 'hold', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', additionalProperties: false }, handler: async () => { await actionGate.promise; return {} } })
-    ctx.service({ id: 'async-in-use', inUse: async () => { probeEntered.resolve(); await probeRelease.promise; return [] }, start() {}, stop() {} })
+    ctx.service({ id: 'async-in-use', inUse: async () => { await probeGate.wait(); return [] }, start() {}, stop() {} })
   }))
   const unregPromise = host.unregister('p:race-unreg')
-  await probeEntered.promise
+  await probeGate.entered
   const midAction = host.invokeAction('p:race-unreg', 'hold', {})
-  probeRelease.resolve()
+  probeGate.release()
   await rejectsCode(() => unregPromise, 'plugin_has_live_tasks', 409)
   assert.ok(host.get('p:race-unreg'))
   actionGate.resolve(); await midAction
 
   const inflightHook = host.runHook('input', inputPayload('unreg-live'))
-  await hookEntered.promise
+  await hookGate.entered
   await rejectsCode(() => host.unregister('p:busy', { force: true }), 'plugin_has_live_tasks', 409)
-  hookRelease.resolve(); await inflightHook
+  hookGate.release(); await inflightHook
 
   await host.unregister('p:managed', { force: true })
   assert.equal(host.get('p:managed'), undefined)

@@ -20,16 +20,9 @@ export interface ReaderRegistryOptions {
   isDisposed: () => boolean;
 }
 
-export interface ReaderRegistry {
-  putReader(handle: ReaderHandle): Promise<string>;
-  getReader<K extends ReaderHandle['kind']>(readerId: string, kind: K): ReaderOf<K> | undefined;
-  closeReader(readerId: string): Promise<void>;
-  stopSweeper(): void;
-  getOpenReaderCount(): number;
-  closeAll(): Promise<PromiseSettledResult<void>[]>;
-}
+export type ReaderRegistry = ReturnType<typeof createReaderRegistry>;
 
-export function createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDisposed }: ReaderRegistryOptions): ReaderRegistry {
+export function createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDisposed }: ReaderRegistryOptions) {
   const readers = new Map<string, { handle: ReaderHandle; lastUsedAt: number }>();
   let readerSeq = 0;
   let sweeper: NodeJS.Timeout | undefined;
@@ -53,7 +46,7 @@ export function createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDispos
   };
 
   return {
-    async putReader(handle) {
+    async putReader(handle: ReaderHandle) {
       if (isDisposed()) {
         await handle.reader.close(BACKGROUND_CONTEXT);
         throw Object.assign(new Error('server disposed'), { code: 'aborted' });

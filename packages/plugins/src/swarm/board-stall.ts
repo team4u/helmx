@@ -4,7 +4,10 @@
  * - 6-condition group quiescence guard with 3-way root-cause attribution.
  */
 import { escapeXml } from '@helmx/protocol'
-import { isStandbyBriefPost, type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState } from './contracts.js'
+import {
+  isStandbyBriefPost, memberRuntimeKeyOf, type BoardPost, type CollabGroupRecord, type GroupMemberState,
+  type MemberLiveState, type MemberRuntimeKey, type SwarmCoordinator,
+} from './contracts.js'
 
 export type SilentExitAction =
   | { kind: 'none' }
@@ -96,6 +99,21 @@ export interface QuiescenceCheckInput {
   group: CollabGroupRecord; posts: () => Iterable<BoardPost>; hasInflightDeliveries: boolean
   coordinatorState: { exists: boolean; liveState: MemberLiveState }; memberSnapshots: readonly MemberRuntimeSnapshot[]
 }
+
+export const computeActiveStallWatermark = (
+  headSeq: number,
+  activeMembers: readonly GroupMemberState[],
+  readConversationOrUndefined: SwarmCoordinator['readConversationOrUndefined'],
+  override?: { memberKey: MemberRuntimeKey; completionSeq: number },
+): string =>
+  computeStallWatermark(
+    headSeq,
+    activeMembers.map((m) => ({
+      name: m.name,
+      completionSeq: override !== undefined && memberRuntimeKeyOf(m) === override.memberKey
+        ? override.completionSeq : (readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0),
+    })),
+  )
 
 export const computeStallWatermark = (
   headSeq: number,

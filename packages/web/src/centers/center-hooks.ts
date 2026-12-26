@@ -9,7 +9,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useHelmxSelector, useOptionalLocale } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
-import { buildCategoryPills, createCategoryTabParser, type ResourceCategoryPill } from '../ui/resource-center-model.js'
+import { buildCategoryPills, createCategoryTabParser } from '../ui/resource-center-model.js'
 
 export const useOptionalModelDefaults = (): ModelCatalogDefaults | undefined =>
   useHelmxSelector((s) => s.catalog.modelDefaults, () => undefined)
@@ -38,28 +38,9 @@ export function centerTabs<T extends string>(tabs: readonly T[]) {
   return { tabs, parseTab: createCategoryTabParser(tabs) }
 }
 
-export interface CenterFiltersState<TCategory extends string> {
-  query: string
-  setQuery: (next: string) => void
-  activeTab: TCategory
-  setActiveTab: (next: TCategory) => void
-  pills: ResourceCategoryPill<TCategory>[]
-  canReset: boolean
-  reset: () => void
-  resourceProps: {
-    searchValue: string
-    onSearchChange: (next: string) => void
-    activeCategory: TCategory
-    onCategoryChange: (next: TCategory) => void
-    categories: ResourceCategoryPill<TCategory>[]
-    canResetFilters: boolean
-    onResetFilters: () => void
-  }
-}
-
 export function useCenterFilters<TCategory extends string>({
   isSplit, queryKey, tabKey, defaultTab, tabs, parseTab, counts, getLabel,
-}: UseCenterFiltersOptions<TCategory>): CenterFiltersState<TCategory> {
+}: UseCenterFiltersOptions<TCategory>) {
   const scopeKey = isSplit ? 'split' : 'primary'
   const [query, setQuery] = usePersistedState<string>(queryKey, '', { tier: 'session', scopeKey, parse: parseSearchQuery })
   const [activeTab, setActiveTab] = usePersistedState<TCategory>(tabKey, defaultTab, { tier: 'local', scopeKey, parse: parseTab })

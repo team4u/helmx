@@ -1,6 +1,8 @@
 /**
  * Cross-process newline-delimited JSON control channel shared by `@helmx/node` and the local Hub.
  */
+import { isJsonObject } from '@helmx/protocol';
+import { FileParseError, readJsonFileOptional } from './file-io.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
@@ -53,21 +55,13 @@ export const hubControlRecordPath = (dataDir: string): string => path.join(dataD
 
 /** Strict reader for `<dataDir>/hub-control.json`: `null` only on ENOENT, corrupt records throw. */
 export async function readHubControlRecord(dataDir: string): Promise<HubControlRecord | null> {
-  let raw: string;
-  try {
-    raw = await fsp.readFile(hubControlRecordPath(dataDir), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  const file = hubControlRecordPath(dataDir);
+  const rec = await readJsonFileOptional(file).catch((error: unknown) => {
+    if (error instanceof FileParseError) throw new Error(`hub control record is corrupt (${file}); remove it and retry`);
     throw error;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(`hub control record is corrupt (${hubControlRecordPath(dataDir)}); remove it and retry`);
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('expected JSON object');
-  const rec = parsed as Record<string, unknown>;
+  });
+  if (rec === undefined) return null;
+  if (!isJsonObject(rec)) throw new Error('expected JSON object');
   const str = (key: string): string => {
     const v = rec[key];
     if (typeof v !== 'string' || v === '') throw new Error(`expected field "${key}" to be a non-empty string`);

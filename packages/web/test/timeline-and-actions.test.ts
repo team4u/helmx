@@ -4,7 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
+import { createElement as e } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginUiContribution, SettingsPanelSpec } from '@helmx/protocol'
 import { resetHappyDom } from './helpers/dom-harness.js'
@@ -17,7 +17,6 @@ import { pluginsApi } from '../src/lib/api.js'
 import { ConversationRowActionsMenu } from '../src/ui/ConversationRowActionsMenu.js'
 import { PluginDetailDialog } from '../src/plugins/PluginDetailDialog.js'
 
-const e = React.createElement
 afterEach(() => resetHappyDom())
 
 const humanConv = makeConversation({ id: 10, title: '会话 10', profileId: 'coder', cwd: '/tmp', model: 'zhipu/glm-4.6' })

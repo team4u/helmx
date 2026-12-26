@@ -4,49 +4,18 @@
  * FTS trigram/short/mixed/phrase/ranking/filtering/rebuild-races/v3->v4 upgrade, timing fields,
  * clone isolation, corruption shape guards, and SqliteMirrorQueue.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'vitest'
 import { HelmxError, type SearchHit } from '@helmx/protocol'
-import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
+import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
 import { parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
 import { SqliteMirrorQueue } from '../src/runtime/store/write-queue.js'
 import { MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_TERMS, buildSearchSnippet } from '../src/runtime/fts-search.js'
 import { assertRejectsCode, deferred, useTempDir } from './helpers.js'
-import { openTestStore } from './helpers/runtime-fixture.js'
-
-function attachFaults(database: HelmxDatabase) {
-  const realDb = database.db as unknown as Record<string, any>
-  if (!realDb.__faultHook) {
-    realDb.__faultHook = { substr: '', armed: false, error: new Error('injected SQL failure') }
-    const maybeFail = (sql: string) => {
-      const h = realDb.__faultHook
-      if (h.armed && sql.includes(h.substr)) { h.armed = false; return Promise.reject(h.error) }
-      return undefined
-    }
-    for (const prop of ['run', 'exec'] as const) {
-      const orig = realDb[prop]
-      realDb[prop] = (sql: string, ...p: unknown[]) => maybeFail(sql) ?? orig.call(realDb, sql, ...p)
-    }
-    const origTx = database.db.transaction.bind(database.db)
-    realDb.transaction = <T>(cb: (tx: unknown) => Promise<T>) =>
-      origTx((tx: unknown) => cb(new Proxy(tx as object, {
-        get(target, prop) {
-          const val = Reflect.get(target, prop, target)
-          if (prop === 'run' || prop === 'exec') return (sql: string, ...p: unknown[]) => maybeFail(sql) ?? (val as any).apply(target, [sql, ...p])
-          return typeof val === 'function' ? val.bind(target) : val
-        },
-      })))
-  }
-  return {
-    failNext(substr: string, error?: Error) {
-      realDb.__faultHook.substr = substr; realDb.__faultHook.armed = true
-      if (error) realDb.__faultHook.error = error
-    },
-  }
-}
+import { failNextWrite, openTestStore, withRawDb } from './helpers/store-fixture.js'
 
 const conv = (id: number, over: Partial<ConvMeta> = {}): ConvMeta => ({
   id, title: `conv-${id}`, profileId: 'default', tags: ['a'], parentConversationId: undefined,
@@ -56,9 +25,6 @@ const conv = (id: number, over: Partial<ConvMeta> = {}): ConvMeta => ({
 
 const askJson = (id: string, conversationId: number, over: Record<string, unknown> = {}) =>
   JSON.stringify({ id, conversationId, title: 't', status: 'pending', createdAt: 1, kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, ...over })
-
-const isCode = (code: string, status?: number) => (err: unknown) =>
-  err instanceof HelmxError && err.code === code && (status === undefined || err.status === status)
 
 function assertValidHighlights(hit: SearchHit, expectedTerms: readonly string[]): void {
   assert.ok(Array.isArray(hit.highlights) && hit.highlights.length >= 1, `missing highlights: ${hit.snippet}`)
@@ -86,7 +52,7 @@ function hasUnpairedSurrogate(text: string): boolean {
 
 describe('HelmxStore durability layer (real SQLite)', () => {
   it('flush/close drain, doc/session-doc purges, Ask restart consistency, tombstone delete, seq monotonicity, clone isolation, parentToolCallId, and artifacts', async (t) => {
-    const { dir, store, database, reopen } = await openTestStore(t, { prefix: 'helmx-store-core-' })
+    const { dir, store, database, close, reopen } = await openTestStore(t, 'helmx-store-core-')
     assert.equal(await database.db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='helmx_conversation_tool_links'"), undefined)
 
     // Conv + plugin docs + session docs + parentToolCallId + Ask + artifacts + seq + clone isolation
@@ -153,7 +119,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.throws(() => store.setEventSeq(-1), HelmxError); assert.throws(() => store.setEventSeq(1.5), HelmxError)
     assert.throws(() => store.putPluginDoc('p', 'bad', '{not-json'), HelmxError)
 
-    await store.close(); await database.close(); await database.close() // idempotent close
+    await close()
+    await database.close() // idempotent close
 
     const r = await reopen()
     assert.equal(r.store.getConv(7)?.title, 'drain-me')
@@ -173,7 +140,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     const askRow = r.store.getAsk('ask-1')!
     assert.equal(askRow.status, 'answered'); assert.equal(askRow.specJson, settledSpec); assert.equal(askRow.settledAt, 200)
     assert.equal(r.store.listAsks('pending').filter((a) => a.id === 'ask-1').length, 0)
-    await r.store.close(); await r.database.close()
+    await r.close()
 
     // Corrupt artifact kind + corrupt plugin doc JSON reject on load
     for (const sql of [
@@ -191,28 +158,28 @@ describe('HelmxStore durability layer (real SQLite)', () => {
   it('SQL fault latch, atomic title+FTS rollback, FTS rebuild rollback, and invalid DB/write shape rejections', async (t) => {
     // 1. Fail-closed flush latch
     {
-      const { store, database } = await openTestStore(t, { prefix: 'helmx-store-fail-' })
-      attachFaults(database).failNext('INSERT INTO helmx_conversations')
+      const { store, database } = await openTestStore(t, 'helmx-store-fail-')
+      failNextWrite(database, 'INSERT INTO helmx_conversations')
       store.upsertConv(conv(8))
       await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed')
-      assert.throws(() => store.upsertConv(conv(9)), isCode('store_flush_failed'))
+      assert.throws(() => store.upsertConv(conv(9)), isHelmxError('store_flush_failed'))
       assert.throws(() => store.putPluginDoc('p', 'k', '{}'), HelmxError)
       assert.ok((await store.close()) !== undefined)
     }
     // 2. Atomic title+FTS rollback & rebuildFts rollback
     {
-      const { store, database, reopen } = await openTestStore(t, { prefix: 'helmx-store-tx-' })
+      const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-tx-')
       store.upsertConv(conv(50, { title: 'original-title' }))
       store.indexFts(50, 1, 'original-title', 'atomic body')
       await store.flushPublic()
-      attachFaults(database).failNext('DELETE FROM helmx_conversation_fts')
+      failNextWrite(database, 'DELETE FROM helmx_conversation_fts')
       await assert.rejects(() => store.rebuildFts(async () => {}), /injected/)
       assert.equal((await store.search('atomic')).hits.length, 1)
 
-      attachFaults(database).failNext('UPDATE helmx_conversation_fts')
+      failNextWrite(database, 'UPDATE helmx_conversation_fts')
       store.upsertConv(conv(50, { title: 'broken-title', updatedAt: 2000 }))
       await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed')
-      await store.close(); await database.close()
+      await close()
       const r = await reopen()
       assert.equal(r.store.getConv(50)?.title, 'original-title')
       assert.equal((await r.store.search('original-title')).hits.length, 1)
@@ -244,8 +211,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       try { await assertRejectsCode(() => new HelmxStore(db2).load(), 'store_data_corrupted') } finally { await db2.close() }
     }
     // Write boundary rejections
-    const { store } = await openTestStore(t, { prefix: 'helmx-write-guard-' })
-    assert.throws(() => store.upsertConv(conv(99, { tags: [123 as never] })), isCode('validation_error'))
+    const { store } = await openTestStore(t, 'helmx-write-guard-')
+    assert.throws(() => store.upsertConv(conv(99, { tags: [123 as never] })), isHelmxError('validation_error'))
     assert.equal(store.getConv(99), undefined)
     for (const bad of [
       { id: 'b1', conversationId: 1, specJson: 'null', status: 'pending' as const, createdAt: 1 },
@@ -253,13 +220,13 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       { id: 'b3', conversationId: 1, specJson: askJson('b3', 2), status: 'pending' as const, createdAt: 1 },
       { id: 'b4', conversationId: 1, specJson: JSON.stringify({ id: 'b4', conversationId: 1, title: 't', status: 'pending', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {} }), status: 'pending' as const, createdAt: 1 },
     ]) {
-      assert.throws(() => store.putAsk(bad), isCode('store_data_corrupted'))
+      assert.throws(() => store.putAsk(bad), isHelmxError('store_data_corrupted'))
       assert.equal(store.getAsk(bad.id), undefined)
     }
   })
 
   it('FTS trigram/short/mixed/phrase/injection, ranking/window/XSS, metadata filters, and validation', async (t) => {
-    const { store, database } = await openTestStore(t, { prefix: 'helmx-store-fts-all-' })
+    const { store, database } = await openTestStore(t, 'helmx-store-fts-all-')
     // Dedup + title refresh
     store.upsertConv(conv(50, { title: 'old-title' }))
     for (let i = 0; i < 3; i++) store.indexFts(50, 1, 'old-title', 'hello world alpha')
@@ -347,7 +314,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.ok(ell.highlights.length >= 1 && ell.highlights.every((r) => r.start >= 3 && r.end <= ell.snippet.length - 3))
 
     // Metadata filtering & pagination & invalid options
-    const f = await openTestStore(t, { prefix: 'helmx-store-fts-filt-' })
+    const f = await openTestStore(t, 'helmx-store-fts-filt-')
     f.store.upsertConv(conv(1, { title: '部署规划', profileId: 'assistant', ownedBy: 'human', tags: ['prod', 'release'], updatedAt: 1000 }))
     f.store.upsertConv(conv(2, { title: '部署子任务', profileId: 'assistant', ownedBy: 'helmx', parentConversationId: 1, tags: ['ci'], updatedAt: 2000 }))
     f.store.upsertConv(conv(3, { title: '运维部署', profileId: 'ops', ownedBy: 'helmx', tags: ['prod'], updatedAt: 3000 }))
@@ -393,53 +360,48 @@ describe('HelmxStore durability layer (real SQLite)', () => {
   it('FTS DDL recreate, v3->v4 upgrade, rebuildFts concurrency/serialization, v4 point ops, seq coalescing, timing, and mirror queue/ask-repo', async (t) => {
     // 1. Missing table recreate + crash-safe pending flag + v3->v4 upgrade + tamper string rejection
     {
-      const { dir, store, database, reopen } = await openTestStore(t, { prefix: 'helmx-store-fts-ddl-' })
+      const { dir, store, close, reopen } = await openTestStore(t, 'helmx-store-fts-ddl-')
       assert.equal(store.needsFtsRebuild, false)
       store.upsertConv(conv(1, { title: '旧会话' })); store.indexFts(1, 1, '旧会话', '数据库连接池')
-      await store.close(); await database.close()
+      await close()
 
-      const raw = new DatabaseSync(join(dir, 'state.sqlite'))
-      raw.exec(`DROP TABLE helmx_conversation_fts; DELETE FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}';`)
-      raw.close()
+      const dbPath = join(dir, 'state.sqlite')
+      withRawDb(dbPath, (db) => db.exec(`DROP TABLE helmx_conversation_fts; DELETE FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}';`))
       const rec = await reopen(); assert.equal(rec.store.needsFtsRebuild, true)
       assert.match((await rec.database.db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='helmx_conversation_fts'"))?.sql ?? '', /tokenize\s*=\s*['"]?trigram/i)
-      await rec.store.close(); await rec.database.close()
+      await rec.close()
 
       const retry = await reopen(); assert.equal(retry.store.needsFtsRebuild, true)
       await retry.store.rebuildFts(async (idx) => { idx(1, 1, '旧会话', '数据库连接池') })
       assert.equal(retry.store.needsFtsRebuild, false)
       assert.equal((await retry.database.db.get<{ value: number }>('SELECT value FROM helmx_seq WHERE key = ?', FTS_SCHEMA_VERSION_KEY))?.value, FTS_SCHEMA_VERSION)
-      await retry.store.close(); await retry.database.close()
+      await retry.close()
 
       // Simulate v3 legacy schema -> v4 INTEGER upgrade + tamper string detection
-      const rawV3 = new DatabaseSync(join(dir, 'state.sqlite'))
-      rawV3.exec(`
+      withRawDb(dbPath, (db) => db.exec(`
         DROP TABLE helmx_fts_map; DROP TABLE helmx_conversation_fts;
         CREATE TABLE helmx_fts_map (conversation_id INTEGER NOT NULL, entry_id TEXT NOT NULL, fts_rowid INTEGER NOT NULL UNIQUE, PRIMARY KEY (conversation_id, entry_id));
         CREATE VIRTUAL TABLE helmx_conversation_fts USING fts5(conversation_id UNINDEXED, entry_id UNINDEXED, title, body, tokenize='trigram');
         INSERT INTO helmx_conversation_fts (rowid, conversation_id, entry_id, title, body) VALUES (1, 1, 'input:req-legacy', 'Legacy', 'legacy payload');
         INSERT INTO helmx_fts_map (conversation_id, entry_id, fts_rowid) VALUES (1, 'input:req-legacy', 1);
         INSERT INTO helmx_seq (key, value) VALUES ('${FTS_SCHEMA_VERSION_KEY}', 3) ON CONFLICT(key) DO UPDATE SET value = 3;
-      `)
-      rawV3.close()
+      `))
       const up = await reopen(); assert.equal(up.store.needsFtsRebuild, true)
       const col = (await up.database.db.all<{ name: string; type: string; notnull: number }>("PRAGMA table_info('helmx_fts_map')")).find((c) => c.name === 'entry_id')
       assert.equal(col?.type.toUpperCase(), 'INTEGER'); assert.equal(col?.notnull, 1)
       assert.equal((await up.store.search('legacy')).hits.length, 0)
       await up.store.rebuildFts(async (idx) => { idx(1, 10, 'Legacy', 'rebuilt integer payload') })
       assert.equal((await up.store.search('rebuilt integer')).hits[0]?.entryId, 10)
-      await up.store.close(); await up.database.close()
+      await up.close()
 
-      const tamper = new DatabaseSync(join(dir, 'state.sqlite'))
-      tamper.prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (1, ?, ?, ?)').run('entry:corrupt', 'L', 'corrupt string marker')
-      tamper.close()
+      withRawDb(dbPath, (db) => db.prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (1, ?, ?, ?)').run('entry:corrupt', 'L', 'corrupt string marker'))
       const checked = await reopen()
       await assertRejectsCode(() => checked.store.search('corrupt string marker'), 'fts_corrupt', 500)
     }
 
     // 2. rebuildFts concurrent write/rename/delete/rewind preservation + serialization
     {
-      const { store } = await openTestStore(t, { prefix: 'helmx-store-fts-race-' })
+      const { store } = await openTestStore(t, 'helmx-store-fts-race-')
       for (const [id, title] of [[20, 't20'], [21, 'old-21'], [22, 'del-22'], [23, 'rw-23']] as const) store.upsertConv(conv(id, { title }))
       await store.flushPublic()
       const entered = deferred(); const release = deferred()
@@ -470,7 +432,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     // 3. FTS v4 point ops, bad entryId validation, setEventSeq coalescing, timing + earliestPendingAskCreatedAt
     {
       assert.equal(FTS_SCHEMA_VERSION, 4)
-      const { store, database, reopen } = await openTestStore(t, { prefix: 'helmx-store-v4-' })
+      const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-v4-')
       store.upsertConv(conv(77, { title: 'Alpha Project', runDurationMs: 12_345, runStartedAt: 9_876_543 }))
       store.upsertConv(conv(78, { runDurationMs: 0 }))
       store.indexFts(77, 1, 'Alpha Project', 'first bravo needle'); store.indexFts(77, 42, 'Alpha Project', 'second delta')
@@ -478,12 +440,12 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.equal((await store.search('Alpha needle')).hits.length, 0); assert.equal((await store.search('Omega needle')).hits.length, 1)
       store.removeFtsEntries(77, [42]); assert.equal((await store.search('delta')).hits.length, 0)
       for (const bad of [0, -1, 1.5, 'entry:1' as never]) {
-        assert.throws(() => store.indexFts(77, bad, 'O', 'x'), isCode('validation_error', 400))
-        assert.throws(() => store.removeFtsEntries(77, [bad]), isCode('validation_error', 400))
+        assert.throws(() => store.indexFts(77, bad, 'O', 'x'), isHelmxError('validation_error', 400))
+        assert.throws(() => store.removeFtsEntries(77, [bad]), isHelmxError('validation_error', 400))
       }
 
       let seqWrites = 0
-      const realDb = database.db as unknown as { run: (sql: string, ...p: unknown[]) => Promise<unknown> }
+      const realDb = database.db
       const origRun = realDb.run.bind(database.db)
       realDb.run = (sql, ...p) => { if (sql.includes('INSERT INTO helmx_seq')) seqWrites++; return origRun(sql, ...p) }
       for (let s = 1; s <= 50; s++) store.setEventSeq(s)
@@ -499,12 +461,12 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.equal(blk.runDurationMs, 12_345); assert.equal(blk.runStartedAt, 9_876_543); assert.equal(blk.pendingAskSince, 300)
       assert.equal('pendingAskSince' in summaryOf({ meta: store.getConv(77)!, status: 'working', pendingAskCount: 0, pendingAskSince: 300 }), false)
       store.putAsk({ id: 'a-early', conversationId: 77, specJson: askJson('a-early', 77, { status: 'answered' }), status: 'answered', resultJson: '{"answers":{}}', createdAt: 300, settledAt: 600 })
-      await store.close(); await database.close()
+      await close()
 
       const r = await reopen()
       assert.equal(r.store.getConv(77)?.runDurationMs, 12_345); assert.equal(r.store.getConv(77)?.runStartedAt, 9_876_543)
       assert.equal(r.store.earliestPendingAskCreatedAt(77), 500)
-      r.store.upsertConv({ ...r.store.getConv(77)!, runStartedAt: undefined }); await r.store.close(); await r.database.close()
+      r.store.upsertConv({ ...r.store.getConv(77)!, runStartedAt: undefined }); await r.close()
       const r2 = await reopen()
       assert.equal('runStartedAt' in summaryOf({ meta: r2.store.getConv(77)!, status: 'idle', pendingAskCount: 0 }), false)
       r2.store.putPluginSessionDoc('builtin:workflow', 'runs', 77, '{"ok":true}')
@@ -526,14 +488,14 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       gate.resolve()
       await assertRejectsCode(() => q.flushPublic(), 'store_flush_failed')
       assert.deepEqual(order, ['first', 'second']); assert.equal(reported, 1); assert.equal(q.error, boom)
-      assert.throws(() => q.enqueue(async () => {}), isCode('store_flush_failed'))
-      assert.equal(await q.close(), boom); assert.throws(() => q.assertWritable(), isCode('store_closed'))
+      assert.throws(() => q.enqueue(async () => {}), isHelmxError('store_flush_failed'))
+      assert.equal(await q.close(), boom); assert.throws(() => q.assertWritable(), isHelmxError('store_closed'))
 
       const closing = new SqliteMirrorQueue(db.db)
       const closeGate = deferred()
       closing.enqueue(async () => { await closeGate.promise; order.push('drained') })
       const closed = closing.close()
-      assert.throws(() => closing.enqueue(async () => {}), isCode('store_closed'))
+      assert.throws(() => closing.enqueue(async () => {}), isHelmxError('store_closed'))
       closeGate.resolve()
       await closed
       assert.equal(order.at(-1), 'drained')
@@ -549,7 +511,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
         [askJson('a3', 1, { title: { fr: 'Oui' } }), { id: 'a3', conversationId: 1, status: 'pending' as const }],
         ['{"id":"wrong"}', { id: 'a1', conversationId: 1, status: 'pending' as const }],
       ] as const) {
-        assert.throws(() => parseStoredAskSpec('spec', spec, meta), isCode('store_data_corrupted'))
+        assert.throws(() => parseStoredAskSpec('spec', spec, meta), isHelmxError('store_data_corrupted'))
       }
     }
   })

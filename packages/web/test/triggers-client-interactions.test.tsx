@@ -3,22 +3,26 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as PluginClientContextType, ProfileDetailSlotProps, ScreenProps } from '@helmx/protocol'
 import type { HelmxLocale } from '@helmx/ui'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
+import { loadBuiltinExports, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, flushAct, mustQuery } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeSpyHost } from './helpers/fixtures.js'
+
+import { CRONS_DOC, WEBHOOKS_DOC } from './helpers/triggers-fixture.js'
 
 const e = React.createElement
 ensureHappyDom()
 
-let C: {
+const C = await loadBuiltinExports<{
   TriggersManagerScreen: (p: Partial<ScreenProps> & { inlineDialog?: boolean }) => React.ReactElement
   ProfileTriggersSection: (p: ProfileDetailSlotProps) => React.ReactElement | null
-}
+}>('builtin:triggers', {
+  TriggersManagerScreen: 'manager.tsx', ProfileTriggersSection: 'profile-section.tsx',
+}, ['profile-section.tsx'])
 
 const findTab = (container: HTMLElement, text: string) => {
   const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => (el.textContent ?? '').includes(text))
@@ -27,39 +31,17 @@ const findTab = (container: HTMLElement, text: string) => {
 }
 const makeSpyCtx = (locale: HelmxLocale = 'en', callAction?: PluginClientContextType['callAction']) =>
   makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', locale, ...(callAction ? { callAction } : {}) })
-const CRONS_DOC = {
-  version: 1,
-  jobs: [
-    { id: 'daily-report', schedule: '0 9 * * *', text: '生成日报', mode: 'isolated', profileId: 'assistant', keepLast: 10, enabled: true, timezone: 'UTC', catchUp: false, lastRunAt: 1_800_000_000_000, nextRunAt: 1_800_086_400_000 },
-    { id: 'broken', schedule: '0 * * * *', text: '失败任务', mode: 'isolated', profileId: 'assistant', keepLast: 5, enabled: false, timezone: 'UTC', catchUp: false, lastError: '投递失败：目标会话不存在' },
-  ],
-}
-const WEBHOOKS_DOC = { webhooks: [{ id: 'ci', hasSecret: true, description: 'CI 构建', mode: 'isolated', profileId: 'assistant', keepLast: 10, createdAt: 1_800_000_000_000 }] }
 const SAMPLE_RUNS = [
   makeConversation({ id: 901, title: 'Cron · daily-report · 09:00', ownedBy: 'helmx', tags: ['trigger', 'cron:daily-report'], cwd: '/tmp', model: 'faux/faux-1', status: 'error', lastError: 'upstream 502', stateChangeSeq: 3, completionSeq: 1, unread: true, createdAt: 1_800_000_000_000, updatedAt: 1_800_000_010_000 }),
   makeConversation({ id: 902, title: 'Webhook · ci · 09:05', ownedBy: 'helmx', tags: ['trigger', 'webhook:ci'], cwd: '/tmp', model: 'faux/faux-1', status: 'done', stateChangeSeq: 2, completionSeq: 1, createdAt: 1_800_000_300_000, updatedAt: 1_800_000_305_000 }),
 ]
-const restoreDefaultStub = () => setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
+const sample = { docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS }
 const managerEl = (extra: Partial<ScreenProps> & { inlineDialog?: boolean } = {}) =>
   e(C.TriggersManagerScreen, { pluginId: 'builtin:triggers', screenId: 'manager', isSplit: false, ...extra })
 
 describe('triggers-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [managerMod, profileSectionMod] = await Promise.all([
-      importBuiltinClientModule('builtin:triggers', 'manager.tsx'),
-      importBuiltinClientModule('builtin:triggers', 'profile-section.tsx'),
-    ])
-    assert.deepEqual(Object.keys(profileSectionMod).filter((k) => k !== '__helmxClientCss').sort(), ['ProfileTriggersSection'])
-    C = {
-      TriggersManagerScreen: managerMod['TriggersManagerScreen'] as typeof C.TriggersManagerScreen,
-      ProfileTriggersSection: profileSectionMod['ProfileTriggersSection'] as typeof C.ProfileTriggersSection,
-    }
-    restoreDefaultStub()
-  })
-
   test('manager screen：工具栏、筛选、Webhook secret 边界、加载/空态与失败报错', async () => {
-    await withCtx(makeSpyCtx(), managerEl(), async (host) => {
+    await withCtx(sample, makeSpyCtx(), managerEl(), async (host) => {
       assert.ok(host.querySelector('.screen-toolbar-bar .screen-toolbar') && !host.querySelector('.helmx-table'))
       for (const re of [/Triggers/, /Cron jobs/, /Webhook endpoints/, /daily-report/, /生成日报/, /Enabled/, /Disabled/, /投递失败：目标会话不存在/]) assert.match(host.textContent ?? '', re)
       assert.deepEqual([...host.querySelectorAll('.helmx-tab-count')].map((el) => el.textContent?.trim()), ['2', '1'])
@@ -76,18 +58,15 @@ describe('triggers-client-interactions', () => {
       assert.ok(/ci/.test(host.textContent ?? '') && /CI 构建/.test(host.textContent ?? '') && /Secrets are never shown in docs/.test(host.textContent ?? '') && !/hasSecret/.test(host.textContent ?? ''))
     })
 
-    setBuiltinClientStub({ docs: { crons: undefined, webhooks: undefined } })
-    try {
-      await withCtx(makeSpyCtx(), managerEl(), async (host) => {
-        assert.match(host.textContent ?? '', /Loading cron jobs…/)
-        await actClick(findTab(host, 'Webhook'))
-        assert.match(host.textContent ?? '', /Loading webhooks…/)
-      })
-      setBuiltinClientStub({ docs: { crons: { version: 1, jobs: [] }, webhooks: { webhooks: [] } } })
-      await withCtx(makeSpyCtx(), managerEl(), (host) => assert.ok(/No cron jobs yet/.test(host.textContent ?? '') && !/Loading/.test(host.textContent ?? '')))
-    } finally { restoreDefaultStub() }
+    await withCtx({ docs: { crons: undefined, webhooks: undefined } }, makeSpyCtx(), managerEl(), async (host) => {
+      assert.match(host.textContent ?? '', /Loading cron jobs…/)
+      await actClick(findTab(host, 'Webhook'))
+      assert.match(host.textContent ?? '', /Loading webhooks…/)
+    })
+    await withCtx({ docs: { crons: { version: 1, jobs: [] }, webhooks: { webhooks: [] } } }, makeSpyCtx(), managerEl(), (host) => assert.ok(/No cron jobs yet/.test(host.textContent ?? '') && !/Loading/.test(host.textContent ?? '')))
 
-    await withCtx(makeSpyCtx('en', async () => { throw new Error('目标会话不存在') }), managerEl(), async (host) => {
+
+    await withCtx(sample, makeSpyCtx('en', async () => { throw new Error('目标会话不存在') }), managerEl(), async (host) => {
       await actClick(host.querySelector('[data-trigger-id="daily-report"] .helmx-list-row-trailing button'))
       await flushAct(1)
       assert.ok(/cron_trigger failed: 目标会话不存在/.test(host.textContent ?? '') && host.querySelector('.callout.callout-error'))
@@ -99,7 +78,7 @@ describe('triggers-client-interactions', () => {
     const spy = makeSpyCtx('en', async () => { await gate.promise; return {} })
     const release = async () => { await act(async () => { gate.resolve() }); gate = deferred<void>() }
 
-    await withCtx(spy, managerEl(), async (host) => {
+    await withCtx(sample, spy, managerEl(), async (host) => {
       const trigger = mustQuery<HTMLButtonElement>(host, '[data-trigger-id="daily-report"] .helmx-list-row-trailing button')
       assert.ok(trigger.textContent?.includes('Trigger now'))
       await actClick(trigger)
@@ -135,7 +114,7 @@ describe('triggers-client-interactions', () => {
     })
 
     const drawerSpy = makeSpyCtx()
-    await withBuiltinScreen(drawerSpy, (scope) => managerEl({ ...scope, inlineDialog: true }), async (handle) => {
+    await withBuiltinScreen(sample, drawerSpy, (scope) => managerEl({ ...scope, inlineDialog: true }), async (handle) => {
       const { host, patches: paramCalls } = handle
       assert.ok(host.querySelector('.screen-header .screen-heading'))
       await actClick(host.querySelector('[data-trigger-id="broken"] .helmx-list-row-trigger'))
@@ -179,9 +158,9 @@ describe('triggers-client-interactions', () => {
 
   test('zh-CN locale 与 ProfileTriggersSection（过滤、触发导航、空态与中文；管理页为唯一入口，无概览设置面板）', async () => {
     const zhSpy = makeSpyCtx('zh-CN')
-    await withCtx(zhSpy, managerEl(), (host) => { for (const re of [/触发器管理/, /Cron 定时任务/, /Webhook 端点/, /立即触发/]) assert.match(host.textContent ?? '', re) })
+    await withCtx(sample, zhSpy, managerEl(), (host) => { for (const re of [/触发器管理/, /Cron 定时任务/, /Webhook 端点/, /立即触发/]) assert.match(host.textContent ?? '', re) })
 
-    setBuiltinClientStub({
+    const profileData = {
       docs: {
         crons: {
           version: 1,
@@ -200,44 +179,43 @@ describe('triggers-client-interactions', () => {
         },
       },
       conversations: [makeConversation({ id: 951, title: 'Webhook · coder-ci', profileId: 'coder', ownedBy: 'helmx', tags: ['trigger', 'webhook:coder-ci'], cwd: '/tmp', model: 'faux/faux-1', status: 'error', lastError: 'hook failed', stateChangeSeq: 1, completionSeq: 1, createdAt: 1_800_000_100_000, updatedAt: 1_800_000_105_000 })],
+    }
+    await withCtx(profileData, makeSpyCtx(), e(C.ProfileTriggersSection, { profileId: 'assistant', isNew: true, disabled: false }), (host) => {
+      assert.ok(host.textContent === '' && !host.querySelector('[data-profile-triggers-section]'))
     })
-    try {
-      await withCtx(makeSpyCtx(), e(C.ProfileTriggersSection, { profileId: 'assistant', isNew: true, disabled: false }), (host) => {
-        assert.ok(host.textContent === '' && !host.querySelector('[data-profile-triggers-section]'))
-      })
 
-      const spyA = makeSpyCtx()
-      await withCtx(spyA, e(C.ProfileTriggersSection, { profileId: 'assistant', isNew: false, disabled: false }), async (host) => {
-        assert.ok(host.querySelectorAll('[data-profile-trigger-kind="cron"]').length === 1 && host.querySelectorAll('[data-profile-trigger-kind="webhook"]').length === 1)
-        assert.ok(host.querySelector('[data-profile-trigger-id="implicit-default"]') && host.querySelector('[data-profile-trigger-id="default-hook"]'))
-        for (const h of ['explicit-conv-cron', 'explicit-conv-hook', 'coder-broken']) assert.ok(!host.querySelector(`[data-profile-trigger-id="${h}"]`))
-        assert.ok(/0 9 \* \* \*/.test(host.textContent ?? '') && /\/webhook\/default-hook/.test(host.textContent ?? '') && !/\p{Extended_Pictographic}/u.test(host.textContent ?? ''))
+    const spyA = makeSpyCtx()
+    await withCtx(profileData, spyA, e(C.ProfileTriggersSection, { profileId: 'assistant', isNew: false, disabled: false }), async (host) => {
+      assert.ok(host.querySelectorAll('[data-profile-trigger-kind="cron"]').length === 1 && host.querySelectorAll('[data-profile-trigger-kind="webhook"]').length === 1)
+      assert.ok(host.querySelector('[data-profile-trigger-id="implicit-default"]') && host.querySelector('[data-profile-trigger-id="default-hook"]'))
+      for (const h of ['explicit-conv-cron', 'explicit-conv-hook', 'coder-broken']) assert.ok(!host.querySelector(`[data-profile-trigger-id="${h}"]`))
+      assert.ok(/0 9 \* \* \*/.test(host.textContent ?? '') && /\/webhook\/default-hook/.test(host.textContent ?? '') && !/\p{Extended_Pictographic}/u.test(host.textContent ?? ''))
 
-        await actClick(host.querySelector('[data-profile-trigger-id="implicit-default"] .helmx-list-row-trailing button'))
-        await flushAct(1)
-        assert.deepEqual(spyA.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'implicit-default' } }])
-        assert.equal(host.querySelector('.callout [role="status"]')?.textContent, 'Trigger submitted for cron job "implicit-default".')
-        assert.deepEqual(spyA.notifyCalls, [])
+      await actClick(host.querySelector('[data-profile-trigger-id="implicit-default"] .helmx-list-row-trailing button'))
+      await flushAct(1)
+      assert.deepEqual(spyA.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'implicit-default' } }])
+      assert.equal(host.querySelector('.callout [role="status"]')?.textContent, 'Trigger submitted for cron job "implicit-default".')
+      assert.deepEqual(spyA.notifyCalls, [])
 
-        await actClick(host.querySelector('[data-profile-trigger-id="implicit-default"] .helmx-list-row-trigger'))
-        assert.equal(spyA.openScreenCalls.at(-1)?.target, 'screen:builtin:triggers/manager?tab=cron&trigger=cron%3Aimplicit-default')
-        await actClick(buttonByText(host, 'Open in Triggers'))
-        assert.equal(spyA.openScreenCalls.at(-1)?.target, 'screen:builtin:triggers/manager')
-      })
+      await actClick(host.querySelector('[data-profile-trigger-id="implicit-default"] .helmx-list-row-trigger'))
+      assert.equal(spyA.openScreenCalls.at(-1)?.target, 'screen:builtin:triggers/manager?tab=cron&trigger=cron%3Aimplicit-default')
+      await actClick(buttonByText(host, 'Open in Triggers'))
+      assert.equal(spyA.openScreenCalls.at(-1)?.target, 'screen:builtin:triggers/manager')
+    })
 
-      await withCtx(makeSpyCtx('zh-CN'), e(C.ProfileTriggersSection, { profileId: 'coder', isNew: false, disabled: false }), (host) => {
-        for (const re of [/触发器/, /停用/, /node offline/, /\/webhook\/coder-ci/, /hook failed/, /打开管理/]) assert.match(host.textContent ?? '', re)
-        assert.ok(host.querySelector('[data-profile-trigger-id="coder-ci"] .helmx-status-light[data-tone="failed"]') && !/\p{Extended_Pictographic}/u.test(host.textContent ?? ''))
-      })
+    await withCtx(profileData, makeSpyCtx('zh-CN'), e(C.ProfileTriggersSection, { profileId: 'coder', isNew: false, disabled: false }), (host) => {
+      for (const re of [/触发器/, /停用/, /node offline/, /\/webhook\/coder-ci/, /hook failed/, /打开管理/]) assert.match(host.textContent ?? '', re)
+      assert.ok(host.querySelector('[data-profile-trigger-id="coder-ci"] .helmx-status-light[data-tone="failed"]') && !/\p{Extended_Pictographic}/u.test(host.textContent ?? ''))
+    })
 
-      const spyEmpty = makeSpyCtx()
-      await withCtx(spyEmpty, e(C.ProfileTriggersSection, { profileId: 'unused-profile', isNew: false, disabled: false }), async (host) => {
-        assert.match(host.textContent ?? '', /No cron jobs or webhooks bound to this profile yet/)
-        const btns = host.querySelectorAll('button')
-        assert.equal(btns.length, 1)
-        await actClick(btns[0])
-        assert.deepEqual(spyEmpty.openScreenCalls.map((c) => c.target), ['screen:builtin:triggers/manager'])
-      })
-    } finally { restoreDefaultStub() }
+    const spyEmpty = makeSpyCtx()
+    await withCtx(profileData, spyEmpty, e(C.ProfileTriggersSection, { profileId: 'unused-profile', isNew: false, disabled: false }), async (host) => {
+      assert.match(host.textContent ?? '', /No cron jobs or webhooks bound to this profile yet/)
+      const btns = host.querySelectorAll('button')
+      assert.equal(btns.length, 1)
+      await actClick(btns[0])
+      assert.deepEqual(spyEmpty.openScreenCalls.map((c) => c.target), ['screen:builtin:triggers/manager'])
+    })
+
   })
 })

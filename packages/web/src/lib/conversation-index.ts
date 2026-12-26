@@ -1,5 +1,4 @@
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { isStructurallyEqual } from './structural-equal.js'
+import { sameJsonValue, type ConversationSummary } from '@helmx/protocol/browser'
 
 type Catalog = readonly ConversationSummary[]
 export const compareSummaries = (a: ConversationSummary, b: ConversationSummary) =>
@@ -74,7 +73,7 @@ export function changeSummary(list: ConversationSummary[], id: number, after?: C
   const index = conversationIndex(list)
   const before = index.get(id)
   if (!before && !after) return list
-  if (index.sorted && isStructurallyEqual(before, after)) return list
+  if (index.sorted && sameJsonValue(before, after)) return list
   const next = list.slice()
   if (!index.sorted) next.sort(compareSummaries)
   if (before) next.splice(lowerBound(next, before, compareSummaries), 1)

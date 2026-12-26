@@ -8,7 +8,8 @@ import { describe, it, vi } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationSummary, type HelmxEventFrame } from '@helmx/protocol'
 import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, sleep, useTempDir } from './helpers.js'
-import { openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { writeProfile } from './helpers/store-fixture.js'
+import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 import { recordUpserts, registerHoldTool, trackerOf } from './helpers/conv-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -250,8 +251,7 @@ describe('conversation management protection and ownership', () => {
     const manual = await k.conversations.createConversation({})
     assert.equal(k.ownership.getOwnership(manual.id), 'human')
 
-    const recorded = recordUpserts(k)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(k, undefined, t)
     const auto = await k.conversations.createConversation({ title: 'Cron · morning', ownedBy: 'helmx', tags: ['trigger', 'cron:morning'] })
     assert.equal(auto.ownedBy, 'helmx')
     assert.equal(k.ownership.getOwnership(auto.id), 'helmx')

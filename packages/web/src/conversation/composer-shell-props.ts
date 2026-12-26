@@ -7,6 +7,7 @@ import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type * as React from 'react'
 import {
+  updateTemplateSessionValue, type TemplateSessionState,
   COMPOSER_MENU_SLOT,
   type ContextReference,
   type Profile,
@@ -37,7 +38,6 @@ import { focusComposerInput } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
-import { updateTemplateSessionValue, type TemplateSessionState } from './template-slots-model.js'
 import { useComposerAttachments, type UseComposerAttachmentsResult } from './use-composer-attachments.js'
 import { useComposerPopovers, type UseComposerPopoversInput, type UseComposerPopoversResult } from './use-composer-popovers.js'
 

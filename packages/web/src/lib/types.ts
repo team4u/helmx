@@ -1,11 +1,11 @@
 import type {
-  ActionManifest, PublicArtifactMetadata, AskSpec, CommandSpec, ComposerCompleterSpec, ConversationDetail,
-  ConversationEntry, ConversationLive, ConversationScope, ConversationScopeTarget, ConversationSummary,
-  CredentialSummary, DraftScope, HelmxLocale, MarkdownCodeBlockSpec, NodeInfo, NotificationEvent, PluginConfigCatalogEntry,
-  PluginSlotContributionSpec, PluginSummary, PluginUiContribution, Profile, PromptTemplate, ProviderConfig,
-  ScreenSpec, SettingsPanelSpec, SidebarItemSpec, SidebarViewsPreference, SkillSummary, TimelineRendererSpec,
-  ToolViewSpec, UiNoticeLevel, UiPreferences, WorkbenchPanelSpec,
+  ActionManifest, PublicArtifactMetadata, ConversationScope, ConversationScopeTarget, ConversationSummary,
+  CredentialSummary, DraftScope, HelmxLocale, NotificationEvent, PluginConfigCatalogEntry,
+  PluginUiContribution, Profile, PromptTemplate, ProviderConfig, SkillSummary, UiNoticeLevel, UiPreferences, UiSurfaceSpecs,
 } from '@helmx/protocol/browser'
+import { sameRecord } from './structural-equal.js'
+import type { LiveState } from './live-state.js'
+import type { HelmxStoreActions } from './store/types.js'
 import {
   isCoreNamespace, isPrototypeParamKey, matchesConversationScope, parseNavigationTarget,
   parsePluginUiContribution, parseScreenTargetQuery, SCREEN_PARAM_KEY_PATTERN,
@@ -65,17 +65,8 @@ export const modalConversationId = (modal: ActiveModal): number | undefined =>
 
 export interface QualifiedUiSpec<T> { pluginId: string; spec: T }
 
-export interface GroupedUiSpecs {
-  sidebarItems: Array<QualifiedUiSpec<SidebarItemSpec>>
-  screens: Array<QualifiedUiSpec<ScreenSpec>>
-  timelineRenderers: Array<QualifiedUiSpec<TimelineRendererSpec>>
-  markdownCodeBlocks: Array<QualifiedUiSpec<MarkdownCodeBlockSpec>>
-  toolViews: Array<QualifiedUiSpec<ToolViewSpec>>
-  composerCompleters: Array<QualifiedUiSpec<ComposerCompleterSpec>>
-  workbenchPanels: Array<QualifiedUiSpec<WorkbenchPanelSpec>>
-  commands: Array<QualifiedUiSpec<CommandSpec>>
-  settingsPanels: Array<QualifiedUiSpec<SettingsPanelSpec>>
-  pluginSlots: Array<QualifiedUiSpec<PluginSlotContributionSpec>>
+export type GroupedUiSpecs = {
+  [S in keyof UiSurfaceSpecs as (typeof SURFACE_TO_BUCKET)[S]]: Array<QualifiedUiSpec<UiSurfaceSpecs[S]>>
 }
 
 export interface ToastNoticeAction {
@@ -133,8 +124,14 @@ export function groupUiContributions(contributions: PluginUiContribution[]): Gro
   return grouped
 }
 
-const CENTER_TARGET_KINDS = ['plugins', 'profiles', 'skills', 'nodes', 'models'] as const
-export const CENTER_TARGETS = ['profiles', 'models', 'skills', 'nodes', 'plugins'] as const
+export const CENTER_META = {
+  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
+  models: { icon: 'key', labelKey: 'shell.center.models' },
+  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
+  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
+  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
+} as const
+export const CENTER_TARGETS = Object.keys(CENTER_META) as readonly (keyof typeof CENTER_META)[]
 
 export function resolveTargetString(rawTarget: string, conversations: ReadonlyArray<ConversationSummary>): ResolvedTarget | null {
   const target = rawTarget.trim()
@@ -147,7 +144,7 @@ export function resolveTargetString(rawTarget: string, conversations: ReadonlyAr
     const params = parseScreenTargetQuery(target.slice('overview?'.length))
     return params === null ? null : params ? { kind: 'overview', params } : { kind: 'overview' }
   }
-  const center = CENTER_TARGET_KINDS.find((k) => target === k || target.startsWith(`${k}:`))
+  const center = CENTER_TARGETS.find((k) => target === k || target.startsWith(`${k}:`))
   if (center) {
     const sub = target === center ? '' : target.slice(center.length + 1).trim()
     if (center === 'plugins' && isCoreNamespace(sub)) return parseTargetValue(`settings/plugins/core/${sub}`)
@@ -168,11 +165,7 @@ export function resolveTargetString(rawTarget: string, conversations: ReadonlyAr
   return { kind: 'screen', pluginId: parsed.pluginId, screenId: parsed.screenId, ...(parsed.params ? { params: parsed.params } : {}) }
 }
 
-const sameParams = (a?: Record<string, string>, b?: Record<string, string>): boolean => {
-  const ap = a ?? {}, bp = b ?? {}
-  const ka = Object.keys(ap)
-  return ka.length === Object.keys(bp).length && ka.every((k) => Object.hasOwn(bp, k) && bp[k] === ap[k])
-}
+const sameParams = (a?: Record<string, string>, b?: Record<string, string>): boolean => sameRecord(a ?? {}, b ?? {})
 
 /** Identity comparison (same tab / frame / slot); a conversation `entryId` anchor never changes identity. */
 export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget | null): boolean {
@@ -252,7 +245,10 @@ export const shouldOpenCenterInRightSplit = (isSplit: boolean | undefined, right
 export const defaultConversationDetailTurns = (): number =>
   isCompactMobileViewport() ? COMPACT_MOBILE_DETAIL_TURNS : DESKTOP_DETAIL_TURNS
 
-export interface HelmxStoreValue {
+export interface HelmxStoreValue extends HelmxStoreActions, Pick<LiveState,
+  | 'conversations' | 'conversationDetails' | 'conversationLives' | 'pendingAsks'
+  | 'plugins' | 'uiContributions' | 'pluginDocs' | 'nodes' | 'nodesLoaded'
+> {
   authReady: boolean
   authConfigured: boolean
   authenticated: boolean
@@ -268,17 +264,8 @@ export interface HelmxStoreValue {
   localePreference: LocalePreference
   quietNotifyEnabled: boolean
   uiPreferences: UiPreferences
-  conversations: ConversationSummary[]
-  conversationDetails: Record<number, ConversationDetail>
-  conversationLives: Record<number, ConversationLive>
   conversationArtifacts: Record<number, PublicArtifactMetadata[]>
-  pendingAsks: AskSpec[]
-  plugins: PluginSummary[]
-  uiContributions: PluginUiContribution[]
   groupedUi: GroupedUiSpecs
-  pluginDocs: Record<string, unknown>
-  nodes: NodeInfo[]
-  nodesLoaded: boolean
   kernelBootId: string | null
   profiles: Profile[]
   profilesLoaded: boolean
@@ -310,90 +297,4 @@ export interface HelmxStoreValue {
   highlightedEntry: { conversationId: number; entryId: number } | null
   searchFocusAnchor: SearchFocusAnchor | null
   notices: ToastNotice[]
-  setTheme(theme: ThemeMode): void
-  setThemePreference(pref: ThemePreference): void
-  toggleTheme(): void
-  setLocale(locale: HelmxLocale): void
-  setLocalePreference(pref: LocalePreference): void
-  setQuietNotify(on: boolean): Promise<void>
-  updateSidebarViewsPreference(next: SidebarViewsPreference): void
-  resetSidebarViewsPreference(): void
-  checkAuth(): Promise<void>
-  onAuthenticated(token: string): Promise<void>
-  refreshAssets(): Promise<void>
-  syncPlugins(plugins: PluginSummary[]): void
-  refreshNodes(): Promise<NodeInfo[] | undefined>
-  loadConversationDetail(conversationId: number, force?: boolean, opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean }): Promise<ConversationDetail | undefined>
-  loadConversationAroundEntry(conversationId: number, entryId: number, options?: { signal?: AbortSignal; savedAtEntryId?: number; isCurrent?: () => boolean }): Promise<'ready' | 'missing' | 'unavailable'>
-  loadNewerEntries(conversationId: number): Promise<void>
-  loadEarlierEntries(conversationId: number, opts?: { quiet?: boolean }): Promise<void>
-  backfillConversationEntry(conversationId: number, entry: ConversationEntry): void
-  loadConversationArtifacts(conversationId: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined>
-  ensurePluginDoc(pluginId: string, docName: string, options?: { force?: boolean }): Promise<unknown>
-  retryPluginDoc(pluginId: string, docName: string): Promise<unknown>
-  subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void
-  retainSessionDoc(key: SessionDocKey): () => void
-  getSessionDocState(key: SessionDocKey): { value?: unknown; hasValue: boolean; deleted: boolean; error?: string; connected: boolean }
-  getPluginSessionDoc(pluginId: string, docName: string, conversationId: number): Promise<unknown>
-  retrySessionDoc(key: SessionDocKey): void
-  /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
-  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
-  createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
-  groupWorkspaceTabs(keys: readonly string[], mode: WorkspaceGroup['mode'], groupId?: string, extra?: readonly RightStageFrame[]): void
-  dissolveGroup(groupId: string): void
-  transferGroupPane(groupId: string, paneId: string, toGroupId: string): void
-  updateSplitGroup(group: WorkspaceGroup): void
-  floatPage(target: RightStageFrame, groupId?: string): void
-  restoreFloatingPage(id: string): void
-  moveSplitPaneToTab(paneId: string): boolean
-  closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
-  activateWorkspaceTab(key: string): void
-  pinWorkspaceTab(key: string): void
-  reorderWorkspaceTab(fromKey: string, toIndex: number): void
-  closeWorkspaceTab(key: string, opts?: { force?: boolean }): void
-  closeOtherWorkspaceTabs(keepKey: string, opts?: { force?: boolean }): void
-  closeWorkspaceTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
-  closeAllWorkspaceTabs(opts?: { force?: boolean }): void
-  closeWorkspaceTabGroup(groupId: string, opts?: { force?: boolean }): void
-  reopenClosedWorkspaceTab(key: string): void
-  reopenLastClosedWorkspaceTab(): void
-  moveWorkspaceTabToRightStage(key?: string): void
-  swapPrimaryAndRightTarget(key?: string): void
-  setSidebarWorkingSet(ids: readonly number[]): void
-  setFocusedPanel(panel: FocusedPanel): void
-  setSidebarCollapsed(collapsed: boolean): void
-  toggleSidebarCollapsed(): void
-  setFocusMode(enabled: boolean): void
-  toggleFocusMode(): void
-  setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
-  setWorkbenchOpen(open: boolean): void
-  setWorkbenchTab(tab: string): void
-  openRightConversation(conversationId: number): void
-  openRightWorkbench(options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
-  collapseRightStage(): void
-  expandRightStage(): void
-  activateRightTab(key: string): void
-  pinRightTab(key: string): void
-  reorderRightTab(fromKey: string, toIndex: number): void
-  closeRightTab(key: string, opts?: { force?: boolean }): void
-  closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
-  closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
-  promoteRightTargetToPrimary(key?: string): void
-  openFilePreview(options: import('./preview-model.js').FilePreviewRequest): void
-  openArtifactPreview(options: import('./preview-model.js').ArtifactPreviewRequest): void
-  closeRightStage(opts?: { force?: boolean }): void
-  setRightMaximized(maximized: boolean): void
-  toggleRightMaximized(): void
-  setRightLocked(locked: boolean): void
-  toggleRightLocked(): void
-  openSpace(space: SidebarSpace): void
-  setActiveModal(modal: ActiveModal): void
-  focusSearchAnchor(anchorId: string): void
-  clearSearchFocusAnchor(): void
-  dismissNotice(id: string): void
-  pauseNoticeTimer(id: string): void
-  resumeNoticeTimer(id: string): void
-  pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
-  reconnectLive(): void
-  invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
 }

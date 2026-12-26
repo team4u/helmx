@@ -4,23 +4,22 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fsp from 'node:fs/promises';
-import { readLogTailBounded, removeStaleControlEndpoint } from '@helmx/env-io';
-import { UsageError } from './cli-context.js';
-
-export {
-  controlEndpoint,
-  controlRequest,
-  createControlServer,
-  removeStaleControlEndpoint,
-  CONTROL_TIMEOUT_MS,
-  CONTROL_STOP_TIMEOUT_MS,
-  CONTROL_UPGRADE_TIMEOUT_MS,
-  CONTROL_MAX_LINE_BYTES,
-  STOP_EXIT_TIMEOUT_MS,
-  type ControlRequest,
-  type ControlResponse,
-  type ControlServer,
+import {
+  CONTROL_STOP_TIMEOUT_MS, CONTROL_TIMEOUT_MS, CONTROL_UPGRADE_TIMEOUT_MS,
+  controlRequest, readLogTailBounded, removeStaleControlEndpoint, type ControlRequest,
 } from '@helmx/env-io';
+import { UsageError, type PidRecord } from './cli-context.js';
+
+const requestTimeout = {
+  status: CONTROL_TIMEOUT_MS,
+  stop: CONTROL_STOP_TIMEOUT_MS,
+  upgrade: CONTROL_UPGRADE_TIMEOUT_MS,
+};
+
+/** Bind both the request and successful acknowledgement to the tracked daemon. */
+export function requestTrackedDaemon(record: PidRecord, type: ControlRequest['type'], input?: unknown) {
+  return controlRequest(record.endpoint, { type, instanceId: record.instanceId, input }, requestTimeout[type], record);
+}
 
 export type DaemonReadyState = 'registered' | 'starting';
 export const READY_TIMEOUT_MS = 45_000;

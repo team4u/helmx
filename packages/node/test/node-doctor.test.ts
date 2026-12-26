@@ -5,9 +5,7 @@ import process from 'node:process';
 import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir } from '@helmx/test-kit/node';
-import { collectNodeHealth, createNodeDaemon, writeNodeIdentity } from '../src/daemon/index.js';
-import { runNodeDoctor } from '../src/daemon/doctor.js';
-import { writeCurrentRelease } from '../src/daemon/upgrader.js';
+import { collectNodeHealth, createNodeDaemon, writeNodeIdentity, runNodeDoctor, writeCurrentRelease } from '../src/index.js';
 import { assertRpcErr, openEnvRpcServer, openTokenHub, runCli as runBaseCli, waitFor } from './helpers/node-cli-helpers.js';
 
 const nonRoot = async () => ({ isRoot: false, passwordlessSudo: false });

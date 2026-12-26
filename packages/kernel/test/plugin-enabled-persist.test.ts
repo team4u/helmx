@@ -1,4 +1,5 @@
 /** Default-disabled plugin registration, enable/disable state persistence, dual-failure diagnostics, and `liveTasks` keep-alive gate. */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -17,8 +18,6 @@ import {
   createTestPluginHost,
   makeInput,
   openTestPluginHost,
-  rejectsCode,
-  throwsCode,
 } from './helpers/plugin-fixture.js'
 
 test('enabled:false registration keeps configSchema without starting services, exposing UI, or keeping old ctx', async (t) => {
@@ -235,8 +234,8 @@ test('disable/enable persistence and dual-failure diagnostics emit honest frames
   const c3 = changedPayloadsOf(p3)
   assert.equal(c3.length, before3 + 1)
   assert.equal(c3.at(-1)!.plugin.enabled, false)
-  assert.equal((c3.at(-1)!.plugin as { status?: string; error?: { stage?: string } }).status, 'failed')
-  assert.equal((c3.at(-1)!.plugin as { error?: { stage?: string } }).error?.stage, 'enable')
+  assert.equal(c3.at(-1)!.plugin.status, 'failed')
+  assert.equal(c3.at(-1)!.plugin.error?.stage, 'enable')
   assert.deepEqual(c3.at(-1)!.ui, [])
 
   s3.failSetEnabled = undefined

@@ -1,8 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, createRef } from 'react'
 import { composeMarkdownWithFrontmatter, extractMarkdownFrontmatter, MarkdownFrontmatterCard } from '@helmx/ui'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildMarkdownOutline } from '../src/conversation/outline-model.js'
@@ -10,10 +9,8 @@ import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-ha
 import { withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js')
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-const e = React.createElement
 const zhT = createWebTranslator('zh-CN')
 
 describe('markdown-frontmatter', () => {
@@ -63,7 +60,7 @@ describe('markdown-frontmatter', () => {
     const store = makeTestStore()
     const sampleMd = ['---', 'title: "并发锁边界思考"', 'tags: ["架构", "helmx"]', 'captured_at: 2026-12-03T01:10:00+08:00', '---', '', '# 核心结论', '', '按规范路径做细粒度锁。'].join('\n')
     const previewEl = (view: 'rich' | 'source') =>
-      e(FilePreviewBody, { name: 'note.md', mime: 'text/markdown', blobUrl: 'blob:test', text: sampleMd, textState: 'idle', isTextLike: true, markdown: true, view, language: 'markdown', markdownPreviewRef: React.createRef<HTMLDivElement>() })
+      e(FilePreviewBody, { name: 'note.md', mime: 'text/markdown', blobUrl: 'blob:test', text: sampleMd, textState: 'idle', isTextLike: true, markdown: true, view, language: 'markdown', markdownPreviewRef: createRef<HTMLDivElement>() })
 
     await withStoreRoot(store, previewEl('rich'), async ({ host, rerender }) => {
       const card = host.querySelector('.md-frontmatter-card')!

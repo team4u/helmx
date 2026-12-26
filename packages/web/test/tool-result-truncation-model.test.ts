@@ -1,28 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { ConversationEntry } from '@helmx/protocol'
+import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall } from './helpers/timeline-entries.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { ApiClientError, conversationsApi } from '../src/lib/api.js'
-import { buildTimelineItems, readResultTruncation, type ToolTrace } from '../src/conversation/timeline-model.js'
+import { buildTimelineItems, readResultTruncation } from '../src/conversation/timeline-model.js'
 import { readBodyData, truncationPreviewNote } from '../src/conversation/tool-body-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 const enT = createWebTranslator('en')
-const entry = (id: number, kind: string, extra: { data?: unknown; model?: unknown[] } = {}): ConversationEntry =>
-  ({ id, kind, ...(extra.data !== undefined ? { data: extra.data } : {}), ...(extra.model !== undefined ? { model: extra.model } : {}) })
 const truncResult = (id: number, callId: string, preview: string, totals: { totalChars?: number; totalLines?: number } = {}) =>
   entry(id, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: preview }], truncated: true, ...totals }] })
-function collectToolTraces(items: ReturnType<typeof buildTimelineItems>): ToolTrace[] {
-  const traces: ToolTrace[] = []
-  for (const item of items) {
-    if (item.kind !== 'assistant') continue
-    for (const seg of item.segments) {
-      if (seg.kind === 'tool') traces.push(seg.tool)
-      else if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') traces.push(s.tool)
-    }
-  }
-  return traces
-}
 
 test('readResultTruncation, buildTimelineItems 归一/独立行/回填, readBodyData, truncationPreviewNote, getEntry', async () => {
   for (const bad of [null, 'x', {}, { truncated: false }]) assert.equal(readResultTruncation(bad), undefined)
@@ -32,8 +19,8 @@ test('readResultTruncation, buildTimelineItems 归一/独立行/回填, readBody
 
   // Paired toolResult + orphan toolResult + full backfill
   const paired = collectToolTraces(buildTimelineItems([
-    entry(1, 'helmx.input', { data: { text: 'run', origin: 'human' } }),
-    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }] }),
+    humanEntry(1, 'run'),
+    assistantEntry(2, [toolCall('call-1', 'bash', { command: 'pnpm test' })]),
     truncResult(3, 'call-1', '预览输出', { totalChars: 9000, totalLines: 300 }),
   ]))
   assert.ok(paired.length === 1 && paired[0]!.resultText === '预览输出' && paired[0]!.resultEntryId === 3)
@@ -44,7 +31,7 @@ test('readResultTruncation, buildTimelineItems 归一/独立行/回填, readBody
 
   const fullText = Array.from({ length: 40 }, (_, i) => `line-${i}`).join('\n')
   const full = collectToolTraces(buildTimelineItems([
-    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } }] }] }),
+    assistantEntry(2, [toolCall('call-1', 'bash', { command: 'ls' })]),
     entry(3, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: fullText }] }] }),
   ]))[0]!
   assert.ok(full.resultTruncation === undefined && full.resultText === fullText)

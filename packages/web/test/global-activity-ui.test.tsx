@@ -6,24 +6,27 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { shellProfiles } from './helpers/shell-catalog.js'
+import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import type { PluginUiContribution, ScreenSpec } from '@helmx/protocol'
+import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
+import { createEmptyWorkspaceTabsState } from '../src/shell/workspace-tabs-model.js'
 import { buildGlobalActivitySummary } from '../src/shell/activity-model.js'
 import { shellOmniboxModule } from '../src/shell/omnibox-contributor.js'
-import type { HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
-import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { withShortcutListener } from './helpers/shortcuts-harness.js'
+import type { LiveState } from '../src/lib/live-state.js'
+import { makeDomainCtx } from './helpers/omnibox-context.js'
 
 ensureHappyDom()
+const { createShellRoot } = await import('./helpers/shell-root.js')
 const { ScreenFrame } = await import('@helmx/ui')
-const { mountStoreRoot } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
 const { WorkspaceActivityButton } = await import('../src/shell/WorkspaceActivityButton.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
@@ -32,46 +35,20 @@ const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
 const { TaskView } = await import('../src/shell/TaskView.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 
-const origInnerWidth = window.innerWidth
-let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | undefined
-let mmHandle: MockMatchMediaHandle | undefined
+const { set: setViewport, restore } = createViewport()
+const { render: mountWithStore, dispose } = createShellRoot()
 
-function setViewport(width: number, coarse = width <= 860): void {
-  mmHandle?.restore()
-  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
-  mmHandle = mockMatchMedia((q) => {
-    const max = /\(max-width:\s*(\d+)px\)/.exec(q)
-    if (max) return width <= Number(max[1])
-    const min = /\(min-width:\s*(\d+)px\)/.exec(q)
-    if (min) return width >= Number(min[1])
-    return q.includes('pointer: coarse') ? coarse : false
-  })
-}
-
-async function mountWithStore(store: HelmxExternalStore, el: React.ReactElement, tooltip = false): Promise<HTMLElement> {
-  mounted?.unmount()
-  activeStore = store
-  mounted = await mountStoreRoot(store, el, { tooltip })
-  return mounted.container
-}
-
-const DEFAULT_PROFILES: Profile[] = [
-  { id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-  { id: 'coder', name: 'Coder', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-]
-const WORKFLOW_UI: PluginUiContribution[] = [{
+const DEFAULT_PROFILES = shellProfiles()
+const WORKFLOW_UI = [{
   pluginId: 'builtin:workflow', surface: 'screen',
   spec: {
     id: 'library', label: { en: 'Workflows', 'zh-CN': '工作流' }, icon: 'git-branch',
     activity: { doc: 'runs-signal', itemsField: 'activityItems', itemParam: 'run', defaultParams: { tab: 'runs' }, quietNotify: false, markRead: { actionId: 'mark_read', itemIdParam: 'runId', tones: ['done', 'failed'] } },
-  },
-} as unknown as PluginUiContribution]
+  } satisfies ScreenSpec,
+} satisfies PluginUiContribution]
 
-const commitLive = async (store: HelmxExternalStore, patch: Record<string, unknown>) => {
-  const internal = store as unknown as { getState(): { live: Record<string, unknown> }; commit(p: Record<string, unknown>): void }
-  await act(async () => { internal.commit({ live: { ...internal.getState().live, ...patch } }) })
-}
+const commitLive = (store: HelmxExternalStore, patch: Partial<LiveState>) =>
+  act(async () => store.commit({ live: { ...store.getState().live, ...patch } }))
 
 const urlOf = (input: RequestInfo | URL) => typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
 
@@ -79,11 +56,9 @@ describe('global-activity-ui', () => {
   beforeAll(() => mountSharedPluginNamespaces({ realHooks: true }))
 
   afterEach(() => {
-    mounted?.unmount(); mounted = undefined
-    activeStore?.dispose(); activeStore = undefined
-    mmHandle?.restore(); mmHandle = undefined
+    dispose()
+    restore()
     document.body.innerHTML = ''
-    Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
   })
 
   describe('long activity lists', () => {
@@ -276,7 +251,6 @@ describe('global-activity-ui', () => {
       assert.ok(qTab.querySelector('.omnibox-scope-status-dot') === null && qTab.textContent?.includes('0'))
       await openOmni(quietStore, 'activity')
       assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null && document.body.textContent?.includes('All quiet') && document.body.textContent?.includes('Overview'))
-      quietStore.dispose()
 
       // 2) Active store: split preview, Mod+K Tab single-column, anchor stability, Esc, Alt+P, Alt+Shift+A
       const baseConvs = [
@@ -322,10 +296,9 @@ describe('global-activity-ui', () => {
       await openOmni(store)
       await actKey(mustQuery<HTMLInputElement>(document, '.palette-search-box input'), 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0)
       assert.ok(document.querySelector('[data-omnibox-scope="activity"]')?.getAttribute('data-state') === 'active' && document.querySelector('[data-testid="omnibox-item-preview"]') === null)
-      store.dispose()
 
       // 3) Alt+M dismiss on errored child #30, Mark all read on Completed, and 409 rollback
-      const pfUi = { pluginId: 'builtin:port-forward', surface: 'screen', spec: { id: 'manager', label: { en: 'Port Forward', 'zh-CN': '端口转发' }, icon: 'network', activity: { doc: 'activity', itemsField: 'items', itemParam: 'edit', quietNotify: false } } } as unknown as PluginUiContribution
+      const pfUi = { pluginId: 'builtin:port-forward', surface: 'screen', spec: { id: 'manager', label: { en: 'Port Forward', 'zh-CN': '端口转发' }, icon: 'network', activity: { doc: 'activity', itemsField: 'items', itemParam: 'edit', quietNotify: false } } } satisfies PluginUiContribution
       const dStore = makeTestStore({
         localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 },
         conversations: [
@@ -444,7 +417,7 @@ describe('global-activity-ui', () => {
     assert.ok(host.querySelector('.task-view') === null)
 
     // 0 个标签页但仍有后台活动：切换器照常可开，活动入口不丢
-    await act(async () => { ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() }) })
+    await act(async () => { store.commit({ workspaceTabs: createEmptyWorkspaceTabsState() }) })
     await actClick(tabsBtn); await flushMacrotask(0)
     const emptySw = mustQuery<HTMLElement>(host, '.task-view')
     assert.ok(emptySw.textContent?.includes('No open tabs'))
@@ -459,30 +432,20 @@ describe('global-activity-ui', () => {
     const t = createWebTranslator('en')
     const summary = buildGlobalActivitySummary({
       conversations: [], background: new Map(), profiles: DEFAULT_PROFILES, plugins: [makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' })],
-      screens: [{ pluginId: 'builtin:workflow', spec: WORKFLOW_UI[0]!.spec as never }],
+      screens: [{ pluginId: 'builtin:workflow', spec: WORKFLOW_UI[0]!.spec }],
       pluginDocs: { 'builtin:workflow/runs-signal': { activityItems: [{ id: 'run-7', title: 'Release pipeline', statusTone: 'failed', subtitle: 'Exit 1' }] } },
       locale: 'en', t,
     })
-    const ctx = {
-      activeTarget: { kind: 'overview' }, activePanel: 'primary', activeSurface: { kind: 'overview' },
-      workbenchOpen: false, rightOpen: false, sidebarCollapsed: false, themePreference: 'system', localePref: 'en', quietNotifyEnabled: false,
-      conversations: [], background: new Map(), profiles: DEFAULT_PROFILES, templates: [], providers: [], credentials: [], models: [], skills: [], nodes: [], plugins: [],
-      enabledPluginIds: new Set<string>(), actions: [], pluginConfigCatalog: [], scopedPluginCommands: [], globalActivity: summary, locale: 'en', t,
-      groupedUi: { screens: [], sidebarItems: [], workbenchPanels: [], commands: [], composerCompleters: [], toolViews: [], timelineRenderers: [], markdownCodeBlocks: [], settingsPanels: [], slotComponents: [] },
-      setWorkbenchOpen: () => {}, closeRightStage: () => {}, onInvokePluginCommand: () => {}, openTargetRaw: () => {}, openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
-    } as unknown as OmniboxDomainBuildContext
+    const ctx = makeDomainCtx({ profiles: DEFAULT_PROFILES, localePref: 'en', globalActivity: summary, t })
 
     const pageItems = shellOmniboxModule.buildPageItems!(ctx)
     assert.ok(pageItems.length === 1 && pageItems[0]!.id === 'activity:plugin:builtin:workflow/library:run-7')
     const openAct = shellOmniboxModule.buildCommandItems!(ctx).find((c) => c.id === 'builtin:open-activity')!
     assert.deepEqual(openAct.statusBadge, { label: '1', tone: 'warn' })
-    const events: HelmxShortcutDetail[] = []
-    const listener = (ev: Event) => events.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
-    window.addEventListener('helmx:shortcut', listener)
-    try {
+    await withShortcutListener(events => {
       assert.ok(openAct.intent.type === 'run' && openAct.intent.skipCloseAutoFocus === true)
       if (openAct.intent.type === 'run') openAct.intent.run()
       assert.ok(events.length === 1 && events[0]!.action === 'toggle-activity')
-    } finally { window.removeEventListener('helmx:shortcut', listener) }
+    })
   })
 })

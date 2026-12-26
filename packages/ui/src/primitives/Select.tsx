@@ -75,20 +75,56 @@ export function SelectPortal({
   )
 }
 
-function useSharedSelectState<T extends string>(props: BaseSelectProps<T>, onClose?: () => void) {
+function optionContent(option: SelectOption, radix = false) {
+  const { icon, label, meta } = option
+  const text = <span className="helmx-select-option-label" title={typeof label === 'string' ? label : undefined}>{label}</span>
+  return <>
+    {icon ? <HelmxIcon name={icon} size={12} className="helmx-select-option-icon" /> : null}
+    {radix ? <RadixSelect.ItemText asChild>{text}</RadixSelect.ItemText> : text}
+    {meta ? <span className="helmx-select-option-meta">{meta}</span> : null}
+  </>
+}
+
+function useSharedSelectState<T extends string>(props: SelectProps<T>, onClose?: () => void) {
   const t = useUiTranslator()
   const control = useChoiceControlProps(props)
   const [internalOpen, setInternalOpen] = useState(false)
-  const isControlled = props.open !== undefined
-  const isOpen = isControlled ? props.open! : internalOpen
+  const isOpen = props.open ?? internalOpen
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!isControlled) setInternalOpen(nextOpen)
+    if (props.open === undefined) setInternalOpen(nextOpen)
     if (!nextOpen) onClose?.()
     props.onOpenChange?.(nextOpen)
   }
+  const { options, value, multiple, size, direction, className, style } = props
+  const values = useMemo(() => multiple ? Array.from(value ?? []) : [value], [multiple, value])
+  const selected = values[0]
+  const match = values.length === 1 ? options.find(option => option.value === selected) : undefined
+  const label = (text: React.ReactNode, placeholder = false) => (
+    <span className={joinClass('helmx-select-label', placeholder && 'helmx-select-placeholder')}>{text}</span>
+  )
+  const triggerLabel = () => {
+    if (multiple && props.renderTriggerLabel) return props.renderTriggerLabel(values, options)
+    if (multiple && values.length > 1) {
+      const all = values.length === options.filter(option => !option.disabled).length
+      return label(all ? t({ en: `All selected (${values.length})`, 'zh-CN': `已全选 (${values.length})` })
+        : t({ en: `${values.length} selected`, 'zh-CN': `已选择 ${values.length} 项` }))
+    }
+    if (match) return label(match.label)
+    if (selected !== undefined && (multiple || (props.searchable && selected !== ''))) return label(selected)
+    return label(props.placeholder ?? t(uiCopy.select), true)
+  }
   return {
     t,
-    resolvedPlaceholder: props.placeholder ?? t(uiCopy.select),
+    wrapper: { className: joinClass('helmx-select', multiple && 'helmx-select-multi', size && `helmx-select-${size}`, className), style },
+    popover: {
+      side: direction === 'up' ? 'top' as const : direction === 'down' ? 'bottom' as const : undefined,
+      sideOffset: 4,
+      avoidCollisions: true,
+      className: joinClass('helmx-select-popover', props.popoverClassName),
+    },
+    values,
+    triggerLabel: triggerLabel(),
+    title: typeof match?.label === 'string' ? match.label : undefined,
     trigger: {
       ...control,
       className: 'helmx-select-trigger',
@@ -100,67 +136,42 @@ function useSharedSelectState<T extends string>(props: BaseSelectProps<T>, onClo
     chevron: <HelmxIcon name="chevron-down" size={12} className={joinClass('helmx-select-chevron', isOpen && 'helmx-select-chevron-open')} />,
     isOpen,
     handleOpenChange,
-    popperSide: (props.direction === 'up' ? 'top' : props.direction === 'down' ? 'bottom' : undefined) as 'top' | 'bottom' | undefined,
     layeredPopoverStyle: useOverlayChildStyle(),
     pluginScopeId: useUiScopeId(),
   }
 }
 
 function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T>) {
-  const {
-    value,
-    options,
-    onChange,
-    disabled = false,
-    className = '',
-    style,
-    size,
-    name,
-    inline = false,
-    popoverClassName,
-  } = props
+  const { value, options, onChange, name } = props
   const s = useSharedSelectState(props)
   const collisionPadding = useWindowCollisionPadding()
   const [mounted, setMounted] = useState(false)
   useEffect(() => { setMounted(true) }, [])
 
-  const selectedOption = options.find((opt) => opt.value === value)
-  const displayedLabel = (
-    <span className={joinClass('helmx-select-label', selectedOption ? undefined : 'helmx-select-placeholder')}>
-      {selectedOption ? selectedOption.label : s.resolvedPlaceholder}
-    </span>
-  )
-
   return (
-    <div className={joinClass('helmx-select', size ? `helmx-select-${size}` : undefined, className)} style={style}>
+    <div {...s.wrapper}>
       <RadixSelect.Root
         value={value}
         onValueChange={(val: string) => { if (val !== value) onChange({ target: { value: val as T, name } }) }}
-        disabled={disabled}
+        disabled={s.trigger.disabled}
         required={s.trigger['aria-required']}
         name={name}
         open={s.isOpen}
         onOpenChange={s.handleOpenChange}
       >
-        <RadixSelect.Trigger
-          {...s.trigger}
-          title={selectedOption && typeof selectedOption.label === 'string' ? selectedOption.label : undefined}
-        >
+        <RadixSelect.Trigger {...s.trigger} title={s.title}>
           {s.prefix}
-          <RadixSelect.Value placeholder={displayedLabel}>{displayedLabel}</RadixSelect.Value>
+          <RadixSelect.Value placeholder={s.triggerLabel}>{s.triggerLabel}</RadixSelect.Value>
           <RadixSelect.Icon asChild>{s.chevron}</RadixSelect.Icon>
         </RadixSelect.Trigger>
 
         {s.isOpen || mounted ? (
-          <SelectPortal inline={inline}>
+          <SelectPortal inline={props.inline}>
             <RadixSelect.Content
               position="popper"
-              side={s.popperSide}
-              sideOffset={4}
-              avoidCollisions
+              {...s.popover}
               collisionPadding={collisionPadding}
               data-plugin-id={s.pluginScopeId}
-              className={joinClass('helmx-select-popover', popoverClassName)}
               style={s.layeredPopoverStyle}
             >
               <RadixSelect.Viewport className="helmx-select-viewport">
@@ -172,13 +183,7 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
                     textValue={typeof opt.label === 'string' ? opt.label : String(opt.value)}
                     className={joinClass('helmx-select-option', opt.value === value ? 'selected' : undefined)}
                   >
-                    {opt.icon ? <HelmxIcon name={opt.icon} size={12} className="helmx-select-option-icon" /> : null}
-                    <RadixSelect.ItemText asChild>
-                      <span className="helmx-select-option-label" title={typeof opt.label === 'string' ? opt.label : undefined}>
-                        {opt.label}
-                      </span>
-                    </RadixSelect.ItemText>
-                    {opt.meta ? <span className="helmx-select-option-meta">{opt.meta}</span> : null}
+                    {optionContent(opt, true)}
                     <RadixSelect.ItemIndicator asChild>
                       <HelmxIcon name="check" size={12} className="helmx-select-check" />
                     </RadixSelect.ItemIndicator>
@@ -193,25 +198,8 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
   )
 }
 
-function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T> & { single?: boolean }) {
-  const {
-    value,
-    options,
-    onChange,
-    onValuesChange,
-    disabled = false,
-    className = '',
-    style,
-    size,
-    'aria-label': ariaLabel,
-    name,
-    inline = false,
-    showActions = true,
-    searchable = true,
-    single = false,
-    renderTriggerLabel,
-    popoverClassName,
-  } = props
+function SearchSelectInner<T extends string>(props: SelectProps<T>) {
+  const { options, name, multiple, disabled = false, inline = false, searchable = true } = props
   const [searchTerm, setSearchTerm] = useState('')
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -222,54 +210,30 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
   const listboxId = `${s.trigger.id}-listbox`
   useEffect(() => { if (!s.isOpen) setSearchTerm('') }, [s.isOpen])
 
-  const selectedValues = useMemo(() => Array.from(value ?? []), [value])
-  const selectedSet = useMemo(() => new Set<T>(selectedValues), [selectedValues])
-
-  const commitChange = (nextValues: T[]) => {
-    onChange?.({ target: { value: nextValues, name } })
-    onValuesChange?.(nextValues)
+  const { values } = s
+  const selectedSet = useMemo(() => new Set(values), [values])
+  const commitChange = (next: T[]) => {
+    if (!multiple) return
+    props.onChange?.({ target: { value: next, name } })
+    props.onValuesChange?.(next)
   }
 
   const toggleValue = (val: T) => {
     if (disabled) return
-    if (single) {
-      commitChange([val])
+    if (multiple) commitChange(selectedSet.has(val) ? values.filter(v => v !== val) : [...values, val])
+    else {
+      props.onChange({ target: { value: val, name } })
       s.handleOpenChange(false)
-      return
     }
-    commitChange(selectedSet.has(val) ? selectedValues.filter((v) => v !== val) : [...selectedValues, val])
   }
 
   const filteredOptions = useMemo(() => {
     const term = searchTerm.toLowerCase().trim()
     if (!term) return options
-    return options.filter((opt) => {
-      const labelStr = typeof opt.label === 'string' ? opt.label : String(opt.value)
-      return (
-        labelStr.toLowerCase().includes(term) ||
-        String(opt.value).toLowerCase().includes(term) ||
-        (typeof opt.description === 'string' && opt.description.toLowerCase().includes(term))
-      )
-    })
+    return options.filter(option => [option.label, String(option.value), option.description].some(
+      field => typeof field === 'string' && field.toLowerCase().includes(term),
+    ))
   }, [options, searchTerm])
-
-  const renderLabel = () => {
-    if (renderTriggerLabel) return renderTriggerLabel(selectedValues, options)
-    if (selectedValues.length === 0) {
-      return <span className="helmx-select-label helmx-select-placeholder">{s.resolvedPlaceholder}</span>
-    }
-    if (selectedValues.length === 1) {
-      const match = options.find((opt) => opt.value === selectedValues[0])
-      return <span className="helmx-select-label">{match ? match.label : selectedValues[0]}</span>
-    }
-    const allCount = options.filter((opt) => !opt.disabled).length
-    const text =
-      selectedValues.length === allCount && allCount > 0
-        ? s.t({ en: `All selected (${selectedValues.length})`, 'zh-CN': `已全选 (${selectedValues.length})` })
-        : s.t({ en: `${selectedValues.length} selected`, 'zh-CN': `已选择 ${selectedValues.length} 项` })
-    return <span className="helmx-select-label">{text}</span>
-  }
-  const triggerLabel = renderLabel()
 
   const nav = useListKeyboardNav({
     count: filteredOptions.length,
@@ -319,7 +283,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     </button>
   )
 
-  const contentNode = (
+  const viewport = (
     <div ref={viewportRef} className="helmx-select-viewport" style={{ maxHeight: 280, overflowY: 'auto' }} onKeyDown={handlePopoverKeyDown}>
       {searchable && options.length > 4 && (
         <div className="helmx-select-search" onClick={(e) => e.stopPropagation()}>
@@ -340,13 +304,13 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
           />
         </div>
       )}
-      {showActions && !single && (
+      {multiple && props.showActions !== false && (
         <div className="helmx-select-actions" onClick={(e) => e.stopPropagation()}>
           {renderAction(s.t(uiCopy.selectAll), () => options.filter((opt) => !opt.disabled).map((opt) => opt.value))}
-          {renderAction(s.t(uiCopy.clear), () => [], selectedValues.length === 0)}
+          {renderAction(s.t(uiCopy.clear), () => [], values.length === 0)}
         </div>
       )}
-      <div id={listboxId} role="listbox" aria-multiselectable={single ? undefined : true} aria-label={ariaLabel} aria-activedescendant={activeOptionId} tabIndex={0}>
+      <div id={listboxId} role="listbox" aria-multiselectable={multiple || undefined} aria-label={props['aria-label']} aria-activedescendant={activeOptionId} tabIndex={0}>
         {filteredOptions.length === 0 ? (
           <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>
         ) : (
@@ -364,7 +328,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
                 data-highlighted={idx === activeIndex && !opt.disabled ? '' : undefined}
                 className={joinClass(
                   'helmx-select-option',
-                  single ? undefined : 'helmx-select-multi-option',
+                  multiple && 'helmx-select-multi-option',
                   isSelected ? 'selected' : undefined,
                   opt.disabled ? 'is-disabled' : undefined,
                 )}
@@ -380,9 +344,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
                 <span aria-hidden="true" className={joinClass('helmx-checkbox', 'helmx-select-multi-check', isSelected ? 'is-checked' : undefined, opt.disabled ? 'is-disabled' : undefined)}>
                   {isSelected ? <HelmxIcon name="check" size={10} className="helmx-checkbox-icon" /> : null}
                 </span>
-                {opt.icon ? <HelmxIcon name={opt.icon} size={12} className="helmx-select-option-icon" /> : null}
-                <span className="helmx-select-option-label" title={typeof opt.label === 'string' ? opt.label : undefined}>{opt.label}</span>
-                {opt.meta ? <span className="helmx-select-option-meta">{opt.meta}</span> : null}
+                {optionContent(opt)}
               </div>
             )
           })
@@ -390,9 +352,10 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
       </div>
     </div>
   )
+  const contentNode = <FieldContext.Provider value={null}>{viewport}</FieldContext.Provider>
 
   return (
-    <div className={joinClass('helmx-select', single ? undefined : 'helmx-select-multi', size ? `helmx-select-${size}` : undefined, className)} style={style}>
+    <div {...s.wrapper}>
       <Popover open={s.isOpen} onOpenChange={s.handleOpenChange}>
         <PopoverTrigger asChild>
           <button
@@ -404,20 +367,17 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
             onKeyDown={(event) => { if (s.isOpen && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.preventDefault() }}
           >
             {s.prefix}
-            {triggerLabel}
+            {s.triggerLabel}
             {s.chevron}
           </button>
         </PopoverTrigger>
         {inline ? (
-          <div className={joinClass('helmx-select-popover', popoverClassName)} style={{ position: 'relative', marginTop: 4, ...s.layeredPopoverStyle }}>
-            <FieldContext.Provider value={null}>{contentNode}</FieldContext.Provider>
+          <div className={s.popover.className} style={{ position: 'relative', marginTop: 4, ...s.layeredPopoverStyle }}>
+            {contentNode}
           </div>
         ) : (
           <PopoverContent
-            side={s.popperSide}
-            sideOffset={4}
-            avoidCollisions
-            className={joinClass('helmx-select-popover', popoverClassName)}
+            {...s.popover}
             onEscapeKeyDown={(event) => {
               if (isImeComposingEvent(event)) {
                 event.preventDefault()
@@ -430,7 +390,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
               }
             }}
           >
-            <FieldContext.Provider value={null}>{contentNode}</FieldContext.Provider>
+            {contentNode}
           </PopoverContent>
         )}
       </Popover>
@@ -439,14 +399,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
 }
 
 export function Select<T extends string = string>(props: SelectProps<T>) {
-  if (props.multiple === true) return <SearchSelectInner<T> {...props} />
-  if (props.searchable === true) {
-    const { onChange, value, ...rest } = props
-    const selected = value === '' && !props.options.some((option) => option.value === value) ? [] : [value]
-    return <SearchSelectInner<T> {...rest} multiple single value={selected} onValuesChange={([next]) => {
-      if (next !== undefined) onChange({ target: { value: next, name: props.name } })
-    }} />
-  }
+  if (props.multiple === true || props.searchable === true) return <SearchSelectInner {...props} />
   return <SingleSelectInner {...props} />
 }
 

@@ -1,13 +1,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { selectTab } from './helpers/shell-interactions.js'
 import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, NodeInfo, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
-import { UiStateProvider, UiStateScope, UiStateStore, type UiStateStorageLike } from '@helmx/ui'
-import { actClick, actKey, actType, createMemoryStorage, ensureHappyDom, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { UiStateProvider, UiStateScope, type UiStateStore } from '@helmx/ui'
+import { actClick, actKey, actType, createMemoryStorage, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import { parsePositiveIntArray, useCollapsibleGroups, type UseCollapsibleGroupsResult } from '../src/shell/use-collapsible-groups.js'
 import type { SidebarStoreView } from '../src/shell/sidebar-model.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
@@ -26,34 +26,15 @@ const e = React.createElement
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: `Conversation ${id}`, model: 'openai/gpt-5', thinkingLevel: 'off', completionSeq: 0, createdAt: 1_000 + id, updatedAt: 2_000 + id, ...overrides })
 
-const createdMounts: MountedDomRoot[] = []
-const createdAppStores: Array<ReturnType<typeof makeTestStore>> = []
-const createdUiStores: UiStateStore[] = []
-
-const makeUiStore = (local: UiStateStorageLike = createMemoryStorage(), session: UiStateStorageLike = createMemoryStorage()) => {
-  const s = new UiStateStore({ localStorage: local, sessionStorage: session, autoBindUnload: false })
-  createdUiStores.push(s)
-  return s
-}
-const makeAppStore = (overrides: TestStoreOverrides = {}) => {
-  const s = makeTestStore({ locale: 'en', ...overrides })
-  createdAppStores.push(s)
-  return s
-}
-const mountTracked = async (el: React.ReactElement) => {
-  const r = await mountDomRoot(el)
-  createdMounts.push(r)
-  return r
-}
-const wrapHosted = (appStore: ReturnType<typeof makeTestStore>, uiStore: UiStateStore, child: React.ReactElement) =>
-  e(HostStoreProviders, { value: appStore }, e(UiStateProvider, { store: uiStore }, child))
-
-function cleanup(): void {
-  while (createdMounts.length > 0) createdMounts.pop()!.unmount()
-  while (createdAppStores.length > 0) createdAppStores.pop()!.dispose()
-  while (createdUiStores.length > 0) createdUiStores.pop()!.dispose()
+const { createPersistenceHarness } = await import('./helpers/shell-root.js')
+const { mountTracked, makeAppStore, makeUiStore, cleanup } = createPersistenceHarness()
+afterEach(() => {
+  cleanup()
   resetHappyDom()
-}
+})
+
+const wrapHosted = (appStore: ReturnType<typeof makeAppStore>, uiStore: UiStateStore, child: React.ReactElement) =>
+  e(HostStoreProviders, { value: appStore }, e(UiStateProvider, { store: uiStore }, child))
 
 const activeTabText = (host: HTMLElement) =>
   host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent ?? ''
@@ -62,11 +43,7 @@ const searchInputValue = (host: HTMLElement) => host.querySelector<HTMLInputElem
 async function selectPillAndSearch(host: HTMLElement, pillLabel: string, query: string): Promise<void> {
   const tab = [...host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((t) => t.textContent?.includes(pillLabel))!
   assert.ok(tab !== undefined, `${pillLabel} tab exists`)
-  await act(async () => {
-    tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
-    tab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
-    tab.click()
-  })
+  await selectTab(tab)
   assert.equal(tab.getAttribute('aria-selected'), 'true')
   const input = host.querySelector<HTMLInputElement>('input[type="text"]')!
   assert.ok(input !== null)
@@ -74,29 +51,41 @@ async function selectPillAndSearch(host: HTMLElement, pillLabel: string, query: 
   assert.equal(input.value, query)
 }
 
-async function assertCenterPersistence(render: (uiStore: UiStateStore, isSplit: boolean) => React.ReactElement, pillLabel: string, query: string): Promise<void> {
+type CenterView = {
+  render: (ui: UiStateStore, isSplit: boolean) => React.ReactElement
+  query: string
+  pill?: string
+}
+
+async function assertCenterPersistence(primary: CenterView, secondary?: CenterView) {
   const local = createMemoryStorage(), session = createMemoryStorage()
-  const uiStore1 = makeUiStore(local, session)
-  const m1 = await mountTracked(render(uiStore1, false))
-  await selectPillAndSearch(m1.host, pillLabel, query)
-  m1.unmount()
+  const initial = makeUiStore(local, session)
+  const views = secondary ? [primary, secondary] : [primary]
+  for (const { render, pill, query } of views) {
+    const view = await mountTracked(render(initial, false))
+    if (pill) await selectPillAndSearch(view.host, pill, query)
+    else await actType(view.host.querySelector<HTMLInputElement>('input[type="text"]')!, query)
+    view.unmount()
+  }
 
-  const mSplit = await mountTracked(render(uiStore1, true))
-  assert.ok(activeTabText(mSplit.host).includes('All') && searchInputValue(mSplit.host) === '')
-  mSplit.unmount()
+  const split = await mountTracked(primary.render(initial, true))
+  assert.ok(activeTabText(split.host).includes('All') && searchInputValue(split.host) === '')
+  split.unmount()
 
-  const mRefresh = await mountTracked(render(makeUiStore(local, session), false))
-  assert.ok(activeTabText(mRefresh.host).includes(pillLabel) && searchInputValue(mRefresh.host) === query)
-  mRefresh.unmount()
-
-  const mCold = await mountTracked(render(makeUiStore(local, createMemoryStorage()), false))
-  assert.ok(activeTabText(mCold.host).includes(pillLabel) && searchInputValue(mCold.host) === '')
-  mCold.unmount()
+  for (const cold of [false, true]) {
+    const ui = makeUiStore(local, cold ? createMemoryStorage() : session)
+    for (const { render, pill, query } of views) {
+      // The templates tab only participates in the session query check.
+      if (cold && !pill) continue
+      const view = await mountTracked(render(ui, false))
+      if (pill) assert.ok(activeTabText(view.host).includes(pill))
+      assert.equal(searchInputValue(view.host), cold ? '' : query)
+      view.unmount()
+    }
+  }
 }
 
 describe('Sidebar & Overview collapse and tree expansion persistence', () => {
-  afterEach(cleanup)
-
   test('parsePositiveIntArray & useCollapsibleGroups persistence vs local-only behavior', async () => {
     assert.deepEqual(parsePositiveIntArray([1, 2, 1, 5]), [1, 2, 5])
     assert.deepEqual(parsePositiveIntArray([]), [])
@@ -209,40 +198,17 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
 })
 
 describe('Five Settings Centers filter (local) and search (session) persistence', () => {
-  afterEach(cleanup)
-
   test('ProfileCenter persists category tab, profile & template queries, isolates split, and rejects corrupted storage', async () => {
-    const local = createMemoryStorage(), session = createMemoryStorage()
     const profiles: Profile[] = [{ id: 'sys-agent', name: 'System Agent', isSystem: true }, { id: 'custom-agent', name: 'Custom Builder' }]
     const templates = [{ id: 'tpl-1', label: 'Bug Report', prompt: 'Describe bug' }, { id: 'tpl-2', label: 'Release Notes', prompt: 'Write changelog' }]
     const appStore = makeAppStore({ profiles, templates, primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'profiles' } })
     const tplStore = makeAppStore({ profiles, templates, primaryTarget: { kind: 'profiles', tab: 'templates' } })
     const render = (uiStore: UiStateStore, isSplit = false, store = appStore) => wrapHosted(store, uiStore, e(ProfileCenter, { isSplit, inlineDialog: true }))
 
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(render(uiStore1, false))
-    await selectPillAndSearch(m1.host, 'Custom', 'Builder')
-    m1.unmount()
-
-    const mTpl = await mountTracked(render(uiStore1, false, tplStore))
-    await actType(mTpl.host.querySelector<HTMLInputElement>('input[type="text"]')!, 'Changelog')
-    mTpl.unmount()
-
-    const mSplit = await mountTracked(render(uiStore1, true))
-    assert.ok(activeTabText(mSplit.host).includes('All') && searchInputValue(mSplit.host) === '')
-    mSplit.unmount()
-
-    const uiRefresh = makeUiStore(local, session)
-    const mRef = await mountTracked(render(uiRefresh, false))
-    assert.ok(activeTabText(mRef.host).includes('Custom') && searchInputValue(mRef.host) === 'Builder')
-    mRef.unmount()
-    const mTplRef = await mountTracked(render(uiRefresh, false, tplStore))
-    assert.equal(searchInputValue(mTplRef.host), 'Changelog')
-    mTplRef.unmount()
-
-    const mCold = await mountTracked(render(makeUiStore(local, createMemoryStorage()), false))
-    assert.ok(activeTabText(mCold.host).includes('Custom') && searchInputValue(mCold.host) === '')
-    mCold.unmount()
+    await assertCenterPersistence(
+      { render, pill: 'Custom', query: 'Builder' },
+      { render: ui => render(ui, false, tplStore), query: 'Changelog' },
+    )
 
     const badLocal = createMemoryStorage()
     makeUiStore(badLocal, createMemoryStorage()).set({ owner: 'host', key: 'profiles-category-tab', scopeKey: 'primary' }, 'invalid-tab', { tier: 'local' })
@@ -284,22 +250,21 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
   test('ModelCenter, SkillCenter, and NodeCenter persist filter pills (local) and query (session) with split isolation', async () => {
     const modelStore = makeAppStore({ primaryTarget: { kind: 'models' }, rightTarget: { kind: 'models' } })
     const providers = [{ id: 'openai', name: 'OpenAI', configured: true, modelsCount: 2 }, { id: 'anthropic', name: 'Anthropic', configured: false, modelsCount: 0 }]
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(modelStore, ui, e(ModelCenter, { isSplit, inlineDialog: true, providers })), 'Configured', 'OpenAI')
+    await assertCenterPersistence({ render: (ui, isSplit) => wrapHosted(modelStore, ui, e(ModelCenter, { isSplit, inlineDialog: true, providers })), pill: 'Configured', query: 'OpenAI' })
 
     const skills: SkillSummary[] = [
       { id: 'builtin-skill', name: 'Builtin Skill', description: 'Built-in helper', source: 'data', references: [] },
       { id: 'core-skill', name: 'Core Skill', description: 'Core tool', managedByPlugin: 'core:conversation', references: [] },
     ]
     const skillStore = makeAppStore({ skills, primaryTarget: { kind: 'skills' }, rightTarget: { kind: 'skills' } })
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDialog: true, kitsTransport: { listKits: async () => ({ kits: [] }) } })), 'Built-in', 'helper')
+    await assertCenterPersistence({ render: (ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDialog: true, kitsTransport: { listKits: async () => ({ kits: [] }) } })), pill: 'Built-in', query: 'helper' })
 
     const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: false }]
     const nodeStore = makeAppStore({ nodes, primaryTarget: { kind: 'nodes' }, rightTarget: { kind: 'nodes' } })
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(nodeStore, ui, e(NodeCenter, { isSplit, inlineDialog: true })), 'Remote', 'gpu')
+    await assertCenterPersistence({ render: (ui, isSplit) => wrapHosted(nodeStore, ui, e(NodeCenter, { isSplit, inlineDialog: true })), pill: 'Remote', query: 'gpu' })
   })
 
   test('PluginCenter persists statusFilter & coreFilter (local) and query & coreQuery (session) with primary/split isolation', async () => {
-    const local = createMemoryStorage(), session = createMemoryStorage()
     const plugins: PluginSummary[] = [
       { id: 'builtin:notes', name: 'Notes', enabled: true, status: 'active', hooks: [], actions: [], tools: [] },
       { id: 'builtin:demo', name: 'Demo', enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] },
@@ -308,29 +273,9 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     const cStore = makeAppStore({ plugins, primaryTarget: { kind: 'plugins', tab: 'core' }, rightTarget: { kind: 'plugins', tab: 'core' } })
     const render = (uiStore: UiStateStore, store = pStore, isSplit = false) => wrapHosted(store, uiStore, e(PluginCenter, { isSplit, inlineDialog: true }))
 
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(render(uiStore1, pStore))
-    await selectPillAndSearch(m1.host, 'Disabled', 'Demo')
-    m1.unmount()
-    const mCore = await mountTracked(render(uiStore1, cStore))
-    await selectPillAndSearch(mCore.host, 'Managed skills', 'core-search')
-    mCore.unmount()
-
-    const mSplit = await mountTracked(render(uiStore1, pStore, true))
-    assert.ok(activeTabText(mSplit.host).includes('All') && searchInputValue(mSplit.host) === '')
-    mSplit.unmount()
-
-    const uiRef = makeUiStore(local, session)
-    for (const [store, pill, q] of [[pStore, 'Disabled', 'Demo'], [cStore, 'Managed skills', 'core-search']] as const) {
-      const m = await mountTracked(render(uiRef, store))
-      assert.ok(activeTabText(m.host).includes(pill) && searchInputValue(m.host) === q)
-      m.unmount()
-    }
-    const uiCold = makeUiStore(local, createMemoryStorage())
-    for (const [store, pill] of [[pStore, 'Disabled'], [cStore, 'Managed skills']] as const) {
-      const m = await mountTracked(render(uiCold, store))
-      assert.ok(activeTabText(m.host).includes(pill) && searchInputValue(m.host) === '')
-      m.unmount()
-    }
+    await assertCenterPersistence(
+      { render: (ui, split) => render(ui, pStore, split), pill: 'Disabled', query: 'Demo' },
+      { render: ui => render(ui, cStore), pill: 'Managed skills', query: 'core-search' },
+    )
   })
 })

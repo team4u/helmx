@@ -180,28 +180,16 @@ export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefi
   if (!obj) return undefined
   const kind = asFileKind(obj.kind)
   if (!kind) return undefined
-  const filePath = asNonEmptyRaw(obj.filePath)
-  if (filePath === undefined) return undefined
-  if (kind === 'unchanged' || kind === 'absent') return { kind, filePath }
-  if (kind === 'special_file') {
-    const fileKind = asNonEmpty(obj.fileKind)
-    return fileKind === undefined ? undefined : { kind, filePath, fileKind }
-  }
-  const status = asFileStatus(obj.status)
-  if (status === undefined) return undefined
-  const oldPath = asNonEmptyRaw(obj.oldPath)
-  const common = { filePath, status, ...(oldPath !== undefined ? { oldPath } : {}) }
-  if (kind === 'binary') {
-    const size = asInt(obj.size)
-    return { kind, ...common, ...(size !== undefined ? { size } : {}) }
-  }
-  const counts = { additions: asInt, deletions: asInt }
-  if (kind === 'too_large') {
-    const fields = decodeRecord(obj, { reason: asLimitReason, ...counts }, { size: asInt })
-    return fields && { kind, ...common, ...fields }
-  }
-  const fields = decodeRecord(obj, { ...counts, hunks: parseHunks })
-  return fields && { kind, ...common, ...fields }
+  const path = { filePath: asNonEmptyRaw }
+  if (kind === 'unchanged' || kind === 'absent') return decodeRecord(obj, { kind: () => kind, ...path })
+  if (kind === 'special_file') return decodeRecord(obj, { kind: () => kind, ...path, fileKind: asNonEmpty })
+
+  const tracked = { ...path, status: asFileStatus }
+  const optional = { oldPath: asNonEmptyRaw, size: asInt }
+  if (kind === 'binary') return decodeRecord(obj, { kind: () => kind, ...tracked }, optional)
+  const counts = { ...tracked, additions: asInt, deletions: asInt }
+  if (kind === 'too_large') return decodeRecord(obj, { kind: () => kind, ...counts, reason: asLimitReason }, optional)
+  return decodeRecord(obj, { kind: () => kind, ...counts, hunks: parseHunks }, { oldPath: asNonEmptyRaw })
 }
 
 export function buildChangesScreenTarget(params: { wt?: string; conv?: number; term?: string; scope?: string; commit?: string; base?: string; file?: string }): string {

@@ -7,9 +7,9 @@ import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
-import { fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
+import { withResource, fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
-import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
@@ -442,13 +442,12 @@ describe('real PluginHost integration', () => {
       tags: { type: 'array', items: { type: 'string' }, default: ['default-tag'] },
       channels: { type: 'array', items: { type: 'string', enum: ['cron', 'webhook', 'manual'] }, minItems: 1 },
     } }
-    const registerBoth = async (k: Awaited<ReturnType<typeof openRuntime>>) => {
+    const registerBoth = async (k: TestRuntime) => {
       await k.plugins.register({ id: 'test:cfg', definePlugin(ctx) { ctx.configSchema(secretSchema) } })
       await k.plugins.register({ id: 'test:enum-arr', definePlugin(ctx) { ctx.configSchema(enumSchema) } })
     }
 
-    const k1 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (k1) => {
       await registerBoth(k1)
       await k1.plugins.setConfig('test:cfg', { apiKey: 'sk-secret-123' })
       assert.deepEqual(k1.plugins.getConfig('test:cfg'), { apiKey: 'sk-secret-123', retries: 3 })
@@ -471,9 +470,7 @@ describe('real PluginHost integration', () => {
       assert.deepEqual(k1.plugins.getConfig('test:enum-arr')['tags'], ['default-tag'])
       assert.equal(k1.plugins.getConfigSources('test:enum-arr')['tags'], 'default')
       assert.equal(k1.plugins.getConfigSources('test:enum-arr')['channels'], 'configured')
-    } finally {
-      await k1.close()
-    }
+    })
 
     const k2 = await openTestRuntime(t, { dir })
     await registerBoth(k2)

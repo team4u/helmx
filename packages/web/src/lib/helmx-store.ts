@@ -68,6 +68,7 @@ import {
   deriveNextLivePatch,
   deriveNextNavPatch,
   deriveNextPrefsPatch,
+  emptyCatalog,
   EMPTY_PENDING_ASKS,
   type HelmxZustandState,
   type HelmxZustandStore,
@@ -152,7 +153,7 @@ export class HelmxExternalStore {
 
   readonly requestActions: StoreRequestActions
   readonly navActions: StoreNavActions
-  readonly actions: HelmxStoreActions
+  readonly actions
 
   constructor(
     bootLocation: WorkspaceLocationState,
@@ -329,7 +330,6 @@ export class HelmxExternalStore {
   getPlugins = (): PluginSummary[] => this.getStateInternal().live.plugins
   getGroupedUi = (): GroupedUiSpecs => this.getStateInternal().groupedUi
   getPluginsSnapshot = (): UsePluginsResult => this.getStateInternal().pluginsSnapshot
-  getPluginDocsMap = (): Record<string, unknown> => this.getStateInternal().live.pluginDocs
   getLoadErrorsMap = (): Record<string, string> => this.getStateInternal().loadErrors
   getNavSlice = (): NavSlice => this.getStateInternal().nav
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.getStateInternal().workspaceTabs
@@ -636,10 +636,7 @@ export class HelmxExternalStore {
       this.setConversationArtifacts({})
       this.setLoadErrors({})
       this.setNotices([])
-      this.patchCatalog({
-        profilesLoaded: false, assetsLoaded: false, profiles: [], models: [], modelDefaults: {},
-        providers: [], credentials: [], skills: [], actions: [], pluginConfigCatalog: [], templates: [],
-      })
+      this.patchCatalog(emptyCatalog())
       this.workspaceTabs.resetOnLogoutState()
     })
   }

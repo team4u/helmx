@@ -1,5 +1,5 @@
 /**
- * Pure unit tests for `template-slots-model.ts` & `prompt-templates-model.ts`.
+ * Pure unit tests for protocol template slots & `prompt-templates-model.ts`.
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
@@ -13,7 +13,7 @@ import {
   parsePromptTemplate,
   renderTemplateText,
   updateTemplateSessionValue,
-} from '../src/conversation/template-slots-model.js'
+} from '@helmx/protocol/browser'
 import { formatTemplateModelBadge, mergePromptTemplates, presetOfTemplate, selectEmptyPinnedStarters } from '../src/conversation/prompt-templates-model.js'
 import { detectCompletionToken } from '../src/conversation/composer-completion-model.js'
 import { buildSlashMenuItems, removeTokenBeforeCaret } from '../src/lib/commands-model.js'

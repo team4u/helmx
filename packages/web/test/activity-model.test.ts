@@ -4,8 +4,9 @@
  * `workspace-tabs-model.ts`, and `activity-model.ts`.
  */
 import assert from 'node:assert/strict'
+import { shellProfiles } from './helpers/shell-catalog.js'
 import { describe, test } from 'vitest'
-import type { Profile, ScreenSpec } from '@helmx/protocol/browser'
+import type { ScreenSpec } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { QualifiedUiSpec, ResolvedTarget } from '../src/lib/types.js'
 import {
@@ -39,10 +40,7 @@ import { makeConversation, makePlugin } from './helpers/fixtures.js'
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 const EMPTY_BG: ConversationBackgroundIndex = new Map()
-const PROFILES: Profile[] = [
-  { id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-  { id: 'coder', name: 'Coder', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
-]
+const PROFILES = shellProfiles()
 
 const TERMINAL_SCREEN: QualifiedUiSpec<ScreenSpec> = {
   pluginId: 'builtin:terminal',

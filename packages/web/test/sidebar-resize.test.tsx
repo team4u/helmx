@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { UiStateStore } from '@helmx/ui'
 import type { PluginUiContribution } from '@helmx/protocol/browser'
 import type { SidebarProps } from '../src/shell/Sidebar.js'
 import {
@@ -11,11 +10,10 @@ import {
   SIDEBAR_WIDTH_STATE_KEY, SIDEBAR_WIDTH_STEP, clampSidebarWidth, computeSidebarMaxWidth,
   parsePersistedSidebarWidth, resolveSidebarResizeActive,
 } from '../src/shell/sidebar-width-model.js'
-import { actKey, ensureHappyDom, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actKey, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
-import { clearWindowUiStateStorage, createMemoryUiStateStorage, type TestStoreOverrides } from './helpers/store.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { clearWindowUiStateStorage, createMemoryUiStateStorage } from './helpers/store.js'
+import { snapshotStream } from './helpers/shell-api.js'
 
 ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -24,32 +22,18 @@ const { App } = await import('../src/App.js')
 
 const SidebarComp: React.ComponentType<SidebarProps> = Sidebar
 const e = React.createElement
-const encoder = new TextEncoder()
 
-const createdMounts: MountedDomRoot[] = []
-const createdStores: Array<ReturnType<typeof makeTestStore>> = []
-const createdUiStores: UiStateStore[] = []
+const { createPersistenceHarness } = await import('./helpers/shell-root.js')
+const { makeUiStore, makeAppStore: makeStore, mountTracked, cleanup } = createPersistenceHarness()
 let savedInnerWidthDesc: PropertyDescriptor | undefined
 
 function setViewportWidth(width: number): void {
   if (savedInnerWidthDesc === undefined) savedInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth')
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
 }
-const makeStore = (overrides: TestStoreOverrides = {}) => { const s = makeTestStore({ locale: 'en', ...overrides }); createdStores.push(s); return s }
-const makeUiStore = (local = createMemoryUiStateStorage(), session = createMemoryUiStateStorage()) => { const u = new UiStateStore({ localStorage: local, sessionStorage: session, autoBindUnload: false }); createdUiStores.push(u); return u }
-const mountTracked = async (el: React.ReactElement) => { const r = await mountDomRoot(el); createdMounts.push(r); return r }
 const dispatchPointer = (el: HTMLElement, type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel', init: { clientX: number; button?: number; pointerId?: number }) =>
   el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: init.button ?? 0, pointerId: init.pointerId ?? 1, clientX: init.clientX }))
 const widthOf = (el: HTMLElement) => el.style.getPropertyValue('--helmx-sidebar-width')
-
-function cleanup(): void {
-  while (createdMounts.length > 0) createdMounts.pop()!.unmount()
-  while (createdStores.length > 0) createdStores.pop()!.dispose()
-  while (createdUiStores.length > 0) createdUiStores.pop()!.dispose()
-  if (savedInnerWidthDesc !== undefined) { Object.defineProperty(window, 'innerWidth', savedInnerWidthDesc); savedInnerWidthDesc = undefined }
-  clearWindowUiStateStorage()
-  resetHappyDom()
-}
 
 describe('sidebar-width-model pure helpers', () => {
   test('computeSidebarMaxWidth, clampSidebarWidth, parsePersistedSidebarWidth, and resolveSidebarResizeActive', () => {
@@ -76,7 +60,15 @@ describe('sidebar-width-model pure helpers', () => {
 })
 
 describe('Sidebar resizable width interactions and boundaries', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    if (savedInnerWidthDesc !== undefined) {
+      Object.defineProperty(window, 'innerWidth', savedInnerWidthDesc)
+      savedInnerWidthDesc = undefined
+    }
+    clearWindowUiStateStorage()
+    resetHappyDom()
+  })
 
   test('pointer drag, non-primary button guard, double-click reset, and keyboard controls with zh-CN copy', async () => {
     setViewportWidth(1280)
@@ -179,7 +171,7 @@ describe('Sidebar resizable width interactions and boundaries', () => {
 
     const fetchStub = stubFetchJson([
       { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
-      { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(hangingEventStream((send) => { send(encoder.encode(makeSnapshotFrame({ bootId: 'test', seq: 1 }))) }, { signal }), { status: 200 }) },
+      { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(snapshotStream({ bootId: 'test', seq: 1 }, { signal }), { status: 200 }) },
       { match: '/api/profiles', respond: [{ id: 'assistant', name: 'Assistant' }] },
     ], { fallback: [] })
     t.onTestFinished(() => fetchStub.restore())

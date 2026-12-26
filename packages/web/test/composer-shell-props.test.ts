@@ -4,8 +4,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
-import { COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
+import { createElement as e, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createTemplateSession, type TemplateSessionState, COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
 import { insertTriggerSymbol, type QualifiedCommand } from '../src/lib/commands-model.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication } from '../src/conversation/composer-model.js'
 import {
@@ -19,15 +19,12 @@ import {
   type ComposerTemplateHandleLike,
   type UseComposerCompletionsResult,
 } from '../src/conversation/composer-shell-props.js'
-import { createTemplateSession, type TemplateSessionState } from '../src/conversation/template-slots-model.js'
 import type { UseComposerAttachmentsResult } from '../src/conversation/use-composer-attachments.js'
-import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
-ensureHappyDom()
-const e = React.createElement
 afterEach(() => resetHappyDom())
 
 const noop = (): void => {}
@@ -133,7 +130,7 @@ test('useComposerShellWiring: plusMenu dedupe, IME Enter guard, and active vs st
   const fakeKey = (init: Record<string, unknown>) => ({
     key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, defaultPrevented: false,
     preventDefault: noop, stopPropagation: noop, nativeEvent: { defaultPrevented: false, isComposing: false, keyCode: 13 }, ...init,
-  }) as unknown as React.KeyboardEvent<HTMLTextAreaElement>
+  }) as unknown as ReactKeyboardEvent<HTMLTextAreaElement>
 
   try {
     await withStoreRoot(store, e(Probe, { props: baseInput() }), async ({ rerender }) => {

@@ -6,9 +6,8 @@ import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
-import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import { createTempDir, fauxToolMsg, openMinimalRuntime } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "adapter regression" }\n`
@@ -33,15 +32,9 @@ function makeExternalHost(resumeReportsGate = true) {
 }
 
 describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
-  const open = (t: TestContext, host: WorkflowServiceHost) => {
-    const svc = new WorkflowService({ dataDir: createTempDir(t, 'wf-adapter-'), host, kv: createMemoryKvStore() })
-    t.onTestFinished(() => svc.close().catch(() => {}))
-    return svc
-  }
-
   it('首调无 cwd 注入，resume 携 schema+gate 且省略 agentType/cwd/isolation/model', async (t) => {
     const host = makeExternalHost(true)
-    const svc = open(t, host)
+    const svc = openTestService(t, { host })
     const script = `${META('adapter-params')}const a = await agent("第一阶段", { label: "a" })\nconst b = await agent("续接并验收", { resume: "a", schema: ${JSON.stringify(SCHEMA)}, gate: "pnpm test" })\nreturn [a, b]`
     const started = await svc.run({ script, conversationId: 1 })
     assert.deepEqual(await svc.wait(started.id), ['first done', { answer: 42 }])
@@ -62,7 +55,7 @@ describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
 
   it('外部 resume 不回报 gate 显式 gate_result_missing；Profile 外部路由不注入 cwd', async (t) => {
     const host = makeExternalHost(false)
-    const svc = open(t, host)
+    const svc = openTestService(t, { host })
     const r1 = await svc.run({
       script: `${META('adapter-gate-missing')}const a = await agent("第一阶段", { label: "a" })\nconst b = await agent("续接不回报", { resume: "a", gate: "pnpm test" })\nreturn [a, b]`,
       conversationId: 1,
@@ -75,12 +68,11 @@ describe('WorkflowService 生产适配：spawn/resume 端口参数面', () => {
     assert.equal(host.gateFallbackRuns, 0)
 
     const host2 = makeExternalHost(false)
-    const svc2 = open(t, host2)
-    const r2 = await svc2.run({
+    const svc2 = openTestService(t, { host: host2 })
+    await runAndWait(svc2, {
       script: `${META('adapter-herdr-route')}return await agent("herdr 路由", { agentType: "herdr:agy", label: "h" })`,
       conversationId: 1,
     })
-    await svc2.wait(r2.id)
     assert.equal(host2.spawns.length, 1)
     assert.equal(host2.spawns[0]!.request.agentType, 'herdr:agy')
     assert.ok(!('cwd' in host2.spawns[0]!.request))
@@ -93,8 +85,8 @@ async function openReal(t: TestContext, prefix: string, onChildId?: (id: number)
   const origRunGate = kernel.agentSpawn.runGate.bind(kernel.agentSpawn)
   let gateFallbackRuns = 0
   ;(kernel.agentSpawn as unknown as { runGate: typeof kernel.agentSpawn.runGate }).runGate = (c, o) => { gateFallbackRuns++; return origRunGate(c, o) }
-  const svc = new WorkflowService({
-    dataDir: dir, kv: createMemoryKvStore(),
+  const svc = openTestService(t, {
+    dataDir: dir,
     host: {
       spawnAgent: (req) => kernel.agentSpawn.spawnAgent({ ...req, onResolved: (i) => { if (i.conversationId !== undefined) onChildId?.(i.conversationId); req.onResolved?.(i) } }),
       invokeAction: (p, a, inp, ctx) => kernel.plugins.invokeAction(p, a, inp, ctx),
@@ -105,7 +97,6 @@ async function openReal(t: TestContext, prefix: string, onChildId?: (id: number)
       runGate: (c, ctx) => kernel.agentSpawn.runGate(c, ctx),
     },
   })
-  t.onTestFinished(() => svc.close().catch(() => {}))
   await svc.init()
   return { dir, kernel, faux, svc, get gateFallbackRuns() { return gateFallbackRuns } }
 }

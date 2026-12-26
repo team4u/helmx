@@ -3,7 +3,7 @@
  * two-phase safe StartupRecovery (prepare -> init -> reconcile), and settlement outbox flushing.
  */
 import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
-import { isWorkflowNonResumableCode, type WorkflowSkillRef } from '../../contracts.js'
+import { isWorkflowNonResumableCode } from '../../contracts.js'
 import {
   journalCoordKey,
   readJournal,
@@ -18,6 +18,7 @@ import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_PROCESS
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { childIdsOfHeader, compactObj, progressOf, subagentExecutionOf } from './run-repository.js'
+import type { ResolvedWorkflowScriptSource } from './script-source.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
@@ -62,77 +63,20 @@ export interface InspectResumabilityOptions {
   hasExplicitScriptOverride?: boolean
 }
 
+export interface RecoveryJournal extends JournalReadResult {
+  historyBytes: number
+  historyRows: number
+  historyFiles: number
+  nextLocalSeq: number
+}
+
 export type RunResumabilityVerdict =
-  | {
-      resumable: true
-      kind: 'workflow'
-      script?: string
-      scriptPath?: string
-      savedName?: string
-      skillSource?: WorkflowSkillRef
-      journal: JournalReadResult
-      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
-    }
+  | (Partial<ResolvedWorkflowScriptSource> & { resumable: true; kind: 'workflow'; journal: RecoveryJournal })
   | { resumable: true; kind: 'subagent'; spec: PersistedSubagentSpec; resumeRef?: string }
   | { resumable: false; code: string; reason: string; journal?: JournalReadResult }
 
 const notResumable = (code: string, reason: string, journal?: JournalReadResult): RunResumabilityVerdict =>
   compactObj({ resumable: false as const, code, reason, journal })
-
-function resolvePersistedScript(
-  header: DslWorkflowRunHeader,
-  detail: RunDetail,
-  ctx: ResumabilityContext,
-): { ok: true; script: string; scriptPath?: string; savedName?: string; skillSource?: WorkflowSkillRef } | { ok: false } {
-  const metaFields = compactObj({ scriptPath: header.scriptPath, savedName: header.savedName, skillSource: header.skillSource })
-  if (detail.script !== undefined) return { ok: true, script: detail.script, ...metaFields }
-  if (header.scriptPath !== undefined) {
-    if (ctx.readScriptFile === undefined) return { ok: true, script: '', ...metaFields }
-    try {
-      return { ok: true, script: ctx.readScriptFile(header.scriptPath), ...metaFields }
-    } catch {
-      return { ok: false }
-    }
-  }
-  return { ok: false }
-}
-
-function inspectJournalHealth(
-  runId: string,
-  journalPath: string,
-  maxBytes: number,
-  maxRows: number,
-): { ok: true; journal: JournalReadResult } | { ok: false; code: string; reason: string; journal: JournalReadResult } {
-  const journal = readJournal(journalPath, maxBytes, maxRows)
-  if (journal.missing === true) {
-    return {
-      ok: false,
-      code: 'journal_read_failed',
-      reason: `[journal_read_failed] 工作流 ${runId} 账本文件缺失（ENOENT）：${journalPath}，拒绝空账本盲重跑`,
-      journal,
-    }
-  }
-  if (journal.readFailed !== undefined) {
-    return {
-      ok: false,
-      code: 'journal_read_failed',
-      reason: `[journal_read_failed] 工作流 ${runId} 账本不可读（${journal.readFailed.code}）：${journal.readFailed.message}`,
-      journal,
-    }
-  }
-  if (journal.actionUncertain) {
-    const why = journal.failedActions > 0 ? '存在失败（ok:false）的动作终态行' : '账本存在已开始但未确认完成或无法判定的动作调用'
-    return {
-      ok: false,
-      code: 'workflow_action_uncertain',
-      reason:
-        `[workflow_action_uncertain] 工作流 ${runId} 的${why}（failedActions=${journal.failedActions}），无法安全恢复；` +
-        '请人工确认该动作副作用后，从其 journal 中移除对应 action 行或放弃 resume',
-      journal,
-    }
-  }
-  return { ok: true, journal }
-}
 
 type TerminalJournalEntry = Extract<WorkflowJournalEntry, { type: 'agent' | 'action' | 'sleep' }>
 
@@ -152,7 +96,7 @@ function isAncestorDiverged(scopePath: string, divergedAtByScope: ReadonlyMap<st
 function mergeInheritedJournalEntries(
   currentEntries: readonly WorkflowJournalEntry[],
   priorEntries: readonly WorkflowJournalEntry[],
-): { entries: WorkflowJournalEntry[]; inheritedEntries: ReadonlySet<WorkflowJournalEntry> } {
+): WorkflowJournalEntry[] {
   const priorByCoord = new Map<string, TerminalJournalEntry>()
   for (const entry of priorEntries) {
     if (entry.type === 'agent' || entry.type === 'action' || entry.type === 'sleep') priorByCoord.set(entryCoordKey(entry), entry)
@@ -175,38 +119,45 @@ function mergeInheritedJournalEntries(
       divergedAtByScope.set(ce.scopePath, ce.scopeCallIndex)
     }
   }
-  const inheritedEntries = new Set<WorkflowJournalEntry>()
   const merged: WorkflowJournalEntry[] = [...currentEntries]
   for (const [coord, pe] of priorByCoord) {
     if (currentCoords.has(coord) || pe.scopeCallIndex >= (divergedAtByScope.get(pe.scopePath) ?? Infinity) || isAncestorDiverged(pe.scopePath, divergedAtByScope)) {
       continue
     }
-    inheritedEntries.add(pe)
     merged.push(pe)
   }
-  return { entries: merged, inheritedEntries }
+  return merged
 }
 
-function resolveMergedWorkflowJournal(
+function workflowResumableVerdict(
   header: DslWorkflowRunHeader,
+  source: Partial<ResolvedWorkflowScriptSource>,
   ctx: ResumabilityContext,
-):
-  | { ok: true; journal: JournalReadResult; inheritedEntries: ReadonlySet<WorkflowJournalEntry> }
-  | { ok: false; code: string; reason: string; journal: JournalReadResult } {
+): RunResumabilityVerdict {
   const chain: JournalReadResult[] = []
   const visited = new Set<string>()
   let historyBytes = 0
   let historyRows = 0
+  let ioErrors = 0
   let current = header
   for (;;) {
-    const health = inspectJournalHealth(current.id, current.journalPath, MAX_JOURNAL_BYTES - historyBytes, MAX_JOURNAL_ROWS - historyRows)
-    if (!health.ok) return health
-    chain.push(health.journal)
-    historyBytes += health.journal.bytes
-    historyRows += health.journal.rows
+    const journal = readJournal(current.journalPath, MAX_JOURNAL_BYTES - historyBytes, MAX_JOURNAL_ROWS - historyRows)
+    const reject = (reason: string, id = header.id) =>
+      notResumable('journal_read_failed', `[journal_read_failed] 工作流 ${id} ${reason}`, journal)
+    if (journal.missing) return reject(`账本文件缺失（ENOENT）：${current.journalPath}，拒绝空账本盲重跑`, current.id)
+    if (journal.readFailed) return reject(`账本不可读（${journal.readFailed.code}）：${journal.readFailed.message}`, current.id)
+    if (journal.actionUncertain) {
+      const why = journal.failedActions > 0 ? '存在失败（ok:false）的动作终态行' : '账本存在已开始但未确认完成或无法判定的动作调用'
+      return notResumable('workflow_action_uncertain',
+        `[workflow_action_uncertain] 工作流 ${current.id} 的${why}（failedActions=${journal.failedActions}），无法安全恢复；` +
+        '请人工确认该动作副作用后，从其 journal 中移除对应 action 行或放弃 resume', journal)
+    }
+    chain.push(journal)
+    historyBytes += journal.bytes
+    historyRows += journal.rows
+    ioErrors += journal.ioErrors
     visited.add(current.id)
     if (current.replayedFrom === undefined || ctx.getHeader === undefined) break
-    const reject = (reason: string) => ({ ok: false as const, code: 'journal_read_failed', reason: `[journal_read_failed] 工作流 ${header.id} ${reason}`, journal: health.journal })
     if (visited.has(current.replayedFrom)) return reject(`的 replayedFrom 链存在循环（${current.replayedFrom}）`)
     if (chain.length >= MAX_JOURNAL_ANCESTORS) return reject(`的回放链超过 ${MAX_JOURNAL_ANCESTORS} 份账本`)
     const prior = ctx.getHeader(current.replayedFrom)
@@ -214,37 +165,19 @@ function resolveMergedWorkflowJournal(
     current = prior
   }
 
-  let inheritedEntries: ReadonlySet<WorkflowJournalEntry> = new Set()
-  let entries: WorkflowJournalEntry[] = []
-  let ioErrors = 0
+  // readJournal sorts by sequence. Ancestor rows must never advance the leaf writer.
+  const leaf = chain[0]!
+  const nextLocalSeq = (leaf.entries.at(-1)?.seq ?? -1) + 1
+  let entries = chain.pop()!.entries
   while (chain.length > 0) {
-    const journal = chain.pop()!
-    ioErrors += journal.ioErrors
-    if (entries.length === 0) entries = journal.entries
-    else ({ entries, inheritedEntries } = mergeInheritedJournalEntries(journal.entries, entries))
-    if (chain.length === 0) {
-      return { ok: true, journal: { ...journal, entries, ioErrors, historyBytes, historyRows, historyFiles: visited.size }, inheritedEntries }
-    }
+    const currentEntries = chain.pop()!.entries
+    entries = entries.length ? mergeInheritedJournalEntries(currentEntries, entries) : currentEntries
   }
-  throw new Error('Workflow journal chain must have a current journal')
-}
-
-function workflowResumableVerdict(
-  header: DslWorkflowRunHeader,
-  scriptRes: { script?: string; scriptPath?: string; savedName?: string; skillSource?: WorkflowSkillRef },
-  ctx: ResumabilityContext,
-): RunResumabilityVerdict {
-  const j = resolveMergedWorkflowJournal(header, ctx)
-  if (!j.ok) return notResumable(j.code, j.reason, j.journal)
   return compactObj({
     resumable: true as const,
     kind: 'workflow' as const,
-    script: scriptRes.script,
-    scriptPath: scriptRes.scriptPath,
-    savedName: scriptRes.savedName,
-    skillSource: scriptRes.skillSource,
-    journal: j.journal,
-    inheritedEntries: j.inheritedEntries.size > 0 ? j.inheritedEntries : undefined,
+    ...source,
+    journal: { ...leaf, entries, ioErrors, historyBytes, historyRows, historyFiles: visited.size, nextLocalSeq },
   })
 }
 
@@ -288,12 +221,7 @@ export function inspectRunResumability(
       }
       return { resumable: true, kind: 'subagent', spec: detail.subagentSpec }
     }
-    const scriptRes = resolvePersistedScript(header, detail, ctx)
-    if (!scriptRes.ok) return notResumable('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）')
-    return workflowResumableVerdict(header, scriptRes, ctx)
-  }
-
-  if (mode === 'explicit_resume') {
+  } else if (mode === 'explicit_resume') {
     if (header.kind === 'subagent') {
       if (header.status !== 'failed' && header.status !== 'aborted') {
         return notResumable('validation_error', `后台子代理 ${header.id} 当前状态为 ${header.status}，仅 failed/aborted 状态支持 resumeFromRunId 续接`)
@@ -305,38 +233,38 @@ export function inspectRunResumability(
       }
       return { resumable: true, kind: 'subagent', spec: detail.subagentSpec, resumeRef }
     }
-    let scriptInfo: { script?: string; scriptPath?: string; savedName?: string; skillSource?: WorkflowSkillRef } = {}
-    if (!options.hasExplicitScriptOverride) {
-      const scriptRes = resolvePersistedScript(header, detail, ctx)
-      if (!scriptRes.ok) {
-        return notResumable('validation_error', `工作流 ${header.id} 未持久化脚本源，无法 resume；请显式提供 script/scriptPath/skill`)
+    if (options.hasExplicitScriptOverride) return workflowResumableVerdict(header, {}, ctx)
+  } else {
+    if (header.status !== 'failed' && header.status !== 'aborted') {
+      return notResumable('not_resumable_status', `状态为 ${header.status}（仅 failed/aborted 支持续跑）`)
+    }
+    if (header.status === 'failed' && header.errorCode !== undefined && NON_RETRYABLE_ERROR_CODES.has(header.errorCode)) {
+      return notResumable(header.errorCode, `不可自动恢复错误：${header.error ?? header.errorCode}`)
+    }
+    const takenOverBy = ctx.getTakenOverBy?.(header.id)
+    if (takenOverBy !== undefined) return notResumable('already_resumed', `已被 ${takenOverBy} 接管续跑`)
+
+    if (header.kind === 'subagent') {
+      if (detail.subagentSpec === undefined) return notResumable('missing_subagent_spec', '缺少持久化规格 subagentSpec')
+      const exec = subagentExecutionOf(header, detail)
+      if (exec?.conversationId === undefined && exec?.executionId === undefined) {
+        return notResumable('missing_execution_handle', '子会话尚未建立，无可执行续接句柄')
       }
-      scriptInfo = scriptRes
+      return { resumable: true, kind: 'subagent', spec: detail.subagentSpec }
     }
-    return workflowResumableVerdict(header, scriptInfo, ctx)
   }
 
-  if (header.status !== 'failed' && header.status !== 'aborted') {
-    return notResumable('not_resumable_status', `状态为 ${header.status}（仅 failed/aborted 支持续跑）`)
+  const { scriptPath, savedName, skillSource } = header
+  let script = detail.script
+  if (script === undefined && scriptPath !== undefined) {
+    try { script = ctx.readScriptFile === undefined ? '' : ctx.readScriptFile(scriptPath) } catch { /* report the mode-specific failure below */ }
   }
-  if (header.status === 'failed' && header.errorCode !== undefined && NON_RETRYABLE_ERROR_CODES.has(header.errorCode)) {
-    return notResumable(header.errorCode, `不可自动恢复错误：${header.error ?? header.errorCode}`)
+  if (script !== undefined) return workflowResumableVerdict(header, { script, scriptPath, savedName, skillSource }, ctx)
+  if (mode === 'explicit_resume') {
+    return notResumable('validation_error', `工作流 ${header.id} 未持久化脚本源，无法 resume；请显式提供 script/scriptPath/skill`)
   }
-  const takenOverBy = ctx.getTakenOverBy?.(header.id)
-  if (takenOverBy !== undefined) return notResumable('already_resumed', `已被 ${takenOverBy} 接管续跑`)
-
-  if (header.kind === 'subagent') {
-    if (detail.subagentSpec === undefined) return notResumable('missing_subagent_spec', '缺少持久化规格 subagentSpec')
-    const exec = subagentExecutionOf(header, detail)
-    if (exec?.conversationId === undefined && exec?.executionId === undefined) {
-      return notResumable('missing_execution_handle', '子会话尚未建立，无可执行续接句柄')
-    }
-    return { resumable: true, kind: 'subagent', spec: detail.subagentSpec }
-  }
-
-  const scriptRes = resolvePersistedScript(header, detail, ctx)
-  if (!scriptRes.ok) return notResumable('missing_script_source', '未持久化脚本源')
-  return workflowResumableVerdict(header, scriptRes, ctx)
+  return notResumable('missing_script_source', mode === 'startup_in_place'
+    ? 'run interrupted by process restart（未持久化脚本源，无法原位续跑）' : '未持久化脚本源')
 }
 
 export function applyTerminalResumability(header: RunHeader, detail: RunDetail, ctx: ResumabilityContext): void {
@@ -358,7 +286,7 @@ type RecoveryPlanItem =
 
 type RecoverySource =
   | { kind: 'subagent'; header: SubagentRunHeader; detail: RunDetail }
-  | { kind: 'workflow'; header: DslWorkflowRunHeader; detail: RunDetail; script: string; journal: JournalReadResult; inheritedEntries?: ReadonlySet<WorkflowJournalEntry> }
+  | { kind: 'workflow'; header: DslWorkflowRunHeader; detail: RunDetail; script: string; journal: RecoveryJournal }
 
 const isUnreadableDetail = (error: HelmxError): boolean =>
   error.code === 'workflow_detail_too_large' || error.code === 'workflow_record_corrupt'
@@ -380,7 +308,6 @@ export class StartupRecoveryCoordinator {
     private readonly core: RunCoordinatorCore,
     private readonly dslDriver: DslRunDriver,
     private readonly subagentDriver: SubagentRunDriver,
-    private readonly options: { deferReconcile: boolean; releaseRuntimeReady: () => void },
   ) {}
 
   async prepareRecovery(): Promise<void> {
@@ -401,13 +328,13 @@ export class StartupRecoveryCoordinator {
   }
 
   private readRecoverySource(header: RunHeader): RecoverySource {
-    const { repo } = this.core.deps
+    const { repo } = this.core
     const detail = repo.loadDetail(header)
     const verdict = inspectRunResumability(header, detail, this.core.resumabilityContext(), { mode: 'startup_in_place' })
     if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
     if (header.kind === 'subagent') return { kind: 'subagent', header, detail }
     if (verdict.kind === 'workflow' && verdict.script !== undefined) {
-      return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal, inheritedEntries: verdict.inheritedEntries }
+      return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal }
     }
     throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
   }
@@ -415,7 +342,7 @@ export class StartupRecoveryCoordinator {
   private async planRecovery(): Promise<void> {
     this.core.assertNotClosed()
     this.recoveryNodeIds.clear()
-    const { host, repo } = this.core.deps
+    const { host, repo } = this.core
     const autoRecover = this.core.isAutoRecoverOnRestart()
     const plan: RecoveryPlanItem[] = []
     const abortChildIds = new Set<number>()
@@ -510,7 +437,7 @@ export class StartupRecoveryCoordinator {
   }
 
   private collectSourceNodeIds(source: RecoverySource): void {
-    const { host } = this.core.deps
+    const { host } = this.core
     const { header, detail } = source
     const addRemote = (nodeId: string | undefined): void => {
       if (nodeId && nodeId !== 'local') this.recoveryNodeIds.add(nodeId)
@@ -554,7 +481,7 @@ export class StartupRecoveryCoordinator {
     if (this.recovered) return
     if (this.initPromise !== undefined) return this.initPromise
     this.initPromise = (async () => {
-      const { repo, redact } = this.core.deps
+      const { repo, redact } = this.core
       const maybeQueueOutbox = (header: RunHeader): void => {
         if (header.conversationId !== undefined && header.notifyParentOnSettle === true && header.notifiedAt === undefined) {
           this.pendingOutboxNotifies.push(header)
@@ -587,7 +514,7 @@ export class StartupRecoveryCoordinator {
               }
               for (const id of childIdsOfHeader(planned.header)) {
                 this.pendingSettlementChildIds.add(id)
-                try { await this.core.deps.host.abortConversationGuarded(id) }
+                try { await this.core.host.abortConversationGuarded(id) }
                 catch (abortError) { if (!isIgnorableAbortError(abortError)) throw abortError }
               }
             }
@@ -644,7 +571,7 @@ export class StartupRecoveryCoordinator {
           if (source === undefined) throw new Error('Prepared workflow recovery has no source')
           const horizon = source.kind === 'subagent'
             ? this.subagentDriver.reattachSubagentRun(source.header, source.detail, item.releaseAdmission)
-            : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal, item.releaseAdmission, source.inheritedEntries)
+            : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal, item.releaseAdmission)
           startedRecovery.add(item.header.id)
           if (horizon !== undefined) reattachHorizons.push(horizon)
         }
@@ -655,8 +582,7 @@ export class StartupRecoveryCoordinator {
         if (reattachHorizons.length > 0) await Promise.allSettled(reattachHorizons)
         this.recovered = true
 
-        if (!this.options.deferReconcile) {
-          this.options.releaseRuntimeReady()
+        if (!this.core.deferReconcile) {
           await this.awaitPreparedChildrenSettled()
           await this.flushOutboxNotifies()
         }
@@ -678,11 +604,11 @@ export class StartupRecoveryCoordinator {
   }
 
   async reconcile(): Promise<void> {
-    this.options.releaseRuntimeReady()
+    this.core.runtimeReady.resolve()
     await this.awaitPreparedChildrenSettled()
     await this.flushOutboxNotifies()
     if (this.core.closed) return
-    const { host, repo } = this.core.deps
+    const { host, repo } = this.core
     const isConversationAlive = (id: number): boolean => {
       try {
         host.getConversation(id)
@@ -696,7 +622,7 @@ export class StartupRecoveryCoordinator {
   }
 
   async awaitPreparedChildrenSettled(): Promise<void> {
-    const { host, redact } = this.core.deps
+    const { host, redact } = this.core
     const ids = [...this.pendingSettlementChildIds]
     for (const id of ids) {
       try {
@@ -712,7 +638,7 @@ export class StartupRecoveryCoordinator {
   }
 
   private async notifyOutbox(header: RunHeader): Promise<void> {
-    const { host, repo } = this.core.deps
+    const { host, repo } = this.core
     const parentConversationId = header.conversationId
     if (parentConversationId === undefined || host.onBackgroundAgentSettled === undefined) return
     let detail: RunDetail
@@ -720,14 +646,14 @@ export class StartupRecoveryCoordinator {
       detail = repo.loadDetail(header)
     } catch (error) {
       if (!(error instanceof HelmxError) || !isUnreadableDetail(error)) throw error
-      writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
+      writeRedactedStderr(this.core.redact, `workflow ${header.id}: outbox detail unavailable`, error)
       detail = { id: header.id }
     }
     await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail))
   }
 
   private async flushOutboxNotifies(): Promise<void> {
-    const { repo, redact } = this.core.deps
+    const { repo, redact } = this.core
     const notifies = this.pendingOutboxNotifies
     this.pendingOutboxNotifies = []
     if (notifies.length === 0) return

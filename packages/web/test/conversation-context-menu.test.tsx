@@ -4,21 +4,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { TooltipProvider, useContextMenuTrigger } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { hasConversationRowActions } from '../src/overview/conversation-item-model.js'
-import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, buttonByText, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
 import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore, setOverviewBatchMode } from './helpers/overview-harness.js'
 
-ensureHappyDom()
-const e = React.createElement
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')

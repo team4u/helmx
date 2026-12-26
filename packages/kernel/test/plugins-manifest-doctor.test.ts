@@ -2,6 +2,7 @@
  * PluginHost manifest, doctor & host-port boundary tests: getManifest/listManifests projections,
  * doctorPluginDir dry-run validation & Proxy guards, ctx.host.invokeAction visibility, execEnv, and prepareAction.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -10,7 +11,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type PluginManifestProjection } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { MemoryConfigStore, deferred, doctorPluginDir, useTempDir } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 function writeExtPlugin(
   dir: string,
