@@ -1,22 +1,58 @@
 # 可视化卡片（`builtin:visual`）
 
-在聊天里用 `visual` 围栏展示由 HTML 片段、CSS 和内联 SVG 组成的静态卡片，用 `svg` 围栏画可缩放的独立矢量图。可以在一条消息里用正文串起多张卡。每张卡有独立的版面和样式。`html`、`css`、`xml` 围栏仍显示源码。
+在聊天里用 `visual` 围栏展示由 HTML 片段、CSS 和内联 SVG 组成的静态卡片，用 `svg` 围栏画可缩放的独立矢量图，用 `html-preview` 围栏展示小型离线交互演示。可以在一条消息里用正文串起多张卡。每张卡有独立的版面和样式。`html`、`css`、`xml` 围栏仍显示源码。
 
 ## 从聊天到工作台
 
-在 Web 对话中，助手可以用 `present_visual` 一次提交 `language`（`visual` 或 `svg`）和不带围栏的 `code`。检查通过后，回答区直接读取该次调用的原文。工具只返回简短的校验结果。失败时助手会收到错误位置和修正建议，失败的尝试留在过程区。重开对话或分叉时沿用工具历史，超过消息摘要上限的输入在展示时按原条目取回。脱离对话调用 `present` 动作只会拿到校验结果。
+在 Web 对话中，助手可以用 `present_visual` 一次提交 `language`（`visual`、`svg` 或 `html-preview`）和不带围栏的 `code`。检查通过后，回答区直接读取该次调用的原文。工具只返回简短的校验结果。失败时助手会收到诊断和修正建议，失败的尝试留在过程区。重开对话或分叉时沿用工具历史，超过消息摘要上限的输入在展示时按原条目取回。脱离对话调用 `present` 动作只会拿到校验结果。
 
 直接交付时，回执中的 SHA-256 摘要绑定语言和完整源码。源码含已登记机密时会被拒绝。回放时，如果源码被修改、截断或无法核对，卡片会提示不可用。ACP 会优先保留带回执的原文，超过会话记录预算时可能无法恢复。
 
 围栏适合在段落之间插图。生成时显示占位，闭合后才交给沙箱。中断、校验失败或隔离预览加载失败时，默认收起源码。可以查看和复制诊断，或在当前会话明确请求助手修正。
 
-卡片与正文左右对齐。桌面端将鼠标移入卡片或用键盘聚焦时，右上角显示更多菜单。触屏设备在卡片下方靠右显示菜单。菜单提供放大、查看或复制源码、导出和固定。放大独立 SVG 后可以拖动画布、双指缩放，或聚焦画布后用 `+`、`-` 和 `0` 调整与复位。导出保存净化后的单文件 HTML 或 SVG，保留导出时的主题，文件不含测高脚本。复制得到的是原始围栏内容。只读预览保留查看、复制和放大。
+静态卡片与正文左右对齐。桌面端将鼠标移入卡片或用键盘聚焦时，右上角显示更多菜单。触屏设备在卡片下方靠右显示菜单。菜单提供放大、查看或复制源码、导出和固定。放大独立 SVG 后可以拖动画布、双指缩放，或聚焦画布后用 `+`、`-` 和 `0` 调整与复位。导出保存净化后的单文件 HTML 或 SVG，保留导出时的主题，文件不含测高脚本。复制得到的是原始围栏内容。只读预览保留查看、复制和放大。
 
 选择“固定到工作台”会在当前浏览器按会话保存源码快照，并打开 `visual-cards` 面板。用顶部选择器切换，点移除按钮并确认可取消固定，原消息保持不变。相同格式和源码共享一条记录。每个会话最多 20 张，序列化总量约 192 KiB，超限会提示先取消其他固定。受浏览器存储配额和宿主最近会话缓存限制，删除会话或登出会清理本地记录。长期留存请导出文件。
 
-## 校验和检查布局
+## 运行 HTML 演示
 
-`builtin:visual.validate` 与浏览器共用解析器。输入 `language` 和 `code`，返回 `ok`、`issues`、`stats`、`limits` 和 `capabilities`。错误位置从第 1 行第 1 列算起。支持的属性、函数和引用目标也可从技能的 `references/capabilities.md` 查到。以下命令只校验源码。
+显式使用 `html-preview`，提交一个 UTF-8 最多 48 KiB 的完整 HTML 文档。解析器检查体积、显式的 `<html>` 与 `</html>` 以及非空的正文。它不执行 JavaScript，也不验证程序逻辑。把样式、脚本和数据放在同一个文件里，为小屏保留可换行的布局。下面的滑杆在运行后才启用。
+
+```html-preview
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>每小时用电量</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.6 system-ui }
+    body { margin: 1rem } input { display: block; width: 100% }
+    output { font-size: 1.5rem; font-variant-numeric: tabular-nums }
+  </style>
+</head>
+<body>
+  <label>功率（瓦）<input id="power" type="range" min="0" max="2000" step="100" value="800" disabled></label>
+  <output for="power">800 瓦 × 1 小时 = 0.8 度电</output>
+  <script>
+    const power = document.querySelector('#power')
+    power.disabled = false
+    power.addEventListener('input', () => {
+      document.querySelector('output').value = `${power.value} 瓦 × 1 小时 = ${power.value / 1000} 度电`
+    })
+  </script>
+</body>
+</html>
+```
+
+- 生成时仅显示占位。围栏未闭合就中断或文档检查失败时，可展开查看源码与诊断。检查通过后，`@helmx/ui` 的 `HtmlSandbox` 先展示静态 HTML，禁止外部请求。点“运行”才允许内联脚本，点“停止”恢复静态预览，“重载”按当前模式重新加载。
+- 工具栏的卡片菜单支持放大、查看或复制原文、下载 `.html` 和固定到同一个视觉卡片工作台。手机上放大后全屏显示。只读预览只允许放大、查看和复制，放大后仍禁用脚本。**下载的是原始 HTML，独立打开时脚本可能执行，也不受预览沙箱限制。**
+- 离屏、页面隐藏、打开源码或放大时，原预览释放资源。返回、放大和打开固定快照都从静态模式开始。固定仅保留源码，演示中的输入和运行进度不会保存。
+- 大文件和正式交付使用普通 `.html` Artifact，通过 `[演示.html](artifact:<id>)` 链接实际产物。多个关联页面和资源按相对路径打包为 ZIP，根目录包含 `index.html`，用 `[演示.zip](artifact:<id>)` 链接 ZIP 产物。
+
+## 静态卡片的校验和布局检查（`visual`、`svg`）
+
+`builtin:visual.validate` 仅检查 `visual` 和 `svg`，与浏览器共用解析器。输入 `language` 和 `code`，返回 `ok`、`issues`、`stats`、`limits` 和 `capabilities`。错误位置从第 1 行第 1 列算起。支持的属性、函数和引用目标也可从技能的 `references/capabilities.md` 查到。以下命令只校验源码。
 
 ```sh
 helmx visual validate '<svg viewBox="0 0 120 60"><circle cx="60" cy="30" r="24"/></svg>' --language svg --json
@@ -71,7 +107,7 @@ helmx visual validate '<svg viewBox="0 0 120 60"><circle cx="60" cy="30" r="24"/
 </svg>
 ```
 
-## 编写与安全边界
+## 静态卡片的编写与安全边界
 
 - 把结论留在正文，图里标出数字、单位和比较基准。使用 Grid、Flex、简单选择器、内联样式或 `<style>`。可用 `@media(max-width:440px)` 按卡片实际宽度重排。使用 `rem` 跟随阅读字号。SVG 设置正尺寸 `viewBox`，保留文本边距并提供可读标签。更多完整示例见 [visual-cards 技能](../../packages/plugins/src/visual/skill/SKILL.md)。
 - 可用变量为 `--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--muted`、`--border`、`--accent`、`--success`、`--warning`、`--danger`、`--font-sans`、`--font-mono`。例如 `color:var(--text)`。浅色、深色和阅读字号改变时重新应用。
