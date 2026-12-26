@@ -22,7 +22,7 @@ export function hasToolTiming(tool: ToolTrace) {
 
 // A banner can appear outside the active conversation. Never serialize arbitrary arguments or tool results here.
 const AUTH_ARGUMENT = /:\/\/[^/\s]+@|(?:^|\s)(?:-u|--user|-p|--header|-H)(?:\s+|=)\S+:\S+/i
-function publicLine(value: unknown): string {
+export function publicLine(value: unknown): string {
   if (typeof value !== 'string') return ''
   const line = value.slice(0, 1024).trimStart().split(/[\r\n]/, 1)[0]!.trim()
   const fields = line.match(/[\w.-]+(?=["']?[\s:=])/g)

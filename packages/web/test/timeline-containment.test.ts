@@ -68,7 +68,7 @@ describe('timeline-containment', () => {
       estimateContainmentBucket(turn(6, '短')), estimateContainmentBucket(turn(7, 'x'.repeat(6000))),
       estimateContainmentBucket(turn(8, '', [{ kind: 'tool', key: 't1', tool: tool('t1') }, { kind: 'step-group', key: 'g', stepCount: 1, steps: [{ kind: 'tool', tool: tool('t2') }] }])),
       estimateContainmentBucket(card),
-    ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'md'])
+    ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'xs'])
 
     assert.deepEqual((['xs', 'sm', 'md', 'lg'] as const).map(containmentClassName), ['tl-cv-xs', 'tl-cv-sm', 'tl-cv-md', 'tl-cv-lg'])
     assert.equal(resolveContainmentClass(turn(1, '正'), { releasedEntryIds: noRelease }, false), '')

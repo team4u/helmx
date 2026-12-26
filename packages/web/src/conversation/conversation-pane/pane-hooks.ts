@@ -101,7 +101,7 @@ export function useConversationPaneOutline(
   conversationId: number, timelineItems: ReadonlyArray<TimelineItem>, hasEarlierHistory: boolean, conversationStatus: string | undefined,
 ) {
   const { loadEarlierEntries } = useStoreActions()
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const [open, setOpen] = useState(false)
   const [scrollRequest, setScrollRequest] = useState<OutlineScrollRequest | null>(null)
   const [activeAnchor, setActiveAnchor] = useState<OutlineAnchor | undefined>(undefined)
@@ -109,8 +109,8 @@ export function useConversationPaneOutline(
   const tickRef = useRef(0)
 
   const nodes = useMemo(
-    () => (open ? buildConversationOutline(timelineItems, { latestAssistantTurnFailed: conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
-    [open, timelineItems, conversationStatus, t],
+    () => (open ? buildConversationOutline(timelineItems, { locale, latestAssistantTurnFailed: conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
+    [open, timelineItems, conversationStatus, t, locale],
   )
   const activeNodeKey = useMemo(() => (!open || activeAnchor === undefined ? undefined : resolveOutlineNodeKey(nodes, activeAnchor)), [open, nodes, activeAnchor])
 

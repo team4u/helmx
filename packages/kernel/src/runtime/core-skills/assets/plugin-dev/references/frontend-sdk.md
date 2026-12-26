@@ -69,43 +69,30 @@ Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit opti
 
 ```ts
 ctx.ui.toolView({
-  id: 'steps-tool-row',
-  toolNames: ['update_steps'],
-  replaceRow: true, foldable: true, progressField: 'inProgressTitle',
-  client: { module: 'index.tsx', export: 'StepsToolRow' },
+  id: 'steps-tool-row', toolNames: ['update_steps'], foldable: true,
+  title: { en: 'Update steps', 'zh-CN': '更新步骤' },
+  progressField: 'inProgressTitle', summaryField: 'summary',
   detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
 })
 ```
 
-```tsx
-import type { ReactNode } from 'react'
-import type { ToolViewProps } from '@helmx/protocol/browser'
-import { TimelineRow } from '@helmx/ui'
+`summaryField` names a public `LocalizedText` in `presentationMeta`. Keep it short. Use `decisionField` for the user's actual choice only. A successful call with that field stays visible once, outside the process.
 
-export function StepsToolRow(props: ToolViewProps): ReactNode {
-  const running = props.status === 'running'
-  const failed = props.status === 'error' || props.isError === true
-  return <TimelineRow title="Update steps" detail={props.detail}
-    icon={running ? 'loader' : failed ? 'x' : 'check-square'} spinning={running}
-    error={failed} errorLabel={failed ? 'Failed' : undefined} />
-}
-```
-
-Use `TimelineDetailRow` for reports and `navigation` for actions. Pass `disclosure` on `TimelineRow` when expanding a group of items inline.
+Use `TimelineDetailRow` for independent reports. Put the task name on the line, with model and elapsed time when known. Keep results, copy and jumps in the detail reader. The host handles paging and focus.
 
 ```tsx
-import type { ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { usePluginContext } from '@helmx/plugin-client'
-import { TimelineDetailRow } from '@helmx/ui'
+import { Button, TimelineDetailRow } from '@helmx/ui'
 
-export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
+export function BoardReceiptCard(props: TimelineRendererProps) {
   const ctx = usePluginContext()
-  const navigation = { label: 'Open swarm workbench', onClick: () => ctx.openWorkbench('groups') }
   return (
-    <TimelineDetailRow title="Board message" icon="network" summary="Ready for review"
-      navigation={navigation}>
-      <p>{String(props.entry.data.text ?? '')}</p>
+    <TimelineDetailRow title="Board message" icon="network" summary="Review">
+      {close => <>
+        <p>{String(props.entry.data.text ?? '')}</p>
+        <Button onClick={() => { close(); ctx.openWorkbench('groups') }}>Open board</Button>
+      </>}
     </TimelineDetailRow>
   )
 }

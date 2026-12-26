@@ -4,7 +4,7 @@
  */
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, useModelDisplay } from '@helmx/ui'
+import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow, ToolDetailSection, useModelDisplay } from '@helmx/ui'
 import { resolveElementShortcutScope, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -63,35 +63,27 @@ export function TimelineQueuedHead({ mode, submissionId, conversation, onPromote
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()
-  const expandable = item.divider === 'reset' ? item.handoff : item.summary
-  const title = item.divider === 'reset' ? t('conv.divider.handoffSummary') : t('conv.divider.compactionSummary')
+  const reset = item.divider === 'reset'
+  const summary = reset ? item.handoff : item.summary
+  const detailTitle = t(reset ? 'conv.divider.handoffSummary' : 'conv.divider.compactionSummary')
+  const title = t(item.pending ? 'conv.divider.compacting' : reset ? 'conv.context.resetDone' : 'conv.divider.compacted')
+  const icon = item.pending ? 'loader' : reset ? 'rotate-ccw' : 'archive'
   return (
-    <div className="context-divider-wrap">
-      <div className="context-divider">
-        <span className="context-divider-label">
-          <HelmxIcon
-            name={item.pending === true ? 'loader' : item.divider === 'reset' ? 'rotate-ccw' : 'archive'}
-            size={11}
-            className={item.pending === true ? 'spin-slow' : undefined}
-          />
-          <span>
-            {item.pending === true
-              ? t('conv.divider.compacting')
-              : item.divider === 'reset'
-                ? t('conv.context.resetDone')
-                : t('conv.divider.compacted')}
-          </span>
-        </span>
-      </div>
-      {expandable !== undefined ? (
-        <div className="context-divider-summary">
-          <TimelineDetailRow title={title}>
+    <div className="context-divider">
+      {summary ? (
+        <TimelineDetailRow title={title} icon={icon} detailTitle={detailTitle}>
+          <ToolDetailSection actions={<CopyButton text={summary} />}>
             <div className="trace-expanded-body context-divider-expanded">
-              <MarkdownView text={expandable} conversationId={conversationId} />
+              <MarkdownView text={summary} conversationId={conversationId} />
             </div>
-          </TimelineDetailRow>
-        </div>
-      ) : null}
+          </ToolDetailSection>
+        </TimelineDetailRow>
+      ) : (
+        <span className="context-divider-label">
+          <HelmxIcon name={icon} size={11} className={item.pending ? 'spin-slow' : undefined} />
+          <span>{title}</span>
+        </span>
+      )}
     </div>
   )
 }

@@ -31,7 +31,7 @@ const bucketByHeight = (px: number): ContainmentBucket => (px <= 160 ? 'sm' : px
 
 export function estimateContainmentBucket(item: TimelineItem, options?: ContainmentEstimateOptions): ContainmentBucket {
   if (item.kind === 'divider') return 'xs'
-  if (item.kind === 'plugin-card') return 'md'
+  if (item.kind === 'plugin-card') return 'xs'
   const cpl = options?.charsPerLine !== undefined && Number.isFinite(options.charsPerLine) && options.charsPerLine > 0
     ? options.charsPerLine
     : resolveCharsPerLine(options?.containerWidthPx)

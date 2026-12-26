@@ -122,6 +122,7 @@ const SidebarBadgeSchema = s.object({
   summaryField: field.optNonEmpty,
 })
 
+const MetadataField = s.optional(field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/))
 const TimelineMatchMetaSchema = s.object({ renderer: field.nonEmpty })
 
 /** JSON schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
@@ -132,7 +133,9 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   'markdown.codeBlock': openObject({ languages: s.array(field.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
   'tool.view': openObject({
     placement: s.optional(field.choice(TOOL_VIEW_PLACEMENTS)),
-    progressField: s.optional(field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)),
+    progressField: MetadataField,
+    summaryField: MetadataField,
+    decisionField: MetadataField,
     showModel: field.optBool, replaceRow: field.optBool, foldable: field.optBool, toolNames: s.array(field.nonEmpty, { minItems: 1 }),
     actionId: s.optional(field.pattern(UI_SPEC_PATTERNS.commandActionId)),
     detailClient: s.optional(s.object({ module: field.nonEmpty, export: field.nonEmpty })),

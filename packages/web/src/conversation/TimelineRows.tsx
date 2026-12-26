@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, HelmxIcon, LoadingState, ModelBadge,
-  TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
+  TimelineDetail, TimelineDetailRow, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -13,6 +13,7 @@ import { MarkdownView } from './MarkdownView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
+  isDecisionRow,
   toolAnswerPlacement,
   toolRowView,
   toolSummaryText,
@@ -64,13 +65,11 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   if (step === undefined || selected === null) return null
 
   const line = step.kind === 'tool' ? toolLinePresentation(step.tool, locale) : undefined
-  const isAsk = step.kind === 'tool' && toolRowView(step.tool) === undefined && step.tool.toolName === 'ask_user'
-  const ask = isAsk ? parseAskUserToolMeta(step.tool.presentationMeta) : undefined
   const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
-  const failed = line?.error === true || ask?.outcome === 'error'
-  const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : isAsk ? t('conv.ask.questionRowTitle') : line!.title
+  const failed = line?.error === true
+  const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : line!.title
   const close = () => onSelect(null)
-  const iconName = failed ? 'x' : running ? 'loader' : isAsk ? ask?.outcome === 'answered' ? 'check' : 'message-circle' : line?.icon
+  const iconName = failed ? 'x' : running ? 'loader' : line?.icon
   const elapsed = step.kind === 'tool' ? renderToolElapsed(step.tool) : undefined
 
   return (
@@ -170,34 +169,32 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
   }
   const standaloneDetail = selected !== null ? <TraceDetails steps={[{ kind: 'tool', tool }]} selected={selected} onSelect={setSelected} conversationId={conversationId} /> : null
 
-  if (isAskUserRow) {
-    const isRunning = tool.status === 'running'
-    const askFailed = rowFailed || askMeta?.outcome === 'error'
-    const outcome = !isRunning && !askFailed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined
-    const title = t('conv.ask.questionRowTitle')
+  const model = activityModel(tool)
+  if (isDecisionRow(tool)) {
+    const running = tool.status === 'running'
+    const failed = rowFailed || askMeta?.outcome === 'error'
+    const outcome = !running && !failed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined
+    const askIcon = askMeta?.outcome === 'answered' ? 'check' : 'message-circle'
     return (
-      <div>
-        <TimelineRow
-          title={title}
-          icon={askFailed ? 'x' : isRunning ? 'loader' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle'}
-          spinning={isRunning && !askFailed}
-          error={askFailed}
-          errorLabel={askFailed ? t('status.failed') : undefined}
-          summary={formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input))}
-          detail={{ ...detail, label: title }}
-          status={
-            isRunning && !askFailed ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
-              : outcome ? <Badge tone={outcome.tone}>{t(outcome.key)}</Badge>
-              : !askFailed && settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
-          }
+      <div data-outline-card-id={tool.key}>
+        <TimelineDetailRow
+          title={isAskUserRow ? t('conv.ask.questionRowTitle') : line.title}
+          icon={failed ? 'x' : running ? 'loader' : isAskUserRow ? askIcon : line.icon}
+          spinning={running && !failed}
+          error={failed}
+          errorLabel={failed ? t('status.failed') : undefined}
+          summary={isAskUserRow ? formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input)) : line.summary}
+          badges={model && <ModelBadge {...model} />}
+          status={running && !failed ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
+            : outcome ? <Badge tone={outcome.tone}>{t(outcome.key)}</Badge> : undefined}
           trailing={elapsed}
-        />
-        {standaloneDetail}
+        >
+          {close => <div className="trace-expanded-body"><ToolExpandedBody tool={tool} conversationId={conversationId} onClose={close} /></div>}
+        </TimelineDetailRow>
       </div>
     )
   }
 
-  const model = activityModel(tool)
   const hostRow = (
     <TimelineRow
       {...line}

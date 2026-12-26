@@ -1,4 +1,5 @@
-import { useId, useRef, type ReactNode } from 'react'
+import { useId, useRef, type ForwardedRef, type ReactNode } from 'react'
+import { useMergedRef } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
 import { IconButton } from './Button.js'
 import { joinClass } from '../join-class.js'
@@ -15,6 +16,7 @@ export interface TimelineRowDisclosure {
 
 export interface TimelineRowDetail {
   label: string
+  triggerRef?: ForwardedRef<HTMLButtonElement>
   onOpen: (trigger: HTMLButtonElement) => void
 }
 
@@ -63,6 +65,7 @@ export function TimelineRow({
 }: TimelineRowProps): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const attachTrigger = useMergedRef(triggerRef, detail?.triggerRef)
   const baseId = useId()
   const titleId = `${baseId}-title`
   const errorId = `${baseId}-error`
@@ -112,7 +115,7 @@ export function TimelineRow({
   const main =
     primaryAction !== undefined ? (
       <button
-        ref={triggerRef}
+        ref={attachTrigger}
         type="button"
         className="helmx-timeline-row-body"
         aria-labelledby={labelledBy}

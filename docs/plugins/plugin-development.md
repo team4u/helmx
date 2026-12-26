@@ -558,12 +558,13 @@ ctx.ui.command({
 
    | 内容 | 声明 | 展示方式 |
    | --- | --- | --- |
-   | 执行步骤 | `toolView`，`foldable: true` | 随执行记录收起。可用 `progressField` 指定 `presentationMeta` 中可公开展示的顶层字符串字段。成功更新时缺少该字段会清除上次步骤标题。 |
+   | 执行步骤 | `toolView`，`foldable: true` | 只提供短 `title` 和 `detailClient` 即可使用宿主行。`summaryField` 指向 `presentationMeta` 中可公开展示的顶层 `LocalizedText`，随语言切换。可用 `progressField` 指定 `presentationMeta` 中可公开展示的顶层字符串字段。成功更新时缺少该字段会清除上次步骤标题。 |
+   | 审批决定 | `toolView`，`foldable: true` 与 `decisionField` | 仅在用户作出决定时返回对应的 `LocalizedText`。成功结算后用决定替代摘要，独立显示一次。待审批时保留原有交互。 |
    | 异步派工 | `toolView`，声明 `title`、`foldable: true` 和 `detailClient` | 每次派工按本次工具返回结算，点开详情进入对应会话或工作台。单模型任务可设 `showModel: true`，由宿主显示 `presentationMeta` 中的 `model` 和 `effort`。没有回执模型时显示输入中指定的模型与强度。持续进度由输入框上方的任务横幅显示。 |
    | 常显操作 | `toolView`，提供 `client`，默认 `placement: 'process'`，省略 `foldable` | 按调用顺序常显。 |
    | 回答图文 | `toolView`，`placement: 'answer'` | 成功后与回答段落按生成顺序排列。 |
    | 后续操作 | `toolView`，`placement: 'after-answer'` | 成功后按调用顺序放在本段回答末尾、变更文件之前，例如讨论建议。 |
-   | 插话、排队消息和后台汇报 | `timelineRenderer`，用 `kinds` 和 `matchMeta` 匹配 | 保持独立消息身份和时间线位置。输入打断当前分组，回答和操作都不会越过插话。 |
+   | 插话、排队消息和后台汇报 | `timelineRenderer`，用 `kinds` 和 `matchMeta` 匹配 | 保持独立消息身份和时间线位置。记录用 `TimelineDetailRow`，单行显示任务名、已知模型与耗时，正文、复制和跳转放入详情。宿主负责相邻记录切换与回焦。输入打断当前分组，回答和操作都不会越过插话。 |
 
    两种回答位置都要求 `client`、`replaceRow: true` 并省略 `foldable` 或设为 `false`。运行中和失败的调用留在执行记录里。插件用 `props.detail` 保留查看原始数据的入口。只提供 `detailClient` 时，宿主仍按普通步骤展示工具行。
 
