@@ -9,5 +9,6 @@ export function useProcessDisclosure(reveal: boolean, shortcut?: ProcessShortcut
     setSequence(shortcut.seq)
     setOpen(shortcut.open)
   } else if (choice === undefined && reveal) setOpen(true)
-  return { open: choice ?? reveal, toggle: () => setOpen(!choice), setOpen }
+  const open = choice ?? reveal
+  return { open, toggle: () => setOpen(!open) }
 }
