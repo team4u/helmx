@@ -106,6 +106,18 @@ export function createCollaborationPlugin(): PluginDefinition {
         id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true, placement: 'after-answer',
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
+      ctx.ui.timelineRenderer({
+        id: 'work', kinds: ['helmx.input'], matchMeta: { renderer: 'collaboration:work' },
+        client: { module: 'timeline.tsx', export: 'CollaborationMessage' },
+      })
+      for (const [actionId, en, zh] of [
+        ['work_create', 'Track work', '记录工作'], ['work_update', 'Update work', '更新工作'], ['work_wait', 'Wait for an event', '设置等待'],
+      ] as const) {
+        ctx.ui.toolView({
+          id: actionId, actionId, toolNames: [`collaboration_${actionId}`], title: { en, 'zh-CN': zh }, foldable: true,
+          detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
+        })
+      }
       for (const kind of ['dispatch', 'report']) {
         ctx.ui.toolView({
           id: kind, actionId: kind, toolNames: [`collaboration_${kind}`], foldable: true,
