@@ -273,6 +273,26 @@ describe('notes-client-vault-attachments', () => {
     })
   })
 
+  test('history and revision requests survive hiding the note tab while pending', async () => {
+    const history = createDeferred<unknown>()
+    const revision = createDeferred<unknown>()
+    const mem = createNotesMemoryActions({ onAction: id => id === 'history' ? history.promise : id === 'revision' ? revision.promise : undefined })
+    await withNotesMounted({ wrapInActivity: true, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, harness, setActive }) => {
+      await settle()
+      await clickTabMenuItem(stageHost, 'Version History')
+      await waitForCondition(() => harness.calls('history').length > 0)
+      await setActive(false)
+      await act(async () => history.resolve({ gitAvailable: true, entries: [{ rev: 'a'.repeat(40), shortRev: 'aaaaaaa', subject: 'Initial', author: '', date: '' }] }))
+      await setActive(true)
+      await waitForCondition(() => harness.calls('revision').length > 0)
+      await setActive(false)
+      await act(async () => revision.resolve({ content: 'Original revision' }))
+      await setActive(true)
+      assert.deepEqual([harness.calls('history').length, harness.calls('revision').length], [1, 1])
+      assert.equal(buttonByText(stageHost, 'Restore this version').disabled, false)
+    })
+  })
+
   test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, standard conversation:<id> link navigation, Outline popover, Backlinks, History CAS restore, and double-click never enters edit', async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.ok(typeof clientMod['NotesLibraryScreen'] === 'function' && typeof clientMod['ComposerCaptureMenuItem'] === 'function')

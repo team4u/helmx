@@ -816,6 +816,7 @@ export class NotesWorkspaceStore {
     const key = makeNoteTabKey(session.vaultId, path)
     if (key !== session.key) {
       doc.replaceFrom ??= session.key
+      doc.initialViewport = undefined
       doc.resolveImage = undefined
       doc.readSeq += 1
       doc.recheck = this.isNoteWriteInFlight()
@@ -931,7 +932,7 @@ export class NotesWorkspaceStore {
       if (isNoteSessionDirty(current) || current.titleError !== undefined) break
 
       const viewport = doc.completion?.closing ? null : captureNoteViewportSnapshot(this.host.readerRef.current, 'edit')
-      if (viewport) doc.initialViewport = viewport
+      doc.initialViewport = viewport ?? undefined
       const candidates = this.collectAssetsToReclaim(doc, current)
       this.resetEditorResources(doc)
       const next = { ...current, ...cleanSessionFields(current.note, false) }

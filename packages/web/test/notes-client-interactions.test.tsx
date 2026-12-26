@@ -763,6 +763,25 @@ describe('notes-client-interactions', () => {
     })
   })
 
+  test('clearing and retyping a search never brings back stale remote hits while the next request is pending', async () => {
+    const second = deferred<{ hits: [] }>()
+    let searches = 0
+    const mem = createNotesMemoryActions({ onAction: id => {
+      if (id !== 'search') return undefined
+      return ++searches === 1 ? { hits: [{ path: 'removed.md', title: 'Removed Note', excerpt: 'former hit', modifiedAt: 1 }] } : second.promise
+    } })
+    await withNotesMounted({ onAction: mem.onAction }, {}, async ({ stageHost }) => {
+      const input = stageHost.querySelector<HTMLInputElement>('.notes-stream-search input')!
+      await actType(input, 'needle')
+      await waitForCondition(() => stageHost.textContent?.includes('Removed Note') === true)
+      await actType(input, '')
+      await actType(input, 'needle')
+      await waitForCondition(() => searches === 2)
+      assert.ok(!stageHost.textContent?.includes('Removed Note'))
+      await act(async () => second.resolve({ hits: [] }))
+    })
+  })
+
   test('NoteStreamView header SearchBox syncs with sidebar, supplements deep-body FTS5 hits with snippets without reordering, and powers cross-folder rescue', async () => {
     const mem = createNotesMemoryActions({
       onAction: (id, input) => id !== 'search' ? undefined : String(input['query'] ?? '').toLowerCase() === 'deepsecretphrase'

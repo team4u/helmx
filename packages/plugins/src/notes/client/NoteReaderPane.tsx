@@ -55,7 +55,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     const paper = paperRef.current
     const scroller = readerBodyRef.current
     // Only the ready editor consumes the entry snapshot. It may hydrate before or after layout.
-    const snapshot = editing && initialFocus !== 'title' && store.peekViewport(sessionKey)
+    const snapshot = editing && initialFocus === 'body' && store.peekViewport(sessionKey)
     if (snapshot && snapshot.scrollTop > 4 && snapshot.contentHeight > 0 && paper && scroller) {
       paper.style.minHeight = `${Math.ceil(snapshot.contentHeight)}px`
       scroller.scrollTop = Math.round(snapshot.scrollTop)

@@ -612,6 +612,19 @@ describe('notes-client-editor', () => {
 
       await act(async () => stageHost.querySelector('h1.notes-doc-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
       assert.ok(document.activeElement !== queryTitleInput(stageHost) && queryTitleInput(stageHost) === null && focusCalls.length === 0)
+
+      const renameGate = createDeferred<void>()
+      editorGate = renameGate
+      await actClick(buttonByText(stageHost, 'Edit'))
+      assert.equal(paper.style.minHeight, '2500px')
+      readerBody.scrollTop = 0
+      const title = queryTitleInput(stageHost)
+      await actType(title, 'Rebased Title')
+      await act(async () => { title.focus(); title.blur() })
+      await waitForCondition(() => stageHost.textContent?.includes('Saved') === true)
+      await act(async () => renameGate.resolve())
+      await waitForProseMirror(stageHost)
+      assert.deepEqual([paper.style.minHeight, readerBody.scrollTop], ['', 0])
     })
   })
 
