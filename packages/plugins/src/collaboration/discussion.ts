@@ -4,6 +4,7 @@ import {
 } from '@helmx/protocol'
 import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, discussionBase, expectedScopeSchema, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
+import { isTemporaryConsultation } from '../projects/visibility.js'
 import { caller, topLevel } from './member.js'
 
 export { DISCUSSION_ACTION, DISCUSSION_TOOL, hiddenMembership }
@@ -16,19 +17,18 @@ const item = {
 }
 const bounds = { minItems: 1, maxItems: 5 }
 const fields = { conversationId: cid, suggestions: s.array(s.object(item), bounds) }
-const offered = s.array(s.object({ ...item, mainConversationId: s.optional(cid) }), bounds)
 const suggestion = s.object({ ...fields, ...anchorFields, expectedScope: expectedScopeSchema })
 // An explicit null distinguishes a standalone proposal from a replay missing its original scope.
-const proposal = { conversationId: cid, suggestions: offered, scope: s.nullable(scopeSchema) }
+const proposal = { ...fields, scope: s.nullable(scopeSchema) }
 export type ScopeDirectory = { pluginId: string; doc: string }
 const presentation = s.object(proposal)
-const sourceInput = s.object({ conversationId: cid, ...anchorFields, expectedScope: expectedScopeSchema, ...target, targetMain: s.optional(s.literal(true)) })
+const sourceInput = s.object({ conversationId: cid, ...anchorFields, expectedScope: expectedScopeSchema, ...target })
 const destination = {
   conversationId: cid, scope: s.nullable(scopeSchema), reference: CONVERSATION_DTO_SCHEMAS.contextReference,
   ...target, profileId: s.optional(s.string()), nodeId: s.optional(s.string()), cwd: s.optional(s.string()),
 }
 const sourceOutput = s.object(destination)
-const output = s.object({ ...destination, suggestions: offered })
+const output = s.object({ ...destination, suggestions: fields.suggestions })
 export type DiscussionSource = Infer<typeof sourceOutput>
 export type DiscussionSuggestion = Infer<typeof suggestion>
 export type DiscussionProposal = Infer<typeof presentation>
@@ -52,6 +52,7 @@ export function discussionReferenceId(source: ReturnType<typeof discussionSource
 
 function available(ctx: HelmxPluginContext, id: number) {
   const conversation = topLevel(ctx, id)
+  if (isTemporaryConsultation(conversation)) throw new HelmxError('discussion_scope_unavailable', '临时咨询会话不能用于讨论。', 409)
   if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${id} before discussing.`, 409)
   if (!scopeProvider(ctx) && hiddenMembership(ctx, id)) throw new HelmxError('discussion_scope_unavailable', '请启用项目插件后核实讨论归属。', 409)
   return conversation
@@ -85,8 +86,7 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
   if (ref.target !== discussionTarget(id, anchor)) throw invalid()
   const destination = anchor.targetScope ?? scope
   if (anchor.targetScope) {
-    const group = project(ctx, anchor.targetScope)
-    if (anchor.targetMain && group.mainConversationId !== receiver) throw invalid()
+    project(ctx, anchor.targetScope)
     if (anchor.recipientId && receiver !== anchor.recipientId) throw invalid()
     if (ref.label !== `#${id}` || ref.hint !== undefined) throw invalid()
   }
@@ -99,7 +99,7 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
   return { sourceConversationId: id, targetConversationId: receiver, scope, ...anchor }
 }
 
-async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expectedScope, targetScope, targetConversationId, targetMain, ...anchor }: Infer<typeof sourceInput>) {
+async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expectedScope, targetScope, targetConversationId, ...anchor }: Infer<typeof sourceInput>) {
   if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
   const verified = await verifyAnchor(ctx, id, anchor)
   const source = available(ctx, id)
@@ -109,14 +109,11 @@ async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expe
   }
   if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
   const selected = targetScope ? project(ctx, targetScope) : group
-  if (targetMain && (!targetScope || !targetConversationId || selected?.mainConversationId !== targetConversationId)) {
-    throw new HelmxError('discussion_target_changed', '项目主会话已变更，请重新选择。', 409)
-  }
   if (targetConversationId) checkPeer(ctx, id, targetConversationId, targetScope ?? scope)
   const workspace = selected?.workspaces.find(w => w.id === selected.defaultWorkspaceId)
   if (!targetConversationId && selected?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)
   const profileId = selected?.defaultProfileId ?? (targetScope ? undefined : source.profileId)
-  const route = targetScope ? { targetScope, ...(targetConversationId && { recipientId: targetConversationId }), ...(targetMain && { targetMain }) } : {}
+  const route = targetScope ? { targetScope, ...(targetConversationId && { recipientId: targetConversationId }) } : {}
   return {
     conversationId: id, scope, ...(targetScope && { targetScope }), ...(targetConversationId && { targetConversationId }),
     ...(profileId && { profileId }), ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
@@ -168,7 +165,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
   // The user's selected text stays in the composer until the first send.
   ctx.action<Infer<typeof sourceInput>, DiscussionSource>({
     id: 'discussion_source', scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
-    description: 'Verify the source and project destination of a discussion without sending. Pass targetScope for a project and targetConversationId for an existing member. With targetMain the member must still be its main conversation.',
+    description: 'Verify the source and project destination of a discussion without sending. Pass targetScope for a project and targetConversationId for an existing member. Omit targetConversationId to start a new topic.',
     inputSchema: sourceInput, outputSchema: sourceOutput,
     handler: (input, context) => resolveSource(ctx, { ...input, conversationId: caller(input.conversationId, context) }),
   })
@@ -189,14 +186,12 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       const checked = suggestions.map(({ title, description, draft, targetConversationId, targetScope }) => {
         if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)
         if (description !== undefined && !description.trim()) throw new HelmxError('validation_error', 'Supply a non-blank description or omit it.', 400)
-        const group = targetScope && project(ctx, targetScope)
+        if (targetScope) project(ctx, targetScope)
         if (targetConversationId) checkPeer(ctx, id, targetConversationId, targetScope ?? destination.scope)
-        // A saved card must never silently follow a replacement main conversation.
-        const main = group?.mainConversationId
         return {
           title: title.trim(), ...(description !== undefined && { description: description.trim() }), draft: draft.trim(),
           ...(targetScope && { targetScope }),
-          ...(targetConversationId ? { targetConversationId } : main && main !== id && { mainConversationId: main }),
+          ...(targetConversationId && { targetConversationId }),
         }
       })
       return { ...destination, suggestions: checked }

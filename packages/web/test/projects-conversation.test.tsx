@@ -17,7 +17,7 @@ import { withStoreRoot } from './helpers/host-store.js'
 ensureHappyDom()
 const pluginId = 'builtin:projects'
 const module = 'composer.tsx'
-const alpha = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'build', cwd: '/src', mainConversationId: 1 }
+const alpha = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'build', cwd: '/src' }
 const directory: ProjectDirectory = {
   revision: 1, groups: [alpha, { id: 'beta', label: 'Beta' }, { id: 'old', label: 'Legacy', archived: true }],
   byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha' },
@@ -75,10 +75,10 @@ test('one project title opens the overview for its own conversation and protects
   store.actions.openRightConversation(2)
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
-    const main = mustQuery<HTMLButtonElement>(primary!, '.project-title-trigger')
+    const design = mustQuery<HTMLButtonElement>(primary!, '.project-title-trigger')
     const review = mustQuery<HTMLButtonElement>(split!, '.project-title-trigger')
-    assert.equal(main.getAttribute('aria-label'), 'Alpha · Main conversation · Project overview')
-    assert.ok(main.querySelector('svg.lucide-star') && main.querySelector('svg.lucide-chevron-down'))
+    assert.equal(design.getAttribute('aria-label'), 'Alpha · Project overview')
+    assert.ok(design.querySelector('svg.lucide-chevron-down'))
     assert.equal(review.getAttribute('aria-label'), 'Alpha · Project overview')
     assert.equal(review.title, 'Alpha · Project overview')
     assert.equal(split!.querySelectorAll('button[aria-label*="Project overview"]').length, 1)
@@ -102,30 +102,7 @@ test('one project title opens the overview for its own conversation and protects
   })
 })
 
-test('the header menu links only to the verified main conversation in the same pane', async () => {
-  const { store, targets } = setup()
-  await withStoreRoot(store, <ConversationPane conversationId={2} isSplit/>, async ({ host }) => {
-    const split = mustQuery<HTMLElement>(host, '.conversation-topbar')
-    await openMenu(split, 'Open main conversation')
-    const replace = (group: ProjectDirectory['groups'][number]) => act(async () => store.updateLive(s => ({ ...s,
-      pluginDocs: { [`${pluginId}/directory`]: { ...directory, groups: [group] } },
-    })))
-    await replace({ ...alpha, mainConversationId: 3 })
-    await openMenu(split, 'Open main conversation')
-    assert.deepEqual(targets, ['conversation:1', 'conversation:3'].map(link => [link, { split: true }]))
-    await replace({ ...alpha, mainConversationId: 4 })
-    await openMenu(split)
-    assert.ok(!menuItem('Open main conversation'))
-    await replace({ ...alpha, mainConversationId: 3 })
-    assert.ok(menuItem('Open main conversation'))
-    await act(async () => store.updateLive(s => ({ ...s, conversations: conversations.filter(c => c.id !== 3) })))
-    assert.ok(!menuItem('Open main conversation'))
-    await replace({ ...alpha, archived: true })
-    assert.ok(!menuItem('Open main conversation'))
-  })
-})
-
-test('desktop main opens the workbench only on request and respects a collapsed or closed panel', async () => {
+test('desktop project title opens the workbench only on request and respects a collapsed or closed panel', async () => {
   onTestFinished(mockMatchMedia(q => q.includes('min-width'), { innerWidth: 1320 }).restore)
   const { store } = setup()
   await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
@@ -251,14 +228,12 @@ test('the project sheet shows three live issues and routes to the requesting des
 test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
   const { store, calls, subscriptions } = setup(false, true)
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
-    const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
+    const [, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
     assert.equal(subscriptions.size, 0)
     await openMenu(split!)
     assert.deepEqual([...subscriptions], [2])
     await clickMenuItem(menuItem('Mark resolved'), more(split!))
     assert.equal(subscriptions.size, 0)
-    await openMenu(primary!, 'Unset main conversation')
-    await openMenu(split!, 'Set as main conversation')
     await openMenu(split!)
     const move = menuItem('Move to another project')!
     await act(async () => move.focus())
@@ -269,7 +244,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     await actClick(button('Beta'))
     assert.match(mustQuery(document.body, '[role="alertdialog"]').textContent!, /entire history/)
     await actClick(button('Cancel'))
-    assert.equal(calls.length, 3)
+    assert.equal(calls.length, 1)
     await actClick(button('Beta'))
     await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
@@ -277,8 +252,6 @@ test('more menu binds tracking and membership changes to its own conversation an
     await openMenu(split!, 'Remove from project')
     assert.deepEqual(calls, [
       ['track', { conversationId: 2, tracking: 'resolved' }, 2],
-      ['set_main', { projectId: 'alpha', conversationId: null, expectedMainConversationId: 1 }, 1],
-      ['set_main', { projectId: 'alpha', conversationId: 2, expectedMainConversationId: 1 }, 2],
       ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
       ['detach', { projectId: 'alpha', conversationId: 2 }, 2],
     ])

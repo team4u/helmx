@@ -30,7 +30,7 @@ const independentDraft = [{ profileId: 'author', options: { onlyIfEmpty: true, a
 const props = { conversationId: 1, callId: 't1', toolName: 'collaboration_suggest_discussion', status: 'done' as const, presentationMeta: { ...suggestion, ...binding } }
 type Directory = {
   revision: number
-  groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean; mainConversationId?: number }>
+  groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }>
   byConversation: Record<string, string>
 }
 
@@ -359,29 +359,33 @@ test('a standalone proposal follows the active directory until either participan
 })
 
 const projectReference = { ...reference, id: '1/{"sourceEntryId":41,"sourceCallId":"t1","targetScope":{"pluginId":"builtin:groups","id":"alpha"}}', label: '#1', target: 'conversation:1?entry=41' }
-const projectGroup = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app', mainConversationId: 2 }
+const projectGroup = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app' }
 const projectTopic = { ...topic, targetScope: scope }
 const projectInput = { ...suggestion, suggestions: [projectTopic] }
 const projectProps = { ...props, input: projectInput, inputEntryId: 41,
-  presentationMeta: { ...suggestion, scope: null, suggestions: [{ ...projectTopic, mainConversationId: 2 }] } }
+  presentationMeta: { ...projectInput, scope: null } }
+const namedInput = { ...suggestion, suggestions: [{ ...projectTopic, targetConversationId: 2 }] }
+const namedProps = { ...projectProps, input: namedInput, presentationMeta: { ...namedInput, scope: null } }
 const projectButton = '到项目中继续讨论'
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 
-test('a project card locks the main conversation and keeps background edits local when continuing', async () => {
+test('a project card defaults to a new topic, verifies the selected peer and keeps background edits local when continuing', async () => {
   const h = fixture(true, 'standalone')
   await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
     assert.match(container.textContent!, /Release.*Alpha/)
     assert.doesNotMatch(container.textContent!, /Which platforms/)
     await actClick(buttonByText(container, projectButton))
-    assert.match(dialog().textContent!, /主会话 · Release targets #2/)
+    assert.match(dialog().textContent!, /新话题/)
+    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
+    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('Release targets #2')))
     assert.equal(dialog().querySelector('textarea')?.value, topic.draft)
     await actType(dialog().querySelector('textarea')!, 'Private edits')
     assert.match(dialog().textContent!, /保留已有草稿/)
     assert.deepEqual([h.logs.actions, h.logs.screens, h.opens], [[], [], []])
     await actClick(buttonByText(dialog(), '打开会话'))
     assert.deepEqual(h.logs.actions, [{ pluginId, actionId: 'discussion_source', input: {
-      conversationId: 1, expectedScope: null, sourceEntryId: 41, sourceCallId: 't1', targetScope: scope, targetConversationId: 2, targetMain: true,
+      conversationId: 1, expectedScope: null, sourceEntryId: 41, sourceCallId: 't1', targetScope: scope, targetConversationId: 2,
     } }])
     assert.deepEqual([h.logs.splitScreens, h.opens, h.logs.submissions], [['conversation:2'], [], []])
   })
@@ -394,8 +398,6 @@ test('a project draft preserves a busy composer and offers a copy, then opens on
   h.port.openAgentStandby = (profileId, options) => { h.opens.push({ profileId, options }); return !busy }
   await h.withMount(<Row {...projectProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
-    await actClick(dialog().querySelectorAll('[role="combobox"]')[1])
-    await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('新话题')))
     await actType(dialog().querySelector('textarea')!, 'Edited text')
     await actClick(buttonByText(dialog(), '打开草稿'))
     assert.match(dialog().textContent!, /已保留原草稿/)
@@ -410,16 +412,15 @@ test('a project draft preserves a busy composer and offers a copy, then opens on
   })
 })
 
-test.each(['main', 'member', 'source', 'archive', 'deleted'])('a delayed project check cannot follow a changed %s', async change => {
+test.each(['member', 'source', 'archive', 'deleted'])('a delayed project check cannot follow a changed %s', async change => {
   const h = fixture(false, 'standalone')
   const done = deferred<void>()
   h.state.delay = done.promise
   await h.revise({ groups: [projectGroup], byConversation: { 2: scope.id } })
-  await h.withMount(<Row {...projectProps} />, async ({ container }) => {
+  await h.withMount(<Row {...namedProps} />, async ({ container }) => {
     await actClick(buttonByText(container, projectButton))
     await actClick(buttonByText(dialog(), '打开会话'))
     assert.equal(h.logs.actions.length, 1)
-    if (change === 'main') await h.revise({ groups: [{ ...projectGroup, mainConversationId: 3 }] })
     if (change === 'member') await h.move(2)
     if (change === 'source') await h.move(1)
     if (change === 'archive') await h.revise({ groups: [{ ...projectGroup, archived: true }] })
@@ -429,18 +430,18 @@ test.each(['main', 'member', 'source', 'archive', 'deleted'])('a delayed project
   })
 })
 
-test('an explicitly named conversation stays pinned independently of project main changes and replay rejects substitutions', async () => {
+test('an explicitly named conversation stays pinned and replay rejects substitutions', async () => {
   const h = fixture(false, 'standalone')
   await h.revise({ byConversation: { 2: scope.id } })
-  const input = { ...suggestion, suggestions: [{ ...projectTopic, targetConversationId: 2 }] }
-  const row = { ...projectProps, input, presentationMeta: { ...input, scope: null } }
+  const input = namedInput
+  const row = namedProps
   await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
     await rerender(<Row {...row} input={{ ...input, suggestions: [{ ...input.suggestions[0], targetScope: { ...scope, id: 'beta' } }] }} />)
     assert.doesNotMatch(container.textContent!, /到项目中继续讨论/)
     await rerender(<Row {...row} />)
     await actClick(buttonByText(container, projectButton))
     await actClick(buttonByText(dialog(), '打开会话'))
-    assert.equal(h.logs.actions[0]?.input.targetMain, undefined)
+    assert.equal(h.logs.actions[0]?.input.targetConversationId, 2)
     assert.deepEqual(h.logs.screens, ['conversation:2'])
   })
 })

@@ -17,10 +17,7 @@ async function fixture(t: TestContext, withProject = false) {
   const { id: target } = await conversations.createConversation({ title: 'Discussion' })
   const project = (action: string, args: object) => plugins.invokeAction(projects, action, args) as Promise<{ id: string }>
   const projectId = withProject ? (await project('create', { name: 'Release' })).id : undefined
-  if (projectId) {
-    await project('attach', { projectId, conversationId: source })
-    await project('set_main', { projectId, conversationId: source })
-  }
+  if (projectId) await project('attach', { projectId, conversationId: source })
   const scope = projectId ? { pluginId: projects, id: projectId } : null
   const memory = (action: string, args: object = {}) => plugins.invokeAction('builtin:memory', action, { projectId, ...args }) as Promise<{ content: string }>
   const offer = (anchor = {}) => plugins.invokeAction(work, 'suggest_discussion', { conversationId: source, suggestions, ...anchor }) as Promise<DiscussionDestination>
@@ -252,8 +249,8 @@ test('concurrent requests use CAS, identical retries survive reload and restart,
   assert.equal(next.sessionDocStore.get(work, 'topics', target), undefined)
 })
 
-test('a project main can receive a convention, with no fallback, clobber or duplicate on retries and concurrent edits', async t => {
-  const { kernel, plugins, project, projectId, offer, send, input, topics, memory, bring, source, target } = await fixture(t, true)
+test('a project discussion can record a convention, with no fallback, clobber or duplicate on retries and concurrent edits', async t => {
+  const { kernel, plugins, offer, send, input, topics, memory, bring, source } = await fixture(t, true)
   await send((await offer()).reference)
   await memory('set', { text: 'Keep this.' })
   assert.equal((await topics())[0]?.canRemember, true)
@@ -279,7 +276,6 @@ test('a project main can receive a convention, with no fallback, clobber or dupl
   assert.ok(a.conclusion?.remembered)
   await bring({ ...edit, requestId: 'again', expectedCreatedAt: a.conclusion.createdAt })
   assert.deepEqual((await memory('get')).content.split('\n').sort(), ['Keep this.', 'Other rule.', input.text].sort())
-  await project('set_main', { projectId, conversationId: target })
   assert.equal((await topics())[0]?.sourceConversationId, source)
   await plugins.disable(projects)
   await assertRejectsCode(() => offer(), 'discussion_scope_unavailable')

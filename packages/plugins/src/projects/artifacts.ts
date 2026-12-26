@@ -11,7 +11,7 @@ export function registerProjectArtifacts(ctx: HelmxPluginContext, store: Pick<Pr
   ctx.action<Infer<typeof inputSchema>, ProjectArtifactPage>({
     id: 'artifacts', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema: artifactOutput,
     description: 'List project files newest first, including execution descendants. Excludes tool spills. Source distinguishes generated files, user attachments, registrations and unattributed uploads. entryId is present only for verified references.',
-    handler: input => readArtifacts(ctx, input, () => projectRoots(store, input.projectId),
+    handler: input => readArtifacts(ctx, input, () => projectRoots(ctx, store, input.projectId),
       () => new HelmxError('project_membership_changed', '项目成员已变更，请重新查询', 409)),
   })
 }

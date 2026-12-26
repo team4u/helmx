@@ -39,25 +39,21 @@ test('real first input, durable project and membership, disabled cascade and rea
   first.faux.setResponses([fauxAssistantMessage('ok')])
   await conversations.submitInput(id, 'first', { meta })
   await conversations.waitForIdle(id)
-  await plugins.invokeAction(pluginId, 'set_main', target)
   const membership = plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value
   assert.ok(membership)
   await first.close()
   const { kernel } = await openMinimalRuntime([plugin], { t, dataDir })
   const directory = () => kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
   assert.deepEqual(directory().byConversation, { [id]: project.id })
-  assert.equal(directory().groups[0]?.mainConversationId, id)
   assert.deepEqual(kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value, membership)
   await kernel.plugins.invokeAction(pluginId, 'detach', target)
   await assertRejectsCode(() => kernel.conversations.submitInput(id, 'late', { meta }), 'input_blocked')
   await kernel.plugins.invokeAction(pluginId, 'attach', target)
-  await kernel.plugins.invokeAction(pluginId, 'set_main', target)
   await kernel.plugins.disable(pluginId)
   await kernel.conversations.deleteConversation(id)
   assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, id), undefined)
   await kernel.plugins.enable(pluginId)
   assert.deepEqual(directory().byConversation, {})
-  assert.equal(directory().groups[0]?.mainConversationId, undefined)
   const next = await kernel.conversations.createConversation({})
   await kernel.plugins.invokeAction(pluginId, 'attach', { ...target, conversationId: next.id })
   await kernel.conversations.deleteConversation(next.id)
@@ -65,13 +61,11 @@ test('real first input, durable project and membership, disabled cascade and rea
   assert.deepEqual(directory().byConversation, {})
 })
 
-test('personal input and binding respect durable group membership when Projects is disabled, including across restart', async t => {
+test('personal input respects durable group membership when Projects is disabled, including across restart', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-independent-')
   const first = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
-  const { plugins, conversations, uiPreferences, events } = first.kernel
+  const { plugins, conversations, events } = first.kernel
   const { id } = await conversations.createConversation({})
-  const link = { ...uiPreferences.getSnapshot(), assistantConversationId: id }
-  await uiPreferences.update(link)
   const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
   const project = await plugins.invokeAction(pluginId, 'create', { name: 'Group' }) as Project
   const target = { projectId: project.id, conversationId: id }
@@ -93,17 +87,12 @@ test('personal input and binding respect durable group membership when Projects 
 
   const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
   assert.equal(kernel.plugins.get(pluginId)?.enabled, false)
-  assert.equal(kernel.uiPreferences.getSnapshot().assistantConversationId, id)
   assert.equal(kernel.events.currentSnapshot().conversations.find(c => c.id === id)?.hasGroupMembership, true)
   assert.throws(() => kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id), /no public sessionDoc/)
   const submit = () => kernel.plugins.invokeAction('core:conversations', 'send', { conversationId: id, text: 'private', meta })
   await assertRejectsCode(submit, 'input_blocked', 409)
   assert.ok(!(await kernel.conversations.getConversationDetail(id)).entries.some(e => e.kind === 'helmx.input'))
-  await kernel.uiPreferences.update({ sidebarViews: link.sidebarViews })
-  await assertRejectsCode(() => kernel.uiPreferences.update(link), 'input_blocked', 409)
-  assert.equal(kernel.uiPreferences.getSnapshot().assistantConversationId, undefined)
   const other = await kernel.conversations.createConversation({})
-  await kernel.uiPreferences.update({ ...link, assistantConversationId: other.id })
   faux.setResponses([fauxAssistantMessage('independent')])
   await kernel.conversations.submitInput(other.id, 'private', { meta })
   await kernel.conversations.waitForIdle(other.id)
@@ -111,10 +100,9 @@ test('personal input and binding respect durable group membership when Projects 
   await kernel.plugins.enable(pluginId)
   await kernel.plugins.invokeAction(pluginId, 'detach', target)
   assert.equal(kernel.conversations.getConversation(id).hasGroupMembership, false)
-  await kernel.uiPreferences.update(link)
 })
 
-test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文检索、主会话删除与停用对账互不串用', async t => {
+test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文检索、成员删除与停用对账互不串用', async t => {
   const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createMemoryPlugin()], { t })
   const { plugins, conversations } = kernel
   const memory = <T>(action: string, args: object) => plugins.invokeAction('builtin:memory', action, args) as Promise<T>
@@ -154,10 +142,8 @@ test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文
   assert.equal((await memory<{ content: string }>('get', scope)).content, 'alpha-knowledge consolidated')
   const other = await conversations.createConversation(profile)
   await projects('attach', { ...scope, conversationId: other.id })
-  await projects('set_main', { ...scope, conversationId: first.id })
   await conversations.deleteConversation(first.id)
-  await waitFor(async () => !(await projects<Project>('get', scope)).mainConversationId)
-  assert.equal((await projects<Project>('set_main', { ...scope, conversationId: other.id })).mainConversationId, other.id)
+  assert.equal((await projects<{ project: Project }>('current', { conversationId: other.id })).project.id, scope.projectId)
   await plugins.disable('builtin:memory')
   await projects('delete', scope)
   await plugins.enable('builtin:memory')
@@ -167,7 +153,7 @@ test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文
   assert.equal((await memory<{ content: string }>('get', profile)).content, 'profile-knowledge')
 })
 
-test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保留成果并向新主会话只投递一次', async t => {
+test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方投递一次结果', async t => {
   const root = await useTempDir(t, 'helmx-project-peer-')
   const repo = join(root, 'repo')
   const git = createGitTemplate()
@@ -178,10 +164,9 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   const work = <T>(name: string, args: object, conversationId: number) => plugins.invokeAction(collaboration, name, args, { conversationId }) as Promise<T>
   const act = <T>(name: string, args: object, conversationId?: number) => plugins.invokeAction(pluginId, name, args, { conversationId }) as Promise<T>
   const { id: projectId } = await act<Project>('create', { name: 'Work', resources: [{ id: 'repo', kind: 'workspace', name: 'Source', nodeId: 'local', cwd: repo }] })
-  const source = await conversations.createConversation({ title: 'First main' })
-  const next = await conversations.createConversation({ title: 'New main' })
+  const source = await conversations.createConversation({ title: 'Requester' })
+  const next = await conversations.createConversation({ title: 'Other member' })
   for (const { id } of [source, next]) await act('attach', { projectId, conversationId: id })
-  await act('set_main', { projectId, conversationId: source.id })
   faux.setResponses([fauxAssistantMessage('Started')])
   const input = { workspaceId: 'repo', text: 'Check the release.', isolation: 'worktree', requestId: 'dispatch-test' }
   const delegated = await work<DispatchIdentity>('dispatch', input, source.id)
@@ -193,20 +178,16 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   assert.equal(peer.parentConversationId, undefined)
   assert.equal(peer.ownedBy, 'human')
   assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
-  await conversations.deleteConversation(source.id)
-  await waitFor(async () => !(await act<Project>('get', { projectId })).mainConversationId)
   const report = { revision: 1, dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
-  assert.equal((await work<ReportOutput>('report', report, peerId)).delivery, 'pending')
-  await assertRejectsCode(() => act('delete', { projectId }), 'project_conversation_busy', 409)
   faux.setResponses([fauxAssistantMessage('Read')])
-  await act('set_main', { projectId, conversationId: next.id })
-  await waitFor(async () => (await conversations.getConversationDetail(next.id)).entries.some(e => e.kind === 'helmx.input'))
-  await conversations.waitForIdle(next.id)
   const receipt = await work<ReportOutput>('report', report, peerId)
+  await conversations.waitForIdle(source.id)
+  assert.deepEqual(await work('report', report, peerId), receipt)
+  assert.equal(conversations.getConversation(next.id).completionSeq, 0)
   assert.equal(receipt.delivery, 'delivered')
-  assert.equal(receipt.recipientConversationId, next.id)
-  await plugins.invokeAction(collaboration, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:next.id})
-  const [entry, ...duplicates] = (await conversations.getConversationDetail(next.id)).entries.filter(e => e.kind === 'helmx.input')
+  assert.equal(receipt.recipientConversationId, source.id)
+  await plugins.invokeAction(collaboration, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:source.id})
+  const [entry, ...duplicates] = (await conversations.getConversationDetail(source.id)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(duplicates.length, 0)
   const data = entry!.data as { origin: string; meta: { renderer: string }; text: string }
   assert.equal(data.origin, 'agent')
@@ -216,7 +197,7 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
 })
 
-test('独立分叉在首条输入前取得项目归属，跟进、主会话与后续移动各自独立，归档时拒绝且无残留', async t => {
+test('独立分叉在首条输入前取得项目归属，跟进与后续移动各自独立，归档时拒绝且无残留', async t => {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
   const { plugins, conversations } = kernel
   const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
@@ -225,7 +206,6 @@ test('独立分叉在首条输入前取得项目归属，跟进、主会话与�
   const source = { projectId, conversationId: id }
   await act('attach', source)
   await plugins.invokeAction(collaboration, 'track', { conversationId: id, tracking: 'open' })
-  await act('set_main', source)
   faux.setResponses([fauxAssistantMessage('Accepted.')])
   await conversations.submitInput(id, '项目的发布流程。')
   await conversations.waitForIdle(id)
@@ -235,7 +215,6 @@ test('独立分叉在首条输入前取得项目归属，跟进、主会话与�
   assert.equal(membership(fork.id)?.projectId, projectId)
   assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', fork.id).value, null)
   assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', id).value, 'open')
-  assert.equal((await act<Project>('get', { projectId })).mainConversationId, id)
   const update = await plugins.executeTool('update_memory', { mode: 'replace', text: 'Project-only fact' }, { conversationId: fork.id }) as { presentationMeta: { projectId: string } }
   assert.equal(update.presentationMeta.projectId, projectId)
   const child = await conversations.forkConversation(id, { parentConversationId: id })
@@ -294,7 +273,7 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
   const hook: PluginDefinition = { id: 'test:recursive', definePlugin(ctx) {
     ctx.hook.onInput(async ({ conversationId, input }) => {
       if (input.meta?.renderer !== 'collaboration:dispatch') return
-      await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'set_main', {
+      await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'detach', {
         projectId: (input.meta?.scope as { id: string }).id, conversationId,
       }), 'project_write_reentrant', 409)
       nested = true
@@ -356,6 +335,10 @@ test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际�
   assert.equal((await read('guide')).nextOffset, 2)
   assert.match((await read('guide', 2)).content, /^b+\n文件结尾$/)
   assert.match((await read('specs')).content, /来自共享笔记/)
+  const reference = { projectId, resourceId: 'specs' }
+  await assertRejectsCode(() => plugins.invokeAction(pluginId, 'read_resource', reference), 'validation_error')
+  const preview = await plugins.invokeAction(pluginId, 'read_resource', { ...reference, conversationId }) as { content: string }
+  assert.match(preview.content, /来自共享笔记/)
   await plugins.disable('builtin:notes')
   await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
 })
@@ -565,7 +548,6 @@ test('两个项目直接派工，首轮只使用目标项目上下文，重启�
   const { id: sourceConversationId } = await conversations.createConversation({ cwd: senderDir })
   const other = await conversations.createConversation({ cwd: senderDir })
   for (const conversationId of [sourceConversationId, other.id]) await project('attach', { projectId: sender.id, conversationId })
-  await project('set_main', { projectId: sender.id, conversationId: sourceConversationId })
   for (const [projectId, text] of [[sender.id, 'sender-private-memory'], [receiver.id, 'receiver-memory']]) {
     await plugins.invokeAction('builtin:memory', 'set', { projectId, text })
   }
@@ -588,8 +570,6 @@ test('两个项目直接派工，首轮只使用目标项目上下文，重启�
   assert.match(prompt, /receiver-files/)
   assert.doesNotMatch(prompt, /sender-private|sender-checkout/)
   await assertRejectsCode(() => project('detach', { projectId: receiver.id, conversationId: targetConversationId }), 'project_conversation_busy')
-  await project('set_main', { projectId: sender.id, conversationId: other.id })
-  await project('set_main', { projectId: receiver.id, conversationId: targetConversationId })
   await first.close()
   const { kernel, faux } = await boot()
   const again = () => kernel.plugins.invokeAction(collaboration, 'dispatch', input)
@@ -624,15 +604,14 @@ test('目标项目未设置默认角色和工作区时使用顶层会话默认�
   assert.equal(target.cwd, cwd)
   assert.equal(target.profileId, 'assistant')
   assert.equal((plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, target.id).value as { projectId: string }).projectId, project.id)
-  await plugins.invokeAction(pluginId, 'set_main', { projectId: project.id, conversationId: target.id })
   faux.setResponses([fauxAssistantMessage('Received')])
-  const main = await plugins.invokeAction(collaboration, 'dispatch', { ...request, text: 'Additional work' }) as DispatchIdentity
-  assert.equal(main.targetConversationId, target.id)
-  await conversations.waitForIdle(target.id)
-  assert.equal(conversations.getConversation(target.id).completionSeq, 2)
+  const additional = await plugins.invokeAction(collaboration, 'dispatch', { ...request, text: 'Additional work' }) as DispatchIdentity
+  assert.notEqual(additional.targetConversationId, target.id)
+  await conversations.waitForIdle(additional.targetConversationId)
+  assert.equal(conversations.getConversation(target.id).completionSeq, 1)
 })
 
-test('人工委托仍以 agent 投递，停用时删除目标并换主后重启不能重派', async t => {
+test('人工委托仍以 agent 投递，停用时删除目标后重启不能重派', async t => {
   const dataDir = useTempDir(t, 'helmx-retired-dispatch-')
   const boot = () => openMinimalRuntime([createProjectsPlugin(), createCollaborationPlugin()], { t, dataDir })
   const first = await boot()
@@ -642,8 +621,7 @@ test('人工委托仍以 agent 投递，停用时删除目标并换主后重启�
   const target = await conversations.createConversation({})
   const next = await conversations.createConversation({})
   for (const conversationId of [target.id, next.id]) await plugins.invokeAction(pluginId, 'attach', { projectId, conversationId })
-  await plugins.invokeAction(pluginId, 'set_main', { projectId, conversationId: target.id })
-  const input = { text: 'Review', sourceConversationId: source.id, targetScope: { pluginId, id: projectId }, requestId: 'review' }
+  const input = { text: 'Review', sourceConversationId: source.id, targetConversationId: target.id, targetScope: { pluginId, id: projectId }, requestId: 'review' }
   const caller = { surface: 'http', authKind: 'user' } as const
   first.faux.setResponses([fauxAssistantMessage('Received')])
   await plugins.invokeAction(collaboration, 'dispatch', input, {}, caller)
@@ -652,7 +630,6 @@ test('人工委托仍以 agent 投递，停用时删除目标并换主后重启�
   assert.equal((entry?.data as { origin: string }).origin, 'agent')
   await plugins.disable(collaboration)
   await conversations.deleteConversation(target.id)
-  await plugins.invokeAction(pluginId, 'set_main', { projectId, conversationId: next.id })
   await plugins.enable(collaboration)
   await first.close()
   const { kernel } = await boot()

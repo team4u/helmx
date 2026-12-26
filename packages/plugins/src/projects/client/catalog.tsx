@@ -2,10 +2,10 @@ import { PluginQueryState, usePluginQuery, type ScreenParamsScope, type UseScree
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
 import type { ProjectListResult } from '../actions.js'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useProjectStandby, useText, type ProjectSummary } from './project-model.ts'
+import { useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
 
 function ProjectCard({ project, summary, updated, open }: {
-  project: Project; summary?: Pick<ProjectSummary, 'count' | 'running' | 'waiting' | 'recent'>; updated: number; open: () => void
+  project: Project; summary?: ProjectSummary; updated: number; open: () => void
 }) {
   const t = useText()
   const openLink = useProjectLink()
@@ -29,17 +29,18 @@ function ProjectCard({ project, summary, updated, open }: {
       {!archived && <IconButton size="xs" icon="plus" label={start} title={standby.issue ?? start} disabled={!!standby.issue} onClick={() => standby.open()} />}
     </>}>
     <Stack direction="horizontal" align="center" gap="sm" className="text-muted tabular-nums" wrap>
-      {summary && <span>{t(`${count} conversations`, `${count} 个会话`)}</span>}
+      {summary && <span>{t(count === 1 ? '1 conversation' : `${count} conversations`, `${count} 个会话`)}</span>}
       <span>{t(`${project.resources.length} resources`, `${project.resources.length} 项资料`)}</span>
     </Stack>
   </SelectCard>
 }
 
-export function ProjectList({ scope, directory, summaries, dialog, openProject }: {
-  scope: ScreenParamsScope; directory?: ProjectDirectory; summaries: Map<string, ProjectSummary>; dialog: UseScreenDialogResult; openProject: (project: Project) => void
+export function ProjectList({ scope, directory, dialog }: {
+  scope: ScreenParamsScope; directory?: ProjectDirectory; dialog: UseScreenDialogResult
 }) {
   const t = useText()
   const { params, setParams } = scope
+  const summaries = useProjectSummaries(directory)
   const result = usePluginQuery<ProjectListResult>('list', { includeArchived: true }, { revision: directory?.revision })
   const projects = result.data?.projects ?? []
   const archived = params.archived === '1'
@@ -67,7 +68,7 @@ export function ProjectList({ scope, directory, summaries, dialog, openProject }
     <PluginQueryState query={result} />
     {result.data && (visible.length ? <CardGrid aria-label={label} gap="sm">{visible.map(p => <ProjectCard key={p.id} project={p} updated={updated(p)}
       summary={summaries.get(p.id) ?? (directory ? { count: 0, running: 0 } : undefined)}
-      open={() => openProject(p)} />)}</CardGrid>
+      open={() => setParams({ projectId: p.id, tab: undefined, q: undefined }, { push: true })} />)}</CardGrid>
       : <EmptyState prominent icon={filter ? 'search' : 'folder'} title={filter ? t('No matching projects', '没有匹配的项目')
         : archived ? t('No archived projects', '没有已归档的项目') : t('No projects yet', '还没有项目')}
         hint={!filter && !archived ? t('Create a project to keep related conversations and resources together.', '新建项目，集中管理相关会话和资料。') : undefined} />)}

@@ -490,7 +490,6 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   const profile = { profileId: parent.profileId }
   const ask = (question: string) => askBtw(kernel, parent.id, question, { keepOpen: true })
   await projects('attach', target)
-  await projects('set_main', target)
   await plugins.invokeAction('builtin:memory', 'set', { projectId, text: 'initial project facts' })
   faux.setResponses([
     fauxAssistantMessage('Ready.'),
@@ -503,10 +502,11 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   const result = await ask('Remember this in our project')
   const id = result.btwConversationId!
   assert.equal(conversations.getConversation(id).forkedFrom?.conversationId, parent.id)
-  const main = turnContexts.find(c => c.conversationId === parent.id)!
+  const original = turnContexts.find(c => c.conversationId === parent.id)!
   const side = turnContexts.find(c => c.conversationId === id)!
   const contextHash = (receipt: ConversationTurnContextEvent) => receipt.sections.find(s => s.id === 'projects.context')?.sha256
-  assert.ok(contextHash(main) && contextHash(side) && contextHash(main) !== contextHash(side))
+  assert.ok(contextHash(original))
+  assert.equal(contextHash(side), contextHash(original))
   assert.equal(await memory({ projectId }), 'side project facts')
   assert.equal(await memory(profile), before)
   await btwInvoke(kernel, BTW_ACTION_KEEP, { conversationId: id })

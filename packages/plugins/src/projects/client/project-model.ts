@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { formatErrorMessage, isConversationArchived, useConversations, useEnvironmentCheck, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
+import { isTemporaryConsultation } from '../visibility.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
 export const projectsTarget = 'screen:builtin:projects/projects'
@@ -52,16 +53,10 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
 }
 
 export interface ProjectSummary {
-  mainId?: number
   count: number
   recent?: ConversationSummary
   waiting?: ConversationSummary
   running: number
-}
-
-export function verifiedMain(group: ProjectDirectory['groups'][number], directory: ProjectDirectory, main?: ConversationSummary) {
-  if (!group.archived && main && main.id === group.mainConversationId && directory.byConversation[main.id] === group.id
-    && main.parentConversationId === undefined && !isConversationArchived(main)) return main.id
 }
 
 // A snapshot may arrive before a parent or temporarily contain a cycle. The catalog
@@ -86,23 +81,21 @@ export function projectAncestor(
 function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
   const groups = new Map<string, ProjectSummary>()
   if (!directory) return groups
-  for (const id of Object.values(directory.byConversation)) {
-    const group = groups.get(id) ?? { count: 0, running: 0 }
-    group.count++
-    groups.set(id, group)
-  }
   const byId = new Map(conversations.map(c => [c.id, c]))
-  for (const entry of directory.groups) {
-    const group = groups.get(entry.id)
-    if (group && entry.mainConversationId) group.mainId = verifiedMain(entry, directory, byId.get(entry.mainConversationId))
+  for (const [rootId, id] of Object.entries(directory.byConversation)) {
+    const group = groups.get(id) ?? { count: 0, running: 0 }
+    const root = byId.get(Number(rootId))
+    if (!root || !isTemporaryConsultation(root)) group.count++
+    groups.set(id, group)
   }
   for (const c of conversations) {
     const { current: root } = projectAncestor(byId, c)
     const id = directory.byConversation[root.id]
     const group = id && groups.get(id)
     if (!group || isConversationArchived(root)) continue
-    if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
     if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
+    if (isTemporaryConsultation(root)) continue
+    if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
     if (c.status === 'working') group.running++
   }
   return groups

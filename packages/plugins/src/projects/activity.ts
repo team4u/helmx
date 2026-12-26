@@ -6,6 +6,7 @@ import { activityItemSchema, activityOptions, activityPageSchema, readActivity }
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
 import { membershipSchema, projectIdSchema, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, type ProjectActivity } from './contracts.js'
+import { isTemporaryConsultation } from './visibility.js'
 import type { ProjectStore } from './store.js'
 
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
@@ -17,9 +18,22 @@ const searchInput = s.object({
   offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })), limit: s.optional(s.integer({ minimum: 1, maximum: 100 })),
 })
 
-export function projectRoots(store: Pick<ProjectStore, 'require' | 'members'>, projectId: string) {
+export function projectRoots(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'members'>, projectId: string, includeWaiting = false) {
   store.require(projectId)
-  return store.members(projectId)
+  const roots = store.members(projectId)
+  const hidden = new Set(ctx.host.listConversations({ tag: 'consult', level: 'top', ownedBy: 'helmx' })
+    .filter(isTemporaryConsultation).map(c => c.id))
+  if (!hidden.size) return roots
+  // A pending question or approval may belong to a child of the temporary conversation.
+  if (includeWaiting) {
+    const consultations = roots.filter(id => hidden.has(id))
+    if (consultations.length) {
+      for (const { root, members } of collectTrees(ctx, consultations).trees) {
+        if (members.some(c => c.pendingAskCount > 0)) hidden.delete(root.id)
+      }
+    }
+  }
+  return roots.filter(id => !hidden.has(id))
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
@@ -30,7 +44,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
       handler(input) {
         const { projectId } = input
-        return readActivity(ctx, projectRoots(store, projectId), input, conversationId => {
+        return readActivity(ctx, projectRoots(ctx, store, projectId, true), input, conversationId => {
           const membership = store.membership(conversationId)
           if (membership?.projectId === projectId) return { membership }
         }, { pluginId: ctx.pluginId, id: projectId })
@@ -41,7 +55,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
     id: 'search', description: 'Search project conversations and their execution descendants for original messages. Use entry IDs to verify decisions.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search,
     async handler({ projectId, q, ...pageOptions }) {
-      const { ids } = collectTrees(ctx, projectRoots(store, projectId))
+      const { ids } = collectTrees(ctx, projectRoots(ctx, store, projectId))
       if (!ids.size) return { hits: [], hasMore: false }
       const opts = { ...pageOptions, conversationIds: [...ids] }
       const result = await ctx.host.searchConversations(q, opts)
@@ -57,7 +71,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       query, limit, signal, items: store.list().filter((p) => !p.archivedAt), tieBreaker: (p) => p.id,
       fields: (p) => ({ primary: [p.name], secondary: [p.description, ...p.resources.map((r) => r.name)] }),
       toResult: (p, score) => ({ id: p.id, title: p.name, subtitle: compactOneLine(p.description), icon: 'folder', score,
-        target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}?projectId=${encodeURIComponent(p.id)}` }),
+        target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}?projectId=${encodeURIComponent(p.id)}&tab=home` }),
     }),
   })
 }

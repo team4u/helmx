@@ -36,7 +36,7 @@ export const projectFields = {
 }
 export const projectSchema = s.object({
   ...projectFields, resources: s.array(projectResourceSchema, { maxItems: 64 }), id: projectIdSchema,
-  mainConversationId: s.optional(projectConversationIdSchema), archivedAt: s.optional(s.number()), createdAt: s.number(), updatedAt: s.number(),
+  archivedAt: s.optional(s.number()), createdAt: s.number(), updatedAt: s.number(),
 })
 export const membershipSchema = s.object({ projectId: projectIdSchema, joinedAt: s.number() })
 export type ProjectResource = Infer<typeof projectResourceSchema>
@@ -44,7 +44,7 @@ export type Project = Infer<typeof projectSchema>
 export type ProjectMembership = Infer<typeof membershipSchema>
 export interface ProjectDirectory {
   revision: number
-  groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean; mainConversationId?: number }>
+  groups: Array<{ id: string; label: string; profileId?: string; nodeId?: string; cwd?: string; archived?: boolean }>
   byConversation: Record<string, string>
 }
 export interface ProjectContextCapability {
