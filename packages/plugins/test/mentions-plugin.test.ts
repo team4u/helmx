@@ -299,19 +299,23 @@ test('list_workspace_files & scanWorkspaceFiles: local scan, cache, remote hones
 test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and profile:*)', async (t) => {
   const marker = 'CRED-XYZ-7741'
   const readCalls: Array<{ cid: number; aid: string; options?: ReadArtifactOptions }> = []
+  const artifact = (id: string, name: string, file: string, createdAt: number, size = 16, mimeType = 'text/plain',
+    kind: ArtifactMetadata['kind'] = 'upload', conversationId = 1): ArtifactMetadata => ({
+    id, conversationId, kind, name, path: `a/${conversationId}/${file}`, mimeType, size, createdAt,
+  })
   const artsByConv = new Map<number, ArtifactMetadata[]>([
     [1, [
-      { id: 'art-text', conversationId: 1, kind: 'upload', name: `report-${marker}.md`, path: 'a/1/r.md', mimeType: 'text/markdown', size: 64, createdAt: 10 },
-      { id: 'art-pdf', conversationId: 1, kind: 'upload', name: 'spec.pdf', path: 'a/1/s.pdf', mimeType: 'application/pdf', size: 4096, createdAt: 20 },
-      { id: 'art-png', conversationId: 1, kind: 'registered', name: 'img.dat', path: 'a/1/i.dat', mimeType: 'application/octet-stream', size: 16, createdAt: 30 },
-      { id: 'art-huge', conversationId: 1, kind: 'spill', name: 'huge.log', path: 'a/1/h.log', mimeType: 'text/plain', size: ARTIFACT_MAX_RESOLVE_READ_BYTES + 128, createdAt: 40 },
-      { id: 'art-stale-txt', conversationId: 1, kind: 'upload', name: 'stale.log', path: 'a/1/st.log', mimeType: 'text/plain', size: 16, createdAt: 41 },
-      { id: 'art-stale-bin', conversationId: 1, kind: 'upload', name: 'stale.bin', path: 'a/1/st.bin', mimeType: 'application/octet-stream', size: 16, createdAt: 42 },
-      { id: 'art-eio', conversationId: 1, kind: 'upload', name: 'bad.txt', path: 'a/1/b.txt', mimeType: 'text/plain', size: 16, createdAt: 43 },
-      { id: 'art-leaked-2', conversationId: 2, kind: 'upload', name: 'leak.txt', path: 'a/2/l.txt', mimeType: 'text/plain', size: 10, createdAt: 50 },
+      artifact('art-text', `report-${marker}.md`, 'r.md', 10, 64, 'text/markdown'),
+      artifact('art-pdf', 'spec.pdf', 's.pdf', 20, 4096, 'application/pdf'),
+      artifact('art-png', 'img.dat', 'i.dat', 30, 16, 'application/octet-stream', 'registered'),
+      artifact('art-huge', 'huge.log', 'h.log', 40, ARTIFACT_MAX_RESOLVE_READ_BYTES + 128, 'text/plain', 'spill'),
+      artifact('art-stale-txt', 'stale.log', 'st.log', 41),
+      artifact('art-stale-bin', 'stale.bin', 'st.bin', 42, 16, 'application/octet-stream'),
+      artifact('art-eio', 'bad.txt', 'b.txt', 43),
+      artifact('art-leaked-2', 'leak.txt', 'l.txt', 50, 10, 'text/plain', 'upload', 2),
     ]],
-    [99, [{ id: 'art-99', conversationId: 99, kind: 'upload', name: 'o.txt', path: 'a/99/o.txt', mimeType: 'text/plain', size: 10, createdAt: 60 }]],
-    [404, [{ id: 'art-404', conversationId: 404, kind: 'upload', name: 'd.txt', path: 'a/404/d.txt', mimeType: 'text/plain', size: 10, createdAt: 60 }]],
+    [99, [artifact('art-99', 'o.txt', 'o.txt', 60, 10, 'text/plain', 'upload', 99)]],
+    [404, [artifact('art-404', 'd.txt', 'd.txt', 60, 10, 'text/plain', 'upload', 404)]],
   ])
   const bytesById = new Map<string, Uint8Array>([
     ['art-text', Buffer.from(`line1\nsecret=${marker}\nline3\nline4`, 'utf8')],
@@ -374,8 +378,7 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
   await assert.rejects(() => resolve('artifact:art-eio'), (e: unknown) => (e as { code?: string }).code === 'EIO')
 
   // Lineage inheritance (child & fork inherit; deleted parent & unrelated conv rejected 404 without readArtifact)
-  assert.equal((await resolve('artifact:art-text', env.conversations.get(2)!)).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
-  assert.equal((await resolve('artifact:art-text', env.conversations.get(3)!)).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+  for (const id of [2, 3]) assert.equal((await resolve('artifact:art-text', env.conversations.get(id)!)).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
   const rcCross = readCalls.length
   for (const [id, conv, code, st] of [
     ['artifact:art-404', env.conversations.get(4)!, 'not_found', 404],

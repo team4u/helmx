@@ -1,16 +1,13 @@
 /** builtin:title public contracts and constants. */
 import { s, type Infer } from '@helmx/protocol/browser'
+import { CONVERSATION_INPUT } from '../context-receipt/session-contracts.js'
 
 export const TITLE_PLUGIN_ID = 'builtin:title' as const
 export const TITLE_ACTION_GENERATE = 'generate' as const
 export const TITLE_COMMAND_ID = 'generate-title' as const
 export const TITLE_COMMAND_SLASH = 'title' as const
 
-export const TITLE_GENERATE_INPUT_SCHEMA = s.object({
-  conversationId: s.optional(
-    s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }),
-  ),
-})
+export const TITLE_GENERATE_INPUT_SCHEMA = CONVERSATION_INPUT
 
 export const TITLE_GENERATE_OUTPUT_SCHEMA = s.object({
   conversationId: s.integer({ description: 'Updated conversation ID' }),

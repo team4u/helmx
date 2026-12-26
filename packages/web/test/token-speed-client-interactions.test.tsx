@@ -7,15 +7,13 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
-import type { PluginClientHostPort } from '@helmx/plugin-client'
 import { TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, type TokenSpeedStatus } from '../../plugins/src/token-speed/contracts.js'
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { makeSpyHost } from './helpers/fixtures.js'
 
 ensureHappyDom()
-const { PluginClientContext, PluginClientHostContext } = await import('@helmx/plugin-client')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
@@ -29,19 +27,15 @@ const LIVE: TokenSpeedStatus = {
 }
 const SETTLED: TokenSpeedStatus = { ...LIVE, phase: 'settled', tps: 125, outputTokens: 1_200, decodeMs: 9_600, updatedAt: 12_000 }
 
-function createSessionDocHarness(initialValue?: TokenSpeedStatus | null) {
-  const { hostPort, setDocValue } = createSessionDocHost(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC)
-  const setDoc = (value: TokenSpeedStatus | null) => setDocValue(CONV, value)
-  if (initialValue !== undefined) setDoc(initialValue)
-  return { hostPort, setDoc }
-}
-
-const withBadge = async (
-  opts: { hostPort: PluginClientHostPort; ctx: PluginClientContextType },
-  fn: (api: { container: HTMLElement; badge: () => HTMLElement | null }) => Promise<void> | void,
-) => {
-  const wrap = () => e(PluginClientHostContext.Provider, { value: opts.hostPort }, e(PluginClientContext.Provider, { value: opts.ctx }, e(TokenSpeedStatusBadge, { conversation: undefined })))
-  await withMountedRoot(wrap(), ({ container }) => fn({ container, badge: () => container.querySelector<HTMLElement>('.token-speed-status') }))
+async function withBadge(
+  ctx: PluginClientContextType, initial: TokenSpeedStatus | undefined,
+  check: (container: HTMLElement, badge: () => HTMLElement | null, publish: (value: TokenSpeedStatus | null) => Promise<void>) => void | Promise<void>,
+) {
+  const harness = createSessionDocHost(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC)
+  if (initial) harness.setDocValue(CONV, initial)
+  const publish = async (value: TokenSpeedStatus | null) => { await act(async () => harness.setDocValue(CONV, value)) }
+  await harness.withRoot(ctx, e(TokenSpeedStatusBadge, { conversation: undefined }), ({ container }) =>
+    check(container, () => container.querySelector<HTMLElement>('.token-speed-status'), publish))
 }
 
 describe('token-speed-client-interactions', () => {
@@ -55,23 +49,19 @@ describe('token-speed-client-interactions', () => {
   test('Fast Refresh export, no reading without a live rate, and live decode / tool-pause readings with honest tooltips', async () => {
     assert.deepEqual(Object.keys(rawModule).filter((k) => k !== '__helmxClientCss'), ['TokenSpeedStatusBadge'])
     const ctx = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'en' })
-    const harness = createSessionDocHarness()
-    await withBadge({ hostPort: harness.hostPort, ctx }, async ({ container, badge }) => {
+    await withBadge(ctx, undefined, async (container, badge, publish) => {
       assert.equal(container.innerHTML, '')
-      await act(async () => harness.setDoc(null))
-      assert.equal(badge(), null)
-      await act(async () => harness.setDoc({ ...LIVE, tps: undefined }))
-      assert.equal(badge(), null)
-      await act(async () => harness.setDoc({ ...LIVE, tps: 0 }))
-      assert.equal(badge(), null)
-
-      await act(async () => harness.setDoc(LIVE))
+      for (const empty of [null, { ...LIVE, tps: undefined }, { ...LIVE, tps: 0 }]) {
+        await publish(empty)
+        assert.ok(badge() === null)
+      }
+      await publish(LIVE)
       const live = badge()!
       assert.ok(live !== null && live.classList.contains('mono') && live.classList.contains('tabular-nums') && live.tagName === 'SPAN')
       assert.equal(live.textContent, '52 t/s')
       assert.match(live.getAttribute('title') ?? '', /^Live decode 52 tok\/s \(1\.0s sliding-window rate, basis provider usage \+ CJK-aware char estimate; excludes TTFT and tool execution; 500 tok generated \/ 4\.0s net decode; TTFT 180ms\)$/)
 
-      await act(async () => harness.setDoc({ ...LIVE, phase: 'tools', tps: 61.6 }))
+      await publish({ ...LIVE, phase: 'tools', tps: 61.6 })
       assert.equal(badge()!.textContent, '62 t/s')
       assert.match(badge()!.getAttribute('title') ?? '', /^Timer paused during tools · latest decode 62 tok\/s/)
     })
@@ -79,14 +69,12 @@ describe('token-speed-client-interactions', () => {
 
   test('settled readings stay in the status row as the last turn rate, including the live -> settled transition, with zh-CN copy', async () => {
     const zh = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'zh-CN' })
-    const preset = createSessionDocHarness(SETTLED)
-    await withBadge({ hostPort: preset.hostPort, ctx: zh }, ({ badge }) => {
+    await withBadge(zh, SETTLED, (_, badge) => {
       assert.equal(badge()!.textContent, '125 t/s')
       assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s，口径 供应商 usage \+ 中英字符估算混合；不含首字延迟与工具执行；首字延迟 180ms）$/)
     })
 
-    const harness = createSessionDocHarness(LIVE)
-    await withBadge({ hostPort: harness.hostPort, ctx: zh }, async ({ badge }) => {
+    await withBadge(zh, LIVE, async (_, badge, publish) => {
       const live = badge()!
       assert.equal(live.textContent, '52 t/s')
       const title = live.getAttribute('title') ?? ''
@@ -94,12 +82,12 @@ describe('token-speed-client-interactions', () => {
       assert.equal(EMOJI_RE.test(title), false)
 
       // Turn settlement keeps the reconciled last-turn rate in the row; the tooltip switches from live decode to the settled reconciliation.
-      await act(async () => harness.setDoc(SETTLED))
+      await publish(SETTLED)
       assert.equal(badge()!.textContent, '125 t/s')
       assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s/)
 
       // A new turn's first live frame replaces the settled reading without remount noise.
-      await act(async () => harness.setDoc({ ...LIVE, phase: 'decoding', tps: 30.2, outputTokens: 20, decodeMs: 600, ttftMs: undefined }))
+      await publish({ ...LIVE, phase: 'decoding', tps: 30.2, outputTokens: 20, decodeMs: 600, ttftMs: undefined })
       assert.equal(badge()!.textContent, '30 t/s')
       assert.doesNotMatch(badge()!.getAttribute('title') ?? '', /；首字延迟 \d+ms/)
       assert.match(badge()!.getAttribute('title') ?? '', /已生成 20 tok \/ 解码 0\.6s）$/)

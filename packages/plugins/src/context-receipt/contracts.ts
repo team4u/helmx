@@ -1,17 +1,16 @@
 /** builtin:context-receipt public contracts, constants, schemas, and event boundary parser. */
 import { isJsonObject, s, type ConversationTurnContextEvent, type ConversationTurnContextSection, type Infer } from '@helmx/protocol/browser'
+import { CONVERSATION_ID_PROP, CONVERSATION_INPUT } from './session-contracts.js'
 
 import {
-  CONTEXT_RECEIPT_BASELINE_STATUSES, CONTEXT_RECEIPT_OUTCOMES,
+  CONTEXT_RECEIPT_CHANGE_REASONS, CONTEXT_RECEIPT_BASELINE_STATUSES, CONTEXT_RECEIPT_OUTCOMES,
   CONTEXT_RECEIPT_RESET_REASONS, CONTEXT_RECEIPT_SECTION_DIFFS,
 } from './receipt-values.js'
 
 export { CONTEXT_RECEIPT_DOC } from './receipt-values.js'
 export const CONTEXT_RECEIPT_PLUGIN_ID = 'builtin:context-receipt'
 export const CONTEXT_RECEIPT_MAX_HISTORY = 10
-export const CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set(['pi.reset', 'pi.compaction', 'helmx.rewind'])
-
-const CONTEXT_RECEIPT_CHANGE_REASONS = ['base_system', 'sections_changed', 'sections_added', 'sections_removed', 'sections_reordered', 'tools_changed'] as const
+export { CONTEXT_INVALIDATION_ENTRY_KINDS } from './session-contracts.js'
 
 export type ContextReceiptChangeReason = (typeof CONTEXT_RECEIPT_CHANGE_REASONS)[number]
 export type ContextReceiptResetReason = (typeof CONTEXT_RECEIPT_RESET_REASONS)[number]
@@ -21,8 +20,6 @@ export type ContextReceiptOutcome = (typeof CONTEXT_RECEIPT_OUTCOMES)[number]
 
 const nnInt = (description: string) => s.integer({ minimum: 0, description })
 const posInt = (description: string) => s.integer({ minimum: 1, description })
-const CONVERSATION_ID_PROP = s.optional(posInt('Target conversation ID (defaults to current conversation context)'))
-
 const CONTEXT_RECEIPT_SECTION_SCHEMA = s.object({
   id: s.string({ description: 'Redacted prompt section identifier' }),
   chars: nnInt('UTF-16 character length of section text'),
@@ -82,7 +79,7 @@ const CONTEXT_RECEIPT_RECORD_SCHEMA = s.object({
   warnCount: nnInt('Number of sections carrying warn tone'),
 })
 
-export const CONTEXT_RECEIPT_GET_INPUT_SCHEMA = s.object({ conversationId: CONVERSATION_ID_PROP })
+export const CONTEXT_RECEIPT_GET_INPUT_SCHEMA = CONVERSATION_INPUT
 export const CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA = s.object({
   conversationId: posInt('Resolved conversation ID'),
   latest: s.nullable(CONTEXT_RECEIPT_RECORD_SCHEMA, { description: 'Latest request context receipt, or null if none observed yet' }),

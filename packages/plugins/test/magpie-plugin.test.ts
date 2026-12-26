@@ -15,7 +15,7 @@ import { hostBackendStub } from '@helmx/kernel/testing'
 import { compilePluginClientModule, createPluginBuildProvider } from '@helmx/plugin-build'
 import { createMagpiePlugin, MAGPIE_SKILL_ID } from '../src/magpie.js'
 import { quotaRows } from '../src/magpie/quota.js'
-import { MAGPIE_PLUGIN_ID, MAGPIE_PROVIDER_ID, DEFAULT_MAGPIE_ROOT, DEFAULT_MAGPIE_TOKEN } from '../src/magpie/contracts.js'
+import { MAGPIE_PLUGIN_ID, MAGPIE_PROVIDER_ID, DEFAULT_MAGPIE_ROOT, DEFAULT_MAGPIE_TOKEN, type MagpieStatusDoc as StatusView } from '../src/magpie/contracts.js'
 import { DEFAULT_CONTEXT_WINDOW, magpieApi, toPiModels, adaptiveThinking, thinkingLevelMap } from '../src/magpie/catalog.js'
 import { normalizeRoot, isLoopback, isLoopbackConnectionError, resolveGateway } from '../src/magpie/gateway.js'
 import { MemoryConfigStore, MemoryDocStore, deferred, makeConversationSummary, makeFauxProvider, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
@@ -38,11 +38,6 @@ const QUOTAS = {
 }
 
 interface FakeBackend { models?: unknown; quotas?: unknown; failModels?: string; failQuotas?: string; gateModels?: Promise<void> }
-interface StatusView {
-  gatewayUrl: string; configuredRoot: boolean; local: boolean; reachable: boolean; modelCount: number; summaryText: string
-  lastError?: string; lastRefreshedAt?: number; quotasRefreshedAt?: number; quotasUpdatedAt?: number; quotasError?: string
-  modelOwners: Record<string, string>; quotas: Array<Record<string, unknown>>; diagnostics: string[]
-}
 
 function installFetchMock(backends: Map<string, FakeBackend>) {
   const calls: string[] = []
@@ -84,9 +79,9 @@ const makeHostApi = (overrides: Partial<PluginHostBackend> = {}): PluginHostBack
 })
 
 interface TestEnv {
-  dataDir: string; models: ReturnType<typeof createModels>; fetchState: { calls: string[] }
+  models: ReturnType<typeof createModels>; calls: string[]
   backends: Map<string, FakeBackend>; refreshCalls: Array<{ providers?: string[]; allowNetwork?: boolean; force?: boolean }>
-  host: PluginHost; config: MemoryConfigStore; docs: MemoryDocStore; close(): Promise<void>
+  host: PluginHost; config: MemoryConfigStore; docs: MemoryDocStore
 }
 
 async function withEnv(fn: (env: TestEnv) => Promise<void>, opts: { backendAtDefault?: FakeBackend; hostApi?: Partial<PluginHostBackend> } = {}) {
@@ -108,7 +103,7 @@ async function withEnv(fn: (env: TestEnv) => Promise<void>, opts: { backendAtDef
     host: makeHostApi({ refreshModels: hostRefreshModels as never, isClosing: () => false, ...opts.hostApi }),
   })
   await host.register(createMagpiePlugin(), { enabled: false })
-  const env: TestEnv = { dataDir, models, backends, fetchState: { calls: fetchMock.calls }, refreshCalls, host, config, docs, close: async () => {} }
+  const env: TestEnv = { models, backends, calls: fetchMock.calls, refreshCalls, host, config, docs }
   try { await fn(env) } finally {
     try { await host.dispose() } finally { fetchMock.restore(); rmSync(dataDir, { recursive: true, force: true }) }
   }
@@ -140,7 +135,7 @@ test('magpie1-5 & 26: catalog 协议分流、toPiModels 映射、thinkingLevelMa
   const root = 'http://127.0.0.1:3425'
   const byId = new Map(toPiModels(CATALOG.data as never, root).map((m) => [m.id, m]))
   const gpt = byId.get('openai/gpt-5.2')!
-  assert.deepEqual({ api: gpt.api, baseUrl: gpt.baseUrl, reasoning: gpt.reasoning, known: gpt.helmxContextWindowKnown, ctx: gpt.contextWindow }, { api: 'openai-responses', baseUrl: `${root}/v1`, reasoning: true, known: true, ctx: 400_000 })
+  assert.partialDeepStrictEqual(gpt, { api: 'openai-responses', baseUrl: `${root}/v1`, reasoning: true, helmxContextWindowKnown: true, contextWindow: 400_000 })
   assert.deepEqual(gpt.thinkingLevelMap, { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null })
   const s46 = byId.get('anthropic/claude-sonnet-4.6')!
   assert.deepEqual({ api: s46.api, baseUrl: s46.baseUrl, compat: s46.compat, known: s46.helmxContextWindowKnown }, { api: 'anthropic-messages', baseUrl: root, compat: { forceAdaptiveThinking: true }, known: true })
@@ -195,10 +190,10 @@ test('magpie6-8 & 20-21: providers 端口生命周期、动作契约、auth/stre
     const ui = env.host.listUi().filter((u) => u.pluginId === MAGPIE)
     assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'plugin.slot', 'plugin.slot'])
     assert.deepEqual(ui.filter((u) => u.surface === 'plugin.slot').map((u) => (u.spec as { target?: string })?.target).sort(), [COMPOSER_STATUS_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT].sort())
-    assert.equal(env.fetchState.calls.some((c) => c.includes('/v1/magpie/trace')), false)
+    assert.equal(env.calls.some((c) => c.includes('/v1/magpie/trace')), false)
 
     const doc = statusDoc(env)
-    assert.deepEqual({ modelCount: doc.modelCount, summaryText: doc.summaryText, gatewayUrl: doc.gatewayUrl, configuredRoot: doc.configuredRoot }, { modelCount: 5, summaryText: 'Magpie · 5 models', gatewayUrl: DEFAULT_MAGPIE_ROOT, configuredRoot: false })
+    assert.partialDeepStrictEqual(doc, { modelCount: 5, summaryText: 'Magpie · 5 models', gatewayUrl: DEFAULT_MAGPIE_ROOT, configuredRoot: false })
     assert.equal(JSON.stringify(doc).includes(DEFAULT_MAGPIE_TOKEN), false)
 
     const st = await invokeMagpie<StatusView>(env, 'status')
@@ -239,14 +234,14 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
     await env.config.set(MAGPIE, { gatewayUrl: 'http://10.255.255.1:3425' })
     await env.host.enable(MAGPIE)
     await waitFor(() => statusDoc(env).reachable === false && statusDoc(env).lastError !== undefined)
-    assert.deepEqual({ configuredRoot: statusDoc(env).configuredRoot, gatewayUrl: statusDoc(env).gatewayUrl }, { configuredRoot: true, gatewayUrl: 'http://10.255.255.1:3425' })
+    assert.partialDeepStrictEqual(statusDoc(env), { configuredRoot: true, gatewayUrl: 'http://10.255.255.1:3425' })
     await expectErr(() => invokeMagpie(env, 'refresh'), 'magpie_gateway_unreachable', 502)
     await expectErr(() => invokeMagpie(env, 'quota'), 'magpie_gateway_unreachable')
   })
 
   await withEnv(async (env) => {
     await env.host.enable(MAGPIE)
-    await waitFor(() => env.fetchState.calls.some((u) => u.endsWith('/v1/models')))
+    await waitFor(() => env.calls.some((u) => u.endsWith('/v1/models')))
     await new Promise((r) => setTimeout(r, 20))
     assert.equal((await env.models.refresh({ providers: ['magpie'], allowNetwork: true, force: true })).errors.size, 0)
     assert.deepEqual({ reachable: statusDoc(env).reachable, lastError: statusDoc(env).lastError, summaryText: statusDoc(env).summaryText }, { reachable: false, lastError: undefined, summaryText: 'Magpie · not connected' })
@@ -273,7 +268,7 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
     assert.equal((await env.models.refresh({ providers: ['magpie'], allowNetwork: true, force: true })).errors.size, 1)
     await waitFor(() => statusDoc(env).reachable === false)
     assert.match(statusDoc(env).lastError!, /exploded/)
-    assert.deepEqual({ modelCount: statusDoc(env).modelCount, summaryText: statusDoc(env).summaryText }, { modelCount: 5, summaryText: 'Magpie · not connected' })
+    assert.partialDeepStrictEqual(statusDoc(env), { modelCount: 5, summaryText: 'Magpie · not connected' })
     await expectErr(() => invokeMagpie(env, 'refresh'), 'magpie_gateway_unreachable')
 
     backend.failModels = undefined
@@ -290,9 +285,9 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
 
     let releaseGate!: () => void
     backend.gateModels = new Promise<void>((r) => { releaseGate = r })
-    env.fetchState.calls.length = 0
+    env.calls.length = 0
     const pending = env.models.refresh({ providers: ['magpie'], allowNetwork: true, force: true })
-    await waitFor(() => env.fetchState.calls.some((c) => c.includes('/v1/models') && c.includes(DEFAULT_MAGPIE_ROOT)))
+    await waitFor(() => env.calls.some((c) => c.includes('/v1/models') && c.includes(DEFAULT_MAGPIE_ROOT)))
     await env.host.setConfig(MAGPIE, { gatewayUrl: 'http://10.255.255.1:3425' })
     releaseGate()
     const res = await pending
@@ -300,7 +295,7 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
     assert.match(res.errors.get('magpie')?.message ?? '', /网关配置已变化/)
     assert.equal(env.models.getModels('magpie').length, 0)
     const st = await invokeMagpie<StatusView>(env, 'status')
-    assert.deepEqual({ gatewayUrl: st.gatewayUrl, modelCount: st.modelCount, reachable: st.reachable }, { gatewayUrl: 'http://10.255.255.1:3425', modelCount: 0, reachable: false })
+    assert.partialDeepStrictEqual(st, { gatewayUrl: 'http://10.255.255.1:3425', modelCount: 0, reachable: false })
   }, { backendAtDefault: backend })
 })
 
@@ -309,16 +304,16 @@ test('magpie17-19 & 23: turn_settled 仅刷 magpie/、配额失败 diagnostics�
   await withEnv(async (env) => {
     await env.host.enable(MAGPIE)
     await waitFor(() => statusDoc(env).reachable === true && statusDoc(env).quotas.length > 0)
-    const qBefore = env.fetchState.calls.filter((c) => c.includes('quotas')).length
+    const qBefore = env.calls.filter((c) => c.includes('quotas')).length
     await settleTurn(env, 1, 'anthropic/claude-sonnet-4.6')
     await new Promise((r) => setTimeout(r, 80))
-    assert.equal(env.fetchState.calls.filter((c) => c.includes('quotas')).length, qBefore)
+    assert.equal(env.calls.filter((c) => c.includes('quotas')).length, qBefore)
     const t0 = Date.now()
     await settleTurn(env, 2, 'magpie/anthropic/claude-sonnet-4.6')
     assert.ok(Date.now() - t0 < 500)
-    await waitFor(() => env.fetchState.calls.filter((c) => c.includes('quotas')).length > qBefore)
-    assert.match(env.fetchState.calls.filter((c) => c.includes('quotas')).at(-1)!, /kept=1/)
-    assert.equal(env.fetchState.calls.some((c) => c.includes('/v1/magpie/trace')), false)
+    await waitFor(() => env.calls.filter((c) => c.includes('quotas')).length > qBefore)
+    assert.match(env.calls.filter((c) => c.includes('quotas')).at(-1)!, /kept=1/)
+    assert.equal(env.calls.some((c) => c.includes('/v1/magpie/trace')), false)
     backend.failQuotas = 'quota endpoint exploded'
     await settleTurn(env, 1, 'magpie/group/relay')
     await waitFor(() => statusDoc(env).diagnostics.length > 0)
@@ -364,7 +359,7 @@ test('magpie17-19 & 23: turn_settled 仅刷 magpie/、配额失败 diagnostics�
   ], Date.parse('2026-11-21T12:00:00Z'))
   assert.doesNotThrow(() => redactJsonValue(rows, (s) => s))
   assert.equal(rows.length, 9)
-  assert.deepEqual({ account: rows[0]!.account, pool: rows[0]!.pool, last: rows[0]!.last, resetText: rows[0]!.resetText, remainingPercent: rows[0]!.remainingPercent, displayText: rows[0]!.displayText, readAt: rows[0]!.readAt }, { account: 'halt', pool: 'Gemini', last: true, resetText: '2h', remainingPercent: 96, displayText: '4% used', readAt: '2026-11-21T11:58:00Z' })
+  assert.partialDeepStrictEqual(rows[0], { account: 'halt', pool: 'Gemini', last: true, resetText: '2h', remainingPercent: 96, displayText: '4% used', readAt: '2026-11-21T11:58:00Z' })
   assert.deepEqual(
     rows.slice(1).map((r) => [r.remainingPercent, r.displayText ?? r.error ?? null, r.windowLabel ?? null, r.unlimited ?? false]),
     [[-1, '∞', 'Unlimited tier', true], [-1, '0 / 6900', 'Text reading', false], [-1, '$12.50', 'Wallet', false], [-1, 'external service exposes no quota API', 'error: external service exposes no quota API', false], [-1, '$8.40', 'Balance', false], [-1, '$15.00', 'Balance', false], [-1, '42.5', 'Balance', false], [-1, null, null, false]],
@@ -379,13 +374,13 @@ test.each(['resolve', 'reject'] as const)('magpie22: stop() 取消启动后台�
   await withEnv(async (env) => {
     await env.host.enable(MAGPIE)
     await entered.promise
-    const writesAtStop = env.docs.writes.length, fetchAtStop = env.fetchState.calls.length
+    const writesAtStop = env.docs.writes.length, fetchAtStop = env.calls.length
     await env.host.dispose()
     if (mode === 'resolve') refreshGate.resolve({ providers: [MAGPIE_PROVIDER_ID], aborted: false, errors: {}, models: [], providerCatalog: [] })
     else refreshGate.reject(new Error('late refresh rejection'))
     await new Promise((r) => setTimeout(r, 30))
     assert.equal(env.docs.writes.length, writesAtStop)
-    if (mode === 'resolve') assert.equal(env.fetchState.calls.length, fetchAtStop)
+    if (mode === 'resolve') assert.equal(env.calls.length, fetchAtStop)
   }, { hostApi: { refreshModels: (async () => { entered.resolve(); return refreshGate.promise }) as never } })
 })
 
@@ -409,12 +404,12 @@ test('magpie24-25 & 27: modelOwners、onlyIfChanged 热更新/单请求、resetT
       assert.deepEqual(await invokeMagpie(env, 'refresh', { onlyIfChanged: true }), { refreshed: true, modelCount: 3, reachable: true })
       assert.equal(hostRefreshCount, before)
       assert.equal(typeof statusDoc(env).quotasRefreshedAt, 'number')
-      assert.equal(env.fetchState.calls.filter((c) => c.includes('/v1/magpie/quotas')).at(-1)!.includes('kept=1'), false)
+      assert.equal(env.calls.filter((c) => c.includes('/v1/magpie/quotas')).at(-1)!.includes('kept=1'), false)
 
-      env.fetchState.calls.length = 0
+      env.calls.length = 0
       backend.models = { data: [...(backend.models as { data: unknown[] }).data, { id: 'auto/gpt-6.2-sol', native_endpoints: ['/v1/responses'], owned_by: 'newapi' }] }
       assert.equal((await invokeMagpie<{ modelCount: number }>(env, 'refresh', { onlyIfChanged: true })).modelCount, 4)
-      assert.equal(env.fetchState.calls.filter((u) => u.includes('/v1/models')).length, 1)
+      assert.equal(env.calls.filter((u) => u.includes('/v1/models')).length, 1)
       assert.equal(hostRefreshCount, before + 1)
       assert.equal(statusDoc(env).modelOwners['auto/gpt-6.2-sol'], 'newapi')
 
@@ -422,9 +417,9 @@ test('magpie24-25 & 27: modelOwners、onlyIfChanged 热更新/单请求、resetT
       const origSet = env.docs.set.bind(env.docs)
       env.docs.set = (k: string, v: unknown) => { if (k === `${MAGPIE}:status`) statusWrites += 1; origSet(k, v) }
       backend.quotas = { data: [{ provider: 'opencode-go', user: 'u1', windows: [{ label: '5h', remaining_percent: 80, reset_at: Math.floor((Date.now() + 3600_000) / 1000) }] }] }
-      env.fetchState.calls.length = 0
+      env.calls.length = 0
       await settleTurn(env, 1, 'magpie/group/relay')
-      await waitFor(() => env.fetchState.calls.some((u) => u.includes('/v1/magpie/quotas')))
+      await waitFor(() => env.calls.some((u) => u.includes('/v1/magpie/quotas')))
       await new Promise((r) => setTimeout(r, 30))
       assert.equal(statusWrites, 0)
 
@@ -436,8 +431,8 @@ test('magpie24-25 & 27: modelOwners、onlyIfChanged 热更新/单请求、resetT
       assert.equal(statusDoc(env).quotasError, undefined)
 
       const fields = pluginConfigProperties(env.host.getConfigSchema(MAGPIE))
-      assert.deepEqual({ type: fields?.['showQuotaStatus']?.type, def: fields?.['showQuotaStatus']?.default }, { type: 'boolean', def: true })
-      assert.deepEqual({ type: fields?.['refreshIntervalSec']?.type, def: fields?.['refreshIntervalSec']?.default, min: fields?.['refreshIntervalSec']?.minimum, max: fields?.['refreshIntervalSec']?.maximum }, { type: 'integer', def: 5, min: 0, max: 3600 })
+      assert.partialDeepStrictEqual(fields?.showQuotaStatus, { type: 'boolean', default: true })
+      assert.partialDeepStrictEqual(fields?.refreshIntervalSec, { type: 'integer', default: 5, minimum: 0, maximum: 3600 })
 
       const { createMagpieAutoRefreshCoordinator } = await import('../src/magpie/client/auto-refresh.js')
       const added: Array<() => void> = [], removed: Array<() => void> = []
@@ -465,13 +460,13 @@ test('magpie24-25 & 27: modelOwners、onlyIfChanged 热更新/单请求、resetT
       }
       let releaseGate!: () => void
       src.gateModels = new Promise<void>((r) => { releaseGate = r })
-      env.fetchState.calls.length = 0
+      env.calls.length = 0
       const pending = invokeMagpie(env, 'refresh', input)
-      await waitFor(() => env.fetchState.calls.some((c) => c.includes('/v1/models') && c.includes(srcRoot)))
+      await waitFor(() => env.calls.some((c) => c.includes('/v1/models') && c.includes(srcRoot)))
       await env.host.setConfig(MAGPIE, { gatewayUrl: nextRoot })
       releaseGate()
       await expectErr(() => pending, 'magpie_gateway_changed', 409)
-      assert.equal(env.fetchState.calls.some((c) => c.includes('/v1/magpie/quotas') && c.includes(srcRoot)), false)
+      assert.equal(env.calls.some((c) => c.includes('/v1/magpie/quotas') && c.includes(srcRoot)), false)
     }
   }, { backendAtDefault: backendA })
 })

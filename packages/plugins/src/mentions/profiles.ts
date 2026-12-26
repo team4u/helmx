@@ -13,7 +13,6 @@
  */
 import {
   HelmxError,
-  isPluginSummaryActive,
   isProfileOwnerActive,
   type ComposerCompletionItem,
   type ContextReference,
@@ -27,8 +26,8 @@ import { boundMentionContent, buildMentionCompletion, parseMentionReferenceId } 
 import {
   describeHint,
   describePosition,
-  extractSystemSummary,
-  toCatalogEntry,
+  activeOwners,
+  describeProfile,
   type ProfileCatalogEntry,
 } from './catalog.js'
 
@@ -114,7 +113,7 @@ export async function resolveProfileContextReference(options: {
     throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
   }
 
-  const activePluginIds = new Set(pluginSummaries.filter(isPluginSummaryActive).map((p) => p.id))
+  const activePluginIds = activeOwners(pluginSummaries)
   if (!isProfileOwnerActive(profile.managedByPlugin, activePluginIds)) {
     throw new HelmxError(
       'plugin_disabled',
@@ -124,15 +123,9 @@ export async function resolveProfileContextReference(options: {
     )
   }
 
-  let summary: string | undefined
-  try {
-    summary = extractSystemSummary(await host.getProfileSystem(profileId))
-  } catch (err) {
-    if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
-  }
+  const entry = await describeProfile(profile, () => host.getProfileSystem(profileId))
   assertNotAborted()
 
-  const entry: ProfileCatalogEntry = { ...toCatalogEntry(profile), summary }
   const safeId = host.redact(entry.id)
   const safeName = host.redact(entry.name)
   const position = describePosition(entry)

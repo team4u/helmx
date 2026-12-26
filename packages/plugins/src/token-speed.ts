@@ -1,9 +1,8 @@
 /** builtin:token-speed: real-time decoding speed (tok/s) read-only composer status plugin. */
 import { s, COMPOSER_STATUS_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound } from './shared-helpers.js'
+import { sessionTelemetry } from './context-receipt/session.js'
 import {
-  CONTEXT_INVALIDATION_ENTRY_KINDS,
   DEFAULT_SLIDING_WINDOW_MS,
   DOC_WRITE_INTERVAL_MS,
   MAX_SLIDING_WINDOW_MS,
@@ -19,7 +18,6 @@ export { TOKEN_SPEED_PLUGIN_ID }
 
 interface ConvState {
   tracker: ConversationTokenSpeedTracker
-  windowMs: number
   lastWriteAt?: number
   lastPublished?: TokenSpeedStatus | null
   timer?: ReturnType<typeof setTimeout>
@@ -51,9 +49,16 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         })),
       }))
 
-      const speedDoc = ctx.sessionDoc<TokenSpeedStatus | null>(TOKEN_SPEED_DOC, null, { public: true, durable: false })
       const states = new Map<number, ConvState>()
-      let active = true
+      const forget = (id: number) => {
+        clearTimeout(states.get(id)?.timer)
+        states.delete(id)
+      }
+      const speed = sessionTelemetry<TokenSpeedStatus>(ctx, TOKEN_SPEED_DOC, {
+        id: 'speed-lifecycle', forget,
+        clear() { for (const id of states.keys()) forget(id) },
+        boundary(id) { speed.remove(id) },
+      })
 
       const nowOf = (v: number): number => (Number.isFinite(v) && v >= 0 ? v : clock())
       const windowMsOf = (): number => {
@@ -62,125 +67,73 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
           ? Math.min(MAX_SLIDING_WINDOW_MS, Math.max(MIN_SLIDING_WINDOW_MS, Math.round(raw)))
           : DEFAULT_SLIDING_WINDOW_MS
       }
-      const syncWindow = (s: ConvState, w: number): boolean => {
-        if (s.windowMs === w) return false
-        s.windowMs = w
-        s.tracker.setWindowMs(w)
-        return true
-      }
       const stateOf = (id: number): ConvState => {
         const w = windowMsOf()
         let s = states.get(id)
         if (!s) {
-          s = { tracker: new ConversationTokenSpeedTracker({ windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS }), windowMs: w }
+          s = { tracker: new ConversationTokenSpeedTracker({ windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS }) }
           states.set(id, s)
-        } else syncWindow(s, w)
+        } else s.tracker.setWindowMs(w)
         return s
       }
-      const cancelTimer = (s: ConvState): void => {
-        if (s.timer !== undefined) clearTimeout(s.timer)
-        s.timer = undefined
-        s.pending = undefined
-      }
-      const commitDoc = (id: number, s: ConvState | undefined, value: TokenSpeedStatus | null, now: number): void => {
-        if (s) { s.lastWriteAt = now; s.lastPublished = value }
-        const ok = ignoreConversationNotFound(() => { speedDoc.set(id, value); return true }) ?? false
-        if (!ok && s && states.get(id) === s) states.delete(id)
-      }
-
-      const publish = (id: number, status: TokenSpeedStatus | null, force: boolean, now: number): void => {
-        const s = states.get(id)
-        const prev = s?.lastPublished ?? null
-        const throttleMs =
-          !force && s && status && prev && prev.phase === status.phase &&
-          !(prev.tps === undefined && status.tps !== undefined) &&
-          s.lastWriteAt !== undefined && now >= s.lastWriteAt && now - s.lastWriteAt < DOC_WRITE_INTERVAL_MS
-            ? Math.max(1, DOC_WRITE_INTERVAL_MS - (now - s.lastWriteAt))
-            : undefined
-        if (throttleMs !== undefined && s !== undefined && status !== null) {
-          s.pending = status
-          if (s.timer === undefined) {
-            const timer = setTimeout(() => {
-              s.timer = undefined
-              const pending = s.pending
-              s.pending = undefined
-              if (!active || pending === undefined || states.get(id) !== s) return
-              commitDoc(id, s, pending, nowOf(clock()))
-            }, throttleMs)
-            timer.unref?.()
-            s.timer = timer
+      const publish = (id: number, state: ConvState, status: TokenSpeedStatus | null, now: number, force = false): void => {
+        const prev = state.lastPublished
+        const elapsed = now - (state.lastWriteAt ?? -Infinity)
+        if (!force && status && prev && prev.phase === status.phase &&
+          !(prev.tps === undefined && status.tps !== undefined) && elapsed >= 0 && elapsed < DOC_WRITE_INTERVAL_MS) {
+          state.pending = status
+          if (state.timer === undefined) {
+            state.timer = setTimeout(() => {
+              if (state.pending && states.get(id) === state) publish(id, state, state.pending, nowOf(clock()), true)
+            }, Math.max(1, DOC_WRITE_INTERVAL_MS - elapsed))
+            state.timer.unref?.()
           }
           return
         }
-        if (s) cancelTimer(s)
-        commitDoc(id, s, status, now)
+        clearTimeout(state.timer)
+        state.timer = state.pending = undefined
+        state.lastPublished = status
+        state.lastWriteAt = now
+        if (!speed.write(id, status) && states.get(id) === state) states.delete(id)
       }
 
-      const clearConversation = (id: number): void => {
-        const s = states.get(id)
-        if (s) { cancelTimer(s); states.delete(id) }
-        ignoreConversationNotFound(() => { speedDoc.delete(id) })
-      }
-
-      ctx.host.onEvent('plugin.changed', () => {
-        if (!active) return
+      speed.on('plugin.changed', () => {
         const w = windowMsOf()
         for (const [id, s] of states) {
-          if (!syncWindow(s, w)) continue
+          if (!s.tracker.setWindowMs(w)) continue
           const ref = s.pending ?? s.lastPublished
           const status = ref ? s.tracker.liveStatus(ref.updatedAt) : undefined
-          if (ref && status) publish(id, status, true, ref.updatedAt)
+          if (ref && status) publish(id, s, status, ref.updatedAt, true)
         }
       })
 
-      ctx.host.onEvent('conversation.stream', (raw) => {
-        if (!active) return
+      speed.on('conversation.stream', (raw) => {
         const ev = asConversationStreamEvent(raw)
         if (!ev) return
         const now = nowOf(ev.at)
         const s = stateOf(ev.conversationId)
         s.tracker.observeStream(ev)
         const status = s.tracker.liveStatus(now)
-        if (status) publish(ev.conversationId, status, false, now)
+        if (status) publish(ev.conversationId, s, status, now)
         else if (
           ev.kind === 'response_end' &&
           (ev.stopReason === 'error' || ev.stopReason === 'aborted' || ev.stopReason === 'deferred') &&
           s.lastPublished != null
         ) {
-          publish(ev.conversationId, null, true, now)
+          publish(ev.conversationId, s, null, now)
         }
       })
 
-      ctx.host.onEvent('conversation.entry', (raw) => {
-        if (!active) return
-        const env = asConversationEntryEvent(raw)
-        if (env && CONTEXT_INVALIDATION_ENTRY_KINDS.has(env.kind)) clearConversation(env.conversationId)
-      })
-
       ctx.hook.onTurnSettled((payload) => {
-        if (!active) return
+        if (!speed.active) return
         const id = payload.conversation.id
-        if (payload.outcome === 'failed' || payload.outcome === 'aborted') { clearConversation(id); return }
+        if (payload.outcome === 'failed' || payload.outcome === 'aborted') { speed.remove(id); return }
         if (payload.conversation.status === 'working') return
         const s = states.get(id)
         if (!s) return
-        syncWindow(s, windowMsOf())
-        cancelTimer(s)
-        const terminal = s.tracker.settle(nowOf(payload.settledAt)) ?? null
-        states.delete(id)
-        ignoreConversationNotFound(() => { speedDoc.set(id, terminal) })
-      })
-
-      ctx.host.onEvent('conversation.deleted', (raw) => {
-        if (!active) return
-        const id = asDeletedConversationId(raw)
-        if (id !== undefined) clearConversation(id)
-      })
-
-      ctx.service({
-        id: 'speed-lifecycle',
-        start: () => { active = true },
-        stop: () => { active = false; for (const s of states.values()) cancelTimer(s); states.clear() },
+        s.tracker.setWindowMs(windowMsOf())
+        forget(id)
+        speed.write(id, s.tracker.settle(nowOf(payload.settledAt)) ?? null)
       })
 
       ctx.ui.slot({ id: 'token-speed-status', target: COMPOSER_STATUS_SLOT, order: 10, client: { module: 'index.tsx', export: 'TokenSpeedStatusBadge' } })

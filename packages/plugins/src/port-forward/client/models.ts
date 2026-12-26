@@ -86,7 +86,7 @@ const STATUS_TONE: Record<PortForwardViewStatusKind, StatusLightTone> = {
 export function synthesizeMappingRow(
   rule: PortForwardRule,
   runtimeById: Readonly<Record<string, PortForwardRuntimeEntry>>,
-  nodes: ReadonlyArray<NodeInfo> | undefined,
+  nodes: ReadonlyArray<Pick<NodeInfo, 'id' | 'online'>> | undefined,
 ): SynthesizedPortForwardRow {
   const rt = runtimeById[rule.id] ?? { listenerState: 'stopped' as const, activeConnections: 0, totalConnections: 0 }
   const matchedNode = nodes?.find((n) => n.id === rule.nodeId)

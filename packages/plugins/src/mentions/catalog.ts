@@ -1,5 +1,5 @@
-/** builtin:mentions cross-Profile collaboration catalog (pure functions, zero IO / zero host deps). */
-import { escapeXml, isProfileOwnerActive, type Profile } from '@helmx/protocol'
+/** builtin:mentions cross-Profile collaboration catalog (summary reads via the supplied profile reader). */
+import { HelmxError, escapeXml, isPluginSummaryActive, isProfileOwnerActive, type PluginSummary, type Profile } from '@helmx/protocol'
 
 export const PROFILE_SUMMARY_MAX_CODEPOINTS = 100
 
@@ -18,6 +18,16 @@ export const isCollaborationCandidate = (
 export const toCatalogEntry = (profile: Profile): ProfileCatalogEntry => ({
   id: profile.id, name: profile.name ?? profile.id, summary: undefined, nodeId: profile.nodeId, cwd: profile.cwd,
 })
+
+export const activeOwners = (plugins: readonly PluginSummary[]) => new Set(plugins.filter(isPluginSummaryActive).map(p => p.id))
+
+export async function describeProfile(profile: Profile, readSystem: (id: string) => Promise<string>): Promise<ProfileCatalogEntry> {
+  const entry = toCatalogEntry(profile)
+  try { entry.summary = extractSystemSummary(await readSystem(profile.id)) } catch (err) {
+    if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
+  }
+  return entry
+}
 
 export function truncateCodePoints(text: string, maxCodePoints: number): string {
   const chars = [...text]

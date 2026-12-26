@@ -344,26 +344,23 @@ describe('magpie-client-interactions', () => {
     assert.deepEqual([inlineSummaryWindows(wbAcc).visible.map((w) => w.label), inlineSummaryWindows(wbAcc).hiddenCount], [['Total credits', 'Extra credits'], 1])
 
     // Three windows: the trigger summarizes the two inline windows plus the account count; the third stays in the popover.
-    const threeWindows = { docs: { status: threeWinDoc }, config: { refreshIntervalSec: 0 } }
-    await withComposerQuota(threeWindows, spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, async (host) => {
-      const trigger = assertTextQuotaTrigger(host)
-      assert.ok(/5h\s*88%/.test(trigger.textContent ?? '') && /7d\s*92%/.test(trigger.textContent ?? '') && !/30d/.test(trigger.textContent ?? '') && /\+1/.test(trigger.textContent ?? ''))
-      await actClick(trigger)
-      assert.match(document.body.querySelector('.magpie-quota-popover')?.textContent ?? '', /30d/)
-    })
-    const nearLimit = { docs: { status: { ...threeWinDoc, quotas: threeWinDoc.quotas.map((q, i) => (i === 0 ? { ...q, remainingPercent: 16 } : q)) } }, config: { refreshIntervalSec: 0 } }
-    await withComposerQuota(nearLimit, spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
-      // Near-limit windows (<20% warn / <5% err) add the attention tone; reset countdown and account count stay visible.
-      const trigger = assertAttentionQuotaTrigger(host, 'warn')
-      const text = trigger.textContent ?? ''
-      assert.ok(/5h\s*16%/.test(text) && /\(1h\)/.test(text) && /7d\s*92%/.test(text) && !/30d/.test(text) && /\+1/.test(text))
-    })
-
-    const workbuddy = { docs: { status: wbDoc }, config: { refreshIntervalSec: 0 } }
-    await withComposerQuota(workbuddy, spy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
-      const trigger = assertAttentionQuotaTrigger(host, 'err')
-      const text = trigger.textContent ?? ''
-      assert.ok(/Total credits\s*94%/.test(text) && /Extra credits\s*100%/.test(text) && !/(?:^|[^a-z])Credits\s*0%/i.test(text) && /\+1/.test(text))
-    })
+    const nearLimit = { ...threeWinDoc, quotas: threeWinDoc.quotas.map((q, i) => i === 0 ? { ...q, remainingPercent: 16 } : q) }
+    // Near-limit windows (<20% warn / <5% err) add the attention tone. Reset countdown and account count stay visible.
+    for (const [status, model, tone, visible, hidden] of [
+      [threeWinDoc, 'magpie/codex/gpt-5.2', null, [/5h\s*88%/, /7d\s*92%/], /30d/],
+      [nearLimit, 'magpie/codex/gpt-5.2', 'warn', [/5h\s*16%/, /\(1h\)/, /7d\s*92%/], /30d/],
+      [wbDoc, 'magpie/workbuddy/wb-1', 'err', [/Total credits\s*94%/, /Extra credits\s*100%/], /(?:^|[^a-z])Credits\s*0%/i],
+    ] as const) {
+      const data = { docs: { status }, config: { refreshIntervalSec: 0 } }
+      await withComposerQuota(data, spy, { conversation: makeConv(model) }, async host => {
+        const trigger = tone ? assertAttentionQuotaTrigger(host, tone) : assertTextQuotaTrigger(host)
+        for (const pattern of [...visible, /\+1/]) assert.match(trigger.textContent ?? '', pattern)
+        assert.doesNotMatch(trigger.textContent ?? '', hidden)
+        if (tone === null) {
+          await actClick(trigger)
+          assert.match(mustQuery(document.body, '.magpie-quota-popover').textContent ?? '', /30d/)
+        }
+      })
+    }
   })
 })

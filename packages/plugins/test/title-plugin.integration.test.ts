@@ -27,15 +27,20 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
   // 1. Registered & enabled by default; command has scope:{} and generate stays out of <available_actions>.
   const summary = kernel.plugins.get(TITLE_PLUGIN_ID)
   assert.ok(summary && summary.enabled, 'builtin:title must be registered and enabled by default')
-  const cmd = kernel.plugins
-    .listUi()
-    .find((u) => u.pluginId === TITLE_PLUGIN_ID && u.surface === 'commandPalette')
+  const command = () => kernel.plugins.listUi().find(u => u.pluginId === TITLE_PLUGIN_ID && u.surface === 'commandPalette')
+  const cmd = command()
   assert.ok(cmd)
   assert.equal((cmd.spec as { slash?: unknown }).slash, TITLE_COMMAND_SLASH)
   assert.deepEqual((cmd.spec as { scope?: unknown }).scope, {})
 
   // 2. First turn on untitled conversation: main reply captures system sections, then background auto-title updates title.
   let capturedPromptActions = ''
+  const generate = (current: boolean) => {
+    const target = { conversationId: conv.id }
+    return kernel.plugins.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, current ? {} : target, current ? target : undefined) as Promise<TitleGenerateResult>
+  }
+  const transcript = (messages: readonly { content?: unknown }[]) =>
+    messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
   let autoTitleTranscript = ''
   faux.setResponses([
     (context) => {
@@ -48,9 +53,7 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
     },
     (context, _opts, _state, model) => {
       assert.equal(model.id, 'faux-1')
-      autoTitleTranscript = context.messages
-        .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
-        .join('\n')
+      autoTitleTranscript = transcript(context.messages)
       return fauxAssistantMessage('优化 SQLite 索引与锁性能')
     },
   ])
@@ -75,9 +78,7 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
   faux.setResponses([
     () => fauxAssistantMessage('已确认问题出在 WebSocket 重连退避没有加入随机抖动。'),
     (context) => {
-      resetTranscript = context.messages
-        .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
-        .join('\n')
+      resetTranscript = transcript(context.messages)
       return fauxAssistantMessage('添加 WebSocket 重连随机抖动')
     },
   ])
@@ -86,12 +87,7 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
   // Title must stay unchanged on post-reset turn (not auto-overwritten).
   assert.equal(kernel.conversations.getConversation(conv.id).title, '优化 SQLite 索引与锁性能')
 
-  const refreshed = (await kernel.plugins.invokeAction(
-    TITLE_PLUGIN_ID,
-    TITLE_ACTION_GENERATE,
-    {},
-    { conversationId: conv.id },
-  )) as TitleGenerateResult
+  const refreshed = await generate(true)
   assert.deepEqual(refreshed, {
     conversationId: conv.id,
     previousTitle: '优化 SQLite 索引与锁性能',
@@ -112,11 +108,7 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
       return fauxAssistantMessage('节点重连退避与抖动修复')
     },
   ])
-  const overridden = (await kernel.plugins.invokeAction(
-    TITLE_PLUGIN_ID,
-    TITLE_ACTION_GENERATE,
-    { conversationId: conv.id },
-  )) as TitleGenerateResult
+  const overridden = await generate(false)
   assert.equal(seenOverrideModelId, 'fast')
   assert.equal(overridden.title, '节点重连退避与抖动修复')
 
@@ -134,9 +126,5 @@ test('builtin:title integration: default enabled, silent first-turn titling, /cl
   assert.equal(kernel.conversations.getConversation(conv2.id).title, '停用插件后的第一句话测试标题保持截取')
 
   await kernel.plugins.enable(TITLE_PLUGIN_ID)
-  assert.equal(
-    kernel.plugins.listUi().some((u) => u.pluginId === TITLE_PLUGIN_ID && u.surface === 'commandPalette'),
-    true,
-    '/title command must return after re-enable',
-  )
+  assert.ok(command(), '/title command must return after re-enable')
 })

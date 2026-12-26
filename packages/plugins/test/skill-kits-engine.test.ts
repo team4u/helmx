@@ -26,13 +26,11 @@ interface PortStub {
   scopedRead?: (skillId: string, relPath: string, scope: KitSyncScope) => Promise<string>
 }
 
-interface EngineBundle { engine: KitSyncEngine; profiles: ProfileService; templates: TemplateService; skills: SkillService; stash: SecretStash; plugins: PluginSummary[] }
-
-function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}): EngineBundle {
-  const b: EngineBundle = {
-    engine: undefined as unknown as KitSyncEngine, profiles: new ProfileService(stub.dataDir),
+function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}) {
+  const b = {
+    profiles: new ProfileService(stub.dataDir),
     templates: new TemplateService(stub.dataDir), skills: new SkillService(stub.dataDir, stub.externalSkillRoots ?? []),
-    stash: new SecretStash(), plugins: [],
+    stash: new SecretStash(), plugins: [] as PluginSummary[],
   }
   const kitSync: HelmxHostKitSyncApi = {
     getKitsStatePath: () => join(stub.dataDir, 'kits-state.json'),
@@ -64,8 +62,8 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}):
     getManagedPluginRecord: (id) => stub.managedRecords?.get(id), resolvePluginSourceDir: async () => undefined,
     doctorPluginDir: async (d) => stub.doctor?.(d), buildPluginStandaloneBundle: async (o) => stub.buildStandaloneBundle?.(o),
   }
-  b.engine = new KitSyncEngine({ kitSync, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
-  return b
+  const engine = new KitSyncEngine({ kitSync, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
+  return { ...b, engine }
 }
 
 const writeText = async (p: string, c: string) => { await mkdir(dirname(p), { recursive: true }); await writeFile(p, c, 'utf8') }
@@ -77,6 +75,7 @@ async function writeSkillBundle(rootDir: string, skillId: string, files: Record<
   return dir
 }
 const j = (v: unknown) => JSON.stringify(v)
+const manifest = (fields: object) => ({ 'helmx/kit.json': j({ schemaVersion: 1, ...fields }) })
 
 let root: string
 beforeAll(async () => { root = await makeTempDir('helmx-kit-sync-') })
@@ -100,16 +99,16 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and corrupt
     })
 
     const broken: Array<[string, Record<string, string>, string]> = [
-      ['kit-bad-traversal', { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'p1', path: '../escape' }] }) }, 'kit_manifest_invalid'],
-      ['kit-bad-outside-helmx', { 'helmx/kit.json': j({ schemaVersion: 1, templates: 'references/templates.json' }) }, 'kit_manifest_invalid'],
-      ['kit-assistant-target', { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'assistant', path: 'helmx/profiles/assistant' }] }) }, 'kit_manifest_invalid'],
-      ['kit-bad-plugin-ns', { 'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: 'builtin:memory', source: 'npm:spoof' }] }) }, 'kit_manifest_invalid'],
-      ['kit-bad-plugin-colon', { 'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: 'vendor:plug', source: 'npm:vendor-plug' }] }) }, 'kit_manifest_invalid'],
-      ['kit-bad-plugin-dash', { 'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: '-bad-plug', source: 'npm:bad-plug' }] }) }, 'kit_manifest_invalid'],
-      ['kit-bad-plugin-source', { 'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: 'my-plug', source: './local-escape' }] }) }, 'kit_manifest_invalid'],
-      ['kit-dup-profile', { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'dup-p', path: 'helmx/profiles/a' }, { id: 'dup-p', path: 'helmx/profiles/b' }] }) }, 'kit_duplicate_asset_id'],
-      ['kit-dup-plugin', { 'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: 'dup-plug', source: 'npm:pkg-a' }, { id: 'dup-plug', source: 'npm:pkg-b' }] }) }, 'kit_duplicate_asset_id'],
-      ['kit-dup-template', { 'helmx/kit.json': j({ schemaVersion: 1, templates: 'helmx/templates/templates.json' }), 'helmx/templates/templates.json': j({ templates: [{ id: 'dup-t', label: 'One', prompt: 'One' }, { id: 'dup-t', label: 'Two', prompt: 'Two' }] }) }, 'kit_duplicate_asset_id'],
+      ['kit-bad-traversal', manifest({ profiles: [{ id: 'p1', path: '../escape' }] }), 'kit_manifest_invalid'],
+      ['kit-bad-outside-helmx', manifest({ templates: 'references/templates.json' }), 'kit_manifest_invalid'],
+      ['kit-assistant-target', manifest({ profiles: [{ id: 'assistant', path: 'helmx/profiles/assistant' }] }), 'kit_manifest_invalid'],
+      ['kit-bad-plugin-ns', manifest({ plugins: [{ id: 'builtin:memory', source: 'npm:spoof' }] }), 'kit_manifest_invalid'],
+      ['kit-bad-plugin-colon', manifest({ plugins: [{ id: 'vendor:plug', source: 'npm:vendor-plug' }] }), 'kit_manifest_invalid'],
+      ['kit-bad-plugin-dash', manifest({ plugins: [{ id: '-bad-plug', source: 'npm:bad-plug' }] }), 'kit_manifest_invalid'],
+      ['kit-bad-plugin-source', manifest({ plugins: [{ id: 'my-plug', source: './local-escape' }] }), 'kit_manifest_invalid'],
+      ['kit-dup-profile', manifest({ profiles: [{ id: 'dup-p', path: 'helmx/profiles/a' }, { id: 'dup-p', path: 'helmx/profiles/b' }] }), 'kit_duplicate_asset_id'],
+      ['kit-dup-plugin', manifest({ plugins: [{ id: 'dup-plug', source: 'npm:pkg-a' }, { id: 'dup-plug', source: 'npm:pkg-b' }] }), 'kit_duplicate_asset_id'],
+      ['kit-dup-template', { ...manifest({ templates: 'helmx/templates/templates.json' }), 'helmx/templates/templates.json': j({ templates: [{ id: 'dup-t', label: 'One', prompt: 'One' }, { id: 'dup-t', label: 'Two', prompt: 'Two' }] }) }, 'kit_duplicate_asset_id'],
       ...(['nodeId', 'cwd', 'managedByPlugin', 'system'] as const).map((field): [string, Record<string, string>, string] => [
         `kit-forbidden-${field}`,
         { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'bad-prof', path: 'helmx/profiles/bad-prof' }] }), 'helmx/profiles/bad-prof/profile.json': j({ name: 'Bad', [field]: 'forbidden-val' }), 'helmx/profiles/bad-prof/SYSTEM.md': '# Body\n' },
@@ -127,9 +126,10 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and corrupt
 
     const byId = new Map((await kitSync.listStatus()).kits.map((k) => [k.skillId, k]))
     const valid = byId.get('kit-valid')!
-    assert.deepEqual({ status: valid.status, version: valid.version, pId: valid.profiles[0]?.id, mt: valid.profiles[0]?.missingTier, mh: valid.profiles[0]?.modelHint, tId: valid.templates[0]?.id, plId: valid.plugins[0]?.id, plSt: valid.plugins[0]?.status }, {
-      status: 'uninstalled', version: '1.2.0', pId: 'reviewer', mt: 'reviewer', mh: 'openai/gpt-5', tId: 'triage', plId: 'review-ui', plSt: 'missing',
-    })
+    assert.partialDeepStrictEqual(valid, { status: 'uninstalled', version: '1.2.0' })
+    assert.partialDeepStrictEqual(valid.profiles[0], { id: 'reviewer', missingTier: 'reviewer', modelHint: 'openai/gpt-5' })
+    assert.equal(valid.templates[0]?.id, 'triage')
+    assert.partialDeepStrictEqual(valid.plugins[0], { id: 'review-ui', status: 'missing' })
     assert.ok(valid.plugins[0]?.resolvedPath?.endsWith('review-ui'))
     for (const [id, , code] of broken) assert.deepEqual([byId.get(id)?.status, byId.get(id)?.errorCode], ['invalid_manifest', code], id)
     for (const id of ['kit-sym-profile', 'kit-sym-plugin-file', 'kit-sym-helmx']) assert.deepEqual([byId.get(id)?.status, byId.get(id)?.errorCode], ['invalid_manifest', 'skill_path_escape'], id)

@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, test } from 'vitest'
 import type { PluginDefinition } from '@helmx/protocol'
 import { recordPlugin } from './helpers/plugin-registration.js'
@@ -20,7 +20,6 @@ import {
   UiScope,
   UiStateProvider,
   UiStateScope,
-  UiStateStore,
   resolveLocalizedText,
   type HelmxLocale,
   type ScreenHostState,
@@ -29,10 +28,9 @@ import {
   PluginClientContext,
   PluginClientHostContext,
   ScreenParamsContext,
-  type PluginClientHostPort,
+  createPluginClientContext,
 } from '@helmx/plugin-client'
-import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { createFakeXtermAddonConstructors, makeTerminalViewItem } from './helpers/terminal-test-harness.js'
+import { createFakeXtermAddonConstructors, createTerminalHostPort, makeTerminalViewItem } from './helpers/terminal-test-harness.js'
 
 ensureHappyDom()
 const { createTerminalKeyEventHandler } = await import('../src/terminal/client/clipboard-links.ts')
@@ -60,19 +58,12 @@ const { ProfileMemorySection } = await import('../src/memory/client/index.tsx')
 const { createTerminalPlugin } = await import('../src/terminal.js')
 const { createNotesPlugin } = await import('../src/notes.js')
 
-const mountedRoots: Array<{ root: Root; host: HTMLElement }> = []
-const EMPTY: never[] = []
-const EMPTY_PLUGINS = { plugins: [], screens: [] }
+const unmounts = new Set<() => void>()
 const EMPTY_MODELS = { models: [] }
 const noop = () => {}
-const unsub = () => noop
 
 afterEach(() => {
-  while (mountedRoots.length > 0) {
-    const entry = mountedRoots.pop()!
-    act(() => { entry.root.unmount() })
-    entry.host.remove()
-  }
+  for (const unmount of unmounts) unmount()
   resetHappyDom()
 })
 
@@ -88,65 +79,36 @@ function mountWithHarness(
   },
 ) {
   const locale = options.locale ?? 'en'
-  const docs = new Map<string, unknown>(Object.entries(options.docs ?? {}))
-  const sessionDocs = new Map<string, unknown>(Object.entries(options.sessionDocs ?? {}))
-  const actionCalls: Array<{ actionId: string; input: unknown }> = []
-  const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true, hostname: 'localhost', platform: 'linux' }]
-  const sdCache = new Map<string, { hasValue: boolean; value: unknown; deleted: boolean; connected: boolean }>()
-
-  const callAction = async (actionId: string, input?: unknown): Promise<unknown> => {
-    actionCalls.push({ actionId, input })
-    return options.onAction ? options.onAction(actionId, input) : { ok: true }
-  }
-  const translate = (text: Parameters<typeof resolveLocalizedText>[0]) => resolveLocalizedText(text, locale)
-  const ctx: PluginClientContextType = {
-    pluginId: options.pluginId, callAction, fetchRoute: async () => new Response('{}', { status: 200 }),
-    submitInput: async () => {}, openScreen: noop, closeScreen: noop, openSplitScreen: noop,
-    openAgentStandby: noop, openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop,
-    closeWorkbench: noop, notify: noop, theme: 'light', locale, translate,
-    getPluginDoc: async (n) => docs.get(`${options.pluginId}/${n}`),
-    getPluginSessionDoc: async (n) => sessionDocs.get(`${options.pluginId}/${n}`),
-  }
-  const hostPort: PluginClientHostPort = {
-    getAuthenticated: () => true, subscribeAuthenticated: unsub, getTheme: () => 'light' as const,
-    getLocale: () => locale, getTranslate: () => translate, subscribePrefs: unsub, getLoadError: () => undefined,
-    subscribeLoadError: unsub, getConversations: () => EMPTY, subscribeConversations: unsub,
-    getConversationSummary: () => undefined, subscribeConversationSummary: unsub, getConversationDetail: () => undefined,
-    subscribeConversationDetail: unsub, getConversationLive: () => undefined, subscribeConversationLive: unsub,
-    getConversationPendingAsks: () => EMPTY, subscribeConversationPendingAsks: unsub, loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => EMPTY_PLUGINS, subscribePlugins: unsub, getModels: () => EMPTY_MODELS, subscribeModels: unsub,
-    getNodes: () => nodes, subscribeNodes: unsub, getProfiles: () => EMPTY, subscribeProfiles: unsub,
-    getPluginDocValue: (k: string) => docs.get(k), hasPluginDoc: (k: string) => docs.has(k), subscribePluginDoc: unsub,
-    ensurePluginDoc: async (pid: string, n: string) => docs.get(`${pid}/${n}`),
-    getPluginSessionDoc: async (pid, n) => sessionDocs.get(`${pid}/${n}`),
-    subscribeSessionDoc: unsub,
-    getSessionDocState: (t: { pluginId: string; conversationId: number; docName: string }) => {
-      const k = `${t.pluginId}/${t.docName}`
-      let c = sdCache.get(k)
-      if (!c) sdCache.set(k, (c = { hasValue: sessionDocs.has(k), value: sessionDocs.get(k), deleted: false, connected: true }))
-      return c
-    },
-    subscribeActionCatalog: () => () => {},
-    isActionCatalogReady: () => true,
-    getActionManifest: () => undefined,
-    invokePluginAction: (_pid: string, id: string, input: unknown) => callAction(id, input),
-    submitConversationInput: async () => {}, openTarget: noop, closeTarget: noop, openAgentStandby: noop,
-    openConversationInSplit: noop, openArtifactPreview: noop, setWorkbenchOpen: noop, setWorkbenchTab: noop, notify: noop,
-    listNodeDirs: async () => ({ nodeId: 'local', platform: 'posix', home: '/tmp', path: '/tmp', parent: '/', entries: [], truncated: false }),
-    slots: { collectItems: () => EMPTY, renderItem: () => null },
-    markdown: { view: () => null, codeBlock: () => null },
-    groupActivity: ({ children }) => children(undefined),
-    groupComposer: () => null, conversationActivityLine: () => null,
-  }
+  const { hostPort, actionCalls, uiStore } = createTerminalHostPort({
+    theme: 'light', locale, docs: options.docs, onAction: options.onAction, defaultActionMocks: false,
+    nodes: [{ id: 'local', kind: 'local', online: true, hostname: 'localhost', platform: 'linux' }],
+    profiles: [], plugins: [],
+  })
+  const sessions = new Map(Object.entries(options.sessionDocs ?? {}).map(([key, value]) => [key, {
+    value, hasValue: true, deleted: false, connected: true,
+  }]))
+  const empty = { hasValue: false, deleted: false, connected: true }
+  hostPort.getSessionDocState = ({ pluginId, docName }) => sessions.get(`${pluginId}/${docName}`) ?? empty
+  hostPort.getPluginSessionDoc = async (id, name) => sessions.get(`${id}/${name}`)?.value
+  const none: never[] = []
+  hostPort.getConversations = () => none
+  hostPort.getConversationPendingAsks = () => none
+  hostPort.getModels = () => EMPTY_MODELS
+  hostPort.isActionCatalogReady = () => true
+  const ctx = createPluginClientContext(hostPort, options.pluginId, undefined)
 
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
-  mountedRoots.push({ root, host })
-  const stateStore = new UiStateStore({ localStorage: null, sessionStorage: null })
+  const unmount = () => {
+    act(() => { root.unmount() })
+    host.remove()
+    unmounts.delete(unmount)
+  }
+  unmounts.add(unmount)
   const wrap = (child: React.ReactNode, active: boolean) => (
     <UiLocaleProvider locale={locale}>
-      <UiStateProvider store={stateStore}>
+      <UiStateProvider store={uiStore}>
         <UiStateScope scopeKey="test">
           <UiScope scopeId={options.pluginId}>
             <ScreenHostContext.Provider value={{ hosted: true, active } satisfies ScreenHostState}>
@@ -163,13 +125,7 @@ function mountWithHarness(
   )
   act(() => { root.render(wrap(node, options.screenActive ?? true)) })
   return {
-    host, actionCalls,
-    unmount: () => {
-      act(() => { root.unmount() })
-      host.remove()
-      const idx = mountedRoots.findIndex((r) => r.root === root)
-      if (idx >= 0) mountedRoots.splice(idx, 1)
-    },
+    host, actionCalls, unmount,
     rerender: (next: React.ReactNode, nextActive?: boolean) => {
       act(() => { root.render(wrap(next, nextActive ?? options.screenActive ?? true)) })
     },

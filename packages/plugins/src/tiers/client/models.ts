@@ -1,4 +1,5 @@
 /** Pure state parsing, card synthesis, filtering, validation, and starter preset builders for builtin:tiers client. */
+import { sortTemplates } from '../templates.js'
 import { isRecord } from '@helmx/plugin-client'
 import type { HelmxLocale, HostModelEntry, ModelDisplayResolver, ModelTierSpec } from '@helmx/protocol/browser'
 import { TIER_TEMPLATE_ID_PATTERN as SLUG_ID_RE, type TierTemplate } from '../contracts.js'
@@ -42,9 +43,8 @@ export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {
       })
     }
   }
-  templates.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   const activeTemplate = nonEmpty(raw.activeTemplate)
-  return { tiers, templates, ...(activeTemplate ? { activeTemplate } : {}) }
+  return { tiers, templates: sortTemplates(templates), ...(activeTemplate ? { activeTemplate } : {}) }
 }
 
 const STARTER_TIERS: ReadonlyArray<readonly [string, string, string, string]> = [

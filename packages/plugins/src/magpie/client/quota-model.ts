@@ -11,7 +11,7 @@ import {
   MAX_MAGPIE_REFRESH_INTERVAL_SEC as MAX_REFRESH_INTERVAL_SEC,
   DEFAULT_MAGPIE_SHOW_QUOTA_STATUS as DEFAULT_SHOW_QUOTA_STATUS,
 } from '../contracts.js'
-import { formatReset } from '../quota.js'
+import { directProviderOf, formatReset } from '../quota.js'
 
 export { DEFAULT_REFRESH_INTERVAL_SEC, MAX_REFRESH_INTERVAL_SEC, DEFAULT_SHOW_QUOTA_STATUS }
 
@@ -70,17 +70,9 @@ export function resolveEffectiveMagpieModel(rawModel: string | undefined, modelT
 }
 
 export function resolveModelProviders(bareModelId: string, status: MagpieStatusView): string[] {
-  const out: string[] = []
-  const add = (candidate: string | undefined): void => {
-    const t = candidate?.trim()
-    if (t && t !== 'auto' && t !== 'group' && !out.includes(t)) out.push(t)
-  }
-  add(status.modelOwners[bareModelId])
-  if (out.length === 0) {
-    const slash = bareModelId.indexOf('/')
-    if (slash > 0) add(bareModelId.slice(0, slash))
-  }
-  return out
+  const declared = status.modelOwners[bareModelId]?.trim()
+  const owner = declared && declared !== 'group' && declared !== 'auto' ? declared : directProviderOf(bareModelId)
+  return owner ? [owner] : []
 }
 
 const tokenize = (input: string): string[] =>
@@ -118,24 +110,18 @@ function matchPoolSpecificity(pool: string, modelTokens: readonly string[]): num
 const hasWindowMetrics = (row: MagpieStatusQuotaView): boolean =>
   !row.error && (row.windowLabel !== undefined || row.remainingPercent >= 0 || row.displayText !== undefined || row.unlimited === true)
 
-function filterAccountRowsForModel(
-  rawRows: readonly MagpieStatusQuotaView[], model: ResolvedMagpieModel,
-): { rows: MagpieStatusQuotaView[]; excludedByPool: boolean } {
-  if (!rawRows.some(hasWindowMetrics)) return { rows: [...rawRows], excludedByPool: false }
+function filterAccountRowsForModel(rawRows: MagpieStatusQuotaView[], model: ResolvedMagpieModel) {
+  if (!rawRows.some(hasWindowMetrics)) return rawRows
   const chatRows = rawRows.filter((r) => !NON_CHAT_WINDOW_RE.test(r.windowLabel?.trim() ?? ''))
   const nonMcpRows = chatRows.filter((r) => !MCP_SIDE_WINDOW_RE.test(r.windowLabel?.trim() ?? ''))
   const working = nonMcpRows.length > 0 ? nonMcpRows : chatRows
-  if (working.length === 0) return { rows: [], excludedByPool: true }
-
   const modelTokens = tokenize(`${model.displayModelName} ${model.bareModelId}`)
-  const annotated = working.map((row) => {
+  const scores = working.map(row => {
     const pool = extractWindowPool(row)
-    return { row, pool, score: pool !== undefined ? matchPoolSpecificity(pool, modelTokens) : -1 }
+    return pool === undefined ? -1 : matchPoolSpecificity(pool, modelTokens)
   })
-  if (!annotated.some((item) => item.pool !== undefined)) return { rows: working, excludedByPool: false }
-  const maxScore = annotated.reduce((best, item) => Math.max(best, item.score), 0)
-  const kept = annotated.filter((item) => item.pool === undefined || (item.score > 0 && item.score === maxScore)).map((item) => item.row)
-  return { rows: kept, excludedByPool: kept.length === 0 }
+  const best = scores.reduce((max, score) => Math.max(max, score), 0)
+  return working.filter((_, i) => scores[i] === -1 || (best > 0 && scores[i] === best))
 }
 
 export function formatDynamicReset(resetsAt: string | undefined, fallbackResetText: string | undefined, nowMs: number | undefined): string | undefined {
@@ -230,49 +216,47 @@ const parseTimestampMs = (raw: string | undefined): number | undefined => {
 
 export function selectModelQuotas(model: ResolvedMagpieModel, status: MagpieStatusView, nowMs?: number): ModelQuotaSummary {
   const providers = resolveModelProviders(model.bareModelId, status)
-  const providerSet = new Set(providers)
-  const grouped = new Map<string, { provider: string; account?: string; rows: MagpieStatusQuotaView[]; order: number }>()
+  const grouped = new Map<string, MagpieStatusQuotaView[]>()
   for (const row of status.quotas) {
-    if (providerSet.size === 0 || !providerSet.has(row.provider)) continue
+    if (!providers.includes(row.provider)) continue
     const key = `${row.provider}\0${row.account ?? ''}`
-    let bucket = grouped.get(key)
-    if (!bucket) { bucket = { provider: row.provider, account: row.account, rows: [], order: grouped.size }; grouped.set(key, bucket) }
-    bucket.rows.push(row)
+    const group = grouped.get(key)
+    if (group) group.push(row)
+    else grouped.set(key, [row])
   }
 
-  const accountsWithOrder: Array<ModelQuotaAccount & { order: number }> = []
-  for (const [key, bucket] of grouped) {
-    const filtered = filterAccountRowsForModel(bucket.rows, model)
-    if (filtered.excludedByPool || filtered.rows.length === 0) continue
-    const errorRow = filtered.rows.find((r) => r.error !== undefined)
-    const windows = filtered.rows.filter(hasWindowMetrics).map((r) => formatWindow(r, nowMs)).sort((a, b) => a.sortRank - b.sortRank)
+  const accounts: ModelQuotaAccount[] = []
+  for (const [key, rows] of grouped) {
+    const { provider, account } = rows[0]!
+    const filtered = filterAccountRowsForModel(rows, model)
+    if (!filtered.length) continue
+    const errorRow = filtered.find(r => r.error !== undefined)
+    const windows = filtered.filter(hasWindowMetrics).map((r) => formatWindow(r, nowMs)).sort((a, b) => a.sortRank - b.sortRank)
 
     let lastServedAtMs: number | undefined, readAtMs: number | undefined
-    for (const r of bucket.rows) {
+    for (const r of rows) {
       const served = parseTimestampMs(r.lastServedAt)
       if (served !== undefined && (lastServedAtMs === undefined || served > lastServedAtMs)) lastServedAtMs = served
       const read = parseTimestampMs(r.readAt)
       if (read !== undefined && (readAtMs === undefined || read > readAtMs)) readAtMs = read
     }
-    accountsWithOrder.push({
-      key, provider: bucket.provider, ...(bucket.account !== undefined ? { account: bucket.account } : {}),
-      last: bucket.rows.some((r) => r.last === true), exhausted: isAccountExhausted(windows),
+    accounts.push({
+      key, provider, ...(account !== undefined ? { account } : {}),
+      last: rows.some((r) => r.last === true), exhausted: isAccountExhausted(windows),
       ...(lastServedAtMs !== undefined ? { lastServedAtMs } : {}), ...(readAtMs !== undefined ? { readAtMs } : {}),
       windows, ...(errorRow?.error !== undefined && windows.length === 0 ? { error: errorRow.error } : {}),
       tone: windows.length > 0 ? worstTone(windows.map((w) => w.tone)) : errorRow ? 'warn' : 'neutral',
-      order: bucket.order,
     })
   }
 
-  accountsWithOrder.sort((a, b) =>
+  // Stable sorting preserves the first occurrence in the gateway response on ties.
+  accounts.sort((a, b) =>
     (a.windows.length > 0 ? 0 : 1) - (b.windows.length > 0 ? 0 : 1) ||
     (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0) ||
     (a.last ? 0 : 1) - (b.last ? 0 : 1) ||
-    (b.lastServedAtMs ?? -1) - (a.lastServedAtMs ?? -1) ||
-    a.order - b.order,
+    (b.lastServedAtMs ?? -1) - (a.lastServedAtMs ?? -1),
   )
 
-  const accounts: ModelQuotaAccount[] = accountsWithOrder.map(({ order: _order, ...account }) => account)
   const primary = accounts[0] ?? null
   const updatedAt = status.quotasRefreshedAt ?? status.quotasUpdatedAt ?? status.lastRefreshedAt
   return {

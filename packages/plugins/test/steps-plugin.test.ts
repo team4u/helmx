@@ -11,7 +11,7 @@ import {
   isStepsConversationEligible, normalizeStepItems, parseStepsToolPresentationMeta,
   type StepsConversationRecord, type StepsPluginOptions, type StepsSessionView,
 } from '../src/steps.js'
-import { MemorySessionDocStore, assertRejectsCode, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
+import { MemorySessionDocStore, assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 const HAN_RE = /[\u4e00-\u9fff]/
@@ -193,4 +193,27 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
   await cyclic.updateSteps([{ title: 'Active', status: 'in_progress' }])
   await cyclic.entry(200, 'helmx.rewind')
   assert.deepEqual([cycleCalls, cyclic.readSessionDoc(1)], [3, null])
+})
+
+test('a failed flush rolls back before a queued dismissal and never publishes the failed revision', async t => {
+  const flushing = deferred<void>()
+  const release = deferred<void>()
+  const sessionDocs = new MemorySessionDocStore({ async onFlush() {
+    if (sessionDocs.flushCount !== 2) return
+    flushing.resolve()
+    await release.promise
+    throw new Error('steps flush failed')
+  } })
+  const h = await openStepsHarness(t, { sessionDocs })
+  await h.updateSteps([{ title: 'Keep', status: 'pending' }])
+  const original = h.readSessionDoc(1)!
+  const failed = assert.rejects(h.updateSteps([{ title: 'Discard', status: 'done' }]), /steps flush failed/)
+  await flushing.promise
+  const queued = h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', {}, { conversationId: 1 })
+  try { assert.deepEqual(h.readSessionDoc(1), original) }
+  finally { release.resolve() }
+  await failed
+  const dismissed = await queued
+  assert.deepEqual(dismissed, { ...original, dismissed: true })
+  assert.deepEqual(h.readSessionDoc(1), dismissed)
 })

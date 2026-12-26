@@ -10,7 +10,7 @@ export const DOC_WRITE_INTERVAL_MS = 120
 export const MIN_SETTLED_DECODE_MS = 20
 export const MIN_BUFFERED_REQUEST_MS = 100
 export const MIN_BUFFERED_TOKENS = 2
-export const CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set(['pi.reset', 'pi.compaction', 'helmx.rewind'])
+export { CONTEXT_INVALIDATION_ENTRY_KINDS } from '../context-receipt/session-contracts.js'
 
 export type TokenSpeedSource = 'provider' | 'estimate' | 'mixed'
 export type TokenSpeedBasis = 'decode' | 'end_to_end'

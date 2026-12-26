@@ -1,19 +1,16 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, type TestContext } from 'vitest'
 import {
   HelmxError, deriveConversationTitle,
-  type ConversationDetail, type ConversationEntry, type ConversationPatch, type ConversationSummary, type ModelCatalog, type TurnSettledPayload,
+  type ConversationEntry, type ConversationSummary, type ModelCatalog, type TurnSettledPayload,
 } from '@helmx/protocol'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
-import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   TITLE_ACTION_GENERATE, TITLE_COMMAND_SLASH, TITLE_HARD_REJECT_CHARS, TITLE_MAX_CHARS, TITLE_MAX_TOKENS, TITLE_PLUGIN_ID,
   buildTitleUserPrompt, createTitlePlugin, extractTitleTranscript, isAutoTitleCandidate, parseGeneratedTitle,
   type TitleGenerateResult, type TitlePluginOptions,
 } from '../src/title.js'
 import {
-  MemoryConfigStore, MemoryDocStore, assertNoUnhandledRejection, assertRejectsCode, cleanupDir, deferred, makeConversationSummary, makeTempDir, waitFor,
+  assertNoUnhandledRejection, assertRejectsCode, deferred, makeConversationSummary, openPluginHostHarness, waitFor,
 } from './helpers/plugin-test-env.js'
 
 const humanInputEntry = (id: number, text: string, origin: 'human' | 'agent' | 'trigger' = 'human'): ConversationEntry => ({ id, kind: 'helmx.input', data: { id: `req-${id}`, text, origin, createdAt: Number(id) * 1_000 } })
@@ -63,51 +60,38 @@ test('pure helpers: deriveConversationTitle, extractTitleTranscript, buildTitleU
 
   const baseConv = makeConversationSummary({ id: 1, title: deriveConversationTitle('帮我排查 Vite 构建失败') })
   const baseInput = { id: 'i1', text: '帮我排查 Vite 构建失败', origin: 'human' as const, createdAt: 1 }
-  assert.deepEqual(isAutoTitleCandidate({ conversation: baseConv, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, true), { eligible: true, expectedTitle: '帮我排查 Vite 构建失败', firstTurnHumanCount: 1 })
-  for (const [payload, enabled, exp] of [
-    [{ conversation: baseConv, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, false, false],
-    [{ conversation: baseConv, inputs: [baseInput], outcome: 'failed', settledAt: 2 }, true, false],
-    [{ conversation: baseConv, inputs: [baseInput], outcome: 'aborted', settledAt: 2 }, true, false],
-    [{ conversation: { ...baseConv, parentConversationId: 99 }, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, true, false],
-    [{ conversation: { ...baseConv, ownedBy: 'helmx' }, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, true, false],
-    [{ conversation: baseConv, inputs: [{ ...baseInput, origin: 'trigger' }], outcome: 'completed', settledAt: 2 }, true, false],
-    [{ conversation: baseConv, inputs: [{ ...baseInput, origin: 'agent' }], outcome: 'completed', settledAt: 2 }, true, false],
-    [{ conversation: { ...baseConv, title: 'Custom Title' }, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, true, false],
-    [{ conversation: { ...baseConv, title: '' }, inputs: [baseInput], outcome: 'completed', settledAt: 2 }, true, true],
-  ] as Array<[TurnSettledPayload, boolean, boolean]>) assert.equal(isAutoTitleCandidate(payload, enabled).eligible, exp)
+  const first: TurnSettledPayload = { conversation: baseConv, inputs: [baseInput], outcome: 'completed', settledAt: 2 }
+  assert.deepEqual(isAutoTitleCandidate(first, true), { eligible: true, expectedTitle: '帮我排查 Vite 构建失败', firstTurnHumanCount: 1 })
+  assert.equal(isAutoTitleCandidate(first, false).eligible, false)
+  for (const patch of [
+    { outcome: 'failed' }, { outcome: 'aborted' },
+    { conversation: { ...baseConv, parentConversationId: 99 } },
+    { conversation: { ...baseConv, ownedBy: 'helmx' } },
+    { inputs: [{ ...baseInput, origin: 'trigger' }] }, { inputs: [{ ...baseInput, origin: 'agent' }] },
+    { conversation: { ...baseConv, title: 'Custom Title' } },
+  ] satisfies Partial<TurnSettledPayload>[]) assert.equal(isAutoTitleCandidate({ ...first, ...patch }, true).eligible, false)
+  assert.equal(isAutoTitleCandidate({ ...first, conversation: { ...baseConv, title: '' } }, true).eligible, true)
 })
 
 interface CompleteRequest { conversationId?: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }
 
-async function openTitleHarness(opts: { pluginOptions?: TitlePluginOptions; initialConfig?: Record<string, unknown>; listModels?: () => Promise<ModelCatalog> } = {}) {
-  const dataDir = await makeTempDir('helmx-title-unit-')
-  const conversations = new Map<number, ConversationSummary>()
-  const entriesByConv = new Map<number, ConversationEntry[]>()
-  const completeCalls: CompleteRequest[] = [], updateCalls: Array<{ id: number; patch: ConversationPatch }> = [], notifications: Array<{ type: string; payload: unknown }> = []
-  const listeners = new Map<string, Set<(p: unknown) => Promise<void> | void>>()
+async function openTitleHarness(t: TestContext, opts: { pluginOptions?: TitlePluginOptions; initialConfig?: Record<string, unknown>; listModels?: () => Promise<ModelCatalog> } = {}) {
+  const completeCalls: CompleteRequest[] = []
   let getConvCount = 0
   let completeHandler: (i: CompleteRequest) => Promise<string> | string = () => 'Default Generated Title'
-  const getOrThrow = (id: number) => { const c = conversations.get(id); if (!c) throw new HelmxError('not_found', `conv ${id}`, 404, { conversationId: id }); return c }
-  const backend: PluginHostBackend = {
-    ...createPluginHostBackendFixture(),
-    redact: (t) => t.replaceAll('SECRET_KEY', '[REDACTED]'),
-    getConversation: (id) => { getConvCount += 1; return structuredClone(getOrThrow(id)) },
-    getConversationOwnership: (id) => getOrThrow(id).ownedBy ?? 'human',
-    getConversationDetail: async (id): Promise<ConversationDetail> => ({ ...structuredClone(getOrThrow(id)), entries: structuredClone(entriesByConv.get(id) ?? []) }),
-    async updateConversation(id, patch) {
-      const c = getOrThrow(id)
-      updateCalls.push({ id, patch: structuredClone(patch) })
-      const next: ConversationSummary = { ...c, ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.unread !== undefined ? { unread: patch.unread } : {}), stateChangeSeq: c.stateChangeSeq + 1, updatedAt: c.updatedAt + 1 }
-      conversations.set(id, next)
-      return structuredClone(next)
-    },
-    completeText: async (input) => { completeCalls.push(input); return completeHandler(input) },
-    ...(opts.listModels ? { listModels: opts.listModels } : {}),
-    onEvent(type: string, fn: (p: unknown) => Promise<void> | void) { const s = listeners.get(type) ?? new Set(); listeners.set(type, s); s.add(fn); return () => s.delete(fn) },
-    emitEvent: (type: string, payload: unknown) => { notifications.push({ type, payload }) },
-  }
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore(), config: new MemoryConfigStore(opts.initialConfig) })
-  try { await host.register(createTitlePlugin(opts.pluginOptions), { enabled: true }) } catch (e) { await host.dispose().catch(() => {}); await cleanupDir(dataDir); throw e }
+  const { host, backend, conversations, conversationEntries: entriesByConv, updateCalls, emittedEvents: notifications, dispatchEvent } =
+    await openPluginHostHarness(t, {
+      prefix: 'helmx-title-unit-', initialConfig: opts.initialConfig,
+      redact: text => text.replaceAll('SECRET_KEY', '[REDACTED]'),
+      backend: {
+        completeText: async input => { completeCalls.push(input); return completeHandler(input) },
+        ...(opts.listModels ? { listModels: opts.listModels } : {}),
+      },
+    })
+  const read = backend.getConversation
+  backend.getConversationOwnership = id => read(id).ownedBy ?? 'human'
+  backend.getConversation = id => { getConvCount += 1; return read(id) }
+  await host.register(createTitlePlugin(opts.pluginOptions), { enabled: true })
   const seed = (id: number, text: string, extra: Partial<ConversationSummary> = {}) => {
     const conv = makeConversationSummary({ id, title: deriveConversationTitle(text), status: 'idle', completionSeq: 1, lastEntryId: 2, ...extra })
     conversations.set(id, conv); entriesByConv.set(id, [humanInputEntry(1, text), assistantEntry(2, 'reply')]); return conv
@@ -116,20 +100,20 @@ async function openTitleHarness(opts: { pluginOptions?: TitlePluginOptions; init
     host, conversations, entriesByConv, completeCalls, updateCalls, notifications, seed,
     getGetConvCount: () => getConvCount,
     setCompleteHandler: (fn: (i: CompleteRequest) => Promise<string> | string) => { completeHandler = fn },
-    dispatchEvent: async (type: string, payload: unknown) => { for (const fn of [...(listeners.get(type) ?? [])]) await fn(payload) },
-    close: async () => { try { await host.dispose() } finally { await cleanupDir(dataDir) } },
+    dispatchEvent, close: () => host.dispose(),
+    generate: (id: number) => host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: id }) as Promise<TitleGenerateResult>,
   }
 }
 
-test('auto-title: silent writeback on done->idle, skip matrix, writeback vetoes, and turn-2 prefix guard', async () => {
-  const hDis = await openTitleHarness({ initialConfig: { autoTitle: false } })
+test('auto-title: silent writeback on done->idle, skip matrix, writeback vetoes, and turn-2 prefix guard', async t => {
+  const hDis = await openTitleHarness(t, { initialConfig: { autoTitle: false } })
   try {
     const c0 = hDis.seed(100, 'disabled config should skip')
     await hDis.host.runHook('turn_settled', settled(c0, 'disabled config should skip'))
     assert.equal(hDis.completeCalls.length, 0)
   } finally { await hDis.close() }
 
-  const h = await openTitleHarness()
+  const h = await openTitleHarness(t)
   try {
     const prompt = '帮我重构插件宿主服务协调器的停止逻辑'
     const c10 = h.seed(10, prompt, { status: 'done', unread: true, stateChangeSeq: 3, pendingAskCount: 0 })
@@ -188,21 +172,23 @@ test('auto-title: silent writeback on done->idle, skip matrix, writeback vetoes,
   } finally { await h.close() }
 })
 
-test('auto-title failure isolation, manual generate action, liveTasks/abort lifecycle & T8 agent_turn guard', () =>
+test('auto-title failure isolation, manual generate action, liveTasks/abort lifecycle & T8 agent_turn guard', t =>
   assertNoUnhandledRejection(async () => {
-    const hFail = await openTitleHarness({ pluginOptions: { modelTimeoutMs: 40 } })
+    const hFail = await openTitleHarness(t, { pluginOptions: { modelTimeoutMs: 40 } })
     try {
-      hFail.setCompleteHandler(() => { throw new Error('rate limit SECRET_KEY') })
-      await hFail.host.runHook('turn_settled', settled(hFail.seed(31, 'first failure'), 'first failure'))
-      await waitFor(() => hFail.completeCalls.some((c) => c.conversationId === 31))
-
-      hFail.setCompleteHandler((req) => new Promise<string>((_r, rej) => { req.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true }) }))
-      await hFail.host.runHook('turn_settled', settled(hFail.seed(32, 'timeout failure'), 'timeout failure', { settledAt: 20 }))
-      await waitFor(() => hFail.completeCalls[1]?.signal?.aborted === true)
-
-      hFail.setCompleteHandler(() => 'x')
-      await hFail.host.runHook('turn_settled', settled(hFail.seed(33, 'invalid output'), 'invalid output', { settledAt: 30 }))
-      await waitFor(() => hFail.completeCalls.some((c) => c.conversationId === 33))
+      const blocked = (req: CompleteRequest) => new Promise<string>((_resolve, reject) => {
+        req.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+      for (const [id, text, settledAt, complete] of [
+        [31, 'first failure', 10, () => { throw new Error('rate limit SECRET_KEY') }],
+        [32, 'timeout failure', 20, blocked],
+        [33, 'invalid output', 30, () => 'x'],
+      ] as const) {
+        hFail.setCompleteHandler(complete)
+        await hFail.host.runHook('turn_settled', settled(hFail.seed(id, text), text, { settledAt }))
+        await waitFor(() => hFail.completeCalls.some(c => c.conversationId === id))
+        if (id === 32) await waitFor(() => hFail.completeCalls[1]?.signal?.aborted === true)
+      }
 
       const g = deferred<string>()
       hFail.setCompleteHandler(() => g.promise)
@@ -213,7 +199,7 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       assert.deepEqual([hFail.updateCalls.length, hFail.notifications.filter((n) => n.type === 'notification').length], [0, 0])
     } finally { await hFail.close() }
 
-    const hMan = await openTitleHarness({ initialConfig: { model: 'tier/fast' } })
+    const hMan = await openTitleHarness(t, { initialConfig: { model: 'tier/fast' } })
     try {
       const m = hMan.host.getManifest(TITLE_PLUGIN_ID)
       assert.equal(m.actions.find((a) => a.id === TITLE_ACTION_GENERATE)?.exposeToPrompt, false)
@@ -251,7 +237,7 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       assert.deepEqual(r2, r1)
       const updBefore = hMan.updateCalls.length
       hMan.setCompleteHandler(() => '优化 SQLite 复合索引查询')
-      assert.deepEqual(await hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 41 }), { conversationId: 41, previousTitle: '优化 SQLite 复合索引查询', title: '优化 SQLite 复合索引查询', changed: false })
+      assert.deepEqual(await hMan.generate(41), { conversationId: 41, previousTitle: '优化 SQLite 复合索引查询', title: '优化 SQLite 复合索引查询', changed: false })
       assert.equal(hMan.updateCalls.length, updBefore)
 
       // liveTasks + conversation.deleted + close() abort
@@ -276,7 +262,7 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       models: [{ provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' }, { provider: 'openai', modelId: 'gpt-4o-mini', available: true }],
       thinkingLevels: {}, defaultModel: 'acp/fake/m1', modelTiers: [{ id: 'coding', model: 'acp/fake/m1', available: true, executionMode: 'agent_turn' }],
     }
-    const hAcp = await openTitleHarness({ listModels: async () => catalog })
+    const hAcp = await openTitleHarness(t, { listModels: async () => catalog })
     try {
       const c61 = hAcp.seed(61, 'Refactor ACP process pool lifecycle', { model: 'tier/coding' })
       hAcp.setCompleteHandler((req) => { assert.equal(req.model, 'openai/gpt-4o-mini'); return 'ACP 进程池重构' })
@@ -284,7 +270,7 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       await waitFor(() => hAcp.updateCalls.length === 1)
       assert.equal(hAcp.conversations.get(61)?.title, 'ACP 进程池重构')
 
-      await assertRejectsCode(() => hAcp.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 61 }), 'acp_stateless_completion_unsupported', 409)
+      await assertRejectsCode(() => hAcp.generate(61), 'acp_stateless_completion_unsupported', 409)
       assert.equal(hAcp.completeCalls.length, 1)
 
       catalog = { models: [{ provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' }], thinkingLevels: {}, defaultModel: 'acp/fake/m1' }
@@ -296,7 +282,7 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       catalog = { models: [{ provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' }, { provider: 'openai', modelId: 'gpt-4o-mini', available: true }], thinkingLevels: {}, defaultModel: 'acp/fake/m1' }
       await hAcp.host.setConfig(TITLE_PLUGIN_ID, { model: 'openai/gpt-4o-mini' })
       hAcp.setCompleteHandler((req) => { assert.equal(req.model, 'openai/gpt-4o-mini'); return '排查工作池内存泄漏' })
-      const manualRes = (await hAcp.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 62 })) as TitleGenerateResult
+      const manualRes = await hAcp.generate(62)
       assert.deepEqual([manualRes.changed, manualRes.title], [true, '排查工作池内存泄漏'])
     } finally { await hAcp.close() }
   }))

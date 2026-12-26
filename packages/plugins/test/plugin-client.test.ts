@@ -3,7 +3,8 @@
  * HTTP GET /api/plugins/:id/client.mjs + prebuiltClientDir + builtinCacheDir + mermaid-loader。
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { existsSync, readdirSync } from 'node:fs'
 import { afterAll, beforeAll, test } from 'vitest'
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -29,7 +30,7 @@ import {
   PREBUILT_CLIENT_MANIFEST_FILE,
   prebuiltChunkFileName,
 } from '@helmx/protocol'
-import { createMermaidPlugin } from '../src/mermaid.js'
+import { registerClientFixture } from './plugin-client-fixture.js'
 import { createMermaidLoader, renderMermaidSvg } from '../src/mermaid/client/mermaid-loader.js'
 import { MemoryDocStore, assertRejectsCode, deferred, useTempDir } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
@@ -37,7 +38,6 @@ import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harnes
 let dataDir: string
 let clientRoot: string
 let pluginHost: PluginHost
-let token: string | undefined
 let procToken: { token: string; dispose(): void } | undefined
 let handler: (req: Request) => Promise<Response>
 
@@ -49,29 +49,36 @@ async function call(
   opts?: { auth?: boolean; headers?: Record<string, string> },
 ): Promise<{ status: number; text: string; buffer: Buffer; headers: Headers }> {
   const headers: Record<string, string> = { ...(opts?.headers ?? {}) }
-  if (opts?.auth !== false && token !== undefined) headers.authorization = `Bearer ${token}`
+  if (opts?.auth !== false && procToken) headers.authorization = `Bearer ${procToken.token}`
   const res = await handler(new Request(`http://127.0.0.1:3202${path}`, { method, headers }))
   const buffer = Buffer.from(await res.arrayBuffer())
   return { status: res.status, text: buffer.toString('utf8'), buffer, headers: res.headers }
 }
 
+const fixtureModule = (name: string) => pluginHost.getClientModule('test:client-fixture', name)
+
+async function expectHttpError(url: string, status: number, code: string) {
+  const res = await call('GET', url)
+  assert.equal(res.status, status, url)
+  const { error } = JSON.parse(res.text)
+  assert.equal(error?.code, code, url)
+  return error as { message?: string }
+}
+
+async function expectDisabled(pluginId: string, url: string) {
+  await pluginHost.disable(pluginId)
+  try { await expectHttpError(url, 409, 'plugin_client_unavailable') }
+  finally { await pluginHost.enable(pluginId) }
+}
+
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-'))
-  clientRoot = join(dataDir, 'fixture-plugin-src')
-  await mkdir(clientRoot, { recursive: true })
-  await writeFile(join(clientRoot, 'helper.tsx'), `import { useState } from 'react'\nexport function useCounter(): [number, () => void] {\n  const [n, setN] = useState(0)\n  return [n, () => setN(n + 1)]\n}\n`)
-  await writeFile(join(clientRoot, 'client.tsx'), `import { useCounter } from './helper'\nimport { useState } from 'react'\nexport function Panel(props: { title: string }) {\n  const [n] = useCounter()\n  const [label] = useState(props.title)\n  return label + ':' + n\n}\n`)
-
-  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend(), docs: new MemoryDocStore() })
-  await pluginHost.register({
-    id: 'test:client-fixture', name: 'client 夹具插件', clientRoot,
-    definePlugin(ctx) { ctx.ui.screen({ id: 'panel', label: '夹具面板', client: { module: 'client.tsx', export: 'Panel' } }) },
+  const fixture = await registerClientFixture(dataDir, makeBackend(), 'test:client-fixture', 'client 夹具插件', {
+    'helper.tsx': `import { useState } from 'react'\nexport function useCounter(): [number, () => void] {\n  const [n, setN] = useState(0)\n  return [n, () => setN(n + 1)]\n}\n`,
+    'client.tsx': `import { useCounter } from './helper'\nimport { useState } from 'react'\nexport function Panel(props: { title: string }) {\n  const [n] = useCounter()\n  const [label] = useState(props.title)\n  return label + ':' + n\n}\n`,
   })
-  await pluginHost.register(createMermaidPlugin())
-  await Promise.all([
-    pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts'),
-    pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
-  ])
+  clientRoot = fixture.clientRoot
+  pluginHost = fixture.pluginHost
 
   const processTokens = new ProcessTokenAuthority(dataDir)
   handler = createHubHandler({
@@ -80,27 +87,27 @@ beforeAll(async () => {
     plugins: pluginHost,
   } as unknown as KernelHttpTarget)
   procToken = processTokens.createProcessToken()
-  token = procToken.token
 })
 
 afterAll(async () => {
   procToken?.dispose()
+  await pluginHost?.dispose()
   await rm(dataDir, { recursive: true, force: true })
 })
 
 test('真实编译、缓存命中、依赖与 export * 失效、失败重试与停用 epoch 守卫', async () => {
-  const first = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
+  const first = await fixtureModule('client.tsx')
   assert.ok(first.code.length > 0)
   assert.match(first.code, /__helmx_shared_react/)
   assert.doesNotMatch(first.code, /['"]\.\/helper['"]/)
   assert.doesNotMatch(first.code, /useState\s*\(\)\s*\{/)
   assert.match(first.contentHash, /^[0-9a-f]{24}$/)
 
-  const second = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
+  const second = await fixtureModule('client.tsx')
   assert.deepEqual({ hash: second.contentHash, code: second.code }, { hash: first.contentHash, code: first.code })
 
   await writeFile(join(clientRoot, 'helper.tsx'), `import { useState } from 'react'\nexport function useCounter(): [number, () => void] {\n  const [n, setN] = useState(10)\n  return [n, () => setN(n + 2)]\n}\n`)
-  const after = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
+  const after = await fixtureModule('client.tsx')
   assert.notEqual(first.contentHash, after.contentHash)
   assert.notEqual(first.code, after.code)
 
@@ -109,9 +116,9 @@ test('真实编译、缓存命中、依赖与 export * 失效、失败重试与�
   await writeFile(join(clientRoot, 'values.ts'), 'export const fromValues = 1\n')
   await writeFile(join(clientRoot, 'entry-export-star.ts'), "export { local } from './re-export'\n")
   try {
-    const b1 = await pluginHost.getClientModule('test:client-fixture', 'entry-export-star.ts')
+    const b1 = await fixtureModule('entry-export-star.ts')
     await writeFile(join(clientRoot, 'values.ts'), 'export const fromValues = 2\n')
-    const b2 = await pluginHost.getClientModule('test:client-fixture', 'entry-export-star.ts')
+    const b2 = await fixtureModule('entry-export-star.ts')
     assert.notEqual(b1.contentHash, b2.contentHash)
   } finally {
     await Promise.all(['re-export.ts', 'values.ts', 'entry-export-star.ts'].map((f) => rm(join(clientRoot, f), { force: true })))
@@ -120,9 +127,9 @@ test('真实编译、缓存命中、依赖与 export * 失效、失败重试与�
   // 编译失败不缓存，修复后可重试
   await writeFile(join(clientRoot, 'retry.ts'), 'export const x = (((\n')
   try {
-    await assert.rejects(pluginHost.getClientModule('test:client-fixture', 'retry.ts'))
+    await assert.rejects(fixtureModule('retry.ts'))
     await writeFile(join(clientRoot, 'retry.ts'), 'export const x = 1\n')
-    assert.ok((await pluginHost.getClientModule('test:client-fixture', 'retry.ts')).code.length > 0)
+    assert.ok((await fixtureModule('retry.ts')).code.length > 0)
   } finally {
     await rm(join(clientRoot, 'retry.ts'), { force: true })
   }
@@ -130,28 +137,28 @@ test('真实编译、缓存命中、依赖与 export * 失效、失败重试与�
   // 停用插件拒绝提供（409）+ 并发停用 epoch 守卫
   await writeFile(join(clientRoot, 'late.ts'), "import { useCounter } from './helper'\nexport const v = 1\n")
   try {
-    const [lateRes] = await Promise.allSettled([pluginHost.getClientModule('test:client-fixture', 'late.ts'), pluginHost.disable('test:client-fixture')])
+    const [lateRes] = await Promise.allSettled([fixtureModule('late.ts'), pluginHost.disable('test:client-fixture')])
     if (lateRes.status === 'rejected') assert.equal((lateRes.reason as HelmxError).code, 'plugin_client_unavailable')
-    await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', 'late.ts'), 'plugin_client_unavailable', 409)
-    await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', 'client.tsx'), 'plugin_client_unavailable', 409)
+    await assertRejectsCode(() => fixtureModule('late.ts'), 'plugin_client_unavailable', 409)
+    await assertRejectsCode(() => fixtureModule('client.tsx'), 'plugin_client_unavailable', 409)
   } finally {
     await pluginHost.enable('test:client-fixture')
     await rm(join(clientRoot, 'late.ts'), { force: true })
   }
-  assert.ok((await pluginHost.getClientModule('test:client-fixture', 'client.tsx')).code.length > 0)
+  assert.ok((await fixtureModule('client.tsx')).code.length > 0)
 })
 
 test('路径逃逸、符号链接、缺失模块与注册边界（跨平台 clientRoot）', async (t) => {
   for (const bad of ['../secrets.ts', '/etc/passwd.ts', 'client.js']) {
-    await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', bad), 'invalid_client_module')
+    await assertRejectsCode(() => fixtureModule(bad), 'invalid_client_module')
   }
-  await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', 'missing.ts'), 'client_root_invalid')
+  await assertRejectsCode(() => fixtureModule('missing.ts'), 'client_root_invalid')
 
   const outsideFile = join(useTempDir(t, 'helmx-plugin-client-outside-'), 'evil.ts')
   await writeFile(outsideFile, 'export const x = 1\n')
   await symlink(outsideFile, join(clientRoot, 'linked.ts'))
   await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', 'linked.ts'),
+    fixtureModule('linked.ts'),
     (e: unknown) => e instanceof HelmxError && (e.code === 'client_module_out_of_root' || e.code === 'invalid_client_module'),
   )
 
@@ -212,30 +219,20 @@ test('HTTP 端点：鉴权、304 ETag、gzip、HEAD、参数错误、停用 409�
   assert.equal((await call('GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=..%2Fsecrets.ts')).status, 400)
 
   // 409 停用
-  await pluginHost.disable('test:client-fixture')
-  try {
-    const dis = await call('GET', url)
-    assert.deepEqual({ st: dis.status, code: JSON.parse(dis.text).error?.code }, { st: 409, code: 'plugin_client_unavailable' })
-  } finally {
-    await pluginHost.enable('test:client-fixture')
-  }
+  await expectDisabled('test:client-fixture', url)
 
   // 422 编译错误
   await writeFile(join(clientRoot, 'broken.ts'), 'export const x = (((\n')
   try {
-    const brk = await call('GET', '/api/plugins/test%3Aclient-fixture/client.mjs?module=broken.ts')
-    const body = JSON.parse(brk.text) as { error?: { code?: string; message?: string } }
-    assert.equal(brk.status, 422)
-    assert.equal(body.error?.code, 'client_compile_failed')
-    assert.match(body.error?.message ?? '', /broken\.ts/)
+    const error = await expectHttpError('/api/plugins/test%3Aclient-fixture/client.mjs?module=broken.ts', 422, 'client_compile_failed')
+    assert.match(error.message ?? '', /broken\.ts/)
   } finally {
     await rm(join(clientRoot, 'broken.ts'), { force: true })
   }
 
   // 404 无 clientRoot
   await pluginHost.register({ id: 'test:no-client', definePlugin() {} })
-  const noClient = await call('GET', '/api/plugins/test%3Ano-client/client.mjs?module=client.tsx')
-  assert.deepEqual({ st: noClient.status, code: JSON.parse(noClient.text).error?.code }, { st: 404, code: 'plugin_client_unavailable' })
+  await expectHttpError('/api/plugins/test%3Ano-client/client.mjs?module=client.tsx', 404, 'plugin_client_unavailable')
 })
 
 test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/404/409）与 loader 并发/串行渲染', async () => {
@@ -261,8 +258,10 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
   // HTTP Chunk 200 / gzip / immutable / 304 / 裸 hash 与其他 chunk ETag 隔离
   const { contentHash } = result
   const [flowName, pieName] = [flowEntry[0], pieEntry[0]]
-  const flowUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${flowName}&hash=${contentHash}`
-  const pieUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${pieName}&hash=${contentHash}`
+  const loaderUrl = '/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts'
+  const chunkUrl = (chunk: string, hash = contentHash) => `${loaderUrl}&chunk=${encodeURIComponent(chunk)}&hash=${hash}`
+  const flowUrl = chunkUrl(flowName)
+  const pieUrl = chunkUrl(pieName)
   const r200 = await call('GET', flowUrl, { headers: { 'accept-encoding': 'gzip' } })
   assert.deepEqual(
     { st: r200.status, enc: r200.headers.get('content-encoding'), cc: r200.headers.get('cache-control'), etag: r200.headers.get('etag'), h: r200.headers.get('x-helmx-client-hash') },
@@ -274,30 +273,21 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
   assert.deepEqual({ st: r304.status, text: r304.text, etag: r304.headers.get('etag') }, { st: 304, text: '', etag: `"${contentHash}:${flowName}"` })
   assert.equal((await call('GET', flowUrl, { headers: { 'if-none-match': contentHash } })).status, 200)
   assert.equal((await call('GET', pieUrl, { headers: { 'if-none-match': `"${contentHash}:${flowName}"` } })).status, 200)
-  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts', { headers: { 'if-none-match': `"${contentHash}"` } })).status, 304)
-  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts', { headers: { 'if-none-match': contentHash } })).status, 200)
+  assert.equal((await call('GET', loaderUrl, { headers: { 'if-none-match': `"${contentHash}"` } })).status, 304)
+  assert.equal((await call('GET', loaderUrl, { headers: { 'if-none-match': contentHash } })).status, 200)
 
   for (const bad of ['../escape.js', 'a/../b.js', 'bad..js', 'noext', 'chunk.mjs', '/abs.js', 'dir/sub.js']) {
-    const r = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${encodeURIComponent(bad)}&hash=${contentHash}`)
-    assert.deepEqual({ st: r.status, code: JSON.parse(r.text).error?.code }, { st: 400, code: 'invalid_client_module' })
+    await expectHttpError(chunkUrl(bad), 400, 'invalid_client_module')
   }
-  const stale = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${flowName}&hash=000000000000000000000000`)
-  assert.deepEqual({ st: stale.status, code: JSON.parse(stale.text).error?.code }, { st: 409, code: 'client_chunk_stale' })
-  const miss = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=nonexistent_chunk_404.js&hash=${contentHash}`)
-  assert.deepEqual({ st: miss.status, code: JSON.parse(miss.text).error?.code }, { st: 404, code: 'client_chunk_not_found' })
+  await expectHttpError(chunkUrl(flowName, '000000000000000000000000'), 409, 'client_chunk_stale')
+  await expectHttpError(chunkUrl('nonexistent_chunk_404.js'), 404, 'client_chunk_not_found')
+  await expectDisabled('builtin:mermaid', flowUrl)
 
-  await pluginHost.disable('builtin:mermaid')
-  try {
-    const dis = await call('GET', flowUrl)
-    assert.deepEqual({ st: dis.status, code: JSON.parse(dis.text).error?.code }, { st: 409, code: 'plugin_client_unavailable' })
-  } finally {
-    await pluginHost.enable('builtin:mermaid')
-  }
-
-  assert.equal((await pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: flowName })).code, flowEntry[1].code)
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: '../bad.js' }), 'invalid_client_module')
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: flowName, hash: 'badhash' }), 'client_chunk_stale')
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: 'missing.js' }), 'client_chunk_not_found')
+  const loadChunk = (chunk: string, hash?: string) => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk, hash })
+  assert.equal((await loadChunk(flowName)).code, flowEntry[1].code)
+  await assertRejectsCode(() => loadChunk('../bad.js'), 'invalid_client_module')
+  await assertRejectsCode(() => loadChunk(flowName, 'badhash'), 'client_chunk_stale')
+  await assertRejectsCode(() => loadChunk('missing.js'), 'client_chunk_not_found')
 
   // createMermaidLoader 并发去重/失败清缓存/同步抛错重试
   const fakeMermaid = { initialize: () => {}, render: async () => ({ svg: '<svg></svg>' }) } as unknown as typeof import('mermaid').default
@@ -514,16 +504,10 @@ test('builtinCacheDir 共享/关闭/失效 与 跨进程并发冷编译死锁回
     `const res = await compilePluginClientModule(${JSON.stringify(mpId)}, ${JSON.stringify(mpSrc)}, 'index.tsx', ${JSON.stringify(mpCache)});`,
     'process.stdout.write(JSON.stringify({ hash: res.contentHash, len: res.code.length, chunks: Object.keys(res.chunks ?? {}).sort() }));',
   ].join('\n')
-  const runWorker = () => new Promise<{ hash: string; len: number; chunks: string[] }>((res, rej) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = '', err = ''
-    child.stdout.on('data', (c) => { out += String(c) })
-    child.stderr.on('data', (c) => { err += String(c) })
-    child.once('error', rej)
-    child.once('close', (code) => code === 0 ? res(JSON.parse(out)) : rej(new Error(`worker exited ${code}: ${err}`)))
-  })
-
-  const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()])
+  const results = await Promise.all(Array.from({ length: 4 }, async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script])
+    return JSON.parse(stdout) as { hash: string; len: number; chunks: string[] }
+  }))
   assert.ok(results[0]!.hash.length === 24 && results[0]!.len > 0 && results[0]!.chunks.length > 0)
   for (const r of results) assert.deepEqual(r, results[0])
   const files = readdirSync(stagingDir)

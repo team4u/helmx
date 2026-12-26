@@ -4,10 +4,10 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
-import { COMPOSER_STATUS_SLOT, HelmxError, type PluginSummary } from '@helmx/protocol'
+import { type PluginSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
-import { openHelmxDatabase } from '@helmx/kernel/testing'
+import { composerStatus, withProcessApi } from './plugin-session.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, type TokenSpeedStatus } from '../src/token-speed/contracts.js'
 import { cleanupDir, deferred, makeFauxProvider, makeTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
@@ -108,10 +108,9 @@ test('token-speed 集成：多工具轮保持有效 TPS 与 publicConfig 脱敏/
 
 test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重启用与零 SQLite 写入', async () => {
   const { app, faux, dataDir } = sharedEnv
-  const summary = app.kernel.plugins.list().find((i) => i.id === TOKEN_SPEED_PLUGIN_ID)
-  assert.ok(summary?.enabled && summary.publicConfig?.['slidingWindowMs'] === 1_000)
-  assert.ok(app.kernel.plugins.listUi().some((i) => i.pluginId === TOKEN_SPEED_PLUGIN_ID && (i.spec as { target?: string }).target === COMPOSER_STATUS_SLOT))
-  assert.match((await app.kernel.plugins.getClientModule(TOKEN_SPEED_PLUGIN_ID, 'index.tsx')).code, /TokenSpeedStatusBadge/)
+  const status = composerStatus(app.kernel, TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC)
+  const summary = await status.assertRegistered(10, /TokenSpeedStatusBadge/)
+  assert.equal(summary.publicConfig?.['slidingWindowMs'], 1_000)
 
   faux.setResponses([fauxAssistantMessage(STREAM_TEXT)])
   const conv = await app.kernel.conversations.createConversation({ title: '集成测速' })
@@ -122,22 +121,19 @@ test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重
   const settled = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'settled', 'settled', 5_000)
   assert.deepEqual([settled!.outputTokens, settled!.source, settled!.tps! > 0, settled!.decodeMs > 0], [STREAM_TOKENS, 'provider', true, true])
 
-  const handler = createHubHandler(app.kernel), procToken = app.kernel.processTokens.createProcessToken()
-  try {
-    const base = `http://127.0.0.1:3202/api/plugins/${encodeURIComponent(TOKEN_SPEED_PLUGIN_ID)}/docs/${TOKEN_SPEED_DOC}`
-    const docGet = await handler(new Request(`${base}?conversationId=${conv.id}`, { headers: { authorization: `Bearer ${procToken.token}` } }))
-    assert.equal(docGet.status, 200)
+  await withProcessApi(app.kernel, async request => {
+    const base = `plugins/${encodeURIComponent(TOKEN_SPEED_PLUGIN_ID)}/docs/${TOKEN_SPEED_DOC}`
+    const docGet = await request(`${base}?conversationId=${conv.id}`)
     const payload = (await docGet.json()) as { value: TokenSpeedStatus | null }
     assert.deepEqual([payload.value?.phase, payload.value?.outputTokens], ['settled', STREAM_TOKENS])
 
-    const sseRes = await handler(new Request(`${base}/events?conversationId=${conv.id}`, { headers: { authorization: `Bearer ${procToken.token}` } }))
-    assert.equal(sseRes.status, 200)
+    const sseRes = await request(`${base}/events?conversationId=${conv.id}`)
     const reader = sseRes.body!.getReader()
     try {
       const sseText = new TextDecoder().decode((await reader.read()).value)
       assert.ok(/event: snapshot/.test(sseText) && /"phase":"settled"/.test(sseText))
     } finally { await reader.cancel() }
-  } finally { procToken.dispose() }
+  })
 
   const changed: PluginSummary[] = []
   const off = app.kernel.onEvent('plugin.changed', (p) => { const pl = (p as { plugin?: PluginSummary }).plugin; if (pl?.id === TOKEN_SPEED_PLUGIN_ID) changed.push(pl) })
@@ -153,20 +149,10 @@ test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重
   await app.kernel.conversations.waitForIdle(conv.id)
   assert.equal((await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'settled', 'post-reset', 5_000))!.outputTokens, 40)
 
-  await app.kernel.plugins.disable(TOKEN_SPEED_PLUGIN_ID)
-  assert.equal(app.kernel.plugins.listUi().some((i) => i.pluginId === TOKEN_SPEED_PLUGIN_ID), false)
-  assert.throws(() => app.kernel.plugins.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, conv.id), (e: unknown) => e instanceof HelmxError && e.status === 404)
-  await app.kernel.plugins.enable(TOKEN_SPEED_PLUGIN_ID)
-  assert.equal(speedDocOf(app, conv.id), null)
-  assert.ok(app.kernel.plugins.listUi().some((i) => i.pluginId === TOKEN_SPEED_PLUGIN_ID && (i.spec as { target?: string }).target === COMPOSER_STATUS_SLOT))
-
+  await status.restart(conv.id)
   await app.close()
   sharedClosed = true
-  const db = await openHelmxDatabase(dataDir)
-  try {
-    const rows = await db.db.all<{ conversation_id: number }>('SELECT conversation_id FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ?', TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC)
-    assert.equal(rows.length, 0)
-  } finally { await db.close() }
+  await status.assertTransient(dataDir)
 })
 
 test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 解码）仍精确产出终态 TPS', async () => {
@@ -176,22 +162,22 @@ test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 
       id: 'test:fast-tool', name: 'fast tool',
       definePlugin(ctx) { ctx.tool({ name: 'fast_ping', description: 'fast tool', inputSchema: { type: 'object', properties: { note: { type: 'string' } }, additionalProperties: false }, execute: async () => ({ output: [{ type: 'text', text: 'pong' }] }) }) },
     })
-    env.faux.setResponses([fauxAssistantMessage('f'.repeat(240))])
-    const c1 = await env.app.kernel.conversations.createConversation({ title: '非思考短回复测速' })
-    await env.app.kernel.conversations.submitInput(c1.id, '短回复')
-    await env.app.kernel.conversations.waitForIdle(c1.id)
-    const s1 = (await pollSpeedDoc(env.app, c1.id, (s) => s !== null && s.phase === 'settled', 'short', 5_000))!
-    assert.deepEqual([s1.outputTokens, s1.source, s1.basis], [60, 'provider', 'decode'])
-    assert.ok(s1.decodeMs >= 20 && (s1.tps ?? 0) > 0 && (s1.ttftMs ?? -1) >= 0)
-
-    env.faux.setResponses([fauxAssistantMessage([fauxToolCall('fast_ping', { note: 'n'.repeat(180) })], { stopReason: 'toolUse' }), fauxAssistantMessage('r'.repeat(240))])
-    const c2 = await env.app.kernel.conversations.createConversation({ title: '非思考短工具测速' })
-    await env.app.kernel.conversations.submitInput(c2.id, '快速工具')
-    await env.app.kernel.conversations.waitForIdle(c2.id)
-    const s2 = (await pollSpeedDoc(env.app, c2.id, (s) => s !== null && s.phase === 'settled', 'fast-tool', 5_000))!
-    assert.ok(s2.outputTokens >= 100, `outputTokens=${s2.outputTokens}`)
-    assert.equal(s2.basis, 'decode')
-    assert.ok(s2.decodeMs >= 40, `decodeMs=${s2.decodeMs}`)
-    assert.ok((s2.tps ?? 0) > 0, `tps=${s2.tps}`)
+    const { conversations } = env.app.kernel
+    const shortTurn = async (title: string, text: string, what: string, minMs: number, ...responses: ReturnType<typeof fauxAssistantMessage>[]) => {
+      env.faux.setResponses(responses)
+      const { id } = await conversations.createConversation({ title })
+      await conversations.submitInput(id, text)
+      await conversations.waitForIdle(id)
+      const result = await pollSpeedDoc(env.app, id, s => s?.phase === 'settled', what, 5_000)
+      assert.ok(result && result.decodeMs >= minMs && (result.tps ?? 0) > 0, what)
+      assert.equal(result.basis, 'decode')
+      return result
+    }
+    const reply = await shortTurn('非思考短回复测速', '短回复', 'short', 20, fauxAssistantMessage('f'.repeat(240)))
+    assert.deepEqual([reply.outputTokens, reply.source], [60, 'provider'])
+    assert.ok((reply.ttftMs ?? -1) >= 0)
+    const tool = await shortTurn('非思考短工具测速', '快速工具', 'fast-tool', 40,
+      fauxAssistantMessage([fauxToolCall('fast_ping', { note: 'n'.repeat(180) })], { stopReason: 'toolUse' }), fauxAssistantMessage('r'.repeat(240)))
+    assert.ok(tool.outputTokens >= 100, `outputTokens=${tool.outputTokens}`)
   } finally { await env.app.kernel.plugins.disable('test:fast-tool').catch(() => {}); await env.close() }
 })

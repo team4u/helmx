@@ -1,6 +1,6 @@
 /** Pure display model and copy for the builtin:token-speed badge (Fast Refresh friendly). */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import type { TokenSpeedBasis } from '../contracts.js'
+import type { TokenSpeedStatus } from '../contracts.js'
 
 const SOURCE_LABELS: Record<string, LocalizedText> = {
   provider: { en: 'provider usage', 'zh-CN': '供应商 usage' },
@@ -12,16 +12,7 @@ const loc = (en: string, zh: string, locale: HelmxLocale): string => resolveLoca
 const secLabel = (ms: number): string => (ms / 1000 < 10 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`)
 
 export function tokenSpeedLabelOf(
-  status: {
-    phase: 'decoding' | 'tools' | 'settled'
-    tps?: number
-    basis?: TokenSpeedBasis
-    outputTokens: number
-    decodeMs: number
-    source: string
-    ttftMs?: number
-    windowMs: number
-  },
+  status: Omit<TokenSpeedStatus, 'source' | 'updatedAt'> & { source: string },
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): { text: string; title: string } | null {
   const tps = status.tps

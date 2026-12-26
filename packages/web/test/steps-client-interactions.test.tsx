@@ -12,13 +12,12 @@ import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionV
 import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
 import { createSessionDocHost } from './helpers/plugin-session-doc.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
 ensureHappyDom()
 const HelmxPluginClient = await import('@helmx/plugin-client')
-const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
 const { mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
 
 const e = React.createElement
@@ -52,9 +51,7 @@ async function withStepsHost<T>(
   fn: (m: { host: HTMLElement; harness: ReturnType<typeof createStepsHarness>; rerender: (next: React.ReactElement) => Promise<void> }) => T | Promise<T>,
   harness = createStepsHarness(),
 ): Promise<T> {
-  const wrap = (next: React.ReactElement) =>
-    e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: ctx }, next))
-  return withMountedRoot(wrap(element), ({ host, rerender }) => fn({ host, harness, rerender: (n) => rerender(wrap(n)) }))
+  return harness.withRoot(ctx, element, ({ host, rerender }) => fn({ host, harness, rerender }))
 }
 
 function withWindowWidth<T>(width: number, fn: () => Promise<T>): Promise<T> {

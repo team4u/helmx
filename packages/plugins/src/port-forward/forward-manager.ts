@@ -4,6 +4,7 @@
  * and complete teardown inside `stop()`.
  */
 import net from 'node:net'
+import { isDeepStrictEqual } from 'node:util'
 import type { Duplex } from 'node:stream'
 import {
   HelmxError, type HelmxHostApi, type LocalizedText, type PluginDocHandle,
@@ -25,8 +26,7 @@ const SOCKET_EVENTS = ['close', 'error'] as const
 interface ActiveRuleRuntime {
   ruleSnapshot: PortForwardRule
   server: net.Server
-  pendingOpens: Set<AbortController>
-  inFlightOpens: Set<Promise<void>>
+  openings: Map<AbortController, Promise<void>>
   liveTunnels: Map<Duplex, Promise<void>>
   activeSockets: Set<net.Socket>
   stopped: boolean
@@ -46,14 +46,6 @@ const truncateSingleLine = (text: string, maxChars: number): string =>
   text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 const emptyActivityDoc = (): PortForwardActivityDoc => ({ errorCount: 0, tone: 'neutral', items: [] })
 const emptyRuntimeEntry = (): PortForwardRuntimeEntry => ({ listenerState: 'stopped', activeConnections: 0, totalConnections: 0 })
-
-function arePortForwardActivitiesEqual(a: PortForwardActivityDoc, b: PortForwardActivityDoc): boolean {
-  return a.errorCount === b.errorCount && a.tone === b.tone && a.items.length === b.items.length &&
-    a.items.every((x, i) => {
-      const y = b.items[i]!
-      return x.id === y.id && x.title === y.title && x.subtitle === y.subtitle && x.statusTone === y.statusTone
-    })
-}
 
 const closeNetServer = (server: net.Server): Promise<void> =>
   new Promise((resolve) => { try { server.close(() => resolve()) } catch { resolve() } })
@@ -76,12 +68,7 @@ function trackTunnelClose(tunnel: Duplex): Promise<void> {
 }
 
 export class PortForwardManager {
-  readonly #host: HelmxHostApi
-  readonly #runtimeDoc: PluginDocHandle<PortForwardRuntimeDoc>
-  readonly #activityDoc: PluginDocHandle<PortForwardActivityDoc>
-  readonly #getRules: () => ReadonlyArray<PortForwardRule>
-  readonly #getAllowPublicBind: () => boolean
-  readonly #throttleMs: number
+  readonly #ports: PortForwardManagerOptions
   readonly #ruleLocks = createKeyedQueue<string>()
   readonly #runtimes = new Map<string, ActiveRuleRuntime>()
   readonly #entries = new Map<string, PortForwardRuntimeEntry>()
@@ -91,12 +78,7 @@ export class PortForwardManager {
   #lastPublishedActivity: PortForwardActivityDoc | undefined
 
   constructor(options: PortForwardManagerOptions) {
-    this.#host = options.host
-    this.#runtimeDoc = options.runtimeDoc
-    this.#activityDoc = options.activityDoc
-    this.#getRules = options.getRules
-    this.#getAllowPublicBind = options.getAllowPublicBind
-    this.#throttleMs = options.throttleMs ?? DEFAULT_RUNTIME_THROTTLE_MS
+    this.#ports = { ...options }
   }
 
   resetForStart(): void { this.#disposed = false; this.#paused = false; this.#lastPublishedActivity = undefined }
@@ -128,7 +110,7 @@ export class PortForwardManager {
   async reconcile(): Promise<void> {
     if (this.#disposed) return
     this.#paused = false
-    for (const rule of this.#getRules()) {
+    for (const rule of this.#ports.getRules()) {
       if (this.#disposed) break
       if (rule.enabled) await this.startRule(rule, { suppressErrorThrow: true })
     }
@@ -152,27 +134,25 @@ export class PortForwardManager {
     this.#runtimes.clear()
     this.#entries.clear()
     await this.#ruleLocks.drain()
-    this.#runtimeDoc.set({ byId: {} })
+    this.#ports.runtimeDoc.set({ byId: {} })
     const cleared = emptyActivityDoc()
     this.#lastPublishedActivity = cleared
-    this.#activityDoc.set(cleared)
+    this.#ports.activityDoc.set(cleared)
   }
 
   #handleSocket(rule: PortForwardRule, rt: ActiveRuleRuntime, socket: net.Socket): void {
     socket.on('error', () => undefined)
     this.#ensureEntry(rule.id).totalConnections += 1
     const controller = new AbortController()
-    rt.pendingOpens.add(controller)
-    let socketGone = false
-    const onSocketGone = (): void => { socketGone = true; controller.abort() }
+    const onSocketGone = () => controller.abort()
     for (const ev of SOCKET_EVENTS) socket.once(ev, onSocketGone)
 
     const openTask = (async () => {
       let tunnel: Duplex
       try {
-        tunnel = await this.#host.openTunnel(rule.nodeId, { host: rule.targetHost, port: rule.targetPort }, controller.signal)
+        tunnel = await this.#ports.host.openTunnel(rule.nodeId, { host: rule.targetHost, port: rule.targetPort }, controller.signal)
       } catch (err) {
-        if (!socketGone && !rt.stopped && !this.#disposed) {
+        if (!controller.signal.aborted && !rt.stopped && !this.#disposed) {
           const cur = this.#ensureEntry(rule.id)
           const msg = this.#redactError(err)
           if (cur.lastError !== msg) { cur.lastError = msg; this.#publishRuntime(true) }
@@ -180,43 +160,41 @@ export class PortForwardManager {
         socket.destroy()
         return
       } finally {
-        rt.pendingOpens.delete(controller)
         for (const ev of SOCKET_EVENTS) socket.removeListener(ev, onSocketGone)
       }
 
       const tunnelClosed = trackTunnelClose(tunnel).finally(() => rt.liveTunnels.delete(tunnel))
       rt.liveTunnels.set(tunnel, tunnelClosed)
-      if (socketGone || rt.stopped || this.#disposed) {
+      if (controller.signal.aborted || rt.stopped || this.#disposed) {
         tunnel.destroy(); socket.destroy(); await tunnelClosed; return
       }
 
       rt.activeSockets.add(socket)
       const activeEntry = this.#ensureEntry(rule.id)
-      const prevActive = activeEntry.activeConnections
       const hadError = activeEntry.lastError !== undefined
-      activeEntry.activeConnections = prevActive + 1
+      activeEntry.activeConnections = rt.activeSockets.size
       delete activeEntry.lastError
-      this.#publishRuntime(prevActive === 0 || hadError)
+      this.#publishRuntime(rt.activeSockets.size === 1 || hadError)
 
-      let cleaned = false
       const cleanup = (): void => {
-        if (cleaned) return
-        cleaned = true
+        if (!rt.activeSockets.delete(socket)) return
         for (const ev of SOCKET_EVENTS) { socket.removeListener(ev, cleanup); tunnel.removeListener(ev, cleanup) }
-        rt.activeSockets.delete(socket)
         socket.destroy()
         tunnel.destroy()
         if (!rt.stopped && !this.#disposed) {
           const cur = this.#entries.get(rule.id)
-          if (cur) { cur.activeConnections = Math.max(0, cur.activeConnections - 1); this.#publishRuntime(cur.activeConnections === 0) }
+          if (cur) {
+            cur.activeConnections = rt.activeSockets.size
+            this.#publishRuntime(rt.activeSockets.size === 0)
+          }
         }
       }
       for (const ev of SOCKET_EVENTS) { socket.once(ev, cleanup); tunnel.once(ev, cleanup) }
       socket.pipe(tunnel)
       tunnel.pipe(socket)
     })()
-    rt.inFlightOpens.add(openTask)
-    void openTask.finally(() => rt.inFlightOpens.delete(openTask))
+    rt.openings.set(controller, openTask)
+    void openTask.finally(() => rt.openings.delete(controller))
   }
 
   async #startRuleUnlocked(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean }): Promise<void> {
@@ -230,7 +208,7 @@ export class PortForwardManager {
     }
 
     try {
-      assertListenHostAllowed(rule.listenHost, this.#getAllowPublicBind())
+      assertListenHostAllowed(rule.listenHost, this.#ports.getAllowPublicBind())
     } catch (err) {
       this.#setStateEntry(rule.id, 'error', { lastError: this.#redactError(err) })
       this.#publishRuntime(true)
@@ -274,7 +252,7 @@ export class PortForwardManager {
 
     const rt: ActiveRuleRuntime = {
       ruleSnapshot: { ...rule }, server,
-      pendingOpens: new Set(), inFlightOpens: new Set(), liveTunnels: new Map(), activeSockets: new Set(),
+      openings: new Map(), liveTunnels: new Map(), activeSockets: new Set(),
       stopped: false, stopPromise: undefined,
     }
     runtimeRef = rt
@@ -299,13 +277,10 @@ export class PortForwardManager {
     if (rt.stopPromise) return rt.stopPromise
     rt.stopped = true
     rt.stopPromise = (async () => {
-      for (const controller of [...rt.pendingOpens]) controller.abort()
-      rt.pendingOpens.clear()
-      const tunnelCloses: Array<Promise<void>> = []
-      for (const [tunnel, closedPromise] of rt.liveTunnels) { tunnelCloses.push(closedPromise); tunnel.destroy() }
-      for (const socket of [...rt.activeSockets]) socket.destroy()
-      rt.activeSockets.clear()
-      await Promise.allSettled([...tunnelCloses, ...rt.inFlightOpens, closeNetServer(rt.server)])
+      for (const controller of rt.openings.keys()) controller.abort()
+      for (const tunnel of rt.liveTunnels.keys()) tunnel.destroy()
+      for (const socket of rt.activeSockets) socket.destroy()
+      await Promise.allSettled([...rt.liveTunnels.values(), ...rt.openings.values(), closeNetServer(rt.server)])
     })()
     return rt.stopPromise
   }
@@ -320,28 +295,22 @@ export class PortForwardManager {
     this.#entries.set(ruleId, { listenerState, activeConnections: 0, totalConnections: this.#entries.get(ruleId)?.totalConnections ?? 0, ...extra })
   }
 
-  #redactError = (err: unknown): string => this.#host.redact(errorMessageOf(err))
-
-  #buildSnapshot(): PortForwardRuntimeDoc {
-    const byId: Record<string, PortForwardRuntimeEntry> = {}
-    for (const [id, entry] of this.#entries) byId[id] = { ...entry }
-    return { byId }
-  }
+  #redactError = (err: unknown): string => this.#ports.host.redact(errorMessageOf(err))
 
   #buildActivitySnapshot(): PortForwardActivityDoc {
     if (![...this.#entries.values()].some((entry) => entry.listenerState === 'error')) return emptyActivityDoc()
     const items: ScreenActivityItem[] = []
-    for (const rule of this.#getRules()) {
+    for (const rule of this.#ports.getRules()) {
       const entry = this.#entries.get(rule.id)
       if (entry?.listenerState !== 'error') continue
       const listenEndpoint = formatEndpoint(rule.listenHost, rule.listenPort)
       const targetEndpoint = formatEndpoint(rule.targetHost, rule.targetPort)
-      const redactedError = compactOneLine(entry.lastError !== undefined ? this.#host.redact(entry.lastError) : undefined)
+      const redactedError = compactOneLine(entry.lastError !== undefined ? this.#ports.host.redact(entry.lastError) : undefined)
       const rawSubtitle = redactedError !== undefined
         ? `${listenEndpoint} · ${redactedError}`
-        : this.#host.redact(`${listenEndpoint} -> ${rule.nodeId} (${targetEndpoint})`)
+        : this.#ports.host.redact(`${listenEndpoint} -> ${rule.nodeId} (${targetEndpoint})`)
       items.push({
-        id: rule.id, title: compactOneLine(this.#host.redact(rule.name)) ?? listenEndpoint,
+        id: rule.id, title: compactOneLine(this.#ports.host.redact(rule.name)) ?? listenEndpoint,
         subtitle: truncateSingleLine(rawSubtitle, ACTIVITY_SUBTITLE_MAX_CHARS),
         statusTone: 'failed', statusLabel: LISTEN_FAILED_LABEL,
       })
@@ -352,24 +321,27 @@ export class PortForwardManager {
   #publishActivity(): void {
     if (this.#disposed) return
     const next = this.#buildActivitySnapshot()
-    if (this.#lastPublishedActivity !== undefined && arePortForwardActivitiesEqual(this.#lastPublishedActivity, next)) return
+    if (isDeepStrictEqual(this.#lastPublishedActivity, next)) return
     this.#lastPublishedActivity = next
-    this.#activityDoc.set(next)
+    this.#ports.activityDoc.set(next)
   }
 
   #publishRuntime(immediate: boolean): void {
     if (this.#disposed) return
     this.#publishActivity()
+    const flush = () => {
+      this.#flushTimer = undefined
+      if (this.#disposed) return
+      const byId: PortForwardRuntimeDoc['byId'] = {}
+      for (const [id, entry] of this.#entries) byId[id] = { ...entry }
+      this.#ports.runtimeDoc.set({ byId })
+    }
     if (immediate) {
-      if (this.#flushTimer !== undefined) { clearTimeout(this.#flushTimer); this.#flushTimer = undefined }
-      this.#runtimeDoc.set(this.#buildSnapshot())
-      return
+      clearTimeout(this.#flushTimer)
+      return flush()
     }
     if (this.#flushTimer !== undefined) return
-    this.#flushTimer = setTimeout(() => {
-      this.#flushTimer = undefined
-      if (!this.#disposed) this.#runtimeDoc.set(this.#buildSnapshot())
-    }, this.#throttleMs)
+    this.#flushTimer = setTimeout(flush, this.#ports.throttleMs ?? DEFAULT_RUNTIME_THROTTLE_MS)
     this.#flushTimer.unref?.()
   }
 }

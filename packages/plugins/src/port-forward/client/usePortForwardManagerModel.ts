@@ -4,13 +4,13 @@
 import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  useHostNodes, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog,
+  useHostNodes, usePluginAction, usePluginConfig, usePluginContext, usePluginLocale, useScreenDialog,
 } from '@helmx/plugin-client'
 import {
-  PF_RULES_DOC, PF_RUNTIME_DOC, countRulesByStatus, createEmptyDraft, filterMappingRows,
-  parseRulesDoc, parseRuntimeDoc, ruleToDraft, synthesizeMappingRow, validateDraftForm,
+  countRulesByStatus, createEmptyDraft, filterMappingRows, ruleToDraft, validateDraftForm,
   type PortForwardDraftForm, type StatusFilter, type SynthesizedPortForwardRow,
 } from './models.ts'
+import { useMappingRows } from './useMappingRows.ts'
 import { pfActionFailed, pfPausedRuntimeNotice, pfRuleNotice, pfStoppedAllNotice, pfValidationErrorMessage } from './copy.ts'
 
 export type PortForwardManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
@@ -22,9 +22,8 @@ const DRAFT_KEYS = ['name', 'nodeId', 'listenHost', 'listenPort', 'targetHost', 
 export function usePortForwardManagerModel(props: PortForwardManagerScreenProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const rawRules = usePluginDoc(PF_RULES_DOC)
-  const rawRuntime = usePluginDoc(PF_RUNTIME_DOC)
   const nodes = useHostNodes()
+  const { loading, rules, rows } = useMappingRows(nodes)
   const allowPublicBind = usePluginConfig<{ allowPublicBind?: boolean }>().allowPublicBind === true
   const actions = usePluginAction({ formatError: (err) => pfActionFailed(err, locale) })
 
@@ -37,13 +36,11 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
   const { itemId: editingId, creating, open: dialogOpen } = dialog
 
-  const rules = useMemo(() => parseRulesDoc(rawRules), [rawRules])
-  const runtimeById = useMemo(() => parseRuntimeDoc(rawRuntime), [rawRuntime])
-  const rows = useMemo(() => rules.map((r) => synthesizeMappingRow(r, runtimeById, nodes)), [rules, runtimeById, nodes])
   const counts = useMemo(() => countRulesByStatus(rows), [rows])
   const filteredRows = useMemo(() => filterMappingRows(rows, { query, statusFilter, nodeFilter }), [rows, query, statusFilter, nodeFilter])
-  const editingRule = useMemo(() => (editingId ? rules.find((r) => r.id === editingId) : undefined), [rules, editingId])
-  const editingRow = useMemo(() => (editingId ? rows.find((r) => r.id === editingId) : undefined), [rows, editingId])
+  const editingIndex = editingId ? rules.findIndex(rule => rule.id === editingId) : -1
+  const editingRule = rules[editingIndex]
+  const editingRow = rows[editingIndex]
 
   const baselineDraft = editingRule ? ruleToDraft(editingRule) : undefined
   const initialDraft = () => baselineDraft ?? createEmptyDraft(nodeFilter || 'local')
@@ -125,7 +122,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const draftDirty = baselineDraft !== undefined && DRAFT_KEYS.some((k) => draft[k] !== baselineDraft[k])
 
   return {
-    loading: rawRules === undefined,
+    loading,
     locale, nodes, allowPublicBind, rules, rows, counts, nodeFilter, query, statusFilter, filteredRows,
     setQuery, setStatusFilter, resetFilters, clearNodeFilter,
     dialogOpen, creating, editingId, editingRule, editingRow, openCreateDialog, openEditDialog, closeDialog,

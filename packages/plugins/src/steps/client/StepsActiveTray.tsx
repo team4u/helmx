@@ -1,5 +1,5 @@
 /** Composer-dock live task checklist (`COMPOSER_DOCK_SLOT`) for builtin:steps. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps, ConversationStatus } from '@helmx/protocol/browser'
 import { Badge, DockTray, DockTrayRow, IconButton } from '@helmx/ui'
 import { usePluginAction, usePluginContext, usePluginLocale, usePluginSessionDocState, usePluginTranslator } from '@helmx/plugin-client'
@@ -14,45 +14,27 @@ function StepsActiveTrayInner({ conversationId, conversationStatus }: { conversa
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const docState = usePluginSessionDocState<unknown>(STEPS_SESSION_DOC, { conversationId })
-  const rawDocRef = useRef<unknown>(docState.data)
-  rawDocRef.current = docState.data
-
   const docView = parseStepsSessionView(docState.data)
-  const hasVisibleSteps = docView !== undefined && docView.steps.length > 0 && !docView.dismissed
-
-  const [expanded, setExpanded] = useState<boolean>(() => isDesktopDefaultExpanded())
-  const [pendingDismiss, setPendingDismiss] = useState<{ conversationId: number; baseDoc: unknown; version: number } | null>(null)
-  const prevStateRef = useRef<{ conversationId: number; hasSteps: boolean; allTerminal: boolean } | null>(null)
-
-  useEffect(() => {
-    setPendingDismiss((prev) => (prev && prev.conversationId === conversationId && prev.baseDoc === docState.data ? prev : null))
-  }, [conversationId, docState.data])
-
-  useEffect(() => {
-    if (docState.status === 'loading' && docView === undefined) return
-    const nextAllTerminal = docView?.allTerminal === true
-    const prev = prevStateRef.current
-    prevStateRef.current = { conversationId, hasSteps: hasVisibleSteps, allTerminal: nextAllTerminal }
-
-    if (!prev || prev.conversationId !== conversationId) {
-      setExpanded(hasVisibleSteps ? isDesktopDefaultExpanded() && !nextAllTerminal : isDesktopDefaultExpanded())
-    } else if (!prev.hasSteps && hasVisibleSteps) {
-      setExpanded(isDesktopDefaultExpanded() && !nextAllTerminal)
-    } else if (prev.hasSteps && hasVisibleSteps) {
-      if (!prev.allTerminal && nextAllTerminal) setExpanded(false)
-      else if (prev.allTerminal && !nextAllTerminal && isDesktopDefaultExpanded()) setExpanded(true)
-    }
-  }, [conversationId, docState.status, docView, hasVisibleSteps])
+  const visible = docView && docView.steps.length > 0 && !docView.dismissed
+  const phase = visible ? (docView.allTerminal ? 'terminal' : 'active') : 'empty'
+  const [tray, setTray] = useState(() => ({ phase, expanded: phase !== 'terminal' && isDesktopDefaultExpanded() }))
+  // Preserve manual toggles across revisions, reset only when the checklist changes phase.
+  if (phase !== tray.phase && !(docState.status === 'loading' && !docView)) {
+    const expand = phase === 'active' && (isDesktopDefaultExpanded() || (tray.phase === 'terminal' && tray.expanded))
+    setTray({ phase, expanded: expand })
+  }
+  const { expanded } = tray
+  const rawDocRef = useRef(docState.data)
+  rawDocRef.current = docState.data
+  const [hidden, setHidden] = useState<{ doc: unknown; version: number } | null>(null)
+  if (hidden && hidden.doc !== docState.data) setHidden(null)
 
   const dismissAction = usePluginAction({
     notifyError: true,
     formatError: (err) => stepsDismissFailedNotice(err instanceof Error ? err.message : String(err), locale),
   })
 
-  if (!hasVisibleSteps) return null
-  if (pendingDismiss && pendingDismiss.conversationId === conversationId && pendingDismiss.baseDoc === docState.data && pendingDismiss.version === docView.version) {
-    return null
-  }
+  if (!visible || (hidden?.doc === docState.data && hidden?.version === docView.version)) return null
 
   const summary = deriveStepsTraySummary(docView, conversationStatus)
   const headerStatusText = stepsHeaderStatusLabel(summary, locale)
@@ -68,7 +50,7 @@ function StepsActiveTrayInner({ conversationId, conversationStatus }: { conversa
       onSuccess: (raw) => {
         const parsed = parseStepsSessionView(raw)
         if (rawDocRef.current === baseDoc && (!parsed || parsed.dismissed)) {
-          setPendingDismiss({ conversationId, baseDoc, version: targetVersion })
+          setHidden({ doc: baseDoc, version: targetVersion })
         }
       },
     })
@@ -80,7 +62,7 @@ function StepsActiveTrayInner({ conversationId, conversationStatus }: { conversa
       warn={summary.warn}
       regionLabel={t(STEPS_COPY.trayRegionAria)}
       expanded={expanded}
-      onToggle={() => setExpanded((v) => !v)}
+      onToggle={() => setTray(current => ({ ...current, expanded: !current.expanded }))}
       toggleLabel={`${headerStatusText} — ${toggleVerb}`}
       toggleTitle={toggleVerb}
       status={summary.statusTone}
@@ -122,5 +104,5 @@ export function StepsActiveTray(props: Partial<ComposerScopeProps>): ReactNode {
   const ctx = usePluginContext()
   const conversationId = props.conversation?.id ?? ctx.conversationId
   if (conversationId === undefined || (props.conversation !== undefined && !isStepsEligibleConversation(props.conversation))) return null
-  return <StepsActiveTrayInner conversationId={conversationId} conversationStatus={props.conversation?.status} />
+  return <StepsActiveTrayInner key={conversationId} conversationId={conversationId} conversationStatus={props.conversation?.status} />
 }
