@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Dialog, DialogTitle, HelmxIcon, IconButton, ModalDialog, MobileSheet,
+  Badge, Button, HelmxIcon, IconButton, ModalDialog,
   isImeComposingEvent, PaneToolbar, useHorizontalOverflow, type ModalWindowRestoreMode,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
@@ -441,7 +441,7 @@ export function TurnTouchedFilesBar({
         ) : null}
       </div>
 
-      {!suspended && viewer?.variant === 'modal' ? (
+      {!suspended && viewer ? (
         <ModalDialog
           open
           onClose={() => closeViewer(false)}
@@ -452,10 +452,11 @@ export function TurnTouchedFilesBar({
           dockable allowDock={false} allowMinimize={false}
           flushBody
           icon="file-diff"
-          className="turn-touched-viewer-modal"
+          sheet={compact}
+          className={compact ? 'turn-touched-sheet' : 'turn-touched-viewer-modal'}
           aria-label={viewerFile ? t('conv.turn.diffPreviewAria', { path: viewerFile.path }) : modifiedFilesTitle}
           title={viewerFile ? <span className="turn-touched-viewer-title mono" title={viewerFile.path}>{viewerTitle}</span> : viewerTitle}
-          titleExtra={viewerFile ? <FileBadges file={viewerFile} /> : totalStats}
+          titleExtra={viewerFile ? !compact && <FileBadges file={viewerFile} /> : totalStats}
           toolbar={viewerActions ? (
             <PaneToolbar
               surface="transparent"
@@ -468,27 +469,6 @@ export function TurnTouchedFilesBar({
         >
           {detailBody}
         </ModalDialog>
-      ) : null}
-
-      {!suspended && viewer?.variant === 'sheet' ? (
-        <Dialog open onOpenChange={(next) => { if (!next) closeViewer(false) }}>
-          <MobileSheet
-            className="turn-touched-sheet"
-            {...viewerEvents}
-            heading={(
-              <>
-                {backButton}
-                <DialogTitle className={`helmx-modal-title turn-touched-viewer-title${viewerFile ? ' mono' : ''}`} title={viewerFile?.path}>
-                  {viewerTitle}
-                </DialogTitle>
-                {!viewerFile && totalStats}
-              </>
-            )}
-            headerActions={<>{pagerNode}{viewerActions}</>}
-          >
-            {detailBody}
-          </MobileSheet>
-        </Dialog>
       ) : null}
     </div>
   )

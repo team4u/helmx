@@ -28,8 +28,10 @@
 .helmx-modal-sm { max-width: 440px; }
 .helmx-modal-md { max-width: 600px; }
 .helmx-modal-lg { max-width: 960px; }
-:is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > .helmx-modal { container-type: inline-size; }
-:is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > .helmx-modal:not(.helmx-modal-fullscreen) { max-height: min(90dvh, calc(var(--helmx-window-height) - 48px)); }
+.helmx-modal:is(.helmx-modal-sm, .helmx-modal-md, .helmx-modal-lg) {
+  container-type: inline-size;
+  max-height: min(90dvh, calc(var(--helmx-window-height) - 48px));
+}
 .helmx-modal-fullscreen {
   width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
   border-radius: 0; border: none; box-shadow: none; animation: none; container-type: inline-size;
@@ -84,15 +86,7 @@
   .helmx-modal-header-has-tools .helmx-modal-window-controls { padding-left: 0; border-left: none; }
   .helmx-modal-toolbar { padding: 5px 12px; }
   .helmx-modal-fullscreen .helmx-modal-body:not(.helmx-modal-body-flush) { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-  .helmx-modal-backdrop.helmx-modal-backdrop-mobile-fullscreen { border-top: 0; padding: 0; background: var(--bg); animation: none; }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > .helmx-modal { width: 100%; height: 100%; max-width: none; border-radius: 0; box-shadow: none; animation: none; }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > .helmx-modal:not(.helmx-modal-fullscreen) { max-height: none; }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > :is(.helmx-modal, .helmx-modal > :where(.helmx-modal-shell-content > .helmx-modal-main-content)) > .helmx-modal-header { padding-top: max(8px, env(safe-area-inset-top)); }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > :is(.helmx-modal, .helmx-modal > :where(.helmx-modal-shell-content > .helmx-modal-main-content)) > :is(.helmx-modal-header, .helmx-modal-footer) {
-    padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right));
-  }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > :is(.helmx-modal, .helmx-modal > :where(.helmx-modal-shell-content > .helmx-modal-main-content)) > .helmx-modal-footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  :is(.helmx-modal-backdrop-mobile-fullscreen, .helmx-modal-backdrop-mobile-fullscreen > :where(.helmx-modal-event-scope)) > :is(.helmx-modal, .helmx-modal > :where(.helmx-modal-shell-content > .helmx-modal-main-content)) > .helmx-modal-body:last-child { padding-bottom: max(var(--modal-body-pad, 16px), env(safe-area-inset-bottom)); }
+  .helmx-modal-fullscreen .helmx-modal-footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 
 /* 可停靠 / 可最小化窗口 */

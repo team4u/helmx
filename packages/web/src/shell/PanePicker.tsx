@@ -105,7 +105,7 @@ export function PanePicker({ initial, single, adding, moveTabs, onConfirm, onClo
   return (
     <ModalDialog
       open title={title} onClose={onClose} onSubmit={confirm}
-      initialFocus="first-field" fullscreenOnMobile closeLabel={t('common.close')}
+      initialFocus="first-field" closeLabel={t('common.close')}
       footer={<><Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button><Button variant="primary" onClick={confirm} disabled={!ready}>{confirmLabel}</Button></>}
     >
       <Stack gap="sm">

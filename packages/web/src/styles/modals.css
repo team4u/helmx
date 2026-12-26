@@ -158,8 +158,8 @@
   .omnibox-item-preview { flex: 1 1 auto; max-width: none; min-width: 0; border-left: none; }
   .omnibox-preview-back-mobile { display: inline-flex; }
   .omnibox-preview-close-desktop { display: none; }
-  .helmx-modal.shortcuts-modal { width: 100vw; max-width: 100vw; max-height: 90dvh; }
-  .helmx-modal.dir-picker-modal { width: 100%; max-width: 100%; height: min(620px, 86dvh); max-height: 90dvh; }
+  .helmx-modal.shortcuts-modal { max-width: none; }
+  .helmx-modal.dir-picker-modal { max-width: none; height: min(620px, 86dvh); }
   .dir-picker-body { height: auto; max-height: none; }
   .dir-picker-footer { flex-direction: column; align-items: stretch; }
   .dir-picker-footer-actions { justify-content: flex-end; }

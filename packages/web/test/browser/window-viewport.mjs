@@ -41,6 +41,13 @@ const insideWindow = async (selector, top, height) => {
   assert.ok(box.top >= top - 0.5 && box.bottom > box.top && box.bottom <= height + 0.5,
     `${selector} spans ${box.top}–${box.bottom}, expected within ${top}–${height}`)
 }
+const expectSheet = async (selector, width, height) => {
+  await browser('wait', `${selector}.helmx-mobile-sheet`)
+  const box = await rect(selector)
+  assert.ok(box.top >= height * 0.12 - 0.5 && box.bottom === height && box.left === 0 && box.right === width,
+    `${selector} expected bottom sheet at ${width}×${height}, got ${JSON.stringify(box)}`)
+  return box
+}
 const insideTitlebar = async (selector, titlebar) => {
   if (!titlebar) return
   const box = await rect(selector)
@@ -149,11 +156,19 @@ try {
     await closePreview('Close (Esc)')
 
     await click('Open details')
-    const details = '.helmx-modal-backdrop-mobile-fullscreen > .helmx-modal'
+    const details = '.helmx-modal-backdrop > .helmx-modal-lg'
     await browser('wait', details)
     await browser('wait', '--fn', `document.activeElement?.getAttribute('aria-label') === 'Draft'`)
     if (width <= 680) {
-      assert.deepEqual(await rect(details), { top: 0, bottom: height, left: 0, right: width })
+      const box = await expectSheet(details, width, height)
+      if (height > 600) {
+        assert.ok(box.top > height / 2)
+        await click('Confirm from details')
+        const confirm = await rect('[role="alertdialog"]')
+        assert.ok(Math.abs((confirm.top + confirm.bottom) / 2 - height / 2) < 1)
+        await browser('press', 'Escape')
+        await browser('wait', '--fn', `!document.querySelector('[role="alertdialog"]')`)
+      }
       await insideTitlebar(`${details} .helmx-modal-header-actions button`, titlebar)
     } else {
       const centered = await rect(details)
@@ -162,7 +177,7 @@ try {
       assert.ok(Math.abs((centered.top + centered.bottom) / 2 - (top + height) / 2) < 1)
       await browser('fill', 'input[aria-label="Draft"]', 'Unsaved value')
       await browser('set', 'viewport', '680', String(height))
-      assert.deepEqual(await rect(details), { top: 0, bottom: height, left: 0, right: 680 })
+      await expectSheet(details, 680, height)
       assert.equal(await browser('get', 'value', 'input[aria-label="Draft"]'), 'Unsaved value')
       await browser('set', 'viewport', String(width), String(height))
     }
@@ -176,6 +191,7 @@ try {
     await click('Done')
     await browser('wait', '--fn', `!document.querySelector(${JSON.stringify(details)})`)
     await browser('wait', '--fn', `document.activeElement?.textContent === 'Open details'`)
+    if (height > 600 && width <= 680) await click('Dismiss')
 
     await click('Open popover')
     await insideWindow('.helmx-popover-content', top, height)
@@ -286,6 +302,7 @@ try {
     } else {
       await browser('click', `${notice} button:first-child`)
       await browser('wait', '.hub-changelog-modal')
+      if (!desktop) await expectSheet('.hub-changelog-modal', width, height)
       if (desktop) {
         await click('Fullscreen')
         await browser('wait', '.hub-changelog-modal.helmx-modal-fullscreen')
@@ -315,6 +332,29 @@ try {
     }
     console.log(`App update notice at ${width}×${height}: passed`)
   }
+
+  await browser('set', 'viewport', '420', '740')
+  await browser('open', 'http://127.0.0.1:3201/?notice=0.14.420#/a/assistant?modal=skill&id=reader')
+  await browser('wait', '.skill-reader-doc')
+  const reader = '.skill-preview-modal'
+  const sheet = await expectSheet(reader, 420, 740)
+  await browser('eval', `(() => {
+    const scroller = document.querySelector('.skill-reader-scroll');
+    scroller.scrollTop = 200;
+    const range = document.createRange();
+    range.selectNodeContents(scroller.querySelector('p'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  })()`)
+  await click('Fullscreen')
+  assert.deepEqual(await rect(reader), { top: 0, bottom: 740, left: 0, right: 420 })
+  await click('Exit fullscreen')
+  assert.deepEqual(await expectSheet(reader, 420, 740), sheet)
+  assert.equal(await browser('eval', `document.querySelector('.skill-reader-scroll').scrollTop`), '200')
+  assert.match(await browser('eval', 'getSelection().toString()'), /Reading guide/)
+  await clickAt(200, 50)
+  await browser('wait', '--fn', `!document.querySelector('.skill-preview-modal') && !location.hash.includes('modal=skill')`)
+  console.log('Mobile skill preview, fullscreen, reading position, selection and backdrop dismissal: passed')
 
   const sendNotice = async (title) => {
     await browser('wait', '--fn', `document.documentElement.dataset.fixtureEvents === 'ready'`)

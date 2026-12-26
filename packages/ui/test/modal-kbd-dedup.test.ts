@@ -26,7 +26,7 @@ test('ModalDialog SSR: open=false empty; open=true renders composable slots and 
   const fullHtml = renderToString(e(ModalDialog, {
     open: true, inline: true, onClose: () => {}, title: 'Keyboard Shortcuts', icon: 'terminal',
     titleExtra: e('span', { className: 'badge badge-neutral' }, 'v2'), description: 'Global and panel shortcuts.',
-    size: 'lg', fullscreenOnMobile: true, flushBody: true,
+    size: 'lg', flushBody: true,
     meta: 'profile:reviewer', headerDetails: e('div', null, 'Managed by the hub'),
     headerActions: e('button', { type: 'button', className: 'btn btn-ghost btn-sm' }, 'Copy'),
     footer: e('button', { type: 'button', className: 'btn btn-primary btn-sm' }, 'Done'),
@@ -34,7 +34,7 @@ test('ModalDialog SSR: open=false empty; open=true renders composable slots and 
     children: e('div', null, 'Shortcut table'),
   }))
   assertIncludesAll(fullHtml, [
-    'helmx-modal-backdrop helmx-modal-backdrop-mobile-fullscreen custom-backdrop', 'helmx-modal helmx-modal-lg custom-modal', 'helmx-modal-icon',
+    'helmx-modal-backdrop custom-backdrop', 'helmx-modal helmx-modal-lg custom-modal', 'helmx-modal-icon',
     'helmx-modal-meta mono', 'profile:reviewer', 'Managed by the hub',
     'helmx-modal-title', 'badge badge-neutral', 'helmx-modal-desc', 'Global and panel shortcuts.',
     'helmx-modal-header-actions', 'helmx-modal-body helmx-modal-body-flush custom-body', 'helmx-modal-footer',

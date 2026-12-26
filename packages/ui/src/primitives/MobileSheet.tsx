@@ -2,6 +2,7 @@ import { forwardRef, type ReactNode } from 'react'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
+import { useSheetBackdrop } from './mobile-sheet-layout.js'
 import { IconButton } from './Button.js'
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, type DialogContentProps } from './Dialog.js'
 
@@ -22,9 +23,10 @@ export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function
   ref,
 ) {
   const t = useUiTranslator()
+  const backdrop = useSheetBackdrop(true)
   return (
     <DialogPortal inline={inline} container={portalContainer ?? undefined}>
-      <DialogOverlay className={joinClass('helmx-modal-backdrop', 'helmx-mobile-sheet-backdrop', overlayClassName)} data-swipe-ignore="true">
+      <DialogOverlay ref={backdrop} className={joinClass('helmx-modal-backdrop', 'helmx-mobile-sheet-backdrop', overlayClassName)} data-swipe-ignore="true">
         <DialogContent
           ref={ref}
           aria-describedby={undefined}
@@ -36,7 +38,7 @@ export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function
             <div className="helmx-mobile-sheet-heading">{heading}</div>
             <div className="helmx-mobile-sheet-header-actions">
               {headerActions}
-              <DialogClose asChild><IconButton icon="x" size="sm" variant="ghost" label={closeLabel ?? t(uiCopy.close)} /></DialogClose>
+              <DialogClose asChild><IconButton data-sheet-close icon="x" size="sm" variant="ghost" label={closeLabel ?? t(uiCopy.close)} /></DialogClose>
             </div>
           </div>
           {beforeBody}

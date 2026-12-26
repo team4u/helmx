@@ -43,7 +43,7 @@ export function CoreCapabilityDetailDialog({
   const selectedCliCommand = selectedAction ? formatCoreCliCommand(selectedAction) : null
 
   return (
-    <ModalDialog size="lg" fullscreenOnMobile
+    <ModalDialog size="lg"
       open={open} inline={inline} closeWatcher={false} onClose={onClose}
       title={owner?.name ?? t('plugins.core.drawerTitleFallback')}
       titleExtra={owner ? (

@@ -78,7 +78,7 @@ export function ProfileDetailDialog({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={editor.requestClose} onSubmit={submitProfile} title={titleText}
         onEscapeKeyDown={(e) => { handleEscapeSettings(e); if (!e.defaultPrevented) handleEscapeSkill(e) }}
         titleExtra={

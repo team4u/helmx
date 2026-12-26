@@ -221,7 +221,7 @@ export function ModelDetailDialog({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { if (!pending.has('saving') && (isNewCustom || provider !== null)) void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}

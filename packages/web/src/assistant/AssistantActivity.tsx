@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSharedNowMs } from '@helmx/plugin-client'
-import { Badge, Button, Dialog, DialogTitle, EmptyState, HelmxIcon, List, ListRow, LoadingState, MobileSheet, ModalDialog, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
+import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, LoadingState, ModalDialog, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
@@ -124,11 +124,7 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
       <ActivityList title={label} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />
     </section>)}
   </div>
-  return mobile ? (
-    <Dialog open onOpenChange={open => { if (!open) close() }}>
-      <MobileSheet heading={<DialogTitle className="helmx-modal-title truncate">{title}</DialogTitle>} headerActions={action}>{body}</MobileSheet>
-    </Dialog>
-  ) : <ModalDialog open onClose={close} title={title} footer={action}>{body}</ModalDialog>
+  return <ModalDialog open sheet={mobile} onClose={close} title={title} headerActions={mobile && action} footer={!mobile && action}>{body}</ModalDialog>
 }
 
 export function ChangesButton({ conversationId }: { conversationId?: number }) {

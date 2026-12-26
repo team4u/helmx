@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useModalSheet, useSheetBackdrop } from './mobile-sheet-layout.js'
 import { IconButton } from './Button.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
@@ -53,8 +54,6 @@ export interface ModalDialogProps extends Omit<ModalShellProps, 'windowControls'
   windowTitle?: string
   windowStatusTone?: import('./status-light-model.js').StatusLightTone
   size?: ModalDialogSize
-  /** Fill the viewport at widths up to 680px. */
-  fullscreenOnMobile?: boolean
   dockable?: boolean
   /** Allow a dockable window to be parked beside the main stage. Defaults to true. */
   allowDock?: boolean
@@ -95,14 +94,15 @@ function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null 
   )
 }
 
-function renderShell(props: ModalDialogProps, closeLabel: string, windowControls?: ReactNode, windowMode?: ModalWindowMode): ReactNode {
+function renderShell(props: ModalDialogProps, closeLabel: string, sheet: boolean, windowControls?: ReactNode, windowMode?: ModalWindowMode): ReactNode {
   const { title, description, closeDisabled, onClose } = props
   const nonModal = windowMode && windowMode !== 'modal' && windowMode !== 'fullscreen'
-  const close = <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled}
+  const close = <IconButton data-sheet-close={sheet || undefined} icon="x" size="sm" label={closeLabel} disabled={closeDisabled}
     onMouseDown={nonModal ? keepPointerFocus : undefined} onClick={windowMode ? onClose : undefined} />
   return (
     <ModalShell
       {...props}
+      sheet={sheet}
       title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
       description={hasRenderable(description) ? <DialogDescription className="helmx-modal-desc">{description}</DialogDescription> : undefined}
       windowControls={windowControls}
@@ -119,11 +119,13 @@ function modalContentProps(
   props: ModalDialogProps,
   size: ModalDialogSize | 'docked',
   contentRef: { current: HTMLDivElement | null },
+  sheet: boolean,
   modalSurface = true,
 ): DialogContentProps {
   const { onSubmit } = props
   return {
-    className: joinClass('helmx-modal', `helmx-modal-${size}`, props.className),
+    className: joinClass('helmx-modal', `helmx-modal-${size}`, sheet && 'helmx-mobile-sheet', props.className),
+    ...(sheet && { 'data-swipe-ignore': 'true' }),
     'aria-label': props['aria-label'],
     ...(hasRenderable(props.description) ? {} : { 'aria-describedby': undefined }),
     onOpenAutoFocus: props.onOpenAutoFocus ?? (event => {
@@ -151,20 +153,20 @@ function modalContentProps(
   }
 }
 
-function modalBackdropClass(fullscreen: boolean, fullscreenOnMobile?: boolean, className?: string): string {
+function modalBackdropClass(fullscreen: boolean, sheet: boolean, className?: string): string {
   return joinClass(
     'helmx-modal-backdrop',
     fullscreen ? 'helmx-modal-backdrop-fullscreen' : undefined,
-    fullscreenOnMobile ? 'helmx-modal-backdrop-mobile-fullscreen' : undefined,
+    sheet && 'helmx-mobile-sheet-backdrop',
     className,
   )
 }
 
-function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenOnMobile, dockWidthCss, overlayClassName, rect, children }: {
+function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, sheet, dockWidthCss, overlayClassName, rect, children }: {
   mode: ModalWindowMode
   hidden: boolean
   isEffectiveFullscreen: boolean
-  fullscreenOnMobile?: boolean
+  sheet: boolean
   dockWidthCss: string
   overlayClassName?: string
   rect?: WindowRect
@@ -173,8 +175,9 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenO
   const layer = useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
   const isModalSurface = mode === 'modal' || mode === 'fullscreen'
+  const backdrop = useSheetBackdrop(sheet)
   const wrapperClass = isModalSurface
-    ? modalBackdropClass(isEffectiveFullscreen, fullscreenOnMobile, overlayClassName)
+    ? modalBackdropClass(isEffectiveFullscreen, sheet, overlayClassName)
     : mode === 'docked' ? 'helmx-modal-dock-frame' : `helmx-modal-${mode}-frame`
   const wrapperStyle: CSSProperties | undefined = isModalSurface && layer !== null
     ? ({ zIndex: layer.overlayZIndex, '--dialog-layer-z': layer.overlayZIndex } as CSSProperties)
@@ -182,6 +185,8 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenO
       : rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined
   return (
     <div
+      ref={backdrop}
+      data-swipe-ignore={sheet || undefined}
       data-plugin-id={pluginScopeId}
       data-window-mode={mode}
       className={wrapperClass}
@@ -278,6 +283,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const isFloating = effectiveMode === 'floating'
   const hidden = isMinimized || (snap.floatingWindowsHidden && isFloating)
   const isEffectiveFullscreen = isModalSurface && (effectiveMode === 'fullscreen' || size === 'fullscreen')
+  const sheet = useModalSheet(open, props.sheet) && isModalSurface && !isEffectiveFullscreen
   const geometry = useModalWindowGeometry({
     enabled: open && isFloating && !hidden,
     registry, entry, closeDisabled, hasShelf: snap.minimizedEntries.length > 0,
@@ -377,17 +383,17 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       {showFullscreenToggle && (
         <IconButton icon={maximized ? 'minimize-2' : 'maximize-2'} size="sm" variant={maximized ? 'secondary' : 'ghost'} aria-pressed={maximized}
           label={maximized ? t(isFloating ? uiCopy.restoreWindow : uiCopy.exitFullscreen) : t(isFloating ? uiCopy.maximizeWindow : uiCopy.enterFullscreen)}
-          disabled={closeDisabled} onMouseDown={preserveFocus} onClick={toggleMaximized} />
+          disabled={closeDisabled} onMouseDown={keepPointerFocus} onClick={toggleMaximized} />
       )}
     </span>
   ) : undefined
   const contentSize = isDocked ? 'docked' : isEffectiveFullscreen ? 'fullscreen' : size
-  const contentProps = modalContentProps(props, contentSize, contentRef, isModalSurface)
+  const contentProps = modalContentProps(props, contentSize, contentRef, sheet, isModalSurface)
   const shell = (
     <>
       <Activity mode={hidden ? 'hidden' : 'visible'}>
         <div className="helmx-modal-main-content">
-          {renderShell(props, closeLabel, windowControls, effectiveMode)}
+          {renderShell(props, closeLabel, sheet, windowControls, effectiveMode)}
         </div>
       </Activity>
       {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
@@ -401,7 +407,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
         onOpenChange={(isOpen) => { if (!isOpen && isModalSurface && !closeDisabled) onClose() }}>
         {open && <DialogPortal inline={inline} container={props.portalContainer}>
           <DockableFrameWrapper mode={effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
-            fullscreenOnMobile={props.fullscreenOnMobile} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
+            sheet={sheet} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
             <div className="helmx-modal-event-scope"
               onFocusCapture={isFloating ? props.onWindowActivate : undefined}
               onPointerDownCapture={(event) => {
@@ -471,19 +477,21 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
     closeWatcher,
     overlayClassName,
   } = props
+  const sheet = useModalSheet(open, props.sheet) && size !== 'fullscreen'
+  const backdrop = useSheetBackdrop(sheet)
 
   return (
     <Dialog open={open} inline={inline} closeWatcher={closeWatcher} onOpenChange={(isOpen) => { if (!isOpen && !closeDisabled) onClose() }}>
       <DialogPortal inline={inline} container={props.portalContainer}>
-        <DialogOverlay className={modalBackdropClass(size === 'fullscreen', props.fullscreenOnMobile, overlayClassName)}>
+        <DialogOverlay ref={backdrop} data-swipe-ignore={sheet || undefined} className={modalBackdropClass(size === 'fullscreen', sheet, overlayClassName)}>
           <DialogContent
             ref={contentRef}
             tabIndex={-1}
-            {...modalContentProps(props, size, contentRef)}
+            {...modalContentProps(props, size, contentRef, sheet)}
             onPointerDownOutside={(event) => { if (closeDisabled) event.preventDefault() }}
             onInteractOutside={(event) => { if (closeDisabled) event.preventDefault() }}
           >
-            {renderShell(props, closeLabel)}
+            {renderShell(props, closeLabel, sheet)}
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>

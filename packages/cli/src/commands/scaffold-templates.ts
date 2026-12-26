@@ -209,7 +209,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           ))}
         </List>
       )}
-      <ModalDialog fullscreenOnMobile closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<><div className="flex-1" /><Button variant="ghost" size="sm" disabled={actions.pending} onClick={() => dialog.close()}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={actions.pendingKey === 'add_item'} disabled={!draft.trim()} onClick={() => void handleCreate()}>Create</Button></>}>
+      <ModalDialog closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<><div className="flex-1" /><Button variant="ghost" size="sm" disabled={actions.pending} onClick={() => dialog.close()}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={actions.pendingKey === 'add_item'} disabled={!draft.trim()} onClick={() => void handleCreate()}>Create</Button></>}>
         <Stack gap="md">
           {actions.error !== undefined && <Callout tone="err">{actions.error}</Callout>}
           <Field label="Item title" required>
@@ -218,7 +218,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
         </Stack>
       </ModalDialog>
       <ModalDialog
-        fullscreenOnMobile closeWatcher={false}
+        closeWatcher={false}
         open={!dialog.creating && selected !== undefined}
         onClose={() => dialog.close()}
         title={selected?.title ?? ''}

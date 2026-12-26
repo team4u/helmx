@@ -42,7 +42,7 @@ export function TemplateDetailDialog({ template, isNew = false, open, onClose, i
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={editor.requestClose} initialFocus="first-field" title={titleText}
         onSubmit={submit}
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}

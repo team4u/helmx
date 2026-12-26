@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import '../../src/styles.css'
+import '../../src/responsive.css'
 import { PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
 import { Button, Input, ModalDialog, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
@@ -12,8 +14,6 @@ import { parseLocationHash } from '../../src/lib/url-hash-model.js'
 import { ToastOverlay } from '../../src/shell/ToastOverlay.js'
 import { ModelDetailDialog } from '../../src/models/ModelDetailDialog.js'
 import type { ProviderItem } from '../../src/models/model-center-model.js'
-import '../../src/styles.css'
-import '../../src/responsive.css'
 
 const columns = Array.from({ length: 12 }, (_, i) => `Long column heading ${i + 1}`)
 const table = [columns, columns.map(() => '---'), columns].map((row) => `| ${row.join(' | ')} |`).join('\n')
@@ -99,7 +99,7 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
       <SelectionAskBar open={selected} selectionText="Selected text" anchorRect={{ left: 48, top: 8 }} onAskSelection={() => setSelected(false)} />
       <div className="msg-ai-body" style={{ width: 300 }}><MarkdownView text={table} conversationId={1} /></div>
       {mermaid && <MermaidPreviewModal code="graph TD; A-->B" svg={diagram} onClose={() => setMermaid(false)} />}
-      <ModalDialog open={drawer} title="Details" size="lg" fullscreenOnMobile initialFocus="first-field" onClose={() => setDrawer(false)}
+      <ModalDialog open={drawer} title="Details" size="lg" initialFocus="first-field" onClose={() => setDrawer(false)}
         footer={<Button onClick={() => setDrawer(false)}>Done</Button>}>
         <fieldset hidden disabled><Input aria-label="Unavailable field" /></fieldset>
         <Input aria-label="Draft" />
@@ -174,6 +174,8 @@ if (noticeVersion !== null) {
         },
       }), { headers: { 'content-type': 'text/event-stream' } })
       case '/api/profiles': return Response.json([{ id: 'assistant', name: 'Assistant' }])
+      case '/api/skills': return Response.json([{ id: 'reader', name: 'Reader', description: 'Reading guide', references: [] }])
+      case '/api/skills/reader': return Response.json({ text: '# Reader\n\n' + 'Reading guide.\n\n'.repeat(100) })
       case '/api/models': return Response.json({ models: [] })
       case '/api/hub-update/status': return Response.json({ active: true, currentVersion: noticeVersion, upgradedFrom: '0.14.0', changelogAvailable: true })
       case '/api/hub-update/changelog': return Response.json({ available: false, version: noticeVersion, sections: [] })
