@@ -63,7 +63,7 @@ test('sidebar promotes pinned and active trees before splitting quiet roots by f
   assert.equal(ws.totalRootCount, 11)
   assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['open', 'resolved', 'open', 'resolved', 'open'])
   const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
-  assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.root.id), [11, 10, 9])
+  assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.targetConversationId), [11, 10, 9, 90])
 })
 
 test('open blockers outrank unread completions in overview filters, counts and the sidebar', () => {
@@ -110,7 +110,7 @@ test('quiet caps retain opened roots and nested children, while search and all a
   assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 9, 6])
   assert.deepEqual(groups.at(-2)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25])
   assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [12, 11, 10, 9, 8, 1])
-  assert.deepEqual(list('会话').groups.map(g => g.cards.length), Array(7).fill(12))
+  assert.deepEqual(list('会话').groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 14, 12])
   const overview = groupOverviewCards(cards, 'status', zhT, { tracking })
   assert.deepEqual(overview.slice(-3).map(g => [g.label, g.cards.length]), [['跟进中', 12], ['空闲', 24], ['已解决', 12]])
   assert.deepEqual(list('#26').groups.flatMap(g => g.cards.map(c => c.root.id)), [26])

@@ -275,3 +275,23 @@ test('总览重新分行时保留在途审批和返回的冲突锁', async () =>
     })
   })
 })
+
+test('同一根下的搜索命中各自占用独立网格位置，首尾和相邻按键按实际会话移动', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview', params: { q: 'report' } }, conversations: [
+    conv({ id: 1, title: 'Plan' }), conv({ id: 2, parentConversationId: 1, title: 'Review' }),
+    ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 3, parentConversationId: 2, title: `Report ${i}` })),
+  ] })
+  await withGrid(store, async (container, resize) => {
+    await resize(800)
+    assert.ok(buttons(container).length < 90)
+    await act(async () => buttons(container)[0]!.focus())
+    assert.equal(focusedId(), '#302')
+    await actKey(document.activeElement, 'ArrowRight')
+    assert.ok(document.activeElement?.closest('.overview-card-actions'))
+    await moveFocus('ArrowRight', '#301')
+    await moveFocus('End', '#3')
+    await moveFocus('ArrowUp', '#5')
+    await moveFocus('Home', '#302')
+    assert.equal(buttons(container).filter(b => b.tabIndex === 0).length, 1)
+  })
+})

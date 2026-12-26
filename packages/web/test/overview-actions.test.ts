@@ -339,7 +339,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
       assert.equal(input.getAttribute('aria-label'), 'Search overview by title or summary')
 
       await actType(input, '调研')
-      assert.ok(container.querySelectorAll('.overview-card').length === 1 && container.textContent?.includes('1 of 3 conversation groups'))
+      assert.ok(container.querySelectorAll('.overview-card').length === 1 && container.textContent?.includes('Matches (1)'))
       await waitForCondition(() => { const t = searchStore.getNavSlice().primaryTarget; return t.kind === 'overview' && t.params?.q === '调研' })
       await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
       assert.deepEqual(searchStore.getNavSlice().primaryTarget, { kind: 'overview' })

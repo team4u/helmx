@@ -6,11 +6,11 @@ import { useHelmxSelector } from '../lib/store-context.js'
 import { visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import {
-  buildArchivedOverviewCards, filterOverviewCards, overviewDescendantMatchesQuery, overviewMatchId,
+  buildArchivedOverviewCards, filterOverviewCards, overviewSearch,
   type OverviewCard, type OverviewCardFilter,
 } from './overview-model.js'
 
-type ArchiveRoot = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket'>
+type ArchiveRow = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket' | 'childMatch'>
 type ArchiveInput = AttentionTreeInput & {
   enabled: boolean
   filters: Omit<OverviewCardFilter, 'bucket'>
@@ -69,37 +69,45 @@ function useArchivePage(ids: number[], restricted: boolean) {
 
 export function useArchivedOverview({ conversations, background, profiles, plugins, filters, enabled, includeRoot }: ArchiveInput) {
   const byId = useHelmxSelector(state => state.summaryById)
-  const { directories, nodeId, profileId, project } = filters
-  const needle = filters.query?.trim().toLowerCase() ?? ''
+  const search = useMemo(() => overviewSearch(filters), [filters])
   const candidates = useStableItems(useMemo(() => conversations.filter(c =>
     c.parentConversationId === undefined && c.ownedBy !== 'helmx' && isConversationArchived(c)), [conversations]))
   const roots = useMemo(() => {
     const accept = visibleRootFilter({ profiles, plugins, includeRoot }, true)
     const labels = new Map(profiles.map(p => [p.id, p.name]))
     return candidates.filter(accept).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-      .map((root): ArchiveRoot => ({ root, profileLabel: labels.get(root.profileId) ?? root.profileId, bucket: 'archived' }))
+      .map((root): ArchiveRow => ({ root, profileLabel: labels.get(root.profileId) ?? root.profileId, bucket: 'archived' }))
   }, [candidates, profiles, plugins, includeRoot])
 
   const matching = useMemo(() => {
-    if (!profileId && !nodeId && !project && !needle) return roots
-    // Match descendants before paging: a child need not be tagged, in the same profile, or in the directory.
-    const descendantHits = new Set<number>()
-    if (needle && roots.length) {
-      for (const conv of conversations) {
-        if (conv.parentConversationId !== undefined && overviewDescendantMatchesQuery({ conv, backgroundActive: false }, needle)) {
-          descendantHits.add(resolveNotificationRootId(byId, conv.id))
-        }
-      }
+    if (!search.needle && !filters.profileId && !filters.project && !filters.nodeId) return roots
+    const scoped = roots.filter(row => search.inScope(row.root))
+    if (!search.needle || !scoped.length) return scoped
+    // Count individual hits before paging. Only their owning roots can be requested from the hub.
+    const children = new Map<number, ArchiveRow[]>()
+    const byRoot = new Map(scoped.map(row => [row.root.id, row]))
+    for (const conv of conversations) {
+      if (conv.parentConversationId === undefined || !search.matches(conv)) continue
+      const row = byRoot.get(resolveNotificationRootId(byId, conv.id))
+      if (!row) continue
+      const hits = children.get(row.root.id) ?? []
+      hits.push({ ...row, childMatch: { conv, backgroundActive: background.get(conv.id)?.active === true } })
+      children.set(row.root.id, hits)
     }
-    return roots.filter(row => overviewMatchId(row, filters, descendantHits.has(row.root.id) ? '' : needle) !== undefined)
-  }, [roots, conversations, byId, profileId, nodeId, project, needle, directories])
+    const matches: ArchiveRow[] = []
+    for (const row of scoped) {
+      if (search.matchesRoot(row)) matches.push(row)
+      for (const hit of children.get(row.root.id) ?? []) matches.push(hit)
+    }
+    return matches
+  }, [roots, conversations, byId, background, search, filters])
 
-  const ids = useStableItems(useMemo(() => enabled ? matching.map(row => row.root.id) : [], [matching, enabled]))
-  const page = useArchivePage(ids, enabled && matching.length !== candidates.length)
+  const ids = useStableItems(useMemo(() => enabled ? [...new Set(matching.map(row => row.root.id))] : [], [matching, enabled]))
+  const page = useArchivePage(ids, enabled && ids.length !== candidates.length)
   const cards = useMemo(() => {
     if (!page.loaded.size) return []
     const loaded = buildArchivedOverviewCards({ conversations, profiles, plugins, background, includeRoot: root => page.loaded.has(root.id) })
-    return needle ? filterOverviewCards(loaded, { ...filters, bucket: 'archived', source: 'human' }) : loaded
-  }, [page.loaded, conversations, profiles, plugins, background, filters, needle])
+    return search.needle ? filterOverviewCards(loaded, { ...filters, bucket: 'archived', source: 'human' }) : loaded
+  }, [page.loaded, conversations, profiles, plugins, background, filters, search.needle])
   return { ...page, roots, matching, cards }
 }

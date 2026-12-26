@@ -10,7 +10,7 @@ import type { ConversationBackgroundIndex } from '../src/shell/conversation-stat
 import {
   buildArchivedOverviewCards, buildOverviewActiveFilters, buildOverviewCards, buildSidebarGroupedWorkingSet,
   filterOverviewCards, groupOverviewCards, isOverviewDescendantActive, isOverviewLongRunning, isOverviewLongWaiting,
-  overviewBucketCounts, overviewDescendantMatchesQuery, overviewFilterOptions, overviewFilterParamsRepair,
+  overviewBucketCounts, overviewRowId, overviewFilterOptions, overviewFilterParamsRepair,
   overviewNodeKey, overviewProjectKey, overviewProjectLabel,
   overviewProjectOptions, overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveOverviewDescendantChipAnchor, resolveSidebarOverviewDescendants,
@@ -117,6 +117,34 @@ test('filterOverviewCards / overviewBucketCounts：多维 AND 组合、query 检
     background: new Map(), profiles: BASE_PROFILES, plugins: [],
   })
   assert.deepEqual(overviewBucketCounts(cards, { profileId: 'coder' }, archived), { all: 2, needs_attention: 0, running: 1, unread_done: 0, archived: 1 })
+})
+
+test('搜索按根角色和工作目录限定整棵树，每个命中独立打开，仅唯一关键词结果提供快捷目标', () => {
+  const cards = buildCards([
+    conv({ id: 1, title: '版本排期', cwd: '/work/release', pinned: true }),
+    conv({ id: 2, parentConversationId: 1, title: '整理需求', profileId: 'coder' }),
+    conv({ id: 3, parentConversationId: 2, title: '确认上线日期', profileId: 'coder', ownedBy: 'helmx' }),
+    conv({ id: 4, parentConversationId: 2, title: '确认上线时间', status: 'blocked' }),
+    conv({ id: 5, parentConversationId: 1, title: '确认上线方式' }),
+    conv({ id: 6, profileId: 'coder', title: '确认上线 #3' }),
+  ])
+  const base = { bucket: 'all' as const, profileId: 'assistant', nodeId: '', project: '/work/release' }
+  const results = filterOverviewCards(cards, { ...base, query: ' 上线 ' })
+  assert.deepEqual(results.map(c => [c.root.id, overviewRowId(c), c.targetConversationId]), [[1, 4, 4], [1, 5, 5], [1, 3, 3]])
+  assert.ok(results.every(c => c.directOpen && !c.directDescendants.length))
+  assert.deepEqual(groupOverviewCards(results, 'profile', enT).map(g => [g.key, g.cards.length]), [['profile:assistant', 3]])
+  assert.equal(overviewBucketCounts(cards, { ...base, query: '期' }).needs_attention, 2)
+  const list = (query: string, profileId = 'assistant') => buildSidebarGroupedWorkingSet({ cards, profileId, query, t: enT })
+  assert.deepEqual(list('上线').groups.flatMap(g => g.cards.map(c => c.targetConversationId)), [4, 5, 3])
+  assert.equal(list('上线').singleMatchId, undefined)
+  assert.equal(list('日期').singleMatchId, 3)
+  assert.equal(list(' #3 ', '').singleMatchId, 3)
+  assert.equal(list('#3', 'coder').singleMatchId, undefined)
+  assert.equal(list('#1').singleMatchId, 1)
+  assert.equal(list('  ').singleMatchId, undefined)
+  assert.equal(list('缺失').singleMatchId, undefined)
+  assert.deepEqual(filterOverviewCards(cards, { ...base, query: '#2' }).map(c => c.targetConversationId), [2])
+  assert.equal(cards.find(c => c.root.id === 1)?.targetConversationId, 4)
 })
 
 test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返', () => {
@@ -256,9 +284,9 @@ test('overviewFilterOptions / buildOverviewActiveFilters：筛选只在有效时
   assert.deepEqual(buildOverviewActiveFilters({ project: '', profileId: '', nodeId: '', source: 'automated', archivedView: true, profileOptions, t: enT }), [])
 })
 
-test('resolveSidebarOverviewDescendants / PrimaryTarget：活跃与命中浮现、切换不重排及宽嵌套树上限', () => {
-  const vis = (card: OverviewCard, expanded: boolean, active: number[], query?: string) =>
-    resolveSidebarOverviewDescendants({ card, expanded, activeConversationIds: new Set(active), ...(query ? { query } : {}) }).visible.map((d) => d.conv.id)
+test('resolveSidebarOverviewDescendants / PrimaryTarget：活跃分支浮现、切换不重排及宽嵌套树上限', () => {
+  const vis = (card: OverviewCard, expanded: boolean, active: number[]) =>
+    resolveSidebarOverviewDescendants({ card, expanded, activeConversationIds: new Set(active) }).visible.map((d) => d.conv.id)
 
   const [card] = buildCards([
     conv({ id: 10, title: '主任务', createdAt: 9000 }),
@@ -272,8 +300,6 @@ test('resolveSidebarOverviewDescendants / PrimaryTarget：活跃与命中浮现�
   assert.deepEqual([def.visible.map((d) => d.conv.id), def.hiddenCount, def.hasCollapsibleQuiet, resolveSidebarOverviewPrimaryTarget(card!, def.visible), resolveSidebarOverviewPrimaryTarget(card!, [])], [[11], 2, true, 10, 11])
   const viewed = resolveSidebarOverviewDescendants({ card: card!, expanded: false, activeConversationIds: new Set([12]) })
   assert.deepEqual([viewed.visible.map((d) => d.conv.id), viewed.hiddenCount], [[11, 12], 1])
-  assert.deepEqual([overviewDescendantMatchesQuery(card!.descendants[1]!, '调研'), overviewDescendantMatchesQuery(card!.descendants[1]!, '#12'), overviewDescendantMatchesQuery(card!.descendants[1]!, '不存在')], [true, true, false])
-  assert.deepEqual(vis(card!, false, [], '调研'), [11, 12])
   const exp = resolveSidebarOverviewDescendants({ card: card!, expanded: true, activeConversationIds: new Set() })
   assert.deepEqual([exp.visible.map((d) => d.conv.id), exp.hiddenCount, exp.hasCollapsibleQuiet], [[11, 13, 12], 0, true])
 

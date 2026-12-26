@@ -115,7 +115,7 @@ test('总览角色筛选直达根会话，错误入口和归档编号搜索仍�
     await actClick(container.querySelector('.overview-error-jump-btn'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
     await applyHash(store, '#/overview?sp.bucket=archived&sp.profile=assistant&sp.q=%235')
-    await actClick(cardById(container, 4))
+    await actClick(cardById(container, 5))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
   })
 })
@@ -733,5 +733,73 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
 
     await applyHash(partStore, '#/overview?sp.source=all&sp.group=project')
     assert.deepEqual(sectionGroupKeys(container), ['project:/workspace/alpha', 'project:/workspace/beta', 'partition:automated'])
+  })
+})
+
+const releaseTree = [
+  conv({ id: 1, title: '版本排期' }),
+  conv({ id: 2, title: '整理需求', profileId: 'coder', parentConversationId: 1 }),
+  conv({ id: 3, title: '确认上线日期', parentConversationId: 2, ownedBy: 'helmx', profileId: 'coder' }),
+  conv({ id: 4, title: '确认上线范围', parentConversationId: 2 }),
+  conv({ id: 5, title: '审批', parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
+]
+
+test('总览同树命中可独立打开，标题路径、工作台、菜单和批量操作各自对应命中会话', async () => {
+  const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'overview', params: { q: '上线', profile: 'assistant' } } })
+  await withOverview(store, async ({ container }) => {
+    assert.equal(cardsCount(container), 2)
+    const hit = cardById(container, 3)!
+    assert.equal(hit.querySelector('.overview-card-title')?.textContent, '确认上线日期')
+    assert.equal(hit.querySelector('.overview-card-sub')?.textContent, '版本排期 / 整理需求')
+    assert.ok(!container.querySelector('.overview-chips, .overview-card-asks'))
+    await actKey(hit.querySelector('.overview-card-open'), 'Enter', { ctrlKey: true })
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 3 })
+    const other = cardById(container, 4)!
+    const trigger = other.querySelector<HTMLButtonElement>('.overview-card-actions button')!
+    assert.ok(trigger.getAttribute('aria-label')?.includes('4'))
+    await openDropdownTrigger(trigger)
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    assert.ok(!items.some(el => /Archive|Pin conversation/.test(el.textContent ?? '')))
+    await clickMenuItem(items.find(el => el.textContent?.includes('Open in workbench'))!)
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
+    await actClick(hit.querySelector('.conversation-ancestor-path'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    await applyHash(store, '#/overview?sp.q=期')
+    assert.equal(cardsCount(container), 2)
+    await setOverviewBatchMode(container, true)
+    assert.ok(cardById(container, 3)?.querySelector('button.overview-card-open:disabled'))
+    await actClick(buttonByText(container, 'Select all'))
+    assert.ok(container.querySelector('.overview-batch-bar')?.textContent?.includes('1 selected'))
+    await applyHash(store, '#/overview?sp.q=%233')
+    assert.ok(!container.querySelector('.overview-card-batch-check, .overview-group-batch-check'))
+    assert.ok(!container.querySelector('.overview-batch-bar')?.textContent?.includes('1 selected'))
+  })
+})
+
+test('侧栏只发布命中行，按会话定位，定位同树中未命中的会话时恢复浏览', async () => {
+  const store = overviewStore({ conversations: releaseTree, primaryTarget: { kind: 'conversation', conversationId: 3 } })
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
+    await actClick(container.querySelector('.sidebar-filter-toggle'))
+    const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+    await actType(input, '上线')
+    assert.deepEqual(store.getSidebarWorkingSet(), [4, 3])
+    assert.equal(container.querySelectorAll('[data-conversation-id]').length, 2)
+    const row = (id: number) => container.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)!
+    assert.equal(row(3).querySelector('.nav-item-label')?.textContent, '确认上线日期')
+    assert.equal(row(3).querySelector('.sidebar-overview-meta')?.textContent, '版本排期 / 整理需求')
+    await actClick(container.querySelector('.sidebar-overview-section-toggle'))
+    assert.deepEqual(store.getSidebarWorkingSet(), [])
+    await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+    assert.ok(document.activeElement === row(3).querySelector('.nav-open') && input.value === '上线')
+    await actKey(document.activeElement, 'ArrowUp')
+    assert.ok(document.activeElement === row(4).querySelector('.nav-open'))
+    await actKey(document.activeElement, 'Enter', { ctrlKey: true })
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
+    await actClick(row(3).querySelector('.conversation-ancestor-path'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+    await runAct(() => store.actions.openTarget('conversation:5'))
+    await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+    assert.ok(document.activeElement === row(5).querySelector('.nav-open'))
+    assert.ok(!container.querySelector('.conversation-ancestor-path'))
   })
 })

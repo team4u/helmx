@@ -143,10 +143,10 @@ test('归档搜索命中末页未标记的孙会话，拒绝迟到页面，加�
     assert.ok(container.textContent?.includes('archive unavailable'))
     await actClick(buttonByText(container, 'Retry')!)
     await act(async () => { first.resolve() })
-    assert.ok(container.textContent?.includes('1 of 120 archived conversations'))
+    assert.ok(container.textContent?.includes('Matches (1)'))
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
-    await actClick(container.querySelector<HTMLButtonElement>('.overview-chip-more')!)
-    assert.ok(container.textContent?.includes('Child title'))
+    assert.equal(container.querySelector('.overview-card-title')?.textContent, 'Unique grandchild')
+    assert.equal(container.querySelector('.overview-card-sub')?.textContent, 'Archive 1 / Child title')
     await apply(store, '&sp.q=%23202')
     const requestsBeforeRename = requests.length
     assert.equal(new URLSearchParams(requests.at(-1)!.search).get('conversationIds'), '[1]')
@@ -154,6 +154,31 @@ test('归档搜索命中末页未标记的孙会话，拒绝迟到页面，加�
     assert.ok(container.textContent?.includes('Updated root'))
     assert.equal(requests.length, requestsBeforeRename)
     await act(async () => store.updateLive(prev => ({ ...prev, conversations: prev.conversations.map(c => c.id === 1 ? { ...c, tags: [] } : c) })))
-    assert.ok(container.textContent?.includes('0 of 119 archived conversations') && !container.querySelector('.overview-card'))
+    assert.ok(container.textContent?.includes('Matches (0)') && !container.querySelector('.overview-card'))
+  }))
+})
+
+test('归档同一根多处命中按实际会话分组计数，根只请求一次，批量恢复排除仅子会话命中的树', async () => {
+  const conversations = [
+    ...archived(4), conv({ id: 5, title: 'Release', tags: [ARCHIVED_TAG] }),
+    conv({ id: 6, title: 'Release notes', parentConversationId: 1, profileId: 'coder' }),
+    conv({ id: 7, title: 'Release time', parentConversationId: 6 }),
+  ]
+  const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived', group: 'profile', q: 'release' } } })
+  const pages: string[] = []
+  await withFetchJson({ 'GET /api/conversations': (call: RecordedFetchCall) => {
+    pages.push(call.search)
+    return archiveListFixture(conversations, call.search)
+  } }, () => withOverview(store, async ({ container }) => {
+    assert.deepEqual(pages.map(p => new URLSearchParams(p).get('conversationIds')), ['[5,1]'])
+    assert.ok(container.textContent?.includes('Archived3'))
+    const group = container.querySelector('[data-group-key="profile:assistant"]')!
+    assert.equal(container.querySelectorAll('.overview-section').length, 1)
+    assert.deepEqual([...container.querySelectorAll('.overview-card-id')].map(el => el.textContent).sort(), ['#5', '#6', '#7'])
+    assert.ok(container.textContent?.includes('Archive 1 / Release notes'))
+    await setOverviewBatchMode(container, true)
+    await actClick(group.querySelector('.overview-group-batch-check'))
+    assert.ok(buttonByText(container, 'Restore (1)'))
+    assert.equal(container.querySelectorAll('.overview-card-batch-check').length, 1)
   }))
 })

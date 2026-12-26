@@ -46,6 +46,7 @@ import {
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
   conversationProfileOptions,
+  overviewRowId,
   projectViewedOverviewCards,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
@@ -53,6 +54,7 @@ import {
   type OverviewDescendant,
   type SidebarWorkingSetGroup,
 } from '../overview/overview-model.js'
+import { ConversationAncestorPath } from '../overview/ConversationAncestorPath.js'
 import { ConversationItemHeadMeta, ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
@@ -263,9 +265,10 @@ function SidebarHoverPreviewContent({
 }
 
 const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendantRow({
-  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located,
+  descendant, navigation, viewedConversationIds, ctx, renaming, renamePending, located, searchHit,
 }: {
   descendant: OverviewDescendant
+  searchHit?: boolean
   navigation: Parameters<typeof getConversationPresence>[0]
   viewedConversationIds: ReadonlySet<number>
   ctx: SidebarRowContext
@@ -274,8 +277,35 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   located: boolean
 }): ReactNode {
   const { t } = useWebLocale()
+  const pathId = useId()
   const presence = getConversationPresence(navigation, descendant.conv.id)
   const { titleText, anchor: chipAnchor, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
+  const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
+    ctx, descendant.conv, renaming, renamePending,
+  )
+
+  if (searchHit) return (
+    <WorkingSetRow
+      data-conversation-id={descendant.conv.id}
+      data-located={located ? 'true' : undefined}
+      active={presence.active} split={presence.splitSecondary} located={located} renaming={renaming}
+      className={`nav-item sidebar-overview-item${presenceNavClassSuffix(presence)}`}
+      {...rowHandlers}
+      {...contextMenu.triggerProps}
+      headClassName="sidebar-overview-head"
+      titleSlot={titleSlot} title={titleText}
+      triggerClassName="nav-item-main nav-open sidebar-overview-open"
+      titleClassName="nav-item-label"
+      triggerProps={{ ...buttonHandlers, 'aria-describedby': pathId, title: titleText }}
+      headMetaClassName="nav-item-meta sidebar-overview-head-meta"
+      statusSlotClassName="sidebar-status-slot"
+      status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} showDone={status.showDone} /> : undefined}
+      actionsClassName="nav-item-row-actions" actions={actions}
+      meta={<ConversationAncestorPath id={pathId} conversation={descendant.conv} />}
+      metaClassName="sidebar-overview-meta"
+    />
+  )
+
   const subtreeCount = descendant.subtreeDescendantCount ?? 0
   const descSignals = [
     (descendant.subtreeErrorCount ?? 0) > 0 ? t('shell.sidebar.overviewSubtreeError', { count: descendant.subtreeErrorCount ?? 0 }) : '',
@@ -283,10 +313,6 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   ].filter(Boolean)
   const descBranchLabel = t('shell.sidebar.overviewDirectSubBadge', { count: subtreeCount })
   const descMetaTitle = descSignals.length > 0 ? `${descBranchLabel} · ${descSignals.join(' · ')}` : descBranchLabel
-
-  const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
-    ctx, descendant.conv, renaming, renamePending,
-  )
 
   return (
     <div
@@ -752,12 +778,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
       entries.push({ key: group.key, group })
       if (activeCollapsedKeys.has(group.key)) continue
       for (const card of group.cards) {
-        const id = card.root.id
-        renderedRoots.push(card.root)
+        const id = overviewRowId(card)
+        if (!card.childMatch) renderedRoots.push(card.root)
         workingIds.push(card.targetConversationId)
         entries.push({ key: id, group, card })
         if (!card.directDescendants.length) continue
-        const { visible } = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(id), activeConversationIds, query: search })
+        const { visible } = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(id), activeConversationIds })
         // Normally only direct branches are listed. A deep link also needs a focusable destination.
         for (const d of card.descendants) if (!d.direct && activeConversationIds.has(d.conv.id)) visible.push(d)
         visibleByRoot.set(id, visible)
@@ -765,7 +791,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       }
     }
     return { entries, visibleByRoot, renderedRoots, workingIds }
-  }, [cardGroups, activeCollapsedKeys, expandedCardIds, activeConversationIds, search])
+  }, [cardGroups, activeCollapsedKeys, expandedCardIds, activeConversationIds])
   useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
   useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
   const listWindow = useSidebarWindow(entries, rovingContainerRef, SIDEBAR_WORKING_SET_ROVING_SELECTOR)
@@ -864,7 +890,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingLocate}"]`)
     if (!row) {
       // Clearing a search restores the saved collapsed sections before locating the row.
-      const owner = cardGroups.find(g => g.cards.some(card => card.memberIds.includes(pendingLocate)))
+      const owner = cardGroups.find(g => g.cards.some(card => query ? overviewRowId(card) === pendingLocate : card.memberIds.includes(pendingLocate)))
       if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
     } else {
       if (listWindow.apiRef.current) listWindow.apiRef.current.scrollToIndex(entries.findIndex(entry => entry.key === pendingLocate))
@@ -873,7 +899,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       setLocatedConversationId(pendingLocate)
     }
     setPendingLocate(null)
-  }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
+  }, [pendingLocate, cardGroups, query, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
@@ -898,9 +924,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
       store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
       return
     }
-    if (res.needsClearSearch) closeFilters()
-    if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
-    if (res.needsExpandTree) toggleCardExpanded(res.rootId, true)
+    // A hit in the same tree need not be the conversation we are trying to locate.
+    const matched = !!query && cardGroups.some(group => group.cards.some(card => overviewRowId(card) === res.targetId))
+    if (res.needsClearSearch || (query && !matched)) closeFilters()
+    else if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
+    if (!matched && res.needsExpandTree) toggleCardExpanded(res.rootId, true)
     setPendingLocate(res.targetId)
   }
 
@@ -937,10 +965,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
   )
 
   const renderCard = (card: OverviewCard) => {
+    if (card.childMatch) {
+      const id = card.childMatch.conv.id
+      return <SidebarWorkingSetDescendantRow key={id} searchHit descendant={card.childMatch} navigation={store}
+        viewedConversationIds={effectiveViewedIds} ctx={rowCtx} renaming={renamingId === id}
+        renamePending={renamePendingId === id} located={locatedConversationId === id} />
+    }
     const rootPresence = getConversationPresence(store, card.root.id)
     const visibleDescendants = visibleByRoot.get(card.root.id) ?? EMPTY_DESCENDANTS
     const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
-    const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
+    const branchActive = !query && !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
     return (
       <SidebarWorkingSetTreeItem
         key={card.root.id}
@@ -993,7 +1027,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const { card, descendant } = entries[index]!
     if (!card) return index ? 34 : 26
     if (descendant) return 26
-    return card.bucket === 'needs_attention' || card.bucket === 'running' || profileAmbiguous ||
+    return card.childMatch || card.bucket === 'needs_attention' || card.bucket === 'running' || profileAmbiguous ||
       (card.root.nodeId && card.root.nodeId !== 'local') ? 48 : 32
   }
   const renderEntry = (index: number) => {
