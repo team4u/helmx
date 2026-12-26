@@ -132,6 +132,10 @@ test('streaming and preview are inert, interrupted source stays readable, only f
   assert.match(host.textContent!, /Welcome.*Hello/)
   assert.ok(!host.querySelector('button, pre'))
   assert.ok(!host.querySelector('[data-card-id]'))
+  await update({ streaming: true, code: editable.split('\n')[0] })
+  assert.equal(mustQuery<HTMLInputElement>(host, 'input').value, '')
+  await update({ streaming: true, code: editable })
+  assert.equal(mustQuery<HTMLInputElement>(host, 'input').value, 'west')
   const partial = 'root = Card([Text("Hello'
   await update({ interrupted: true, code: partial })
   assert.ok(host.textContent?.includes('Generation stopped'))

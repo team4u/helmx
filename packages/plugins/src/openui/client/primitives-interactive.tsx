@@ -105,7 +105,7 @@ export function TextInputImpl(props: SpecImplProps<'TextInput'>): ReactNode {
     integer: p.integer === true,
     unit: str(p.unit),
   } : undefined
-  const value = secret ? '' : p.bind ? String(p.value) : str(p.value)
+  const value = secret ? '' : p.bind && p.value !== undefined ? String(p.value) : str(p.value)
   const controller = useControl<string | number>(props, value, secret)
   const { id, key: pendingKey, label, action, gate, dialog } = controller
   // Sync only from committed values. An optimistic update must not wipe a draft on failure.
