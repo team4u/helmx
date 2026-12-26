@@ -16,7 +16,6 @@ import {
   isDecisionRow,
   toolAnswerPlacement,
   toolRowView,
-  toolSummaryText,
   type FoldableStep,
   type ToolTrace,
 } from './timeline-model.js'
@@ -152,7 +151,7 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
   const line = toolLinePresentation(tool, locale, target)
   const rowFailed = line.error
   const toolView = activity?.compact ? undefined : toolRowView(tool)
-  const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
+  const isAskUserRow = tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
   const elapsed = activity?.fileCount ? undefined : renderToolElapsed(tool)
   const settledStatus = activity || tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
@@ -183,7 +182,7 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
           spinning={running && !failed}
           error={failed}
           errorLabel={failed ? t('status.failed') : undefined}
-          summary={isAskUserRow ? formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input)) : line.summary}
+          summary={isAskUserRow ? formatAskUserInlineSummary(askMeta, line.summary) : line.summary}
           badges={model && <ModelBadge {...model} />}
           status={running && !failed ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
             : outcome ? <Badge tone={outcome.tone}>{t(outcome.key)}</Badge> : undefined}
