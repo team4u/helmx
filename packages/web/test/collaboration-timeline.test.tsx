@@ -2,10 +2,10 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
-import { beforeAll, beforeEach, test } from 'vitest'
+import { beforeAll, beforeEach, test, vi } from 'vitest'
 import type { AskSpec, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { useConversationAttention } from '@helmx/plugin-client'
 import { ConversationAttentionHost } from '../src/overview/ConversationAttentionHost.js'
 import { deferred, makeAsk, makePlugin, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
@@ -31,7 +31,7 @@ const input = (meta: typeof request & { scope?: { pluginId: string; id: string }
 function fixture(canCompare = false) {
   let revision = { generation: 'one', revision: 1, recent: [] as string[] }
   const directory = { byConversation: {} as Record<string, string>, groups: [] as { id: string }[] }
-  const state = { task: dispatch as typeof dispatch & { scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
+  const state = { task: dispatch as typeof dispatch & { sourceEntryId?: number; scope?: { pluginId: string; id: string } }, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
     conversations: [makeConversation(1, { title: 'Planning' }), makeConversation(2, { title: 'Release targets' }), makeConversation(3, { title: 'Review' })],
     onAction: async (_, action, input) => {
@@ -110,33 +110,123 @@ test('only successful calls can look up a dispatch or show navigation', async ()
   assert.deepEqual(h.logs.actions, [])
 })
 
-test('incoming requests link to the sender, routed reports link to the reporting conversation and retain their own summary', async () => {
+const dialog = () => mustQuery(document, '.helmx-timeline-detail[role="dialog"]')
+async function openMessage(container: HTMLElement) {
+  const trigger = mustQuery<HTMLButtonElement>(container, 'button[aria-haspopup="dialog"]')
+  const row = mustQuery(container, '.helmx-timeline-row')
+  assert.ok(!row.hasAttribute('data-stacked'))
+  assert.equal(row.querySelectorAll('button').length, 1)
+  await actClick(trigger)
+  return dialog()
+}
+
+test('incoming rows open details, keep each routed receipt and close before jumps to verified conversations or entries', async () => {
   const h = fixture()
   const entry = (meta: object, id = 'reportId' in meta ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${identity.dispatchId}`) =>
     ({ id: 4, kind: 'helmx.input', data: { id, origin: 'agent', meta, text: 'Full message' } })
+  h.state.task = { ...dispatch, sourceEntryId: 9 }
   await h.withMount(<Message entry={entry(request)} conversationId={2} />, async ({ container, rerender }) => {
-    assert.match(container.textContent!, /Planning.*Check release.*收到委托/)
-    await actClick(buttonByText(container, /收到委托/))
+    assert.match(container.textContent!, /工作委托.*Planning.*Check release/)
+    assert.doesNotMatch(container.textContent!, /Full message|查看原文/)
+    const detail = await openMessage(container)
+    assert.match(detail.textContent!, /Planning.*#1 → #2.*Check release.*Full message/)
+    assert.deepEqual(h.logs.screens, [])
+    await actClick(buttonByText(detail, '打开会话 #1'))
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    await actClick(buttonByText(await openMessage(container), '查看原文'))
+    assert.ok(!document.querySelector('[role="dialog"]'))
     const routed = { ...blocker, recipientConversationId: 3 }
     h.state.task = { ...dispatch, status: 'result', reports: [routed, result] }
     await h.revise()
-    assert.match(container.textContent!, /Planning.*Check release.*收到委托/)
+    assert.match(container.textContent!, /工作委托.*Planning.*Check release/)
     assert.doesNotMatch(container.textContent!, /工作回报|Passed on tablet|查看原文/)
     await h.remove(1)
     await h.revise()
     assert.doesNotMatch(container.textContent!, /Planning/)
-    assert.ok(!container.querySelector('[title="打开会话 #1"]'))
+    assert.doesNotMatch((await openMessage(container)).textContent!, /打开会话|查看原文/)
     await rerender(<Message entry={entry(request, 'unrelated')} conversationId={2} />)
-    assert.doesNotMatch(container.textContent!, /收到委托|Check release/)
+    assert.doesNotMatch(container.textContent!, /Planning|Check release/)
     const report = entry({ ...routed, renderer: 'collaboration:report' })
     await rerender(<Message entry={report} conversationId={3} />)
-    assert.match(container.textContent!, /Release targets.*Missing test device.*阻塞回报/)
-    assert.doesNotMatch(container.textContent!, /Passed on tablet/)
-    await actClick(buttonByText(container, /阻塞回报/))
-    await actClick(buttonByText(container, '查看原文'))
-    assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:2', 'conversation:2?entry=17'])
+    assert.match(container.textContent!, /阻塞回报.*Release targets.*Check release/)
+    assert.doesNotMatch(container.textContent!, /Missing test device|Passed on tablet|查看原文/)
+    const receipt = await openMessage(container)
+    assert.match(receipt.textContent!, /#2 → #3.*Missing test device.*Full message/)
+    assert.doesNotMatch(receipt.textContent!, /Passed on tablet/)
+    await actClick(buttonByText(receipt, '委托内容'))
+    assert.match(receipt.textContent!, /Check release/)
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    try {
+      await actClick(mustQuery(receipt, 'button[aria-label="复制回报"]'))
+      assert.deepEqual(copy.mock.calls, [[routed.summary]])
+    } finally { copy.mockRestore() }
+    await actClick(buttonByText(receipt, '打开会话 #2'))
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    await actClick(buttonByText(await openMessage(container), '查看原文'))
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:1?entry=9', 'conversation:2', 'conversation:2?entry=17'])
     await rerender(<Message entry={entry({ ...routed, recipientConversationId: 2, renderer: 'collaboration:report' })} conversationId={2} />)
-    assert.doesNotMatch(container.textContent!, /查看原文|Missing test device/)
+    assert.doesNotMatch((await openMessage(container)).textContent!, /查看原文|打开会话|Missing test device/)
+  })
+})
+
+test('direct incoming messages require a matching owner, origin and delivered receipt without subscribing to projects', async () => {
+  const h = fixture()
+  const subscribe = h.port.subscribePluginDoc
+  h.port.subscribePluginDoc = (key, notify) => {
+    assert.equal(key, `${pluginId}/revision`)
+    return subscribe(key, notify)
+  }
+  const message = (conversationId: number, origin = 'agent') => <Message conversationId={conversationId} entry={{
+    id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${result.reportId}`, origin, meta: { ...result, renderer: 'collaboration:report' } },
+  }} />
+  h.state.task = { ...dispatch, status: 'result', reports: [{ ...result, delivery: 'pending' }] }
+  await h.withMount(message(3), async ({ container, rerender }) => {
+    await rerender(message(1, 'human'))
+    assert.deepEqual(h.logs.actions, [])
+    await rerender(message(1))
+    const receipt = await openMessage(container)
+    assert.doesNotMatch(receipt.textContent!, /查看原文|打开会话|Passed on tablet/)
+    h.state.task = { ...dispatch, status: 'result', reports: [result] }
+    await h.revise()
+    assert.match(dialog().textContent!, /查看原文.*Passed on tablet/)
+    await h.remove(2)
+    assert.doesNotMatch(dialog().textContent!, /查看原文|打开会话|Passed on tablet/)
+  })
+})
+
+test('received report verification drops stale links, retries in the open detail and never reads conversation content', async () => {
+  const h = fixture(true)
+  const scope = { pluginId: 'test:scope', id: 'team' }
+  await h.group(scope)
+  const report = { ...result, summary: 'First line\n' + 'Long result '.repeat(500) + 'Last line', scope }
+  h.state.task = { ...dispatch, scope, status: 'result', reports: [report] }
+  const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${report.reportId}`, origin: 'agent', meta: { ...report, renderer: 'collaboration:report' } } }
+  h.port.subscribeConversationDetail = h.port.subscribeConversationLive = h.port.subscribeConversationPendingAsks = () => assert.fail('Unexpected content subscription')
+  h.port.loadConversationDetail = h.port.getConversationDetail = () => assert.fail('Unexpected conversation history read')
+  await h.withMount(<Message entry={entry} conversationId={1} />, async ({ container }) => {
+    assert.match(container.textContent!, /工作回报.*Release targets.*Check release/)
+    assert.doesNotMatch(container.innerHTML, /First line|Long result/)
+    const detail = await openMessage(container)
+    assert.ok(detail.textContent!.includes(report.summary))
+    const failed = deferred<void>()
+    h.state.delay = failed.promise
+    await h.revise()
+    assert.doesNotMatch(detail.textContent!, /查看原文|打开会话|First line/)
+    await act(async () => failed.reject(new Error('Receipt lookup failed')))
+    assert.match(dialog().textContent!, /Receipt lookup failed/)
+    assert.doesNotMatch(container.textContent!, /重试|Receipt lookup failed/)
+    h.state.delay = undefined
+    await actClick(buttonByText(dialog(), '重试'))
+    assert.ok(dialog() === detail && detail.textContent!.includes(report.summary))
+    await h.group(scope, [1, 3])
+    assert.doesNotMatch(dialog().textContent!, /查看原文|打开会话|First line/)
+    await h.group(scope)
+    await actClick(buttonByText(dialog(), '查看原文'))
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=26'])
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    await h.group(null)
+    assert.doesNotMatch((await openMessage(container)).textContent!, /查看原文|打开会话|First line/)
   })
 })
 
@@ -242,7 +332,7 @@ for (const historical of [false, true]) {
       : <Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} />
     await h.withMount(row, async ({ container }) => {
       const content = container.textContent
-      assert.match(content!, historical ? /Passed on tablet/ : /Check release/)
+      assert.match(content!, historical ? /工作回报.*Release targets.*Check release/ : /Check release/)
       for (const status of ['working', 'blocked', 'error', 'done'] as const) {
         await h.updateConversation(makeConversation(2, { title: 'Release targets', status, pendingAskCount: Number(status === 'blocked'), doing: 'Other work', lastError: 'Other error' }))
         assert.equal(container.textContent, content)
@@ -263,7 +353,7 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
   const incoming = <Message conversationId={2} entry={input(request)} />
   await h.withMount(<>{outgoing}{outgoing}{incoming}</>, async ({ container, rerender }) => {
     assert.equal(h.logs.actions.length, 1)
-    assert.match(container.textContent!, /Check release.*收到委托/)
+    assert.match(container.textContent!, /Check release.*工作委托/)
     h.state.task = { ...dispatch, status: 'result', reports: [result] }
     await h.revise()
     assert.equal(h.logs.actions.length, 2)
@@ -271,7 +361,7 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
     const report = <Detail {...props} conversationId={2} toolName="collaboration_report" presentationMeta={result} />
     await rerender(<>{outgoing}{report}{incoming}</>)
     assert.equal(h.logs.actions.length, 2)
-    assert.match(container.textContent!, /Check release.*已送达 #1.*Passed on tablet.*收到委托/)
+    assert.match(container.textContent!, /Check release.*已送达 #1.*Passed on tablet.*工作委托/)
     for (const id of ['', second.dispatchId, '', 'a'.repeat(32)]) await h.revise(id)
     assert.equal(h.logs.actions.length, 2)
     assert.equal(subscriptions, 0)
@@ -376,7 +466,12 @@ test('an answered automatic blocker remains a historical report and closing the 
     await h.revise()
     assert.match(row.textContent!, /Check release/)
     assert.doesNotMatch(row.textContent!, /Testing again|查看原文|收到回报/)
-    assert.match(container.textContent!, /会话 #2 发起了答复请求。.*阻塞回报.*查看原文/)
+    assert.match(container.textContent!, /待答回报.*Check release/)
+    assert.doesNotMatch(container.textContent!, /查看原文|前往回答|Confirm release/)
+    const receipt = await openMessage(container)
+    assert.match(receipt.textContent!, /会话 #2 发起了答复请求。/)
+    assert.ok(buttonByText(receipt, '查看原文'))
+    assert.doesNotMatch(receipt.textContent!, /前往回答|Confirm release|Testing again/)
     assert.ok(!container.querySelector('[data-tone]'))
   })
 })

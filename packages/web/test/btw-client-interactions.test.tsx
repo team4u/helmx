@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, test } from 'vitest'
+import { describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
@@ -237,21 +237,45 @@ describe('btw-client-interactions', () => {
       },
     }
     const renderCard = () => e(BtwJoinReportCard, { entry: joinEntry, conversationId: 10 })
-    await cardHarness.withRoot(cardCtx, renderCard(), async ({ host, rerender }) => {
-      for (const s of ['Peer assist', '@reviewer', '2 turns', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
+    let subscriptions = 0
+    const port = cardHarness.hostPort
+    port.subscribeConversations = port.subscribeConversationDetail = port.subscribeConversationLive = port.subscribeConversationPendingAsks = () => assert.fail('Unexpected content subscription')
+    const subscribe = port.subscribeConversationSummary
+    port.subscribeConversationSummary = (id, notify) => {
+      assert.equal(id, 88)
+      subscriptions++
+      const release = subscribe(id, notify)
+      return () => { subscriptions--; release() }
+    }
+    await cardHarness.withRoot(cardCtx, renderCard(), async ({ host }) => {
+      assert.match(host.textContent!, /Peer assist.*@reviewer.*Check lock order.*2 turns/)
+      assert.doesNotMatch(host.textContent!, /Focus on item 1|Invert lock order|Add unit test/)
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
-
+      assert.equal(subscriptions, 0)
+      assert.equal(host.querySelectorAll('button').length, 1)
+      assert.ok(!host.querySelector('[data-stacked]'))
       const trigger = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[aria-haspopup="dialog"]')
       await actClick(trigger)
       const dialog = mustQuery<HTMLElement>(document.body, '.helmx-timeline-detail[role="dialog"]')
-      assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron') && dialog.textContent?.includes('Invert lock order A->B') && dialog.textContent?.includes('#88') && dialog.textContent.includes('Any test?') && dialog.textContent.includes('Add unit test'))
-      await actClick(mustQuery<HTMLButtonElement>(dialog, 'button[aria-label="Close"]'))
-      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-navigation[title="Open side thread"]'))
+      assert.match(dialog.textContent!, /@reviewer.*#88.*Focus on item 1.*Check lock order.*Invert lock order A->B.*Any test\?.*Add unit test/)
+      assert.equal(subscriptions, 1)
+      const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+      try {
+        await actClick(mustQuery(dialog, 'section button[aria-label]'))
+        assert.deepEqual(copy.mock.calls, [['Focus on item 1\n\nCheck lock order\n\nInvert lock order A->B\n\nAny test?\n\nAdd unit test']])
+      } finally { copy.mockRestore() }
+      await actClick(buttonByText(dialog, 'Open side thread'))
+      assert.ok(!document.querySelector('[role="dialog"]'))
       assert.deepEqual(cardCtx.openConversationInSplitCalls, [88])
-
+      assert.equal(subscriptions, 0)
+      await actClick(trigger)
       await act(async () => cardHarness.setConversationSummary(undefined, 88))
-      await rerender(renderCard())
-      assert.ok(host.querySelector('button.helmx-timeline-row-navigation[title="Open side thread"]') === null)
+      const stale = mustQuery(document.body, '.helmx-timeline-detail[role="dialog"]')
+      assert.doesNotMatch(stale.textContent!, /Open side thread/)
+      assert.match(stale.textContent!, /#88.*Add unit test/)
+      await actClick(mustQuery(stale, 'button[aria-label="Close"]'))
+      assert.equal(subscriptions, 0)
+      assert.deepEqual(cardHarness.loadDetailCalls, [])
     })
   })
 })

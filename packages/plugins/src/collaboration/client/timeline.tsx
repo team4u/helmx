@@ -1,7 +1,7 @@
-import { useCallback, useState, useSyncExternalStore } from 'react'
-import type { DraftScope, TimelineRendererProps, ToolDetailProps, ToolViewDetail } from '@helmx/protocol/browser'
+import { useCallback, useSyncExternalStore } from 'react'
+import type { DraftScope, TimelineRendererProps, ToolDetailProps } from '@helmx/protocol/browser'
 import { asRecord, isPosInt as isConversationId, truncateText, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
-import { Button, IconButton, LoadingState, resolveLocalizedText, TimelineDetail, TimelineRow, TimelineRowAction, ToolDetailSection, ToolDetailText } from '@helmx/ui'
+import { Button, CopyButton, LoadingState, resolveLocalizedText, ScreenSection, Stack, TimelineDetailRow, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
@@ -25,17 +25,13 @@ function isScope(value: unknown): value is DraftScope {
 export function CollaborationMessage({ entry, conversationId }: TimelineRendererProps) {
   const t = useText()
   const data = record(entry.data), meta = record(data.meta)
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
   const report = meta.renderer === 'collaboration:report'
   const requestId = report ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${meta.dispatchId}`
   const valid = entry.kind === 'helmx.input' && data.id === requestId && data.origin === 'agent' && (report || meta.renderer === 'collaboration:dispatch')
   const text = typeof data.text === 'string' ? data.text : ''
   const title = report ? t('Report', '工作回报') : t('Request', '工作委托')
-  return <>
-    <WorkRecord conversationId={conversationId} meta={valid ? meta : {}} report={report} incoming title={title}
-      detail={{ label: t('Message details', '消息详情'), onOpen: setTrigger }} />
-    {trigger && <TimelineDetail trigger={trigger} title={title} onClose={() => setTrigger(null)}><ToolDetailText text={text} /></TimelineDetail>}
-  </>
+  return <WorkRecord key={`${conversationId}/${entry.id}/${requestId}`} conversationId={conversationId}
+    meta={valid ? meta : {}} report={report} incoming title={title} text={text} />
 }
 
 export function CollaborationToolDetail(props: ToolDetailProps) {
@@ -55,19 +51,22 @@ export function CollaborationToolDetail(props: ToolDetailProps) {
 
 type RecordProps = {
   conversationId: number; title: string; report: boolean; meta: Readonly<Record<string, unknown>>
-} & ({ incoming: true; detail: ToolViewDetail } | { incoming: false; onClose: () => void })
+} & ({ incoming: true; text: string } | { incoming: false; onClose: () => void })
 type Task = DispatchList['dispatches'][number]
-type VerifiedProps = RecordProps & { task: Task; receipt?: Task['reports'][number] }
+type Verified = { task: Task; receipt?: Task['reports'][number]; members?: Record<string, string> }
+type Issue = { error?: string; retry: () => void }
 type Directory = { byConversation: Record<string, string>; groups: { id: string }[] }
 
-function Unavailable({ row, issue }: { row: RecordProps; issue?: { error?: string; retry: () => void } }) {
+function Unavailable({ row, issue }: { row: RecordProps; issue?: Issue }) {
+  return row.incoming ? <IncomingMessage row={row} issue={issue} /> : <UnavailableDetail title={row.title} issue={issue} />
+}
+
+function UnavailableDetail({ title, issue }: { title: string; issue?: Issue }) {
   const t = useText()
   const summary = issue ? issue.error || t('Checking request…', '正在核对委托…') : t('Unavailable here', '当前会话不可用')
   const retry = issue?.error && <Button variant="inline" size="xs" onClick={issue.retry}>{t('Retry', '重试')}</Button>
-  if (!row.incoming) return issue && !issue.error ? <LoadingState label={summary} />
-    : <ToolDetailSection title={row.title} actions={retry}><ToolDetailText text={summary} /></ToolDetailSection>
-  return <TimelineRow title={row.title} icon={row.report ? 'message-square' : 'arrow-right'} detail={row.detail}
-    summary={summary} actions={retry && <TimelineRowAction>{retry}</TimelineRowAction>} />
+  return issue && !issue.error ? <LoadingState label={summary} />
+    : <ToolDetailSection title={title} actions={retry}><ToolDetailText text={summary} /></ToolDetailSection>
 }
 
 // useConversation also retains detail and pending questions even with includeDetail=false.
@@ -105,87 +104,131 @@ function matches(task: Task, meta: Readonly<Record<string, unknown>>) {
 
 function Lookup({ row, id, revision }: { row: RecordProps; id: string; revision: CollaborationRevision }) {
   const query = useDispatchQuery(id, revision)
+  // Direct receipts have no project membership to check and never monitor live questions.
+  if (row.incoming && row.meta.scope === undefined) return <RecordView row={row} query={query} />
+  return <DirectoryLookup row={row} query={query} />
+}
+
+type LookupProps = { row: RecordProps; query: ReturnType<typeof useDispatchQuery> }
+
+function DirectoryLookup({ row, query }: LookupProps) {
   const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
-  if (!query.ready) return <Unavailable row={row} issue={query} />
-  const task = query.data?.dispatches.find(d => matches(d, row.meta))
-  if (!task) return <Unavailable row={row} />
+  if (binding.status !== 'ready') return <Unavailable row={row} issue={binding} />
+  if (isScope(row.meta.scope) && binding.data?.pluginId !== row.meta.scope.pluginId) return <Unavailable row={row} />
+  return binding.data ? <ScopedRecord row={row} query={query} binding={binding.data} /> : <RecordView row={row} query={query} />
+}
+
+function ScopedRecord({ binding, ...props }: LookupProps & { binding: ScopeDirectory }) {
+  const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
+  if (directory.status !== 'ready' || !directory.data) return <Unavailable row={props.row} issue={directory} />
+  return <RecordView {...props} directory={directory.data} />
+}
+
+function verify(row: RecordProps, tasks: Task[], directory?: Directory): Verified | undefined {
+  const task = tasks.find(d => matches(d, row.meta))
+  if (!task) return
+  const { scope, targetConversationId } = task
+  const members = directory?.byConversation
+  if (scope && (!directory?.groups.some(g => g.id === scope.id) || members?.[targetConversationId] !== scope.id
+    || members[row.conversationId] !== scope.id)) return
   const receipt = row.report ? task.reports.find(r => r.reportId === row.meta.reportId && matches(task, r)
     && (!row.incoming || (r.delivery === 'delivered' && r.recipientConversationId === row.conversationId))) : undefined
-  if (row.report && !receipt) return <Unavailable row={row} />
-  if (binding.status !== 'ready') return <Unavailable row={row} issue={binding} />
-  if (task.scope && binding.data?.pluginId !== task.scope.pluginId) return <Unavailable row={row} />
-  const props = { ...row, task, receipt }
-  return binding.data ? <ScopedRecord {...props} binding={binding.data} /> : <VerifiedRecord {...props} />
+  if (row.report && !receipt) return
+  return { task, receipt, members }
 }
 
-function ScopedRecord({ binding, ...row }: VerifiedProps & { binding: ScopeDirectory }) {
-  const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
-  if (directory.status !== 'ready' || !directory.data) return <Unavailable row={row} issue={directory} />
-  const { byConversation, groups } = directory.data
-  const { scope, targetConversationId } = row.task
-  if (scope && (!groups.some(g => g.id === scope.id) || byConversation[targetConversationId] !== scope.id
-    || byConversation[row.conversationId] !== scope.id)) return <Unavailable row={row} />
-  return <VerifiedRecord {...row} members={byConversation} />
+function RecordView({ row, query, directory }: LookupProps & { directory?: Directory }) {
+  const verified = query.ready && query.data ? verify(row, query.data.dispatches, directory) : undefined
+  const issue = query.ready ? undefined : query
+  // Keep the detail open across a retry, but revoke its links as soon as verification expires.
+  if (row.incoming) return <IncomingMessage row={row} verified={verified} issue={issue} />
+  return verified ? <VerifiedRecord {...row} {...verified} /> : <Unavailable row={row} issue={issue} />
 }
 
-function VerifiedRecord(row: VerifiedProps & { members?: Record<string, string> }) {
-  const { task, incoming, report, members, receipt } = row
+function IncomingMessage({ row, verified, issue }: { row: RecordProps & { incoming: true }; verified?: Verified; issue?: Issue }) {
+  const t = useText()
+  const jump = useConversationLink()
+  const { task, receipt, members } = verified ?? {}
+  const peer = receipt ? task?.targetConversationId : task?.sourceConversationId
+  const destination = useRootTitle(peer && (!task?.scope || members?.[peer] === task.scope.id) ? peer : undefined)
+  const available = task && (!receipt || destination !== undefined)
+  const title = !available || receipt?.kind !== 'blocked' ? row.title
+    : receipt.automaticAsk ? t('Input requested', '待答回报') : t('Blocker reported', '阻塞回报')
+  const name = destination?.trim() || `#${peer}`
+  const summary = available ? `${truncateText(name, 24)} · ${truncateText(task.text.replace(/\s+/g, ' ').trim(), 60)}`
+    : !issue ? t('Unavailable here', '当前会话不可用')
+      : issue.error ? t('Verification failed', '核验失败') : t('Checking request…', '正在核对委托…')
+  return <TimelineDetailRow title={title} icon={row.report ? 'message-square' : 'arrow-right'} summary={summary}>
+    {close => {
+      const open = (route: string) => { close(); jump(route) }
+      const entry = receipt ? receipt.entryId : task?.sourceEntryId
+      const text = available ? (receipt ? reportSummary(receipt, t) : task.text) : undefined
+      const route = `#${peer} → #${row.conversationId}`
+      return <Stack gap="md">
+        {text === undefined ? <UnavailableDetail title={title} issue={issue} /> : (
+          <ToolDetailSection title={destination ? `${destination} · ${route}` : route} actions={<>
+            {destination !== undefined && <Button size="sm" onClick={() => open(`conversation:${peer}`)}>{t(`Open conversation #${peer}`, `打开会话 #${peer}`)}</Button>}
+            {destination !== undefined && entry !== undefined && <Button size="sm" variant="inline" onClick={() => open(`conversation:${peer}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>}
+            <CopyButton text={text} ariaLabel={receipt ? t('Copy report', '复制回报') : t('Copy request', '复制委托')} />
+          </>}><ToolDetailText text={text} /></ToolDetailSection>
+        )}
+        {text !== undefined && receipt && task && <ScreenSection title={t('Request', '委托内容')} collapsible defaultOpen={false}
+          titleExtra={<CopyButton text={task.text} ariaLabel={t('Copy request', '复制委托')} />}>
+          <ToolDetailText text={task.text} />
+        </ScreenSection>}
+        {row.text && row.text !== text && <ScreenSection title={t('Original message', '收到的原始消息')}
+          collapsible defaultOpen={!text || !row.text.includes(text)} titleExtra={<CopyButton text={row.text} ariaLabel={t('Copy original message', '复制原始消息')} />}>
+          <ToolDetailText text={row.text} />
+        </ScreenSection>}
+      </Stack>
+    }}
+  </TimelineDetailRow>
+}
+
+function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
+  const { task, report, members, receipt } = row
   const { sourceConversationId: source, targetConversationId: target } = task
   const t = useText()
   const jump = useConversationLink()
   const worker = useRootTitle(target)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
-  const peer = report ? (incoming ? target : recipient) : (incoming ? source : target)
+  const peer = report ? recipient : target
   const other = useRootTitle(peer !== target && peer && (!task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
   if (worker === undefined) return <Unavailable row={row} />
   const destination = peer === target ? worker : other
   const name = destination || (peer ? t(`Conversation #${peer}`, `会话 #${peer}`) : worker) || row.title
   const open = (route: string, askId?: string) => {
-    if (!row.incoming) row.onClose()
+    row.onClose()
     jump(route, askId ? { askId } : undefined)
   }
   const navigation = destination !== undefined && peer ? {
     label: t(`Open conversation #${peer}`, `打开会话 #${peer}`), onClick: () => open(`conversation:${peer}`),
   } : undefined
   const text = receipt ? reportSummary(receipt, t) : task.text
-  const sourceAction = (entry?: number) => entry !== undefined && <Button size={incoming ? 'xs' : 'sm'} variant="inline"
+  const sourceAction = (entry?: number) => entry !== undefined && <Button size="sm" variant="inline"
     onClick={() => open(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button>
 
-  if (!row.incoming) {
-    const latest = task.status === 'result' || task.status === 'blocked' ? task.reports.at(-1) : undefined
-    // A direct request can cross projects. Only independent peers or verified members share questions.
-    const monitor = !report && members && (task.scope || task.independent) && !task.turnEnded && task.submissionId
-      && (task.status === 'pending' || latest?.automaticAsk) && members[source] === task.scope?.id && members[target] === task.scope?.id
-    const evidence = receipt ?? (latest && matches(task, latest) ? latest : undefined)
-    const response = !report && evidence && !evidence.automaticAsk ? evidence : undefined
-    const title = receipt ? [destination, deliveryLabel(receipt, t)].filter(Boolean).join(' · ') : name
-    return <>
-      <ToolDetailSection title={title} actions={<>
-        {navigation && <Button size="sm" onClick={navigation.onClick}>{navigation.label}</Button>}
-        {!evidence?.automaticAsk && sourceAction(evidence?.entryId)}
-      </>}>
-        <ToolDetailText text={text} />
-      </ToolDetailSection>
-      {response && <ToolDetailSection title={[
-        response.kind === 'blocked' ? t('Blocked', '遇到阻塞') : t('Result', '工作结果'), deliveryLabel(response, t),
-      ].join(' · ')}><ToolDetailText text={reportSummary(response, t)} /></ToolDetailSection>}
-      {!report && task.status === 'closed' && <ToolDetailText text={t('Request closed', '委托已结束')} />}
-      {!report && task.status === 'pending' && task.turnEnded && <ToolDetailText text={t('Turn ended · Awaiting report', '本轮结束 · 等待回报')} />}
-      {monitor && <RequestProgress task={task} open={open} />}
-    </>
-  }
-
-  const status = !report ? t('Request received', '收到委托')
-    : receipt?.kind === 'blocked' ? t('Blocker reported', '阻塞回报') : t('Report received', '已收到回报')
-  const route = report ? `#${target} → #${recipient}` : `#${source} → #${target}`
-  const { detail } = row
-  return <TimelineRow title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
-    secondary={report && t('Report', '工作回报')} summary={truncateText(text.replace(/\s+/g, ' ').trim(), 240)} status={status}
-    tooltip={`${name} · ${route}\n${truncateText(text, 500)}`}
-    navigation={navigation} detail={navigation ? undefined : detail} actions={<>
-      {receipt?.entryId !== undefined && <TimelineRowAction>{sourceAction(receipt.entryId)}</TimelineRowAction>}
-      {navigation && <TimelineRowAction><IconButton size="xs" icon="info" label={detail.label} aria-haspopup="dialog" onClick={event => detail.onOpen(event.currentTarget)} /></TimelineRowAction>}
-    </>} />
+  const latest = task.status === 'result' || task.status === 'blocked' ? task.reports.at(-1) : undefined
+  // A direct request can cross projects. Only independent peers or verified members share questions.
+  const monitor = !report && members && (task.scope || task.independent) && !task.turnEnded && task.submissionId
+    && (task.status === 'pending' || latest?.automaticAsk) && members[source] === task.scope?.id && members[target] === task.scope?.id
+  const evidence = receipt ?? (latest && matches(task, latest) ? latest : undefined)
+  const response = !report && evidence && !evidence.automaticAsk ? evidence : undefined
+  const title = receipt ? [destination, deliveryLabel(receipt, t)].filter(Boolean).join(' · ') : name
+  return <>
+    <ToolDetailSection title={title} actions={<>
+      {navigation && <Button size="sm" onClick={navigation.onClick}>{navigation.label}</Button>}
+      {!evidence?.automaticAsk && sourceAction(evidence?.entryId)}
+    </>}>
+      <ToolDetailText text={text} />
+    </ToolDetailSection>
+    {response && <ToolDetailSection title={[
+      response.kind === 'blocked' ? t('Blocked', '遇到阻塞') : t('Result', '工作结果'), deliveryLabel(response, t),
+    ].join(' · ')}><ToolDetailText text={reportSummary(response, t)} /></ToolDetailSection>}
+    {!report && task.status === 'closed' && <ToolDetailText text={t('Request closed', '委托已结束')} />}
+    {!report && task.status === 'pending' && task.turnEnded && <ToolDetailText text={t('Turn ended · Awaiting report', '本轮结束 · 等待回报')} />}
+    {monitor && <RequestProgress task={task} open={open} />}
+  </>
 }
 
 function RequestProgress({ task, open }: { task: Task; open: (target: string, askId?: string) => void }) {

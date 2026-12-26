@@ -4,6 +4,16 @@ import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@hel
 import { DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS } from './models.js'
 
 export const MEMORY_COPY = {
+  updateTitle: { en: 'Update memory', 'zh-CN': '更新记忆' },
+  updateRunning: { en: 'Updating memory…', 'zh-CN': '正在更新记忆…' },
+  updateFailed: { en: 'Memory update failed', 'zh-CN': '记忆更新失败' },
+  updateUnknown: { en: 'No result was recorded for this call.', 'zh-CN': '本次调用未记录更新结果。' },
+  updated: { en: 'Updated', 'zh-CN': '已更新' },
+  unchanged: { en: 'Unchanged', 'zh-CN': '未变化' },
+  deleted: { en: 'Deleted', 'zh-CN': '已删除' },
+  profile: { en: 'Profile', 'zh-CN': '角色' },
+  project: { en: 'Project', 'zh-CN': '项目' },
+  viewProject: { en: 'View project memory', 'zh-CN': '查看项目记忆' },
   sectionTitle: { en: 'Long-term memory (MEMORY.md)', 'zh-CN': '长期记忆 (MEMORY.md)' },
   projectTitle: { en: 'Project memory', 'zh-CN': '项目记忆' },
   projectSwitch: { en: 'Enable project memory', 'zh-CN': '启用项目记忆' },

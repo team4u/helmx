@@ -59,11 +59,12 @@ export function PlanToolDetail(props: ToolDetailProps): ReactNode {
     if (artifactId !== undefined && artifactId !== props.artifactRef) {
       facts.push({
         key: t(PLAN_COPY.approvedKvArtifact),
-        value: <Button variant="inline" size="xs" icon="file-text" onClick={() => ctx.openArtifact(artifactId)}>{meta.artifactName ?? artifactId}</Button>,
+        value: <Button variant="inline" size="xs" icon="file-text" onClick={() => jump(() => ctx.openArtifact(artifactId))}>{meta.artifactName ?? artifactId}</Button>,
       })
     }
     if (meta.executionProfileId !== undefined) facts.push({ key: t(PLAN_COPY.approvedKvExecutionProfile), value: <span className="mono">@{meta.executionProfileId}</span> })
     if (meta.executionModel !== undefined) facts.push({ key: t(PLAN_COPY.approvedKvExecutionModel), value: <span className="mono">{meta.executionModel}</span> })
+    if (meta.executionThinkingLevel !== undefined) facts.push({ key: t(PLAN_COPY.detailThinkingLevel), value: <span className="mono">{meta.executionThinkingLevel}</span> })
     if (meta.outcome === 'approved_handoff') {
       facts.push({ key: t(PLAN_COPY.approvedKvHandoff), value: t(handoffConversationId !== undefined ? PLAN_COPY.handoffCrossProfile : PLAN_COPY.handoffYes) })
     }

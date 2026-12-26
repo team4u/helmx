@@ -3,18 +3,19 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { PluginClientContext as ClientContext, ProfileDetailSlotProps } from '@helmx/protocol'
+import type { PluginClientContext as ClientContext, ProfileDetailSlotProps, ToolDetailProps } from '@helmx/protocol'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { deferred, makeSpyHost } from './helpers/fixtures.js'
-import { loadBuiltinExports } from './helpers/builtin-clients.js'
+import { deferred, makePlugin, makeSpyHost } from './helpers/fixtures.js'
+import { createBuiltinHostHarness, loadBuiltinExports } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 const e = React.createElement
-const { ProfileMemorySection: MemorySection, ProjectMemorySection } = await loadBuiltinExports<{
+const { ProfileMemorySection: MemorySection, ProjectMemorySection, MemoryUpdateDetail } = await loadBuiltinExports<{
+  MemoryUpdateDetail: React.ComponentType<ToolDetailProps>
   ProfileMemorySection: React.ComponentType<ProfileDetailSlotProps>
   ProjectMemorySection: React.ComponentType<{ projectId: string }>
-}>('builtin:memory', { ProfileMemorySection: 'index.tsx', ProjectMemorySection: 'index.tsx' })
+}>('builtin:memory', { ProfileMemorySection: 'index.tsx', ProjectMemorySection: 'index.tsx', MemoryUpdateDetail: 'MemoryUpdateDetail.tsx' })
 
 interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
 interface DreamStatus {
@@ -98,6 +99,41 @@ const projectStatus = (projectId: string, autoEnabled = true, change?: { before:
 const projectMemory = (projectId: string, content: string, enabled = true) => ({ projectId, content, enabled, initialized: true, topics: [] })
 
 describe('memory-client-interactions', () => {
+  test('记忆详情展示本次写入的位置和结果，关闭详情后跳转到项目资料', async () => {
+    const h = createBuiltinHostHarness({
+      pluginId: 'builtin:memory', locale: 'zh-CN', plugins: [makePlugin({ id: 'builtin:projects', enabled: true })],
+    })
+    let closed = false
+    const props: ToolDetailProps = {
+      conversationId: 1, callId: 'update', toolName: 'update_memory', status: 'done',
+      presentationMeta: { projectId: 'p1', target: 'deploy', changed: true },
+      input: { text: 'PRIVATE_BODY', description: 'PRIVATE_DESCRIPTION' }, result: 'PRIVATE_OUTPUT',
+      onClose: () => { assert.deepEqual(h.logs.screens, []); closed = true },
+    }
+    await h.withMount(e(MemoryUpdateDetail, props), async ({ container, rerender }) => {
+      const text = container.textContent ?? ''
+      for (const part of ['项目', 'p1', 'memory/deploy.md', '已更新']) assert.ok(text.includes(part), part)
+      assert.doesNotMatch(text, /PRIVATE/)
+      await rerender(e(MemoryUpdateDetail, { ...props, status: 'error' }))
+      assert.match(container.textContent ?? '', /更新失败/)
+      assert.ok(!container.querySelector('button'))
+      await rerender(e(MemoryUpdateDetail, { ...props, presentationMeta: { profileId: 'alice', target: 'MEMORY.md', changed: false } }))
+      assert.match(container.textContent ?? '', /未变化.*角色.*alice.*MEMORY.md/)
+      assert.ok(!container.querySelector('button'))
+      await rerender(e(MemoryUpdateDetail, props))
+      await actClick(buttonByText(container, '查看项目记忆'))
+      assert.ok(closed)
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=p1&tab=resources'])
+    })
+    const disabled = createBuiltinHostHarness({
+      pluginId: 'builtin:memory', plugins: [makePlugin({ id: 'builtin:projects', enabled: false })],
+    })
+    await disabled.withMount(e(MemoryUpdateDetail, { ...props, input: { mode: 'delete' } }), ({ container }) => {
+      assert.match(container.textContent ?? '', /Deleted.*Project.*p1/)
+      assert.ok(!container.querySelector('button'))
+    })
+  })
+
   test('A 保存的 set 未完成时切 B：旧成功不会再 get A，也不会把 A 草稿写 B', async () => {
     const setA = deferred<unknown>()
     await withMemory(profileActions({
