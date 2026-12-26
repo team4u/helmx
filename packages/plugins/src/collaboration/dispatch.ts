@@ -120,7 +120,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     },
   })
   const work = registerWorkActions(ctx,ledger,index,{
-    exclusive, allowed, ownerBinding, changed, track, drain, verifyReports, handoffEffects: effects.handoff, pendingEffect: effects.pending, cancelEffect: effects.cancelPending, uncertain: id => effects.uncertain(id), verifyEnvironment,
+    exclusive, allowed, ownerBinding, changed, track, drain, verifyReports, handoffEffects: effects.handoff, cancelEffect: effects.cancelPending, uncertain: id => effects.uncertain(id), verifyEnvironment,
   })
   const submissionFor = (task: Dispatch) => host.getConversationSubmission(task.targetConversationId, submissionKey(task))
   function visibleStatus(task: Dispatch) {
@@ -622,7 +622,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
           ...identity(task), revision: task.revision, text:task.text, createdAt:task.createdAt,
           ...pickDefinedFields(task,'local','parentWorkId','decision','sourceScope','targetScope','placement','sourceEntryId','independent','submissionId','turnEnded','error'),
           ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
-          ...(details && { changes: ledger.changes(task), phase: details.phase }),
+          ...(details && { changes: ledger.changes(task), phase: details.phase, operations: details.operations }),
         }
         const history = (results ? task.reports.slice(-1) : ledger.history(task)).map(report => ({
           ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),

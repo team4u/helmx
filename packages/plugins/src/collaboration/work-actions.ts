@@ -53,7 +53,6 @@ export function registerWorkActions(
     changed(id: string): void
     allowed(task: Dispatch): boolean
     ownerBinding(id: number): Omit<NonNullable<Dispatch['takeover']>, 'version'> | undefined
-    pendingEffect(id: string): boolean
     handoffEffects(id: string, worker: number, commit: () => Promise<void>): Promise<void>
     track(task: Dispatch, admitted?: boolean): Promise<void>
     drain(task: Dispatch): Promise<void>
@@ -335,7 +334,6 @@ export function registerWorkActions(
       throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
     }
     if (takeover) {
-      if (t.takeover?.scope && !scopeProvider(ctx, t.takeover.scope.pluginId)) throw invalidWork('Cannot verify current ownership')
       const version = t.takeover?.version ?? 0
       if (input.expectedOwnerConversationId !== (owner ?? null) || input.expectedOwnerVersion !== version)
         throw invalidWork('Work owner changed. Refresh before taking over.', 'work_owner_conflict')
@@ -344,7 +342,7 @@ export function registerWorkActions(
       if (!binding) {
         throw new HelmxError('conversation_scope_violation', 'Choose an active top-level conversation with verified membership', 403)
       }
-      if (t.state === 'preparing' || t.state === 'sending' || (t.wake && owner && !t.stopping) || ports.pendingEffect(t.dispatchId)) {
+      if (!index.canTransfer(t, owner)) {
         throw invalidWork('Resolve outstanding receipts before transferring responsibility')
       }
       if (!sameScope(binding.scope, input.expectedOwnerScope))

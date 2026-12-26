@@ -11,7 +11,7 @@ export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'w
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
 export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
-export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
+export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'operations' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
   title: string
   updatedAt: number
   parentSources?: number[]

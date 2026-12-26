@@ -16,12 +16,14 @@ export const workChange = s.object({
   actor: cid,
   inputIds: s.optional(s.array(s.string())),
 })
+const operation = s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeover'])
 const ownerVersion = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 const ownership = { ownerConversationId: conversationId, ownerVersion, ownerScope: s.optional(scopeSchema) }
 export const workDetail = {
   ...workIdentity,
   ...ownership,
   phase: s.optional(phase),
+  operations: s.optional(s.array(operation)),
   changes: s.optional(s.array(workChange)),
   sourceScope: s.optional(scopeSchema),
   targetScope: s.optional(scopeSchema),
@@ -48,6 +50,7 @@ export const workView = s.object({
   title: s.string(),
   summary: s.string(),
   phase,
+  operations: s.array(operation),
   next: s.enum(['worker', 'owner', 'user', 'event', 'none']),
   updatedAt: cid,
   scope: s.optional(scopeSchema),
@@ -64,6 +67,7 @@ export const workQuery = s.object({
   scope: s.optional(scopeSchema),
   workId: s.optional(workId),
   phase: s.optional(phase),
+  operations: s.optional(s.array(operation)),
   q: s.optional(s.string({ pattern: /\S/, maxLength: 500 })),
   includeClosed: s.optional(s.boolean()),
   offset: s.optional(s.integer({ minimum: 0 })),
@@ -81,7 +85,7 @@ export const workCreate = s.object({
 export const mutation = { workId, conversationId, expectedRevision: cid, requestId: changeId }
 export const workUpdate = s.object({
   ...mutation,
-  operation: s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeover']),
+  operation,
   text: s.optional(workText),
   reportId: s.optional(workId),
   expectedOwnerConversationId: s.optional(s.nullable(cid)),

@@ -624,7 +624,7 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
 
 test('work commands and wake messages resolve local work by ID, ignoring untrusted result text and other conversations', async () => {
   const work = { workId: identity.dispatchId, revision: 2, sourceConversationId: 1, targetConversationId: 1, ownerConversationId: 1,
-    local: true, title: '本地核对', phase: 'review', next: 'owner', summary: '复核通过', reportId: result.reportId }
+    local: true, ownerVersion: 0, operations: ['accept', 'cancel', 'takeover'], title: '本地核对', phase: 'review', next: 'owner', summary: '复核通过', reportId: result.reportId }
   const task = { ...work, dispatchId: work.workId, text: '对照设备', status: 'result', reports: [{ ...result, targetConversationId: 1,
     revision: 2, evidence: [{ conversationId: 3, entryId: 78 }] }] }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN', conversations: [makeConversation(1), makeConversation(3)],

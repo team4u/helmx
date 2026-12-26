@@ -8,7 +8,7 @@ import type { Request } from './topic-model.ts'
 import { workMeta, type Report } from './work-model.ts'
 import { WorkHandoff } from './work-handoff.tsx'
 
-type Operation = 'amend' | 'pause' | 'resume' | 'cancel' | 'accept' | 'takeover'
+type Operation = WorkView['operations'][number]
 type Props = {
   item: WorkView | Request; conversationId: number; ready: boolean; refresh: () => void
   report?: Report
@@ -29,19 +29,13 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
   const review = phase === 'review' && report?.kind === 'result' && !!report.reportId && report.delivery !== 'pending'
     && report.revision === expectedRevision && report.dispatchId === workId
     && (!('workId' in item) || (item.reportId === report.reportId && item.delivery !== 'pending' && !item.runIds?.length))
-  const closed = phase === 'completed' || phase === 'cancelled' || (!phase && 'status' in item && (item.status === 'closed' || item.status === 'failed'))
-  const operations: Operation[] = []
-  const handedOff = ownerVersion > 0
-  if (!closed && (responsible || (worker && !handedOff))) {
-    if (responsible && review) operations.push('accept')
-    if (phase === 'paused') operations.push('resume')
-    else if (phase !== 'uncertain') {
-      operations.push('amend')
-      operations.push('pause')
-    }
-    if (responsible) operations.push('cancel')
-  }
-  const handoff = !closed && phase !== 'uncertain' && detail
+  const operations = (item.operations ?? []).filter(op => {
+    if (op === 'takeover') return false
+    if (op === 'accept') return responsible && review
+    if (op === 'cancel') return responsible
+    return responsible || (worker && ownerVersion === 0)
+  })
+  const handoff = item.operations?.includes('takeover') && detail
   const labels = {
     amend: t('Add requirements', '追加要求'), pause: t('Pause', '暂停'), resume: t('Resume', '恢复'),
     cancel: t('Cancel work', '取消工作'), accept: t('Accept delivery', '验收通过'),
@@ -77,7 +71,7 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     {inline && <Button size="sm" disabled={!ready || action.pending} onClick={() => choose('accept')}>{labels.accept}</Button>}
     {handoff && <Button size="sm" disabled={!ready || action.pending} aria-expanded={picking}
       onClick={() => picking ? close() : choose('takeover')}>{labels.takeover}</Button>}
-    {!!operations.length && <DropdownMenu>
+    {operations.length > Number(inline) && <DropdownMenu>
       <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Work actions', '工作操作')}
         pending={action.pending} disabled={!ready} /></DropdownMenuTrigger>
       <DropdownMenuContent portalled align="end">

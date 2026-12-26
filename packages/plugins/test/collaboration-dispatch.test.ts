@@ -900,6 +900,7 @@ dispatchTest('执行会话删除后，交接验收仍可重试，最后一个责
   await f.drain()
   assert.deepEqual(f.sent.map(d => d.id), [2, 3])
   assert.equal(item.phase, 'review')
+  assert.deepEqual(item.operations, ['takeover', 'accept', 'cancel'])
   await h.accept(dispatchId, item.reportId!, 3)
   assert.equal(h.coordination.pending(1), false)
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed', 409)
@@ -1829,7 +1830,9 @@ dispatchTest('取消失败后负责人删除，接管保留停止意图且只允
   f.options.failLookup = false
   await h.remove(1)
   const next = await f.restart(h)
-  assert.equal((await next.takeover(workId, 3, null)).phase, 'uncertain')
+  const stopped = await next.takeover(workId, 3, null)
+  assert.equal(stopped.phase, 'uncertain')
+  assert.deepEqual(stopped.operations, ['takeover', 'cancel'])
   for (const operation of ['pause', 'resume', 'amend']) {
     await assertRejectsCode(() => next.work('update', { ...command, operation, text: 'retry' }, 3), 'work_conflict')
   }

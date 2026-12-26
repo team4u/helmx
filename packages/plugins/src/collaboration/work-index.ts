@@ -120,6 +120,28 @@ export function createWorkIndex(
       ...(ownerConversationId && ownerScope && { ownerScope }),
     }
   }
+  function canTransfer(task: Dispatch, owner: number | undefined) {
+    return task.state !== 'preparing' && task.state !== 'sending' && !(task.wake && owner && !task.stopping)
+      && !options.approval(task.dispatchId) && !options.uncertain(task.dispatchId)
+      && (!task.takeover?.scope || !!scopeProvider(ctx, task.takeover.scope.pluginId))
+  }
+  // State-level choices shared by history and timeline. The caller, report and live dependencies are checked again at commit.
+  function operations(task: Dispatch, owner: number | undefined, phase: WorkPhase, hasRuns: boolean): WorkView['operations'] {
+    if (!unfinished(task) || !options.allowed(task)) return []
+    const choices: WorkView['operations'] = []
+    if (canTransfer(task, owner)) choices.push('takeover')
+    if (task.stopping) {
+      choices.push(task.stopping.cancel ? 'cancel' : 'pause')
+      return choices
+    }
+    if (phase === 'review' && latestReport(task)?.delivery !== 'pending' && !hasRuns) choices.push('accept')
+    if (phase !== 'uncertain' && task.state === 'pending' && available(task.targetConversationId)) {
+      if (!task.wake && !task.pausedBy) choices.push(task.paused ? 'resume' : 'amend')
+      if (!task.paused) choices.push('pause')
+    }
+    choices.push('cancel')
+    return choices
+  }
   function view(task: Dispatch, runs?: ConversationExecution[]): WorkView {
     const { dispatchId: workId, title, revision, targetConversationId, sourceConversationId, waiting } = task
     const executions = runs ?? workExecutions(ctx, new Set([targetConversationId])).get(workId) ?? []
@@ -156,6 +178,7 @@ export function createWorkIndex(
       sourceConversationId,
       targetConversationId,
       phase,
+      operations: operations(task, ownerConversationId, phase, executions.length > 0),
       next,
       ...pickDefinedFields(task, 'local', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
       ...responsible,
@@ -275,5 +298,5 @@ export function createWorkIndex(
       asks.clear()
     },
   })
-  return { view, query, context, ownership, ownerOf, resolve, check, binding, boundTask }
+  return { view, query, context, ownership, ownerOf, canTransfer, resolve, check, binding, boundTask }
 }

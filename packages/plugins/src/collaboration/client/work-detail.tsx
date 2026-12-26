@@ -68,7 +68,9 @@ export function WorkInfo({ task, work, receiptId, ...props }: Pick<DetailProps, 
     <Badge tone={status.tone}>{status.label}</Badge>
     <span className="text-muted tabular-nums">{workMeta(work ?? task, t, ownerTitle)}</span>
     {ownerIssue && <Badge tone="warn">{ownerIssue}</Badge>}
-    {(work?.phase ?? task.phase) === 'uncertain' && <Callout tone="warn">{t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
+    {(work?.phase ?? task.phase) === 'uncertain' && <Callout tone="warn">{(work ?? task).operations?.includes('takeover')
+      ? t('Stopping is unconfirmed. A new owner can retry the stop.', '停止结果待核实，交接后可由新负责人重试停止。')
+      : t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
     <WorkActions {...props} item={work ?? task} report={current ? report : undefined} detail={current ? task : undefined} ownerIssue={ownerIssue} />
     <div className="text-muted tabular-nums w-full">{workParticipants(task, t)}</div>
   </Stack>

@@ -93,18 +93,20 @@ const reportId = 'c'.repeat(32)
 const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 'run-42' }]
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
-  const state = { phase: 'review', ownerVersion: 0, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
+  const state = { phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, unavailable: [] as string[] }
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, ownerVersion, phase, revision, reports } = state
-      const work = { ...task, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
+      const operations = phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
+        : ['takeover', 'accept', ...(phase === 'paused' ? ['resume'] : ['amend', 'pause']), 'cancel']
+      const work = { ...task, operations, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
         reportId, next: 'owner', updatedAt: 40 }
       if (action === 'work') return { total: input.workId ? 1 : 11, unavailable: state.unavailable, items: input.workId || input.offset ? [work]
         : Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })) }
       if (action === 'dispatches') {
         assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
-        return { total: 1, dispatches: [{ ...task, ownerConversationId, ownerVersion, revision, phase, reports,
+        return { total: 1, dispatches: [{ ...task, operations, ownerConversationId, ownerVersion, revision, phase, reports,
           changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
       }
       assert.equal(action, 'work_update')
@@ -345,5 +347,21 @@ test('a transferred worker cannot edit requirements and a handoff pins the selec
     await actClick(buttonByText(confirm(), 'Confirm handoff'))
     assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
     assert.equal(h.writes()[0]?.expectedOwnerVersion, 1)
+  })
+})
+
+test('a pending stop can be transferred without authorizing changes to the task', async () => {
+  const h = historyFixture()
+  h.state.stopping = true
+  h.state.phase = 'uncertain'
+  h.state.ownerConversationId = undefined
+  await h.withMount(h.view(2), async () => {
+    await h.open()
+    assert.match(dialog().textContent!, /Stopping is unconfirmed/)
+    assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
+    await reviewHandoff('Assign owner', /#3 ·/)
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.equal(h.writes().length, 1)
+    assert.equal(h.writes()[0]?.operation, 'takeover')
   })
 })
