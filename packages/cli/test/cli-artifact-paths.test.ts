@@ -186,6 +186,8 @@ test('conversations file: plain/json/--current text reads, binary rejection with
     { conversationId: 9, path: 'docs/a b.md', contentType: 'text/markdown; charset=utf-8', text: '# Title\n' },
   )
   assert.equal(requestedUrls.at(-1), '/api/conversations/9/files/content?path=docs%2Fa%20b.md')
+  await cli.ok(['conversations', 'file', '--current', 'docs/a b.md', '--expected-resolved-path', '/repo/docs/a b.md'])
+  assert.equal(requestedUrls.at(-1), '/api/conversations/9/files/content?path=docs%2Fa%20b.md&expectedResolvedPath=%2Frepo%2Fdocs%2Fa%20b.md')
 
   await cli.fail(['conversations', 'file', '7', 'img/logo.png'], 'binary_content_requires_output', { cwd: callerDir })
 

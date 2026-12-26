@@ -193,6 +193,14 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(await travRes.text(), 'export const x = 1\n')
     assert.equal(await (await reqFile(convId, '?path=safe-link.ts')).text(), 'export const x = 1\n')
 
+    const expected = await realpath(join(workspaceDir, 'sub', 'nested', 'code.ts'))
+    assert.equal((await reqFile(convId, `?path=safe-link.ts&expectedResolvedPath=${encodeURIComponent(expected)}`)).status, 200)
+    const other = await reqFile(convId, `?path=safe-link.ts&expectedResolvedPath=${encodeURIComponent(join(workspaceDir, 'safe-link.ts'))}`)
+    assert.equal(other.status, 409)
+    assert.equal(((await other.json()) as { error: { code: string } }).error.code, 'file_changed')
+    assert.equal((await reqFile(convId, '?path=safe-link.ts&expectedResolvedPath=relative')).status, 400)
+    assert.equal((await reqFile(convId, '?path=safe-link.ts&expectedResolvedPath=/a&expectedResolvedPath=/b')).status, 400)
+
     // Escaping paths & symlinks -> 403 path_outside_workspace
     const outsideSecret = join(outsideDir, 'secret.txt')
     await writeFile(outsideSecret, 'top-secret-outside', 'utf8')
@@ -337,6 +345,11 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
       assert.equal(okRes.headers.get('content-type'), 'application/json; charset=utf-8')
       assert.equal(await okRes.text(), '{"remote":true}\n')
 
+      const remoteAlias = join(remoteWs, 'alias.json')
+      await symlink(join(remoteWs, 'remote.json'), remoteAlias)
+      const guarded = await reqFile(remoteConv.id, `?path=alias.json&expectedResolvedPath=${encodeURIComponent(remoteAlias)}`)
+      assert.equal(guarded.status, 409)
+      assert.equal(((await guarded.json()) as { error: { code: string } }).error.code, 'file_changed')
       for (const bad of ['../remote-outside.txt', 'escape-remote.txt']) {
         const res = await reqFile(remoteConv.id, `?path=${encodeURIComponent(bad)}`)
         assert.equal(res.status, 403)

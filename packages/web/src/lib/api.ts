@@ -179,12 +179,13 @@ export const conversationsApi = {
   async fetchWorkspaceFile(
     conversationId: number,
     path: string,
-    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal },
+    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal; expectedResolvedPath?: string },
   ): Promise<WorkspaceFileFetchResult> {
     const inline = opts?.inline !== false
+    const guard = opts?.expectedResolvedPath === undefined ? '' : `&expectedResolvedPath=${encodeURIComponent(opts.expectedResolvedPath)}`
     const res = await coreRpc.requestRaw(
       'GET',
-      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${guard}`,
       omitUndefined({ headers: opts?.scope === 'node' ? { 'X-Helmx-File-Scope': 'node' } : undefined, signal: opts?.signal }),
     )
     const insideRaw = res.headers.get('x-helmx-inside-cwd')

@@ -65,6 +65,7 @@ export interface ConversationServiceOptions {
 
 export interface ReadConversationFileOptions {
   readonly scope?: ConversationFileReadScope
+  readonly expectedResolvedPath?: string
   readonly authKind?: 'user' | 'process'
   readonly signal?: AbortSignal
 }
@@ -191,6 +192,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         cwd: summary.cwd,
         rawPath: path,
         scope: effectiveScope,
+        ...(options?.expectedResolvedPath !== undefined ? { expectedResolvedPath: options.expectedResolvedPath } : {}),
         envFabric: o.envFabric,
         redact: (text) => o.stash.redact(text),
         ...(options?.signal !== undefined ? { signal: options.signal } : {}),

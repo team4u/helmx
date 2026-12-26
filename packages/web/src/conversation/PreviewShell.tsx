@@ -20,6 +20,7 @@ import {
   SegmentedControl,
   SelectionAskBar,
   useScreenTopbarNavigation,
+  useModalWindowSnapshot,
   useSelectionAsk,
   type ModalWindowMode,
   useIsomorphicLayoutEffect,
@@ -110,7 +111,9 @@ export function PreviewShell({
   const surface = modal ? 'modal' : 'surface'
   const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
   const [hideToolbar, setHideToolbar] = useState(false)
-  const html = useHtmlPreview(preview, active && windowMode !== 'minimized')
+  const { floatingWindowsHidden } = useModalWindowSnapshot()
+  const hidden = windowMode === 'minimized' || (windowMode === 'floating' && floatingWindowsHidden)
+  const html = useHtmlPreview(preview, active && !hidden)
   const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
   const compactHtml = isMobile && !!modal && !!html
   const copyText = html ? html.source : preview.text
@@ -131,7 +134,7 @@ export function PreviewShell({
   useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
 
   const feedbackKey = previewKey(doc)
-  const showInlineFeedback = active && windowMode !== 'minimized'
+  const showInlineFeedback = active && !hidden
   const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
   const currentFeedbackScope = useRef<typeof feedbackScope>(null)
   useIsomorphicLayoutEffect(() => {

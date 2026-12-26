@@ -302,9 +302,12 @@ test('ZIP artifact switches pages and shows the original source of the selected 
   const file = mkArt('site', zipSync({ 'index.html': strToU8('<a href="a.html">Go</a>'), 'a.html': strToU8('<p>Details</p>') }), 'site.zip', 'application/zip')
   await withModal([file], buildStore([file]), file.id, async () => {
     const picker = () => document.querySelector('button[aria-label="Switch page"]')
-    await waitForCondition(() => !!picker())
+    await waitForCondition(() => !!picker() && !!document.querySelector('.html-preview-stage iframe'))
+    await actClick(document.querySelector('button[aria-label="Run JavaScript"]'))
+    assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
     await openMenuAndClick(picker(), 'a.html')
     await waitForCondition(() => picker()?.getAttribute('title') === 'a.html' && !!document.querySelector('.html-preview-stage iframe'))
+    assert.ok(document.querySelector('button[aria-label="Run JavaScript"]'))
     await clickTab(document, 'Source')
     assert.ok(document.querySelector('.preview-modal-code')?.textContent?.includes('Details'))
   })

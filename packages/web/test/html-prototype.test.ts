@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
-import { openHtmlArchive, prepareHtmlPage, prototypePath, type HtmlPrototype } from '../src/conversation/html-prototype.js'
+import { openHtmlArchive, prepareHtmlPage, readHtmlSource, prototypePath, type HtmlPrototype } from '../src/conversation/html-prototype.js'
 import { htmlPreviewType } from '../src/conversation/artifact-preview-text.js'
 
 const zip = (items: Record<string, string>) => new Blob([zipSync(Object.fromEntries(Object.entries(items).map(([path, value]) => [path, strToU8(value)]))) as BlobPart])
@@ -28,14 +28,15 @@ test('ZIP pages, linked JS and nested CSS resolve offline without modifying the 
     'site/css/base.css': '.logo{color:green}', 'site/assets/icon.png': 'png',
   }))
   assert.deepEqual(bundle.pages, ['site/index.html', 'site/pages/help.html'])
-  const home = await prepareHtmlPage(bundle, bundle.entry, signal)
+  const home = await prepareHtmlPage(bundle, bundle.entry, await readHtmlSource(bundle, bundle.entry, signal), signal)
   assert.deepEqual(home.missing, [])
   assert.equal(home.source, source)
   assert.ok(home.html.includes(`data:text/javascript;base64,${btoa('document.title="prototype"')}`))
   const css = atob(/data:text\/css;base64,([a-z0-9+/=]+)/i.exec(home.html)![1]!)
   assert.ok(css.includes(`data:text/css;base64,${btoa('.logo{color:green}')}`))
   assert.ok(css.includes('data:image/png;base64,cG5n'))
-  const help = await prepareHtmlPage(bundle, home.links.get('pages/help.html')!, signal)
+  const path = home.links.get('pages/help.html')!
+  const help = await prepareHtmlPage(bundle, path, await readHtmlSource(bundle, path, signal), signal)
   assert.equal(help.links.get('../index.html'), bundle.entry)
 })
 
@@ -51,14 +52,14 @@ test('Workspace page reads only declared asset types, deduplicates, bounds recur
       return strToU8(path === 'cycle.css' ? '@import "cycle.css";' : 'pic')
     },
   }
-  const result = await prepareHtmlPage(bundle, bundle.entry, signal)
+  const result = await prepareHtmlPage(bundle, bundle.entry, await readHtmlSource(bundle, bundle.entry, signal), signal)
   assert.equal(files.filter(path => path === 'same.png').length, 1)
   assert.ok(files.length < 10 && files.every(path => ['same.png', 'absent.png', 'cycle.css'].includes(path)))
   assert.deepEqual([...result.links], [['about.html', 'about.html']])
   assert.deepEqual(result.missing, ['cycle.css', '../escape.png', 'photo.png', 'https://example.org/a.css', 'absent.png', '.env'])
   assert.equal(result.html.split('data:image/png;base64,cGlj').length, 4)
   const aborted = AbortSignal.abort()
-  await assert.rejects(prepareHtmlPage(bundle, bundle.entry, aborted), { name: 'AbortError' })
+  await assert.rejects(prepareHtmlPage(bundle, bundle.entry, bundle.source!, aborted), { name: 'AbortError' })
 })
 
 test('Archive limits and invalid roots fail explicitly, including excess expanded HTML', async () => {
@@ -67,5 +68,5 @@ test('Archive limits and invalid roots fail explicitly, including excess expande
   await assert.rejects(openHtmlArchive(zip({ 'index.html': 'a'.repeat(1024 * 1024 + 1) })), /limit/)
   await assert.rejects(openHtmlArchive(zip(Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`${i}.css`, ''])))), /256/)
   const source = '<img src="large.png">'.repeat(64)
-  await assert.rejects(prepareHtmlPage({ source, entry: 'a.html', pages: ['a.html'], read: async () => new Uint8Array(512 * 1024) }, 'a.html', signal), /Embedded data/)
+  await assert.rejects(prepareHtmlPage({ source, entry: 'a.html', pages: ['a.html'], read: async () => new Uint8Array(512 * 1024) }, 'a.html', source, signal), /Embedded data/)
 })

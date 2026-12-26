@@ -176,7 +176,14 @@ export async function getConversationFile(
     })
   }
   const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
-  const result = await kernel.conversations.readConversationFile(id, rawPath, { ...options, signal: ctx.request.signal })
+  const expected = ctx.url.searchParams.getAll('expectedResolvedPath')
+  const expectedResolvedPath = expected[0]
+  if (expectedResolvedPath !== undefined && (expected.length !== 1 || !isAbsoluteTargetPath(expectedResolvedPath) || expectedResolvedPath.includes('\0'))) {
+    throw new ValidationError('expectedResolvedPath must be a single absolute path')
+  }
+  const result = await kernel.conversations.readConversationFile(id, rawPath, {
+    ...options, signal: ctx.request.signal, ...(expectedResolvedPath !== undefined ? { expectedResolvedPath } : {}),
+  })
   return new Response(result.bytes as unknown as BodyInit, {
     headers: {
       'content-type': result.mimeType,

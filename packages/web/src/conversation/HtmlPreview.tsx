@@ -46,8 +46,8 @@ export function HtmlPreviewControls({ html, source }: { html: HtmlPreviewState; 
       </DropdownMenu.Content>
     </DropdownMenu>}
     {!source && <>
-      <Button size="sm" variant={html.running ? 'secondary' : 'primary'} disabled={!html.page || html.busy}
-        aria-label={label} title={html.running ? label : t('conv.html.trust')} onClick={() => { if (html.error) html.reload(); html.setRunning(!html.running) }}
+      <Button size="sm" variant={html.running ? 'secondary' : 'primary'} disabled={!html.page}
+        aria-label={label} title={html.running ? label : t('conv.html.trust')} onClick={html.toggleRunning}
         icon={<HelmxIcon name={html.running ? 'square' : 'play'} size={13} />}>
         <span className="pane-action-label">{label}</span>
       </Button>
@@ -67,7 +67,7 @@ export function HtmlPreviewStage({ html }: { html: HtmlPreviewState }) {
     })}</span></Callout>}
     <div className="html-preview-stage" data-swipe-ignore="true">
       <div className="html-preview-viewport" style={{ width: html.width || '100%' }}>
-        <HtmlSandbox key={html.revision} html={page.html} title={page.path} active={html.active} running={html.running}
+        <HtmlSandbox html={page.html} title={page.path} active={html.active} running={html.running}
           onNavigate={html.onNavigate} onError={html.onError} />
       </div>
     </div>

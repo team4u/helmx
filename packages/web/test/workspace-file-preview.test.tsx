@@ -792,7 +792,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
 
 test('HTML file preview checks actual asset paths within the workspace, stops on file replacement and honors line links', async () => {
   const { store } = makeStoreWithSpy([conv(8, '/repo')])
-  const source = '<img src="assets/logo.png"><img src="bad.png"><script src="../bad.js"></script>\n<h1>First</h1>'
+  const source = '<a href="child.html">Go</a><img src="assets/logo.png"><img src="bad.png"><script src="../bad.js"></script>\n<h1>First</h1>'
   let page = source
   await withObjectUrlShim(() => withFilePreviewFetch(async calls => {
     const modal = (startLine?: number) => previewModalEl(store, { conversationId: 8, path: 'site/index.html', startLine, onClose: () => {}, inline: true })
@@ -802,20 +802,30 @@ test('HTML file preview checks actual asset paths within the workspace, stops on
       assert.ok(document.querySelector('.html-preview-stage iframe'))
       const warning = document.querySelector('.callout-warn')?.textContent ?? ''
       assert.ok(warning.includes('bad.png') && warning.includes('../bad.js') && !warning.includes('logo.png'))
-      assert.ok(calls.some(({ url, scope }) => url.includes('assets%2Flogo.png') && scope === null))
+      assert.ok(calls.some(({ url, scope }) => url.includes('assets%2Flogo.png') && scope === null &&
+        new URL(url, 'http://test').searchParams.get('expectedResolvedPath') === '/repo/site/assets/logo.png'))
       assert.ok(!calls.some(({ url }) => url.includes('bad.js')))
       await actClick(run())
       assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
       page = source.replace('First', 'Changed')
       await refreshViaMenu()
       await waitForCondition(() => !!run() && !run()?.disabled)
+      await actClick(run())
+      await openMenuAndClick(document.querySelector('button[aria-label="Switch page"]'), 'child.html')
+      await waitForCondition(() => !!run() && !run()?.disabled && !!document.querySelector('iframe[title="child.html"]'))
+      const assetCount = () => calls.filter(({ url }) => url.includes('child.png')).length
+      assert.equal(assetCount(), 1)
+      const { clickTab } = await import('./helpers/preview.js')
+      await clickTab(document, 'Source')
+      await waitForCondition(() => !!document.querySelector('.preview-modal-code')?.textContent?.includes('Child page'))
+      assert.equal(assetCount(), 1)
       await rerender(modal(2))
-      await waitForCondition(() => !!document.querySelector('.preview-modal-code'))
+      await waitForCondition(() => !!document.querySelector('.preview-modal-code [data-line="2"][data-highlighted="true"]'))
       assert.ok(!document.querySelector('iframe') && document.querySelector('.preview-modal-code')?.textContent?.includes('Changed'))
     })
   }, url => {
     const path = new URL(url, 'http://test').searchParams.get('path')!
-    return new Response(path.endsWith('.html') ? page : 'body { color: red }', { headers: {
+    return new Response(path.endsWith('child.html') ? '<p>Child page</p><img src="child.png">' : path.endsWith('.html') ? page : 'image', { headers: {
       'content-type': path.endsWith('.html') ? 'text/html' : 'text/css', 'x-helmx-inside-cwd': '1',
       'x-helmx-workspace-path': encodeURIComponent(path.endsWith('bad.png') ? 'other/hidden.png' : path),
       'x-helmx-resolved-path': encodeURIComponent(`/repo/${path}`),
@@ -833,4 +843,44 @@ test('artifact links in one answer share its document sequence without duplicate
     await actClick(host.querySelectorAll('button.attachment-chip')[1])
     assert.deepEqual(group, ['first', 'second'])
   })
+})
+
+test('floating HTML previews lose script authorization when hidden and cancel pending assets on page hide', async () => {
+  const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+  const registry = new ModalWindowRegistry({ canDock: true })
+  const assets: AbortSignal[] = []
+  await withObjectUrlShim(() => withPreviewFetch(async (input, init) => {
+    const path = new URL(String(input), 'http://test').searchParams.get('path')!
+    const asset = path.endsWith('image.png')
+    if (asset) {
+      assets.push(init!.signal!)
+      if (assets.length === 2) return new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('cancelled'))))
+    }
+    return new Response(asset ? 'image' : '<img src="image.png"><p>Preview</p>', { headers: {
+      'content-type': asset ? 'image/png' : 'text/html', 'x-helmx-inside-cwd': '1',
+      'x-helmx-workspace-path': encodeURIComponent(path), 'x-helmx-resolved-path': encodeURIComponent(`/repo/${path}`),
+    } })
+  }, () => withMountedRoot(
+    <HostStoreProviders value={store}>
+      <ModalWindowProvider registry={registry} canDock>
+        <WorkspaceFilePreviewModal conversationId={8} path="page.html" windowId="html-preview" onClose={() => {}} inline />
+      </ModalWindowProvider>
+    </HostStoreProviders>, async () => {
+      const run = () => document.querySelector<HTMLButtonElement>('button[aria-label="Run JavaScript"]')
+      await waitForCondition(() => !!run() && !run()?.disabled)
+      await act(async () => registry.setMode('html-preview', 'floating'))
+      await actClick(run())
+      assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
+      await act(async () => registry.setFloatingWindowsHidden(true))
+      assert.ok(!document.querySelector('.html-preview-stage iframe'))
+      await act(async () => registry.setFloatingWindowsHidden(false))
+      await waitForCondition(() => assets.length === 2)
+      assert.ok(run())
+      await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+      assert.ok(assets[1]!.aborted)
+      await act(async () => { window.dispatchEvent(new Event('pageshow')) })
+      await waitForCondition(() => !!run() && !run()?.disabled)
+      assert.ok(document.querySelector('.html-preview-stage iframe'))
+    },
+  )))
 })

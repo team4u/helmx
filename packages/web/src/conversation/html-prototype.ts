@@ -107,12 +107,23 @@ async function rewriteCss(css: string, inline: boolean, replace: (href: string, 
   return output + css.slice(pos)
 }
 
-export async function prepareHtmlPage(bundle: HtmlPrototype, path: string, signal: AbortSignal): Promise<HtmlPage> {
+export async function readHtmlSource(bundle: HtmlPrototype, path: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  if (path === bundle.entry && bundle.source !== undefined) return bundle.source
+  if (!bundle.read) throw new Error(path)
+  const bytes = await bundle.read(path, signal)
+  signal.throwIfAborted()
+  if (bytes.byteLength > MAX_PREVIEW_TEXT_BYTES) throw new Error('HTML > 1 MiB')
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
+export async function prepareHtmlPage(bundle: HtmlPrototype, path: string, source: string, signal: AbortSignal): Promise<HtmlPage> {
+  signal.throwIfAborted()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const links = new Map<string, string>()
   const missing = new Set<string>()
   const cache = new Map<string, string>()
-  let total = 0, embedded = 0, count = 0, requests = 0
+  let total = new TextEncoder().encode(source).length, embedded = 0, count = 0, requests = 1
   async function read(file: string) {
     signal.throwIfAborted()
     if (!bundle.read || ++requests > 64) throw new Error(file)
@@ -122,9 +133,6 @@ export async function prepareHtmlPage(bundle: HtmlPrototype, path: string, signa
     if (total > MAX_BYTES) throw new RangeError('Resources > 16 MiB')
     return bytes
   }
-  const pageBytes = path === bundle.entry && bundle.source !== undefined ? undefined : await read(path)
-  if (pageBytes && pageBytes.byteLength > MAX_PREVIEW_TEXT_BYTES) throw new Error('HTML > 1 MiB')
-  const source = pageBytes ? decoder.decode(pageBytes) : bundle.source!
   async function resolve(from: string, href: string, kind: 'media' | 'style' | 'script', depth = 0): Promise<string | undefined> {
     if (!href || /^\s*(?:#|data:)/i.test(href)) return
     if (++count > 512) throw new Error('Resources > 512 references')

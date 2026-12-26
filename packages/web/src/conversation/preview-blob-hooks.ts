@@ -467,9 +467,9 @@ export const useOpenWorkspaceFile = (): ((req: OpenWorkspaceFileRequest) => Prom
 
 // ── Artifact & Workspace Preview Controllers ──────────────────────────────────
 
-function usePreviewContent(state: FilePreviewLoadState, name: string | undefined, mime: string, resetKey: string, workspace?: { startLine?: number }) {
+function usePreviewContent(state: FilePreviewLoadState, name: string | undefined, mime: string, resetKey: string, workspace?: { startLine?: number; endLine?: number }) {
   const initialView = workspace?.startLine === undefined ? 'rich' : 'source'
-  const key = workspace ? `${resetKey}:${workspace.startLine ?? ''}` : resetKey
+  const key = workspace ? `${resetKey}:${workspace.startLine ?? ''}:${workspace.endLine ?? ''}` : resetKey
   const [mode, setMode] = useState<{ key: string; view: 'rich' | 'source' }>({ key, view: initialView })
   // Workspace line jumps reset the view. Artifacts remember the most recently chosen view by ID.
   if (workspace && mode.key !== key) setMode({ key, view: initialView })
@@ -598,7 +598,7 @@ export function useWorkspaceFilePreview({
   const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
   const fileName = sepIdx === -1 ? basePath : basePath.slice(sepIdx + 1)
   const workspaceBaseDir = sepIdx > 0 ? basePath.slice(0, sepIdx) : sepIdx === 0 ? basePath[0] : undefined
-  const content = usePreviewContent(state, fileName, activeMeta?.blob.type ?? '', resetKey, { startLine })
+  const content = usePreviewContent(state, fileName, activeMeta?.blob.type ?? '', resetKey, { startLine, endLine })
   const highlightLines = useMemo<CodeLineRange | undefined>(
     () => (startLine !== undefined ? { start: startLine, ...(endLine !== undefined ? { end: endLine } : {}) } : undefined),
     [startLine, endLine],
