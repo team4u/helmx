@@ -31,5 +31,5 @@ export function useAttentionTarget(worker: ConversationSummary | undefined, task
   const text = ask ? questionLabel(ask, locale) ?? translate(ask.title) : failed ? summary.lastError : summary.doing
   const action = ask ? approval ? t('Review approval', '前往审批') : t('Answer', '前往回答') : t('View conversation', '查看会话')
   return { label, text: text && truncateText(text, 100), failed,
-    action: ask || id !== worker.id ? { label: action, route: `conversation:${id}`, askId: ask?.id } : undefined }
+    action: ask || id !== worker.id ? { label: action, conversationId: summary.id, route: `conversation:${id}`, askId: ask?.id } : undefined }
 }

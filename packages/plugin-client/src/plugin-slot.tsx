@@ -27,7 +27,7 @@ export interface PluginSlotProps {
 }
 
 interface SlotAncestry {
-  chain: ReadonlyArray<readonly [contributorPluginId: string, contributionId: string]>
+  chain: ReadonlyArray<readonly [contributorPluginId: string, contributionId: string, conversationId: number | undefined]>
   depth: number
 }
 
@@ -56,8 +56,8 @@ function SlotContributionItem({
 }): ReactNode {
   const host = usePluginClientHost()
   const nextAncestry = useMemo<SlotAncestry>(
-    () => ({ chain: [...ancestry.chain, [item.pluginId, item.contributionId] as const], depth: ancestry.depth + 1 }),
-    [ancestry, item.pluginId, item.contributionId],
+    () => ({ chain: [...ancestry.chain, [item.pluginId, item.contributionId, conversationId] as const], depth: ancestry.depth + 1 }),
+    [ancestry, item.pluginId, item.contributionId, conversationId],
   )
   return (
     <SlotAncestryContext.Provider value={nextAncestry}>
@@ -141,7 +141,8 @@ export function PluginSlot({
     >
       {visible.map((item) => {
         const key = `${item.pluginId}/${item.contributionId}`
-        if (ancestry.chain.some(([pid, cid]) => pid === item.pluginId && cid === item.contributionId)) {
+        // A nested conversation pane can render the same contribution for a different conversation.
+        if (ancestry.chain.some(([pid, cid, id]) => pid === item.pluginId && cid === item.contributionId && id === conversationId)) {
           return (
             <SlotWarnCallout
               key={key} cycle={key}

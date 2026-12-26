@@ -9,7 +9,7 @@ import { AssistantActivity, ChangesButton } from '../assistant/AssistantActivity
 import { ConversationAttentionHost } from '../overview/ConversationAttentionHost.js'
 import { useThreadView } from './conversation-pane/thread-view.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { KeepAliveBoundary, SegmentedControl, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
+import { Callout, KeepAliveBoundary, SegmentedControl, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
   useFocusMode, useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
@@ -43,10 +43,11 @@ export interface ConversationPaneProps {
   isSplit?: boolean
   onOpenPaneWorkbench?: () => void
   staged?: boolean
+  initialEntryId?: number
   assistantHome?: boolean
 }
 
-export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench, staged = true, assistantHome = false }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, initialEntryId, isSplit, onOpenPaneWorkbench, staged = true, assistantHome = false }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -61,7 +62,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const focusMode = useFocusMode()
   const { profiles } = useProfilesSlice()
-  const { loadConversationDetail, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage } = useStoreActions()
+  const { loadConversationDetail, loadConversationAroundEntry, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
@@ -108,6 +109,21 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const outlineTimelineItems = isForkFolded ? forkPartition.branchItems : timelineItems
   const outline = useConversationPaneOutline(conversationId, outlineTimelineItems, isForkFolded ? false : hasEarlierHistory, conversation?.status)
   const actions = useConversationPaneActions(conversationId, conversation)
+  const ready = detail !== undefined
+  const [entryError, setEntryError] = useState<'missing' | 'unavailable'>()
+  useEffect(() => {
+    if (!initialEntryId || !ready || !externalStore) return
+    setEntryError(undefined)
+    const move = () => outline.onSelectTarget({ entryId: String(initialEntryId) })
+    if (externalStore.getConversationDetail(conversationId)?.entries.some(e => e.id === initialEntryId)) return move()
+    const controller = new AbortController()
+    void loadConversationAroundEntry(conversationId, initialEntryId, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      if (result === 'ready') move()
+      else setEntryError(result)
+    })
+    return () => controller.abort()
+  }, [conversationId, initialEntryId, ready, externalStore, outline.onSelectTarget, loadConversationAroundEntry])
 
   useEffect(() => { if (detail === undefined) void loadConversationDetail(conversationId, true) }, [conversationId, detail, loadConversationDetail])
   useEffect(() => {
@@ -227,6 +243,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     <div className={assistantHome ? 'helmx-pane assistant-home' : 'helmx-pane'} data-conversation-staged={staged ? 'true' : 'false'}>
       {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
       <ConversationVisibilityContext.Provider value={visibility}>
+        {entryError && <Callout tone="warn">{t(entryError === 'missing' ? 'shell.nav.searchEntryGone' : 'shell.history.entryLoadFailed')}</Callout>}
         {assistantHome && <AssistantActivity />}
         {showMap && threadSlot({ mode: 'map' })}
         <KeepAliveBoundary active={!showMap && !assistantHome}>
