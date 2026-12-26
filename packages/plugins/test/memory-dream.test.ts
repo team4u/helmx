@@ -630,8 +630,10 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   await waitFor(() => h.clock.activeTimers() >= 1, { timeoutMs: 10_000 })
   const nextAfter = h.docs.peek<{ nextRunAt?: number }>(ENGINE_DOC_KEY)!
   assert.ok(nextAfter.nextRunAt! > Date.parse('2026-01-15T03:00:00Z'))
-  await h.clock.advance(nextAfter.nextRunAt! - (T0 + 10) + 10)
-  await tick()
+  await h.clock.advance(nextAfter.nextRunAt! - h.clock.api.now() + 10)
+  // The scheduler rearms only after the asynchronous sweep has finished reading candidates.
+  await waitFor(() => h.clock.activeTimers() === 1, { timeoutMs: 10_000 })
+  assert.equal(h.docs.peek<DreamDoc>(ENGINE_DOC_KEY)?.runs.assistant?.reason, 'no_candidates')
   assert.equal(h.controls.completeTextCalls.length, 1)
 
   // 暂停、恢复与校验
@@ -666,9 +668,10 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   // PluginHost 层：在途 dream 期间 disable 被 409 拦截
   await seedCandidate(h, 'assistant', '偏好简洁回答', 5)
   const gate = deferred()
-  h.controls.completeTextImpl = async () => { await gate.promise; return '{"memory":"# Memory\\n- 偏好简洁回答"}' }
+  const entered = deferred()
+  h.controls.completeTextImpl = async () => { entered.resolve(); await gate.promise; return '{"memory":"# Memory\\n- 偏好简洁回答"}' }
   const pendingAction = act(h, 'dream', { profileId: 'assistant' })
-  await tick()
+  await entered.promise
   await assert.rejects(() => h.host.disable('builtin:memory'), isHelmxErr('plugin_has_live_tasks'))
   gate.resolve()
   await pendingAction
