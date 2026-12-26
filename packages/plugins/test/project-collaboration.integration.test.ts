@@ -258,7 +258,12 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
     assert.equal(state.status, 'running')
     const id = state.executionConversationId
     assert.equal(conversations.getConversation(id).ownedBy, 'helmx')
-    await assertRejectsCode(() => conversations.submitInput(id, 'Unrelated steer'), 'input_blocked')
+    for (const change of [
+      () => conversations.submitInput(id, 'Unrelated steer'),
+      () => conversations.resetConversation(id),
+      () => conversations.updateConversation(id, { tags: ['other'] }),
+      () => conversations.deleteConversation(id),
+    ]) await assertRejectsCode(change, 'conversation_managed_by_plugin')
     await assertRejectsCode(() => call('consult', input, id), 'consult_cycle')
     await assertRejectsCode(() => call('work_create', { title: 'Do later', text: 'Do later', requestId: 'local' }, id), 'consult_transient')
     await assertRejectsCode(() => call('dispatch', { targetConversationId: id, text: 'Do later', requestId: 'to-temp' }), 'consult_transient')

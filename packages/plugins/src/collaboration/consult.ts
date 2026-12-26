@@ -50,7 +50,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   const pending = new Map<string, Flight>()
   const workers = new Map<number, { requestId: string; release: () => void }>()
   function protect(id: number, key: string) {
-    if (!workers.has(id)) workers.set(id, { requestId: `consult:${key}`, release: host.manageConversation(id) })
+    if (!workers.has(id)) workers.set(id, { requestId: `consult:${key}`, release: host.manageConversation(id, { exclusive: true }) })
   }
   function release(id: number) {
     workers.get(id)?.release()
