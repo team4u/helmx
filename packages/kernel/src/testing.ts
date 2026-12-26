@@ -34,6 +34,8 @@ export {
 } from './runtime/tools.js';
 // PluginHost test fixtures (shared with sibling package HTTP route suites, e.g. `@helmx/hub-http`).
 export { seedCoreSkills } from './testing/core-skills.js';
+export { EphemeralKvStore } from './plugins/ephemeral-stores.js';
+export { PluginKvRegistry } from './plugins/kv-registry.js';
 export { MemoryDocStore } from './testing/memory-doc-store.js';
 export * from './testing/plugin-fixtures.js'
 export { PluginHostBackendFixtureBase, createPluginHostBackendFixture } from './testing/plugin-host-backend.js';

@@ -20,8 +20,6 @@ import type {
   ConversationSummary,
   PluginDefinition,
   PluginKvHandle,
-  PluginKvListOptions,
-  PluginKvListResult,
   Profile,
 } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
@@ -30,10 +28,10 @@ import {
   PluginHost,
   type KernelRuntimeOptions,
   type PluginHostBackend,
-  type PluginKvRawEntry,
-  type PluginKvStore,
 } from '@helmx/kernel'
 import {
+  EphemeralKvStore,
+  PluginKvRegistry,
   fauxToolMsg,
   makeFauxModels,
   makeFauxProvider,
@@ -145,96 +143,18 @@ export {
 }
 export type { FauxProviderHandle, RegisterFauxProviderOptions }
 
-function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-/**
- * 内存版 `PluginKvStore`：语义对齐 `HelmxStore` (`helmx_plugin_kv`)，
- * 既可直传 `PluginHostOptions.kv`，也可经 `handle(pluginId, namespace)` 导出独立 `PluginKvHandle<T>`。
- */
-export class MemoryKvStore implements PluginKvStore {
-  private readonly data = new Map<string, Map<string, Map<string, { valueJson: string; updatedAt: number }>>>()
+/** Use the same namespace, JSON and pagination rules as PluginHost. */
+export class MemoryKvStore extends EphemeralKvStore {
+  private readonly registry = new PluginKvRegistry(this, text => text)
   private readonly onFlush?: () => void | Promise<void>
-  private readonly defaultListLimit: number
   flushCount = 0
 
   constructor(options: { onFlush?: () => void | Promise<void>; defaultListLimit?: number } = {}) {
+    super(options.defaultListLimit ?? 1000)
     this.onFlush = options.onFlush
-    this.defaultListLimit = options.defaultListLimit ?? 1000
   }
 
-  get(pluginId: string, namespace: string, key: string): { valueJson: string; updatedAt: number } | undefined {
-    const entry = this.data.get(pluginId)?.get(namespace)?.get(key)
-    return entry === undefined ? undefined : { valueJson: entry.valueJson, updatedAt: entry.updatedAt }
-  }
-
-  put(pluginId: string, namespace: string, key: string, valueJson: string): number {
-    let byNs = this.data.get(pluginId)
-    if (byNs === undefined) {
-      byNs = new Map()
-      this.data.set(pluginId, byNs)
-    }
-    let byKey = byNs.get(namespace)
-    if (byKey === undefined) {
-      byKey = new Map()
-      byNs.set(namespace, byKey)
-    }
-    const updatedAt = Date.now()
-    byKey.set(key, { valueJson, updatedAt })
-    return updatedAt
-  }
-
-  delete(pluginId: string, namespace: string, key: string): boolean {
-    const byNs = this.data.get(pluginId)
-    const byKey = byNs?.get(namespace)
-    if (byKey === undefined || !byKey.delete(key)) return false
-    if (byKey.size === 0) byNs!.delete(namespace)
-    if (byNs!.size === 0) this.data.delete(pluginId)
-    return true
-  }
-
-  list(
-    pluginId: string,
-    namespace: string,
-    opts?: { prefix?: string; limit?: number; cursor?: string },
-  ): { items: PluginKvRawEntry[]; nextCursor?: string } {
-    const byKey = this.data.get(pluginId)?.get(namespace)
-    if (byKey === undefined || byKey.size === 0) return { items: [] }
-    const prefix = opts?.prefix
-    const cursor = opts?.cursor
-    const limit = opts?.limit ?? this.defaultListLimit
-    const keys: string[] = []
-    for (const key of byKey.keys()) {
-      if (prefix !== undefined && !key.startsWith(prefix)) continue
-      if (cursor !== undefined && compareCodeUnit(key, cursor) <= 0) continue
-      keys.push(key)
-    }
-    keys.sort(compareCodeUnit)
-    const hasMore = keys.length > limit
-    const pageKeys = hasMore ? keys.slice(0, limit) : keys
-    const items: PluginKvRawEntry[] = pageKeys.map((key) => {
-      const entry = byKey.get(key)!
-      return { key, valueJson: entry.valueJson, updatedAt: entry.updatedAt }
-    })
-    return {
-      items,
-      ...(hasMore && items.length > 0 ? { nextCursor: items[items.length - 1]!.key } : {}),
-    }
-  }
-
-  clearNamespace(pluginId: string, namespace: string): void {
-    const byNs = this.data.get(pluginId)
-    if (byNs === undefined) return
-    byNs.delete(namespace)
-    if (byNs.size === 0) this.data.delete(pluginId)
-  }
-
-  deletePlugin(pluginId: string): void {
-    this.data.delete(pluginId)
-  }
-
-  async flush(): Promise<void> {
+  override async flush(): Promise<void> {
     this.flushCount += 1
     if (this.onFlush !== undefined) await this.onFlush()
   }
@@ -283,30 +203,9 @@ export class MemoryKvStore implements PluginKvStore {
     return [...byKey.entries()].map(([key, entry]) => ({ key, valueJson: entry.valueJson }))
   }
 
-  /** 构造绑定到指定 `(pluginId, namespace)` 的 `PluginKvHandle<T>`（供单测直传 `WorktreeStore`）。 */
   handle<T = unknown>(pluginId: string, namespace: string): PluginKvHandle<T> {
-    return {
-      get: (key: string): T | undefined => this.getParsed<T>(pluginId, namespace, key),
-      set: (key: string, value: T): void => {
-        this.setParsed(pluginId, namespace, key, value)
-      },
-      delete: (key: string): boolean => this.delete(pluginId, namespace, key),
-      list: (opts?: PluginKvListOptions): PluginKvListResult<T> => {
-        const page = this.list(pluginId, namespace, opts)
-        return {
-          items: page.items.map((row) => ({
-            key: row.key,
-            value: JSON.parse(row.valueJson) as T,
-            updatedAt: row.updatedAt,
-          })),
-          ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
-        }
-      },
-      clear: (): void => {
-        this.clearNamespace(pluginId, namespace)
-      },
-      flush: (): Promise<void> => this.flush(),
-    }
+    const handle = this.registry.createHandle<T>(pluginId, namespace, () => {})
+    return { ...handle, list: opts => handle.list({ ...opts, limit: opts?.limit ?? this.defaultListLimit }) }
   }
 }
 

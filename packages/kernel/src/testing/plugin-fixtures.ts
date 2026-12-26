@@ -7,28 +7,18 @@ import {
   type FauxProviderHandle,
   type RegisterFauxProviderOptions,
 } from '@earendil-works/pi-ai/providers/faux'
-import type {
-  PluginConfigStore,
-  PluginSessionDocStore,
-} from '../plugins/index.js'
+import type { PluginConfigStore } from '../plugins/index.js'
+import { EphemeralSessionDocStore } from '../plugins/ephemeral-stores.js'
 
-export class MemorySessionDocStore implements PluginSessionDocStore {
-  readonly store = new Map<string, string>()
+export class MemorySessionDocStore extends EphemeralSessionDocStore {
   readonly writes: string[] = []
   private readonly onFlush?: () => void | Promise<void>
   flushCount = 0
   flushed = false
 
   constructor(options: { onFlush?: () => void | Promise<void> } = {}) {
+    super()
     this.onFlush = options.onFlush
-  }
-
-  private key(pluginId: string, name: string, conversationId: number): string {
-    return `${pluginId}\0${name}\0${conversationId}`
-  }
-
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(this.key(pluginId, name, conversationId))
   }
 
   getParsed<T = unknown>(pluginId: string, name: string, conversationId: number): T | undefined {
@@ -36,8 +26,8 @@ export class MemorySessionDocStore implements PluginSessionDocStore {
     return raw === undefined ? undefined : JSON.parse(raw) as T
   }
 
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(this.key(pluginId, name, conversationId), valueJson)
+  override put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
+    super.put(pluginId, name, conversationId, valueJson)
     this.writes.push(`${pluginId}:${name}:${conversationId}`)
   }
 
@@ -45,32 +35,19 @@ export class MemorySessionDocStore implements PluginSessionDocStore {
     this.put(pluginId, name, conversationId, JSON.stringify(value))
   }
 
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(this.key(pluginId, name, conversationId))
+  get size(): number {
+    let count = 0
+    for (const namespaces of this.data.values()) for (const entries of namespaces.values()) count += entries.size
+    return count
   }
 
   deleteConversation(conversationId: number): void {
-    const suffix = `\0${conversationId}`
-    for (const key of [...this.store.keys()]) if (key.endsWith(suffix)) this.store.delete(key)
-  }
-
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\0`
-    for (const key of [...this.store.keys()]) if (key.startsWith(prefix)) this.store.delete(key)
-  }
-
-  listConversationIds(pluginId: string, name: string): number[] {
-    const prefix = `${pluginId}\0${name}\0`
-    const ids: number[] = []
-    for (const key of this.store.keys()) {
-      if (!key.startsWith(prefix)) continue
-      const id = Number(key.slice(prefix.length))
-      if (Number.isSafeInteger(id) && id > 0) ids.push(id)
+    for (const [pluginId, namespaces] of this.data) {
+      for (const name of namespaces.keys()) this.delete(pluginId, name, conversationId)
     }
-    return ids.sort((a, b) => a - b)
   }
 
-  async flush(): Promise<void> {
+  override async flush(): Promise<void> {
     this.flushCount += 1
     this.flushed = true
     await this.onFlush?.()
