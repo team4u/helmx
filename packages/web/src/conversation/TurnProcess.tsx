@@ -85,6 +85,9 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
   }
   if (records.length === 0) return null
 
+  // Without tool time anchors, the cumulative duration may double-count parallel work.
+  const historyDuration = summary.toolWallDurationMs === undefined ? undefined
+    : formatDurationMs((summary.modelDurationMs ?? 0) + summary.toolWallDurationMs)
   const count = activity?.count ?? 0
   const title = t(PROCESS_TITLES[state])
   const note = selected && records.find(block => block.kind === 'text' && block.key === selected.key)
@@ -115,7 +118,7 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
     <div className="msg-ai-process trace-process-group">
       <TimelineRow data-process-toggle="shell" title={title} tooltip={timing}
         summary={state === 'running' ? activity?.phase : undefined}
-        trailing={show ? elapsed : undefined}
+        trailing={show ? elapsed : historyDuration}
         status={count ? <span className="conv-activity-count tabular-nums">{t('conv.turn.toolCount', { count })}</span>
           : stats && renderDiffStatsBadge(stats.diffAddedLines, stats.diffRemovedLines, t('conv.stats.appliedDiff'))}
         disclosure={{ open, controls: bodyId, label: t(open ? 'conv.turn.processCollapse' : 'conv.turn.processExpand'), onToggle: () => {

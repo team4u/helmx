@@ -4,7 +4,7 @@ import * as React from 'react'
 import { afterEach, test } from 'vitest'
 import { createProxyMock, deferred } from '@helmx/test-kit'
 import { createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
-import { PluginClientContext } from '@helmx/plugin-client'
+import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import type { PluginClientContext as PluginContext } from '@helmx/protocol/browser'
 import { makeNoteTabKey, type NoteReadResult } from '../src/notes/client/models.ts'
 import { ensureNotesVaults, ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests, seedNotesDocument } from '../src/notes/client/notes-cache.ts'
@@ -16,6 +16,13 @@ const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), lo
 afterEach(() => resetHappyDom())
 
 const path = 'Shared.md'
+function previewContext(locale: PluginContext['locale'], call: PluginContext['callAction']) {
+  return createPluginClientContext(createProxyMock({
+    getLocale: () => locale, getTheme: () => 'light',
+    invokePluginAction: (_plugin: string, id: string, input: unknown) => call(id, input),
+  }), 'builtin:notes', undefined)
+}
+
 function openNote(ctx: PluginContext, vault: string, editing: boolean) {
   const store = new NotesWorkspaceStore(createProxyMock<ConstructorParameters<typeof NotesWorkspaceStore>[0]>({ ctx, activeVaultId: vault, selectedPath: path, persistedExpandedDirs: [] }))
   const note = createProxyMock<NoteReadResult>({ vault, path, content: `Saved ${vault}`, title: 'Shared' })
@@ -27,7 +34,7 @@ function openNote(ctx: PluginContext, vault: string, editing: boolean) {
 
 test('task previews track live drafts including cleared text, scoped to the exact vault and path', async () => {
   const calls: string[] = []
-  const ctx = createProxyMock<PluginContext>({ locale: 'zh-CN', callAction: async (id: string) => { calls.push(id) } })
+  const ctx = previewContext('zh-CN', async id => { calls.push(id) })
   const personal = openNote(ctx, 'default', false)
   const work = openNote(ctx, 'work', true)
   const key = makeNoteTabKey('work', path)
@@ -57,12 +64,12 @@ test('task previews track live drafts including cleared text, scoped to the exac
 test('cold task cards only read the requested note and ignore a late reply after switching paths', async () => {
   const first = deferred<NoteReadResult>()
   const calls: unknown[] = []
-  const ctx = createProxyMock<PluginContext>({ locale: 'en', callAction: async (id: string, input: unknown) => {
+  const ctx = previewContext('en', async (id, input) => {
     calls.push([id, input])
     if (calls.length === 1) return first.promise
     if (calls.length === 2) return { vault: 'work', path, content: '' }
     return { vault: 'work', path: 'Read.md', content: '**Read only**' }
-  } })
+  })
   const render = (target: string) => <PluginClientContext.Provider value={ctx}><NoteActivityPreview surface="screen" params={{ vault: 'work', path: target }} /></PluginClientContext.Provider>
   await dom.withMountedRoot(render('Other.md'), async ({ container, rerender }) => {
     await rerender(render(path))
