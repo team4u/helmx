@@ -14,7 +14,8 @@ import {
 } from '@helmx/protocol'
 import { EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, type ExternalMcpExtraActionsCapability } from '../contracts.js'
 import { synthesizeExternalProfileAllowActions } from '../external-mcp-allowlist.js'
-import { getConversationOrUndefined, isConsultation } from '../shared-helpers.js'
+import { getConversationOrUndefined } from '../shared-helpers.js'
+import { isConsultation } from '../projects/visibility.js'
 import { handleAcpInboundRequest } from './ask-bridge.js'
 import {
   ACP_CANCEL_DRAIN_MS,

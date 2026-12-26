@@ -260,10 +260,6 @@ export function ignoreConversationNotFound<T>(
   }
 }
 
-export function isConsultation(conv: Pick<ConversationSummary, 'tags' | 'ownedBy'>): boolean {
-  return conv.ownedBy === 'helmx' && conv.tags.includes('consult')
-}
-
 export function isTopLevelHumanConversation(
   conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
 ): boolean {

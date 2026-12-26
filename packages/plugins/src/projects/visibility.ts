@@ -1,5 +1,5 @@
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 
-export function isTemporaryConsultation(conversation: ConversationSummary) {
-  return conversation.ownedBy === 'helmx' && conversation.tags.includes('consult')
+export function isConsultation(conv: Pick<ConversationSummary, 'tags' | 'ownedBy'>): boolean {
+  return conv.ownedBy === 'helmx' && conv.tags.includes('consult')
 }

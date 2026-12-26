@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { formatErrorMessage, isConversationArchived, useConversations, useEnvironmentCheck, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
-import { isTemporaryConsultation } from '../visibility.js'
+import { isConsultation } from '../visibility.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
 export const projectsTarget = 'screen:builtin:projects/projects'
@@ -85,7 +85,7 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
   for (const [rootId, id] of Object.entries(directory.byConversation)) {
     const group = groups.get(id) ?? { count: 0, running: 0 }
     const root = byId.get(Number(rootId))
-    if (!root || !isTemporaryConsultation(root)) group.count++
+    if (!root || !isConsultation(root)) group.count++
     groups.set(id, group)
   }
   for (const c of conversations) {
@@ -94,7 +94,7 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
     const group = id && groups.get(id)
     if (!group || isConversationArchived(root)) continue
     if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
-    if (isTemporaryConsultation(root)) continue
+    if (isConsultation(root)) continue
     if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
     if (c.status === 'working') group.running++
   }

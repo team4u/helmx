@@ -6,7 +6,7 @@ import { activityItemSchema, activityOptions, activityPageSchema, readActivity }
 import { collectTrees } from '../collaboration/query-scope.js'
 import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
 import { membershipSchema, projectIdSchema, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, type ProjectActivity } from './contracts.js'
-import { isTemporaryConsultation } from './visibility.js'
+import { isConsultation } from './visibility.js'
 import type { ProjectStore } from './store.js'
 
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
@@ -22,7 +22,7 @@ export function projectRoots(ctx: HelmxPluginContext, store: Pick<ProjectStore, 
   store.require(projectId)
   const roots = store.members(projectId)
   const hidden = new Set(ctx.host.listConversations({ tag: 'consult', level: 'top', ownedBy: 'helmx' })
-    .filter(isTemporaryConsultation).map(c => c.id))
+    .filter(isConsultation).map(c => c.id))
   if (!hidden.size) return roots
   // A pending question or approval may belong to a child of the temporary conversation.
   if (includeWaiting) {

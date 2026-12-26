@@ -4,7 +4,7 @@ import {
 } from '@helmx/protocol'
 import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, discussionBase, expectedScopeSchema, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
-import { isTemporaryConsultation } from '../projects/visibility.js'
+import { isConsultation } from '../projects/visibility.js'
 import { caller, topLevel } from './member.js'
 
 export { DISCUSSION_ACTION, DISCUSSION_TOOL, hiddenMembership }
@@ -52,7 +52,7 @@ export function discussionReferenceId(source: ReturnType<typeof discussionSource
 
 function available(ctx: HelmxPluginContext, id: number) {
   const conversation = topLevel(ctx, id)
-  if (isTemporaryConsultation(conversation)) throw new HelmxError('discussion_scope_unavailable', '临时咨询会话不能用于讨论。', 409)
+  if (isConsultation(conversation)) throw new HelmxError('discussion_scope_unavailable', '临时咨询会话不能用于讨论。', 409)
   if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${id} before discussing.`, 409)
   if (!scopeProvider(ctx) && hiddenMembership(ctx, id)) throw new HelmxError('discussion_scope_unavailable', '请启用项目插件后核实讨论归属。', 409)
   return conversation

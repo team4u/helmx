@@ -10,7 +10,7 @@ import {
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { isTemporaryConsultation } from '../visibility.js'
+import { isConsultation } from '../visibility.js'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
@@ -62,7 +62,7 @@ export function AttachConversation({ project, directory, close, saved }: {
   const [query, setQuery] = useState('')
   const [move, setMove] = useState<{ conversation: ConversationSummary; from: string }>()
   const action = usePluginAction({ onSuccess: saved })
-  const rows = conversations.filter(c => c.parentConversationId === undefined && !isTemporaryConsultation(c) && directory?.byConversation[c.id] !== project.id
+  const rows = conversations.filter(c => c.parentConversationId === undefined && !isConsultation(c) && directory?.byConversation[c.id] !== project.id
     && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => b.updatedAt - a.updatedAt)
   const group = (id: string) => directory?.groups.find(g => g.id === id)?.label ?? id
@@ -171,7 +171,7 @@ function useActivitySummaries(projectId: string, directory: ProjectDirectory | u
 }
 
 function visibleRequest({ root, target, askId }: GroupAttentionItem) {
-  return !isTemporaryConsultation(root) || !!askId || target.pendingAskCount > 0
+  return !isConsultation(root) || !!askId || target.pendingAskCount > 0
 }
 
 function AttentionRow({ root, targetId, askId, multipleProfiles, report, execution, jump, select }: {
@@ -294,7 +294,7 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
     {preview && <GroupActivity groupId={projectId} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
       const rows = counts?.attention.filter(visibleRequest) ?? []
-      const topics = recent.filter(({ conversation: c }) => !isTemporaryConsultation(c) && !rows.some(r => r.root.id === c.id))
+      const topics = recent.filter(({ conversation: c }) => !isConsultation(c) && !rows.some(r => r.root.id === c.id))
       const multipleProfiles = rows.some(i => i.root.profileId !== rows[0]?.root.profileId)
       // Only the bounded server query knows about reports and execution details. Live requests can precede that page.
       return <>

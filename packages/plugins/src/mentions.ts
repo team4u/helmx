@@ -14,7 +14,7 @@ import {
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
-import { isConsultation } from './shared-helpers.js'
+import { isConsultation } from './projects/visibility.js'
 import { managementActions, type ActionFields } from './tiers/actions.js'
 import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
 import {

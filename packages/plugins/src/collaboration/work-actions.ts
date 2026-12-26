@@ -16,7 +16,8 @@ import {
   type WorkBindingCapability,
 } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
-import { getConversationOrUndefined, isConsultation } from '../shared-helpers.js'
+import { getConversationOrUndefined } from '../shared-helpers.js'
+import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
 import { active, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'

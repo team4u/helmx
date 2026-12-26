@@ -329,7 +329,7 @@ test('用户跨项目分享工作流后，重载协作仍需审批按名称启�
   const { id } = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
   faux.setResponses([fauxAssistantMessage('Waiting for launch instructions.')])
   const { dispatchId: workId, targetConversationId: worker } = await plugins.invokeAction('builtin:collaboration', 'dispatch', {
-    targetScope: { pluginId: PROJECTS_PLUGIN_ID, id }, targetMode: 'new', requestId: 'share',
+    targetScope: { pluginId: PROJECTS_PLUGIN_ID, id }, requestId: 'share',
     sourceConversationId: source, text: 'Review the workflow', references: [alpha],
   }, {}, { surface: 'http', authKind: 'user' }) as { dispatchId: string; targetConversationId: number }
   await conversations.waitForIdle(worker)

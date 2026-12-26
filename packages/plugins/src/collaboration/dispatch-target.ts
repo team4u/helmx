@@ -7,7 +7,8 @@ import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
 } from '../contracts.js'
-import { assertProfileActive, isConsultation } from '../shared-helpers.js'
+import { assertProfileActive } from '../shared-helpers.js'
+import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
 import { keyOf, type Dispatch } from './dispatch-ledger.js'
 import type { DispatchInput } from './dispatch-actions.js'

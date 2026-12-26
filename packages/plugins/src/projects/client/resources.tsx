@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import type { ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
-import { isTemporaryConsultation } from '../visibility.js'
+import { isConsultation } from '../visibility.js'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
 import { projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
@@ -151,7 +151,7 @@ function ResourceReader({ projectId, resource, directory, close }: {
   const conversations = useConversations()
   const reference = resource.kind === 'reference'
   const members = reference ? conversations.filter(c => directory?.byConversation[c.id] === projectId
-    && c.parentConversationId === undefined && !isConversationArchived(c) && !isTemporaryConsultation(c)) : []
+    && c.parentConversationId === undefined && !isConversationArchived(c) && !isConsultation(c)) : []
   const conversationId = members.find(c => String(c.id) === selected)?.id
   const query = usePluginQuery<ReadResourceResult>('read_resource', {
     projectId, resourceId: resource.id, offset, limit, ...(conversationId && { conversationId }),
@@ -250,7 +250,7 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   const openFile = async (file: FileResource) => {
     // Relative files cannot be resolved from another conversation's working directory.
     const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i.test(file.path)
-    const member = absolute && conversations.find(c => directory?.byConversation[c.id] === projectId && !isTemporaryConsultation(c)
+    const member = absolute && conversations.find(c => directory?.byConversation[c.id] === projectId && !isConsultation(c)
       && (c.nodeId ?? 'local') === file.nodeId)
     if (!member || !ctx.openWorkspaceFile) { preview(file); return }
     try {

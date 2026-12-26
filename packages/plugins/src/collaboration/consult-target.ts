@@ -2,7 +2,7 @@ import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
   type ConversationActionGuardCapability, type ConversationSummary, type ConversationDetail, type ConversationEntry, type DraftScope, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
-import { isConsultation } from '../shared-helpers.js'
+import { isConsultation } from '../projects/visibility.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, projectIdSchema, type ProjectContextCapability } from '../projects/contracts.js'
 import { cid, hiddenMembership, sameScope, scopeProvider, scopeSchema } from './contracts.js'
