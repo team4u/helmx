@@ -3,6 +3,9 @@ import { test, type TestContext } from 'vitest'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, s, type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
 } from '@helmx/protocol'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createCollaborationPlugin } from '../src/collaboration.js'
+import type { WorkView } from '../src/collaboration/work-contracts.js'
 import { COLLABORATION_PLUGIN_ID as owner } from '../src/collaboration/contracts.js'
 import { registerWorkEffects, WORK_EFFECT_CAPABILITY_ID, type WorkEffectProvider } from '../src/collaboration/work-effect.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, useTempDir as tempDir, waitFor } from './helpers/plugin-test-env.js'
@@ -50,6 +53,7 @@ async function setup(t: TestContext) {
   }, {
     id: owner, definePlugin(ctx) {
       effects = registerWorkEffects(ctx, {
+        delegatedWorker: () => undefined, canInspect: () => false,
         check(work, revision, id) {
           if (work !== workId || options.revision !== revision || options.conversationId !== id) throw new HelmxError('stale_work', 'Work changed', 409)
         },
@@ -217,7 +221,7 @@ test('lost response survives restart and plugin disable. Only a matching externa
   assert.equal(f.submitted.length, 1)
 })
 
-test('deleting the worker drops uncertainty and private records, even while collaboration is disabled', async t => {
+test('deleting a local work session drops its private records, even while collaboration is disabled', async t => {
   for (const disabled of [true, false]) {
     const f = await setup(t)
     f.adapter.execute = async () => undefined
@@ -272,4 +276,67 @@ test('停止工作只撤销尚未提交的外部审批',async t => {
   assert.equal(f.kernel.asks.listPendingByConversation(f.conversationId).length,0)
   assert.equal((await f.list())[0]?.askId,original.id)
   assert.equal(f.submitted.length,0)
+})
+
+
+test('委托执行会话删除后保留未知回执，负责人只可查证，取消后回收工作账本', async t => {
+  for (const disabled of [false, true]) {
+    const dataDir = tempDir(t, 'work-delegated-effects-')
+    const sent: string[] = []
+    const checked: string[] = []
+    const plugin: PluginDefinition = {
+      id: pluginId, definePlugin(ctx) {
+        ctx.action({ id: 'send', description: 'Send', inputSchema: s.anyObject(), outputSchema: s.object({}),
+          handler() { assert.fail('Use the approval provider') } })
+        ctx.provide<WorkEffectProvider>(WORK_EFFECT_CAPABILITY_ID, {
+          actionId: 'send', target: () => 'recipient',
+          async execute(askId) { sent.push(askId); return undefined },
+          async lookup(askId) { checked.push(askId); return { askId, receiptId: 'confirmed' } },
+        })
+      },
+    }
+    const boot = () => openMinimalRuntime([createCollaborationPlugin(), plugin], { t, dataDir })
+    const { kernel, faux, close } = await boot()
+    const { conversations, plugins, asks } = kernel
+    const source = (await conversations.createConversation({})).id
+    const worker = (await conversations.createConversation({})).id
+    const other = (await conversations.createConversation({})).id
+    faux.setResponses([fauxAssistantMessage('Checking')])
+    const { dispatchId } = await plugins.invokeAction(owner, 'dispatch', {
+      sourceConversationId: source, targetConversationId: worker, text: 'Quote', requestId: 'quote',
+    }) as { dispatchId: string }
+    await conversations.waitForIdle(worker)
+    const transfer = () => plugins.invokeAction(owner, 'work_update', {
+      workId: dispatchId, requestId: 'transfer', expectedRevision: 1, operation: 'takeover',
+      expectedOwnerConversationId: source, conversationId: other,
+    }, {}, { surface: 'http', authKind: 'user' })
+    const pending = plugins.invokeAction(owner, 'work_effect', { ...draft, workId: dispatchId }, { conversationId: worker }) as Promise<Result>
+    await waitFor(() => asks.listPendingByConversation(worker).length === 1)
+    await assertRejectsCode(transfer, 'work_conflict')
+    const { id: askId, expectedStateSeq } = asks.listPendingByConversation(worker)[0]!
+    await asks.answerAsk(askId, { decision: 'approve', answers: {}, expectedStateSeq })
+    assert.equal((await pending).status, 'uncertain')
+    await assertRejectsCode(transfer, 'work_conflict')
+    if (disabled) await plugins.disable(owner)
+    await conversations.deleteConversation(worker)
+    await close()
+    const next = await boot()
+    const host = next.kernel.plugins
+    if (disabled) await host.enable(owner)
+    const read = async () => (await host.invokeAction(owner, 'work', { conversationId: source }) as { items: WorkView[] }).items
+    assert.equal((await read())[0]?.phase, 'uncertain')
+    const lookup = (conversationId: number) => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId, conversationId }) as Promise<Result>
+    await assertRejectsCode(() => lookup(other), 'conversation_scope_violation')
+    const history = await host.invokeAction(owner, 'work_effects', { workId: dispatchId, conversationId: source }) as { items: Result[] }
+    assert.equal(history.items[0]?.askId, askId)
+    assert.equal((await lookup(source)).receiptId, 'confirmed')
+    assert.equal((await lookup(source)).receiptId, 'confirmed')
+    assert.deepEqual(sent, [askId])
+    assert.deepEqual(checked, [askId])
+    assert.equal((await read())[0]?.phase, 'blocked')
+    await host.invokeAction(owner, 'work_update', { operation: 'cancel', workId: dispatchId, expectedRevision: 1, conversationId: source, requestId: 'cancel' })
+    assert.deepEqual(await read(), [])
+    assert.equal(next.kernel.kvStore.get(owner, 'dispatch-effects', `${dispatchId}:${askId}`), undefined)
+    await next.close()
+  }
 })

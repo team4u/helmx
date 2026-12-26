@@ -7,7 +7,7 @@ import { isBlacklistedExternalMcpAction } from '../external-mcp-allowlist.js'
 import { asDeletedConversationId } from '../shared-helpers.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { cid } from './contracts.js'
-import { keyOf } from './dispatch-ledger.js'
+import { entries, keyOf } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
 
 export const WORK_EFFECT_CAPABILITY_ID = 'helmx.work-effect'
@@ -101,10 +101,15 @@ async function approve(ctx: HelmxPluginContext, row: Effect, description: string
 export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   check(workId: string, revision: number, conversationId: number): void
   changed(workId: string): void
+  delegatedWorker(workId: string): number | undefined
+  canInspect(workId: string, context: PluginActionContext & { conversationId: number }): boolean
 }) {
   const { host } = ctx
   const records = ctx.sessionDoc<RecordRow[]>('work-effects', [])
-  const unresolved = new Map<string, number>()
+  // A delegation belongs to the work ledger. A worker's session docs disappear at deletion,
+  // before the owner can verify a provider's receipt, even while this plugin is disabled.
+  const delegated = ctx.kv<RecordRow>('dispatch-effects')
+  const unresolved = new Map<string, number | null>()
   const active = new Set<string>()
   const approvals = new Map<string,{controller:AbortController; done:Promise<void>; askId:string}>()
   async function cancelPending(workId:string) {
@@ -114,12 +119,32 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     await pending.done
   }
   const uncertain = (workId: string) => unresolved.has(workId)
-  const rows = (id: number, workId: string) => records.get(id).filter(r => r.workId === workId)
+  function rows(context: PluginActionContext & { conversationId: number }, workId: string, submit = false) {
+    const worker = deps.delegatedWorker(workId)
+    if (worker === undefined) return records.get(context.conversationId).filter(r => r.workId === workId)
+    if (worker !== context.conversationId && (submit || !deps.canInspect(workId, context))) {
+      throw new HelmxError('conversation_scope_violation', 'Only the worker or its responsible reviewer may inspect these receipts', 403)
+    }
+    return Array.from(entries(delegated, `${workId}:`), entry => entry.value)
+  }
+  async function prune(ids?: string[]) {
+    const stale = ids ?? [...new Set(Array.from(entries(delegated), entry => entry.value.workId))]
+    for (const id of stale) {
+      if (deps.delegatedWorker(id) !== undefined) continue
+      for (const { key } of Array.from(entries(delegated, `${id}:`))) delegated.delete(key)
+      unresolved.delete(id)
+    }
+    await delegated.flush()
+  }
   function safe(text: string) {
     if (host.redact(text) !== text) throw new HelmxError('validation_error', 'Work effects must not contain registered secrets', 400)
     return text
   }
   async function save(id: number, row: RecordRow) {
+    if (deps.delegatedWorker(row.workId) !== undefined) {
+      delegated.set(`${row.workId}:${row.askId}`, row)
+      return delegated.flush()
+    }
     records.update(id, current => [...current.filter(r => r.askId !== row.askId), row])
     await records.flush()
   }
@@ -157,7 +182,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       const input = assertJsonSafe(raw.input, { requirePlainObject: true, redact: safe, maxNodes: 2048, maxDepth: 16, maxStringUnits: 16000 })
       const json = JSON.stringify(input, (_, v) => isPlainObject(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
       const fingerprint = keyOf(id, workId, revision, pluginId, actionId, json)
-      const history = rows(id, workId)
+      const history = rows(context, workId, true)
       const previous = history.find(r => r.requestId === requestId)
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', 'Changed effects require a new request and approval', 409)
@@ -201,7 +226,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
           throw error
         }
         approvals.delete(workId)
-        unresolved.set(workId, id)
+        unresolved.set(workId, deps.delegatedWorker(workId) === undefined ? id : null)
         return await settle(id, row, () => original.impl.execute(row.askId, input, context))
       } finally {
         approvals.delete(workId)
@@ -213,8 +238,8 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   })
   ctx.action<Infer<typeof query>, { items: Effect[] }>({
     id: 'work_effects', exposeToPrompt: false, inputSchema: query, outputSchema: s.object({ items: s.array(view) }), idempotent: true, readOnly: true,
-    description: 'List this conversation’s work effect requests, original approval IDs and verified receipts. Never submits or contacts a provider.',
-    handler({ workId, conversationId }, context) { return { items: rows(member(conversationId, context).conversationId, workId).map(project) } },
+    description: 'List work effect requests, approval IDs and receipts. After worker deletion the owner can verify delegated effects. Never submits or contacts a provider.',
+    handler({ workId, conversationId }, context) { return { items: rows(member(conversationId, context), workId).map(project) } },
   })
   ctx.action<Infer<typeof lookup>, Effect>({
     id: 'work_effect_check', exposeToPrompt: false, inputSchema: lookup, outputSchema: view,
@@ -222,7 +247,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     async handler({ workId, conversationId, askId }, callerContext) {
       const context = member(conversationId, callerContext)
       const id = context.conversationId
-      const row = rows(id, workId).find(r => r.askId === askId)
+      const row = rows(context, workId).find(r => r.askId === askId)
       if (!row) throw new HelmxError('not_found', 'Unknown work effect', 404)
       if (row.status !== 'uncertain') return project(row)
       if (active.has(workId)) throw busy()
@@ -242,6 +267,11 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     id: 'work-effects',
     async prepare() {
       unresolved.clear()
+      for (const { key, value } of entries(delegated)) {
+        if (value.status === 'uncertain') unresolved.set(value.workId, null)
+        if (value.status === 'pending') delegated.set(key, { ...value, status: 'superseded' })
+      }
+      await delegated.flush()
       for (const id of records.listConversationIds()) {
         const history = records.get(id)
         for (const row of history) if (row.status === 'uncertain') unresolved.set(row.workId, id)
@@ -261,5 +291,5 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     liveTasks: () => [...active].map(id => `work-effect:${id}`),
     stop() { unsubscribe?.() },
   })
-  return { uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
+  return { prune, uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
 }

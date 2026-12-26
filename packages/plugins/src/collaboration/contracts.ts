@@ -38,7 +38,6 @@ export interface FollowUps {
 }
 export interface Coordination {
   pending(id: number): boolean
-  pendingMain(scope: DraftScope): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
   instruction(id: number): string | undefined
 }
@@ -50,7 +49,6 @@ export interface Collaboration extends Coordination {
 export interface CollaborationScope {
   id: string
   archived?: boolean
-  mainConversationId?: number
   defaultProfileId?: string
   defaultWorkspaceId?: string
   workspaces: { id: string; nodeId: string; cwd: string }[]
@@ -63,7 +61,6 @@ export interface ScopeProvider {
   /** Bind a newly created peer under exclusive(), without reclaiming a detached conversation. */
   attach(id: string, conversationId: number): Promise<void>
   exclusive<T>(fn: () => Promise<T>): Promise<T>
-  /** Only visible directory updates can change a previously selected recipient. */
   directoryDoc: string
 }
 export function scopeProvider(ctx: HelmxPluginContext, pluginId?: string) {

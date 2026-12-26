@@ -16,8 +16,8 @@ async function setup(t: TestContext) {
     createWorktreePlugin(), { id: 'test:dispatch-target', definePlugin(context) { ctx = context } },
   ], { t })
   const scope: CollaborationScope = { id: 'example', workspaces: [] }
-  const peer = (source: ConversationSummary, existing?: ConversationSummary, env: { nodeId?: string; cwd?: string } = {}) => resolvePeer(
-    ctx, scope, source, { text: 'review', ...env }, existing, init => ctx.host.createConversation(init),
+  const peer = (source: ConversationSummary, existing?: ConversationSummary, env: { nodeId?: string; cwd?: string } = {}, project?: CollaborationScope) => resolvePeer(
+    ctx, project, source, { text: 'review', ...env }, existing, init => ctx.host.createConversation(init),
   )
   return { kernel, scope, peer }
 }
@@ -28,11 +28,11 @@ test('受管 Profile 在插件停用后不能用于新委托或继续已有目�
   await kernel.profiles.save({ id: profileId, name: 'Reviewer', managedByPlugin: WORKTREE_PLUGIN_ID })
   scope.defaultProfileId = profileId
   const source = await kernel.conversations.createConversation({})
-  const existing = await peer(source)
+  const existing = await peer(source, undefined, {}, scope)
   assert.equal(existing.profileId, profileId)
   await kernel.plugins.disable(WORKTREE_PLUGIN_ID)
   const before = kernel.conversations.listConversations().length
-  await assertRejectsCode(() => peer(source), 'profile_inactive', 400)
+  await assertRejectsCode(() => peer(source, undefined, {}, scope), 'profile_inactive', 400)
   delete scope.defaultProfileId
   await assertRejectsCode(() => peer(source, existing), 'profile_inactive', 400)
   assert.equal(kernel.conversations.listConversations().length, before)
@@ -56,20 +56,21 @@ test('同 Profile 新目标按默认节点、目录解析，缺省目录时从�
   await assertRejectsCode(() => peer(source), 'node_offline', 409)
   scope.workspaces = [{ id: 'workspace', nodeId: 'local', cwd: root }]
   scope.defaultWorkspaceId = 'workspace'
-  const existing = await peer(source)
+  const existing = await peer(source, undefined, {}, scope)
   assert.ok(sameRealPath(existing.cwd, root))
   delete scope.defaultWorkspaceId
   assert.equal(await peer(source, existing), existing)
   await profiles.save(profile)
   assert.ok(sameRealPath((await peer(source)).cwd, repo))
   scope.defaultWorkspaceId = 'workspace'
-  assert.ok(sameRealPath((await peer(source, undefined, { nodeId: 'local' })).cwd, repo))
-  assert.ok(sameRealPath((await peer(source, undefined, { cwd: repo })).cwd, repo))
-  await assertRejectsCode(() => peer(source, undefined, { nodeId: 'other' }), 'validation_error', 400)
+  scope.defaultProfileId = profile.id
+  assert.ok(sameRealPath((await peer(source, undefined, { nodeId: 'local' }, scope)).cwd, repo))
+  assert.ok(sameRealPath((await peer(source, undefined, { cwd: repo }, scope)).cwd, repo))
+  await assertRejectsCode(() => peer(source, undefined, { nodeId: 'other' }, scope), 'validation_error', 400)
   assert.equal(conversations.getConversation(id).cwd, source.cwd)
 })
 
-test('真实内核在范围插件复启后唤醒发件箱，换主后只投递一次', async t => {
+test('真实内核在范围插件复启后唤醒发件箱，只向发起会话投递一次', async t => {
   const providerId = 'test:scope'
   const group: CollaborationScope = { id: 'team', workspaces: [] }
   const tracking = new Map<number, Tracking>()
@@ -91,7 +92,6 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
   const source = await conversations.createConversation({})
   const peer = await conversations.createConversation({})
   const next = await conversations.createConversation({})
-  group.mainConversationId = source.id
   faux.setResponses([fauxAssistantMessage('Started'), fauxAssistantMessage('Received')])
   const { dispatchId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
     sourceConversationId: source.id, targetConversationId: peer.id, text: 'Check the release',
@@ -102,16 +102,15 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
     revision: 1, dispatchId, conversationId: peer.id, kind: 'result', summary: 'Verified', requestId: 'result',
   }) as Promise<ReportOutput>
   assert.equal((await report()).delivery, 'pending')
-  group.mainConversationId = next.id
   await plugins.enable(providerId)
   const inputs = async (id: number) => (await conversations.getConversationDetail(id)).entries.filter(e => e.kind === 'helmx.input')
-  await waitFor(async () => (await inputs(next.id)).length > 0)
-  await conversations.waitForIdle(next.id)
+  await waitFor(async () => (await inputs(source.id)).length > 0)
+  await conversations.waitForIdle(source.id)
   const receipt = await report()
   assert.equal(receipt.delivery, 'delivered')
-  assert.equal(receipt.recipientConversationId, next.id)
-  await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:next.id})
-  assert.equal((await inputs(source.id)).length, 0)
-  assert.equal((await inputs(next.id)).length, 1)
+  assert.equal(receipt.recipientConversationId, source.id)
+  await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:source.id})
+  assert.equal((await inputs(next.id)).length, 0)
+  assert.equal((await inputs(source.id)).length, 1)
   assert.equal(tracking.get(peer.id), 'resolved')
 })

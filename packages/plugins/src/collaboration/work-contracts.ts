@@ -21,6 +21,7 @@ export const workDetail = {
   ownerConversationId: conversationId,
   phase: s.optional(phase),
   changes: s.optional(s.array(workChange)),
+  sourceScope: s.optional(scopeSchema),
   targetScope: s.optional(scopeSchema),
   decision: s.optional(s.object({ actor: cid, reportId: workId, revision: cid, at: cid, reason: s.string() })),
 }
@@ -81,6 +82,12 @@ export const workUpdate = s.object({
   operation: s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeover']),
   text: s.optional(workText),
   reportId: s.optional(workId),
+  expectedOwnerConversationId: s.optional(s.nullable(cid)),
+}, {
+  oneOf: [
+    { properties: { operation: { const: 'takeover' } }, required: ['conversationId', 'expectedOwnerConversationId'] },
+    { properties: { operation: { not: { const: 'takeover' } } }, not: { required: ['expectedOwnerConversationId'] } },
+  ],
 })
 export type WorkView = Infer<typeof workView>
 export type WorkPhase = WorkView['phase']
