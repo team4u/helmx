@@ -6,38 +6,34 @@
  */
 import './terminal-input.css'
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  useMemo, useRef, useState,
   type ChangeEvent, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent,
-  type FormEvent, type KeyboardEvent, type ReactNode,
+  type KeyboardEvent, type ReactNode,
 } from 'react'
 import {
   Badge, Button, Callout, CompletionPopoverShell, DropdownMenu, DropdownMenuContent,
   DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
   DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Kbd, LoadingState, PopoverHeader,
-  PopoverItem, SplitButton, useListKeyboardNav, usePersistedState,
+  PopoverItem, SplitButton, useIsomorphicLayoutEffect, useListKeyboardNav,
 } from '@helmx/ui'
 import {
-  TemplateSlotComposer, createTemplateSession, parsePromptTemplate, renderTemplateText,
-  updateTemplateSessionValue, usePluginContext, usePluginQuery, usePluginTranslator,
-  type TemplateSessionState, type TemplateSlotComposerHandle,
+  TemplateSlotComposer, parsePromptTemplate, usePluginContext, usePluginQuery, usePluginTranslator,
+  type TemplateSlotComposerHandle,
 } from '@helmx/plugin-client'
 import {
   dataTransferHasFileDrag, extractDroppedFiles, extractPastedFilesFromClipboardData, formatAttachedPathsForTerminal,
 } from './clipboard-links.ts'
 import {
-  MAX_SENDBOX_HEIGHT, MIN_SENDBOX_HEIGHT, TERMINAL_INPUT_COPY, TERMINAL_TEMPLATE_SLOT_FORMATS,
-  KEYDOWN_SPECIAL_MAP, applyAtMentionSelection, applyMobileModifiersToInput, clampSendBoxHeight, createKeybindingRunner,
-  dispatchSendBoxText, extractAtMentionContext, extractKeybindingSendBoxText,
-  extractSendBoxModifiedInput, extractSlashShortcutContext, filterSlashKeybindings,
-  formatActiveModifiersLabel, hasActiveMobileModifier, hasLockedMobileModifier,
-  parsePersistedSendBoxDraft, parsePersistedSendBoxHistory,
-  pushSendBoxHistory, resolveShortcutIcon, resolveTerminalProcessContext,
-  selectSendBoxSnippetKeybindings,
-  type AtMentionContext, type KeybindingRunner, type MobileModifierState,
-  type TerminalKeybinding, type TerminalPreferencesDoc, type WorkspaceFileItem, type XtermSendBoxTarget,
+  TERMINAL_INPUT_COPY, TERMINAL_TEMPLATE_SLOT_FORMATS, applyAtMentionSelection, createKeybindingRunner,
+  dispatchSendBoxText, extractAtMentionContext, extractKeybindingSendBoxText, extractSlashShortcutContext,
+  filterSlashKeybindings, formatActiveModifiersLabel, hasLockedMobileModifier, resolveShortcutIcon,
+  resolveTerminalProcessContext, selectSendBoxSnippetKeybindings, type KeybindingRunner, type MobileModifierState,
+  type TerminalKeybinding, type TerminalPreferencesDoc, type XtermSendBoxTarget,
 } from './keybindings.ts'
 import type { TerminalWorkspaceFilesResult } from '../contracts.js'
 import { useTerminalPreferences } from './live-docs.ts'
+import { useSendBoxDraft } from './sendbox-draft.ts'
+import { useSendBoxInput } from './sendbox-input.ts'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
@@ -71,357 +67,169 @@ export interface SendBoxProps {
   onBlockedAttempt?: () => void
 }
 
-const PURE_MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock'])
 const COMPLETION_NAV_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter'])
-function focusAndSetCaret(el: HTMLTextAreaElement, pos: number): void {
-  el.focus()
-  try { el.setSelectionRange(pos, pos) } catch { /* ignore detached */ }
-}
-
-function spliceWithLeadingSpace(prev: string, start: number, end: number, chunk: string): { next: string; cursor: number } {
-  const s = Math.max(0, Math.min(start, prev.length)), e = Math.max(s, Math.min(end, prev.length))
-  const ins = `${s > 0 && !/\s/.test(prev.charAt(s - 1)) ? ' ' : ''}${chunk}`
-  return { next: `${prev.slice(0, s)}${ins}${prev.slice(e)}`, cursor: s + ins.length }
-}
 
 export function SendBox(props: SendBoxProps): ReactNode {
+  // Persisted drafts are scoped by terminal. In-flight work and transient editor state must be too.
+  return <SendBoxEditor key={props.terminalId} {...props} />
+}
+
+function SendBoxEditor(props: SendBoxProps): ReactNode {
   const {
     terminalId, nodeId, activePresetId, activeProcess, foregroundCommand, processOverride = null,
     preferencesOverride, disabled = false, mode = 'mobile', getXterm, onSendSequence, onRunKeybinding,
-    onOpenShortcutsManager, onSaveDraftAsMacro, onFocus, onClose, autoFocus = false, canAutoFocus, className,
-    mentionDebounceMs = 120, activeModifiers, onModifierIntercept, onConsumeOnceModifiers,
-    onClearModifiers, pendingInsert, onConsumePendingInsert, onUploadAttachments, onBlockedAttempt,
+    onOpenShortcutsManager, onSaveDraftAsMacro, onFocus, onClose, className, mentionDebounceMs = 120,
+    activeModifiers, onClearModifiers, onUploadAttachments, onBlockedAttempt,
   } = props
-
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const prefs = useTerminalPreferences(preferencesOverride)
-
-  const [text, setPersistedText, clearPersistedText] = usePersistedState<string>('sendbox-draft', '', {
-    tier: 'local', scopeKey: terminalId ? `term:${terminalId}` : undefined, parse: parsePersistedSendBoxDraft, debounceMs: 150,
-  })
-  const setText = useCallback((next: string | ((prev: string) => string)): void => {
-    if (typeof next === 'function') setPersistedText(next)
-    else if (next === '') clearPersistedText()
-    else setPersistedText(next)
-  }, [setPersistedText, clearPersistedText])
-  const [history, setHistory] = usePersistedState<string[]>('sendbox-history', [], { tier: 'local', parse: parsePersistedSendBoxHistory })
-
-  const [sending, setSending] = useState(false)
-  const [uploadingCount, setUploadingCount] = useState(0)
-  const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
-  const [mention, setMention] = useState<AtMentionContext | null>(null)
-  const lookup = usePluginQuery<TerminalWorkspaceFilesResult>('list_workspace_files', {
-    id: terminalId, query: mention?.query, limit: 15,
-  }, { enabled: !!terminalId && mention !== null, delay: mentionDebounceMs })
-  const mentionItems = lookup.data?.items ?? []
-  const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null)
-  const [slashActiveIndex, setSlashActiveIndex] = useState(0)
-  const [templateSession, setTemplateSession] = useState<TemplateSessionState | null>(null)
-
-  const uploadingAttachments = uploadingCount > 0
-  const hasActiveMods = Boolean(activeModifiers && hasActiveMobileModifier(activeModifiers))
+  const draft = useSendBoxDraft(props)
+  const { text, session: templateSession, textareaRef, mention, pendingMultiLineSubmit } = draft
+  const input = useSendBoxInput(props, textareaRef, templateSession !== null)
+  const { hasActiveMods } = input
   const isModLocked = Boolean(activeModifiers && hasLockedMobileModifier(activeModifiers))
-  const activeTemplateParsed = useMemo(() => (templateSession ? parsePromptTemplate(templateSession.template) : null), [templateSession])
-
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [pending, setPending] = useState({ sending: false, uploads: 0 })
+  const { sending, uploads } = pending
+  const uploadingAttachments = uploads > 0
+  // Keyboard and menu actions can both fire before React commits the disabled button.
+  const inFlight = useRef(pending)
+  function updatePending(change: Partial<typeof pending>) {
+    inFlight.current = { ...inFlight.current, ...change }
+    setPending(inFlight.current)
+  }
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const fallbackRunnerRef = useRef<KeybindingRunner | null>(null)
-  const historyIdxRef = useRef(-1)
-  const historyDraftRef = useRef('')
-  const lastInsertSeqRef = useRef(0)
   const addMenuOpenRef = useRef(false)
   const skipAddMenuCloseFocusRef = useRef(false)
-  const composingRef = useRef(false)
-  const lastCompEndRef = useRef(0)
-  const lastInterceptAtRef = useRef(0)
-  const didAutoFocusRef = useRef(false)
-  const prevTerminalIdRef = useRef(terminalId)
 
-  const latestRef = useRef({
-    text, templateSession, activeTemplateParsed, activeModifiers, hasActiveMods, disabled,
-    onSendSequence, onRunKeybinding, onModifierIntercept, onConsumeOnceModifiers, onConsumePendingInsert,
-  })
-  latestRef.current = {
-    text, templateSession, activeTemplateParsed, activeModifiers, hasActiveMods, disabled,
-    onSendSequence, onRunKeybinding, onModifierIntercept, onConsumeOnceModifiers, onConsumePendingInsert,
+  const sendRef = useRef(onSendSequence)
+  useIsomorphicLayoutEffect(() => { sendRef.current = onSendSequence }, [onSendSequence])
+  useIsomorphicLayoutEffect(() => () => fallbackRunnerRef.current?.cancel(), [disabled])
+
+  const processOptions = useMemo(() => ({ mode, activePresetId, activeProcess, foregroundCommand, processOverride }),
+    [mode, activePresetId, activeProcess, foregroundCommand, processOverride])
+  const processContext = useMemo(() => resolveTerminalProcessContext(processOptions), [processOptions])
+  const sendBoxSnippets = useMemo(() => selectSendBoxSnippetKeybindings(prefs.keybindings, processOptions), [prefs.keybindings, processOptions])
+  const slashQuery = !disabled && !hasActiveMods && !templateSession && draft.dismissedSlashText !== text
+    ? extractSlashShortcutContext(text)?.query : undefined
+  const slashPartitioned = useMemo(() => slashQuery === undefined ? null : filterSlashKeybindings(prefs.keybindings, slashQuery, processOptions),
+    [slashQuery, prefs.keybindings, processOptions])
+  const slashItems = slashPartitioned?.flat ?? []
+  const lookup = usePluginQuery<TerminalWorkspaceFilesResult>('list_workspace_files', {
+    id: terminalId, query: mention?.query, limit: 15,
+  }, { enabled: !!terminalId && !!mention, delay: mentionDebounceMs })
+  const mentionItems = lookup.data?.items ?? []
+
+  function selectSlashBinding(binding: TerminalKeybinding) {
+    if (disabled) return
+    if (binding.target === 'sendbox') {
+      draft.applySnippet(extractKeybindingSendBoxText(binding))
+      return
+    }
+    draft.edit('', { caret: 0 })
+    if (onRunKeybinding) onRunKeybinding(binding)
+    else {
+      fallbackRunnerRef.current ??= createKeybindingRunner(seq => sendRef.current(seq))
+      void fallbackRunnerRef.current.run(binding)
+    }
   }
 
-  const clearMention = useCallback(() => setMention(null), [])
-  const scheduleFocusCaret = (pos: number): void => { setTimeout(() => { if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, pos) }, 0) }
-  const resetTextareaHeight = (): void => { const el = textareaRef.current; if (el) { el.style.height = `${MIN_SENDBOX_HEIGHT}px`; el.style.overflowY = 'hidden' } }
-
-  useEffect(() => () => fallbackRunnerRef.current?.cancel(), [])
-  useEffect(() => { if (disabled) fallbackRunnerRef.current?.cancel() }, [disabled])
-  useEffect(() => {
-    if (prevTerminalIdRef.current === terminalId) return
-    prevTerminalIdRef.current = terminalId
-    historyIdxRef.current = -1; historyDraftRef.current = ''
-    clearMention(); setDismissedSlashText(null); setSlashActiveIndex(0); setPendingMultiLineSubmit(null); setTemplateSession(null)
-  }, [terminalId, clearMention])
-
-  const dispatchInterceptedRawKey = useCallback((rawKey: string): void => {
-    const { activeModifiers: mods, onModifierIntercept: onInt, onSendSequence: onSend, onConsumeOnceModifiers: onCons } = latestRef.current
-    if (!mods || !hasActiveMobileModifier(mods)) return
-    const encoded = applyMobileModifiersToInput(rawKey, mods)
-    lastInterceptAtRef.current = Date.now()
-    ;(onInt ?? onSend)(encoded)
-    onCons?.()
-  }, [])
-
-  const processBeforeInput = useCallback((inputType: string | undefined, data: string | null | undefined, preventDefault: () => void): void => {
-    if (!latestRef.current.hasActiveMods || latestRef.current.disabled) return
-    if (Date.now() - lastInterceptAtRef.current < 30) { preventDefault(); return }
-    if (inputType === 'deleteContentBackward') { preventDefault(); dispatchInterceptedRawKey('\x7f') }
-    else if (inputType === 'insertLineBreak') { preventDefault(); dispatchInterceptedRawKey('\r') }
-    else if (inputType === 'insertText' && typeof data === 'string' && data.length === 1) { preventDefault(); dispatchInterceptedRawKey(data) }
-  }, [dispatchInterceptedRawKey])
-
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el || !hasActiveMods) return
-    const onNativeBeforeInput = (event: Event): void => { const ie = event as InputEvent; processBeforeInput(ie.inputType, ie.data, () => ie.preventDefault()) }
-    el.addEventListener('beforeinput', onNativeBeforeInput)
-    return () => el.removeEventListener('beforeinput', onNativeBeforeInput)
-  }, [hasActiveMods, processBeforeInput])
-
-  useEffect(() => {
-    if (!autoFocus) { didAutoFocusRef.current = false; return }
-    if (didAutoFocusRef.current) return
-    didAutoFocusRef.current = true
-    if (textareaRef.current && canAutoFocus?.() !== false) focusAndSetCaret(textareaRef.current, latestRef.current.text.length)
-  }, [autoFocus, canAutoFocus])
-
-  const renderActiveTemplateSnapshot = useCallback((): string => {
-    const { templateSession: sess, activeTemplateParsed: parsed, text: curText } = latestRef.current
-    return sess && parsed ? renderTemplateText(parsed, sess.values) : curText
-  }, [])
-
-  const applySendBoxSnippetText = useCallback((snippetText: string): boolean => {
-    historyIdxRef.current = -1; historyDraftRef.current = ''
-    setPendingMultiLineSubmit(null); clearMention()
-    const created = createTemplateSession(snippetText)
-    if (created) { setTemplateSession(created.session); setDismissedSlashText(null); setText(''); return true }
-    setTemplateSession(null)
-    setDismissedSlashText(extractSlashShortcutContext(snippetText) !== null ? snippetText : null)
-    setText(snippetText)
-    scheduleFocusCaret(snippetText.length)
-    return false
-  }, [clearMention, setText])
-
-  useEffect(() => {
-    if (!pendingInsert || pendingInsert.seq === lastInsertSeqRef.current) return
-    lastInsertSeqRef.current = pendingInsert.seq
-    const insertion = pendingInsert.text
-    latestRef.current.onConsumePendingInsert?.(pendingInsert.seq)
-    if (!insertion) return
-    if (latestRef.current.templateSession === null && latestRef.current.text === '' && createTemplateSession(insertion) !== null) {
-      applySendBoxSnippetText(insertion); return
-    }
-    const baseText = latestRef.current.templateSession !== null ? renderActiveTemplateSnapshot() : null
-    if (baseText !== null) setTemplateSession(null)
-    historyIdxRef.current = -1; setDismissedSlashText(null); setPendingMultiLineSubmit(null)
-    setText((prev) => {
-      const source = baseText ?? prev, el = baseText === null ? textareaRef.current : null
-      if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
-        const start = el.selectionStart
-        setTimeout(() => focusAndSetCaret(el, start + insertion.length), 0)
-        return `${source.slice(0, start)}${insertion}${source.slice(el.selectionEnd)}`
-      }
-      const next = source === '' ? insertion : `${source}${insertion}`
-      scheduleFocusCaret(next.length)
-      return next
-    })
-  }, [pendingInsert, setText, applySendBoxSnippetText, renderActiveTemplateSnapshot])
-
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const raw = el.scrollHeight
-    el.style.height = `${clampSendBoxHeight(raw)}px`
-    el.style.overflowY = raw > MAX_SENDBOX_HEIGHT ? 'auto' : 'hidden'
-  }, [text])
-
-  // --- Unified `@` File Mention & `/` Shortcut Completion ---
-  const processContext = useMemo(() => resolveTerminalProcessContext({ activePresetId, activeProcess, foregroundCommand, processOverride }), [activePresetId, activeProcess, foregroundCommand, processOverride])
-  const slashContext = !disabled && !hasActiveMods && templateSession === null && dismissedSlashText !== text ? extractSlashShortcutContext(text) : null
-  const slashPartitioned = useMemo(() => slashContext !== null ? filterSlashKeybindings(prefs.keybindings, slashContext.query, { mode, activePresetId, activeProcess, foregroundCommand, processOverride }) : null, [slashContext, prefs.keybindings, mode, activePresetId, activeProcess, foregroundCommand, processOverride])
-  const slashItems = slashPartitioned?.flat ?? []
-  const slashOpen = slashContext !== null && slashItems.length > 0
-  const mentionsOpen = !slashOpen && templateSession === null && mention !== null && Boolean(terminalId)
-  const slashItemKeys = slashItems.map((kb) => kb.id).join('|')
-  useEffect(() => { setSlashActiveIndex(0) }, [slashOpen, slashItemKeys])
-
-  const selectMentionItem = useCallback((item: WorkspaceFileItem): void => {
-    if (!mention) return
+  function selectMention(index: number) {
+    const item = mentionItems[index]
+    if (!mention || !item) return
     const { nextValue, nextCursorPos } = applyAtMentionSelection(text, mention, item.path)
-    setText(nextValue); clearMention()
-    if (textareaRef.current) focusAndSetCaret(textareaRef.current, nextCursorPos)
-  }, [mention, text, setText, clearMention])
+    draft.edit(nextValue, { caret: nextCursorPos })
+  }
 
-  const selectSlashBinding = useCallback((binding: TerminalKeybinding): void => {
-    if (disabled) return
-    historyIdxRef.current = -1; historyDraftRef.current = ''; setPendingMultiLineSubmit(null); clearMention()
-    if (binding.target === 'sendbox') { applySendBoxSnippetText(extractKeybindingSendBoxText(binding)); return }
-    setDismissedSlashText(null); setText(''); resetTextareaHeight()
-    if (latestRef.current.onRunKeybinding) latestRef.current.onRunKeybinding(binding)
-    else { fallbackRunnerRef.current ??= createKeybindingRunner((seq) => latestRef.current.onSendSequence(seq)); void fallbackRunnerRef.current.run(binding) }
-    if (textareaRef.current) focusAndSetCaret(textareaRef.current, 0)
-  }, [disabled, clearMention, applySendBoxSnippetText, setText])
-
-  const slashListNav = useListKeyboardNav({
-    count: slashItems.length, initialIndex: 0, activeIndex: slashActiveIndex, onActiveIndexChange: setSlashActiveIndex, enabled: slashOpen,
-    onSelect: (i) => { const p = slashItems[i]; if (p) selectSlashBinding(p) },
-  })
-  const mentionListNav = useListKeyboardNav({
-    count: mentionItems.length, initialIndex: 0, enabled: mentionsOpen && mentionItems.length > 0,
-    onSelect: (i) => { const p = mentionItems[i]; if (p) selectMentionItem(p) },
+  const activeCompletion = slashItems.length ? {
+    kind: 'slash' as const, ariaLabel: t(TERMINAL_INPUT_COPY.slashShortcutsHeader),
+    className: 'term-sendbox-mentions term-sendbox-slash', testId: 'terminal-sendbox-slash',
+    queryLabel: processContext.effectiveProcess ? `${processContext.effectiveProcess} · /${slashQuery}` : `/${slashQuery}`,
+    count: slashItems.length, resetKey: '/' + slashItems.map(kb => kb.id).join('|'),
+    onClose: draft.dismissSlash, onSelect: (i: number) => selectSlashBinding(slashItems[i]!),
+  } : terminalId && mention ? {
+    kind: 'mention' as const, ariaLabel: t(TERMINAL_INPUT_COPY.mentionsHeader),
+    className: 'term-sendbox-mentions', testId: 'terminal-sendbox-mentions', queryLabel: `@${mention.query}`,
+    count: mentionItems.length, resetKey: `@${mention.query}`, onClose: draft.dismissMention, onSelect: selectMention,
+  } : null
+  const nav = useListKeyboardNav({
+    count: activeCompletion?.count ?? 0, enabled: !!activeCompletion?.count, resetKey: activeCompletion?.resetKey,
+    initialIndex: activeCompletion?.kind === 'slash' ? 0 : -1, onSelect: activeCompletion?.onSelect,
   })
 
-  const executeDispatch = useCallback(async (submit: boolean, confirmMultiLine = false): Promise<void> => {
-    const activeSess = latestRef.current.templateSession
-    const payload = activeSess !== null ? renderActiveTemplateSnapshot() : text
-    if (disabled) { if (activeSess !== null || payload.length > 0) onBlockedAttempt?.(); return }
-    if (sending || uploadingAttachments || !payload) return
-    if (activeSess !== null && templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) return
-    setSending(true)
+  function renderShortcut(binding: TerminalKeybinding, index: number, showProcessBadges = false) {
+    return <ShortcutPopoverItem key={binding.id} binding={binding} optionRole showProcessBadges={showProcessBadges}
+      active={nav.activeIndex === index} disabled={disabled} itemRef={nav.getItemRef(index)}
+      onHover={e => nav.hoverIndex(index, e)} onSelect={selectSlashBinding} />
+  }
+
+  async function executeDispatch(submit: boolean, confirmMultiLine = false) {
+    const snapshot = draft.snapshot()
+    if (disabled) { if (snapshot.session || snapshot.text) onBlockedAttempt?.(); return }
+    if (inFlight.current.sending || inFlight.current.uploads || !snapshot.text) return
+    if (snapshot.session && !templateHandleRef.current?.validateAndFocusMissing()) return
+    updatePending({ sending: true })
     try {
-      const result = await dispatchSendBoxText({ term: getXterm?.() ?? null, text: payload, submit, sendSequence: onSendSequence, confirmMultiLine })
-      if (result.multiLineNoBracketedWarning) { setPendingMultiLineSubmit(submit); return }
-      if (result.dispatched) {
-        setHistory((prev) => pushSendBoxHistory(prev, payload))
-        historyIdxRef.current = -1; historyDraftRef.current = ''
-        setTemplateSession(null); setText(''); setMention(null); setDismissedSlashText(null); setPendingMultiLineSubmit(null)
-        resetTextareaHeight()
-      }
-    } finally { setSending(false) }
-  }, [disabled, sending, uploadingAttachments, text, getXterm, onSendSequence, setHistory, setText, onBlockedAttempt, renderActiveTemplateSnapshot])
+      const result = await dispatchSendBoxText({ term: getXterm?.() ?? null, text: snapshot.text, submit, sendSequence: onSendSequence, confirmMultiLine })
+      draft.finishDispatch(snapshot, submit, result)
+    } finally { updatePending({ sending: false }) }
+  }
 
-  const insertUploadedAttachmentPaths = useCallback(async (files: readonly File[]): Promise<void> => {
-    if (!onUploadAttachments || disabled || files.length === 0) return
-    const fromTemplate = latestRef.current.templateSession !== null
-    const snapshot = fromTemplate ? renderActiveTemplateSnapshot() : latestRef.current.text
-    const el = fromTemplate ? null : textareaRef.current
-    const start = el?.selectionStart ?? snapshot.length, end = el?.selectionEnd ?? start
-    setUploadingCount((p) => p + 1)
+  async function insertUploadedAttachmentPaths(files: readonly File[]) {
+    if (!onUploadAttachments || disabled || !files.length) return
+    const selection = draft.selection()
+    updatePending({ uploads: inFlight.current.uploads + 1 })
     try {
       const formatted = formatAttachedPathsForTerminal(await onUploadAttachments(files))
-      if (!formatted) return
-      if (latestRef.current.templateSession !== null) setTemplateSession(null)
-      setText((prev) => {
-        const base = fromTemplate ? snapshot : prev
-        const useOrig = !fromTemplate && base === snapshot
-        const { next, cursor } = spliceWithLeadingSpace(base, useOrig ? start : (el?.selectionStart ?? base.length), useOrig ? end : (el?.selectionEnd ?? base.length), formatted)
-        scheduleFocusCaret(cursor)
-        return next
-      })
-      setPendingMultiLineSubmit(null)
-    } finally { setUploadingCount((p) => Math.max(0, p - 1)) }
-  }, [disabled, onUploadAttachments, setText, renderActiveTemplateSnapshot])
-
-  const handlePaste = useCallback((e: ReactClipboardEvent<Element>): void => {
-    if (!onUploadAttachments || disabled) return
-    const files = extractPastedFilesFromClipboardData(e.clipboardData)
-    if (files.length === 0) return
-    e.preventDefault(); e.stopPropagation(); void insertUploadedAttachmentPaths(files)
-  }, [disabled, insertUploadedAttachmentPaths, onUploadAttachments])
-
-  const handleTriggerAtMention = useCallback((): void => {
-    if (disabled || !terminalId) return
-    const fromTemplate = latestRef.current.templateSession !== null
-    const current = fromTemplate ? renderActiveTemplateSnapshot() : latestRef.current.text
-    if (fromTemplate) setTemplateSession(null)
-    const el = fromTemplate ? null : textareaRef.current
-    const start = el?.selectionStart ?? current.length
-    const { next, cursor } = spliceWithLeadingSpace(current, start, el?.selectionEnd ?? start, '@')
-    historyIdxRef.current = -1; setText(next); setPendingMultiLineSubmit(null)
-    setMention(extractAtMentionContext(next, cursor)); scheduleFocusCaret(cursor)
-  }, [disabled, terminalId, setText, renderActiveTemplateSnapshot])
-
-  const handleChange = (e: ChangeEvent<HTMLTextAreaElement>): void => {
-    const nextValue = e.target.value
-    const restoreDraft = (): void => {
-      const cursorPos = e.target.selectionStart
-      e.target.value = text
-      if (cursorPos !== null) {
-        const delta = nextValue.length - text.length
-        const restored = delta === 1 ? Math.max(0, cursorPos - 1) : delta === -1 ? Math.min(text.length, cursorPos + 1) : Math.min(text.length, cursorPos)
-        try { e.target.setSelectionRange(restored, restored) } catch { /* ignore */ }
-      }
-    }
-    const diff = extractSendBoxModifiedInput(text, nextValue)
-    if (Date.now() - lastInterceptAtRef.current < 30 && diff !== null) { restoreDraft(); composingRef.current = false; return }
-    if (hasActiveMods && !disabled && diff !== null && (!composingRef.current || /^[\x20-\x7e]$/.test(diff) || diff === '\r' || diff === '\x7f')) {
-      restoreDraft(); composingRef.current = false; dispatchInterceptedRawKey(diff); return
-    }
-    historyIdxRef.current = -1; setDismissedSlashText(null); setText(nextValue); setPendingMultiLineSubmit(null)
-    setMention(extractAtMentionContext(nextValue, e.target.selectionStart ?? nextValue.length))
+      if (formatted && cardRef.current) draft.insert(formatted, 'attachment', selection)
+    } finally { updatePending({ uploads: inFlight.current.uploads - 1 }) }
   }
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (hasActiveMods && !disabled) {
-      if (PURE_MODIFIER_KEYS.has(e.key)) return
-      const mapped = KEYDOWN_SPECIAL_MAP[e.key]
-      if (mapped !== undefined) { e.preventDefault(); dispatchInterceptedRawKey(mapped); return }
-      if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key.length === 1) { e.preventDefault(); dispatchInterceptedRawKey(e.key); return }
+  function handlePaste(e: ReactClipboardEvent<Element>) {
+    if (!onUploadAttachments || disabled) return
+    const files = extractPastedFilesFromClipboardData(e.clipboardData)
+    if (!files.length) return
+    e.preventDefault(); e.stopPropagation()
+    void insertUploadedAttachmentPaths(files)
+  }
+
+  function restoreTextareaFocus(event: Event) {
+    if (!textareaRef.current || disabled || props.canAutoFocus?.() === false) return
+    event.preventDefault()
+    textareaRef.current.focus()
+  }
+
+  function handleTriggerAtMention() {
+    if (terminalId && !disabled) draft.insert('@', 'mention')
+  }
+
+  function handleChange(e: ChangeEvent<HTMLTextAreaElement>) {
+    const el = e.currentTarget
+    if (input.interceptChange(el, text)) return
+    draft.edit(el.value, { mention: extractAtMentionContext(el.value, el.selectionStart) })
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (input.interceptKey(e)) return
+    if (e.key === 'Escape') {
+      const close = activeCompletion?.onClose ?? onClose
+      if (close) { e.preventDefault(); close() }
+      return
     }
-    if (e.nativeEvent?.isComposing || composingRef.current || Date.now() - lastCompEndRef.current < 50 || e.keyCode === 229) return
-
-    if (slashOpen || mentionsOpen) {
-      if (e.key === 'Escape') { e.preventDefault(); if (slashOpen) setDismissedSlashText(text); else setMention(null); return }
-      const nav = slashOpen ? slashListNav : mentionListNav
-      if (slashOpen ? slashItems.length > 0 : mentionItems.length > 0) {
-        if (e.key === 'Tab') {
-          e.preventDefault()
-          const idx = nav.activeIndex >= 0 ? nav.activeIndex : 0
-          if (slashOpen) { const p = slashItems[idx]; if (p) selectSlashBinding(p) }
-          else { const p = mentionItems[idx]; if (p) selectMentionItem(p) }
-          return
-        }
-        if (COMPLETION_NAV_KEYS.has(e.key)) { nav.onKeyDown(e); return }
-      }
+    if (activeCompletion?.count) {
+      if (e.key === 'Tab') { e.preventDefault(); activeCompletion.onSelect(Math.max(0, nav.activeIndex)); return }
+      if (COMPLETION_NAV_KEYS.has(e.key)) { nav.onKeyDown(e); return }
     }
-
-    if (e.key === 'Escape' && onClose) { e.preventDefault(); onClose(); return }
-
-    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && history.length > 0) {
-      const start = textareaRef.current?.selectionStart ?? 0, end = textareaRef.current?.selectionEnd ?? 0
-      if (start === end) {
-        if (e.key === 'ArrowUp' && (text === '' || !text.slice(0, start).includes('\n') || historyIdxRef.current >= 0)) {
-          const nextIdx = historyIdxRef.current === -1 ? history.length - 1 : Math.max(0, historyIdxRef.current - 1)
-          if (historyIdxRef.current === -1) historyDraftRef.current = text
-          if (nextIdx !== historyIdxRef.current) {
-            e.preventDefault(); historyIdxRef.current = nextIdx
-            setDismissedSlashText(null); setText(history[nextIdx] ?? ''); setPendingMultiLineSubmit(null); setMention(null)
-            return
-          }
-        } else if (e.key === 'ArrowDown' && historyIdxRef.current >= 0 && !text.slice(end).includes('\n')) {
-          e.preventDefault(); setDismissedSlashText(null)
-          if (historyIdxRef.current >= history.length - 1) { historyIdxRef.current = -1; setText(historyDraftRef.current) }
-          else { historyIdxRef.current += 1; setText(history[historyIdxRef.current] ?? '') }
-          setPendingMultiLineSubmit(null); setMention(null)
-          return
-        }
-      }
-    }
-
+    if (draft.recallHistory(e)) return
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void executeDispatch(true) }
   }
 
-  const sendBoxSnippets = useMemo(() => selectSendBoxSnippetKeybindings(prefs.keybindings, { mode, activePresetId, activeProcess, foregroundCommand, processOverride }), [prefs.keybindings, mode, activePresetId, activeProcess, foregroundCommand, processOverride])
-  const draftTextForSave = templateSession ? (activeTemplateParsed ? renderTemplateText(activeTemplateParsed, templateSession.values) : '') : text
-  const canSaveDraftAsSnippet = Boolean(onSaveDraftAsMacro) && draftTextForSave.trim() !== ''
+  const canSaveDraftAsSnippet = Boolean(onSaveDraftAsMacro) && text.trim() !== ''
   const showUnifiedPlusMenu = sendBoxSnippets.length > 0 || canSaveDraftAsSnippet || Boolean(onOpenShortcutsManager) || (Boolean(onUploadAttachments) && Boolean(terminalId))
   const dispatchDisabled = disabled || sending || uploadingAttachments || (templateSession === null && text.length === 0)
-
-  const activeCompletion = slashOpen && slashContext && slashPartitioned
-    ? { kind: 'slash' as const, ariaLabel: t(TERMINAL_INPUT_COPY.slashShortcutsHeader), className: 'term-sendbox-mentions term-sendbox-slash', testId: 'terminal-sendbox-slash', queryLabel: processContext.effectiveProcess ? `${processContext.effectiveProcess} · /${slashContext.query}` : `/${slashContext.query}`, onClose: () => setDismissedSlashText(text) }
-    : mentionsOpen && mention
-      ? { kind: 'mention' as const, ariaLabel: t(TERMINAL_INPUT_COPY.mentionsHeader), className: 'term-sendbox-mentions', testId: 'terminal-sendbox-mentions', queryLabel: `@${mention.query}`, onClose: () => setMention(null) }
-      : null
 
   return (
     <div className={`term-sendbox-root term-sendbox-root--${mode}${className ? ` ${className}` : ''}`} data-testid="terminal-sendbox" data-mode={mode}>
@@ -434,16 +242,11 @@ export function SendBox(props: SendBoxProps): ReactNode {
             {activeCompletion.kind === 'slash' && slashPartitioned ? (
               <div className="helmx-completion-list" role="listbox" aria-label={activeCompletion.ariaLabel}>
                 {slashPartitioned.hasScoped && slashPartitioned.recommended.length > 0 && slashPartitioned.others.length > 0 ? <div className="helmx-completion-group-header">{t(TERMINAL_INPUT_COPY.kbRecommendedSection)}</div> : null}
-                {slashPartitioned.recommended.map((kb, idx) => (
-                  <ShortcutPopoverItem key={kb.id} binding={kb} optionRole active={slashListNav.activeIndex === idx} disabled={disabled} itemRef={slashListNav.getItemRef(idx)} onHover={(e) => slashListNav.hoverIndex(idx, e)} onSelect={selectSlashBinding} />
-                ))}
+                {slashPartitioned.recommended.map((kb, idx) => renderShortcut(kb, idx))}
                 {slashPartitioned.others.length > 0 ? (
                   <div className="helmx-completion-group">
                     <div className="helmx-completion-group-header">{t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}</div>
-                    {slashPartitioned.others.map((kb, idx) => {
-                      const flatIndex = slashPartitioned.recommended.length + idx
-                      return <ShortcutPopoverItem key={kb.id} binding={kb} optionRole showProcessBadges active={slashListNav.activeIndex === flatIndex} disabled={disabled} itemRef={slashListNav.getItemRef(flatIndex)} onHover={(e) => slashListNav.hoverIndex(flatIndex, e)} onSelect={selectSlashBinding} />
-                    })}
+                    {slashPartitioned.others.map((kb, idx) => renderShortcut(kb, slashPartitioned.recommended.length + idx, true))}
                   </div>
                 ) : null}
               </div>
@@ -456,7 +259,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
             ) : (
               <div className="helmx-completion-list" role="listbox" aria-label={activeCompletion.ariaLabel}>
                 {mentionItems.map((item, idx) => (
-                  <PopoverItem key={item.path} ref={mentionListNav.getItemRef(idx)} role="option" aria-selected={mentionListNav.activeIndex === idx} active={mentionListNav.activeIndex === idx} icon={item.icon || 'file'} meta={item.dir !== '' ? <span className="mono">{item.dir}</span> : undefined} onMouseDown={(e) => e.preventDefault()} onClick={() => selectMentionItem(item)}>
+                  <PopoverItem key={item.path} ref={nav.getItemRef(idx)} role="option" aria-selected={nav.activeIndex === idx} active={nav.activeIndex === idx} icon={item.icon || 'file'} meta={item.dir !== '' ? <span className="mono">{item.dir}</span> : undefined} onMouseDown={(e) => e.preventDefault()} onClick={() => selectMention(idx)}>
                     <span className="mono">{item.path}</span>
                   </PopoverItem>
                 ))}
@@ -470,7 +273,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
             <div className="flex-between gap-2 flex-wrap">
               <span>{t(TERMINAL_INPUT_COPY.sendBoxMultiLineWarn)}</span>
               <div className="flex-row-sm shrink-0">
-                <Button variant="ghost" size="xs" onClick={() => setPendingMultiLineSubmit(null)}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
+                <Button variant="ghost" size="xs" onClick={draft.cancelMultiLine}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
                 <Button variant="primary" size="xs" onClick={() => void executeDispatch(pendingMultiLineSubmit, true)}>{t(TERMINAL_INPUT_COPY.sendBoxSendAnyway)}</Button>
               </div>
             </div>
@@ -506,10 +309,9 @@ export function SendBox(props: SendBoxProps): ReactNode {
               <TemplateSlotComposer
                 compact session={templateSession} browseNodeId={nodeId ?? 'local'} allowedFormats={TERMINAL_TEMPLATE_SLOT_FORMATS}
                 disabled={disabled || sending} handleRef={templateHandleRef} onPasteFiles={handlePaste}
-                onSlotChange={(name, val) => { setPendingMultiLineSubmit(null); setTemplateSession((p) => (p ? updateTemplateSessionValue(p, name, val).session : null)) }}
-                onSubmit={() => void executeDispatch(true)}
-                onEditAsText={() => { const exp = renderActiveTemplateSnapshot(); setTemplateSession(null); setPendingMultiLineSubmit(null); setDismissedSlashText(extractSlashShortcutContext(exp) !== null ? exp : null); setText(exp); scheduleFocusCaret(exp.length) }}
-                onClear={() => { setTemplateSession(null); setPendingMultiLineSubmit(null); setDismissedSlashText(null); setText(''); scheduleFocusCaret(0) }}
+                onSlotChange={draft.changeSlot} onSubmit={() => void executeDispatch(true)}
+                onEditAsText={() => draft.edit(text, { caret: text.length, dismissSlash: true })}
+                onClear={() => draft.edit('', { caret: 0 })}
               />
             </div>
           ) : null}
@@ -528,8 +330,8 @@ export function SendBox(props: SendBoxProps): ReactNode {
                   portalled align="start" side="top" sideOffset={8} className="term-sendbox-add-popover"
                   onCloseAutoFocus={(e) => {
                     if (addMenuOpenRef.current || skipAddMenuCloseFocusRef.current) { skipAddMenuCloseFocusRef.current = false; e.preventDefault(); return }
-                    if (latestRef.current.templateSession !== null) { e.preventDefault(); templateHandleRef.current?.focusFirstSlot(); return }
-                    if (textareaRef.current && !disabled) { e.preventDefault(); textareaRef.current.focus() }
+                    if (templateHandleRef.current) { e.preventDefault(); templateHandleRef.current.focusFirstSlot(); return }
+                    restoreTextareaFocus(e)
                   }}
                 >
                   {terminalId ? <DropdownMenuItem icon="at-sign" data-testid="terminal-sendbox-mention-trigger" onSelect={handleTriggerAtMention}>{t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}</DropdownMenuItem> : null}
@@ -543,7 +345,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
                           {sendBoxSnippets.map((kb) => {
                             const snippetText = extractKeybindingSendBoxText(kb), parsed = parsePromptTemplate(snippetText)
                             return (
-                              <DropdownMenuItem key={kb.id} icon={parsed.hasSlots ? 'sliders' : resolveShortcutIcon(kb.icon)} trailing={parsed.hasSlots ? <Badge tone="neutral">{parsed.slots.length}</Badge> : undefined} data-testid={`terminal-sendbox-snippet-${kb.id}`} onSelect={() => { if (applySendBoxSnippetText(snippetText)) skipAddMenuCloseFocusRef.current = true }}>
+                              <DropdownMenuItem key={kb.id} icon={parsed.hasSlots ? 'sliders' : resolveShortcutIcon(kb.icon)} trailing={parsed.hasSlots ? <Badge tone="neutral">{parsed.slots.length}</Badge> : undefined} data-testid={`terminal-sendbox-snippet-${kb.id}`} onSelect={() => { if (draft.applySnippet(snippetText)) skipAddMenuCloseFocusRef.current = true }}>
                                 {kb.label}
                               </DropdownMenuItem>
                             )
@@ -556,7 +358,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
                     <>
                       {terminalId || onUploadAttachments || sendBoxSnippets.length > 0 ? <DropdownMenuSeparator /> : null}
                       {canSaveDraftAsSnippet ? (
-                        <DropdownMenuItem icon="bookmark-plus" data-testid="terminal-sendbox-save-snippet" onSelect={() => { skipAddMenuCloseFocusRef.current = true; onSaveDraftAsMacro?.(latestRef.current.templateSession ? latestRef.current.templateSession.template : draftTextForSave, processContext.effectiveProcess) }}>
+                        <DropdownMenuItem icon="bookmark-plus" data-testid="terminal-sendbox-save-snippet" onSelect={() => { skipAddMenuCloseFocusRef.current = true; onSaveDraftAsMacro?.(templateSession?.template ?? text, processContext.effectiveProcess) }}>
                           {t(TERMINAL_INPUT_COPY.sendBoxSaveAsSnippet)}
                         </DropdownMenuItem>
                       ) : null}
@@ -579,9 +381,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
               <textarea
                 ref={textareaRef} rows={1} value={text} disabled={disabled && hasActiveMods}
                 onChange={handleChange} onKeyDown={handleKeyDown} onPaste={handlePaste} onFocus={onFocus}
-                onBeforeInput={(e: FormEvent<HTMLTextAreaElement>) => { const ie = e.nativeEvent as InputEvent; processBeforeInput(ie.inputType, ie.data, () => e.preventDefault()) }}
-                onCompositionStart={() => { composingRef.current = true }}
-                onCompositionEnd={() => { composingRef.current = false; lastCompEndRef.current = Date.now() }}
+                {...input.handlers}
                 autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} enterKeyHint="send"
                 aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
                 placeholder={disabled && hasActiveMods ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled) : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)}
@@ -596,7 +396,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
               disabled={dispatchDisabled} pending={sending} preventFocusOnPress onAction={() => void executeDispatch(true)}
               testId="terminal-sendbox-split-send" mainTestId="terminal-sendbox-send" mainClassName="term-sendbox-split-main"
               triggerTestId="terminal-sendbox-send-menu" menuTestId="terminal-sendbox-send-dropdown" menuClassName="term-sendbox-split-menu"
-              onCloseAutoFocus={(e) => { if (textareaRef.current && !disabled) { e.preventDefault(); textareaRef.current.focus() } }}
+              onCloseAutoFocus={restoreTextareaFocus}
             >
               <DropdownMenuItem icon="arrow-up" description={t(TERMINAL_INPUT_COPY.sendBoxSendDesc)} shortcut={<Kbd size="sm" desktopOnly>Enter</Kbd>} data-testid="terminal-sendbox-menu-send" onSelect={() => void executeDispatch(true)}>{t(TERMINAL_INPUT_COPY.sendBoxSend)}</DropdownMenuItem>
               <DropdownMenuItem icon="corner-down-right" description={t(TERMINAL_INPUT_COPY.sendBoxInsertDesc)} data-testid="terminal-sendbox-menu-insert" onSelect={() => void executeDispatch(false)}>{t(TERMINAL_INPUT_COPY.sendBoxInsert)}</DropdownMenuItem>
