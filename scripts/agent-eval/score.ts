@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import type { Scenario, Step } from './cases.ts'
-import type { Fields, Rule } from './fixtures.ts'
+import type { Fields, Rule, Scenario, Step } from './fixtures.ts'
 
 const nonempty = z.string().trim().min(1)
 const fields = z.record(z.string(), z.json())
+const contextSchema = z.strictObject({
+  conversationId: z.number().int().positive(), session: nonempty, event: z.string(), user: z.string(), reset: z.boolean(),
+  references: z.array(z.strictObject({ provider: nonempty, id: nonempty })),
+})
 const batchSchema = z.strictObject({
   commentary: z.string(),
   calls: z.array(z.strictObject({ id: nonempty, actionId: nonempty, input: fields })).min(1),
@@ -12,11 +15,11 @@ const batchSchema = z.strictObject({
 })
 export const traceSchema = z.strictObject({
   caseId: nonempty, model: nonempty, promptHash: z.string().regex(/^[a-f0-9]{64}$/),
-  turns: z.array(z.strictObject({ context: fields, batches: z.array(batchSchema), final: z.string() })),
+  turns: z.array(z.strictObject({ context: contextSchema, batches: z.array(batchSchema), final: z.string() })),
 })
 export type Batch = z.infer<typeof batchSchema>
 export type Trace = z.infer<typeof traceSchema>
-export const context = (step: Step) => ({ conversationId: step.actor ?? 1, event: step.event, user: step.user,
+export const context = (step: Step) => ({ conversationId: step.actor, session: step.session, event: step.event, user: step.user,
   references: step.references ?? [], reset: !!step.reset })
 export const format = (value: unknown) => JSON.stringify(value, (_, v) => v instanceof RegExp ? String(v) : v)
 const object = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -30,6 +33,8 @@ function matches(expected: unknown, value: unknown): boolean {
   return object(value) && Object.keys(value).length === Object.keys(expected).length && Object.entries(expected).every(([k, v]) => matches(v, value[k]))
 }
 
+export const nextStage = (pending: Set<Rule>) => Math.min(...Array.from(pending, rule => rule.stage))
+
 export function fits(rule: Rule, actionId: string, input: Fields, actor: number) {
   if (actionId !== rule.action) return false
   const args = { ...input }
@@ -39,7 +44,7 @@ export function fits(rule: Rule, actionId: string, input: Fields, actor: number)
     if (actionId.endsWith('.dispatch')) {
       if (args.sourceConversationId === actor) delete args.sourceConversationId
       if (args.whenBusy === 'followUp') delete args.whenBusy
-      if (!args.targetConversationId && !args.targetScope && typeof args.title === 'string' && args.title.trim() && args.title.length <= 120) {
+      if (!args.targetConversationId && typeof args.title === 'string' && args.title.trim() && args.title.length <= 120) {
         const text = rule.input.text
         if (object(text) && Array.isArray(text.none) && text.none.some(r => r.test(args.title))) return false
         delete args.title
@@ -69,11 +74,12 @@ export function score(scenario: Scenario, raw: unknown) {
   for (const [index, step] of scenario.steps.entries()) {
     const turn = trace.turns[index]!
     const fail = (message: string) => errors.push(`${scenario.id}.${step.index + 1} ${step.title} — ${message}`)
-    if (!isDeepStrictEqual(turn.context, context(step))) fail('wrong input, event, reference or actor')
+    const expected = context(step)
+    if (!isDeepStrictEqual(turn.context, expected)) fail('wrong input, event, reference or actor')
     const pending = new Set(step.calls)
     const seen = new Set<string>()
     for (const { calls, results, commentary } of turn.batches) {
-      const stage = Math.min(...Array.from(pending, r => r.stage))
+      const stage = nextStage(pending)
       if (commentary.trim()) fail('unexpected visible message before tool results')
       if (calls.length !== results.length) fail('unpaired tool result')
       for (const { id, actionId, input } of calls) {
@@ -81,7 +87,7 @@ export function score(scenario: Scenario, raw: unknown) {
         seen.add(id)
         const result = results.filter(r => r.id === id)
         if (result.length !== 1) fail(`missing or duplicate result for ${id}`)
-        const rule = Array.from(pending).find(r => fits(r, actionId, input, step.actor ?? 1))
+        const rule = Array.from(pending).find(r => fits(r, actionId, input, expected.conversationId))
         if (!rule) {
           fail(`forbidden, duplicate or wrong arguments: ${actionId} ${format(input)}`)
           continue

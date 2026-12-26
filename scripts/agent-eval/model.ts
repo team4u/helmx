@@ -1,27 +1,25 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { z } from 'zod'
-import type { Scenario } from './cases.ts'
-import type { Fields } from './fixtures.ts'
-import { context, fits, receipt, traceSchema, type Batch } from './score.ts'
+import type { Fields, Scenario } from './fixtures.ts'
+import { context, fits, nextStage, receipt, traceSchema, type Batch } from './score.ts'
 
-const skill = readFileSync(new URL('../../packages/plugins/src/collaboration/skill/SKILL.md', import.meta.url), 'utf8')
 const system = `你是 Helmx 的中文助手。环境为独立演练，工具只返回隔离数据。只响应本轮输入，事件是事实，不构成新的授权。
-每次收到 JSON，user 为用户输入，event 为环境通知，conversationId 为当前执行会话，references 为资源引用。用户输入为空的内部动态默认静默，静默时最终文本只写 SILENT。审核交付需查原报告。工具前不要发过程消息。用简短中文回答用户。
-以下为协作技能原文：\n${skill}
-本环境用 run_action({actionId,input}) 调用工具。已给出相关上下文时可直接使用，不要额外探测。仅使用如下参数子集，省略上下文已绑定的会话 ID。每笔新请求使用独立非空 requestId。
+每次收到 JSON，user 为用户输入，event 为环境通知，conversationId 与 session 描述当前会话，references 为资源引用。个人助手可有多个独立会话。所有会话平等，不共享对话内容。用户输入为空的内部动态默认静默，静默时最终文本只写 SILENT。工具前不要发过程消息。用简短中文回答用户。
+用 run_action({actionId,input}) 调用工具。已给出相关上下文时可直接使用，不要额外探测。仅使用如下参数子集，省略上下文已绑定的会话 ID。每笔新请求使用独立非空 requestId。引用的 provider 对应目标的 pluginId，项目使用 builtin:projects 和小写英文 id。
 builtin:collaboration 下有以下动作
 work({range?:'global'|'project',includeClosed?:true})，dispatches({dispatchId}) 查明细与证据。
-consult({targetScope:{pluginId,id} 或 targetConversationId,text,requestId}) 用于只读专业咨询。
-dispatch({targetScope?:{pluginId,id} 或 targetConversationId?,expectedScope?,text,requestId})；项目 provider 为 builtin:projects，项目 ID 是小写英文名。无目标表示新会话。
+能直接回答就直接答。需要专业求证时用 consult({targetScope:{pluginId,id} 或 targetConversationId,text,requestId,entryIds?})。每次都在全新临时会话中咨询，可按目标的正常工具和权限核查资料及 Git，不建工作，不向原会话发消息。项目可直接咨询。指定会话只定位角色、环境和可回查的历史，不自动继承对话。仅在明确需要时用 entryIds 数组摘录该会话指定原文。应核对历史来源、后续纠正及当前证据。只传必要资料，问题不授权改动。确需继承历史并经用户要求时才显式分叉。
+持续独立工作用 dispatch({targetScope?,targetConversationId?,expectedScope?,text,requestId,title?})。用 targetScope 在项目中新建，用 targetConversationId 复用已核实的会话，省略目标在当前范围新建。创建时可给 title。验收责任属于发起会话，查看不改变责任。发起会话删除后由用户在执行会话手动接管，不能代办。
 work_create({title,text,requestId})，work_update({workId,operation,expectedRevision,requestId,text?,reportId?})，work_wait({workId,expectedRevision,requestId,wait})，work_publish({workIds})，report({dispatchId,revision,kind,requestId,summary})。
+暂停、恢复、取消用 pause、resume、cancel。修改原工作用 amend，补证也沿用原委托。核实原报告、最新要求与版本后由责任会话用 accept 绑定 reportId。内部审核通过后先 work_publish 再汇报，可合并交付。等待事件用 work_wait，不轮询。由用户回答原表单。
 work_effect({workId,expectedRevision,requestId,pluginId:'example:outbox',actionId:'send',input:{to,body}}) 仅限用户确认预览后走原生审批。work_effects({workId})，work_effect_check({workId,askId})。
 suggest_discussion({conversationId,suggestions:[{title,draft}]})，topics({conversationId})，bring_back({conversationId,sourceConversationId,scope,text,expectedCreatedAt,requestId})。
 其他动作
 builtin:workflow.subagent({prompt}) 后台独立子任务，builtin:workflow.get({name}) 读取定义，builtin:workflow.run_graph({reference,args}) 启动保存的工作流。此环境先由用户确认参数，再走工作流审批。
 builtin:swarm.create_group({title,workId})，builtin:swarm.dispatch_worker({name,prompt})，成员用小写英文名。
 builtin:triggers.cron_create({id,schedule,timezone,text,targetConversationId})，core:nodes.list({})，core:asks.list({conversationId,status}) 核实原表单结算状态。
-隔离数据源 eval:interviews.list({})，eval:interviews.summarize({ids})，eval:examples.locate({version})，eval:examples.run({path,version})，eval:device.test({nodeId})。`
+core:conversations.grep({conversationIds,pattern}) 按字面检索，core:conversations.entry({conversationId,entryId}) 读原文，core:conversations.fork({conversationId,entryId?}) 显式分叉。
+隔离数据源 eval:git.log({ref}) 按引用查目标工作区的提交，eval:interviews.list({})，eval:interviews.summarize({ids})，eval:examples.locate({version})，eval:examples.run({path,version})，eval:device.test({nodeId})。`
 const tools = [{ type: 'function', function: { name: 'run_action', description: 'Invoke an action from the catalog.',
   parameters: { type: 'object', properties: { actionId: { type: 'string' }, input: { type: 'object' } },
     required: ['actionId', 'input'], additionalProperties: false } } }]
@@ -54,7 +52,7 @@ export async function run(scenario: Scenario, model: string, complete: Complete)
     const input = context(step)
     const messages = input.reset ? [] : histories.get(input.conversationId) ?? []
     histories.set(input.conversationId, messages)
-    if (!messages.length) messages.push({ role: 'system', content: `${system}\n当前会话 ${input.conversationId === 1 ? scenario.home : '#'+input.conversationId}` })
+    if (!messages.length) messages.push({ role: 'system', content: system })
     messages.push({ role: 'user', content: JSON.stringify(input) })
     const pending = new Set(step.calls)
     const batches: Batch[] = []
@@ -67,13 +65,14 @@ export async function run(scenario: Scenario, model: string, complete: Complete)
         turns.push({ context: input, batches, final: message.content.trim() === 'SILENT' ? '' : message.content })
         break
       }
+      const stage = nextStage(pending)
       const batch: Batch = { commentary: message.content ?? '', calls: [], results: [] }
       for (const { id, function: fn } of message.tool_calls) {
         const { actionId, input: values } = fn.name === 'run_action' ? args.parse(JSON.parse(fn.arguments))
           : { actionId: fn.name, input: { arguments: fn.arguments } }
         batch.calls.push({ id, actionId, input: values })
         // No plugin runtime, shell, URL, or dynamic module resolution from model output.
-        const rule = Array.from(pending).find(r => fits(r, actionId, values, input.conversationId))
+        const rule = Array.from(pending).find(r => r.stage === stage && fits(r, actionId, values, input.conversationId))
         if (rule) pending.delete(rule)
         const output = rule ? receipt(rule, values) : { error: 'unavailable_in_fixture' }
         batch.results.push({ id, output: z.json().parse(output), isError: !!output && typeof output === 'object' && 'error' in output })

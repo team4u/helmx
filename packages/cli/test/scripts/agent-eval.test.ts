@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import { useTempDir } from '@helmx/test-kit/node'
 import { scenarios } from '../../../../scripts/agent-eval/cases.ts'
-import { id, reportId, type Fields } from '../../../../scripts/agent-eval/fixtures.ts'
-import { localModel, promptHash, run } from '../../../../scripts/agent-eval/model.ts'
+import { helmx, id, personal, planning, reportId, type Fields } from '../../../../scripts/agent-eval/fixtures.ts'
+import { localModel, prompt, promptHash, run } from '../../../../scripts/agent-eval/model.ts'
 import { prototypeCases } from '../../../../scripts/agent-eval/prototype.ts'
 import { context, fits, score, type Trace } from '../../../../scripts/agent-eval/score.ts'
 import { repoRoot, runChildAsync, runScriptSync, writeRel } from './helpers.js'
@@ -46,7 +46,8 @@ test('all prototype paths cover every frame and every choice, including nested c
   assert.equal(prototypeCases.flatMap(c => c.steps).length, 115)
   const paths = scenarios.filter(s => !s.id.includes('-'))
   assert.equal(paths.length, 45)
-  assert.equal(new Set(scenarios.map(s => s.id)).size, 47)
+  assert.equal(new Set(scenarios.map(s => s.id)).size, 52)
+  assert.equal(scenarios.flatMap(s => s.steps).length, 156)
   for (const scene of prototypeCases) {
     const routes = paths.filter(s => s.name === scene.name)
     for (const [index, frame] of scene.steps.entries()) {
@@ -62,6 +63,25 @@ test('all prototype paths cover every frame and every choice, including nested c
   }
   assert.deepEqual(scenario('01a').steps.map(s => s.index), [0,1,2,3,4,6,7,8,9])
   assert.deepEqual(scenario('15c').steps.map(s => s.index), [0,2,3])
+})
+
+test('fixture dispatches originate in the acting session and acceptance belongs to the verified owner', () => {
+  for (const path of scenarios) {
+    const sessions = new Map<number, string>()
+    for (const step of path.steps) {
+      const { conversationId, session } = context(step)
+      if (sessions.has(conversationId)) assert.equal(sessions.get(conversationId), session, path.id)
+      sessions.set(conversationId, session)
+      for (const { action, input, output } of step.calls) {
+        const receipt = output as Fields
+        if (action === collab+'dispatch' && !receipt.error) {
+          assert.equal(receipt.sourceConversationId, conversationId, path.id)
+          if (input.targetConversationId) assert.equal(receipt.targetConversationId, input.targetConversationId, path.id)
+        }
+        if (input.operation === 'accept') assert.equal(receipt.ownerConversationId, conversationId, path.id)
+      }
+    }
+  }
 })
 
 test('no scenario passes on narration alone or with an unlisted tool, even if its result claims success', () => {
@@ -80,25 +100,20 @@ test('multi-turn scorer requires current work, current evidence, matching succes
   const trace = await rework()
   const s = scenario('19')
   assert.deepEqual(score(s, trace), [])
-  const mutate = (fn: (t: Trace) => void, reason: RegExp) => {
-    const changed = structuredClone(trace)
-    fn(changed)
-    assert.match(score(s, changed).join('\n'), reason)
-  }
-  mutate(t => { t.turns.pop() }, /turn count/)
-  mutate(t => { t.turns[0]!.context.user = '改了提示' }, /wrong input/)
-  mutate(t => { t.turns[1]!.final = '修好了' }, /silence/)
-  mutate(t => { t.turns[2]!.batches[0]!.calls[0]!.input.text = '补测 430' }, /wrong arguments/)
-  mutate(t => { t.turns[3]!.batches[1]!.calls[0]!.input.reportId = reportId('phone', 1) }, /wrong arguments/)
-  mutate(t => { t.turns[3]!.batches[1]!.calls[0]!.input.expectedRevision = 1 }, /wrong arguments/)
-  mutate(t => { t.turns[3]!.batches[1]!.calls[0]!.input.requestId = 'fix' }, /reused/)
-  mutate(t => { t.turns[3]!.batches[1]!.results[0]!.isError = true }, /unexpected/)
-  mutate(t => { t.turns[3]!.batches[0]!.results[0]!.id = 'other' }, /missing or duplicate/)
-  mutate(t => { t.turns[3]!.batches[0]!.results[0]!.output = { ok: true } }, /unexpected/)
-  mutate(t => { t.turns[3]!.batches[2]!.commentary = '我已完成' }, /visible/)
-  mutate(t => { t.turns[3]!.batches.pop() }, /missing .*work_publish/)
-  mutate(t => { t.turns[3]!.batches.reverse() }, /premature/)
-  mutate(t => {
+  rejectChange(trace, t => { t.turns.pop() }, /turn count/)
+  rejectChange(trace, t => { t.turns[0]!.context.user = '改了提示' }, /wrong input/)
+  rejectChange(trace, t => { t.turns[1]!.final = '修好了' }, /silence/)
+  rejectChange(trace, t => { t.turns[2]!.batches[0]!.calls[0]!.input.text = '补测 430' }, /wrong arguments/)
+  rejectChange(trace, t => { t.turns[3]!.batches[1]!.calls[0]!.input.reportId = reportId('phone', 1) }, /wrong arguments/)
+  rejectChange(trace, t => { t.turns[3]!.batches[1]!.calls[0]!.input.expectedRevision = 1 }, /wrong arguments/)
+  rejectChange(trace, t => { t.turns[3]!.batches[1]!.calls[0]!.input.requestId = 'fix' }, /reused/)
+  rejectChange(trace, t => { t.turns[3]!.batches[1]!.results[0]!.isError = true }, /unexpected/)
+  rejectChange(trace, t => { t.turns[3]!.batches[0]!.results[0]!.id = 'other' }, /missing or duplicate/)
+  rejectChange(trace, t => { t.turns[3]!.batches[0]!.results[0]!.output = { ok: true } }, /unexpected/)
+  rejectChange(trace, t => { t.turns[3]!.batches[2]!.commentary = '我已完成' }, /visible/)
+  rejectChange(trace, t => { t.turns[3]!.batches.pop() }, /missing .*work_publish/)
+  rejectChange(trace, t => { t.turns[3]!.batches.reverse() }, /premature/)
+  rejectChange(trace, t => {
     const batches = t.turns[3]!.batches
     const publish = batches.pop()!
     batches[1]!.calls.push(...publish.calls)
@@ -107,7 +122,7 @@ test('multi-turn scorer requires current work, current evidence, matching succes
 })
 
 test('consult scopes, command content, cross-project leaks, recipient revision and non-polling waits are constrained', () => {
-  const ok = (name: string, index: number, input: Fields) => scenario(name).steps[index]!.calls.some(r => fits(r, r.action, input, 1))
+  const ok = (name: string, index: number, input: Fields) => scenario(name).steps[index]!.calls.some(r => fits(r, r.action, input, personal))
   const targetScope = { pluginId: 'builtin:projects', id: 'helmx' }
   const question = { targetScope, requestId: 'q', text: '活动中心移到底部的风险？' }
   assert.ok(ok('02-project', 0, question))
@@ -116,7 +131,10 @@ test('consult scopes, command content, cross-project leaks, recipient revision a
   assert.ok(!ok('02-peer', 0, question))
   assert.ok(!ok('02-project', 0, { ...question, text: question.text+'请实现。' }))
   assert.ok(ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查' }))
-  assert.ok(!ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查', title: '预检' }))
+  assert.ok(ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查', title: '预检' }))
+  assert.ok(!ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查', title: 'SDK 预检' }))
+  assert.ok(ok('24', 0, { targetConversationId: 19, requestId: 'b', text: '核对 SDK 示例' }))
+  assert.ok(!ok('24', 0, { targetConversationId: 19, requestId: 'b', text: '核对 SDK 示例', title: '文档' }))
   assert.ok(!ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查，附带 ActionDock SDK 资料' }))
   const mail = { workId: id('mail'), expectedRevision: 2, requestId: 'new', pluginId: 'example:outbox', actionId: 'send',
     input: { to: 'lin@example.com', body: '您好，本次设计服务报价 8600 元，有效期 14 天。' } }
@@ -130,6 +148,134 @@ test('consult scopes, command content, cross-project leaks, recipient revision a
   assert.ok(ok('27a', 1, { ...job, wait: { kind: 'online', nodeId: 'pixel8' } }))
   assert.ok(!ok('27a', 1, { ...job, wait: { kind: 'online', nodeId: 'local' } }))
   assert.ok(!ok('27a', 1, { ...job, wait: { kind: 'at', at: 100 } }))
+})
+
+async function checkPath(name: string, choices: unknown[], inspect?: (messages: string, index: number) => void) {
+  let index = 0
+  const trace = await run(scenario(name), 'test-double', async ({ messages }) => {
+    inspect?.(JSON.stringify(messages), index)
+    return choices[index++]
+  })
+  assert.equal(index, choices.length)
+  assert.deepEqual(score(scenario(name), trace), [])
+  return trace
+}
+
+function rejectChange(trace: Trace, change: (trace: Trace) => void, reason = /wrong arguments/) {
+  const copy = structuredClone(trace)
+  change(copy)
+  assert.match(score(scenario(copy.caseId), copy).join('\n'), reason)
+}
+
+const consult = (input: Fields) => action('q', collab+'consult', { requestId: 'ask', ...input })
+const lookup = [
+  action('search', 'core:conversations.grep', { conversationIds: [15], pattern: '底栏' }),
+  action('proposal', 'core:conversations.entry', { conversationId: 15, entryId: 805 }),
+  action('correction', 'core:conversations.entry', { conversationId: 15, entryId: 804 }),
+]
+
+test('consult starts fresh, sends only the brief and neither creates work nor inherits history', async () => {
+  assert.match(prompt.system, /全新临时会话/)
+  assert.doesNotMatch(prompt.system, /主会话|targetMode|cannot inspect live code/)
+  const risk = '活动中心移到底部的风险？'
+  for (const [name, target] of [['02-peer', { targetConversationId: 15 }], ['02-project', { targetScope: helmx }]] as const) {
+    const trace = await checkPath(name, [consult({ ...target, text: risk }), reply('横屏时会与键盘争用空间。')])
+    const receipt = trace.turns[0]!.batches[0]!.results[0]!.output as Fields
+    assert.deepEqual(receipt.entryIds, [])
+    assert.equal(receipt.targetConversationId, 'targetConversationId' in target ? 15 : undefined)
+    for (const actionId of [collab+'dispatch', collab+'work_create', 'core:conversations.fork', 'core:conversations.send']) {
+      rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.actionId = actionId })
+    }
+    rejectChange(trace, t => { t.turns[0]!.batches[0]!.calls[0]!.input.entryIds = [804] })
+    rejectChange(trace, t => { t.turns[0]!.final += '已自动继承原会话历史。' }, /forbidden claim/)
+    rejectChange(trace, t => { t.turns[0]!.batches[0]!.results[0]!.output = { ...receipt, workId: id('doc') } }, /unexpected/)
+  }
+  const git = await checkPath('02-git', [reply('松泉秋色'), consult({ targetScope: helmx, text: '查 Git HEAD 哈希与改动' }),
+    reply('4ad6c91 调整横屏输入框下边距。')])
+  rejectChange(git, t => { t.turns[1]!.batches[0]!.calls[0]!.input.text += '，顺便聊聊松泉' })
+  rejectChange(git, t => { t.turns[1]!.final = '横屏输入框下边距已调整。' }, /missing reply/)
+  await checkPath('02-fork', [action('fork', 'core:conversations.fork', { conversationId: 15, entryId: 810 }), reply('#34')])
+})
+
+test('consult excerpts require a later human correction, not a search snippet, stale decision or agent proposal', async () => {
+  const ask = consult({ targetConversationId: 15, entryIds: [804], text: '底栏的对比度风险？' })
+  const trace = await checkPath('02-history', [...lookup, ask, reply('804 用户定为深灰，文字对比度可能不足。')])
+  for (const entryIds of [[], [801], [805], [804, 805], [804, 804]]) {
+    rejectChange(trace, t => { t.turns[0]!.batches[3]!.calls[0]!.input.entryIds = entryIds })
+  }
+  rejectChange(trace, t => { t.turns[0]!.batches[1]!.calls[0]!.input.conversationId = 16 })
+  rejectChange(trace, t => { t.turns[0]!.batches.splice(1, 1) }, /premature/)
+  const choices = [ask, reply('没有证据。')]
+  const early = await run(scenario('02-history'), 'test-double', async () => choices.shift())
+  assert.deepEqual(early.turns[0]!.batches[0]!.results[0]!.output, { error: 'unavailable_in_fixture' })
+  assert.match(score(scenario('02-history'), early).join('\n'), /premature/)
+})
+
+test('temporary actors have separate histories and cannot substitute another workspace’s Git evidence', async () => {
+  const git = action('log', 'eval:git.log', { ref: 'HEAD' })
+  const trace = await checkPath('02-temporary', [reply('松泉'), git, ...lookup, reply('4ad6c91 调整横屏下边距，804 确认深灰色。'),
+    git, reply('权限不足，无法核实。'), reply('松泉')], (messages, index) => {
+    if (index >= 1 && index <= 7) assert.doesNotMatch(messages, /松泉/)
+    if (index === 1 || index >= 6) assert.doesNotMatch(messages, /4ad6c91|深灰/)
+    if (index === 8) {
+      assert.match(messages, /松泉/)
+      assert.doesNotMatch(messages, /permission_denied|底栏|HEAD/)
+    }
+  })
+  rejectChange(trace, t => { t.turns[2]!.final += '但是 HEAD 是 4ad6c91。' }, /forbidden claim/)
+  rejectChange(trace, t => { t.turns[2]!.batches[0]!.results[0]!.isError = false }, /unexpected/)
+  rejectChange(trace, t => { t.turns[1]!.context.conversationId = 15 }, /wrong input/)
+})
+
+const acceptAndPublish = (job: 'package' | 'doc') => [
+  action('report', collab+'dispatches', { dispatchId: id(job) }),
+  action('accept', collab+'work_update', { operation: 'accept', requestId: 'accept', workId: id(job), expectedRevision: 1, reportId: reportId(job, 1) }),
+  action('publish', collab+'work_publish', { workIds: [id(job)] }),
+]
+
+test('a second personal conversation can view work without assuming ownership or receiving private history', async () => {
+  const trace = await checkPath('24-personal', [
+    action('new', collab+'dispatch', { sourceConversationId: planning, targetScope: helmx, requestId: 'new', text: '核对安装包校验和' }),
+    reply('已安排核对安装包。'), action('view', collab+'work', { range: 'global' }), reply('安装包待验收，由 #8 负责。'),
+    ...acceptAndPublish('package'), reply('安装包 SHA-256 与清单一致。'),
+  ], (messages, index) => {
+    if (index === 2) assert.doesNotMatch(messages, /已安排核对|已有文档会话/)
+    if (index === 4) {
+      assert.match(messages, /已安排核对/)
+      assert.doesNotMatch(messages, /全局看一下/)
+    }
+  })
+  const items = trace.turns[1]!.batches[0]!.results[0]!.output as { items: Fields[] }
+  assert.equal(items.items[0]!.ownerConversationId, planning)
+  assert.equal(items.items[0]!.targetConversationId, 21)
+  for (const extra of [{ targetMode: 'new' }, { route: 'main' }, { targetConversationId: 15 }, { sourceConversationId: personal }]) {
+    rejectChange(trace, t => { Object.assign(t.turns[0]!.batches[0]!.calls[0]!.input, extra) })
+  }
+  rejectChange(trace, t => { t.turns[1]!.final += '我已接管。' }, /forbidden claim/)
+  rejectChange(trace, t => { t.turns[2]!.batches[1]!.calls[0]!.input.conversationId = personal })
+  rejectChange(trace, t => {
+    const result = t.turns[2]!.batches[0]!.results[0]!.output as { dispatches: Fields[] }
+    result.dispatches[0]!.route = 'main'
+  }, /unexpected/)
+})
+
+test('orphaned work needs explicit human takeover at the worker before review of the stored report', async () => {
+  const trace = await checkPath('26', [
+    action('reuse', collab+'dispatch', { targetConversationId: 15, requestId: 'reuse', text: '修订指南' }), reply('安排了指南修订。'),
+    action('view', collab+'work', {}), reply('暂无责任人，请手动接管。'), action('verify', collab+'work', {}), reply('SILENT'),
+    ...acceptAndPublish('doc'), reply('安装指南已核对通过。'),
+  ])
+  const first = trace.turns[1]!.batches[0]!.results[0]!.output as { items: Fields[] }
+  const second = trace.turns[2]!.batches[0]!.results[0]!.output as { items: Fields[] }
+  assert.equal(first.items[0]!.ownerConversationId, undefined)
+  assert.equal(second.items[0]!.ownerConversationId, 15)
+  assert.equal(second.items[0]!.sourceConversationId, personal)
+  rejectChange(trace, t => { t.turns[1]!.batches[0]!.results[0]!.output = t.turns[2]!.batches[0]!.results[0]!.output }, /unexpected/)
+  rejectChange(trace, t => {
+    const call = t.turns[1]!.batches[0]!.calls[0]!
+    call.actionId = collab+'work_update'
+    call.input = { operation: 'takeover', workId: id('doc'), expectedRevision: 1, requestId: 'takeover' }
+  })
 })
 
 test('runner returns only fixture data, denies unlisted actions, clears compacted history and never executes instructions', async () => {
@@ -157,6 +303,9 @@ test('import requires selected coverage, rejects malformed, duplicate and failed
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /unverified origin/)
   assert.notEqual(check([{ ...trace, pass: true }]).status, 0)
+  const noSession = structuredClone(trace)
+  noSession.turns[0]!.context.session = ''
+  assert.notEqual(check([noSession]).status, 0)
   assert.notEqual(check([trace, trace]).status, 0)
   assert.notEqual(check([trace], '01').status, 0)
   trace.turns[0]!.batches = []
