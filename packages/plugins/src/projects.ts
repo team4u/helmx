@@ -6,6 +6,7 @@ import { registerProjectQueries } from './projects/activity.js'
 import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
+import { registerProjectReferences } from './projects/references.js'
 import { createProjectStore } from './projects/store.js'
 
 export { PROJECTS_PLUGIN_ID }
@@ -26,6 +27,7 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       registerProjectQueries(ctx, store)
       registerProjectArtifacts(ctx, store)
+      registerProjectReferences(ctx, store)
       registerProjectContext(ctx, store)
 
       ctx.ui.sidebarItem({
