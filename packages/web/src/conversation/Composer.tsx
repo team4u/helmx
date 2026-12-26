@@ -76,6 +76,7 @@ export interface ComposerProps {
   prefill: ComposerPrefill | null
   onEditingEntryIdChange?: (entryId: number | null) => void
   onSendingChange?: (sending: boolean) => void
+  independent?: boolean
   onSubmitted?: () => void
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
@@ -97,6 +98,7 @@ export const Composer = memo(function Composer({
   prefill,
   onEditingEntryIdChange,
   onSendingChange,
+  independent,
   onSubmitted,
   onNewThread,
   isSplit = false,
@@ -152,6 +154,7 @@ export const Composer = memo(function Composer({
       conversation,
       prefill,
       onSendingChange,
+      independent,
       onSubmitted,
       onNewThread,
       textareaRef,

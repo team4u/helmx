@@ -97,9 +97,10 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     stream.goLive()
 
     const updated: UiPreferences = {
-      assistantConversationId: 12,
+      assistantConversationId: (await rt.conversations.createConversation({ title: 'Personal' })).id,
       sidebarViews: { pinnedOverrides: { '@acme/desk/board': true, 'builtin:workflow/library': false }, pinnedOrder: ['@acme/desk/board', 'builtin:terminal/main'] },
     }
+    assert.equal((await apiCall(rt, 'PUT', '/api/preferences/ui', { ...updated, assistantConversationId: 999999 })).status, 404)
     const putRes = await apiCall(rt, 'PUT', '/api/preferences/ui', updated)
     assert.equal(putRes.status, 200)
     assert.deepEqual(putRes.body, updated)

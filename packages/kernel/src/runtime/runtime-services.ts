@@ -9,6 +9,7 @@ import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
+  isConversationArchived,
   isPluginSummaryActive,
   type ConversationInput,
   type ConversationSummary,
@@ -136,7 +137,13 @@ export function assembleRuntimeServices(
   })
   const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({
     config: configSvc, assertWritable, events,
-    assertIndependent: id => runtime.plugins.assertIndependent(id),
+    assertIndependent: id => {
+      const conversation = late.conversations.get().getConversation(id)
+      if (conversation.parentConversationId !== undefined || isConversationArchived(conversation)) {
+        throw new HelmxError('validation_error', 'Choose an active top-level conversation.', 400)
+      }
+      runtime.plugins.assertIndependent(id)
+    },
   }))
   events.redactFn = redact
   init.bindPlatformHost((type, payload) => events.publish(type, payload), assertWritable, (secret) => stashService.addRedaction(secret))

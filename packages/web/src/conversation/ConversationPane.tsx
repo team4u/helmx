@@ -243,7 +243,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
           onRequestEdit={requestEdit} onRequestStarter={requestStarter}
         />
         </KeepAliveBoundary>
-        <Composer onSubmitted={assistantHome || showMap ? () => {
+        <Composer independent={assistantHome} onSubmitted={assistantHome || showMap ? () => {
           const target = externalStore?.getPrimaryTarget()
           if ((assistantHome && target?.kind === 'assistant') || (target?.kind === 'conversation' && target.conversationId === conversationId && target.view === 'map')) {
             openTarget({ kind: 'conversation', conversationId })
