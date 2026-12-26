@@ -9,7 +9,6 @@ import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
-  isPersonalAssistantConversation,
   isPluginSummaryActive,
   type ConversationInput,
   type ConversationSummary,
@@ -135,16 +134,7 @@ export function assembleRuntimeServices(
     persistSeq: (seq) => store.setEventSeq(seq),
     emitDiagnostic,
   })
-  const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({
-    config: configSvc, assertWritable, events,
-    assertHomeConversation: id => {
-      const conversation = late.conversations.get().getConversation(id)
-      if (!isPersonalAssistantConversation(conversation)) {
-        throw new HelmxError('validation_error', 'Choose an active personal assistant conversation outside any group.', 400)
-      }
-      runtime.plugins.assertIndependent(id)
-    },
-  }))
+  const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({ config: configSvc, assertWritable, events }))
   events.redactFn = redact
   init.bindPlatformHost((type, payload) => events.publish(type, payload), assertWritable, (secret) => stashService.addRedaction(secret))
 

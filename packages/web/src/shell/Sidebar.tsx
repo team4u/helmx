@@ -31,9 +31,7 @@ import {
   type OverlayLayer,
 } from '@helmx/ui'
 import { DEFAULT_PROFILE_ID } from '@helmx/protocol/browser'
-import { AssistantHistoryButton } from '../assistant/AssistantPicker.js'
-import { startNewTopic } from './contextual-new-topic.js'
-import { assistantHomeConversationId } from '../assistant/personal.js'
+import { recentAssistantId } from '../assistant/personal.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -449,7 +447,7 @@ export function Sidebar({
   const isQuickEntrySpace = !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
-  const assistantId = useHelmxSelector(assistantHomeConversationId)
+  const assistantId = useHelmxSelector(recentAssistantId)
   const assistant = useConversationSummary(assistantId)
   const assistantActive = primaryTarget.kind === 'assistant' || (primaryTarget.kind === 'conversation' && primaryTarget.conversationId === assistantId)
     || (!assistantId && primaryTarget.kind === 'agent' && !primaryTarget.draftScope && primaryTarget.profileId === DEFAULT_PROFILE_ID)
@@ -619,16 +617,13 @@ export function Sidebar({
           </div>
         </div>
         {contextSpace === 'conversations' && <div className="assistant-nav">
-          <Button size="sm" variant="ghost" icon="orbit" aria-current={assistantActive ? 'page' : undefined} title={assistant ? `${assistant.title} · #${assistant.id}` : undefined}
+          <Button size="sm" variant="ghost" icon="orbit" aria-current={assistantActive ? 'page' : undefined} title={assistant ? `#${assistant.id} ${assistant.title}`.trim() : undefined}
             onClick={() => { openTarget({ kind: 'assistant' }, { tabMode: 'pinned' }); handleNavigate?.() }}>
             {t('shell.assistant.title')}
             {assistant && <ConversationStatusLight conv={assistant} showDone={assistant.unread && !viewedConversationIds.has(assistant.id)}
               aggregate={assistantTree && { activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting) }}
               background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
           </Button>
-          <IconButton size="sm" icon="plus" label={t('shell.assistant.new')}
-            onClick={() => void startNewTopic(externalStore, { scope: null, profileId: DEFAULT_PROFILE_ID, panel: 'primary', onNavigate: handleNavigate })} />
-          <AssistantHistoryButton onNavigate={handleNavigate} />
           <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
             onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
           {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}

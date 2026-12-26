@@ -24,7 +24,6 @@ export interface UiPreferencesEventPublisher {
 export interface UiPreferencesStoreOptions {
   readonly config: ConfigStorePort
   readonly assertWritable: () => void
-  readonly assertHomeConversation: (conversationId: number) => void
   readonly events?: UiPreferencesEventPublisher
 }
 
@@ -74,8 +73,6 @@ export class UiPreferencesStore {
       if ('expected' in parsed && !areUiPreferencesEqual(prior, parsed.expected)) {
         throw new HelmxError('ui_preferences_conflict', 'UI preferences changed. Reload the current preferences before editing.', 409, { current: prior })
       }
-      const id = validated.assistantHomeConversationId
-      if (id !== undefined && id !== prior.assistantHomeConversationId) this.options.assertHomeConversation(id)
       const nextConfig = { ...currentConfig }
       if (!areUiPreferencesEqual(validated, createDefaultUiPreferences())) {
         nextConfig['uiPreferences'] = cloneUiPreferences(validated)

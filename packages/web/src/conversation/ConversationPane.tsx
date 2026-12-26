@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
-import { AssistantPicker } from '../assistant/AssistantPicker.js'
 import { canUseAssistant } from '../assistant/personal.js'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { ConversationAttentionHost } from '../overview/ConversationAttentionHost.js'
@@ -67,8 +66,6 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
 
   const conversation = summary ?? detail
   const assistant = useHelmxSelector(state => canUseAssistant(state, conversationId))
-  const [choosing, setChoosing] = useState(false)
-  if (choosing && !assistant) setChoosing(false)
   const threads = useThreadView(conversation, staged, !!isSplit)
   const showMap = threads.view === 'map'
   const isWorking = conversation?.status === 'working'
@@ -127,7 +124,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
   }, [conversationId])
   useEffect(() => {
     if (staged) return
-    setChoosing(false); setMoreOpen(false); outline.onOpenChange(false); setConfirmAction(null); setRenaming(false)
+    setMoreOpen(false); outline.onOpenChange(false); setConfirmAction(null); setRenaming(false)
   }, [staged])
 
   const requestEdit = useCallback((target: EditRequestTarget): void => {
@@ -218,7 +215,6 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
         {(!isSplit || assistant) && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
       </div>
       <ConversationPaneActions
-        onAssistantHistory={assistant ? () => setChoosing(true) : undefined}
         showOutline={!showMap}
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
@@ -260,7 +256,6 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
           }
         } : undefined} key={`composer-${conversation.id}`} conversation={conversation} prefill={prefill} onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onNewThread={startNewThread} isSplit={isSplit} staged={staged} />
       </ConversationVisibilityContext.Provider>
-      {assistant && choosing && <AssistantPicker isSplit={isSplit} close={() => setChoosing(false)} />}
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />
     </div>
   )

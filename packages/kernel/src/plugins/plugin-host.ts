@@ -486,7 +486,7 @@ export class PluginHost {
     return scopeId === null ? actual === undefined : actual === scopeId;
   }
 
-  assertIndependent(conversationId: number): void {
+  private assertIndependent(conversationId: number): void {
     const blocked = () => new HelmxError('input_blocked', `Conversation #${conversationId} belongs to a group. Choose an independent conversation.`, 409);
     if (this.hasGroupMembership(conversationId)) throw blocked();
     for (const [pluginId, state] of this.plugins) {

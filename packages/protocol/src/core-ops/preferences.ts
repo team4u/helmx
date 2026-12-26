@@ -16,7 +16,7 @@ export const PREFERENCE_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('preferences.ui_update', {
-    description: 'Replace UI preferences including sidebarViews and the optional My assistant navigation default assistantHomeConversationId (active human-owned top-level @assistant outside any group). Supply the last ui_get snapshot as expected to reject a stale edit.',
+    description: 'Replace pinned sidebar views and their order. Supply the last ui_get snapshot as expected to reject a stale edit.',
     inputSchema: REQUEST_SCHEMAS.uiPreferencesPut,
     http: { bodySchema: REQUEST_SCHEMAS.uiPreferencesPut, methodNotAllowed: true },
     cli: {

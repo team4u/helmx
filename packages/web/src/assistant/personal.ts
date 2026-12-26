@@ -31,7 +31,7 @@ export async function assertAssistantTarget(store: HelmxExternalStore | null, id
   }
 }
 
-export const assistantRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
+const assistantRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
 
 // Do not scan the entire history on composer, navigation or other unrelated store updates.
 const recentByCatalog = new WeakMap<ConversationSummary[], { groups: ReadonlyMap<number, unknown>[]; recent?: ConversationSummary }>()
@@ -51,15 +51,11 @@ function mostRecent(conversations: ConversationSummary[], groups: ReadonlyMap<nu
 export function assistantTarget(state: HelmxZustandState) {
   const groups = state.auth.sseConnected && memberships(state)
   if (!groups) return { kind: 'assistant' } as const
-  const preferred = state.prefs.uiPreferences.assistantHomeConversationId
-  if (preferred && isPersonalAssistantConversation(state.summaryById.get(preferred)) && groups.every(group => !group.has(preferred))) {
-    return { kind: 'conversation', conversationId: preferred } as const
-  }
   const recent = mostRecent(state.live.conversations, groups)
   return recent ? { kind: 'conversation', conversationId: recent.id } as const : agentStandbyTarget(DEFAULT_PROFILE_ID)
 }
 
-export function assistantHomeConversationId(state: HelmxZustandState) {
+export function recentAssistantId(state: HelmxZustandState) {
   const target = assistantTarget(state)
   return target.kind === 'conversation' ? target.conversationId : undefined
 }

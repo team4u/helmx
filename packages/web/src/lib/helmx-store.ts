@@ -138,7 +138,6 @@ export class HelmxExternalStore {
   private uiPrefsInFlight = false
   private uiPrefsPendingNext: UiPreferences | null = null
   private uiPrefsEpoch = 0
-  private assistantRevision = 0
   private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
 
@@ -199,7 +198,6 @@ export class HelmxExternalStore {
       setLocalePreference: this.setLocalePreference,
       setQuietNotify: this.setQuietNotify,
       updateSidebarViewsPreference: this.updateSidebarViewsPreference,
-      setAssistantHomeConversation: this.setAssistantHomeConversation,
       resetSidebarViewsPreference: this.resetSidebarViewsPreference,
       checkAuth: this.checkAuth,
       onAuthenticated: this.onAuthenticated,
@@ -465,7 +463,6 @@ export class HelmxExternalStore {
   }
 
   private commitUiPreferences(uiPreferences: UiPreferences): void {
-    if (this.getPrefsSlice().uiPreferences.assistantHomeConversationId !== uiPreferences.assistantHomeConversationId) this.assistantRevision++
     saveCachedUiPreferences(this.uiState, uiPreferences)
     this.patchPrefs({ uiPreferences })
   }
@@ -478,18 +475,7 @@ export class HelmxExternalStore {
   }
 
   updateSidebarViewsPreference = (sidebarViews: SidebarViewsPreference): void => {
-    this.saveUiPreferences({ ...this.getPrefsSlice().uiPreferences, sidebarViews })
-  }
-
-  getAssistantRevision = () => this.assistantRevision
-
-  setAssistantHomeConversation = (id: number | undefined): void => {
-    const { sidebarViews } = this.getPrefsSlice().uiPreferences
-    this.saveUiPreferences({ sidebarViews, ...(id !== undefined && { assistantHomeConversationId: id }) })
-  }
-
-  private saveUiPreferences(prefs: UiPreferences): void {
-    const nextPrefs = cloneUiPreferences(prefs)
+    const nextPrefs = cloneUiPreferences({ sidebarViews })
     this.commitUiPreferences(nextPrefs)
     this.uiPrefsPendingNext = nextPrefs
     if (!this.uiPrefsInFlight) void this.drainUiPreferencesQueue()
@@ -621,7 +607,6 @@ export class HelmxExternalStore {
     this.askDrafts.clear()
     this.cancelInFlightAuthCheck()
     this.uiPrefsEpoch += 1
-    this.assistantRevision++
     this.uiPrefsInFlight = false
     this.uiPrefsPendingNext = null
     this.serverUiPreferences = createDefaultUiPreferences()

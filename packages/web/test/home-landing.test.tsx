@@ -90,14 +90,14 @@ test.each([
   } finally { restore() }
 })
 
-test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('设置默认助手后从 %s 恢复真实会话和分屏，不增加历史', async (hash) => {
+test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('从 %s 打开最近更新的独立助手会话及分屏，不增加历史', async (hash) => {
   const snapshot = snapshotOf([makeConversation(1), makeConversation(2, { updatedAt: 99 })])
-  onTestFinished(stubHomeFetch({ snapshotPayload: { ...snapshot, uiPreferences: { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, assistantHomeConversationId: 1 } } }))
+  onTestFinished(stubHomeFetch({ snapshotPayload: snapshot }))
   resetEmptyHash()
   window.history.replaceState(null, '', hash)
   const history = window.history.length
   await withProbeApp(async app => {
-    const expected = hash === '#/' ? '#/c/1' : hash.replace('assistant', hash.startsWith('#/overview') ? 'c%2F1' : 'c/1')
+    const expected = hash === '#/' ? '#/c/2' : hash.replace('assistant', hash.startsWith('#/overview') ? 'c%2F2' : 'c/2')
     await app.waitFor(allReady)
     await app.waitFor(() => window.location.hash === expected)
     assert.equal(window.history.length, history)

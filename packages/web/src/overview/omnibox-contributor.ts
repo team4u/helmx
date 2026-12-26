@@ -2,14 +2,14 @@ import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
 import { defineOmniboxContributor, omniboxPageItem, omniboxSurfaceSpec } from '../omnibox/center-items.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 
-function buildOverviewPageItems({ t, assistantHomeConversationId }: OmniboxDomainBuildContext): OmniboxItem[] {
+function buildOverviewPageItems({ t, recentAssistantId }: OmniboxDomainBuildContext): OmniboxItem[] {
   const title = t('modals.palette.cmd.openOverview')
   const crumb = t('shell.overview.title')
   return [
     omniboxPageItem({
       id: 'builtin:open-assistant', surface: 'assistant', kind: 'page', title: t('shell.assistant.title'), icon: 'orbit',
       search: { primary: [t('shell.assistant.title'), 'My assistant', '我的助手'], aliases: ['个人助手', '首页', 'home', 'assistant'] },
-      target: assistantHomeConversationId ? { kind: 'conversation', conversationId: assistantHomeConversationId } : { kind: 'assistant' },
+      target: recentAssistantId ? { kind: 'conversation', conversationId: recentAssistantId } : { kind: 'assistant' },
     }),
     omniboxPageItem({
       id: 'builtin:open-overview', surface: 'overview', kind: 'page', title, icon: 'activity', emptyStateVisible: true,

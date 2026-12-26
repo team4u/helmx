@@ -59,6 +59,7 @@ export interface OverviewCard {
   backgroundSummary: string
   activeDescendantCount: number
   targetConversationId: number
+  directOpen?: true
   profileLabel: string
   summaryText: string
   automated: boolean
@@ -322,38 +323,45 @@ export function overviewDescendantMatchesQuery(descendant: OverviewDescendant, q
 
 type SearchCard = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText' | 'descendants'>>
 
-export function overviewCardMatchesQuery(card: SearchCard, needle: string, directories?: readonly ConversationDirectory[]): boolean {
-  if (!needle) return true
-  if (directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(card.root.id), needle))) return true
+export function overviewMatchId(card: SearchCard, filters: Partial<OverviewCardFilter>, needle: string): number | undefined {
+  const { root } = card
+  if ((filters.profileId && root.profileId !== filters.profileId) ||
+      (filters.nodeId && overviewNodeKey(root) !== filters.nodeId) ||
+      (filters.project && overviewProjectKey(root) !== filters.project)) return
+  if (!needle) return root.id
+  const id = /^#?\d+$/.test(needle) ? Number(needle.replace(/^#/, '')) : undefined
+  if (id !== undefined && (root.id === id || card.descendants?.some(d => d.conv.id === id))) return id
   if (
-    card.root.title.toLowerCase().includes(needle) ||
+    filters.directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(root.id), needle)) ||
+    root.title.toLowerCase().includes(needle) ||
     card.profileLabel.toLowerCase().includes(needle) ||
-    overviewNodeKey(card.root).toLowerCase().includes(needle) ||
-    overviewProjectKey(card.root).toLowerCase().includes(needle) ||
+    overviewNodeKey(root).toLowerCase().includes(needle) ||
+    overviewProjectKey(root).toLowerCase().includes(needle) ||
     card.summaryText?.toLowerCase().includes(needle) ||
-    (card.root.status === 'working' && card.root.doing?.toLowerCase().includes(needle) === true)
-  ) return true
-  const idNeedle = needle.startsWith('#') ? needle.slice(1) : needle
-  if (/^\d+$/.test(idNeedle)) {
-    const wanted = Number(idNeedle)
-    return card.root.id === wanted || !!card.descendants?.some((d) => d.conv.id === wanted)
-  }
-  return !!card.descendants?.some((d) => overviewDescendantMatchesQuery(d, needle))
+    (root.status === 'working' && root.doing?.toLowerCase().includes(needle) === true)
+  ) return root.id
+  if (id === undefined) return card.descendants?.find(d => overviewDescendantMatchesQuery(d, needle))?.conv.id
 }
 
-export function matchesOverviewFilters(card: SearchCard, filters: Partial<OverviewCardFilter>, needle: string, descendantHits?: ReadonlySet<number>) {
-  const { root } = card
-  return (!filters.profileId || root.profileId === filters.profileId) &&
-    (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
-    (!filters.project || overviewProjectKey(root) === filters.project) &&
-    (descendantHits?.has(root.id) || overviewCardMatchesQuery(card, needle, filters.directories))
+// Search opens the matching conversation. Unfiltered triage still follows pending approvals and errors.
+function matchedCard(card: OverviewCard, filters: Partial<OverviewCardFilter>, needle: string): OverviewCard | undefined {
+  const id = overviewMatchId(card, filters, needle)
+  if (id === undefined) return
+  if (!needle && !filters.profileId) return card
+  if (id === card.root.id && !card.hasWaiting && !card.hasError) return card
+  return { ...card, targetConversationId: id, directOpen: true }
 }
 
 export function filterOverviewCards(cards: readonly OverviewCard[], f: OverviewCardFilter) {
   const needle = f.query?.trim().toLowerCase() ?? ''
-  return cards.filter(c => (f.bucket === 'all' || c.bucket === f.bucket) &&
-    (f.source !== 'human' || !c.automated) && (f.source !== 'automated' || c.automated) &&
-    matchesOverviewFilters(c, f, needle))
+  const matches: OverviewCard[] = []
+  for (const card of cards) {
+    if ((f.bucket !== 'all' && card.bucket !== f.bucket) ||
+      (f.source === 'human' && card.automated) || (f.source === 'automated' && !card.automated)) continue
+    const match = matchedCard(card, f, needle)
+    if (match) matches.push(match)
+  }
+  return matches
 }
 
 export function overviewBucketCounts(
@@ -400,20 +408,31 @@ export function overviewProjectOptions(cards: ReadonlyArray<OverviewOptionCard>)
   return Array.from(projectLabels(cards.map(c => overviewProjectKey(c.root))), ([id, label]) => ({ id, label }))
 }
 
+export function conversationProfileOptions(cards: readonly OverviewOptionCard[]) {
+  const profiles = new Map<string, string>()
+  for (const { root, profileLabel } of cards) profiles.set(root.profileId, profileLabel || root.profileId)
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const label of profiles.values()) {
+    if (names.has(label)) duplicates.add(label)
+    names.add(label)
+  }
+  return Array.from(profiles, ([id, label]) => ({ id, label: duplicates.has(label) ? `${label} · @${id}` : label }))
+}
+
 /** 全部已知卡片（含归档）决定筛选选项。未指定的目录参与计数，但不会成为下拉项。 */
 export function overviewFilterOptions(cards: readonly OverviewOptionCard[], automatedCount = 0, source: OverviewSourceFilter = 'human') {
-  const profiles = new Map<string, string>()
+  const profileOptions = conversationProfileOptions(cards)
   const nodes = new Set<string>()
   const projects = new Set<string>()
-  for (const { root, profileLabel } of cards) {
-    if (!profiles.has(root.profileId)) profiles.set(root.profileId, profileLabel)
+  for (const { root } of cards) {
     nodes.add(overviewNodeKey(root))
     projects.add(overviewProjectKey(root))
   }
   return {
-    profileOptions: Array.from(profiles, ([id, label]) => ({ id, label })),
+    profileOptions,
     nodeOptions: [...nodes], projectLabelByKey: projectLabels(projects),
-    available: { project: projects.size > 1, profile: profiles.size > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
+    available: { project: projects.size > 1, profile: profileOptions.length > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
   }
 }
 
@@ -581,12 +600,13 @@ export function buildSidebarGroupedWorkingSet(input: {
   tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
+  profileId?: string
   query?: string
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
-  const { directories, cards, retainedIds, t } = input
+  const { cards, retainedIds, t } = input
   const needle = input.query?.trim().toLowerCase() ?? ''
-  const searchActive = needle !== ''
+  const searchActive = needle !== '' || !!input.profileId
   let totalRootCount = 0
   const groups: SidebarWorkingSetGroup[] = []
   const pinned: OverviewCard[] = []
@@ -594,9 +614,10 @@ export function buildSidebarGroupedWorkingSet(input: {
   for (const card of cards) {
     if (card.automated) continue
     totalRootCount++
-    if (searchActive && !overviewCardMatchesQuery(card, needle, directories)) continue
-    if (card.root.pinned) pinned.push(card)
-    else unpinned.push(card)
+    const match = searchActive ? matchedCard(card, input, needle) : card
+    if (!match) continue
+    if (card.root.pinned) pinned.push(match)
+    else unpinned.push(match)
   }
   if (pinned.length) {
     pinned.sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || sidebarRecency(a, b))
@@ -653,5 +674,7 @@ export function resolveSidebarOverviewDescendants(input: {
   return { visible, hiddenCount: Math.max(0, ranked.length - visible.length), hasCollapsibleQuiet: ranked.length > 0 }
 }
 
-export const resolveSidebarOverviewPrimaryTarget = (card: OverviewCard, visibleDescendants: ReadonlyArray<OverviewDescendant>): number =>
-  card.targetConversationId !== card.root.id && visibleDescendants.some((d) => d.conv.id === card.targetConversationId) ? card.root.id : card.targetConversationId
+export function resolveSidebarOverviewPrimaryTarget(card: OverviewCard, visibleDescendants: ReadonlyArray<OverviewDescendant>): number {
+  if (card.directOpen || card.targetConversationId === card.root.id) return card.targetConversationId
+  return visibleDescendants.some(d => d.conv.id === card.targetConversationId) ? card.root.id : card.targetConversationId
+}

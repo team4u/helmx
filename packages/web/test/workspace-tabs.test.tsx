@@ -1327,6 +1327,22 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.dispose()
   })
 
+  test('a conversation created in another window cannot replace the draft or inherit its workbench', () => {
+    const store = chatStore([1])
+    store.actions.openTarget(agentT('assistant'))
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    updateStandbyDraft(key, { text: 'private draft' })
+    store.actions.openRightConversation(1)
+    store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConv(2)] }))
+    store.actions.openTarget('assistant', { tabMode: 'pinned' })
+    assert.deepEqual(store.getPrimaryTarget(), convT(2))
+    assert.ok(tabKeys(store).includes('agent:assistant'))
+    assert.equal(store.getRightStage().tabs.length, 0)
+    store.actions.activateWorkspaceTab('agent:assistant')
+    assert.equal(getStandbyDraft(key).text, 'private draft')
+    assert.deepEqual(store.getRightTarget(), convT(1))
+  })
+
   test('async standby commit before SSE & live hollow background ring on WorkspaceTabBar + RightStageShell', async () => {
     const commitStore = chatStore([1])
     commitStore.actions.pinWorkspaceTab('c/1')

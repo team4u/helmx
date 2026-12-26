@@ -431,7 +431,7 @@ export function createStoreNavActions(
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
         const home = defaultSpaceTarget('conversations', input)
-        if (home || store.getPrefsSlice().uiPreferences.assistantHomeConversationId) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
+        if (home) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
         return
       }
       store.pendingHistoryMode = 'replace'

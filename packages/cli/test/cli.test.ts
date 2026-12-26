@@ -13,21 +13,22 @@ import {
   openOfflineCli,
 } from './helpers/cli-harness.js'
 
-test('personal assistant preference uses the same document as sidebar preferences', async t => {
+test('sidebar edits use the current preferences as the expected snapshot', async t => {
   const sidebarViews = { pinnedOrder: ['builtin:notes/library'], pinnedOverrides: {} }
   const { json, fail } = await openMockHubCli(t, {
-    'GET /api/preferences/ui': () => ({ body: { assistantHomeConversationId: 5, sidebarViews } }),
+    'GET /api/preferences/ui': () => ({ body: { sidebarViews } }),
     'PUT /api/preferences/ui': raw => {
       const { expected, ...body } = raw as Record<string, unknown>
-      assert.deepEqual(expected, { assistantHomeConversationId: 5, sidebarViews })
+      assert.deepEqual(expected, { sidebarViews })
       return { body }
     },
   })
   const command = ['preferences', 'ui']
-  assert.deepEqual(await json([...command, '--assistant-home', '17']), { assistantHomeConversationId: 17, sidebarViews })
-  assert.deepEqual(await json([...command, '--assistant-home', 'none']), { sidebarViews })
-  assert.deepEqual(await json([...command, '--reset']), { assistantHomeConversationId: 5, sidebarViews: { pinnedOrder: [], pinnedOverrides: {} } })
-  await fail([...command, '--assistant-home', '0'], 'invalid_flag_value')
+  assert.deepEqual(await json([...command, '--pin', 'builtin:terminal/main']), { sidebarViews: {
+    pinnedOrder: ['builtin:notes/library', 'builtin:terminal/main'], pinnedOverrides: { 'builtin:terminal/main': true },
+  } })
+  assert.deepEqual(await json([...command, '--reset']), { sidebarViews: { pinnedOrder: [], pinnedOverrides: {} } })
+  await fail([...command, '--pin', 'builtin:terminal/main', '--reset'], 'invalid_flag_value')
 })
 
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
