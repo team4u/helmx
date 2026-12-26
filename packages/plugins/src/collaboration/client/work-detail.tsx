@@ -1,9 +1,9 @@
-import { PluginQueryState, PluginSlot, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, PluginSlot, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, EmptyState, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
-import { deliveryLabel, reportSummary, useText } from './model.ts'
+import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
 import { requestStatus, type Request } from './topic-model.ts'
-import { currentReport, matchesWork, phaseStatus, workMeta, type Report } from './work-model.ts'
+import { currentReport, matchesWork, phaseStatus, workMeta, workParticipants, type Report } from './work-model.ts'
 import { WorkActions } from './work-actions.tsx'
 
 type Navigation = { jump: (route: string) => void; close: () => void }
@@ -57,10 +57,19 @@ export function WorkInfo({ task, work, receiptId, ...props }: Pick<DetailProps, 
   const t = useText()
   const report = currentReport(task, work)
   const status = work ? phaseStatus(work.phase, t) : requestStatus(task, undefined, t)
+  const ownerId = task.ownerConversationId
+  const owner = useRootSummary(ownerId, summary => summary)
+  const ownerIssue = !ownerId ? undefined : !owner ? t('Owner unavailable', '负责人会话不可用')
+    : isConversationArchived(owner) ? t('Owner archived', '负责人会话已归档') : undefined
+  // Receipt headings name only the recorded recipient. The current owner may be different.
+  const ownerTitle = receiptId ? undefined : owner?.title
+  const current = !receiptId || receiptId === report?.reportId
   return <Stack direction="horizontal" align="center" wrap gap="sm">
     <Badge tone={status.tone}>{status.label}</Badge>
-    <span className="text-muted tabular-nums">{workMeta(work ?? task, t)}</span>
-    <WorkActions {...props} item={work ?? task} report={!receiptId || receiptId === report?.reportId ? report : undefined} />
+    <span className="text-muted tabular-nums">{workMeta(work ?? task, t, ownerTitle)}</span>
+    {ownerIssue && <Badge tone="warn">{ownerIssue}</Badge>}
+    <WorkActions {...props} item={work ?? task} report={current ? report : undefined} detail={current ? task : undefined} ownerIssue={ownerIssue} />
+    <div className="text-muted tabular-nums w-full">{workParticipants(task, t)}</div>
   </Stack>
 }
 

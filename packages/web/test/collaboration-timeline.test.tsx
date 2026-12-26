@@ -655,3 +655,22 @@ test('work commands and wake messages resolve local work by ID, ignoring untrust
     assert.deepEqual(h.logs.submissions, [])
   })
 })
+
+test('a verified handoff receipt can reach an independent owner while the worker stays in its project', async () => {
+  const h = fixture()
+  const scope = { pluginId: 'test:scope', id: 'alpha' }
+  await h.group(scope, [1, 2])
+  const receipt = { ...result, scope, recipientConversationId: 3 }
+  h.state.task = { ...dispatch, scope, status: 'result', ownerConversationId: 3, reports: [receipt] }
+  const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${receipt.reportId}`, origin: 'agent', meta: { ...receipt, renderer: 'collaboration:report' } } }
+  await h.withMount(<Message entry={entry} conversationId={3} />, async ({ container }) => {
+    assert.match((await openMessage(container)).textContent!, /Passed on tablet.*负责人 #3/)
+    await h.group(scope, [1])
+    assert.doesNotMatch(dialog().textContent!, /Passed on tablet|打开会话/)
+  })
+  await h.group(scope, [1, 2])
+  await h.withMount(<Detail {...props} conversationId={2} toolName="collaboration_report" presentationMeta={receipt} />, async ({ container }) => {
+    await actClick(buttonByText(container, '打开会话 #3'))
+    assert.deepEqual(h.logs.screens, ['conversation:3'])
+  })
+})

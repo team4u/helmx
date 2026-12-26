@@ -1,3 +1,4 @@
+import { truncateText } from '@helmx/plugin-client'
 import type { WorkPhase, WorkView } from '../work-view.ts'
 import type { Request } from './topic-model.ts'
 import { sameScope, type useText } from './model.ts'
@@ -20,18 +21,25 @@ export function phaseStatus(phase: WorkPhase, t: Text) {
   } as const)[phase]
 }
 
-export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next'] }, t: Text) {
+export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next'] }, t: Text, ownerTitle?: string) {
   const { revision, ownerConversationId: owner, targetConversationId: worker, next } = work
   const who = next && {
     user: t('Your turn', '等你处理'), event: t('Waiting for event', '等待外部条件'), none: '',
     worker: t(`With worker #${worker}`, `执行方 #${worker} 处理`), owner: t('Owner to act', '等负责人处理'),
   }[next]
-  return [t(`Rev ${revision}`, `第 ${revision} 版`), owner ? t(`Owner #${owner}`, `负责人 #${owner}`) : t('No owner', '暂无负责人'), who].filter(Boolean).join(' · ')
+  const responsible = owner ? t(`Owner #${owner}`, `负责人 #${owner}`) : t('No owner', '暂无负责人')
+  return [t(`Rev ${revision}`, `第 ${revision} 版`), responsible, ownerTitle && truncateText(ownerTitle, 48), who].filter(Boolean).join(' · ')
+}
+
+export function workParticipants({ sourceConversationId, targetConversationId }: Request, t: Text) {
+  return t(`Requested by #${sourceConversationId} · Worker #${targetConversationId}`, `发起人 #${sourceConversationId} · 执行方 #${targetConversationId}`)
 }
 
 export function matchesWork(task: Request, work: WorkView) {
   return task.dispatchId === work.workId && task.sourceConversationId === work.sourceConversationId
     && task.targetConversationId === work.targetConversationId && task.revision === work.revision
+    // Ownership can change without a new revision.
+    && task.ownerConversationId === work.ownerConversationId
     && sameScope(task.scope, work.scope) && sameScope(task.targetScope, work.targetScope)
 }
 

@@ -1,10 +1,22 @@
-import type { DraftScope } from '@helmx/protocol/browser'
-import { useConversation, usePluginLocale } from '@helmx/plugin-client'
+import { useCallback, useSyncExternalStore } from 'react'
+import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
+import { useConversation, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
 import type { DispatchList, ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function usePeerSummary(id: number | undefined) {
   return useConversation(id, { includeLive: false, includeDetail: false }).summary
+}
+
+// Timeline and work details must not retain conversation history or pending questions.
+export function useRootSummary<T>(id: number | undefined, select: (summary: ConversationSummary) => T) {
+  const host = usePluginClientHost()
+  const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
+  const read = () => {
+    const summary = id ? host.getConversationSummary(id) : undefined
+    return summary && summary.id === id && summary.parentConversationId === undefined ? select(summary) : undefined
+  }
+  return useSyncExternalStore(subscribe, read, read)
 }
 
 export function decodeActionResult(value: unknown): unknown {

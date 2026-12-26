@@ -26,9 +26,10 @@ beforeEach(() => resetHappyDom())
 test('scoped history distinguishes the original sender from the actual recipient, and pins the owner and work revision when closing', async () => {
   const jumps: string[] = []
   let saves = 0
+  let ownerConversationId = 1
   const reports = [{ revision: 1, delivery: 'delivered', recipientConversationId: 3, summary: 'Waiting for input' }]
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
-    onAction: (_, action) => action === 'dispatches' ? { total: 1, dispatches: [{ ...task, scope, reports, status: 'blocked' }] } : { closed: true },
+    onAction: (_, action) => action === 'dispatches' ? { total: 1, dispatches: [{ ...task, ownerConversationId, scope, reports, status: 'blocked' }] } : { closed: true },
   })
   let directory = { byConversation: { 1: scope.id, 2: scope.id } }
   h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? directory : undefined
@@ -48,6 +49,11 @@ test('scoped history distinguishes the original sender from the actual recipient
       { pluginId, actionId: 'close_dispatch', input: { dispatchId: task.dispatchId, conversationId:1, expectedRevision:1 } },
     ])
     assert.equal(saves, 1)
+    await actClick(buttonByText(container, 'Close request'))
+    ownerConversationId = 3
+    await rerender(<History {...props} revision="handoff" />)
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.match(container.textContent!, /Owner #3/)
     directory = { byConversation: { 1: 'other', 2: scope.id } }
     await rerender(<History {...props} revision="2" />)
     assert.match(container.textContent!, /#1.*Conversation unavailable/)
@@ -90,7 +96,7 @@ function historyFixture() {
   const state = { phase: 'review', ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, unavailable: [] as string[] }
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
-    docs: { revision: { revision: 1 } }, onAction: (_, action, input) => {
+    docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, phase, revision, reports } = state
       const work = { ...task, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId,
         reportId, next: 'owner', updatedAt: 40 }
@@ -99,12 +105,13 @@ function historyFixture() {
       if (action === 'dispatches') {
         assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
         return { total: 1, dispatches: [{ ...task, ownerConversationId, revision, phase, reports,
-          changes: [{ revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
+          changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
       }
       assert.equal(action, 'work_update')
       if (state.fail) throw new Error('Lost response')
       if (input.operation === 'accept') state.phase = 'completed'
-      return { ...work, phase: state.phase }
+      if (input.operation === 'takeover') state.ownerConversationId = Number(input.conversationId)
+      return { ...work, phase: state.phase, ownerConversationId: state.ownerConversationId }
     } })
   const writes = () => h.logs.actions.filter(a => a.actionId === 'work_update').map(a => a.input)
   const open = async () => {
@@ -130,6 +137,7 @@ test('history pages all work, loads one record, keeps old evidence and accepts o
     assert.ok(requestId)
     assert.deepEqual(write, { workId: task.dispatchId, conversationId: 1, operation: 'accept', expectedRevision: 2, reportId })
     assert.match(dialog().textContent!, /Completed/)
+    assert.doesNotMatch(dialog().textContent!, /Hand off|Assign owner/)
     assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
     await actClick(buttonByText(dialog(), /Evidence #3/))
     assert.deepEqual(h.logs.screens, ['conversation:3?entry=25'])
@@ -165,11 +173,10 @@ test('the worker amends this work once, reusing the request ID on retry and inva
 })
 
 for (const [operation, label, viewer, phase] of [
-  ['pause', 'Pause', 2, 'active'], ['resume', 'Resume', 2, 'paused'], ['cancel', 'Cancel work', 1, 'active'], ['takeover', 'Take ownership', 2, 'blocked'],
+  ['pause', 'Pause', 2, 'active'], ['resume', 'Resume', 2, 'paused'], ['cancel', 'Cancel work', 1, 'active'],
 ] as const) test(`${operation} confirms the work ID and revision in the acting conversation`, async () => {
   const h = historyFixture()
   h.state.phase = phase
-  if (operation === 'takeover') h.state.ownerConversationId = undefined
   await h.withMount(h.view(viewer), async () => {
     await h.open()
     await choose(label)
@@ -207,5 +214,113 @@ test('a confirmation cannot accept an older revision after a second device updat
     assert.match(dialog().textContent!, /Rev 3.*Earlier rev 2/)
     assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
     assert.deepEqual(h.writes(), [])
+  })
+})
+
+async function reviewHandoff(label: string, name: RegExp) {
+  await actClick(buttonByText(dialog(), label))
+  assert.ok(buttonByText(dialog(), 'Review handoff').disabled)
+  await actClick(getByRole(dialog(), 'combobox', { name: 'New owner' }))
+  const list = getByRole(document.body, 'listbox')
+  const choices = list.textContent!
+  await actClick(getByRole(list, 'option', { name }))
+  assert.ok(!document.querySelector('[role="alertdialog"]'))
+  await actClick(buttonByText(dialog(), 'Review handoff'))
+  return choices
+}
+
+test('handoff explicitly targets an independent assistant, preserves the original request and pins the current owner on retries', async () => {
+  const h = historyFixture()
+  h.setConversationSummary(makeConversation(3, { profileId: 'personal', title: 'Planning' }))
+  h.setConversationSummary(makeConversation(4, { profileId: 'personal', title: 'Planning' }))
+  h.setConversationSummary(makeConversation(5, { ownedBy: 'helmx' }))
+  h.setConversationSummary(makeConversation(6, { tags: ['helmx:archived'] }))
+  h.setConversationSummary(makeConversation(7, { parentConversationId: 3 }))
+  h.setConversationSummary(makeConversation(8))
+  h.publishDoc('scope-directory', { pluginId: scope.pluginId, doc: 'directory' })
+  h.publishDoc('directory', { groups: [{ id: 'alpha', label: 'Design' }, { id: 'old', archived: true }],
+    byConversation: { 1: 'alpha', 2: 'alpha', 8: 'old' } }, scope.pluginId)
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    const choices = await reviewHandoff('Hand off', /#4 · Planning/)
+    assert.match(choices, /#2.*Design/)
+    assert.match(choices, /#3.*personal.*#4.*personal/)
+    assert.doesNotMatch(choices, /#[15678]/)
+    assert.match(confirm().textContent!, /#4 · Planning · personal · Independent.*Owner #1.*Requested by #1 · Worker #2/)
+    assert.match(confirm().textContent!, /Original request.*Review design.*Include tablet.*Rechecked on tablet.*Evidence #3.*25.*audit.*run-42/)
+    await actClick(buttonByText(confirm(), 'Cancel'))
+    assert.deepEqual(h.writes(), [])
+    h.state.fail = true
+    await actClick(buttonByText(dialog(), 'Review handoff'))
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.match(dialog().textContent!, /Lost response/)
+    h.state.fail = false
+    await actClick(buttonByText(dialog(), 'Review handoff'))
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.equal(h.writes().length, 2)
+    assert.deepEqual(h.writes()[1], h.writes()[0])
+    const { requestId, ...write } = h.writes()[0]!
+    assert.ok(requestId)
+    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 4, operation: 'takeover', expectedOwnerConversationId: 1, expectedRevision: 2 })
+    assert.match(dialog().textContent!, /Owner #4 · Planning.*Requested by #1 · Worker #2/)
+    assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+for (const owner of [undefined, 1]) test(`the worker can assign an interrupted job with ${owner ? 'an archived' : 'no'} owner to another conversation`, async () => {
+  const h = historyFixture()
+  h.state.ownerConversationId = owner
+  h.state.phase = 'uncertain'
+  if (owner) h.setConversationSummary(makeConversation(owner, { tags: ['helmx:archived'] }))
+  else h.setConversationSummary(undefined, 1)
+  await h.withMount(h.view(2), async () => {
+    await h.open()
+    assert.match(dialog().textContent!, owner ? /Owner #1.*Owner archived/ : /No owner/)
+    await reviewHandoff('Assign owner', /#3 ·/)
+    assert.match(confirm().textContent!, /Needs verification.*Verify the last operation before retrying/)
+    assert.deepEqual(h.writes(), [])
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    const { requestId, ...write } = h.writes()[0]!
+    assert.ok(requestId)
+    assert.deepEqual(write, { workId: task.dispatchId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, conversationId: 3 })
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('an archived destination or concurrent owner change invalidates a handoff even at the same revision', async () => {
+  const h = historyFixture()
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    await reviewHandoff('Hand off', /#3 ·/)
+    await h.updateConversation(makeConversation(3, { tags: ['helmx:archived'] }))
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.ok(buttonByText(dialog(), 'Review handoff').disabled)
+    await actClick(buttonByText(dialog(), 'Cancel'))
+    await reviewHandoff('Hand off', /#2 ·/)
+    h.state.ownerConversationId = 2
+    await act(async () => h.publishDoc('revision', { revision: 2 }))
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.match(dialog().textContent!, /Rev 2.*Owner #2/)
+    assert.deepEqual(h.writes(), [])
+  })
+})
+
+test('a second explicit handoff after ownership returns to the sender is a new request at the same revision', async () => {
+  const h = historyFixture()
+  h.state.phase = 'paused'
+  h.state.reports = [{ ...current, revision: 1 }]
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    await reviewHandoff('Hand off', /#3 ·/)
+    assert.match(confirm().textContent!, /Paused.*Earlier report · Rev 1.*run-42/)
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.match(dialog().textContent!, /Rev 2 · Owner #3/)
+    h.state.ownerConversationId = 1
+    await act(async () => h.publishDoc('revision', { revision: 2 }))
+    await reviewHandoff('Hand off', /#3 ·/)
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.equal(h.writes().length, 2)
+    assert.notEqual(h.writes()[0]!.requestId, h.writes()[1]!.requestId)
   })
 })

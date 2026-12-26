@@ -33,6 +33,9 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
     : { ...(q.trim() && { q: q.trim() }), limit, offset: page * limit }) }, { revision, enabled: changes.status === 'ready', delay: q && !workId ? 180 : 0 })
   const data = history.data
   const work = data?.items.find(w => w.workId === workId)
+  const peers = new Set(work && [work.sourceConversationId, work.targetConversationId])
+  if (work?.ownerConversationId) peers.add(work.ownerConversationId)
+  peers.delete(conversationId)
   useEffect(() => { if (!workId && page && data && page * limit >= data.total) setPage(0) }, [page, workId, data])
   const title = t('Work history', '工作记录')
   return <ModalDialog open allowFullscreen mobilePreview title={work?.title || title} meta={<MonoId value={`#${conversationId}`} />} onClose={close}>
@@ -45,7 +48,7 @@ export function DispatchDialog({ conversationId, close, onNavigate }: { conversa
       {workId && work && <>
         <WorkLookup work={work} conversationId={conversationId} jump={jump} close={close} ready={history.ready} refresh={history.retry} revision={`${revision}/${work.updatedAt}`} />
         <Stack direction="horizontal" wrap gap="sm">
-          {[...new Set([work.sourceConversationId, work.targetConversationId])].filter(id => id !== conversationId).map(id =>
+          {[...peers].map(id =>
             <PeerLink key={id} id={id} jump={jump} />)}
         </Stack>
       </>}
@@ -100,7 +103,7 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
 }) {
   const t = useText()
   const [offset, setOffset] = useState(0)
-  const [closing, setClosing] = useState<string>()
+  const [closing, setClosing] = useState<Request>()
   const [detail, select] = useState<string>()
   const limit = 10
   const history = usePluginQuery<DispatchList>('dispatches', { scope, targetConversationId: conversationId, limit, offset }, { revision })
@@ -112,7 +115,9 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
   const title = t('Requests', '委托记录')
   const close = t('Close request', '结束委托')
   const more = offset + limit < history.data.total
-  const selected = history.data.dispatches.find(d => d.dispatchId === closing && canClose(d))
+  const selected = closing && history.data.dispatches.find(d => d.dispatchId === closing.dispatchId && canClose(d)
+    && d.revision === closing.revision && d.ownerConversationId === closing.ownerConversationId)
+  if (closing && !selected) setClosing(undefined)
   const opened = history.data.dispatches.find(d => d.dispatchId === detail)
   if (opened) return <ScreenSection title={t('Work details', '工作详情')} rule>
     <Stack gap="md">
@@ -124,12 +129,14 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
     {action.error && <Callout tone="err">{action.error}</Callout>}
     <List density="compact" label={title}>
       {history.data.dispatches.map(task => <RequestRow key={task.dispatchId} task={task} jump={jump} show={() => select(task.dispatchId)}
-        inScope={members?.[task.sourceConversationId] === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task.dispatchId)} />)}
+        inScope={members?.[task.sourceConversationId] === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task)} />)}
     </List>
     <DispatchPager page={offset / limit} more={more} previous={() => setOffset(offset - limit)} next={() => setOffset(offset + limit)} />
     {selected && <ConfirmDialog open danger pending={!history.ready} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}
       description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
-      onConfirm={() => { void action.run('close_dispatch', { dispatchId: selected.dispatchId, conversationId: selected.ownerConversationId, expectedRevision: selected.revision }, { conversationId: selected.ownerConversationId }); setClosing(undefined) }} />}
+      onConfirm={() => { void action.run('close_dispatch', { dispatchId: selected.dispatchId, conversationId: selected.ownerConversationId, expectedRevision: selected.revision }, { conversationId: selected.ownerConversationId }); setClosing(undefined) }}>
+      {workMeta(selected, t)}
+    </ConfirmDialog>}
   </ScreenSection>
 }
 

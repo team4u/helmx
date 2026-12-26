@@ -48,7 +48,7 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
   return result
 }
 
-/** The current project owner can differ from the original sender. Never substitute a new source. */
+/** A handoff can assign an owner outside the original project. The worker stays in its project. */
 export function workBranches(items: WorkView[], outgoing: Branch<Request>[], current: ConversationSummary, members: Membership | undefined,
   get: (id: number) => ConversationSummary | undefined) {
   const details = new Map(outgoing.map(b => [b.relation.dispatchId, b]))
@@ -57,7 +57,8 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
     if (current.id !== source && current.id !== target && current.id !== owner) continue
     if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id)
-      || members.directory.byConversation[current.id] !== scope.id || members.directory.byConversation[target] !== scope.id)) continue
+      || members.directory.byConversation[target] !== scope.id
+      || (current.id === source && members.directory.byConversation[source] !== scope.id))) continue
     const project = destination(work.targetScope, target, members)
     if (work.targetScope && !project) continue
     const detail = details.get(work.workId)

@@ -10,7 +10,7 @@ import { useAttentionTarget } from './use-attention-target.ts'
 import { Changes, Evidence, WorkInfo, WorkLookup } from './work-detail.tsx'
 import { currentReport, phaseStatus, type WorkPage } from './work-model.ts'
 import { monitorsRequest } from './topic-model.ts'
-import { decodeActionResult, deliveryLabel, questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
+import { decodeActionResult, deliveryLabel, questionLabel, reportSummary, useConversationLink, useRootSummary, useText } from './model.ts'
 
 const record = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
 
@@ -84,15 +84,8 @@ function UnavailableDetail({ title, issue }: { title: string; issue?: Issue }) {
     : <ToolDetailSection title={title} actions={retry}><ToolDetailText text={summary} /></ToolDetailSection>
 }
 
-// useConversation also retains detail and pending questions even with includeDetail=false.
 function useRootTitle(id?: number) {
-  const host = usePluginClientHost()
-  const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
-  const read = () => {
-    const summary = id ? host.getConversationSummary(id) : undefined
-    return summary && summary.id === id && summary.parentConversationId === undefined ? summary.title : undefined
-  }
-  return useSyncExternalStore(subscribe, read, read)
+  return useRootSummary(id, summary => summary.title)
 }
 
 function WorkEvent({ conversationId, workId, title, close }: { conversationId: number; workId: unknown; title: string; close: () => void }) {
@@ -170,7 +163,7 @@ function verify(row: RecordProps, tasks: Task[], refresh: () => void, directory?
   const { scope, targetConversationId } = task
   const members = directory?.byConversation
   if (scope && (!directory?.groups.some(g => g.id === scope.id) || members?.[targetConversationId] !== scope.id
-    || members[row.conversationId] !== scope.id)) return
+    || (row.conversationId === task.sourceConversationId && members[row.conversationId] !== scope.id))) return
   const receipt = row.report ? task.reports.find(r => r.reportId === row.meta.reportId && matches(task, r)
     && (!row.incoming || (r.delivery === 'delivered' && r.recipientConversationId === row.conversationId))) : undefined
   if (row.report && !receipt) return
@@ -240,7 +233,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const worker = useRootTitle(target)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? recipient : target
-  const other = useRootTitle(peer !== target && peer && (!task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
+  const other = useRootTitle(peer !== target && peer && (peer !== source || !task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
   if (worker === undefined) return <Unavailable row={row} />
   const destination = peer === target ? worker : other
   const name = destination || (peer ? t(`Conversation #${peer}`, `会话 #${peer}`) : worker) || row.title
