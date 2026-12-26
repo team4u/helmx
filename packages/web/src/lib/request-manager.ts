@@ -18,6 +18,7 @@ interface ArtifactRead { dirty: boolean; watermark?: ArtifactsSyncWatermark }
 
 export class StoreRequestManager {
   sessionEpoch = 0
+  private resetting = false
   private readonly pending = new Map<string, PendingRequest>()
   private readonly failedDocs = new Map<string, number>()
   failedDocRetryCooldownMs = FAILED_DOC_RETRY_COOLDOWN_MS
@@ -61,7 +62,8 @@ export class StoreRequestManager {
     if (id !== undefined && !this.loadingDetailIds.has(id)) this.onDetailLoadCleared?.(id)
   }
 
-  beginAssetRefresh(): AbortController {
+  beginAssetRefresh(): AbortController | undefined {
+    if (this.resetting) return
     const previous = this.assetsController
     const current = this.assetsController = new AbortController()
     previous?.abort()
@@ -87,6 +89,7 @@ export class StoreRequestManager {
   }
 
   runControlled<T>({ key, onStart, onError, exec }: ControlledRequestOptions<T>): Promise<T | undefined> {
+    if (this.resetting) return Promise.resolve(undefined)
     const existing = this.inFlight(key)
     if (existing) return existing as Promise<T | undefined>
     const request: PendingRequest = { controller: new AbortController() }
@@ -120,19 +123,27 @@ export class StoreRequestManager {
     return task
   }
 
-  resetOnSnapshot(): void {
-    this.sessionEpoch++
-    for (const key of [...this.pending.keys()]) this.abortRequestKey(key)
-    this.failedDocs.clear()
-    this.artifactsInFlight.clear()
-  }
+  resetOnSnapshot(): void { this.reset('snapshot') }
+  resetOnLogout(): void { this.reset('logout') }
 
-  resetOnLogout(): void {
-    this.resetOnSnapshot()
-    this.assetsController?.abort()
-    this.assetsController = undefined
-    this.artifactsWatermarks.clear()
-    this.prevVisibleConversationIds.clear()
+  private reset(scope: 'snapshot' | 'logout'): void {
+    // Abort listeners run synchronously. A retry here would belong to the outgoing session.
+    const outer = this.resetting
+    this.resetting = true
+    this.sessionEpoch++
+    try {
+      for (const key of [...this.pending.keys()]) this.abortRequestKey(key)
+      if (scope === 'logout') {
+        this.assetsController?.abort()
+        this.assetsController = undefined
+        this.artifactsWatermarks.clear()
+        this.prevVisibleConversationIds.clear()
+      }
+      this.failedDocs.clear()
+      this.artifactsInFlight.clear()
+    } finally {
+      this.resetting = outer
+    }
   }
 
   dispose(): void {

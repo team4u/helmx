@@ -80,6 +80,50 @@ test('request ownership survives synchronous failure, re-entry and a late releas
   assert.equal(await released, undefined)
 })
 
+test.each(['logout', 'snapshot', 'dispose'])('%s rejects synchronous retries from abort listeners', async reset => {
+  const store = makeTestStore({ conversations: [conv] })
+  const gate = deferred()
+  const load = () => store.actions.loadConversationDetail(conv.id, true)
+  const retries: ReturnType<typeof load>[] = []
+  let calls = 0
+  await withFetchStub(async (_url, init) => {
+    calls++
+    init?.signal?.addEventListener('abort', () => { retries.push(load()) }, { once: true })
+    await gate.promise
+    return jsonOk({ ...conv, entries: [] })
+  }, async () => {
+    const first = load()
+    if (reset === 'logout') { store.prepareLogoutHistoryReset(); store.finishLogoutStateReset() }
+    else if (reset === 'snapshot') store.requests.resetOnSnapshot()
+    else store.dispose()
+    const pending = store.requests.loadingDetailIds.has(conv.id)
+    gate.resolve()
+    await Promise.all([first, ...retries])
+    assert.equal(retries.length, 1)
+    assert.equal(store.getConversationDetail(conv.id), undefined)
+    assert.equal(pending, false)
+    assert.equal(calls, 1)
+    if (reset === 'snapshot') assert.equal((await load())?.id, conv.id)
+  }, 'test-token')
+})
+
+test('logout blocks retries started by the catalog cancellation callback', () => {
+  const requests = new StoreRequestManager()
+  const original = requests.beginAssetRefresh()
+  assert.ok(original)
+  let retried: AbortController | undefined
+  let started = false
+  original.signal.addEventListener('abort', () => {
+    retried = requests.beginAssetRefresh()
+    void requests.runControlled({ key: 'nodes', exec: async () => { started = true } })
+  })
+  requests.resetOnLogout()
+  assert.ok(original.signal.aborted)
+  assert.ok(!retried || retried.signal.aborted)
+  assert.equal(started, false)
+  assert.ok(requests.beginAssetRefresh())
+})
+
 test('SseParser：分段 CRLF、多 data 行、注释、200 chunk 线性拼接与超 4 MiB 上限抛错', () => {
   const msgs: Array<{ event: string; data: string }> = []
   const parser = new SseParser((m) => msgs.push(m))

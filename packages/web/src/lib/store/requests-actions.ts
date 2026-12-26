@@ -66,6 +66,7 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
 
   const refreshAssets = async (): Promise<void> => {
     const controller = requests.beginAssetRefresh()
+    if (!controller || controller.signal.aborted) return
     const { signal } = controller
 
     const profilesTask = coreRpc.call('profiles.list', undefined, { signal }).then(
