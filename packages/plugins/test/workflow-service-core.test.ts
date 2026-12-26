@@ -8,13 +8,14 @@ import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import { progressOf } from '../src/workflow/runs/run-repository.js'
+import { RunCoordinatorCore } from '../src/workflow/runs/run-coordinator.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
 import { openTestService, runAndWait, makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalWriter, agentJournalKey, readJournal, redactJournalEntry, redactPlainValue, type JournalWriteInput,
 } from '../src/workflow/dsl/index.js'
 import {
-  createMemoryKvStore, createWorkflowEngineHost, RunRepository, WorkflowService,
+  buildEngineHost, createMemoryKvStore, createWorkflowEngineHost, RunRepository, WorkflowService,
   type RunDetail, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 
@@ -422,16 +423,62 @@ describe('agent timeoutMs 并发验证', { concurrent: true }, () => {
     assert.deepEqual([res.execution?.conversationId, custom.guardedAborts, (observedReason as { name?: string })?.name], [9, [9], 'TimeoutError'])
   })
 
+  test('超时先拒绝 spawn，下一轮才报告的子会话只守卫中止一次，不发布执行信息', async (t) => {
+    const reported = deferred()
+    const env = makeEnv(t, (req) => new Promise((_, reject) => {
+      req.signal?.addEventListener('abort', () => {
+        reject(req.signal?.reason)
+        setImmediate(() => {
+          req.onResolved?.({ conversationId: 17, effectiveCwd: '/late' })
+          req.onResolved?.({ conversationId: 17 })
+          reported.resolve()
+        })
+      }, { once: true })
+    }))
+    const run = await env.service.run({ conversationId: 5, script: `${META('late-timeout')}return await agent.withMeta("p", { timeoutMs: 1000, maxAttempts: 2 })` })
+    const result = await env.service.wait(run.id) as { timedOut?: boolean; attempts: number; execution?: unknown }
+    await reported.promise
+    assert.deepEqual([result.timedOut, result.attempts, result.execution], [true, 1, undefined])
+    assert.deepEqual(env.guardedAborts, [17])
+    assert.deepEqual(env.kv.get(run.id)?.childConversationIds ?? [], [])
+    assert.equal(env.service.getRun(run.id).nodes?.[0]?.conversationId, undefined)
+  })
+
+  test('续跑已接管时，旧运行超时后首次报告的会话不能中止或写回', async (t) => {
+    let lateResolution: (() => void) | undefined
+    const env = makeEnv(t, (req) => {
+      if (lateResolution) {
+        req.onResolved?.({ conversationId: 18, effectiveCwd: '/current' })
+        lateResolution()
+        return Promise.resolve('resumed')
+      }
+      lateResolution = () => req.onResolved?.({ conversationId: 18, effectiveCwd: '/stale' })
+      return new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(req.signal?.reason), { once: true }))
+    })
+    const first = await runAndWait(env.service, { conversationId: 5, script: `${META('late-takeover')}return await agent("p", { timeoutMs: 1000 })` })
+    const second = await env.service.run({ resumeFromRunId: first.id })
+    assert.equal(await env.service.wait(second.id), 'resumed')
+    assert.deepEqual(env.guardedAborts, [])
+    assert.deepEqual(env.kv.get(first.id)?.childConversationIds ?? [], [])
+    assert.deepEqual(env.kv.get(second.id)?.childConversationIds, [18])
+  })
+
   test('超时返回前等完自己触发的守卫中止（后续 resume 不撞在途 abort）', async (t) => {
     const abortEntered = deferred(), abortGate = deferred()
+    const lateResolution = deferred<() => void>()
     let attempts = 0, abortDone = false, doneBeforeAttempt2 = false
     const custom = makeEnv(t, (req) => {
       if (++attempts === 1) {
         req.onResolved?.({ conversationId: 12 })
+        lateResolution.resolve(() => req.onResolved?.({ conversationId: 12, effectiveCwd: '/stale' }))
         return new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(new HelmxError('aborted', '回合中止', 409)), { once: true }))
       }
       doneBeforeAttempt2 = abortDone
-      return Promise.resolve('recovered-on-attempt-2')
+      req.onResolved?.({ conversationId: 12, effectiveCwd: '/retry' })
+      return lateResolution.promise.then((report) => {
+        report()
+        return 'recovered-on-attempt-2'
+      })
     }, {
       abortConversationGuarded: async (id) => { custom.guardedAborts.push(id); abortEntered.resolve(); await abortGate.promise; abortDone = true },
     })
@@ -439,8 +486,64 @@ describe('agent timeoutMs 并发验证', { concurrent: true }, () => {
     await abortEntered.promise
     await nextTurn()
     assert.equal(attempts, 1)
+    const report = await lateResolution.promise
+    report()
+    const duringAbort = custom.service.getRun(run.id).nodes?.[0]?.effectiveCwd
     abortGate.resolve()
+    assert.equal(duringAbort, undefined)
     assert.deepEqual([await custom.service.wait(run.id), doneBeforeAttempt2, custom.guardedAborts], ['recovered-on-attempt-2', true, [12]])
+    assert.equal(custom.service.getRun(run.id).nodes?.[0]?.effectiveCwd, '/retry')
+  })
+
+  test('按 executionId 重试刚启动时，旧尝试迟报的会话不能中止或绑定到重试', async (t) => {
+    let reportOldChild: () => void
+    const env = makeEnv(t, (req) => {
+      if (req.resume) {
+        reportOldChild()
+        req.onResolved?.({ executionId: req.resume, conversationId: 19 })
+        return Promise.resolve('retried')
+      }
+      req.onResolved?.({ executionId: 'external' })
+      reportOldChild = () => req.onResolved?.({ executionId: 'external', conversationId: 19, effectiveCwd: '/stale' })
+      return new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(req.signal?.reason), { once: true }))
+    })
+    const run = await env.service.run({ conversationId: 5, script: `${META('early-retry')}return await agent("p", { timeoutMs: 1000, maxAttempts: 2 })` })
+    assert.equal(await env.service.wait(run.id), 'retried')
+    assert.deepEqual(env.guardedAborts, [])
+    assert.equal(env.service.getRun(run.id).nodes?.[0]?.effectiveCwd, undefined)
+  })
+
+  test('迟报触发的守卫中止还在进行时，仅同一代理的续接等待回收', async (t) => {
+    const report = deferred<() => void>(), release = deferred()
+    const started: string[] = []
+    const host = makeWorkflowServiceHost({
+      spawnAgent(req) {
+        started.push(req.prompt)
+        if (req.prompt !== 'first') return Promise.resolve('ok')
+        req.onResolved?.({ executionId: 'external' })
+        report.resolve(() => req.onResolved?.({ conversationId: 20 }))
+        return new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(req.signal?.reason), { once: true }))
+      },
+      abortConversationGuarded: () => release.promise,
+    })
+    const dataDir = createTempDir(t, 'wf-late-abort-')
+    const core = new RunCoordinatorCore({ host, dataDir })
+    const run = core.createActiveRun({
+      kind: 'workflow', id: 'wf_late', name: 'late', conversationId: 5, status: 'running', phase: 'running',
+      journalPath: join(dataDir, 'wf_late.jsonl'), createdAt: 1, updatedAt: 1,
+    }, { id: 'wf_late' })
+    const bridge = buildEngineHost(core, run, undefined, async () => 5)
+    const request = { agentId: 'a', prompt: 'first', index: 0, agentType: 'assistant', label: 'a' }
+    assert.ok((await bridge.spawnAgent({ ...request, timeoutMs: 1 })).timedOut)
+    const notify = await report.promise
+    notify()
+    const retry = bridge.resumeAgent!('a', 'retry', { resumeRef: 'external' })
+    const sibling = bridge.spawnAgent({ ...request, agentId: 'b', prompt: 'sibling' })
+    await nextTurn()
+    started.push('release')
+    release.resolve()
+    await Promise.all([retry, sibling])
+    assert.deepEqual(started, ['first', 'sibling', 'release', 'retry'])
   })
 
   test('外部回合超时保留执行方诊断，不宣称底层进程已停止', async (t) => {
@@ -911,7 +1014,7 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
       host: {
         spawnAgent: async () => ({}), invokeAction: async () => ({}), prepareAction: () => ({ idempotent: false, readOnly: false }),
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }), listActions: () => [],
-        getConversation: (id) => ({ ...makeParent(id, '/tmp'), stateChangeSeq: getSeq() }),
+        getConversation: (id) => ({ ...makeParent(id, '/tmp'), parentConversationId: 5, stateChangeSeq: getSeq() }),
         getConversationOwnership: () => 'helmx', abortConversationGuarded: abortFn, emitEvent: () => {}, runGate: async () => ({ ok: true, output: '' }), isClosing: false,
       },
       projection: noopProj, deliverBackgroundReport: async () => {},
@@ -931,6 +1034,15 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
   let alwaysCalls = 0
   await assertRejectsCode(() => makeEngineHost(() => alwaysCalls + 1, async () => { alwaysCalls++; throw new HelmxError('state_seq_conflict', 'stale', 409) }).abortConversationGuarded(100), 'state_seq_conflict')
   assert.equal(alwaysCalls, 2)
+
+  const lateGuards: unknown[] = []
+  const late = makeEngineHost(() => 3, async (_, guard) => {
+    lateGuards.push(guard)
+    throw new HelmxError('state_seq_conflict', 'stale', 409)
+  })
+  await late.abortConversationGuarded(101, { parentConversationId: 6 })
+  await assertRejectsCode(() => late.abortConversationGuarded(101, { parentConversationId: 5 }), 'state_seq_conflict')
+  assert.deepEqual(lateGuards, [{ expectedOwnership: 'helmx', expectedStateSeq: 3 }])
 
   // SP-6b
   const [dsl, runs, { DIRECT_WORK_GUIDELINE, BACKGROUND_DELEGATION_GUIDELINE }] = await Promise.all([
