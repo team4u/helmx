@@ -21,6 +21,7 @@ import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isToolFailed } from './tool-execution-model.js'
 import { buildToolViewProps, type ToolTrace } from './timeline-model.js'
+import { redactDisplayText } from './credential-patterns.js'
 import {
   asRecord,
   bashBodyData,
@@ -30,7 +31,6 @@ import {
   inputKvEntries,
   inputPathOf,
   parseAskUserToolMeta,
-  prettyJson,
   prettyToolInput,
   readBodyData,
   readOffsetLineOf,
@@ -228,7 +228,7 @@ function RawToolData({ tool, resultFetch, defaultOpen = false, showTruncation = 
   const { t } = useWebLocale()
   const [open, setOpen] = useState(defaultOpen)
   const inputJson = useMemo(() => (open && tool.input !== undefined ? prettyToolInput(tool.input) : undefined), [open, tool.input])
-  const metaJson = useMemo(() => (open && tool.presentationMeta !== undefined ? prettyJson(tool.presentationMeta) : undefined), [open, tool.presentationMeta])
+  const metaJson = useMemo(() => (open && tool.presentationMeta !== undefined ? prettyToolInput(tool.presentationMeta) : undefined), [open, tool.presentationMeta])
   if (tool.input === undefined && tool.resultText === undefined && tool.presentationMeta === undefined) return null
   const block = (label: string, action: ReactNode, text: string, footer?: ReactNode) => (
     <ToolDetailSection title={label} actions={action}>
@@ -479,7 +479,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const input = asRecord(tool.input)
   const fields = useMemo(() => input ? inputKvEntries(input) : [], [input])
-  const inputText = typeof tool.input === 'string' ? tool.input : undefined
+  const inputText = typeof tool.input === 'string' ? redactDisplayText(tool.input).text : undefined
   const inputJson = useMemo(() => inputText === undefined ? undefined : formatToolJson(inputText), [inputText])
   return (
     <>

@@ -59,6 +59,11 @@ test('未打开会话时，单行动态仍实时显示思考、工具参数、�
     await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, { callId: 'c2', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }] })
     assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'bash')
     assert.equal(body(), 'pnpm typecheck')
+    for (const [command, expected] of [["rg 'cookie|TOKEN|authToken' src", "rg 'cookie|TOKEN|authToken' src"], ['run --token demo', 'run --token [REDACTED]']] as const) {
+      await publish({ ...baseLive, tools: [{ callId: 'c2', toolName: 'bash', input: { command }, status: 'running' }] })
+      assert.equal(body(), expected)
+      assert.ok(line().getAttribute('title')?.includes(expected))
+    }
     await withStoreRoot(activityStore, e(ConversationActivityLine, { conversationId: 45, status: 'working', maxLines: 3 }), async ({ host }) => {
       await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, {
         callId: 'c2', toolName: 'bash', input: { command: 'cd /repo && pnpm typecheck' }, status: 'running', result: 'Loading…\nChecking 1/3\nChecking 2/3',
@@ -290,6 +295,13 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       assert.ok(host.textContent?.includes('out 5'))
       await actClick(host.querySelector('.trace-cmd-head button'))
       assert.equal(clip.lastText(), 'pnpm test --filter @helmx/web')
+
+      await rerender(bodyUi({ toolName: 'bash', input: { command: 'run --token private-value' }, presentationMeta: { nested: { authToken: 'private-value' } } }))
+      await actClick(host.querySelector('.trace-cmd-head button'))
+      assert.equal(clip.lastText(), 'run --token [REDACTED]')
+      await actClick(host.querySelector('.trace-raw .btn-inline'))
+      assert.doesNotMatch(host.textContent ?? '', /private-value/)
+      await actClick(host.querySelector('.trace-raw .btn-inline'))
 
       await rerender(bodyUi({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } }))
       assert.match(host.textContent ?? '', /Executing; no output yet/)

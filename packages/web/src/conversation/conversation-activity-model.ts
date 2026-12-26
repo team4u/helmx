@@ -1,6 +1,6 @@
 import { MODEL_THINKING_LEVELS, type ConversationLive } from '@helmx/protocol/browser'
-import { isSensitiveToolInputKey, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
-import { containsSensitiveCredentialPattern } from './credential-patterns.js'
+import { isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
+import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
 export type ConversationActivity =
@@ -21,12 +21,9 @@ export function hasToolTiming(tool: ToolTrace) {
 }
 
 // A banner can appear outside the active conversation. Never serialize arbitrary arguments or tool results here.
-const AUTH_ARGUMENT = /:\/\/[^/\s]+@|(?:^|\s)(?:-u|--user|-p|--header|-H)(?:\s+|=)\S+:\S+/i
 export function publicLine(value: unknown): string {
   if (typeof value !== 'string') return ''
-  const line = value.slice(0, 1024).trimStart().split(/[\r\n]/, 1)[0]!.trim()
-  const fields = line.match(/[\w.-]+(?=["']?[\s:=])/g)
-  if (fields?.some(isSensitiveToolInputKey) || containsSensitiveCredentialPattern(line) || AUTH_ARGUMENT.test(line)) return '[REDACTED]'
+  const line = redactDisplayText(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd()).text
   return line.length > 512 ? `${line.slice(0, 511)}…` : line
 }
 
@@ -35,7 +32,7 @@ export function activityExcerpt(text: string | undefined): string {
   return publicLine(last).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
 }
 
-export function isCommand(tool: ToolTrace) {
+export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {
   return isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
 }
 
@@ -61,8 +58,9 @@ export function activityModel(tool: ToolTrace) {
   if (!tool.toolView?.spec.showModel) return undefined
   // A resolved model without an effort must not inherit the requested tier's effort.
   const source = tool.presentationMeta?.model !== undefined ? tool.presentationMeta : toolArguments(tool)
-  const model = publicLine(source?.model)
-  if (!model || model === '[REDACTED]') return undefined
+  if (typeof source?.model !== 'string' || redactDisplayText(source.model).status !== 'clean') return undefined
+  const model = publicLine(source.model)
+  if (!model) return undefined
   return { model, thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === source?.effort) }
 }
 
@@ -97,15 +95,17 @@ export function commandProgress(tool: ToolTrace, limit: number, now?: number): A
   if (now !== undefined && last !== undefined && last > 0 && now - last >= QUIET_AFTER_MS) {
     output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs: now - last })
   }
-  if (!tool.resultText || output.length === limit || activityTarget(tool, true) === '[REDACTED]') return output
+  if (!tool.resultText || output.length === limit) return output
+  const command = redactDisplayText(tool.input.command)
+  if (command.mentionsCredential) return output
   const lines = tool.resultText.slice(-4096).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]/)
   // An external trace can start with the clipped suffix of a sensitive value.
   if (tool.resultText.length > 4096) lines.shift()
   for (let i = lines.length - 1; i >= 0 && output.length < limit; i--) {
     const line = lines[i]!.trim()
     if (!line || line.length > 200 || /[{};=`"'<>]|\w\(|\w{32}/.test(line) || !PROGRESS_LINE.test(line)) continue
-    const text = publicLine(line)
-    if (text === '[REDACTED]' || text === output[0]?.text) continue
+    const { text, mentionsCredential } = redactDisplayText(line)
+    if (mentionsCredential || text === output[0]?.text) continue
     // Line numbers reset as the server trims the rolling tail. Surviving rows keep their identity.
     output.unshift({ kind: 'output', key: `${tool.key}:output:${text}`, toolKey: tool.key, text })
   }
