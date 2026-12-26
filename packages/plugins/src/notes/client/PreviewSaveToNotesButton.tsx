@@ -2,13 +2,13 @@
  * Preview toolbar action (`PREVIEW_TOOLBAR_SLOT`) contributed by `builtin:notes`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { LocalizedText, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRoot,
   DropdownMenuTrigger, HelmxIcon,
 } from '@helmx/ui'
-import { usePluginContext } from '@helmx/plugin-client'
+import { usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 
 import { useNoteCreation, type CreatedNote } from './use-note-creation.ts'
 import type { NotesVaultInfo } from './models.ts'
@@ -55,24 +55,17 @@ const buildSourceKey = (source: PreviewToolbarSlotProps['source']): string =>
     ? `artifact:${source.conversationId ?? ''}:${source.artifactId}`
     : `file:${source.conversationId}:${source.resolvedPath ?? source.path}:${source.nodeId ?? ''}`
 
-export function PreviewSaveToNotesButton({
-  source, markdown, loaded, textExceeded, onImported, onFeedback,
-}: PreviewSaveToNotesButtonProps): ReactNode {
+export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): ReactNode {
+  // A late import can still report success, but belongs only to its original preview.
+  return <SaveNote key={buildSourceKey(props.source)} {...props} />
+}
+
+function SaveNote({ source, markdown, loaded, textExceeded, onImported, onFeedback }: PreviewSaveToNotesButtonProps) {
   const ctx = usePluginContext()
   const { t, pending, run, mounted } = useNoteCreation(PREVIEW_SAVE_COPY)
   const [saved, setSaved] = useState<ImportedNoteSummary | null>(null)
-  const [vaults, setVaults] = useState<OnlineVaultChoice[]>([])
-
   const canImport = markdown && loaded && textExceeded !== true && (source.kind === 'workspace-file' || source.conversationId !== undefined)
-  const sourceKey = buildSourceKey(source)
-
-  useEffect(() => { setSaved(null) }, [sourceKey])
-  useEffect(() => {
-    if (!canImport) return
-    let cancelled = false
-    void ctx.callAction('vaults', {}).then((raw) => { if (!cancelled && mounted.current) setVaults(parseOnlineVaults(raw)) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [canImport, ctx, mounted])
+  const vaults = parseOnlineVaults(usePluginQuery('vaults', {}, { enabled: canImport }).data)
 
   if (!canImport) return null
   const feedback = (message: string, level: 'success' | 'error') => {

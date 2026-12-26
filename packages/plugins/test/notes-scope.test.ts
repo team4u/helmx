@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test, vi } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import { HelmxError, type ScopedFileChange, type ScopedNodeFs } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_PLUGIN_ID, NOTES_PROFILE_ID, type NotesVaultInfo } from '../src/notes/contracts.js'
@@ -26,6 +26,18 @@ function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
   }, { scopedFs: t => fsFor(t.rootPath), redact: s => s })
 }
 
+async function openScope(t: TestContext, folder: string, files: Record<string, string>) {
+  const h = await openNotesTestVault(t, { files })
+  return { ...h, reader: readerFor(h.kernel), scope: localScope(h.vaultDir, folder) }
+}
+
+async function localFiles(t: TestContext, prefix: string, files: Record<string, string>) {
+  const root = await openNotesTestDir(t, prefix, files)
+  const { fsFor } = await openNotesFsHost(t)
+  const fs = fsFor(root)
+  return { root, fs, reader: localReader(root, () => fs), scope: localScope(root) }
+}
+
 test('check only probes the source and directory, listings do not read note bodies', async t => {
   const root = await openNotesTestDir(t, 'notes-check-', { 'docs/plan.md': 'private' })
   const { fsFor } = await openNotesFsHost(t)
@@ -47,14 +59,12 @@ test('check only probes the source and directory, listings do not read note bodi
 })
 
 test('scope lists current folders and titles, searches visible paths and bodies and reads only the requested Markdown', async t => {
-  const h = await openNotesTestVault(t, { files: {
+  const { reader, scope, ...h } = await openScope(t, 'Team', {
     'root.md': 'root text', 'Team/Log.md': '今天处理了标签匹配。', 'Team/Design/Draft.MD': 'first draft',
     'TeamArchive/Other.md': '标签匹配 outside', 'Team/.private/Hidden.md': '标签匹配 hidden',
     'Team/Node_Modules/Package.md': '标签匹配 ignored', 'Team/assets/Image.md': '标签匹配 asset',
     'Team/vendor/Build.md': '标签匹配 vendor', 'Team/text.txt': '标签匹配 text',
-  } })
-  const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir, 'Team')
+  })
   const whole = localScope(h.vaultDir)
   await mkdir(path.join(h.vaultDir, 'Team/empty'))
   const empty = localScope(h.vaultDir, 'Team/empty')
@@ -82,12 +92,10 @@ test('scope lists current folders and titles, searches visible paths and bodies 
 })
 
 test('path checks reject aliases, ignored entries, traversal and mixed arguments, with literal SQL wildcards', async t => {
-  const h = await openNotesTestVault(t, { files: {
+  const { reader, scope, ...h } = await openScope(t, 'Docs_%', {
     'Docs_%/one.md': 'keyword chosen', 'Docs12/two.md': 'keyword excluded', 'Docs_%Old/three.md': 'keyword excluded',
     'Docs_%/.secret.md': 'private', 'Docs_%/DIST/out.md': 'private', 'Docs_%/other.txt': 'private',
-  } })
-  const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir, 'Docs_%')
+  })
   if (process.platform === 'linux') await h.seedFiles({ 'docs_%/case.md': 'keyword excluded' })
   await h.invoke('index')
   const { content: hits } = await reader.read(scope, { query: 'keyword' })
@@ -108,11 +116,9 @@ test('path checks reject aliases, ignored entries, traversal and mixed arguments
 })
 
 test('scope rejects symlinks to vault siblings, hidden notes and a replaced root', async t => {
-  const h = await openNotesTestVault(t, { files: {
+  const { reader, scope, ...h } = await openScope(t, 'docs', {
     'docs/.secret.md': 'classified', 'docs/old.md': 'formerly visible', 'other/private.md': 'classified',
-  } })
-  const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir, 'docs')
+  })
   assert.match((await reader.read(scope, { query: 'formerly' })).content, /old\.md/)
   await rm(path.join(h.vaultDir, 'docs/old.md'))
   await symlink(path.join(h.vaultDir, 'docs/.secret.md'), path.join(h.vaultDir, 'docs/old.md'))
@@ -186,15 +192,13 @@ test('remote scope rechecks node, root, registration and availability on every o
 
 test('search reports truncation and protects credentials in queries, snippets and note bodies', async t => {
   const secret = `sensitive_example_${'a'.repeat(160)}`
-  const h = await openNotesTestVault(t, { files: {
+  const { reader, scope, ...h } = await openScope(t, 'docs', {
     'docs/item.md': `safeword ${secret}`,
     'docs/long.md': `${'x'.repeat(720)}needle ${secret}\nsecond-half`,
     ...Object.fromEntries(Array.from({ length: 101 }, (_, n) => [`docs/${n}.md`, 'commonword'])),
-  } })
+  })
   h.kernel.stash.addRedaction(secret)
   h.kernel.stash.addRedaction(`${secret}\nsecond-half`)
-  const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir, 'docs')
   const { content: hits, truncated, readMoreHint } = await reader.read(scope, { query: 'commonword' })
   assert.ok(truncated)
   assert.match(readMoreHint ?? '', /100.*缩小/)
@@ -274,14 +278,12 @@ test('switching the default during root resolution, enumeration or a final body 
 
 test('a warm index with 505 higher-ranked case siblings and stale entries cannot hide a live match', async t => {
   if (process.platform !== 'linux') return t.skip('Requires a case-sensitive filesystem for Team and team')
-  const h = await openNotesTestVault(t, { files: {
+  const { reader, scope, ...h } = await openScope(t, 'Team', {
     'Team/one.md': '唯一标签', 'Team/gone.md': '标签残留',
     ...Object.fromEntries(Array.from({ length: 505 }, (_, i) => [`team/标签-${i}.md`, 'outside'])),
-  } })
+  })
   await h.invoke('index')
   await rm(path.join(h.vaultDir, 'Team/gone.md'))
-  const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir, 'Team')
   for (const query of ['标签', 'one 签']) {
     assert.deepEqual(await reader.read(scope, { query }), { content: 'Team/one.md\tone\t唯一标签', truncated: false })
   }
@@ -308,11 +310,7 @@ test('scope search leaves live change detection to the watcher', async t => {
 })
 
 test('search propagates scan and read failures and reports files lost after a successful scan', async t => {
-  const root = await openNotesTestDir(t, 'notes-errors-', { 'one.md': '标签', 'two.md': '标签' })
-  const { fsFor } = await openNotesFsHost(t)
-  const fs = fsFor(root)
-  const reader = localReader(root, () => fs)
-  const scope = localScope(root)
+  const { root, fs, reader, scope } = await localFiles(t, 'notes-errors-', { 'one.md': '标签', 'two.md': '标签' })
   const { scanTree, readText } = fs
   const search = () => reader.read(scope, { query: '标签' })
   fs.readText = async (...args) => ({ ...await readText(...args), canonicalPath: path.join(root, '.hidden.md') })
@@ -341,14 +339,11 @@ test('search propagates scan and read failures and reports files lost after a su
 })
 
 test('scope reports scan limits and oversized notes for both listing and search, even without hits', async t => {
-  const root = await openNotesTestDir(t, 'notes-partial-', { 'large.md': 'x'.repeat(NOTES_MAX_FILE_BYTES + 1) })
-  const { fsFor } = await openNotesFsHost(t)
-  const fs = fsFor(root)
-  const reader = localReader(root, () => fs)
+  const { fs, reader, scope } = await localFiles(t, 'notes-partial-', { 'large.md': 'x'.repeat(NOTES_MAX_FILE_BYTES + 1) })
   const scan = fs.scanTree
   fs.scanTree = async (...args) => ({ ...await scan(...args), truncated: true })
   for (const options of [{}, { query: 'none' }]) {
-    const result = await reader.read(localScope(root), options)
+    const result = await reader.read(scope, options)
     assert.ok(result.truncated)
     assert.match(result.content, /扫描不完整/)
     assert.match(result.readMoreHint ?? '', /2000.*缩小范围.*跳过 1 篇/)
@@ -357,9 +352,7 @@ test('scope reports scan limits and oversized notes for both listing and search,
 })
 
 test('search reads once per path in bounded batches and stops at the 101st hit in path order', async t => {
-  const root = await openNotesTestDir(t, 'notes-limit-', { 'seed.md': 'short 词' })
-  const { fsFor } = await openNotesFsHost(t)
-  const fs = fsFor(root)
+  const { root, fs, reader, scope } = await localFiles(t, 'notes-limit-', { 'seed.md': 'short 词' })
   const note = await fs.readText('seed.md')
   const paths = Array.from({ length: NOTES_MAX_SCAN_FILES }, (_, i) => `${String(i).padStart(4, '0')}.md`)
   const entries = paths.map(relPath => ({ relPath, size: note.size, mtimeMs: note.mtimeMs })).reverse()
@@ -373,8 +366,7 @@ test('search reads once per path in bounded batches and stops at the 101st hit i
     active--
     return { ...note, canonicalPath: path.join(root, relPath) }
   }
-  const reader = localReader(root, () => fs)
-  const search = () => reader.read(localScope(root), { query: 'SH 词' })
+  const search = () => reader.read(scope, { query: 'SH 词' })
   const result = await search()
   assert.ok(peak > 1 && peak <= 8)
   assert.deepEqual(reads, paths.slice(0, 101))

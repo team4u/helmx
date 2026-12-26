@@ -2,7 +2,7 @@
  * Pure helpers, request builders, bounded LRU cache, and param adapters for `builtin:changes`.
  * Zero React/DOM dependencies (Fast Refresh compliant).
  */
-import { getBoundedCacheEntry, putBoundedCacheEntry as putBoundedEntry } from '@helmx/plugin-client'
+import { readTrimmedStrings, formatErrorMessage, getBoundedCacheEntry, putBoundedCacheEntry as putBoundedEntry } from '@helmx/plugin-client'
 import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
 import { asObj, normalizeWorkspaceScopeParam, normalizeWorktreeScopeParam, parseWorkspaceDiffScope, parseWorktreeDiffScope, type ChangesTargetSelection, type ManagedWorktreeSummaryView } from './diff-model.ts'
 
@@ -30,19 +30,7 @@ export const DEFAULT_WORKBENCH_SELECTION: PersistedWorkbenchSelection = { worktr
 
 const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file', 'turnEntryId', 'turn'] as const
 
-const makeSelection = (
-  worktreeScope: WorktreeDiffScope,
-  workspaceScope: ChangesWorkbenchScope,
-  opt: { wt?: string; commit?: string; base?: string; file?: string; turnEntryId?: string },
-): PersistedWorkbenchSelection => ({
-  ...(opt.wt !== undefined ? { wt: opt.wt } : {}),
-  worktreeScope,
-  workspaceScope,
-  ...(opt.commit !== undefined ? { commit: opt.commit } : {}),
-  ...(opt.base !== undefined ? { base: opt.base } : {}),
-  ...(opt.file !== undefined ? { file: opt.file } : {}),
-  ...(opt.turnEntryId !== undefined ? { turnEntryId: opt.turnEntryId } : {}),
-})
+const fields = ['wt', 'commit', 'base', 'file', 'turnEntryId'] as const
 
 export const readNonEmptyString = (raw: unknown): string | undefined =>
   typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
@@ -68,10 +56,8 @@ export function parsePersistedWorkbenchSelection(raw: unknown): PersistedWorkben
   const wtScope = parseWorktreeDiffScope(rec['worktreeScope'])
   const wsScope = rec['workspaceScope'] === 'turn' ? 'turn' : parseWorkspaceDiffScope(rec['workspaceScope'])
   if (wtScope === undefined || wsScope === undefined) return undefined
-  const base = readNonEmptyString(rec['base'])
-  return makeSelection(wtScope, resolveEffectiveChangesScope(wsScope, base), {
-    wt: readNonEmptyString(rec['wt']), commit: readNonEmptyString(rec['commit']), base, file: readNonEmptyString(rec['file']), turnEntryId: readNonEmptyString(rec['turnEntryId']),
-  })
+  const params = readTrimmedStrings(rec, fields)
+  return { ...params, worktreeScope: wtScope, workspaceScope: resolveEffectiveChangesScope(wsScope, params.base) }
 }
 
 export const parsePersistedWorkbenchSearch = (raw: unknown): string | undefined => (typeof raw === 'string' ? raw : undefined)
@@ -79,18 +65,18 @@ export const hasExplicitWorkbenchParams = (params: Readonly<Record<string, unkno
   params !== undefined && PARAM_KEYS.some((k) => typeof params[k] === 'string')
 
 export const workbenchSelectionsEqual = (a: PersistedWorkbenchSelection, b: PersistedWorkbenchSelection): boolean =>
-  a.wt === b.wt && a.worktreeScope === b.worktreeScope && a.workspaceScope === b.workspaceScope && a.commit === b.commit && a.base === b.base && a.file === b.file && a.turnEntryId === b.turnEntryId
+  a.worktreeScope === b.worktreeScope && a.workspaceScope === b.workspaceScope && fields.every(key => a[key] === b[key])
 
 const parseChangesWorkbenchScope = (rawScope: string | undefined, base: string | undefined, turnEntryId: string | undefined): ChangesWorkbenchScope =>
   rawScope === 'turn' || (rawScope === undefined && turnEntryId !== undefined) ? 'turn' : resolveEffectiveWorkspaceScope(normalizeWorkspaceScopeParam(rawScope), base)
 
 export function readWorkbenchChangesParams(params: Readonly<Record<string, unknown>> | undefined): ParsedWorkbenchParams {
-  const rawScope = typeof params?.['scope'] === 'string' ? params['scope'] : undefined
-  const base = readNonEmptyString(params?.['base'])
-  const turnEntryId = readNonEmptyString(params?.['turnEntryId'] ?? params?.['turn'])
-  return makeSelection(normalizeWorktreeScopeParam(rawScope), parseChangesWorkbenchScope(rawScope, base, turnEntryId), {
-    wt: readNonEmptyString(params?.['wt']), commit: readNonEmptyString(params?.['commit']), base, file: readNonEmptyString(params?.['file']), turnEntryId,
-  })
+  const rawScope = typeof params?.scope === 'string' ? params.scope : undefined
+  const values = readTrimmedStrings({ ...params, turnEntryId: params?.turnEntryId ?? params?.turn }, fields)
+  return {
+    ...values, worktreeScope: normalizeWorktreeScopeParam(rawScope),
+    workspaceScope: parseChangesWorkbenchScope(rawScope, values.base, values.turnEntryId),
+  }
 }
 
 export function applyExplicitWorkbenchParams(
@@ -99,37 +85,23 @@ export function applyExplicitWorkbenchParams(
   options: { resetTarget: boolean },
 ): { selection: PersistedWorkbenchSelection; clearSearch: boolean } {
   const parsed = readWorkbenchChangesParams(params)
-  if (typeof params['wt'] === 'string') return { selection: parsed, clearSearch: true }
-  if (options.resetTarget) {
-    return { selection: { ...parsed, worktreeScope: 'all' }, clearSearch: true }
-  }
-  const hasScope = typeof params['scope'] === 'string'
-  const hasBase = typeof params['base'] === 'string'
-  const hasTurn = typeof params['turnEntryId'] === 'string' || typeof params['turn'] === 'string'
-  let nextBase = hasBase ? parsed.base : base.base
-  let nextWorkspaceScope = base.workspaceScope
-  let nextWorktreeScope = base.worktreeScope
-  let nextTurnEntryId = hasTurn ? parsed.turnEntryId : base.turnEntryId
+  if (typeof params.wt === 'string') return { selection: parsed, clearSearch: true }
+  if (options.resetTarget) return { selection: { ...parsed, worktreeScope: 'all' }, clearSearch: true }
 
-  if (hasScope || hasTurn) {
-    nextWorkspaceScope = parseChangesWorkbenchScope(hasScope ? (params['scope'] as string) : undefined, nextBase, parsed.turnEntryId)
-    nextWorktreeScope = parsed.worktreeScope
-    if (nextWorkspaceScope !== 'since' && !hasBase) nextBase = undefined
-    if (nextWorkspaceScope !== 'turn') nextTurnEntryId = undefined
-  } else if (hasBase && base.workspaceScope === 'since' && nextBase === undefined) {
-    nextWorkspaceScope = 'working'
+  const next = { ...base }
+  const turn = typeof params.turnEntryId === 'string' || typeof params.turn === 'string'
+  for (const field of fields) {
+    if (typeof params[field] !== 'string' && !(field === 'turnEntryId' && turn)) continue
+    if (parsed[field] === undefined) delete next[field]
+    else next[field] = parsed[field]
   }
-
-  return {
-    selection: makeSelection(nextWorktreeScope, nextWorkspaceScope, {
-      wt: base.wt,
-      commit: typeof params['commit'] === 'string' ? parsed.commit : base.commit,
-      base: nextBase,
-      file: typeof params['file'] === 'string' ? parsed.file : base.file,
-      turnEntryId: nextTurnEntryId,
-    }),
-    clearSearch: false,
-  }
+  if (typeof params.scope === 'string' || turn) {
+    next.worktreeScope = parsed.worktreeScope
+    next.workspaceScope = parseChangesWorkbenchScope(typeof params.scope === 'string' ? params.scope : undefined, next.base, parsed.turnEntryId)
+    if (next.workspaceScope !== 'since' && typeof params.base !== 'string') delete next.base
+    if (next.workspaceScope !== 'turn') delete next.turnEntryId
+  } else next.workspaceScope = resolveEffectiveChangesScope(next.workspaceScope, next.base)
+  return { selection: next, clearSearch: false }
 }
 
 export const formatTargetKey = (selection: ChangesTargetSelection | undefined): string =>
@@ -173,7 +145,7 @@ export const buildInspectSummaryRequest = (p: InspectTarget): ChangesActionReque
 export const buildInspectFileRequest = ({ filePath, oldPath, ...target }: InspectTarget & FilePaths): ChangesActionRequest =>
   buildInspectRequest(target, { filePath, oldPath })
 
-export const formatChangesActionError = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+export { formatErrorMessage as formatChangesActionError }
 
 export const hasConversationSettled = (prev: WatchedConversationSnapshot, next: { id: number; status: string; completionSeq: number }): boolean =>
   prev.id === next.id &&

@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, test } from 'vitest'
+import { describe, onTestFinished, test } from 'vitest'
 import * as React from 'react'
 import type { ConversationDetail, ConversationSummary, PreviewToolbarSlotProps, ToolDiffRow } from '@helmx/protocol/browser'
 import { clickBuiltinControl as clickAndFlush, loadBuiltinExports } from './helpers/builtin-clients.js'
@@ -114,6 +114,17 @@ function handleSampleAction(pluginId: string, actionId: string, input: Record<st
     return makeDiffRes(filePath, [{ kind: 'remove', oldLine: 1, text: 'const x = oldVal' }, { kind: 'add', newLine: 1, text: 'const x = newVal' }])
   }
   return {}
+}
+
+function captureInserts() {
+  clearPendingComposerInserts()
+  const inserted: NormalizedComposerInsertPayload[] = []
+  const unregister = registerComposerInsertTarget({ conversationId: 1, panel: 'primary', isActive: () => true, apply: p => inserted.push(p) })
+  onTestFinished(() => {
+    unregister()
+    clearPendingComposerInserts()
+  })
+  return inserted
 }
 
 function makeChangesWorkbenchElement(
@@ -316,20 +327,24 @@ describe('changes-client-interactions', () => {
     })
 
     h.logs.workbenchOpens.length = 0
-    const previewEl = (props: PreviewToolbarSlotProps) => e(C.PreviewFileDiffSlot, props)
-    await h.withMount(previewEl({
-      source: { kind: 'workspace-file', conversationId: 1, path: 'src/App.tsx', resolvedPath: '/repo/main/packages/web/src/App.tsx', nodeId: 'local' },
-      name: 'App.tsx', mime: 'text/typescript', markdown: false, loaded: true, surface: 'surface',
-    }), async ({ container, rerender }) => {
+    const workspaceFile = (path: string, resolvedPath: string, nodeId = 'local', mime = 'text/typescript') => ({
+      source: { kind: 'workspace-file' as const, conversationId: 1, path, resolvedPath, nodeId },
+      name: path.split('/').at(-1)!, mime, markdown: false,
+    })
+    const previewEl = (props: Omit<PreviewToolbarSlotProps, 'loaded' | 'surface'>) =>
+      e(C.PreviewFileDiffSlot, { ...props, loaded: true, surface: 'surface' })
+    const appPath = '/repo/main/packages/web/src/App.tsx'
+    await h.withMount(previewEl(workspaceFile('src/App.tsx', appPath)), async ({ container, rerender }) => {
       await actClick(mustQuery(container, 'button[data-changes-preview-diff="true"]'))
       assert.deepEqual(h.logs.workbenchOpens, [{ panelId: 'plugin:builtin:changes/changes', conversationId: 1, params: { scope: 'working', file: 'packages/web/src/App.tsx' } }])
 
       for (const hidden of [
-        { source: { kind: 'workspace-file' as const, conversationId: 1, path: 'src/Clean.tsx', resolvedPath: '/repo/main/packages/web/src/Clean.tsx', nodeId: 'local' }, name: 'Clean.tsx', mime: 'text/typescript', markdown: false },
-        { source: { kind: 'workspace-file' as const, conversationId: 1, path: '/etc/hosts', resolvedPath: '/etc/hosts', nodeId: 'local' }, name: 'hosts', mime: 'text/plain', markdown: false },
+        workspaceFile('src/App.tsx', appPath, 'remote'),
+        workspaceFile('src/Clean.tsx', '/repo/main/packages/web/src/Clean.tsx'),
+        workspaceFile('/etc/hosts', '/etc/hosts', 'local', 'text/plain'),
         { source: { kind: 'artifact' as const, artifactId: 'art-1', conversationId: 1 }, name: 'report.md', mime: 'text/markdown', markdown: true },
       ]) {
-        await rerender(previewEl({ ...hidden, loaded: true, surface: 'surface' }))
+        await rerender(previewEl(hidden))
         assert.ok(container.querySelector('button[data-changes-preview-diff="true"]') === null, hidden.name)
       }
     })
@@ -363,7 +378,7 @@ describe('changes-client-interactions', () => {
       summary: { totalFiles: 1, additions: 3, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 }, files: [makeFileEntry('wt-file.ts', 'A', 3, 0)],
     }
     const scopes = (root: ParentNode) => [...root.querySelectorAll('[aria-label="Diff scope"] [role="tab"]')].map((el) => el.textContent?.trim())
-    const mountScope = (detail: ConversationDetail, params: Record<string, string>, check: (host: HTMLElement) => void, workspace: Record<string, unknown> = noCommitsWorkspace) => {
+    const mountScope = (detail: ConversationDetail, params: Record<string, string>, expected: string[], workspace: Record<string, unknown> = noCommitsWorkspace) => {
       const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary, worktreePlugin], conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
       return withFetchStub(async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -373,33 +388,21 @@ describe('changes-client-interactions', () => {
         return jsonOk(url.includes('/inspect_workspace') ? workspace : { worktrees: [SAMPLE_WORKTREE_INSPECT.record] })
       }, () => withMountedRoot(makeChangesWorkbenchElement(store, conv1, params), async ({ host }) => {
         await waitForCondition(() => scopes(host).length > 0 && host.querySelector('.chg-file-row, .chg-stage-state') !== null)
-        check(host)
+        assert.deepEqual(scopes(host), expected)
+        if (params.scope === 'turn') assert.match(host.textContent ?? '', /No file changes in turns yet/)
       }))
     }
 
     // 会话工作区：无提交 → 「提交」隐藏；会话详情完整且确无文件改动 → 「按轮」隐藏；只留生效的「未提交」
-    await mountScope(noEditDetail, { scope: 'working' }, (host) => {
-      assert.deepEqual(scopes(host), ['Uncommitted'])
-    })
+    await mountScope(noEditDetail, { scope: 'working' }, ['Uncommitted'])
     // 详情带 nextCursor（更早轮次尚未加载）时无法断言无改动，「按轮」保持可达
-    await mountScope({ ...noEditDetail, nextCursor: '30' }, { scope: 'working' }, (host) => {
-      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn'])
-    })
-    await mountScope(editDetail, { scope: 'working' }, (host) => {
-      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn'])
-    })
+    await mountScope({ ...noEditDetail, nextCursor: '30' }, { scope: 'working' }, ['Uncommitted', 'By turn'])
+    await mountScope(editDetail, { scope: 'working' }, ['Uncommitted', 'By turn'])
     // 显式深链进入按轮范围时即使无改动也保留入口（避免生效范围消失）；按轮视图不加载摘要，「提交」按可能有效保留
-    await mountScope(noEditDetail, { scope: 'turn' }, (host) => {
-      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn', 'Commits'])
-      assert.match(host.textContent ?? '', /No file changes in turns yet/)
-    }, { ...SAMPLE_WORKSPACE_WORKING, files: [makeFileEntry('src/app.ts', 'M', 1, 0)] })
+    await mountScope(noEditDetail, { scope: 'turn' }, ['Uncommitted', 'By turn', 'Commits'], { ...SAMPLE_WORKSPACE_WORKING, files: [makeFileEntry('src/app.ts', 'M', 1, 0)] })
     // 受管工作树：基线后无提交 → 「已提交」隐藏；深链 committed 范围仍保留
-    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id }, (host) => {
-      assert.deepEqual(scopes(host), ['All', 'Uncommitted'])
-    })
-    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id, scope: 'committed' }, (host) => {
-      assert.deepEqual(scopes(host), ['All', 'Committed', 'Uncommitted'])
-    })
+    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id }, ['All', 'Uncommitted'])
+    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id, scope: 'committed' }, ['All', 'Committed', 'Uncommitted'])
   })
 
   test('ChangesWorkbenchPanel 区分完全省略、部分省略、完整预览和无差异', async () => {
@@ -453,25 +456,19 @@ describe('changes-client-interactions', () => {
       const stage = mustQuery<HTMLDivElement>(container, '.chg-wb-stage')
       const rowApp = [...container.querySelectorAll<HTMLButtonElement>('.chg-file-row')].find((b) => (b.textContent ?? '').includes('app.ts'))!
 
-      Object.defineProperty(stage, 'clientWidth', { value: 900, configurable: true })
-      await clickAndFlush(rowApp)
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' } })
-
-      await setParams({})
-      Object.defineProperty(stage, 'clientWidth', { value: 390, configurable: true })
-      await clickAndFlush(rowApp)
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' }, push: true })
-
-      await clickAndFlush(mustQuery(container, 'button[aria-label*="Next"], button[aria-label*="下一个"]'))
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: 'assets/logo.png' } })
-
-      await clickAndFlush(mustQuery(container, '.chg-mobile-back'))
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: undefined } })
-
-      await clickAndFlush(rowApp)
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' }, push: true })
-      await clickAndFlush(buttonByText(container, 'Commits'))
-      assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: undefined } })
+      const choose = async (control: Element, file?: string, push = false) => {
+        await clickAndFlush(control)
+        assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file }, ...(push && { push }) })
+      }
+      for (const width of [900, 390]) {
+        if (width === 390) await setParams({})
+        Object.defineProperty(stage, 'clientWidth', { value: width, configurable: true })
+        await choose(rowApp, 'src/app.ts', width === 390)
+      }
+      await choose(mustQuery(container, 'button[aria-label*="Next"], button[aria-label*="下一个"]'), 'assets/logo.png')
+      await choose(mustQuery(container, '.chg-mobile-back'))
+      await choose(rowApp, 'src/app.ts', true)
+      await choose(buttonByText(container, 'Commits'))
     })
   })
 
@@ -502,69 +499,60 @@ describe('changes-client-interactions', () => {
   })
 
   test('点击 diff 行号定位文件、划词询问、拖放写 context ref、非 Git 按轮视图与跨会话注入拦截', async () => {
-    clearPendingComposerInserts()
-    const inserted: NormalizedComposerInsertPayload[] = []
-    const unregister = registerComposerInsertTarget({ conversationId: 1, panel: 'primary', isActive: () => true, apply: (p) => inserted.push(p) })
-    try {
-      const h = createChangesHarness({ conversationId: 1, conversations: [makeConv(1)], onAction: handleSampleAction })
-      await h.withMount(e(C.ChangesWorkbenchPanel, { conversation: makeConv(1) }), async ({ container }) => {
-        const lineBtns = container.querySelectorAll<HTMLButtonElement>('.helmx-diff-num-btn')
-        assert.ok(lineBtns.length > 0)
-        await clickAndFlush(lineBtns[0]!)
-        const opened = h.logs.workspaceFileOpens.at(-1)!
-        assert.equal(opened.path, '/repo/main/src/app.ts')
-        assert.equal(typeof opened.startLine, 'number')
+    const inserted = captureInserts()
+    const h = createChangesHarness({ conversationId: 1, conversations: [makeConv(1)], onAction: handleSampleAction })
+    await h.withMount(e(C.ChangesWorkbenchPanel, { conversation: makeConv(1) }), async ({ container }) => {
+      const lineBtns = container.querySelectorAll<HTMLButtonElement>('.helmx-diff-num-btn')
+      assert.ok(lineBtns.length > 0)
+      await clickAndFlush(lineBtns[0]!)
+      const opened = h.logs.workspaceFileOpens.at(-1)!
+      assert.equal(opened.path, '/repo/main/src/app.ts')
+      assert.equal(typeof opened.startLine, 'number')
 
-        const rowApp = [...container.querySelectorAll<HTMLButtonElement>('.chg-file-row')].find((b) => (b.textContent ?? '').includes('app.ts'))!
-        assert.equal(rowApp.getAttribute('draggable'), 'true')
-        assert.match(dispatchDragStart(rowApp).get('application/x-helmx-context-ref') ?? '', /"id":"src\/app\.ts"/)
+      const rowApp = [...container.querySelectorAll<HTMLButtonElement>('.chg-file-row')].find((b) => (b.textContent ?? '').includes('app.ts'))!
+      assert.equal(rowApp.getAttribute('draggable'), 'true')
+      assert.match(dispatchDragStart(rowApp).get('application/x-helmx-context-ref') ?? '', /"id":"src\/app\.ts"/)
 
-        await selectNodeText(mustQuery(container, '.helmx-diff-row-add .helmx-diff-content'))
-        assert.ok(container.querySelector('[data-helmx-selection-bar="true"]') !== null)
-      })
+      await selectNodeText(mustQuery(container, '.helmx-diff-row-add .helmx-diff-content'))
+      assert.ok(container.querySelector('[data-helmx-selection-bar="true"]') !== null)
+    })
 
-      const conv1 = makeConv(1, { cwd: '/tmp/non-git-dir' })
-      const conv1Detail = {
-        ...conv1,
-        entries: [
-          { id: 21, createdAt: 1000, kind: 'helmx.input', data: { text: 'Edit notes' }, model: [] },
-          { id: 22, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'edit', arguments: { path: '/tmp/non-git-dir/notes.md' } }] }] },
-          { id: 23, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
-        ],
-      }
-      const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], conversationDetails: { 1: conv1Detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
-      seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
-
-      await withFetchStub(async (input) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        if (url.includes('/api/conversations/1')) return jsonOk(conv1Detail)
-        if (url.includes('/inspect_workspace')) return jsonOk({ isGitRepo: false, nodeId: 'local', cwd: '/tmp/non-git-dir', nonGitReason: 'not_a_git_repo' })
-        return jsonOk({ worktrees: [] })
-      }, () => withMountedRoot(makeChangesWorkbenchElement(store, conv1, { scope: 'turn', turnEntryId: '22', file: 'notes.md' }), async ({ host }) => {
-        await waitForCondition(() => (host.textContent ?? '').includes('hello turn diff'))
-        assert.equal(host.textContent?.includes('Not a Git repository'), false)
-        await clickAndFlush(buttonByText(host, 'Locate in conversation'))
-        assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 22 })
-
-        await selectNodeText(mustQuery(host, '.helmx-diff-row-add .helmx-diff-content'))
-        await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
-        await clickAndFlush(buttonByText(host, 'Ask AI'))
-        assert.ok(inserted.length === 1 && inserted[0]!.references[0]?.provider === 'core:workspace' && /hello turn diff/.test(inserted[0]!.insertText ?? ''))
-
-        const foreignEvent = new CustomEvent('helmx:workbench-composer-insert', { bubbles: true, cancelable: true, detail: { conversationId: 999, insertText: 'cross-session injection' } })
-        mustQuery(host, '.workbench-plugin-body').dispatchEvent(foreignEvent)
-        assert.ok(!foreignEvent.defaultPrevented && inserted.length === 1)
-      }))
-    } finally {
-      unregister()
-      clearPendingComposerInserts()
+    const conv1 = makeConv(1, { cwd: '/tmp/non-git-dir' })
+    const conv1Detail = {
+      ...conv1,
+      entries: [
+        { id: 21, createdAt: 1000, kind: 'helmx.input', data: { text: 'Edit notes' }, model: [] },
+        { id: 22, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'edit', arguments: { path: '/tmp/non-git-dir/notes.md' } }] }] },
+        { id: 23, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
+      ],
     }
+    const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], conversationDetails: { 1: conv1Detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
+    seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+
+    await withFetchStub(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/api/conversations/1')) return jsonOk(conv1Detail)
+      if (url.includes('/inspect_workspace')) return jsonOk({ isGitRepo: false, nodeId: 'local', cwd: '/tmp/non-git-dir', nonGitReason: 'not_a_git_repo' })
+      return jsonOk({ worktrees: [] })
+    }, () => withMountedRoot(makeChangesWorkbenchElement(store, conv1, { scope: 'turn', turnEntryId: '22', file: 'notes.md' }), async ({ host }) => {
+      await waitForCondition(() => (host.textContent ?? '').includes('hello turn diff'))
+      assert.equal(host.textContent?.includes('Not a Git repository'), false)
+      await clickAndFlush(buttonByText(host, 'Locate in conversation'))
+      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 22 })
+
+      await selectNodeText(mustQuery(host, '.helmx-diff-row-add .helmx-diff-content'))
+      await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      await clickAndFlush(buttonByText(host, 'Ask AI'))
+      assert.ok(inserted.length === 1 && inserted[0]!.references[0]?.provider === 'core:workspace' && /hello turn diff/.test(inserted[0]!.insertText ?? ''))
+
+      const foreignEvent = new CustomEvent('helmx:workbench-composer-insert', { bubbles: true, cancelable: true, detail: { conversationId: 999, insertText: 'cross-session injection' } })
+      mustQuery(host, '.workbench-plugin-body').dispatchEvent(foreignEvent)
+      assert.ok(!foreignEvent.defaultPrevented && inserted.length === 1)
+    }))
   })
 
   test('子目录 cwd 同会话 changes 联动：cwd 相对路径自动匹配、仅 cwd 内非删除文件可拖放/生成 workspace 引用', async () => {
-    clearPendingComposerInserts()
-    const inserted: NormalizedComposerInsertPayload[] = []
-    const unregister = registerComposerInsertTarget({ conversationId: 1, panel: 'primary', isActive: () => true, apply: (p) => inserted.push(p) })
+    const inserted = captureInserts()
     const subdirWorkspace = {
       ...SAMPLE_WORKSPACE_WORKING, cwd: '/repo/main/packages/web', repoRoot: '/repo/main',
       currentHead: '1111111122223333444455556666777788889999', commits: [],
@@ -575,34 +563,29 @@ describe('changes-client-interactions', () => {
     const store = makeTestStore({ conversations: [subdirConv], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
     seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
 
-    try {
-      await withFetchStub(async (input, init) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        if (url.includes('/inspect_workspace_file')) {
-          const fp = (JSON.parse(String(init?.body ?? '{}')) as { input?: { filePath?: string } }).input?.filePath ?? 'packages/web/src/App.tsx'
-          return jsonOk(makeDiffRes(fp, [{ kind: 'add', newLine: 1, text: `changed:${fp}` }], { status: fp.endsWith('removed.ts') ? 'D' : 'M', additions: 1, deletions: 0 }))
-        }
-        return jsonOk(url.includes('/inspect_workspace') ? subdirWorkspace : { worktrees: [] })
-      }, () => withMountedRoot(makeChangesWorkbenchElement(store, subdirConv, { scope: 'working', file: 'src/App.tsx' }), async ({ host }) => {
-        await waitForCondition(() => (host.textContent ?? '').includes('changed:packages/web/src/App.tsx'))
-        const rows = [...host.querySelectorAll<HTMLButtonElement>('.chg-file-row')]
-        const [appRow, siblingRow, deletedRow] = ['App.tsx', 'index.ts', 'removed.ts'].map((n) => rows.find((b) => (b.textContent ?? '').includes(n))!)
-        assert.deepEqual([appRow!.getAttribute('draggable'), siblingRow!.getAttribute('draggable'), deletedRow!.getAttribute('draggable')], ['true', 'false', 'false'])
-        assert.match(dispatchDragStart(appRow!).get('application/x-helmx-context-ref') ?? '', /"id":"src\/App\.tsx"/)
+    await withFetchStub(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/inspect_workspace_file')) {
+        const fp = (JSON.parse(String(init?.body ?? '{}')) as { input?: { filePath?: string } }).input?.filePath ?? 'packages/web/src/App.tsx'
+        return jsonOk(makeDiffRes(fp, [{ kind: 'add', newLine: 1, text: `changed:${fp}` }], { status: fp.endsWith('removed.ts') ? 'D' : 'M', additions: 1, deletions: 0 }))
+      }
+      return jsonOk(url.includes('/inspect_workspace') ? subdirWorkspace : { worktrees: [] })
+    }, () => withMountedRoot(makeChangesWorkbenchElement(store, subdirConv, { scope: 'working', file: 'src/App.tsx' }), async ({ host }) => {
+      await waitForCondition(() => (host.textContent ?? '').includes('changed:packages/web/src/App.tsx'))
+      const rows = [...host.querySelectorAll<HTMLButtonElement>('.chg-file-row')]
+      const [appRow, siblingRow, deletedRow] = ['App.tsx', 'index.ts', 'removed.ts'].map((n) => rows.find((b) => (b.textContent ?? '').includes(n))!)
+      assert.deepEqual([appRow!.getAttribute('draggable'), siblingRow!.getAttribute('draggable'), deletedRow!.getAttribute('draggable')], ['true', 'false', 'false'])
+      assert.match(dispatchDragStart(appRow!).get('application/x-helmx-context-ref') ?? '', /"id":"src\/App\.tsx"/)
 
-        await clickAndFlush(mustQuery(host, 'button[aria-label*="Reference"], button[aria-label*="引用"]'))
-        assert.equal(inserted.length, 1)
-        assert.ok(inserted[0]!.references[0]?.provider === 'core:workspace' && inserted[0]!.references[0]?.id === 'src/App.tsx')
+      await clickAndFlush(mustQuery(host, 'button[aria-label*="Reference"], button[aria-label*="引用"]'))
+      assert.equal(inserted.length, 1)
+      assert.ok(inserted[0]!.references[0]?.provider === 'core:workspace' && inserted[0]!.references[0]?.id === 'src/App.tsx')
 
-        await clickAndFlush(siblingRow!)
-        await waitForCondition(() => (host.textContent ?? '').includes('changed:packages/kernel/src/index.ts'))
-        await clickAndFlush(mustQuery(host, 'button[aria-label*="Reference"], button[aria-label*="引用"]'))
-        assert.equal(inserted.length, 2)
-        assert.ok(inserted[1]!.references.length === 0 && /\/repo\/main\/packages\/kernel\/src\/index\.ts/.test(inserted[1]!.insertText ?? ''))
-      }))
-    } finally {
-      unregister()
-      clearPendingComposerInserts()
-    }
+      await clickAndFlush(siblingRow!)
+      await waitForCondition(() => (host.textContent ?? '').includes('changed:packages/kernel/src/index.ts'))
+      await clickAndFlush(mustQuery(host, 'button[aria-label*="Reference"], button[aria-label*="引用"]'))
+      assert.equal(inserted.length, 2)
+      assert.ok(inserted[1]!.references.length === 0 && /\/repo\/main\/packages\/kernel\/src\/index\.ts/.test(inserted[1]!.insertText ?? ''))
+    }))
   })
 })

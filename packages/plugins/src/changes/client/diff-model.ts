@@ -233,59 +233,58 @@ export function formatInspectGitCommand(p: { filePath: string; diffBase: 'baseCo
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/
-const isAbsolutePathLike = (p: string): boolean => p.startsWith('/') || WINDOWS_DRIVE_RE.test(p)
+const slashPath = (path: string) => path.replace(/\\/g, '/')
+const absolute = (path: string) => path.startsWith('/') || WINDOWS_DRIVE_RE.test(path)
 
-function normalizePosixPath(raw: string): string {
-  const slash = raw.replace(/\\/g, '/')
-  let prefix = ''
-  let rest = slash
-  if (WINDOWS_DRIVE_RE.test(slash)) {
-    prefix = slash.slice(0, 2) + (slash[2] === '/' ? '/' : '')
-    rest = slash.slice(prefix.length)
-  } else if (slash.startsWith('/')) {
-    prefix = '/'
-    rest = slash.slice(1)
-  }
+function normalizePath(raw: string) {
+  const path = slashPath(raw)
+  const prefix = /^(?:[a-z]:\/?|\/)/i.exec(path)?.[0] ?? ''
   const stack: string[] = []
-  for (const part of rest.split('/')) {
-    if (part === '' || part === '.') continue
-    if (part === '..') { if (stack.length > 0 && stack.at(-1) !== '..') stack.pop(); else if (prefix === '') stack.push('..') }
-    else stack.push(part)
+  for (const part of path.slice(prefix.length).split('/')) {
+    if (!part || part === '.') continue
+    if (part !== '..') stack.push(part)
+    else if (stack.length && stack.at(-1) !== '..') stack.pop()
+    else if (!prefix) stack.push('..')
   }
-  return `${prefix}${stack.join('/')}`
+  return prefix + stack.join('/')
 }
 
-function stripAbsolutePrefix(baseDir: string, fullPath: string): string | undefined {
-  const normBase = normalizePosixPath(baseDir).replace(/\/+$/, '')
-  if (!normBase || !isAbsolutePathLike(normBase)) return undefined
-  const normFull = normalizePosixPath(fullPath)
-  const prefix = `${normBase}/`
-  const matches = WINDOWS_DRIVE_RE.test(normBase) ? normFull.toLowerCase().startsWith(prefix.toLowerCase()) : normFull.startsWith(prefix)
-  return matches && normFull.length > prefix.length ? normFull.slice(prefix.length) : undefined
+function relativeTo(root: string, full: string) {
+  const base = normalizePath(root)
+  if (!absolute(base)) return
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  const path = normalizePath(full)
+  const same = WINDOWS_DRIVE_RE.test(base) ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix)
+  if (same && path.length > prefix.length) return path.slice(prefix.length)
 }
 
 export function joinRepoFilePath(rootDir: string, repoRelPath: string): string {
-  const cleanRoot = normalizePosixPath(rootDir).replace(/\/+$/, '')
-  const cleanRel = repoRelPath.replace(/\\/g, '/').replace(/^\/+/, '')
-  return !cleanRoot ? cleanRel : !cleanRel ? cleanRoot : `${cleanRoot}/${cleanRel}`
+  const root = normalizePath(rootDir)
+  const file = slashPath(repoRelPath).replace(/^\/+/, '')
+  return root && file && !root.endsWith('/') ? `${root}/${file}` : root + file
 }
 
-export function resolveRepoRelativeFilePath(params: { repoRoot: string; cwd: string; path: string; resolvedPath?: string }): string | undefined {
-  const candidate =
-    params.resolvedPath !== undefined && isAbsolutePathLike(params.resolvedPath)
-      ? params.resolvedPath
-      : isAbsolutePathLike(params.path)
-        ? params.path
-        : `${params.cwd.replace(/\\/g, '/').replace(/\/+$/, '')}/${params.path}`
-  return stripAbsolutePrefix(params.repoRoot, candidate)
+export function resolveRepoRelativeFilePath({ repoRoot, cwd, path, resolvedPath }: { repoRoot: string; cwd: string; path: string; resolvedPath?: string }): string | undefined {
+  const file = resolvedPath && absolute(slashPath(resolvedPath)) ? resolvedPath : path
+  return relativeTo(repoRoot, absolute(slashPath(file)) ? file : joinRepoFilePath(cwd, file))
 }
 
-export function resolveCwdRelativeFilePath(params: { repoRoot: string; cwd: string; repoRelativePath: string }): string | undefined {
-  const normRoot = normalizePosixPath(params.repoRoot).replace(/\/+$/, '')
-  const cleanRel = params.repoRelativePath.replace(/\\/g, '/').replace(/^\/+/, '')
-  if (!normRoot || !isAbsolutePathLike(normRoot) || !cleanRel) return undefined
-  const rel = stripAbsolutePrefix(params.cwd, `${normRoot}/${cleanRel}`)
-  return rel === undefined || rel === '..' || rel.startsWith('../') || rel.includes('/../') ? undefined : rel
+export function resolveCwdRelativeFilePath({ repoRoot, cwd, repoRelativePath }: { repoRoot: string; cwd: string; repoRelativePath: string }): string | undefined {
+  const file = slashPath(repoRelativePath)
+  if (!file || file.split('/').includes('..') || !absolute(slashPath(repoRoot))) return
+  return relativeTo(cwd, joinRepoFilePath(repoRoot, file))
+}
+
+export function normalizeTurnFilePath(rawPath: string, workspaceCwd?: string): { path: string; outsideCwd: boolean } {
+  const path = rawPath.trim()
+  const file = slashPath(path)
+  // Never turn parent traversal into a draggable workspace reference, even after a matching prefix.
+  if (file.split('/').includes('..') || file.startsWith('~/')) return { path, outsideCwd: true }
+  if (!absolute(file)) return { path: file.replace(/^\.\//, '').replace(/\/+$/, ''), outsideCwd: false }
+  const cwd = workspaceCwd?.trim()
+  if (cwd && normalizePath(cwd) === normalizePath(file)) return { path: '.', outsideCwd: false }
+  const relative = cwd && relativeTo(cwd, file)
+  return relative ? { path: relative, outsideCwd: false } : { path, outsideCwd: true }
 }
 
 export function firstDiffStartLine(result: GitDiffFileResult | undefined): number | undefined {

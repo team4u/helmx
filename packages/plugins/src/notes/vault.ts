@@ -143,50 +143,37 @@ export function normalizeMutableFolderRelPath(rawFolder: string): string {
 }
 
 export function buildVaultTree(notes: readonly NoteSummary[], extraDirs: readonly string[] = []): NoteTreeNode[] {
-  interface MutableDir { name: string; path: string; dirs: Map<string, MutableDir>; files: NoteTreeNode[] }
-  const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] }
-  const ensureDir = (segments: readonly string[]): MutableDir => {
-    let cur = root
-    for (const seg of segments) {
-      let child = cur.dirs.get(seg)
-      if (!child) {
-        child = { name: seg, path: cur.path ? `${cur.path}/${seg}` : seg, dirs: new Map(), files: [] }
-        cur.dirs.set(seg, child)
+  type Folder = NoteTreeNode & { count: number; children: NoteTreeNode[] }
+  const root: Folder = { name: '', path: '', kind: 'dir', count: 0, children: [] }
+  const folders = new Map<string, Folder>()
+  function directory(segments: string[], increment: number) {
+    let parent = root
+    for (const name of segments) {
+      const path = parent.path ? `${parent.path}/${name}` : name
+      let dir = folders.get(path)
+      if (!dir) {
+        dir = { name, path, kind: 'dir', count: 0, children: [] }
+        parent.children.push(dir)
+        folders.set(path, dir)
       }
-      cur = child
+      dir.count += increment
+      parent = dir
     }
-    return cur
+    return parent.children
   }
-
-  for (const rawDir of extraDirs) {
-    const segs = rawDir.split('/').filter(Boolean)
-    if (segs.length > 0 && !segs.some((s) => s.startsWith('.') || RESERVED_FOLDER_SEGMENTS.has(s.toLowerCase()))) {
-      ensureDir(segs)
-    }
+  for (const path of extraDirs) {
+    const segments = path.split('/').filter(Boolean)
+    if (!segments.some(s => s.startsWith('.') || RESERVED_FOLDER_SEGMENTS.has(s.toLowerCase()))) directory(segments, 0)
   }
-  for (const note of notes) {
-    const segs = note.path.split('/')
-    ensureDir(segs.slice(0, -1)).files.push({
-      name: segs[segs.length - 1]!,
-      path: note.path,
-      kind: 'file',
-      title: note.title,
-      modifiedAt: note.modifiedAt,
-    })
+  for (const { path, title, modifiedAt } of notes) {
+    const segments = path.split('/')
+    const name = segments.pop()!
+    directory(segments, 1).push({ name, path, kind: 'file', title, modifiedAt })
   }
-
-  const finalize = (dir: MutableDir): { nodes: NoteTreeNode[]; count: number } => {
-    const dirNodes: NoteTreeNode[] = []
-    let total = 0
-    for (const sub of [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-      const res = finalize(sub)
-      total += res.count
-      dirNodes.push({ name: sub.name, path: sub.path, kind: 'dir', count: res.count, children: res.nodes })
-    }
-    const files = [...dir.files].sort((a, b) => a.name.localeCompare(b.name))
-    return { nodes: [...dirNodes, ...files], count: total + files.length }
+  for (const dir of [root, ...folders.values()]) {
+    dir.children.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1)
   }
-  return finalize(root).nodes
+  return root.children
 }
 
 export function mapScopedFsNoteError(err: unknown, relPath?: string): never {
@@ -545,58 +532,50 @@ export async function renameVaultNoteWithFs(
 }
 
 // Unified canonical-lock + orphan-asset sweep shared by note & folder deletion
-async function withVaultCanonicalLock<T>(
-  fs: ScopedNodeFs,
-  relPath: string,
-  notFoundMessage: string,
+export async function withVaultCanonicalLock<T>(
+  fs: ScopedNodeFs, path: string, kind: 'Note' | 'Folder' | 'Asset',
   deps: Pick<DeleteVaultNoteWithFsDeps, 'withTargetLock' | 'signal'>,
-  fn: () => Promise<T>,
+  fn: () => Promise<T>, mapError = mapScopedFsNoteError,
 ): Promise<T> {
-  let canonRoot: string
-  try {
-    canonRoot = await fs.canonicalRoot(deps.signal)
-  } catch (err) {
+  const root = await fs.canonicalRoot(deps.signal).catch(err => {
     if (err instanceof HelmxError && err.code === 'not_found') {
-      throw new HelmxError('not_found', notFoundMessage, 404, { path: relPath })
+      throw new HelmxError('not_found', `${kind} '${path}' not found`, 404, { path })
     }
-    mapScopedFsNoteError(err, relPath)
-  }
-  return deps.withTargetLock({ nodeId: fs.nodeId, path: canonRoot }, fn, { signal: deps.signal })
+    return mapError(err, path)
+  })
+  return deps.withTargetLock({ nodeId: fs.nodeId, path: root }, fn, { signal: deps.signal })
 }
 
-async function sweepOrphanAssetsWithFs(
-  fs: ScopedNodeFs,
-  candidateAssets: readonly string[],
-  deps: DeleteVaultNoteWithFsDeps,
-  options: { excludeSet?: ReadonlySet<string>; noteScanSkipped: boolean },
+// Discover candidates before removal, but decide ownership against the surviving vault.
+async function removeAndSweep(
+  fs: ScopedNodeFs, deps: DeleteVaultNoteWithFsDeps, paths: string[], remove: () => Promise<unknown>, policy: 'folder' | { exclude: ReadonlySet<string> },
 ): Promise<{ deletedAssets: string[]; retainedAssets: NoteRetainedAsset[] }> {
+  const candidates = new Set<string>()
+  let incomplete = false
+  await runWithConcurrency(paths, FS_CONCURRENT_READS, deps.signal, async path => {
+    try {
+      const note = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
+      for (const ref of extractNoteAssetReferences(path, note.content)) candidates.add(ref.assetPath)
+    } catch (err) {
+      if (err instanceof HelmxError && err.code === 'payload_too_large') incomplete = true
+      else if (policy !== 'folder') mapScopedFsNoteError(err, path)
+    }
+  })
+  await remove()
   const deletedAssets: string[] = []
   const retainedAssets: NoteRetainedAsset[] = []
-  if (candidateAssets.length === 0) return { deletedAssets, retainedAssets }
-
+  if (!candidates.size) return { deletedAssets, retainedAssets }
   const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
-  for (const assetPath of candidateAssets) {
-    if (options.excludeSet?.has(assetPath)) {
-      retainedAssets.push({ path: assetPath, reason: 'excluded' })
-      continue
-    }
-    if (!scan.scanComplete || options.noteScanSkipped) {
-      retainedAssets.push({ path: assetPath, reason: 'reference_scan_incomplete' })
-      continue
-    }
-    const refs = scan.referencesByAsset.get(assetPath)
-    if (refs && refs.length > 0) {
-      retainedAssets.push({ path: assetPath, reason: 'referenced_by_other_notes', referencedBy: refs })
-      continue
-    }
-    try {
-      await deps.deleteAsset(assetPath)
-      deletedAssets.push(assetPath)
+  for (const path of policy !== 'folder' ? candidates : [...candidates].sort((a, b) => a.localeCompare(b))) {
+    const refs = scan.referencesByAsset.get(path)
+    if (policy !== 'folder' && policy.exclude.has(path)) retainedAssets.push({ path, reason: 'excluded' })
+    else if (!scan.scanComplete || incomplete) retainedAssets.push({ path, reason: 'reference_scan_incomplete' })
+    else if (refs?.length) retainedAssets.push({ path, reason: 'referenced_by_other_notes', referencedBy: refs })
+    else try {
+      await deps.deleteAsset(path)
+      deletedAssets.push(path)
     } catch (err) {
-      retainedAssets.push({
-        path: assetPath,
-        reason: err instanceof HelmxError && err.code === 'not_found' ? 'not_found' : 'delete_failed',
-      })
+      retainedAssets.push({ path, reason: err instanceof HelmxError && err.code === 'not_found' ? 'not_found' : 'delete_failed' })
     }
   }
   return { deletedAssets, retainedAssets }
@@ -610,23 +589,9 @@ export async function deleteVaultNoteWithFs(
 ): Promise<NoteDeleteResult> {
   const relPath = normalizeNoteRelPath(rawPath)
   const excludeSet = new Set((options.excludeAssets ?? []).map((a) => deps.normalizeAssetPath(a)))
-  return withVaultCanonicalLock(fs, relPath, `Note '${relPath}' not found`, deps, async () => {
-    let candidateAssets: string[] = []
-    let noteScanSkipped = false
-    if (options.deleteOrphanAssets === true) {
-      try {
-        const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
-        candidateAssets = extractNoteAssetReferences(relPath, read.content).map((ref) => ref.assetPath)
-      } catch (err) {
-        if (err instanceof HelmxError && err.code === 'payload_too_large') noteScanSkipped = true
-        else mapScopedFsNoteError(err, relPath)
-      }
-    }
-    await fs.removeFile(relPath, { rejectSymlink: true, signal: deps.signal }).catch((err) => mapScopedFsNoteError(err, relPath))
-    const swept =
-      options.deleteOrphanAssets === true
-        ? await sweepOrphanAssetsWithFs(fs, candidateAssets, deps, { excludeSet, noteScanSkipped })
-        : { deletedAssets: [], retainedAssets: [] }
+  return withVaultCanonicalLock(fs, relPath, 'Note', deps, async () => {
+    const remove = () => fs.removeFile(relPath, { rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, relPath))
+    const swept = await removeAndSweep(fs, deps, options.deleteOrphanAssets === true ? [relPath] : [], remove, { exclude: excludeSet })
     return { path: relPath, deleted: true, ...swept }
   })
 }
@@ -733,7 +698,7 @@ export async function deleteVaultFolderWithFs(
 ): Promise<RawFolderDeleteResult> {
   const folder = normalizeMutableFolderRelPath(rawFolder)
   const recursive = options.recursive === true
-  return withVaultCanonicalLock(fs, folder, `Folder '${folder}' not found`, deps, async () => {
+  return withVaultCanonicalLock(fs, folder, 'Folder', deps, async () => {
     const st = await fs.stat(folder, deps.signal).catch((err) => mapScopedFsNoteError(err, folder))
     if (st.kind !== 'directory') throw new HelmxError('validation_error', `Path '${folder}' is not a directory`, 400, { path: folder })
     const contents = await inspectFolderContents(fs, folder, deps.signal)
@@ -746,31 +711,9 @@ export async function deleteVaultFolderWithFs(
       )
     }
 
-    const candidateAssetSet = new Set<string>()
-    let noteScanSkipped = false
-    if (recursive && options.deleteOrphanAssets === true && contents.notePaths.length > 0) {
-      await runWithConcurrency(contents.notePaths, FS_CONCURRENT_READS, deps.signal, async (relPath) => {
-        if (deps.signal?.aborted) return
-        try {
-          const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
-          for (const ref of extractNoteAssetReferences(relPath, read.content)) candidateAssetSet.add(ref.assetPath)
-        } catch (err) {
-          if (err instanceof HelmxError && err.code === 'payload_too_large') noteScanSkipped = true
-        }
-      })
-    }
-
-    await fs.removeDir(folder, { recursive, rejectSymlink: true, signal: deps.signal }).catch((err) => mapScopedFsNoteError(err, folder))
-    const swept =
-      recursive && options.deleteOrphanAssets === true
-        ? await sweepOrphanAssetsWithFs(fs, [...candidateAssetSet].sort((a, b) => a.localeCompare(b)), deps, { noteScanSkipped })
-        : { deletedAssets: [], retainedAssets: [] }
-    return {
-      path: folder,
-      deleted: true,
-      deletedNotes: contents.notePaths,
-      deletedOtherFiles: contents.otherFileCount,
-      ...swept,
-    }
+    const remove = () => fs.removeDir(folder, { recursive, rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, folder))
+    const paths = recursive && options.deleteOrphanAssets === true ? contents.notePaths : []
+    const swept = await removeAndSweep(fs, deps, paths, remove, 'folder')
+    return { path: folder, deleted: true, deletedNotes: contents.notePaths, deletedOtherFiles: contents.otherFileCount, ...swept }
   })
 }

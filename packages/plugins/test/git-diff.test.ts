@@ -59,29 +59,23 @@ describe('Git diff response decoding', () => {
 })
 
 describe('git-diff validators and -z parsers', () => {
-  it('validateRelativeGitPath accepts clean POSIX repo paths and rejects traversal/absolute/backslash/control chars', () => {
-    assert.equal(validateRelativeGitPath('src/index.ts'), 'src/index.ts')
-    assert.equal(validateRelativeGitPath('a/.hidden/file.txt'), 'a/.hidden/file.txt')
-
-    for (const bad of ['', '/etc/passwd', 'a\\b.txt', '../secret', 'a/../b', 'a/./b', 'a//b', 'bad\u0000path', 'bad\npath']) {
-      assert.throws(
-        () => validateRelativeGitPath(bad),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-        `expected rejection for ${JSON.stringify(bad)}`,
-      )
-    }
-  })
-
-  it('validateGitCommitSha accepts 7..64 hex SHAs and rejects flag/ref injection', () => {
-    assert.equal(validateGitCommitSha(' 1a2b3c4 '), '1a2b3c4')
-    assert.equal(validateGitCommitSha('a'.repeat(40)), 'a'.repeat(40))
-    for (const bad of ['', '123456', '--exec=rm', 'HEAD~1', 'main', `${'a'.repeat(65)}`]) {
-      assert.throws(
-        () => validateGitCommitSha(bad),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-        `expected rejection for ${JSON.stringify(bad)}`,
-      )
-    }
+  it.each([
+    {
+      name: 'validateRelativeGitPath accepts clean POSIX repo paths and rejects traversal/absolute/backslash/control chars',
+      validate: validateRelativeGitPath, valid: ['src/index.ts', 'a/.hidden/file.txt'],
+      invalid: ['', '/etc/passwd', 'a\\b.txt', '../secret', 'a/../b', 'a/./b', 'a//b', 'bad\u0000path', 'bad\npath'],
+    },
+    {
+      name: 'validateGitCommitSha accepts 7..64 hex SHAs and rejects flag/ref injection',
+      validate: validateGitCommitSha, valid: [' 1a2b3c4 ', 'a'.repeat(40)],
+      invalid: ['', '123456', '--exec=rm', 'HEAD~1', 'main', 'a'.repeat(65)],
+    },
+  ])('$name', ({ validate, valid, invalid }) => {
+    for (const input of valid) assert.equal(validate(input), input.trim())
+    for (const bad of invalid) assert.throws(
+      () => validate(bad), (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+      `expected rejection for ${JSON.stringify(bad)}`,
+    )
   })
 
   it('parsePorcelainV2Z skips rename second NUL token without inflating dirtyFileCount and parses branch/ab headers', () => {
@@ -144,11 +138,7 @@ describe('git-diff validators and -z parsers', () => {
     const merged = mergeDiffFileEntries(stats, statuses, extraUntracked, 12, 6)
     assert.equal(merged.filesTruncated, true)
     assert.equal(merged.files.length, 6)
-    assert.equal(merged.summary.totalFiles, 15)
-    assert.equal(merged.summary.additions, 15)
-    assert.equal(merged.summary.deletions, 2)
-    assert.equal(merged.summary.untrackedCount, 10)
-    assert.equal(merged.summary.dirtyFileCount, 12)
+    assert.deepEqual(merged.summary, { totalFiles: 15, additions: 15, deletions: 2, untrackedCount: 10, dirtyFileCount: 12 })
   })
 
   it('parseGitLogZ marks unpushed commits and detects maxCommits truncation', () => {
@@ -184,12 +174,13 @@ describe('git-diff validators and -z parsers', () => {
     ].join('\n')
     const hunks = parseUnifiedDiffHunks(patch)
     assert.equal(hunks.length, 1)
-    assert.equal(hunks[0]!.rows.length, 5)
-    assert.deepEqual(hunks[0]!.rows[0], { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' })
-    assert.deepEqual(hunks[0]!.rows[1], { kind: 'remove', oldLine: 11, text: 'const oldVal = "alpha"' })
-    assert.deepEqual(hunks[0]!.rows[2], { kind: 'add', newLine: 11, text: 'const newVal = "beta"' })
-    assert.deepEqual(hunks[0]!.rows[3], { kind: 'add', newLine: 12, text: 'const extra = true' })
-    assert.deepEqual(hunks[0]!.rows[4], { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' })
+    assert.deepEqual(hunks[0]!.rows, [
+      { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' },
+      { kind: 'remove', oldLine: 11, text: 'const oldVal = "alpha"' },
+      { kind: 'add', newLine: 11, text: 'const newVal = "beta"' },
+      { kind: 'add', newLine: 12, text: 'const extra = true' },
+      { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' },
+    ])
   })
 
   it('parseUnifiedDiffHunks preserves --/++ hunk lines while closing hunks on subsequent file headers', () => {
@@ -302,23 +293,15 @@ describe('git-diff validators and -z parsers', () => {
   })
 
   it('buildChangesScreenTarget & formatInspectGitCommand omit empty params cleanly', () => {
-    assert.equal(buildChangesScreenTarget({}), 'screen:builtin:changes/inspector')
-    assert.equal(
-      buildChangesScreenTarget({ conv: 5, scope: 'since', base: 'abc1234', file: 'src/a.ts' }),
-      'screen:builtin:changes/inspector?conv=5&scope=since&base=abc1234&file=src%2Fa.ts',
-    )
-    assert.equal(
-      buildChangesScreenTarget({ term: 'term_abc123' }),
-      'screen:builtin:changes/inspector?term=term_abc123',
-    )
-    assert.equal(
-      formatInspectGitCommand({ filePath: 'src/a.ts', diffBase: 'upstream' }),
-      'git diff @{upstream}..HEAD -- "src/a.ts"',
-    )
-    assert.equal(
-      formatInspectGitCommand({ filePath: 'src/a.ts', diffBase: 'commit', selectedCommit: 'deadbeef' }),
-      'git show deadbeef -- "src/a.ts"',
-    )
+    for (const [params, query] of [
+      [{}, ''],
+      [{ conv: 5, scope: 'since', base: 'abc1234', file: 'src/a.ts' }, '?conv=5&scope=since&base=abc1234&file=src%2Fa.ts'],
+      [{ term: 'term_abc123' }, '?term=term_abc123'],
+    ] as const) assert.equal(buildChangesScreenTarget(params), `screen:builtin:changes/inspector${query}`)
+    for (const [base, command] of [
+      [{ diffBase: 'upstream' }, 'git diff @{upstream}..HEAD -- "src/a.ts"'],
+      [{ diffBase: 'commit', selectedCommit: 'deadbeef' }, 'git show deadbeef -- "src/a.ts"'],
+    ] as const) assert.equal(formatInspectGitCommand({ filePath: 'src/a.ts', ...base }), command)
   })
 
   it('builtin:changes registers its workbench panel with explicit purpose="workspace-changes"', async () => {

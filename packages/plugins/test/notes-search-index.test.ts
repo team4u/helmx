@@ -439,3 +439,11 @@ test('incomplete single and forced scans discard a previously fresh remote TTL',
     assert.equal(scans, before + 2)
   }
 })
+
+test('renaming rewrites prose after inline and fenced code without touching code or CRLF', () => {
+  const link = '[target](old.md#intro)'
+  const moved = '[target](new.md#intro)'
+  const code = ['```md', link, '```', `\`${link}\``].join('\r\n')
+  const result = rewriteRelativeNoteLinksByMap(`${code} ${link}\r\n`, 'default', 'index.md', new Map([['old.md', 'new.md']]))
+  assert.deepEqual(result, { markdown: `${code} ${moved}\r\n`, updatedCount: 1 })
+})

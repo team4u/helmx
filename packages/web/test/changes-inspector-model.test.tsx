@@ -10,7 +10,7 @@ import { act } from 'react'
 import type { ChangesInspectorModel, UseChangesInspectorModelOptions } from '../../plugins/src/changes/client/useChangesInspectorModel.ts'
 import type { WatchedConversationSnapshot } from '../../plugins/src/changes/client/inspector-helpers.ts'
 import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath } from '../../plugins/src/changes/client/turn-changes-model.js'
-import { firstDiffStartLine, joinRepoFilePath, parseGitDiffFileResult, resolveRepoRelativeFilePath } from '../../plugins/src/changes/client/diff-model.js'
+import { firstDiffStartLine, joinRepoFilePath, parseGitDiffFileResult, resolveCwdRelativeFilePath, resolveRepoRelativeFilePath } from '../../plugins/src/changes/client/diff-model.js'
 import { loadBuiltinExports, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
 import { changesConversation as makeConv, changesHost, makeDiffRes, makeFileEntry, type ChangesOptions, type ChangesViews } from './helpers/changes-fixture.js'
@@ -64,7 +64,7 @@ function createModelHarness(options: ChangesOptions) {
   const host = changesHost(options)
   const withHook = async <T,>(
     initialOptions: UseChangesInspectorModelOptions,
-    fn: (api: { readonly model: ChangesInspectorModel; updateOptions: (next: UseChangesInspectorModelOptions) => Promise<void>; flush: () => Promise<void> }) => Promise<T> | T,
+    fn: (api: { readonly model: ChangesInspectorModel; updateOptions: (next: UseChangesInspectorModelOptions) => Promise<void>; settle: (action: () => void) => Promise<void> }) => Promise<T> | T,
   ): Promise<T> => {
     let latestModel!: ChangesInspectorModel
     function Probe({ options }: { options: UseChangesInspectorModelOptions }) {
@@ -74,7 +74,10 @@ function createModelHarness(options: ChangesOptions) {
     return host.withMount(e(Probe, { options: initialOptions }), ({ rerender }) => fn({
       get model() { return latestModel },
       updateOptions: next => rerender(e(Probe, { options: next })),
-      flush: async () => { await act(async () => { await flushMacrotask(0) }) },
+      settle: async action => {
+        await act(async () => action())
+        await act(async () => { await flushMacrotask(0) })
+      },
     }))
   }
   return { actionCalls: host.logs.actions, updateConversation: host.updateConversation, withHook, withMount: host.withMount }
@@ -144,30 +147,23 @@ describe('changes-inspector-model', () => {
       assert.equal(m.model.summaryLoading, true)
       await m.updateOptions(baseHookOpts({ workspaceScope: 'unpushed' }))
 
-      await act(async () => sum2!.resolve(makeWorkspaceResult({ scope: 'unpushed', diffBase: 'upstream' })))
-      await m.flush()
+      await m.settle(() => sum2!.resolve(makeWorkspaceResult({ scope: 'unpushed', diffBase: 'upstream' })))
       assert.ok(m.model.currentWorkspace?.isGitRepo && m.model.currentWorkspace.scope === 'unpushed' && !m.model.summaryLoading)
 
-      await act(async () => sum1!.reject(new Error('stale summary boom')))
-      await m.flush()
+      await m.settle(() => sum1!.reject(new Error('stale summary boom')))
       assert.ok(m.model.summaryError === undefined && !m.model.summaryLoading && m.model.currentWorkspace?.isGitRepo)
 
       await m.updateOptions(baseHookOpts({ workspaceScope: 'unpushed', filePath: 'src/b.ts' }))
-      await act(async () => file2!.resolve(makeDiffFileResult('src/b.ts', 'fresh B')))
-      await m.flush()
+      await m.settle(() => file2!.resolve(makeDiffFileResult('src/b.ts', 'fresh B')))
       assert.ok(m.model.activeFileResult?.filePath === 'src/b.ts' && !m.model.fileLoading)
 
-      await act(async () => file1!.resolve(makeDiffFileResult('src/a.ts', 'stale A')))
-      await m.flush()
+      await m.settle(() => file1!.resolve(makeDiffFileResult('src/a.ts', 'stale A')))
       assert.ok(m.model.activeFileResult?.filePath === 'src/b.ts' && m.model.fileError === undefined)
 
-      await act(async () => m.model.refresh())
-      await m.flush()
-      await act(async () => wt2!.resolve({ worktrees: [makeWorktreeRecord('wt-new', 1)] }))
-      await m.flush()
+      await m.settle(() => m.model.refresh())
+      await m.settle(() => wt2!.resolve({ worktrees: [makeWorktreeRecord('wt-new', 1)] }))
       assert.deepEqual(m.model.worktrees.map((w) => w.id), ['wt-new'])
-      await act(async () => wt1!.resolve({ worktrees: [makeWorktreeRecord('wt-stale', 1)] }))
-      await m.flush()
+      await m.settle(() => wt1!.resolve({ worktrees: [makeWorktreeRecord('wt-stale', 1)] }))
       assert.deepEqual(m.model.worktrees.map((w) => w.id), ['wt-new'])
     })
   })
@@ -186,17 +182,14 @@ describe('changes-inspector-model', () => {
     await harness.withHook(baseHookOpts({ autoSelectFirstFile: false }), async (m) => {
       assert.ok(!m.model.worktreeEnabled && harness.actionCalls.filter((c) => c.actionId === 'list_worktrees').length === 0 && !m.model.selectedFileEntry && fileFetchCount === 0)
 
-      await m.updateOptions(baseHookOpts({ autoSelectFirstFile: false, filePath: 'src/a.ts' }))
-      assert.deepEqual([fileFetchCount, m.model.activeFileResult?.filePath], [1, 'src/a.ts'])
-      await m.updateOptions(baseHookOpts({ autoSelectFirstFile: false, filePath: 'src/b.ts' }))
-      assert.deepEqual([fileFetchCount, m.model.activeFileResult?.filePath], [2, 'src/b.ts'])
-      await m.updateOptions(baseHookOpts({ autoSelectFirstFile: false, filePath: 'src/a.ts' }))
-      assert.deepEqual([fileFetchCount, m.model.activeFileResult?.filePath], [2, 'src/a.ts'])
+      for (const [filePath, count] of [['src/a.ts', 1], ['src/b.ts', 2], ['src/a.ts', 2]] as const) {
+        await m.updateOptions(baseHookOpts({ autoSelectFirstFile: false, filePath }))
+        assert.deepEqual([fileFetchCount, m.model.activeFileResult?.filePath], [count, filePath])
+      }
 
       await act(async () => { await m.model.reloadSelectedFile(true) })
       assert.equal(fileFetchCount, 3)
-      await act(async () => m.model.refresh())
-      await m.flush()
+      await m.settle(() => m.model.refresh())
       assert.equal(fileFetchCount, 4)
 
       const callsBeforeClear = harness.actionCalls.length
@@ -291,6 +284,9 @@ describe('changes-inspector-model', () => {
   })
 
   test('diff-model path helpers and useChangesInspectorModel explicit-file miss + authoritative file-open target', async () => {
+    assert.equal(joinRepoFilePath('/', 'src/index.ts'), '/src/index.ts')
+    assert.equal(resolveCwdRelativeFilePath({ repoRoot: '/', cwd: '/src', repoRelativePath: 'src/index.ts' }), 'index.ts')
+    assert.equal(resolveCwdRelativeFilePath({ repoRoot: '/repo', cwd: '/repo', repoRelativePath: '../secret' }), undefined)
     assert.equal(joinRepoFilePath('/repo/main/', '/packages/web/src/App.tsx'), '/repo/main/packages/web/src/App.tsx')
     assert.equal(joinRepoFilePath('C:\\repo\\main\\', 'src/a.ts'), 'C:/repo/main/src/a.ts')
     for (const [opts, expected] of [
@@ -347,8 +343,15 @@ describe('changes-inspector-model', () => {
   })
 
   test('turn-changes-model 提取每轮成功 edit/write、忽略失败/回退条目并识别工作区内外路径', () => {
-    assert.deepEqual(normalizeTurnFilePath('/repo/main/src/index.ts', '/repo/main'), { path: 'src/index.ts', outsideCwd: false })
-    assert.deepEqual(normalizeTurnFilePath('/etc/hosts', '/repo/main'), { path: '/etc/hosts', outsideCwd: true })
+    for (const [raw, cwd, relative] of [
+      ['/repo/main/src/index.ts', '/repo/main', 'src/index.ts'],
+      ['/etc/hosts', '/repo/main', undefined],
+      ['/repo/main/../outside', '/repo/main', undefined],
+      ['/repo/main/other/..', '/repo/main', undefined],
+      ['C:\\repo\\..\\outside', 'C:\\repo', undefined],
+      ['C:\\Repo\\src\\file.ts', 'c:\\repo', 'src/file.ts'],
+      ['/src/index.ts', '/', 'src/index.ts'],
+    ] as const) assert.deepEqual(normalizeTurnFilePath(raw, cwd), { path: relative ?? raw, outsideCwd: relative === undefined })
 
     const groups = extractConversationTurnChanges([
       { id: 10, createdAt: 1000, kind: 'helmx.input', data: { text: 'Fix greeting\nMore detail' }, model: [] },

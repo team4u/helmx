@@ -4,7 +4,7 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { HelmxError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
+import { HelmxError, omitUndefined, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import { readFileBounded } from '@helmx/env-io'
 import {
   mergeDiffFileEntries,
@@ -60,15 +60,6 @@ type ProbeScopeTarget =
 
 export type ProbeSummaryOptions = ProbeScopeTarget & { nodeId: string; repoRoot: string; signal?: AbortSignal }
 export type ProbeFileOptions = ProbeSummaryOptions & { filePath: string; oldPath?: string; contextLines?: number }
-
-interface ResolvedDiffTarget {
-  diffArgs: string[]
-  includeUntracked: boolean
-  diffBase: WorkspaceSummary['diffBase']
-  selectedCommit?: string
-  baseCommit?: string
-  emptyResult: boolean
-}
 
 function normalizeContextLines(contextLines?: number): number {
   if (contextLines === undefined) return DEFAULT_CONTEXT_LINES
@@ -128,42 +119,30 @@ export async function probeRepoRoot(
   return { isGitRepo: true, repoRoot: toplevel.trim() }
 }
 
-function resolveProbeDiffTarget(options: ProbeScopeTarget, status: ParsedPorcelainV2): ResolvedDiffTarget {
-  const headOid = status.oid
-  if (options.mode === 'worktree') {
-    const safeBase = options.baseCommit ? validateGitCommitSha(options.baseCommit, 'baseCommit') : undefined
-    const withBase = safeBase !== undefined ? { baseCommit: safeBase } : {}
-    if (options.commit !== undefined) {
-      const safeCommit = validateGitCommitSha(options.commit, 'commit')
-      return { diffArgs: [...GIT_SHOW_BASE_ARGS, safeCommit], includeUntracked: false, diffBase: 'commit', selectedCommit: safeCommit, ...withBase, emptyResult: false }
-    }
-    if (options.scope === 'committed') {
-      if (!safeBase || headOid === '') return { diffArgs: [], includeUntracked: false, diffBase: 'baseCommit', ...withBase, emptyResult: true }
-      return { diffArgs: [...GIT_DIFF_BASE_ARGS, `${safeBase}..${headOid}`], includeUntracked: false, diffBase: 'baseCommit', baseCommit: safeBase, emptyResult: false }
-    }
-    const headOrEmpty = headOid !== '' ? 'HEAD' : EMPTY_TREE_SHA
-    const ref = options.scope === 'uncommitted' ? headOrEmpty : (safeBase ?? headOrEmpty)
-    return { diffArgs: [...GIT_DIFF_BASE_ARGS, ref], includeUntracked: true, diffBase: safeBase !== undefined ? 'baseCommit' : 'HEAD', ...withBase, emptyResult: false }
+// An absent revision means no diff. Only working-tree comparisons include untracked files.
+function resolveProbeDiffTarget({ mode, scope, commit, baseCommit }: ProbeScopeTarget, status: ParsedPorcelainV2) {
+  const base = scope === 'since' || (mode === 'worktree' && baseCommit) ? validateGitCommitSha(baseCommit, 'baseCommit') : undefined
+  const range = mode === 'worktree' && base && status.oid ? `${base}..${status.oid}` : undefined
+  const upstream = mode === 'workspace' && status.upstream && (status.ahead ?? 0) > 0 && status.oid ? '@{upstream}..HEAD' : undefined
+  const head = status.oid ? 'HEAD' : EMPTY_TREE_SHA
+  let diffBase: WorkspaceSummary['diffBase'] = base ? 'baseCommit' : 'HEAD'
+  let ref: string | undefined
+  if (scope === 'commit' || (mode === 'worktree' && commit !== undefined)) {
+    diffBase = 'commit'
+    ref = commit !== undefined ? validateGitCommitSha(commit) : status.oid ? validateGitCommitSha(status.oid, 'HEAD') : undefined
+  } else if (scope === 'unpushed') {
+    diffBase = 'upstream'
+    ref = upstream
+  } else if (scope === 'committed') {
+    diffBase = 'baseCommit'
+    ref = range
+  } else ref = scope === 'uncommitted' ? head : base ?? head
+  const selectedCommit = diffBase === 'commit' ? ref : undefined
+  return {
+    range, upstream, diffBase, selectedCommit, baseCommit: base,
+    includeUntracked: !selectedCommit && scope !== 'commit' && scope !== 'committed' && scope !== 'unpushed',
+    diffArgs: ref && [...(selectedCommit ? GIT_SHOW_BASE_ARGS : GIT_DIFF_BASE_ARGS), ref],
   }
-
-  if (options.scope === 'unpushed') {
-    if (!status.upstream || (status.ahead ?? 0) <= 0 || headOid === '') {
-      return { diffArgs: [], includeUntracked: false, diffBase: 'upstream', emptyResult: true }
-    }
-    return { diffArgs: [...GIT_DIFF_BASE_ARGS, '@{upstream}..HEAD'], includeUntracked: false, diffBase: 'upstream', emptyResult: false }
-  }
-  if (options.scope === 'commit') {
-    const targetCommit = options.commit !== undefined
-      ? validateGitCommitSha(options.commit, 'commit')
-      : headOid !== '' ? validateGitCommitSha(headOid, 'HEAD') : undefined
-    if (!targetCommit) return { diffArgs: [], includeUntracked: false, diffBase: 'commit', emptyResult: true }
-    return { diffArgs: [...GIT_SHOW_BASE_ARGS, targetCommit], includeUntracked: false, diffBase: 'commit', selectedCommit: targetCommit, emptyResult: false }
-  }
-  if (options.scope === 'since') {
-    const safeBase = validateGitCommitSha(options.baseCommit, 'baseCommit')
-    return { diffArgs: [...GIT_DIFF_BASE_ARGS, safeBase], includeUntracked: true, diffBase: 'baseCommit', baseCommit: safeBase, emptyResult: false }
-  }
-  return { diffArgs: [...GIT_DIFF_BASE_ARGS, headOid !== '' ? 'HEAD' : EMPTY_TREE_SHA], includeUntracked: true, diffBase: 'HEAD', emptyResult: false }
 }
 
 async function inspectTarget(ports: GitDiffNodePorts, options: ProbeSummaryOptions, filePath?: string) {
@@ -176,7 +155,7 @@ async function inspectTarget(ports: GitDiffNodePorts, options: ProbeSummaryOptio
   }
   const target = resolveProbeDiffTarget(options, status)
   const stats = (paths: string[] = []) => {
-    const read = (flag: string) => target.emptyResult ? '' : git([...target.diffArgs, flag, '-z', ...paths])
+    const read = (flag: string) => !target.diffArgs ? '' : git([...target.diffArgs, flag, '-z', ...paths])
     return Promise.all([read('--numstat'), read('--name-status')])
   }
   return { status, target, git, stats }
@@ -187,21 +166,14 @@ export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSum
   const { nodeId, repoRoot } = options
   const { status, target, git, stats } = await inspectTarget(ports, options)
   const maxCommits = options.mode === 'worktree' ? MAX_WORKTREE_COMMITS : MAX_WORKSPACE_COMMITS
-  const worktreeRange =
-    options.mode === 'worktree' && options.baseCommit && status.oid !== ''
-      ? `${validateGitCommitSha(options.baseCommit, 'baseCommit')}..${status.oid}`
-      : undefined
-  const logRange = options.mode === 'worktree' ? worktreeRange : status.oid !== '' ? 'HEAD' : undefined
-
+  const logRange = options.mode === 'worktree' ? target.range : status.oid && 'HEAD'
   const [[numstatOut, nameStatusOut], logOut, unpushedOut, aheadOut] = await Promise.all([
     stats(),
     logRange
       ? git(['log', '--no-show-signature', '-z', `--max-count=${maxCommits + 1}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct', logRange])
       : '',
-    options.mode === 'workspace' && status.upstream && (status.ahead ?? 0) > 0 && status.oid !== ''
-      ? git(['rev-list', '--max-count=200', '@{upstream}..HEAD'])
-      : '',
-    worktreeRange ? git(['rev-list', '--count', worktreeRange]) : undefined,
+    target.upstream ? git(['rev-list', '--max-count=200', target.upstream]) : '',
+    target.range ? git(['rev-list', '--count', target.range]) : undefined,
   ])
 
   const unpushedOids = unpushedOut !== '' ? new Set(unpushedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) : undefined
@@ -219,22 +191,17 @@ export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSum
     throw probeError(ports, nodeId, repoRoot, 'rev-list', aheadOut)
   }
 
-  return {
-    currentBranch: ports.redact(status.branch),
-    ...(status.oid !== '' ? { currentHead: ports.redact(status.oid) } : {}),
-    ...(status.upstream !== undefined ? { upstream: ports.redact(status.upstream) } : {}),
-    ...(status.ahead !== undefined ? { commitsAheadOfUpstream: status.ahead } : {}),
-    ...(status.behind !== undefined ? { commitsBehindUpstream: status.behind } : {}),
-    ...(commitsAhead !== undefined ? { commitsAhead } : {}),
-    diffBase: target.diffBase,
-    ...(target.selectedCommit !== undefined ? { selectedCommit: target.selectedCommit } : {}),
-    ...(target.baseCommit !== undefined ? { baseCommit: target.baseCommit } : {}),
+  return omitUndefined({
+    currentBranch: ports.redact(status.branch), currentHead: status.oid ? ports.redact(status.oid) : undefined,
+    upstream: status.upstream === undefined ? undefined : ports.redact(status.upstream),
+    commitsAheadOfUpstream: status.ahead, commitsBehindUpstream: status.behind, commitsAhead,
+    diffBase: target.diffBase, selectedCommit: target.selectedCommit, baseCommit: target.baseCommit,
     commits: parsedLog.commits.map((c) => ({ ...c, subject: ports.redact(c.subject), author: ports.redact(c.author) })),
     commitsTruncated: parsedLog.commitsTruncated,
     summary: merged.summary,
     files: merged.files.map((f) => ({ ...f, path: ports.redact(f.path), ...(f.oldPath !== undefined ? { oldPath: ports.redact(f.oldPath) } : {}) })),
     filesTruncated: merged.filesTruncated,
-  }
+  })
 }
 
 const tooLargeResult = (
@@ -295,7 +262,7 @@ export async function probeGitFileDiff(ports: GitDiffNodePorts, options: ProbeFi
   if (target.includeUntracked && status.untrackedPaths.includes(filePath)) {
     return probeUntrackedFile(ports, nodeId, repoRoot, filePath)
   }
-  if (target.emptyResult) return { kind: 'unchanged', filePath: ports.redact(filePath) }
+  if (!target.diffArgs) return { kind: 'unchanged', filePath: ports.redact(filePath) }
 
   const pathspecs = oldPath !== undefined && oldPath !== filePath ? ['--', oldPath, filePath] : ['--', filePath]
   const [numstatOut, nameStatusOut] = await stats(pathspecs)
@@ -305,39 +272,34 @@ export async function probeGitFileDiff(ports: GitDiffNodePorts, options: ProbeFi
   const matchedNameStatus = nameStatuses.find((e) => e.path === filePath) ?? nameStatuses[0]
   if (!matchedStat && !matchedNameStatus) return { kind: 'unchanged', filePath: ports.redact(filePath) }
 
-  const resolvedStatus: GitDiffFileStatus = matchedNameStatus?.status ?? (matchedStat?.oldPath !== undefined ? 'R' : 'M')
-  const resolvedOldPath = matchedNameStatus?.oldPath ?? matchedStat?.oldPath ?? oldPath
+  const original = matchedNameStatus?.oldPath ?? matchedStat?.oldPath ?? oldPath
+  const file = omitUndefined({
+    filePath: ports.redact(filePath), oldPath: original === undefined ? undefined : ports.redact(original),
+    status: matchedNameStatus?.status ?? (matchedStat?.oldPath !== undefined ? 'R' as const : 'M' as const),
+  })
+  if (matchedStat?.binary) return { kind: 'binary', ...file }
   const additions = matchedStat?.additions ?? 0
   const deletions = matchedStat?.deletions ?? 0
-  const redactedFile = ports.redact(filePath)
-  const redactedOld = resolvedOldPath !== undefined ? ports.redact(resolvedOldPath) : undefined
-
-  if (matchedStat?.binary) {
-    return { kind: 'binary', filePath: redactedFile, ...(redactedOld !== undefined ? { oldPath: redactedOld } : {}), status: resolvedStatus }
-  }
-  if (additions + deletions > MAX_FILE_DIFF_LINES) {
-    return tooLargeResult(redactedFile, redactedOld, resolvedStatus, 'line_budget_exceeded', additions, deletions)
-  }
+  const tooLarge = (reason: 'byte_limit_exceeded' | 'line_budget_exceeded', size?: number) =>
+    tooLargeResult(file.filePath, file.oldPath, file.status, reason, additions, deletions, size)
+  if (additions + deletions > MAX_FILE_DIFF_LINES) return tooLarge('line_budget_exceeded')
 
   const patchArgs = [...target.diffArgs, `-U${contextLines}`, ...pathspecs]
   const patchRes = await runGit(ports, nodeId, repoRoot, patchArgs, signal)
   if (!patchRes.ok || patchRes.exitCode !== 0 || patchRes.timedOut) {
     if (patchRes.output.includes('output_limit_exceeded')) {
-      return tooLargeResult(redactedFile, redactedOld, resolvedStatus, 'byte_limit_exceeded', additions, deletions)
+      return tooLarge('byte_limit_exceeded')
     }
     throw probeError(ports, nodeId, repoRoot, patchArgs[0] ?? 'diff', formatGitFailure(patchRes))
   }
 
   const patchBytes = Buffer.byteLength(patchRes.output, 'utf8')
   if (patchBytes > MAX_FILE_DIFF_BYTES) {
-    return tooLargeResult(redactedFile, redactedOld, resolvedStatus, 'byte_limit_exceeded', additions, deletions, patchBytes)
+    return tooLarge('byte_limit_exceeded', patchBytes)
   }
 
   const hunks = parseUnifiedDiffHunks(patchRes.output).map((h) => ({
     ...h, header: ports.redact(h.header), rows: h.rows.map((r) => ({ ...r, text: ports.redact(r.text) })),
   }))
-  return {
-    kind: 'diff', filePath: redactedFile, ...(redactedOld !== undefined ? { oldPath: redactedOld } : {}),
-    status: resolvedStatus, additions, deletions, hunks,
-  }
+  return { kind: 'diff', ...file, additions, deletions, hunks }
 }

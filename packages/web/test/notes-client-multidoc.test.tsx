@@ -4,6 +4,8 @@ import { describe, test } from 'vitest'
 import { act } from 'react'
 import { isApplePlatform } from '@helmx/protocol/browser'
 import {
+  saveConflict,
+  enterEdit,
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
   blurNoteTitle, queryTitleInput, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness, createNotesClient,
   askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
@@ -14,6 +16,10 @@ import {
 
 const pinnedPush = (target: string) => ({ target, options: { tabMode: 'pinned', history: 'push' } })
 
+const overview = { path: 'topics/overview.md' }
+const frame = { locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1 } as const
+const splitFrame = { locale: 'en', isSplit: true, observeHost: true, metaRev: 1 } as const
+
 describe('notes-client-multidoc', () => {
   setupNotesTestSuite()
 
@@ -21,7 +27,7 @@ describe('notes-client-multidoc', () => {
     const createdDoc = makeNoteFixture('inbox/2026-12/fresh-note.md', 'fresh-note', '---\ntitle: ""\n---\n\n', { modifiedAt: MODIFIED_OVERVIEW_MS + 5000, size: 20, sha256: 'sha-fresh-1' })
     const mem = createNotesMemoryActions({ onCreate: (_in, store) => structuredClone((store[createdDoc.path] = createdDoc)) })
 
-    await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, topbarActionsSlot, getParams, getBeforeTabClose, harness }) => {
+    await withNotesMounted({ ...frame, hostedSidebar: true, onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, topbarActionsSlot, getParams, getBeforeTabClose, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && getBeforeTabClose() === null && harness.logs.tabMetaUpdates.some((m) => m.icon === 'book-open'))
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && buttonByText(topbarActionsSlot, 'Assistant') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
 
@@ -72,7 +78,7 @@ describe('notes-client-multidoc', () => {
       await act(async () => { overviewBtn.focus() })
       await actClick(overviewBtn, { shiftKey: true })
       assert.equal(store.getNavSlice().rightOpen, true)
-      assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'topics/overview.md' } })
+      assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: overview })
       assert.deepEqual(store.getNavSlice().primaryTarget, primaryTarget)
       assert.ok(document.activeElement === overviewBtn)
 
@@ -103,7 +109,7 @@ describe('notes-client-multidoc', () => {
     })
     mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: rich, ...noteLineMeta(rich) }
 
-    await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
+    await withNotesMounted({ ...frame, hostedSidebar: true, onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && (stageHost.textContent ?? '').includes('Vault Overview'))
       assert.deepEqual(harness.logs.tabMetaUpdates.at(-1), { title: 'Vault Overview', icon: 'file-text', tooltip: 'topics/overview.md', dirty: false })
       assert.ok(topbarActionsSlot.querySelectorAll('button').length <= 3 && topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Copy full note"]') === null)
@@ -190,12 +196,12 @@ describe('notes-client-multidoc', () => {
 
   test('host close guard flushes clean/savable edits, vetoes & confirms discard on 409 conflict, then forces closeTab', async () => {
     let fail409 = false
-    const mem = createNotesMemoryActions({ beforeSave: () => { if (fail409) throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) } })
+    const mem = createNotesMemoryActions({ beforeSave: () => { if (fail409) throw saveConflict() } })
 
     const c1 = { mounts: 0, destroys: 0 }
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(c1), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, unmount, harness }) => {
+    await withNotesMounted({ ...frame, editorLoader: createDomWysiwygLoader(c1), onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, unmount, harness }) => {
       assert.equal(await getBeforeTabClose()!(), true)
-      await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
+      await enterEdit(stageHost, topbarActionsSlot)
       await toggleBoldViaSelectionBar(stageHost)
       assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true)
       let allowed = false; await act(async () => { allowed = await getBeforeTabClose()!() })
@@ -204,8 +210,8 @@ describe('notes-client-multidoc', () => {
     })
 
     const c2 = { mounts: 0, destroys: 0 }; fail409 = true
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(c2), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
-      await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
+    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(c2), onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
+      await enterEdit(stageHost, topbarActionsSlot)
       await toggleBoldViaSelectionBar(stageHost)
       let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() })
       assert.ok(!allowed && stageHost.querySelector('[role="alertdialog"]') !== null)
@@ -227,7 +233,7 @@ describe('notes-client-multidoc', () => {
       : id === 'read' ? structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')]) : {}
     const tabs = createHarness({ locale: 'en', observeHost: true, metaRev: 1, onAction })
     const mountedList = await tabs.mount({})
-    const mountedDoc = await tabs.mount({ path: 'topics/overview.md' })
+    const mountedDoc = await tabs.mount(overview)
     try {
       assert.deepEqual([indexCalls, vaultsCalls], [1, 1])
       currentIndex = { ...structuredClone(SAMPLE_INDEX), notes: [{ path: 'topics/brand-new.md', title: 'Brand New From Sync', excerpt: 'Synced across tabs.', modifiedAt: MODIFIED_OVERVIEW_MS + 9000, size: 40, folder: 'topics' }, ...SAMPLE_INDEX.notes] }
@@ -240,14 +246,14 @@ describe('notes-client-multidoc', () => {
 
   test('Inactive host tabs gate N/E/A shortcuts and flush dirty edits on hide', async () => {
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-flushed-on-hide' })
-    await withNotesMounted({ locale: 'en', observeHost: true, initialActive: false, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, setActive, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, initialActive: false, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, setActive, harness }) => {
       await act(async () => { dispatchNotesCommand('edit-note'); dispatchNotesCommand('ask-ai-note'); dispatchNotesCommand('new-note') })
       assert.ok(harness.calls('create').length === 0 && harness.logs.standbyCalls.length === 0 && buttonByText(topbarActionsSlot, 'Edit') !== null)
       await setActive(true); await act(async () => dispatchNotesCommand('edit-note')); await waitForProseMirror(stageHost); assert.equal(harness.logs.pinCount, 1)
       await setWysiwygBody(stageHost, '# Vault Overview\n\nFlushed when hidden.'); await setActive(false)
       await waitForCondition(() => harness.calls('save').length > 0)
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost, headerTitleSlot }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, overview, ({ stageHost, headerTitleSlot }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
       // Un-hosted fallback (no host title slot): the leading navigation stays inside the screen's own header.
       assert.ok(stageHost.querySelector('.screen-header .notes-folders-popover-trigger') !== null && stageHost.querySelector('.notes-doc-list-btn') !== null)
@@ -258,7 +264,7 @@ describe('notes-client-multidoc', () => {
     const mem = createNotesMemoryActions()
     const outlineBody = '# Vault Overview\n\n## Details\n\nSee the spec.\n\n## More\n\nBody.'
     mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: outlineBody, ...noteLineMeta(outlineBody) }
-    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
+    await withNotesMounted({ ...splitFrame, onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('h1.notes-doc-title') !== null)
       assert.ok(harness.logs.tabMetaUpdates.some((m) => m.title === 'Vault Overview' && m.icon === 'file-text' && m.tooltip === 'topics/overview.md'))
       assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
@@ -274,7 +280,7 @@ describe('notes-client-multidoc', () => {
       assert.ok(harness.logs.splitScreens.some((target) => target.includes('screen:builtin:notes/library') && !target.includes('path=')))
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') !== null)
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
+    await withNotesMounted({ ...splitFrame, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
@@ -289,7 +295,7 @@ describe('notes-client-multidoc', () => {
   test('merged host navigation keeps the document title in the frame topbar and opens the selectable folder tree from `...` → Folders', async () => {
     const mem = createNotesMemoryActions()
     const hostNavigation = { merged: true, leading: e('button', { className: 'right-stage-back-btn' }, 'back'), trailing: e('button', { className: 'right-stage-tab-count-btn' }, '2') }
-    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, hostNavigation, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ topbarActionsSlot, headerTitleSlot, harness }) => {
+    await withNotesMounted({ ...splitFrame, hostNavigation, onAction: mem.onAction }, overview, async ({ topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
       // No title-area claim and no leading buttons: the host keeps the document title between back and `[N]`.
       assert.equal(harness.logs.titleClaims.filter((c) => c.claimed).length, 0)
@@ -318,12 +324,12 @@ describe('notes-client-multidoc', () => {
   test('split document frame registers a dirty close guard and discards a draft through its own frame close callback', async () => {
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-split-guard',
-      beforeSave: () => { throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) },
+      beforeSave: () => { throw saveConflict() },
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md', anchor: 'L3' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
+    await withNotesMounted({ ...frame, isSplit: true, onAction: mem.onAction }, { path: 'topics/overview.md', anchor: 'L3' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
       assert.equal(await getBeforeTabClose()!(), true)
-      await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
+      await enterEdit(stageHost, topbarActionsSlot)
       await toggleBoldViaSelectionBar(stageHost)
       await waitForCondition(() => harness.logs.tabMetaUpdates.at(-1)?.dirty === true)
       let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() })
@@ -336,11 +342,10 @@ describe('notes-client-multidoc', () => {
 
   test('right-stage tabs keep the editor alive and own the dirty close guard', async () => {
     const editor = { mounts: 0, destroys: 0 }
-    const mem = createNotesMemoryActions({ beforeSave: () => { throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) } })
+    const mem = createNotesMemoryActions({ beforeSave: () => { throw saveConflict() } })
     await withNotesHost({ isSplit: true, autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(editor), onAction: mem.onAction }, {}, async ({ host, pane, openNote, getParams }) => {
       await openNote('topics/overview.md', 'preview')
-      await actClick(buttonByText(pane(), 'Edit'))
-      await waitForProseMirror(pane())
+      await enterEdit(pane())
       await setWysiwygBody(pane(), 'Right-stage draft')
       await openNote('topics/linked.md')
       assert.equal(editor.destroys, 0)
@@ -370,8 +375,7 @@ describe('notes-client-multidoc', () => {
       try {
         await openNote(originalPath)
         const editor = pane()
-        await actClick(buttonByText(editor, 'Edit'))
-        await waitForProseMirror(editor)
+        await enterEdit(editor)
         await setWysiwygBody(editor, draft)
         if (rename) await actType(editor.querySelector<HTMLTextAreaElement>('.notes-wysiwyg-title-input')!, 'Renamed while closing')
         await actClick(buttonByText(editor, 'Done'))
@@ -428,7 +432,7 @@ describe('notes-client-multidoc', () => {
         await setActive(true); await waitForCondition(() => stageHost.querySelector('img.test-resolved-md-img') !== null)
         assert.equal(stageHost.querySelector('img.test-resolved-md-img')?.getAttribute('src'), 'blob:keepalive-asset-1')
         assert.deepEqual([harness.logs.fetches.length, created.length, revoked.length], [1, 1, 0])
-        await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost); assert.deepEqual([c.mounts, c.destroys], [1, 0])
+        await enterEdit(stageHost, topbarActionsSlot); assert.deepEqual([c.mounts, c.destroys], [1, 0])
         await setWysiwygBody(stageHost, `${imageContent}
 
 Unsaved draft`)
@@ -445,7 +449,7 @@ Unsaved draft`)
     const mem = createNotesMemoryActions({
       onAction: (id, input) => { if (id === 'rename' && String(input['title'] ?? '') === 'Linked Guide') throw Object.assign(new Error('already exists'), { code: 'already_exists', status: 409 }); return undefined },
     })
-    await withNotesHost({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ host, pane, getParams, harness }) => {
+    await withNotesHost({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, overview, async ({ host, pane, getParams, harness }) => {
       const stageHost = pane()
       await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(stageHost)
       const titleInput = queryTitleInput(stageHost)
@@ -468,7 +472,7 @@ Unsaved draft`)
     const mem = createNotesMemoryActions({
       onAction: (id, input) => { if (id !== 'create_folder') return undefined; const p = String(input['path'] ?? ''); mem.indexData.tree.push({ name: p, path: p, kind: 'dir', count: 0, children: [] }); return { path: p, created: true } },
     })
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ ...frame, onAction: mem.onAction }, overview, async ({ stageHost, topbarActionsSlot, harness }) => {
       await openDropdownMenu(topbarActionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Note actions"]')!)
       await clickMenuItemByText(stageHost, 'Move to...')
       await actClick(buttonByText(stageHost, 'New folder'))
@@ -494,11 +498,11 @@ Unsaved draft`)
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-md-race' })
 
     // 1. Keep the title rename pending while typing in the body.
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: (id, input) => {
+    await withNotesMounted({ ...frame, onAction: (id, input) => {
       if (id === 'save') throw new Error('The source frame cannot persist the carried draft')
       return mem.onAction(id, input)
-    } }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
-      await actClick(buttonByText(topbarActionsSlot, 'Edit')); const pm1 = await waitForProseMirror(stageHost)
+    } }, overview, async ({ stageHost, topbarActionsSlot, harness }) => {
+      const pm1 = await enterEdit(stageHost, topbarActionsSlot)
       const gate = mem.holdNext('rename')
       const titleInput = await blurNoteTitle(stageHost, pm1, 'Chrome Repro Note', harness)
 
@@ -548,7 +552,7 @@ Unsaved draft`)
     })
 
     // Mounting the final replaced tab lands cleanly in reading mode with saved content
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/MultiDoc Ask Final.md' }, async ({ stageHost, topbarActionsSlot }) => {
+    await withNotesMounted({ ...frame, onAction: mem.onAction }, { path: 'topics/MultiDoc Ask Final.md' }, async ({ stageHost, topbarActionsSlot }) => {
       assert.ok(buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('.notes-reader-prose-host') !== null)
       assert.ok((stageHost.textContent ?? '').includes('Handoff line in renamed multiDoc tab.'))
 

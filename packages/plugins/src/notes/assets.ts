@@ -25,7 +25,7 @@ import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import { NOTES_ASSET_DIR, MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
   type DeleteVaultNoteWithFsDeps, FS_CONCURRENT_READS, mapScopedFsNoteError, normalizeNoteRelPath, readVaultNoteWithFs,
-  runWithConcurrency, scanVaultAssetReferencesWithFs, validateVaultRelPathSegments,
+  runWithConcurrency, scanVaultAssetReferencesWithFs, validateVaultRelPathSegments, withVaultCanonicalLock,
 } from './vault.js'
 
 export { NOTES_ASSET_DIR }
@@ -322,17 +322,21 @@ export async function writeVaultAssetWithFs(
   )
 }
 
+export function resolveLocalAssetSource(sourcePath: string): string {
+  if (typeof sourcePath !== 'string') throw new HelmxError('validation_error', 'sourcePath must be a string', 400)
+  const trimmedSource = sourcePath.trim()
+  if (!trimmedSource || trimmedSource.includes('\0') || !path.isAbsolute(trimmedSource)) {
+    throw new HelmxError('validation_error', `sourcePath must be an absolute local file path: '${sourcePath}'`, 400, { sourcePath })
+  }
+  return path.resolve(trimmedSource)
+}
+
 export async function importVaultAssetWithFs(
   fs: ScopedNodeFs,
   input: ImportVaultAssetInput,
   deps: VaultAssetFsLockDeps,
 ): Promise<WriteVaultAssetResult> {
-  if (typeof input.sourcePath !== 'string') throw new HelmxError('validation_error', 'sourcePath must be a string', 400)
-  const trimmedSource = input.sourcePath.trim()
-  if (!trimmedSource || trimmedSource.includes('\0') || !path.isAbsolute(trimmedSource)) {
-    throw new HelmxError('validation_error', `sourcePath must be an absolute local file path: '${input.sourcePath}'`, 400, { sourcePath: input.sourcePath })
-  }
-  const sourceAbs = path.resolve(trimmedSource)
+  const sourceAbs = resolveLocalAssetSource(input.sourcePath)
   const sourceBase = path.basename(sourceAbs)
   if (MARKDOWN_EXT_RE.test(sourceBase)) {
     throw new HelmxError('validation_error', `Markdown (.md) files cannot be imported as binary assets: '${sourceAbs}'`, 400, { sourcePath: sourceAbs })
@@ -355,18 +359,8 @@ export async function importVaultAssetWithFs(
 
   const rawBuf = await readFile(sourceAbs)
   if (rawBuf.byteLength > NOTES_MAX_ASSET_BYTES) throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, { sourcePath: sourceAbs, size: rawBuf.byteLength })
-  const bytes = new Uint8Array(new ArrayBuffer(rawBuf.byteLength))
-  bytes.set(rawBuf)
-  return writeVaultAssetWithFs(
-    fs,
-    {
-      filename: effectiveFilename,
-      bytes,
-      ...(input.notePath !== undefined ? { notePath: input.notePath } : {}),
-      ...(input.now !== undefined ? { now: input.now } : {}),
-    },
-    deps,
-  )
+  const { notePath, now } = input
+  return writeVaultAssetWithFs(fs, { filename: effectiveFilename, bytes: new Uint8Array(rawBuf), notePath, now }, deps)
 }
 
 async function readHeadSummaryWithFs(fs: ScopedNodeFs, relPath: string, signal?: AbortSignal): Promise<NoteAssetSummary> {
@@ -472,38 +466,24 @@ export async function deleteVaultAssetWithFs(
   options: { force?: boolean } = {},
 ): Promise<DeleteVaultAssetResult> {
   const relPath = normalizeAssetRelPath(rawPath)
-  let canonRoot: string
-  try {
-    canonRoot = await fs.canonicalRoot(deps.signal)
-  } catch (err) {
-    if (err instanceof HelmxError && err.code === 'not_found') {
-      throw new HelmxError('not_found', `Asset '${relPath}' not found`, 404, { path: relPath })
-    }
-    mapScopedFsAssetError(err, relPath)
-  }
-  const st = await fs.stat(relPath, deps.signal).catch((err) => mapScopedFsAssetError(err, relPath))
-  if (st.kind === 'symlink') throw assetEscapeError(relPath)
-  if (st.kind !== 'file') throw new HelmxError('validation_error', `Asset path '${relPath}' is not a regular file`, 400, { path: relPath })
-
-  return deps.withTargetLock(
-    { nodeId: fs.nodeId, path: canonRoot },
-    async () => {
-      if (!options.force) {
-        const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
-        if (!scan.scanComplete) {
-          throw new HelmxError('notes_asset_in_use', `Cannot safely verify references for '${relPath}' because the Vault scan was incomplete`, 409, {
-            path: relPath, reason: 'reference_scan_incomplete', skippedNoteCount: scan.skippedNoteCount, hitScanLimit: scan.hitScanLimit,
-          })
-        }
-        const refs = scan.referencesByAsset.get(relPath) ?? []
-        if (refs.length > 0) {
-          throw new HelmxError('notes_asset_in_use', `Asset '${relPath}' is still referenced by ${refs.length} note(s): ${refs.join(', ')}`, 409, {
-            path: relPath, reason: 'referenced_by_notes', referencedBy: refs,
-          })
-        }
+  return withVaultCanonicalLock(fs, relPath, 'Asset', deps, async () => {
+    const st = await fs.stat(relPath, deps.signal).catch((err) => mapScopedFsAssetError(err, relPath))
+    if (st.kind === 'symlink') throw assetEscapeError(relPath)
+    if (st.kind !== 'file') throw new HelmxError('validation_error', `Asset path '${relPath}' is not a regular file`, 400, { path: relPath })
+    if (!options.force) {
+      const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
+      if (!scan.scanComplete) {
+        throw new HelmxError('notes_asset_in_use', `Cannot safely verify references for '${relPath}' because the Vault scan was incomplete`, 409, {
+          path: relPath, reason: 'reference_scan_incomplete', skippedNoteCount: scan.skippedNoteCount, hitScanLimit: scan.hitScanLimit,
+        })
       }
-      return deleteVaultAssetWithinVaultLockWithFs(fs, relPath, deps.signal)
-    },
-    { signal: deps.signal },
-  )
+      const refs = scan.referencesByAsset.get(relPath) ?? []
+      if (refs.length > 0) {
+        throw new HelmxError('notes_asset_in_use', `Asset '${relPath}' is still referenced by ${refs.length} note(s): ${refs.join(', ')}`, 409, {
+          path: relPath, reason: 'referenced_by_notes', referencedBy: refs,
+        })
+      }
+    }
+    return deleteVaultAssetWithinVaultLockWithFs(fs, relPath, deps.signal)
+  }, mapScopedFsAssetError)
 }
