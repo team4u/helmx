@@ -25,7 +25,6 @@ import { createWakeDispatcher, type WakeDispatcherPorts } from './wake-dispatche
 interface MemberHealingPorts extends WakeDispatcherPorts {
   readonly countPausedWakeups: SwarmCoordinator['groups']['countPausedWakeups']
   readonly appendPost: SwarmCoordinator['groups']['appendPost']
-  readonly releaseManagedWorker: (conversationId: number) => void
   readonly logDiagnostic: (message: string) => void
 }
 
@@ -151,7 +150,6 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const reconcileDeletedWorker = async (groupId: string, conversationId: number, opts?: { deferDelivery?: boolean }): Promise<void> => {
-    ports.releaseManagedWorker(conversationId)
     const current = ports.getGroup(groupId)
     const targetMember = current?.status === 'active' ? current.members.find((m) => m.conversationId === conversationId && m.lifecycle === 'active') : undefined
     if (!targetMember) return

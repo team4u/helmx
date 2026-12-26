@@ -193,9 +193,11 @@ export async function assertSwarmStateAvailable(ctx: HelmxPluginContext, groups:
 
 export async function reconcileOrphanWorktreeHolds(
   ctx: HelmxPluginContext, groups: ReadonlyMap<string, CollabGroupRecord>,
-  isDispatching: (id: string, name: string) => boolean, logDiagnostic: (message: string) => void,
+  isDispatching: (id: string, name: string) => boolean, logDiagnostic: (message: string) => void, isAlive: () => boolean,
 ): Promise<void> {
   for (const wt of await listSwarmHolds(ctx)) {
+    // The active map is cleared on shutdown and no longer proves that a hold is orphaned.
+    if (!isAlive()) return
     const holdId = wt.hold?.holdId ?? ''
     // A replay may acquire a hold before committing its member, or commit while another tree is cleaned.
     const [id, name] = holdId.split(':')
