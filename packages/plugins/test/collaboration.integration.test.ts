@@ -213,7 +213,7 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   await turn()
   await plugins.disable(work)
   await turn()
-  assert.deepEqual(tools, [['collaboration_dispatch', 'collaboration_report', 'collaboration_suggest_discussion'], []])
+  assert.deepEqual(tools, [['collaboration_consult', 'collaboration_dispatch', 'collaboration_report', 'collaboration_suggest_discussion'], []])
   assert.ok(!plugins.listActions().some(a => a.pluginId === work))
   assert.ok(!plugins.listUi().some(u => u.pluginId === work))
   await conversations.deleteConversation(target)
@@ -295,13 +295,12 @@ test('最近回报插槽随协作启停，已移出项目的目标不能从任�
   assert.equal((await results(a.id)).total, 0)
 })
 
-test('跨项目委托只传工作要求，换主不改变直接回报的收件人，项目视图不混入外部回报', async t => {
+test('跨项目委托只传工作要求，仅向发起人回报，双方均可查到工作和结果', async t => {
   const { plugins, source, target, project, dispatch, report, conversations, call, faux } = await fixture(t)
   const a = await project('create', { name: 'A', instructions: 'sender-instructions', resources: [{ kind: 'workspace', name: 'sender-files', id: 'root', nodeId: 'local', cwd: '/sender' }] })
   const b = await project('create', { name: 'B', instructions: 'receiver-instructions' })
-  const other = await conversations.createConversation({ title: 'New main' })
+  const other = await conversations.createConversation({ title: 'Observer' })
   for (const [id, group] of [[source, a], [target, b], [other.id, a]] as const) await project('attach', { projectId: group.id, conversationId: id })
-  await project('set_main', { projectId: a.id, conversationId: source })
   for (const [group, text] of [[a, 'sender-knowledge'], [b, 'receiver-knowledge']] as const) {
     await plugins.invokeAction('builtin:memory', 'set', { projectId: group.id, text })
   }
@@ -314,16 +313,19 @@ test('跨项目委托只传工作要求，换主不改变直接回报的收件�
   await call('report', { revision: 1, dispatchId: request.dispatchId, kind: 'blocked', summary: 'External request' }, target)
   await conversations.waitForIdle(source)
   const index = plugins.getPublicDoc(work, TRACKING_DOC).value as ConversationTrackingDoc
-  assert.deepEqual(index.attentionScopes?.[target], [null])
-  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.bucket, 'tracking')
-  await project('set_main', { projectId: a.id, conversationId: other.id })
+  assert.deepEqual(index.attentionScopes?.[target], [{ pluginId: projects, id: b.id }])
+  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.bucket, 'attention')
   await report(request.dispatchId)
   assert.equal(conversations.getConversation(other.id).completionSeq, 0)
   const history = await call<DispatchList>('dispatches', { targetConversationId: target })
-  assert.equal(history.dispatches[0]?.route, 'source')
+  assert.equal(history.dispatches[0]?.ownerConversationId, source)
   assert.equal(history.dispatches[0]?.reports[0]?.recipientConversationId, source)
-  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.report, undefined)
-  assert.equal((await call<DispatchList>('dispatches', { scope: { pluginId: projects, id: b.id } })).total, 0)
+  assert.equal((await project<ConversationActivity>('activity', { projectId: b.id })).items[0]?.report?.kind, 'result')
+  for (const id of [a.id, b.id]) {
+    const scope = { pluginId: projects, id }
+    assert.equal((await call<DispatchList>('dispatches', { scope, orderBy: 'resultAt' })).total, 1)
+    assert.equal((await call<{ total: number }>('work', { scope, includeClosed: true }, other.id)).total, 1)
+  }
 })
 
 test('跟进随会话在项目间移动，停用协作后项目活动、归属与成果查询仍然可用', async t => {
@@ -370,7 +372,8 @@ test('外部代理只收到当前已投影的协作工具指引，不依赖项�
   assert.ok(pending[0]!.text.includes(request.dispatchId) && pending[0]!.text.includes(`invoke(${work}.report)`))
   assert.deepEqual(await provider.buildContext({ ...assigned, readOnly: true }), [])
   await report(request.dispatchId)
-  assert.deepEqual(await provider.buildContext(assigned), [])
+  const settled = await provider.buildContext(assigned)
+  assert.ok(settled.every(part => !part.text.includes(request.dispatchId)))
 })
 
 test('协作 revision 区分跟进与委托更新，回报重放不重复发布，重新激活更换代次', async t => {

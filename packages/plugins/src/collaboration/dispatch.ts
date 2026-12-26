@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  HelmxError, compareCodeUnit, errorMessageOf, omitUndefined, pickDefinedFields, type ConversationSubmissionInfo, type ConversationSummary, type ConversationTrackingDoc,
+  HelmxError, compareCodeUnit, errorMessageOf, isConversationArchived, omitUndefined, pickDefinedFields, type ConversationSubmissionInfo, type ConversationSummary, type ConversationTrackingDoc, type DraftScope,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../durable-scheduler.js'
@@ -10,8 +10,8 @@ import { createScopeWriter } from '../scope-writes.js'
 import { compactOneLine } from '../search-utils.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, type ConversationReport, type Coordination, type FollowUps, type ScopeProvider } from './contracts.js'
-import { assertExistingTargetInput, dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
-import { active, latestReport, unfinished, type createLedger, identity, keyOf, parentLink, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
+import { dispatchMeta, dispatchRoute, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
+import { active, latestReport, unfinished, type createLedger, identity, involvesScope, keyOf, parentLink, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, isolatePeer, projectDefaults, resolvePeer, scopeChanged, selectTarget } from './dispatch-target.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../contracts.js'
 import { registerWorkActions, provenance, workReferences } from './work-actions.js'
@@ -30,39 +30,42 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   const outstanding = (id: number) => [...ledger.byTarget.get(id) ?? []].filter(active)
   const diagnostic = (error: unknown) => host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
   const exists = (id: number) => !!getConversationOrUndefined(host, id)
-  const pending = (task: Dispatch) => ledger.outbox.has(task) || (unfinished(task) && !placement(task).moved && (task.state === 'sending' || task.state === 'pending'))
+  const pending = (task: Dispatch) => ledger.outbox.has(task) || (unfinished(task) && !placement(task).moved && (task.state === 'sending' || task.state === 'pending' || !exists(task.targetConversationId)))
+  const assignedOwner = (task: Dispatch) => task.takeover?.conversationId ?? task.sourceConversationId
   // A scoped conversation can move or its group can disappear while the ledger is offline.
   function placement(task: Dispatch) {
-    if (!task.scope) {
-      for (const [scope, cid] of [[task.sourceScope,task.sourceConversationId],[task.targetScope,task.targetConversationId]] as const) {
-        if (!scope) {
-          // The other endpoint was independent when a cross-project request was placed.
-          const other = task.sourceScope ?? task.targetScope
-          if (other && exists(cid) && scopeProvider(ctx, other.pluginId)?.impl.resolve(cid)) return { moved: true }
-          continue
-        }
-        const provider = scopeProvider(ctx,scope.pluginId)?.impl
-        if (!provider) return { unavailable:true }
-        if (exists(cid) ? provider.resolve(cid)?.id !== scope.id : !provider.get(scope.id)) return { moved:true }
+    for (const [scope, cid] of [
+      [task.scope ?? task.sourceScope, task.sourceConversationId],
+      [task.scope ?? task.targetScope, task.targetConversationId],
+    ] as const) {
+      // The source remains provenance only after handover. Its deletion or move cannot revoke the new owner's work.
+      if (task.takeover && cid === task.sourceConversationId && cid !== task.targetConversationId) continue
+      if (!scope) {
+        const other = task.sourceScope ?? task.targetScope
+        if (other && exists(cid) && scopeProvider(ctx, other.pluginId)?.impl.resolve(cid)) return { moved: true }
+        continue
       }
-      return {}
+      const provider = scopeProvider(ctx, scope.pluginId)?.impl
+      // Only the active directory can prove that a conversation moved.
+      if (!provider) return { unavailable: true }
+      if (!provider.get(scope.id) || (exists(cid) && provider.resolve(cid)?.id !== scope.id)) return { moved: true }
     }
-    const { pluginId, id } = task.scope
-    const owner = scopeProvider(ctx, pluginId)?.impl
-    // An unavailable owner pauses delivery. Only its active directory can prove a move.
-    if (!owner) return { unavailable: true }
-    const group = owner.get(id)
-    const moved = (cid: number) => exists(cid) && owner.resolve(cid)?.id !== id
-    if (!group || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))) return { moved: true }
-    return { owner, group }
+    return {}
+  }
+  function ownerBinding(id: number) {
+    const c = getConversationOrUndefined(host, id)
+    if (!c || c.parentConversationId !== undefined || isConversationArchived(c)) return
+    const provider = scopeProvider(ctx)
+    const group = provider?.impl.resolve(id)
+    if (group?.archived || (!group && (c.hasGroupMembership || hiddenMembership(ctx, id)))) return
+    if (provider?.impl.rootScopeId(id) !== group?.id || (group && !provider?.impl.get(group.id))) return
+    return { conversationId: id, ...(provider && group && { scope: { pluginId: provider.pluginId, id: group.id } }) }
   }
   function recipient(task: Dispatch) {
-    const { owner, group, moved, unavailable } = placement(task)
-    if (moved || unavailable) return
-    if (task.takeover) return task.takeover
-    if (task.route === 'source') return task.sourceConversationId
-    const main = group?.mainConversationId
-    if (main !== undefined && owner?.resolve(main)?.id === task.scope?.id) return main
+    if (!allowed(task)) return
+    const binding = ownerBinding(assignedOwner(task))
+    const expected = task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope
+    if (binding && sameScope(binding.scope, expected)) return binding.conversationId
   }
 
   function allowed(task: Dispatch) {
@@ -92,20 +95,31 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     owner: recipient, allowed, changed, approval: id => effects.approval(id), uncertain: id => effects.uncertain(id), blocked: t => visibleStatus(t) === 'blocked',
   })
   const effects = registerWorkEffects(ctx,{
+    delegatedWorker(id) {
+      const task = ledger.records.get(id)
+      if (task && !task.local) return task.targetConversationId
+    },
+    canInspect(id, context) {
+      const task = index.resolve(id)
+      if (exists(task.targetConversationId)) return false
+      return index.ownerOf(task) === context.conversationId || (context.authKind === 'user' && !!ownerBinding(context.conversationId))
+    },
     check(id,revision,actor) { index.check(index.resolve(id),revision,actor) },
     changed(id) {
       changed(id)
       // A verified external receipt may release the last blocker after startup reconciliation.
       const task = ledger.records.get(id)
-      if (task && unfinished(task) && !effects.uncertain(id) && placement(task).moved) {
+      if (task && !effects.uncertain(id) && (orphaned(task) || placement(task).moved)) {
         void background(async () => {
-          if (ledger.records.get(id) === task && exists(task.targetConversationId)) await reconcileMove(task)
+          if (ledger.records.get(id) !== task) return
+          await reconcileMove(task)
+          if (orphaned(task)) await removeIf(t => t === task)
         })
       }
     },
   })
   const work = registerWorkActions(ctx,ledger,index,{
-    exclusive, allowed, changed, track, drain, cancelEffect: effects.cancelPending, uncertain: id => effects.uncertain(id), verifyEnvironment,
+    exclusive, allowed, ownerBinding, changed, track, drain, verifyReports, pendingEffect: effects.pending, cancelEffect: effects.cancelPending, uncertain: id => effects.uncertain(id), verifyEnvironment,
   })
   const submissionFor = (task: Dispatch) => host.getConversationSubmission(task.targetConversationId, submissionKey(task))
   function visibleStatus(task: Dispatch) {
@@ -115,6 +129,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   async function removeIf(predicate: (task: Dispatch) => boolean) {
     const removed = await ledger.removeIf(predicate)
     if (removed.length) {
+      await effects.prune(removed)
       for (const id of removed) clearProgress(id)
       work.waits.refresh()
       changed(removed)
@@ -225,7 +240,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
     ledger.assertNotRetired(source.id, dispatchId)
-    const fingerprint = keyOf(input.parentWorkId, input.targetScope?.pluginId, input.targetScope?.id, input.targetMode, requested,
+    const fingerprint = keyOf(input.parentWorkId, input.targetScope?.pluginId, input.targetScope?.id, requested,
       input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId,
       input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
       context.files?.map(f => [f.name, f.mimeType, createHash('sha256').update(f.bytes).digest('hex')]),
@@ -233,6 +248,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
+    if (previous?.takeover && !matchesSourceScope(ctx, source.id, previous.scope ?? previous.sourceScope ?? null, provider, origin)) throw scopeChanged()
     if (previous?.state === 'closed' && placement(previous).moved) throw scopeChanged()
     if (previous && (previous.state === 'closed' || !exists(previous.targetConversationId))) {
       throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
@@ -245,16 +261,12 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
       if (status(previous) === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
       topLevel(ctx, previous.targetConversationId)
-      if (input.targetScope && !allowed(previous)) throw scopeChanged()
+      if (input.targetScope && (!allowed(previous) || !sameScope(previous.scope ?? previous.targetScope, input.targetScope))) throw scopeChanged()
       return receipt(previous)
     }
     assertSource()
     const { existing, destination, defaults, checkDestination } = selectTarget(ctx, input, previous, provider, origin)
     if (existing?.id === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
-    if (existing && !requested && !previous?.creation) {
-      assertExistingTargetInput(input, context)
-      if (isolation === 'worktree') throw new HelmxError('validation_error', 'Use targetMode new to isolate work without changing the project main', 400)
-    }
     const bound = index.boundTask(source.id,context.turnInputs?.map(i => i.id),input.parentWorkId)
     if (bound && input.parentWorkId && input.parentWorkId !== bound.dispatchId) throw invalidWork('Parent does not match the assigned input')
     const parent = work.validateParent(input.parentWorkId ?? bound?.dispatchId,source.id,existing?.id)
@@ -278,7 +290,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       ...(input.placement && { placement: input.placement }),
       ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
       ...(independent && { independent: true }),
-      ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId, route: shared?.mainConversationId === source.id ? 'main' : 'source',
+      ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId,
       createdAt: Date.now(), updatedAt: Date.now(), text: host.redact(input.text), state: 'preparing', revision: 1,
       title: host.redact(input.title?.trim() || compactOneLine(input.text, 80)!), ...provenance(context),
       ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
@@ -344,7 +356,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       task.state = 'sending'
       delete task.error
       await ledger.save(task)
-      if (input.targetScope) {
+      if (destination) {
         // Revalidate the effective directory (including host defaults), profile and
         // restriction after creation, configuration and any worktree attachment.
         await resolve(target)
@@ -377,10 +389,17 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     return receipt(task)
   }
 
-  // A crash after host admission may leave the old main as the attempted recipient.
-  // Confirm its receipt before routing an uncommitted report to the current main.
-  async function deliver(task: Dispatch, report: Report) {
+  // Submission keys are local to a conversation. Resolve any earlier attempt before changing recipients.
+  async function verifyReports(task: Dispatch) {
+    for (const report of task.reports) {
+      if (report.delivery !== 'pending' || report.attemptedConversationId === undefined) continue
+      await deliver(task, report, true)
+      if (report.attemptedConversationId !== undefined) throw invalidWork('Cannot verify the previous report admission')
+    }
+  }
+  async function deliver(task: Dispatch, report: Report, verifyOnly = false) {
     const previousError = report.error
+    let unverified = false
     let requestId = report.batchKey ?? `collaboration:report:${report.reportId}`
     function admit(id: number, receipt: ConversationSubmissionInfo) {
       if (receipt.status === 'queued') return
@@ -391,9 +410,18 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     try {
       const prior = report.attemptedConversationId
       const receipt = prior !== undefined ? await received(prior) : undefined
-      const id = receipt ? prior : recipient(task)
-      if (prior !== undefined && receipt) {
+      const id = recipient(task)
+      if (prior !== undefined && !exists(prior)) {
+        // Deletion destroys admission history. Never re-send an ambiguous notification elsewhere.
+        report.delivery = 'stored'
+        unverified = true
+        report.error = `Delivery to deleted conversation #${prior} could not be verified`
+      } else if (prior !== undefined && receipt) {
         admit(prior, receipt)
+      } else if (verifyOnly) {
+        // The recipient's durable ledger confirms that this report was never admitted.
+        delete report.batchKey
+        delete report.attemptedConversationId
       } else if (report.revision !== task.revision || !unfinished(task) || task.paused || task.stopping) {
         report.delivery = 'stored'
       } else if (report.askKey && index.view(task).ask) {
@@ -402,8 +430,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       } else if (report.kind === 'blocked' && (!exists(task.targetConversationId) || !active(task) || task.reports.at(-1) !== report || !currentBlocker(task, report))) {
         report.delivery = 'stored'
       } else if (id === undefined || !exists(id)) {
-        if (placement(task).moved || (task.route === 'source' && !exists(task.sourceConversationId))) report.delivery = 'stored'
-        else report.error = 'No verified recipient available in the original scope'
+        const unavailable = placement(task).unavailable || (task.takeover?.scope && !scopeProvider(ctx, task.takeover.scope.pluginId))
+        if (unavailable) report.error = 'Cannot verify the owner until the project directory is available'
+        else report.delivery = 'stored'
       } else if (id === task.targetConversationId) {
         report.delivery = 'stored'
       } else {
@@ -428,7 +457,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
     } catch (error) { report.error = diagnostic(error) }
     if (report.delivery !== 'pending') {
-      delete report.error
+      if (!unverified) delete report.error
       delete report.attemptedConversationId
     }
     await ledger.saveReport(task, report)
@@ -451,8 +480,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   }
 
   function orphaned(task: Dispatch) {
-    return !ledger.outbox.has(task) && (!exists(task.targetConversationId)
-      || task.route === 'source' && !unfinished(task) && !task.takeover && !exists(task.sourceConversationId) && task.reports.at(-1)?.delivery !== 'stored')
+    if (ledger.outbox.has(task) || effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)) return false
+    const target = exists(task.targetConversationId)
+    const source = exists(task.sourceConversationId)
+    const reviewer = source || (task.takeover && exists(task.takeover.conversationId))
+    return unfinished(task) ? !target && !reviewer : !target || !reviewer
   }
 
   async function verifyEvidence(task: Dispatch, input: ReportInput) {
@@ -545,31 +577,35 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       const owners = new Map<string, ScopeProvider | undefined>()
       const members = new Map<string, boolean>()
-      function eligible(task: Dispatch) {
-        if (status(task) !== 'result') return false
-        const resultAt = task.reports.at(-1)!.createdAt
-        if (afterResult && (resultAt > afterResult.createdAt || (resultAt === afterResult.createdAt && task.dispatchId <= afterResult.dispatchId))) return false
-        // One placement lookup per scope and one membership check per root, even for long histories.
-        const { scope: origin = task.targetScope, targetConversationId: id } = task
-        const key = JSON.stringify([origin?.pluginId, origin?.id, id])
+      // History can contain many results for each pair of conversations.
+      function validEndpoint(id: number, origin: DraftScope | undefined, source = false) {
+        const key = JSON.stringify([origin?.pluginId, origin?.id, id, source])
         if (!members.has(key)) {
-          const target = getConversationOrUndefined(host, id)
-          let valid = !!target && target.parentConversationId === undefined
+          const conversation = getConversationOrUndefined(host, id)
+          let valid = conversation ? conversation.parentConversationId === undefined : source
           if (valid && origin) {
             const group = JSON.stringify([origin.pluginId, origin.id])
             if (!owners.has(group)) {
               const owner = scopeProvider(ctx, origin.pluginId)?.impl
               owners.set(group, owner?.get(origin.id)?.id === origin.id ? owner : undefined)
             }
-            valid = owners.get(group)?.rootScopeId(id) === origin.id
+            const owner = owners.get(group)
+            valid = !!owner && (!conversation || owner.rootScopeId(id) === origin.id)
           }
           members.set(key, valid)
         }
         return members.get(key)
       }
+      function eligible(task: Dispatch) {
+        if (status(task) !== 'result') return false
+        const resultAt = task.reports.at(-1)!.createdAt
+        if (afterResult && (resultAt > afterResult.createdAt || (resultAt === afterResult.createdAt && task.dispatchId <= afterResult.dispatchId))) return false
+        return validEndpoint(assignedOwner(task), task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope, true)
+          && validEndpoint(task.targetConversationId, task.scope ?? task.targetScope)
+      }
       const item = dispatchId && ledger.records.get(dispatchId)
       const candidates = dispatchId ? (item ? [item] : []) : tasks()
-      const matches = candidates.filter(t => (!scope || sameScope(t.scope, scope))
+      const matches = candidates.filter(t => (!scope || involvesScope(t, scope))
         && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId)
         && (!results || eligible(t)))
       if (!limit) return { total: matches.length, dispatches: [] }
@@ -580,8 +616,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       const executions = !preview && workExecutions(ctx, new Set(page.map(task => task.targetConversationId)))
       return { total: matches.length, dispatches: page.map(task => {
         const view = {
-          ...identity(task), revision: task.revision, text:task.text, createdAt:task.createdAt, route:task.route,
-          ...pickDefinedFields(task,'local','parentWorkId','decision','targetScope','placement','sourceEntryId','independent','submissionId','turnEnded','error'),
+          ...identity(task), revision: task.revision, text:task.text, createdAt:task.createdAt,
+          ...pickDefinedFields(task,'local','parentWorkId','decision','sourceScope','targetScope','placement','sourceEntryId','independent','submissionId','turnEnded','error'),
           ...(executions && { changes: ledger.changes(task), ...pickDefinedFields(index.view(task, executions.get(task.dispatchId) ?? []), 'ownerConversationId', 'phase') }),
         }
         const history = (results ? task.reports.slice(-1) : ledger.history(task)).map(report => ({
@@ -675,14 +711,25 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }, requestId, waiting ? requestId : undefined)
   }
 
-  async function handleMissingSource(task: Dispatch) {
-    if (!exists(task.targetConversationId)) return
-    if (task.state === 'sending') await confirm(task)
-    if (active(task)) {
-      const sub = await submissionFor(task)
-      if (sub?.status === 'queued' || sub?.unplaced) return closeTask(task)
+  async function missingWorker(task: Dispatch) {
+    ledger.unwatch(task)
+    clearProgress(task.dispatchId)
+    if (!unfinished(task)) return
+    await effects.cancelPending(task.dispatchId)
+    if (latestReport(task)?.kind === 'result') return
+    // A deleted worker can neither resume nor prove success. Keep its original evidence for review.
+    const error = `Execution interrupted. Conversation #${task.targetConversationId} was deleted.`
+    if (task.state !== 'failed' || task.error !== error) {
+      task.state = 'failed'
+      task.error = error
+      task.updatedAt = Date.now()
+      delete task.waiting
+      delete task.wake
+      delete task.paused
+      delete task.pausedBy
+      await ledger.save(task)
+      work.waits.refresh()
     }
-    if (ledger.outbox.has(task)) await drain(task)
   }
 
   // Notifications can originate inside a scope write. Queue their work outside that write's async context.
@@ -731,7 +778,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   const hasPendingReports = () => running && !host.isClosing && (ledger.outbox.size > 0 || ledger.wakes.size > 0)
   function retry(id?: number) {
     if (!hasPendingReports()) return
-    const relevant = (task: Dispatch) => id === undefined || recipient(task) === id
+    const relevant = (task: Dispatch) => id === undefined || assignedOwner(task) === id
     const waking = (task: Dispatch) => id === undefined || task.wake?.recipient === id
     if ([...ledger.outbox].some(relevant) || [...ledger.wakes].some(waking)) return background(async () => {
       for (const task of ledger.wakes) if (waking(task)) await work.flush(task)
@@ -747,14 +794,26 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   ctx.hook.onTurnSettled(payload => {
     if (payload.inputs.some(input => ['collaboration:dispatch','collaboration:work'].includes(String(input.meta?.['renderer'])))) return background(() => settle(payload))
   })
+  const archivedOwners = new Set<number>()
   const unsub: Array<() => void> = []
   ctx.service({
     id: 'collaboration-dispatch', prepare: ledger.prepare, reconcile: () => exclusive(reconcile, true),
     start() {
       running = true
+      for (const task of ledger.open) {
+        const owner = getConversationOrUndefined(host, assignedOwner(task))
+        if (owner && isConversationArchived(owner)) archivedOwners.add(owner.id)
+      }
       work.waits.start()
       unsub.push(host.onEvent('conversation.upsert', ({ conversation }) => {
         const { id, pendingAskCount, status } = conversation
+        const archived = isConversationArchived(conversation)
+        if (archived !== archivedOwners.has(id)) {
+          if (archived) archivedOwners.add(id)
+          else archivedOwners.delete(id)
+          const affected = [...ledger.open].filter(t => assignedOwner(t) === id)
+          if (affected.length) changed(affected.map(t => t.dispatchId))
+        }
         if (!pendingAskCount && status === 'done') for (const task of ledger.byTarget.get(id) ?? []) scheduleProgress(task)
         if (asking.size) for (const task of ledger.byTarget.get(id) ?? []) {
           if (asking.has(task) && visibleStatus(task) !== 'blocked') {
@@ -814,13 +873,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         return {workId,title,sourceConversationId,targetConversationId,phase,updatedAt,...pickDefinedFields(rest,'ownerConversationId','ask','scope')}
       })
     },
-    pendingMain(scope) {
-      assertRunning()
-      return tasks().some(t => t.route === 'main' && sameScope(scope, t.scope) && pending(t))
-    },
     pending(id) {
       assertRunning()
-      return tasks().some(t => pending(t) && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id))
+      return tasks().some(t => pending(t) && (t.targetConversationId === id || assignedOwner(t) === id))
     },
     instruction(id) {
       assertRunning()
@@ -831,7 +886,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       let latest: ConversationReport | undefined
       let blocker: ConversationReport | undefined
       for (const task of ledger.byTarget.get(id) ?? []) {
-        if (scope && !sameScope(task.scope, scope)) continue
+        if (scope && !sameScope(task.scope ?? task.targetScope, scope)) continue
         const last = latestReport(task)
         if (task.state === 'closed') continue
         if (last?.kind === 'blocked') {
@@ -849,15 +904,15 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   async function removeConversation(id: number) {
     if (exists(id)) return
+    archivedOwners.delete(id)
     await ledger.pruneRetired(id)
     for (const task of tasks()) {
-      if (task.targetConversationId === id) {
-        ledger.unwatch(task)
-        if (ledger.outbox.has(task)) await drain(task)
-      }
-      if (task.route === 'source' && task.sourceConversationId === id) { await handleMissingSource(task); if (!orphaned(task)) changed(task.dispatchId) }
+      if (![task.sourceConversationId, task.targetConversationId, task.takeover?.conversationId].includes(id)) continue
+      if (task.targetConversationId === id) await missingWorker(task)
+      if (ledger.outbox.has(task)) await drain(task)
+      if (!orphaned(task)) changed(task.dispatchId)
     }
-    await removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))
+    await removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id || t.takeover?.conversationId === id) && orphaned(t))
   }
 
   async function reconcileMove(task: Dispatch) {
@@ -871,8 +926,15 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   async function reconcile() {
     await ledger.pruneRetired()
+    await effects.prune()
     for (const task of ledger.records.values()) {
-      if (task.state === 'closed' || !exists(task.targetConversationId)) {
+      if (!exists(task.targetConversationId)) {
+        await missingWorker(task)
+        await reconcileMove(task)
+        if (ledger.outbox.has(task)) await drain(task)
+        continue
+      }
+      if (task.state === 'closed') {
         if (ledger.outbox.has(task)) await drain(task)
         continue
       }
@@ -900,10 +962,6 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         await ledger.save(task)
         if (!failed) changed(task.dispatchId)
         continue
-      }
-      if (task.route === 'source' && !exists(task.sourceConversationId)) {
-        await handleMissingSource(task)
-        if (!active(task)) continue
       }
       if (ledger.outbox.has(task)) await track(task)
       if (task.wake) await work.flush(task)

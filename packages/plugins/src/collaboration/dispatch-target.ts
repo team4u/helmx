@@ -31,7 +31,7 @@ export function projectDefaults(scope: CollaborationScope, workspaceId?: string)
   return keyOf(scope.defaultProfileId ?? DEFAULT_PROFILE_ID, id, workspace?.nodeId, workspace?.cwd)
 }
 
-// A retry keeps its reserved peer, even if the project has since chosen a main.
+// A retry always keeps its reserved peer.
 export function selectTarget(
   ctx: HelmxPluginContext, input: DispatchInput, previous: Dispatch | undefined,
   provider: ReturnType<typeof scopeProvider>, origin: CollaborationScope | undefined,
@@ -41,31 +41,23 @@ export function selectTarget(
   if (requested && requested.pluginId !== provider?.pluginId) throw scopeChanged()
   const project = requested && directory?.get(requested.id)
   if (requested && project?.id !== requested.id) throw scopeChanged()
-  const byProject = !!project && input.targetConversationId === undefined
-  const selectMain = byProject && input.targetMode !== 'new' && !previous?.creation
-  const main = selectMain ? project.mainConversationId : undefined
   if (project?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
-  if (input.targetMode === 'main' && main === undefined) {
-    throw new HelmxError('dispatch_main_missing', 'Choose a project main or use targetMode new', 409)
-  }
-  const id = previous?.targetConversationId ?? input.targetConversationId ?? main
+  const id = previous?.targetConversationId ?? input.targetConversationId
   const existing = id === undefined ? undefined : topLevel(ctx, id)
   const member = existing && directory?.resolve(existing.id)
   const destination = project ?? (input.targetConversationId === undefined ? origin : member)
   if (member?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
   if (existing) {
     assertActive(existing)
-    if (selectMain && existing.id !== main) throw scopeChanged()
     if (!directory && hiddenMembership(ctx, existing.id)) throw scopeChanged()
     if (member?.id !== destination?.id && !(previous?.creation?.bindingPending && !member)) throw scopeChanged()
   }
-  const defaults = byProject && (!existing || previous?.creation) ? projectDefaults(project, input.workspaceId) : undefined
+  const defaults = destination && !input.targetConversationId ? projectDefaults(destination, input.workspaceId) : undefined
   if (previous?.creation && defaults !== previous.creation.projectDefaults) throw scopeChanged()
   function checkDestination(targetId?: number) {
-    const current = requested ? directory?.get(requested.id) : destination
+    const current = destination && directory?.get(destination.id)
     if (destination && (current?.id !== destination.id || current.archived)) throw scopeChanged()
     if (current && defaults && projectDefaults(current, input.workspaceId) !== defaults) throw scopeChanged()
-    if (selectMain && current?.mainConversationId !== main) throw scopeChanged()
     if (targetId !== undefined) {
       const actual = directory?.resolve(targetId)
       if (actual?.archived || actual?.id !== destination?.id || (!directory && hiddenMembership(ctx, targetId))) throw scopeChanged()
@@ -114,8 +106,8 @@ export async function resolvePeer(
   const workspaceId = existing || explicit ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
   const workspace = scope?.workspaces.find(w => w.id === workspaceId)
   if (workspaceId !== undefined && !workspace) throw new HelmxError('validation_error', `Unknown scope workspace ${workspaceId}`, 400)
-  const projectCreation = !!input.targetScope && !existing
-  if (projectCreation && (explicit || input.profileId !== undefined)) {
+  const projectCreation = !!scope && !existing
+  if (input.targetScope && !existing && (explicit || input.profileId !== undefined)) {
     throw new HelmxError('validation_error', 'Project dispatch uses its configured profile and workspace. Select a project workspace with workspaceId.', 400)
   }
   const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? (projectCreation ? DEFAULT_PROFILE_ID : source.profileId)
@@ -138,14 +130,14 @@ export async function resolvePeer(
   // resolveSpawnTarget inherits the sender's cwd. A project without a workspace uses
   // the same defaults as a fresh top-level conversation, never the sender's checkout.
   const projectNode = profile.nodeId ?? 'local'
-  if (projectCreation && !workspace && !profile.cwd) {
+  if (projectCreation && !explicit && !workspace && !profile.cwd) {
     assertOnline(ctx, projectNode)
     if (projectNode !== 'local') throw new HelmxError('validation_error', 'Configure a project workspace or profile cwd for the remote node', 400)
     if (parent.restrictToCwd) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)
     signal?.throwIfAborted()
     return create({ ...init, nodeId: projectNode })
   }
-  const location = existing ?? workspace ?? (projectCreation ? { nodeId: projectNode, cwd: profile.cwd } : inheritedLocation(ctx, source, profile, input))
+  const location = existing ?? workspace ?? (projectCreation && !explicit ? { nodeId: projectNode, cwd: profile.cwd } : inheritedLocation(ctx, source, profile, input))
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
     parentConversationId: source.id, profileId,
     requestNodeId: location ? location.nodeId ?? 'local' : input.nodeId, requestCwd: location?.cwd ?? input.cwd,

@@ -15,7 +15,7 @@ const creationFields = {
   ...draftInputFields,
 }
 const dispatchInput = s.object({
-  ...placement, parentWorkId: s.optional(id), targetScope: scope, targetMode: s.optional(s.enum(['main', 'new'])), expectedScope: expectedScopeSchema,
+  ...placement, parentWorkId: s.optional(id), targetScope: scope, expectedScope: expectedScopeSchema,
   sourceConversationId: s.optional(cid), targetConversationId: s.optional(cid),
   ...creationFields,
   text: workText, requestId,
@@ -45,7 +45,7 @@ const dispatchOutput = s.object({
 })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
   ...identity, ...workDetail, ...placement, independent: s.optional(s.literal(true)), submissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)),
-  createdAt: s.number(), text: s.string(), route: s.enum(['main', 'source']), worktreeId: s.optional(s.string()),
+  createdAt: s.number(), text: s.string(), worktreeId: s.optional(s.string()),
   status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),
 })) })
@@ -55,7 +55,7 @@ export type DispatchIdentity = Infer<typeof dispatchOutput>
 export type ReportOutput = Infer<typeof reportOutput>
 export type DispatchList = Infer<typeof listOutput>
 
-export function assertExistingTargetInput(input: DispatchInput, context: PluginActionContext) {
+function assertExistingTargetInput(input: DispatchInput, context: PluginActionContext) {
   if (context.files?.length) throw new HelmxError('validation_error', 'Files require a new conversation', 400)
   const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k))
   if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
@@ -84,12 +84,9 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized work. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} for the project main or a new peer if unset. targetMode main requires a main, new creates with project defaults. targetConversationId pins an existing conversation. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns revision and next actor. Wait for reports without polling.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized work. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. targetConversationId pins an existing conversation. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns revision and next actor. Wait for reports without polling.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
-      if (input.targetMode && (!input.targetScope || input.targetConversationId !== undefined)) {
-        throw new HelmxError('validation_error', 'targetMode requires targetScope without targetConversationId', 400)
-      }
       if (input.targetConversationId !== undefined) assertExistingTargetInput(input, context)
       if (input.workspaceId !== undefined && (input.nodeId !== undefined || input.cwd !== undefined)) {
         throw new HelmxError('validation_error', 'workspaceId cannot be combined with nodeId or cwd', 400)
@@ -109,7 +106,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     inputSchema: s.object({ dispatchId: id, conversationId:s.optional(cid), expectedRevision:cid }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
   })
   ctx.action<Infer<typeof listInput>, DispatchList>({
-    id: 'dispatches', exposeToPrompt: false, description: 'List dispatches with all reports, newest dispatch first. Set orderBy to resultAt for final results only, newest report first, including undelivered results. Scoped results require current target membership. Use limit=0 to count. For resultAt, preview=true shortens text and summary. Pass the last result’s createdAt and dispatchId in afterResult to read older results.',
+    id: 'dispatches', exposeToPrompt: false, description: 'List dispatches with all reports, newest dispatch first. A scope includes sent and received work. Set orderBy to resultAt for final results only, newest report first, including undelivered results. Scoped results require current target membership. Use limit=0 to count. For resultAt, preview=true shortens text and summary. Pass the last result’s createdAt and dispatchId in afterResult to read older results.',
     inputSchema: listInput, outputSchema: listOutput, idempotent: true, readOnly: true, handler: handlers.list,
   })
 }

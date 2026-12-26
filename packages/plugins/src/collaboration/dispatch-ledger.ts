@@ -28,9 +28,8 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   waiting?: { wait: WorkWait; since: number }
   wake?: Wake
   nudged?: number
-  takeover?: number
+  takeover?: { conversationId: number; scope?: DraftScope }
   stopping?: { revision: number; cancel: boolean; error?: string }
-  sourceScope?: DraftScope
   creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
   progressDue?: number
   fingerprint: string
@@ -44,16 +43,18 @@ type Row = Omit<Dispatch, 'reports'>
 export type Draft = Omit<Row, 'targetConversationId' | 'environment'>
 type Creation = Draft & { tag: string; environment: { profileId: string; nodeId: string; cwd?: string } }
 
-// A parent row disappears when its worker is deleted. Its surviving children still cannot delegate back upstream.
+// Preserve the original ancestry even after an upstream row is reclaimed.
 export function parentLink(parent?: Dispatch) {
   if (!parent) return {}
   const sources = parent.local ? parent.parentSources : [...(parent.parentSources ?? []), parent.sourceConversationId]
   return { parentWorkId: parent.dispatchId, ...(sources && { parentSources: sources }) }
 }
 
+export function involvesScope(task: Dispatch, scope: DraftScope) {
+  return [task.scope, task.sourceScope, task.targetScope, task.takeover?.scope].some(s => sameScope(s, scope))
+}
 export function identity(task: Dispatch) {
-  const { dispatchId, ...route } = dispatchRoute(task)
-  return { dispatchId, ...route, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
+  return { ...dispatchRoute(task), ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
 export const latestReport = (task: Dispatch) => {
   return task.reports.findLast(report => report.revision === task.revision)
@@ -68,7 +69,7 @@ export function reportView(report: Report) {
   return view
 }
 
-function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
+export function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
   let cursor: string | undefined
   do {
     const page = store.list({ prefix, cursor, limit: 500 })
@@ -127,7 +128,8 @@ export function createLedger(ctx: HelmxPluginContext) {
       const last = latestReport(task)
       // A generated ask blocker is already represented by pendingAskCount and expires with it.
       if (!active(task) || last?.kind !== 'blocked' || last.askKey) continue
-      if (!scopes.some(s => sameScope(s, task.scope))) scopes.push(task.scope ?? null)
+      const scope = task.scope ?? task.targetScope
+      if (!scopes.some(s => sameScope(s, scope))) scopes.push(scope ?? null)
     }
     return scopes
   }

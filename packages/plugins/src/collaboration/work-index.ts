@@ -1,11 +1,10 @@
 import { HelmxError, compareCodeUnit, pickDefinedFields, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
-import { assistantConversation } from '../assistant.js'
+import { isPersonalAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
-import { registerBrief } from './brief.js'
-import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import { active, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
+import { scopeProvider } from './contracts.js'
+import { active, involvesScope, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
 import { describeWait } from './work-wait.js'
 import { workPage, workQuery, type WorkPhase, type WorkQuery, type WorkView } from './work-contracts.js'
@@ -48,13 +47,8 @@ export function createWorkIndex(
 ) {
   const { host } = ctx
   const asks = new Map<string, number>()
-  const currentAssistant = () => assistantConversation(host)
-  registerBrief(ctx, currentAssistant)
   const available = (id: number) => !!getConversationOrUndefined(host, id)
-  const ownerOf = (task: Dispatch) => {
-    const id = options.owner(task)
-    return id && available(id) ? id : undefined
-  }
+  const ownerOf = options.owner
   const resolve = (id: string) => {
     const item = ledger.records.get(id)
     if (!item) throw new HelmxError('not_found', 'Unknown work', 404)
@@ -123,7 +117,8 @@ export function createWorkIndex(
     const report = latestReport(task)
     const ownerConversationId = ownerOf(task)
     const ask = question(task, executions)
-    const unavailable = unfinished(task) && (!options.allowed(task) || !available(targetConversationId))
+    const interrupted = unfinished(task) && !available(targetConversationId) && report?.kind !== 'result'
+    const unavailable = unfinished(task) && (!options.allowed(task) || interrupted)
     const phase = lifecycle(task, unavailable, Boolean(ask))
     let next: WorkView['next']
     if (phase === 'completed' || phase === 'cancelled') next = 'none'
@@ -134,7 +129,9 @@ export function createWorkIndex(
       task.stopping?.error ??
       (task.stopping ? '正在确认执行是否已停止' : undefined) ??
       (options.uncertain(workId) ? '外部操作结果待核实，禁止自动重试' : undefined) ??
-      (unavailable ? '工作范围或执行会话不可用' : undefined) ??
+      (interrupted ? '执行会话已删除，工作中断' : undefined) ??
+      (unavailable ? '工作范围不可用' : undefined) ??
+      (unfinished(task) && !ownerConversationId ? '等待人工接管' : undefined) ??
       task.wake?.error ??
       task.error ??
       (ask ? '等待答复' : waiting ? describeWait(waiting.wait) : undefined) ??
@@ -176,7 +173,7 @@ export function createWorkIndex(
     const scoped: Dispatch[] = []
     for (const t of candidates) {
       if (range === 'related' && t.targetConversationId !== id && t.sourceConversationId !== id && ownerOf(t) !== id) continue
-      if (scope && ![t.scope, t.sourceScope, t.targetScope].some(s => sameScope(s, scope))) continue
+      if (scope && !involvesScope(t, scope)) continue
       if (!options.allowed(t)) {
         unavailable.push(t.dispatchId)
         continue
@@ -215,12 +212,10 @@ export function createWorkIndex(
     const { items, total, unavailable } = query(id, { limit: 8 })
     const provider = scopeProvider(ctx)
     const group = provider?.impl.resolve(id)
-    const assistant = currentAssistant()
-    const personal = id === assistant && !group && !hiddenMembership(ctx, id)
-    const range = personal ? 'global' : group?.mainConversationId === id ? 'project' : undefined
+    const personal = isPersonalAssistant(host, id)
+    const range = personal ? 'global' : group ? 'project' : undefined
     const role = personal ? 'Personal assistant. Coordinate across projects. Keep project decisions with their project. For work status query the ledger. For sustained discussions offer a project draft.'
-      : range === 'project' && assistant && !hiddenMembership(ctx, assistant)
-        ? `For a user-requested or configured trigger alert use builtin:collaboration.brief_assistant with assistantConversationId=${assistant}. Never echo a report.` : undefined
+      : undefined
     const extra = range ? query(id, { range, limit: 0 }).total : undefined
     if (!total && !extra && !unavailable.length) return role
     const facts: string[] = []

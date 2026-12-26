@@ -51,8 +51,11 @@ export function registerWorkActions(
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
     changed(id: string): void
     allowed(task: Dispatch): boolean
+    ownerBinding(id: number): Dispatch['takeover']
+    pendingEffect(id: string): boolean
     track(task: Dispatch, admitted?: boolean): Promise<void>
     drain(task: Dispatch): Promise<void>
+    verifyReports(task: Dispatch): Promise<void>
     uncertain(id: string): boolean
     cancelEffect(id: string): Promise<void>
     verifyEnvironment(task: Dispatch, target: ReturnType<typeof topLevel>): void
@@ -73,7 +76,7 @@ export function registerWorkActions(
     const parent = parentId ? index.resolve(parentId) : undefined
     if (parent) index.check(parent, parent.revision, source)
     if (target === undefined) return parent
-    // Follow immutable delegation ancestry even when a main change or takeover redirects reports.
+    // Follow immutable delegation ancestry even after an explicit handover.
     const upstream = new Set([source])
     for (const current of upstream) {
       if (current === target) throw invalidWork('Delegation would return to an upstream worker', 'work_cycle')
@@ -197,6 +200,7 @@ export function registerWorkActions(
   }
   async function withdraw(t: Dispatch, abort: boolean, actor?: number) {
     const id = t.targetConversationId
+    if (!getConversationOrUndefined(host, id)) return
     const keys = new Set(inputsOf(t).map(i => i.key))
     if (t.wake) keys.add(t.wake.key)
     for (const key of keys) {
@@ -283,36 +287,54 @@ export function registerWorkActions(
     }
   }
   async function apply(input: WorkUpdate | WaitInput, context: PluginActionContext) {
+    const takeover = 'operation' in input && input.operation === 'takeover'
+    if (takeover && (context.authKind !== 'user' || context.callerPrincipal)) {
+      throw new HelmxError('forbidden', 'Only a user can transfer responsibility for work', 403)
+    }
     const actor = caller(input.conversationId, context)
     topLevel(ctx, actor)
-    const t = { ...index.resolve(input.workId) }
-    const owner = index.ownerOf(t)
+    const current = index.resolve(input.workId)
     const operation = 'wait' in input ? 'wait' : input.operation
     const text = 'text' in input ? input.text?.trim() : undefined
-    const key = `${t.dispatchId}:${keyOf(actor, input.requestId)}`
+    const key = `${current.dispatchId}:${keyOf(actor, input.requestId)}`
     const fingerprint = keyOf(
       actor,
       input.expectedRevision,
       operation,
       text,
       'reportId' in input && input.reportId,
+      takeover && input.expectedOwnerConversationId,
       'wait' in input && input.wait,
     )
     const cached = ledger.command(key)
     if (cached) {
       if (cached.fingerprint !== fingerprint) throw conflict()
-      return index.view(t)
+      return index.view(current)
     }
-    assertRevision(t, input.expectedRevision)
+    assertRevision(current, input.expectedRevision)
+    if (takeover && unfinished(current)) await ports.verifyReports(current)
+    const t = { ...current }
     if (!unfinished(t) || !allowed(t)) throw invalidWork('Work is closed or unavailable')
+    const owner = index.ownerOf(t)
     if (t.stopping && operation !== (t.stopping.cancel ? 'cancel' : 'pause')) throw invalidWork('Resolve the pending stop before other changes')
     if (ports.uncertain(t.dispatchId) && operation !== 'cancel') throw invalidWork('Verify the external outcome before changing this work')
     const worker = actor === t.targetConversationId
     const owns = actor === owner
-    if (!owns && !worker) throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
-    if (operation === 'takeover') {
-      if (owner || !worker || context.authKind !== 'user') throw invalidWork('A human may take over orphaned work at its target')
-      t.takeover = actor
+    if (!takeover && !owns && (!worker || (t.takeover && operation !== 'wait'))) {
+      throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
+    }
+    if (takeover) {
+      if (t.takeover?.scope && !scopeProvider(ctx, t.takeover.scope.pluginId)) throw invalidWork('Cannot verify current ownership')
+      if (input.expectedOwnerConversationId !== (owner ?? null)) throw invalidWork('Work owner changed. Refresh before taking over.', 'work_owner_conflict')
+      if (owns) throw invalidWork('This conversation already owns the work')
+      const binding = ports.ownerBinding(actor)
+      if (!binding) {
+        throw new HelmxError('conversation_scope_violation', 'Choose an active top-level conversation with verified membership', 403)
+      }
+      if ((t.state !== 'pending' && getConversationOrUndefined(host, t.targetConversationId)) || t.wake || ports.pendingEffect(t.dispatchId)) {
+        throw invalidWork('Resolve outstanding receipts before transferring responsibility')
+      }
+      t.takeover = binding
     } else if (operation === 'accept') {
       const report = latestReport(t)
       if (
@@ -340,6 +362,7 @@ export function registerWorkActions(
       assertNoCycle(t, input)
       t.waiting = { wait: input.wait, since: Date.now() }
     } else {
+      if (!getConversationOrUndefined(host, t.targetConversationId)) throw invalidWork('The execution conversation was deleted')
       if (t.pausedBy) throw invalidWork('Resume the parent work item first')
       if (operation === 'resume' && !t.paused) throw invalidWork('Only paused work can resume')
       if (operation === 'amend' && (!text || t.paused)) throw invalidWork('An active work item requires a nonempty amendment')
@@ -419,7 +442,7 @@ export function registerWorkActions(
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume, cancel or explicitly take over orphaned work. Use a stable requestId.',
+      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. Only a user can transfer ownership with takeover. Set conversationId to the new owner and expectedOwnerConversationId to the current owner or null if unassigned. Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workView,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
@@ -468,7 +491,6 @@ export function registerWorkActions(
           targetConversationId: id,
           revision: 1,
           state: 'pending',
-          route: 'source',
           createdAt: now,
           updatedAt: now,
           text: host.redact(input.text.trim()),
