@@ -60,6 +60,7 @@ export function parseTargetValue(raw: string): ResolvedTarget | null {
     const groupId = singleDecoded(raw.slice(6))
     return groupId && isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
   }
+  if (raw === 'assistant') return { kind: 'assistant' }
   if (raw === 'overview') return { kind: 'overview' }
   if (raw.startsWith('c/')) { const id = parsePositiveInt(raw.slice(2)); return id !== null ? { kind: 'conversation', conversationId: id } : null }
   if (raw.startsWith('a/')) return parseAgentSlot(raw.slice(2))
@@ -116,6 +117,7 @@ export function formatTargetValue(target: ResolvedTarget): string {
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`
     case 'agent': return `a/${agentSlot(target)}`
+    case 'assistant': return 'assistant'
     case 'overview': return 'overview'
     case 'group': return `group/${encodeSegment(target.groupId)}`
     case 'screen': return `views/${encodeSegment(target.pluginId)}/${encodeSegment(target.screenId)}`

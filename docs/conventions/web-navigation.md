@@ -7,7 +7,7 @@
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
 >   - **统一单层多文档标签、双舞台 `<Activity>` 保活与任务视图**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；桌面活动按钮和 `Alt+Shift+A` 进入命令面板「活动」分类，移动端底栏标签数量按钮打开 `TabSwitcherDialog`，可在「活动」与「已打开」间切换。右侧舞台与标签组仍用 `<TabSwitcherDialog>` 按稳定顺序管理自身标签，窄屏 `<TabStrip variant="panel">` 默认折叠为单触发器打开同款切换器；统一右侧舞台的内联分栏与宽平板覆盖层则显式传 `collapse="never"`，标签无论多窄都保持横向直点。
->   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
+>   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：所有主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
 
@@ -30,7 +30,8 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 | Hash 路径形态 | 目标视图说明 | 支持的专用路径段 / 查询参数 |
 | :--- | :--- | :--- |
-| `#/c/<id>` | 已落库会话时间线 | 数字会话 ID；可选 **`?entry=<entryId>`** 条目锚点（严格正整数） |
+| `#/assistant` | 我的助手 | 无可恢复工作场景时的首页。`UiPreferences.assistantConversationId` 指向用户指定的普通独立会话。未指定时首发创建并关联。 |
+| `#/c/<id>` | 已落库会话 | `?entry=<entryId>` 定位条目（严格正整数），优先于 `?view=map` 脉络视图。对话和脉络共用标签及输入框。 |
 | `#/a/<profileId>` 或 `#/a/<profileId>/scope/<pluginId>/<id>` | Agent 新建待命页 | `?node=<nodeId>&cwd=<dir>`（草稿执行环境绑定） |
 | `#/overview` | 多智能体任务总览 | `sp.*` 筛选条件参数 |
 | `#/settings/profiles[/<profileId>]` | Profile 管理中心（默认根路由） | 可选当前选中 Profile |
@@ -150,8 +151,8 @@ flowchart LR
    - 移动端（`<= 860px`）复用同一套对象分级打开策略（工作对象默认 `pinned`、自动可替换导航壳保持同族作用域 `preview`）；同时已处多文档子页且桌面侧栏展开时，再次点击 Activity Rail 对应入口或使用标签菜单 / 分组头 `目录` 可直达目录母页；
    - 隐藏桌面 `<WorkspaceTabBar />`。底栏「新建」左侧的「标签页」显示真实打开数量 `[N]`，角标状态灯通过 `resolveTabsButtonStatusLight` 合并后台打开标签与未查看活动的最高优先级灯色。软键盘弹出、进入专注模式或横屏高度不足时，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 把 `[N]` `<TabCountButton>` 放到主舞台顶栏。两个位置互斥，共用同一个任务视图。
    - 点击 `[N]` 打开 `<TaskView initialScope="open" />`。宽度 ≤ 860px 使用 `TabSwitcherDialog` 与 `MobileSheet`，一行放「活动 / 已打开」分段、标签操作和关闭。两个范围共用紧凑行，有 6 项时显示搜索，左右滑动切换，各自保留本次查询与滚动位置。「已打开」沿用工作区标签顺序，至少 4 项且有多个分组时按组展示；保留预览标签固定、状态灯、目录跳转、草稿关闭保护和批量关闭。窄屏不挂载卡片预览，也不显示布局或分屏操作。
-5. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
-   - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*` 及多文档 `screen:<id>?...`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
+5. **所有主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
+   - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**所有主标签**——我的助手（`assistant`）、会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*` 及多文档 `screen:<id>?...`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
    - 跨所有视口宽度一致保存，在 `openTarget`、`activateWorkspaceTab`、`promoteRightTargetToPrimary`、`reopenLastClosedWorkspaceTab` 与 `applyExternalLocation` 往返切换时自动切换对应的伴随右侧舞台与展开/收起/放大态。
 
 ### 5.2 响应式视口切换与同标签收起保活
@@ -167,7 +168,7 @@ flowchart LR
    - **未保存草稿保护**：脏帧（`tabDirty` / 右舞台脏标记）永不淘汰出保活集合（`computeRightStageKeptAliveKeys` 对脏帧不计入 LRU 上限），单槽预览标签一旦变脏自动固定（`pinDirtyRightStagePreview`，插件进入编辑调用 `pinTab` 亦走同一动作），避免被下一个预览替换而丢稿；「移至主舞台」对脏帧与左右交换一样直接拒绝并提示（`shell.split.swapBlockedDirty*`）；
    - **跨主标签切换**。有未保存内容的分屏文档随所属主标签在内存中保活。再次从主屏打开同一文档时，宿主显示分屏中的草稿并提示处理。关闭所属主标签前也会显示该草稿。刷新页面仅恢复已保存的工作区布局和文档，不恢复内存中的未保存内容。
    - **关闭守卫单点（导航动作层）**：所有常规右标签关闭路径——标签 `×`、`Alt+W` / `Esc`、`···` 菜单的关闭其他 / 右侧 / 全部、命令面板「关闭右侧分屏」、`ctx.closeScreen(target)`（非 `force`）与 `useScreenTabHost().closeTab()`——统一经 `StoreWorkspaceTabsController.guardedCloseRightTabs` 执行 `Screen.onBeforeTabClose` 守卫（`ctx.sessionDoc` 外的内存登记，停用/登出即清）：逐帧**顺序**执行、遇到首个否决即停止（批量关闭绝不并发多个确认框）；否决时自动激活该帧并在收起态展开舞台，保证确认可见；异步守卫结算时只关闭请求时存在且仍打开的帧（期间新开的标签不受影响），同帧守卫进行中重复点击不重复触发；`force: true`（如用户确认丢弃后插件自行 `closeTab({ force: true })`）跳过守卫直接关闭；
-   - **全 5 类主目标通用防右屏自套娃**：[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 的 `isDuplicateOfPrimaryTarget` 与 `excludePrimaryTargetFrame` 统一覆盖全部 5 类主目标（`conversation` / `overview` / `screen` / `settings` / `agent`，基于 `isSameResolvedTarget` 精确判定，允许同多文档 Screen 或同中心对比不同文档/详情，同时始终保留 `workbench` / `file` / `artifact` 伴生帧）。`openRightConversation`、`openTarget({ split: true })` 命中当前 `primaryTarget` 时绝不插入 `rightStage.tabs`，窄屏浮层（`< 1024px`）或桌面放大态（`rightMaximized`）下无损收起右侧舞台并聚焦主屏（`focusedPanel = 'primary'`），桌面内联非放大态下保持分屏不收起、按需聚焦主屏；主屏切换（含同槽目标切换、待命首发落库、场景恢复与外部 URL 同步）同样经 `excludePrimaryTargetFrame` 自动双向去重；
+   - **主目标通用防右屏自套娃**：[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 的 `isDuplicateOfPrimaryTarget` 与 `excludePrimaryTargetFrame` 统一覆盖所有主目标（`assistant` / `conversation` / `overview` / `screen` / `settings` / `agent`，基于 `isSameResolvedTarget` 精确判定，允许同多文档 Screen 或同中心对比不同文档/详情，同时始终保留 `workbench` / `file` / `artifact` 伴生帧）。`openRightConversation`、`openTarget({ split: true })` 命中当前 `primaryTarget` 时绝不插入 `rightStage.tabs`，窄屏浮层（`< 1024px`）或桌面放大态（`rightMaximized`）下无损收起右侧舞台并聚焦主屏（`focusedPanel = 'primary'`），桌面内联非放大态下保持分屏不收起、按需聚焦主屏；主屏切换（含同槽目标切换、待命首发落库、场景恢复与外部 URL 同步）同样经 `excludePrimaryTargetFrame` 自动双向去重；
    - **分叉来源不占顶栏，右侧舞台子会话顶栏再去父会话返回芯片，血缘统一归入可点击标题浮层**：分叉来源在任何舞台都只在标题点击弹出的 `.pane-title-popover` 中展示；右侧舞台本身是平级多标签工作区，`isSplit === true` 时无论桌面内联还是窄屏浮层均无条件隐藏顶栏 `.pane-parent-link`（主舞台 `!isSplit` 照常显示父会话返回芯片）；父会话与分叉血缘均可在浮层中直接点击跳转（源会话已删除时渲染纯文本），跳转走统一 `openTarget(..., isSplit ? { split: true } : undefined)` 并自动受底层防套娃不变量保护；
    - **`.right-stage-body` 容器级统一收敛全部内嵌视图次级顶栏层级**：`.right-stage-body .pane-topbar` 在容器级统一收敛会话、待命页、总览、系统中心与插件 `ScreenFrame` 的顶栏为 `36px`、`--bg-subtle`、`12.5px` `--fg-secondary` 标题并隐藏重复前导图标，与上方 `46px` `--bg` 右侧标签栏拉开主次层级（对齐 `WorkspaceFileSurface` / `ArtifactPreviewSurface` 的 `34px` `.preview-surface-toolbar`）；右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图；需要双向对调时可调用 **`swapPrimaryAndRightTarget`**（仅对可晋升帧 `conversation` / `screen` / `overview` / `agent` / `settings` 开放，禁止把仅驻留右屏的 `workbench` / `file` / `artifact` 帧换入主舞台，且互换前校验左右两端的未保存草稿与 `closeGuards` 以防误丢草稿）。
    - **一键专注模式（Focus Mode，`Alt+Shift+F` / 顶栏按钮 / 命令面板 / 移动端「设置」菜单）**：进入后隐藏侧栏、`<WorkspaceTabBar />`、停靠浮窗与移动端底部导航栏，无损折叠伴随右舞台（保留 `rightStage.tabs`）并最小化停靠窗，同时将焦点收敛到主舞台；退出（`Alt+Shift+F`、顶栏 `.focus-mode-exit-btn` 或未聚焦输入态/无弹层/非中止时的 `Esc`；显式展开侧栏或打开右舞台也会自动退出）时按进入前快照精准恢复布局、停靠窗与触发前焦点；若专注期间在主舞台切往其它标签页，仅恢复各标签自身的伴随右舞台，绝不将旧标签的展开/最大化态泄漏到另一标签。

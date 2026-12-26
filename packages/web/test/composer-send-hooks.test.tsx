@@ -7,7 +7,7 @@ import { beforeEach, test, vi } from 'vitest'
 import { coderConversation as conv } from './helpers/composer-app.js'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type ConversationSummary } from '@helmx/protocol'
 import { conversationsApi, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { NextTurnModelOverride } from '../src/conversation/composer-model.js'
@@ -160,6 +160,18 @@ function setGroup(h: Harness, group: string | null, active = true) {
   })))
 }
 
+test('the personal assistant checks independent membership on send, rewrite and explicit input', async () => {
+  const api = stubApi()
+  const h = await mount({ independent: true })
+  setGroup(h, null)
+  act(() => h.api().setDraftState('hello'))
+  await actSend(h)
+  await h.rerender({ prefill: { text: 'edited', entryId: 9, tick: 1 } })
+  await actSend(h)
+  await act(async () => h.api().sendExplicit('explicit'))
+  assert.deepEqual(api.submits.map(([, message]) => message.meta), Array(3).fill({ [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+})
+
 test('a moved draft keeps its original group through edits, cancellation, session restore and failed submission', async () => {
   const api = stubApi()
   const h = await mount()
@@ -168,6 +180,7 @@ test('a moved draft keeps its original group through edits, cancellation, sessio
   act(() => h.api().setDraftState('first'))
   setGroup(h, 'b')
   act(() => h.api().setDraftState('first edited'))
+  assert.deepEqual(h.api().draftGroups, [{ pluginId: 'test:teams', id: 'a' }])
   await actSend(h)
   assert.match(questions[0]!, /Alpha.*Beta/)
   assert.equal(h.api().text, 'first edited')

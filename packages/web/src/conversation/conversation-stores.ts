@@ -5,7 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
-  CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
+  CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   isPlainObject,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
@@ -874,7 +874,10 @@ export function buildStandbyCreateInit(
   return { profileId, ...envInit, ...(draft.model ? { model: draft.model } : {}) }
 }
 
+export const PERSONAL_DRAFT_PURPOSE = 'personal'
+
 export interface StandbySendDeps {
+  assertIndependent: (conversationId: number) => Promise<void>
   isProviderActive: (pluginId: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
@@ -913,6 +916,7 @@ export async function executeStandbySend(
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
+  const independent = !scope && coordinate.purpose === PERSONAL_DRAFT_PURPOSE
   const key = standbyDraftKey(coordinate)
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
@@ -958,11 +962,16 @@ export async function executeStandbySend(
       deps.onCreated?.(created.profileId)
     }
     if (record.thinkingLevel && !record.thinkingLevelSynced) {
+      if (independent) await deps.assertIndependent(conversationId)
+      if (stale()) return 'stale'
       await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
       if (stale()) return 'stale'
       updateStandbyDraft(key, { thinkingLevelSynced: true })
     }
+    // A different window can attach the conversation while the previous upload is in flight.
     for (const local of record.localFiles) {
+      if (independent) await deps.assertIndependent(conversationId)
+      if (stale()) return 'stale'
       const meta = await deps.upload(conversationId, local.file)
       if (stale()) return 'stale'
       const current = getStandbyDraft(key)
@@ -971,6 +980,10 @@ export async function executeStandbySend(
         uploaded: [...current.uploaded, { artifactId: meta.id, name: meta.name, size: meta.size, mimeType: meta.mimeType }],
       })
     }
+    if (independent) {
+      await deps.assertIndependent(conversationId)
+      if (stale()) return 'stale'
+    }
     const latest = getStandbyDraft(key)
     const attachments = latest.uploaded.map((i) => i.artifactId)
     const references = mergeContextReferences([], latest.references).references
@@ -978,7 +991,8 @@ export async function executeStandbySend(
     const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     // Creation and uploads can outlive the plugin that owns this draft.
     checkProviders(latest, references)
-    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
+    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } }
+      : independent ? { ...latest.inputMeta, [CORE_CONVERSATION_GROUPS]: { scopeId: null } } : latest.inputMeta
     await deps.submit(conversationId, {
       text: payload,
       ...(nextTurnModel ? { model: nextTurnModel } : {}),

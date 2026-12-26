@@ -117,7 +117,7 @@ interface TraceRowProps {
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
   const { tool, conversationId } = props
-  if (tool.inputEntryId && tool.callId && toolAnswerPlacement(tool)) {
+  if (tool.inputTruncated && tool.inputEntryId && tool.callId && toolAnswerPlacement(tool)) {
     return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
   }
   return <ToolRow {...props} />

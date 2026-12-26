@@ -30,6 +30,8 @@ import {
   TooltipProvider,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
+import { AssistantHome } from './assistant/AssistantHome.js'
+import { useAssistantWindow } from './assistant/personal.js'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
@@ -167,6 +169,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
     case 'group': return <SplitGroupStage />
+    case 'assistant': return <AssistantHome {...splitProps} />
     case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (
@@ -216,6 +219,7 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, mobileSidebarId, onTogg
 
 const PrimaryStage = memo(function PrimaryStage() {
   const primaryTarget = usePrimaryTarget()
+  const assistantId = useAssistantWindow(primaryTarget.kind === 'assistant')
   const homeLandingPending = useHomeLandingPending()
   const { t } = useWebLocale()
   return (
@@ -231,9 +235,9 @@ const PrimaryStage = memo(function PrimaryStage() {
         </div>
       ) : (
         <>
-          <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
+          <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : assistantId} assistantHome={assistantId !== null} />
           <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
-          {renderPaneTarget(primaryTarget, { panel: 'primary' })}
+          {assistantId === null && renderPaneTarget(primaryTarget, { panel: 'primary' })}
         </>
       )}
     </Suspense>

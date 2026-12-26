@@ -99,7 +99,7 @@ test('原生与外部追踪使用相同工具视图，保留原始调用、结�
     const segment = turn.segments[0]
     assert.ok(segment?.kind === 'tool')
     assert.equal(segment.tool.toolView, actionView)
-    assert.deepEqual(buildToolViewProps(segment.tool, 1), { conversationId: 1, callId: 'c', toolName: name, input: actionInput, result, presentationMeta, status: 'done', isError: false })
+    assert.deepEqual(buildToolViewProps(segment.tool, 1), { ...(items === native && { inputEntryId: 1 }), conversationId: 1, callId: 'c', toolName: name, input: actionInput, result, presentationMeta, status: 'done', isError: false })
   }
 })
 

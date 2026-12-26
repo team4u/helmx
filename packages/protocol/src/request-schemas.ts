@@ -23,7 +23,7 @@ import { HELMX_LOCALES } from './locale.js'
 import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import { SKILL_KIT_PLUGIN_MODES, type SkillKitExportInput, type SkillKitRecordInput } from './skill-kits.js'
-import { MAX_SAFE_INT, SIDEBAR_VIEWS_PREFERENCE_SCHEMA, TB, type AssertExact } from './typebox-primitives.js'
+import { MAX_SAFE_INT, SIDEBAR_VIEWS_PREFERENCE_SCHEMA, UI_PREFERENCES_SCHEMA, TB, type AssertExact } from './typebox-primitives.js'
 import type { UiPreferences } from './ui-preferences.js'
 import { ENV_NAME_REGEX } from './utils.js'
 
@@ -308,7 +308,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     timeoutMs: TB.opt(Type.Integer({ minimum: 1, maximum: ENV_EXEC_MAX_TIMEOUT_MS })),
     stream: TB.optBool,
   }),
-  uiPreferencesPut: TB.strictObj({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }),
+  uiPreferencesPut: UI_PREFERENCES_SCHEMA,
 })
 
 type R = typeof REQUEST_SCHEMAS

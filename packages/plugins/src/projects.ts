@@ -5,7 +5,7 @@ import { hasExecutions } from './collaboration/activity.js'
 import { registerProjectQueries } from './projects/activity.js'
 import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
-import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
+import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
 import { createProjectStore } from './projects/store.js'
 
 export { PROJECTS_PLUGIN_ID }
@@ -32,7 +32,8 @@ export function createProjectsPlugin(): PluginDefinition {
         id: 'projects', label, icon: 'folder', order: 15,
         target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`,
         conversationGroups: {
-          doc: PROJECT_DIRECTORY_DOC, label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId', homeParams: { tab: 'home' },
+          doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC,
+          label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId', homeParams: { tab: 'home' },
           links: [
             { label: { en: 'Link conversation', 'zh-CN': '关联已有会话' }, icon: 'link', params: { tab: 'home', dialog: 'attach' } },
             { label: { en: 'Project resources', 'zh-CN': '项目资料' }, icon: 'folder', params: { tab: 'resources' } },

@@ -25,6 +25,7 @@ function describeTarget(t: ResolvedTarget): string {
     case 'conversation': return `c/${t.conversationId}`
     case 'agent': return `a/${t.profileId}`
     case 'screen': return `views/${t.pluginId}/${t.screenId}`
+    case 'assistant': return 'assistant'
     case 'overview': return 'overview'
     case 'group': return `group/${t.groupId}`
     case 'profiles': return t.profileId ? `settings/profiles/${t.profileId}` : 'settings/profiles'

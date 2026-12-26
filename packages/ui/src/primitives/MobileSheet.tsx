@@ -13,11 +13,12 @@ export interface MobileSheetProps extends DialogContentProps {
   headerActions?: ReactNode
   closeLabel?: string
   beforeBody?: ReactNode
+  footer?: ReactNode
   bodyId?: string
 }
 
 export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function MobileSheet(
-  { inline, portalContainer, overlayClassName, heading, headerActions, closeLabel, beforeBody, bodyId, className, children, ...contentProps },
+  { inline, portalContainer, overlayClassName, heading, headerActions, closeLabel, beforeBody, footer, bodyId, className, children, ...contentProps },
   ref,
 ) {
   const t = useUiTranslator()
@@ -40,6 +41,7 @@ export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function
           </div>
           {beforeBody}
           <div id={bodyId} className="helmx-mobile-sheet-body">{children}</div>
+          {footer && <div className="helmx-mobile-sheet-footer">{footer}</div>}
         </DialogContent>
       </DialogOverlay>
     </DialogPortal>

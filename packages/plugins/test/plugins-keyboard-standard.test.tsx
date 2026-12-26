@@ -102,7 +102,7 @@ function mountWithHarness(
   const ctx: PluginClientContextType = {
     pluginId: options.pluginId, callAction, fetchRoute: async () => new Response('{}', { status: 200 }),
     submitInput: async () => {}, openScreen: noop, closeScreen: noop, openSplitScreen: noop,
-    openAgentStandby: noop, openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop,
+    openAgentStandby: () => true, openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop,
     closeWorkbench: noop, notify: noop, theme: 'light', locale, translate,
     getPluginDoc: async (n) => docs.get(`${options.pluginId}/${n}`),
     getPluginSessionDoc: async (n) => sessionDocs.get(`${options.pluginId}/${n}`),
@@ -130,7 +130,7 @@ function mountWithHarness(
     isActionCatalogReady: () => true,
     getActionManifest: () => undefined,
     invokePluginAction: (_pid: string, id: string, input: unknown) => callAction(id, input),
-    submitConversationInput: async () => {}, openTarget: noop, closeTarget: noop, openAgentStandby: noop,
+    submitConversationInput: async () => {}, openTarget: noop, closeTarget: noop, openAgentStandby: () => true,
     openConversationInSplit: noop, openArtifactPreview: noop, setWorkbenchOpen: noop, setWorkbenchTab: noop, notify: noop,
     listNodeDirs: async () => ({ nodeId: 'local', platform: 'posix', home: '/tmp', path: '/tmp', parent: '/', entries: [], truncated: false }),
     slots: { collectItems: () => EMPTY, renderItem: () => null },

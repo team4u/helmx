@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { PluginDefinition } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type PluginDefinition } from '@helmx/protocol'
 import {
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
 } from '../src/projects/contracts.js'
@@ -63,6 +63,55 @@ test('real first input, durable project and membership, disabled cascade and rea
   await kernel.conversations.deleteConversation(next.id)
   await waitFor(() => !directory().byConversation[next.id])
   assert.deepEqual(directory().byConversation, {})
+})
+
+test('personal input and binding respect durable group membership when Projects is disabled, including across restart', async t => {
+  const dataDir = await useTempDir(t, 'helmx-project-independent-')
+  const first = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
+  const { plugins, conversations, uiPreferences, events } = first.kernel
+  const { id } = await conversations.createConversation({})
+  const link = { ...uiPreferences.getSnapshot(), assistantConversationId: id }
+  await uiPreferences.update(link)
+  const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'Group' }) as Project
+  const target = { projectId: project.id, conversationId: id }
+  const changes: boolean[] = []
+  const unsubscribe = events.subscribe(({ event }) => {
+    if (event.type === 'conversation.upsert' && 'conversation' in event && event.conversation.id === id) {
+      changes.push(!!event.conversation.hasGroupMembership)
+    }
+  })
+  await plugins.invokeAction(pluginId, 'attach', target)
+  unsubscribe()
+  assert.equal(changes.at(-1), true)
+  const send = () => conversations.submitInput(id, 'private', { origin: 'human', meta })
+  await assertRejectsCode(send, 'input_blocked', 409, /belongs to a group/)
+  await plugins.disable(pluginId)
+  assert.equal((await conversations.getConversationDetail(id)).hasGroupMembership, true)
+  await assertRejectsCode(send, 'input_blocked', 409)
+  await first.close()
+
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })
+  assert.equal(kernel.plugins.get(pluginId)?.enabled, false)
+  assert.equal(kernel.uiPreferences.getSnapshot().assistantConversationId, id)
+  assert.equal(kernel.events.currentSnapshot().conversations.find(c => c.id === id)?.hasGroupMembership, true)
+  assert.throws(() => kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id), /no public sessionDoc/)
+  const submit = () => kernel.plugins.invokeAction('core:conversations', 'send', { conversationId: id, text: 'private', meta })
+  await assertRejectsCode(submit, 'input_blocked', 409)
+  assert.ok(!(await kernel.conversations.getConversationDetail(id)).entries.some(e => e.kind === 'helmx.input'))
+  await kernel.uiPreferences.update({ sidebarViews: link.sidebarViews })
+  await assertRejectsCode(() => kernel.uiPreferences.update(link), 'input_blocked', 409)
+  assert.equal(kernel.uiPreferences.getSnapshot().assistantConversationId, undefined)
+  const other = await kernel.conversations.createConversation({})
+  await kernel.uiPreferences.update({ ...link, assistantConversationId: other.id })
+  faux.setResponses([fauxAssistantMessage('independent')])
+  await kernel.conversations.submitInput(other.id, 'private', { meta })
+  await kernel.conversations.waitForIdle(other.id)
+  assert.equal(await kernel.conversations.getLastAssistantText(other.id), 'independent')
+  await kernel.plugins.enable(pluginId)
+  await kernel.plugins.invokeAction(pluginId, 'detach', target)
+  assert.equal(kernel.conversations.getConversation(id).hasGroupMembership, false)
+  await kernel.uiPreferences.update(link)
 })
 
 test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文检索、主会话删除与停用对账互不串用', async t => {

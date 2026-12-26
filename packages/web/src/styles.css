@@ -11,6 +11,7 @@
 @import './styles/window-viewport.css' layer(host-components);
 @import './styles/shell.css' layer(host-components);
 @import './styles/navigation.css' layer(host-components);
+@import './assistant/workspace.css' layer(host-components);
 @import './styles/conversation.css' layer(host-components);
 @import './styles/conversation-preview.css' layer(host-components);
 @import './styles/markdown.css' layer(host-components);

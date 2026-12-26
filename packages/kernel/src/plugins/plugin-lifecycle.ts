@@ -11,6 +11,7 @@ import {
   isBuiltinNamespace,
   isPlainObject,
   parseNonEmptyLocalizedText,
+  parsePluginUiContribution,
   pickDefinedFields,
   redactJsonValue,
   type HelmxPluginContext,
@@ -524,6 +525,23 @@ function commitEnabled(state: PluginState, ctx: PluginLifecycleContext): void {
   if (provided.length > 0) ctx.capabilityServiceRegistry.notifyChanged(provided);
 }
 
+async function definePlugin(state: PluginState, ctx: PluginLifecycleContext): Promise<void> {
+  const pluginId = state.definition.id;
+  await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
+  const groups = ctx.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
+    const ui = parsePluginUiContribution(item);
+    if (ui?.surface !== 'sidebar.item' || !ui.spec.conversationGroups) return [];
+    const { doc, membershipDoc } = ui.spec.conversationGroups;
+    if (membershipDoc && !ctx.docRegistry.listPublicDocDescriptors(pluginId).some(d =>
+      d.kind === 'sessionDoc' && d.name === membershipDoc && d.durable)) {
+      throw new HelmxError('invalid_ui_spec', `${pluginId} conversationGroups.membershipDoc must name a public durable sessionDoc: ${membershipDoc}`, 400);
+    }
+    return [{ doc, membershipDoc }];
+  });
+  state.conversationGroups = groups.length ? groups : undefined;
+  assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
+}
+
 export async function runRegisterTransaction(definition: PluginDefinition, options: PluginRegisterOptions, seq: number, isolate: boolean, ctx: PluginLifecycleContext): Promise<void> {
   const pluginId = definition.id;
   if (ctx.plugins.has(pluginId)) throw new HelmxError('plugin_already_registered', `Plugin is already registered: ${pluginId}`, 409, { pluginId });
@@ -562,8 +580,7 @@ export async function runRegisterTransaction(definition: PluginDefinition, optio
   };
 
   try {
-    await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
-    assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
+    await definePlugin(state, ctx);
     if (options.onManifestProjected) {
       options.onManifestProjected(buildPluginManifestProjection({ state, capabilityRegistry: ctx.capabilityRegistry, uiRegistry: ctx.uiRegistry, docRegistry: ctx.docRegistry, redactText: ctx.redactText, includeCurrentRegistrations: true }));
     }
@@ -660,8 +677,7 @@ export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycl
   state.configSchema = null; state.humanChannel = null; state.phase = 'defining';
   let persistedEnabled = false;
   try {
-    await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
-    assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
+    await definePlugin(state, ctx);
     const activeIds = getActiveEnabledPluginIds(ctx.plugins);
     ctx.uiRegistry.assertCrossPluginUnique(pluginId, activeIds);
     ctx.capabilityRegistry.assertCrossPluginUnique(pluginId, activeIds);

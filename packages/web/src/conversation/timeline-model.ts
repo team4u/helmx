@@ -51,6 +51,7 @@ export interface ToolTrace {
   resultTruncation?: ToolResultTruncation
   resultEntryId?: number
   inputEntryId?: number
+  inputTruncated?: true
   startedAt?: number
   /** Only an observed tool start or output can establish silence. Message timestamps cannot. */
   quietSince?: number
@@ -544,7 +545,7 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
     ...(tool.resultTruncation !== undefined ? { resultTruncation: tool.resultTruncation } : {}),
     ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
     isError: tool.isError,
-    ...pickDefinedFields(tool, 'startedAt', 'durationMs', 'artifactRef'),
+    ...pickDefinedFields(tool, 'startedAt', 'durationMs', 'artifactRef', 'inputEntryId'),
     conversationId,
   }
 }
@@ -744,13 +745,14 @@ function supersedeFailed(acc: TurnAcc): void {
 
 function appendTurnTool(
   acc: TurnAcc, key: string, toolName: string, lookupToolView: ToolViewLookup | undefined,
-  opts: Pick<ToolTrace, 'callId' | 'input' | 'inputEntryId' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
+  opts: Pick<ToolTrace, 'callId' | 'input' | 'inputEntryId' | 'inputTruncated' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
 ): ToolTrace {
   const { callId, input, startedAt, status = 'unknown', isError = status === 'error' } = opts
   const tool: ToolTrace = { key, toolName, status, isError }
   if (callId !== undefined) tool.callId = callId
   if (input !== undefined) tool.input = input
   if (opts.inputEntryId !== undefined) tool.inputEntryId = opts.inputEntryId
+  if (opts.inputTruncated) tool.inputTruncated = true
   if (startedAt !== undefined) tool.startedAt = startedAt
   const view = lookupToolView?.(toolName, input)
   if (view) tool.toolView = view
@@ -1074,8 +1076,9 @@ function appendAssistantEntry(
           appendTurnTool(acc, toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', lookupToolView, {
             callId,
             input: 'arguments' in b ? b.arguments : b.input,
+            inputEntryId: entry.id,
             ...(isStringRecord(entry.data) && entry.data.truncated === true && isStringRecord(b.arguments) && b.arguments._truncated === true
-              ? { inputEntryId: entry.id } : {}),
+              ? { inputTruncated: true } : {}),
             startedAt: ts !== undefined && durationMs !== undefined ? ts + durationMs : entry.createdAt,
           })
         }

@@ -170,7 +170,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
       }
     } })
   h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
-  h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
+  h.ctx.openAgentStandby = (profileId, opts) => { standby.push({ profileId, opts }); return true }
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
   const enableNotes = (enabled: boolean) => act(async () => {
     h.store.updateLive(live => ({ ...live, ...registry(enabled) }))

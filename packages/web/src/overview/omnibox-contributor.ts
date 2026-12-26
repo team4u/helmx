@@ -7,6 +7,11 @@ function buildOverviewPageItems({ t }: OmniboxDomainBuildContext): OmniboxItem[]
   const crumb = t('shell.overview.title')
   return [
     omniboxPageItem({
+      id: 'builtin:open-assistant', surface: 'assistant', kind: 'page', title: t('shell.assistant.title'), icon: 'orbit',
+      search: { primary: [t('shell.assistant.title'), 'My assistant', '我的助手'], aliases: ['个人助手', '首页', 'home', 'assistant'] },
+      target: { kind: 'assistant' },
+    }),
+    omniboxPageItem({
       id: 'builtin:open-overview', surface: 'overview', kind: 'page', title, icon: 'activity', emptyStateVisible: true,
       search: { primary: [title, 'Conversation overview', '会话总览'], aliases: ['overview', 'dashboard', 'lobby', 'status', '总览', '大堂', '态势', '全部会话'], exactTokens: ['overview'] },
       target: { kind: 'overview' },
@@ -38,7 +43,9 @@ export const overviewOmniboxModule = defineOmniboxContributor({
   id: 'overview',
   buildPageItems: buildOverviewPageItems,
   describeActiveSurface: (ctx) =>
-    omniboxSurfaceSpec(ctx, 'overview', {
+    omniboxSurfaceSpec(ctx, 'assistant', {
+      label: ctx.t('shell.assistant.title'), icon: 'orbit', sectionOrder: ['conversations', 'messages', 'pages', 'commands'],
+    }) ?? omniboxSurfaceSpec(ctx, 'overview', {
       label: ctx.t('shell.overview.title'),
       icon: 'activity',
       sectionOrder: ['conversations', 'messages', 'files', 'pages', 'commands', 'resources'],

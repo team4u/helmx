@@ -20,6 +20,7 @@ const scope = { pluginId: 'builtin:groups', id: 'alpha' }
 const binding = { scope }
 const provider = { pluginId: scope.pluginId, doc: 'groups' }
 const suggestion = { conversationId: 1, suggestions: [topic] }
+const chosen = { ...suggestion, sourceCallId: 't1' }
 const existing = { ...suggestion, suggestions: [{ ...topic, targetConversationId: 2 }] }
 const reference = { provider: pluginId, id: '1/builtin:groups/alpha', label: 'Planning', target: 'conversation:1' }
 const props = { conversationId: 1, callId: 't1', toolName: 'collaboration_suggest_discussion', status: 'done' as const, presentationMeta: { ...suggestion, ...binding } }
@@ -59,7 +60,7 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
   h.port.getProfiles = () => profiles
   h.port.getNodes = () => nodes
   h.port.subscribeProfiles = h.port.subscribeNodes = () => () => {}
-  h.port.openAgentStandby = (profileId, options) => opens.push({ profileId, options })
+  h.port.openAgentStandby = (profileId, options) => { opens.push({ profileId, options }); return true }
   const revise = (patch: Partial<Directory>) => act(async () => {
     directory = { ...directory, revision: directory.revision + 1, ...patch }
     for (const listener of listeners) listener()
@@ -70,13 +71,13 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
 
 test('discussion suggestions stay inert until clicked and open an editable draft in the current project defaults', async () => {
   const h = fixture()
-  await h.withMount(<Row {...props} />, async ({ container }) => {
+  await h.withMount(<Row {...props} inputEntryId={41} />, async ({ container }) => {
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens, h.logs.submissions], [[], [], [], []])
     assert.match(container.textContent!, /Release/)
     assert.ok(container.querySelector('[aria-label="Release"][data-compact]'))
     assert.doesNotMatch(container.textContent!, /讨论建议|Which platforms/)
     await actClick(buttonByText(container, '开始讨论'))
-    assert.deepEqual(h.logs.actions.map(a => a.input), [suggestion])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ ...chosen, sourceEntryId: 41 }])
     assert.deepEqual(h.opens, [{ profileId: 'design', options: {
       nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: topic.draft, references: [reference],
     } }])
@@ -102,7 +103,7 @@ test('one detail trigger per card opens the host dialog from the topic or batch 
     assert.ok(triggers[0] === trigger && document.activeElement === trigger)
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens], [[], [], []])
     await actClick(buttonByText(container, '另开会话'))
-    assert.deepEqual(h.logs.actions[0]?.input, { ...suggestion, suggestions: [described] })
+    assert.deepEqual(h.logs.actions[0]?.input, { ...chosen, suggestions: [described] })
     assert.deepEqual(h.opens, [{ profileId: 'design', options: {
       nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: topic.draft, references: [reference],
     } }])
@@ -146,7 +147,7 @@ test('continue only navigates, alternate new draft drops the target and stale so
     assert.match(container.textContent!, /原会话不可用/)
     await actClick(buttonByText(container, '另开会话'))
     assert.equal(h.opens.length, 1)
-    assert.deepEqual(h.logs.actions[1]?.input, suggestion)
+    assert.deepEqual(h.logs.actions[1]?.input, chosen)
     await h.move(1)
     assert.doesNotMatch(container.textContent!, /另开会话|继续讨论/)
   })
@@ -217,7 +218,7 @@ test('structured MCP and run_action suggestions require the original source ID a
     await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
       assert.equal(h.logs.actions.length, 0)
       await actClick(buttonByText(container, '开始讨论'))
-      assert.deepEqual(h.logs.actions[0]?.input, suggestion)
+      assert.deepEqual(h.logs.actions[0]?.input, chosen)
       assert.equal(h.opens.length, 1)
       await rerender(<Row {...row} conversationId={3} />)
       assert.doesNotMatch(container.textContent!, /开始讨论/)
@@ -235,7 +236,7 @@ test('one group presents distinct topics and revalidates only the human selectio
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens, h.logs.splitScreens, h.logs.submissions], [[], [], [], [], []])
     await actClick(buttonByText(container, '开始讨论'))
     assert.ok(buttonByText(container, '继续讨论').disabled)
-    assert.deepEqual(h.logs.actions.map(a => a.input), [{ ...suggestion, suggestions: [batch.suggestions[1]] }])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ ...chosen, suggestions: [batch.suggestions[1]] }])
     await act(async () => done.resolve())
     assert.deepEqual(h.opens, [{ profileId: 'design', options: {
       split: true, nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: 'Which browsers?', references: [reference],
@@ -267,7 +268,7 @@ test('standalone discussions can open or resume without any group directory, inc
     assert.deepEqual([h.logs.screens, h.opens], [['conversation:2'], []])
     await actClick(buttonByText(container, '另开会话'))
     assert.deepEqual(h.opens, [{ profileId: 'author', options: { onlyIfEmpty: true, appendText: topic.draft, references: [{ ...reference, id: '1' }] } }])
-    assert.deepEqual(h.logs.actions.map(a => a.input), [existing, suggestion])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [existing, chosen])
     assert.deepEqual(h.logs.submissions, [])
     await rerender(<Row {...props} />)
     assert.doesNotMatch(container.textContent!, /开始讨论/)
@@ -320,7 +321,7 @@ test('wrapped proposals compare trimmed descriptions and reject additions, omiss
   await h.withMount(<Row {...row} result={result(described)} />, async ({ container, rerender }) => {
     assert.ok(container.textContent?.includes(described.description))
     await actClick(buttonByText(container, '开始讨论'))
-    assert.deepEqual(h.logs.actions[0]?.input, { ...suggestion, suggestions: [described] })
+    assert.deepEqual(h.logs.actions[0]?.input, { ...chosen, suggestions: [described] })
     for (const item of [topic, { ...described, description: 'Another topic' }]) {
       await rerender(<Row {...row} result={result(item)} />)
       assert.doesNotMatch(container.textContent!, /开始讨论/)

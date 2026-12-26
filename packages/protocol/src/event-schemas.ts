@@ -6,7 +6,7 @@ import type { UiPreferences } from './ui-preferences.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { defineEventPayloads } from './event-payloads.js'
 import type { Schema } from './schema-builder.js'
-import { SIDEBAR_VIEWS_PREFERENCE_SCHEMA, TB } from './typebox-primitives.js'
+import { UI_PREFERENCES_SCHEMA, TB } from './typebox-primitives.js'
 
 const STREAM_BLOCK = TB.en(['text', 'thinking', 'toolCall'] as const)
 const POS_OUTPUT = Type.Number({ exclusiveMinimum: 0 })
@@ -42,7 +42,7 @@ const ASK_DECISION = TB.strictObj({
 // or offline SDK event type graph.
 const { schemas, payloads } = defineEventPayloads({
   entry: CONVERSATION_DTO_SCHEMAS.entry as unknown as Schema<ConversationEntry>,
-  preferences: TB.strictObj({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }) as unknown as Schema<UiPreferences>,
+  preferences: UI_PREFERENCES_SCHEMA as unknown as Schema<UiPreferences>,
   localizedTitle: LOC_NON_EMPTY as unknown as Schema<LocalizedText>,
   localizedBody: LOC_STR as unknown as Schema<LocalizedText>,
 })

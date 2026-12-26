@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type ReactNode } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -36,6 +36,8 @@ import { isEditableShortcutTarget, isModModifier } from '../shell/shortcuts-mode
 import { usePreviewReader } from './use-preview-reader.js'
 import { formatBytes } from '../lib/format.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { ConversationSelectionBar } from './ConversationSelection.js'
+import { isProseSelection } from './selection-source.js'
 import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
 import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
 import { useHtmlPreview, type HtmlPreviewState } from './use-html-preview.js'
@@ -120,21 +122,21 @@ export function PreviewShell({
   const showCodeWrapToggle = loaded && (html ? !htmlStage : isCodePreviewActive(preview))
   const wrapToggleLabel = codeWrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
 
-  const extractSelection = useCallback((container: HTMLElement) => {
+  const extractSelection = useCallback((container: HTMLElement, _selection: Selection, range: Range) => {
+    if (!isProseSelection(range)) return null
     const snap = extractPreviewSelection(container)
     return snap !== null ? { text: snap.text, data: snap } : null
   }, [])
 
-  const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
-    containerRef: preview.modalBodyRef,
-    enabled: active && loaded && !htmlStage && !html?.nested && onAskSelection !== undefined,
-    extract: extractSelection,
-  })
-
-  useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
-
   const feedbackKey = previewKey(doc)
   const showInlineFeedback = active && !hidden
+  const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
+    containerRef: preview.modalBodyRef,
+    enabled: showInlineFeedback && loaded && !htmlStage && !html?.nested && (conversationId !== undefined || onAskSelection !== undefined),
+    extract: extractSelection,
+  })
+  useIsomorphicLayoutEffect(() => selectionAsk.clear(false), [feedbackKey, loaded, preview.view, selectionAsk.clear])
+
   const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
   const currentFeedbackScope = useRef<typeof feedbackScope>(null)
   useIsomorphicLayoutEffect(() => {
@@ -285,6 +287,11 @@ export function PreviewShell({
     </>
   )
 
+  const askSelected = onAskSelection && (() => {
+    const snap = selectionAsk.data
+    selectionAsk.clear(true)
+    if (snap !== null) onAskSelection(snap)
+  })
   const bodyNode = (
     <>
       {visibleFeedback ? (
@@ -329,14 +336,18 @@ export function PreviewShell({
           </MarkdownNoticeContext.Provider>
         ) : null}
       </div>
-      {onAskSelection !== undefined ? (
+      {conversationId !== undefined ? showInlineFeedback && loaded && (
+        <ConversationSelectionBar key={`${feedbackKey}/${preview.view}`} conversationId={conversationId} isSplit={!modal}
+          text={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect}
+          clear={selectionAsk.clear} onAskSelection={askSelected} onNavigate={modal?.onClose} />
+      ) : onAskSelection !== undefined ? (
         <SelectionAskBar
           open={selectionAsk.open}
           selectionText={selectionAsk.text}
           placement={selectionAsk.placement}
           anchorRect={selectionAsk.anchorRect}
           active={active}
-          onAskSelection={() => { const snap = selectionAsk.data; selectionAsk.clear(true); if (snap !== null) onAskSelection(snap) }}
+          onAskSelection={askSelected}
           onDismiss={() => selectionAsk.clear(true)}
         />
       ) : null}

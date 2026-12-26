@@ -38,10 +38,11 @@ export type ResolvedTarget =
    * when the location is applied (boot / `openTarget` / external URL), kept in the live target so the hash stays
    * shareable, but never part of tab identity (`isSameResolvedTarget`, `targetByKey`, persisted scene tokens).
    */
-  | { kind: 'conversation'; conversationId: number; entryId?: number }
+  | { kind: 'conversation'; conversationId: number; entryId?: number; view?: 'map' }
   | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'group'; groupId: string }
+  | { kind: 'assistant' }
   | { kind: 'overview'; params?: Record<string, string> }
   | { kind: 'plugins'; pluginId?: string; tab?: PluginsCenterTab; coreOwner?: string; coreAction?: string }
   | { kind: 'profiles'; profileId?: string; tab?: ProfilesCenterTab; templateId?: string }
@@ -139,6 +140,7 @@ export function resolveTargetString(rawTarget: string, conversations: ReadonlyAr
     const groupId = target.slice(6)
     return isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
   }
+  if (target === 'assistant') return { kind: 'assistant' }
   if (target === 'overview') return { kind: 'overview' }
   if (target.startsWith('overview?')) {
     const params = parseScreenTargetQuery(target.slice('overview?'.length))
@@ -180,6 +182,7 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
     }
     case 'screen': { const x = b as typeof a; return a.pluginId === x.pluginId && a.screenId === x.screenId && sameParams(a.params, x.params) }
     case 'group': return a.groupId === (b as typeof a).groupId
+    case 'assistant': return true
     case 'overview': return sameParams(a.params, (b as typeof a).params)
     case 'plugins': {
       const x = b as typeof a

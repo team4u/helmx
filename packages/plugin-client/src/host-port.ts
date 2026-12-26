@@ -133,7 +133,8 @@ export interface PluginClientNavigationPort {
   }
   openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
-  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
+  /** Returns false when the requested prefill was refused. With onlyIfEmpty, refusal leaves navigation unchanged. */
+  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): boolean
   openConversationInSplit(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number, mode?: 'preview' | 'pinned'): void
   openWorkspaceFile?(options: { mode?: 'preview' | 'pinned'; conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>

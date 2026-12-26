@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  CORE_CONVERSATION_GROUPS,
   DEFAULT_HELMX_LOCALE,
   MODEL_THINKING_LEVELS,
   type ComposerController,
@@ -20,6 +21,7 @@ import {
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { assertAssistantTarget } from '../assistant/personal.js'
 import { conversationsApi } from '../lib/api.js'
 import { insertAtCaret, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
@@ -89,6 +91,8 @@ export interface ComposerSendInput {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onSendingChange?: (sending: boolean) => void
+  independent?: boolean
+  onSubmitted?: () => void
   onNewThread?: () => void
   textareaRef: { current: HTMLTextAreaElement | null }
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -510,6 +514,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     for (const task of created) {
       try {
         if (task.file.size > 15 * 1024 * 1024) throw new Error(t('composer.attach.tooLarge'))
+        if (input.independent) await assertAssistantTarget(externalStore, targetId, t)
         const meta = await conversationsApi.uploadArtifact(targetId, task.file)
         if (!isActiveConv(targetId)) continue
         const isImg = task.file.type.toLowerCase().startsWith('image/') || meta.mimeType.toLowerCase().startsWith('image/')
@@ -531,7 +536,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         }
       }
     }
-  }, [addAttachment, conversationId, isActiveConv, isActiveMountedConv, notifyErrorFor, patchDraft, publishHiddenDirty, t, updateUploadTasks])
+  }, [input.independent, externalStore, addAttachment, conversationId, isActiveConv, isActiveMountedConv, notifyErrorFor, patchDraft, publishHiddenDirty, t, updateUploadTasks])
 
   const dismissUpload = useCallback((key: string) => {
     updateUploadTasks((tasks) => tasks.filter((item) => item.key !== key))
@@ -645,6 +650,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const hasQueuedInputs = (): boolean => (externalStore?.getConversationLive(conversationId)?.queuedInputs?.length ?? 0) > 0
 
+  const submissionScope = (groups: ReturnType<typeof readComposerGroups>) => input.independent
+    ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : groups.input
+
   const send = useStableCallback(async (busyMode?: WhenBusy, strict: boolean = false) => {
     const before = draftRef.current
     const { text: submittedText, editingEntryId: targetEntryId, attachments: frozenAtts, references: frozenRefs, modelOverride: stagedModel } = before
@@ -695,7 +703,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     try {
       const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedModel?.thinkingLevel)
       const message = {
-        text: payload, ...current.input,
+        text: payload, ...submissionScope(current),
         ...(stagedModel?.model !== undefined ? { model: stagedModel.model } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(stagedModel?.modelScope !== undefined ? { modelScope: stagedModel.modelScope } : {}),
@@ -709,6 +717,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       }
       draftPersistence.recordInputHistory(sessionScopeKey, payload, frozenRefs)
       revealSubmittedInput(targetId)
+      if (isActiveMountedConv(targetId)) input.onSubmitted?.()
       if (isActiveConv(targetId)) {
         patchDraft({ attachments: draftRef.current.attachments.filter((attachment) => !sentAttIds.has(attachment.artifactId)) })
       }
@@ -744,7 +753,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     try {
-      await conversationsApi.submitInput(targetId, { text: payload, ...readComposerGroups(externalStore, targetId).input, ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
+      await conversationsApi.submitInput(targetId, { text: payload, ...submissionScope(readComposerGroups(externalStore, targetId)), ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
       revealSubmittedInput(targetId)
     } catch (err) {
       if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)
@@ -789,7 +798,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => { if (dirtyKey !== undefined) return () => clearComposerDirty(dirtyKey) }, [dirtyKey])
 
   return {
-    composer, text, templateSession, attachments, uploadTasks, references, editingEntryId, sending, uploading,
+    composer, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks, references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || runningCommand !== null,
