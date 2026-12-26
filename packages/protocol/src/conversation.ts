@@ -1,4 +1,6 @@
 /** Generic conversation contract: five-state machine, monotonic seqs, input origins, scopes, and live views. */
+import type { RequestBody } from './request-schemas.js'
+import type { ConversationDto, ConversationRead } from './conversation-schemas.js'
 import type { ConversationAttachmentRef } from './artifact.js'
 import type { ContextReference } from './context-reference.js'
 
@@ -13,10 +15,10 @@ export function isConversationStatus(value: unknown): value is ConversationStatu
   return typeof value === 'string' && CONVERSATION_STATUS_SET.has(value)
 }
 
-export type InputOrigin = 'human' | 'agent' | 'trigger'
-export type WhenBusy = 'steer' | 'followUp' | 'reject'
-export type WhenPendingAsk = 'supersede' | 'reject'
-export type ConversationOwnership = 'human' | 'helmx'
+export type InputOrigin = ConversationInput['origin']
+export type WhenBusy = NonNullable<ConversationInput['whenBusy']>
+export type WhenPendingAsk = NonNullable<ConversationInput['whenPendingAsk']>
+export type ConversationOwnership = NonNullable<ConversationSummary['ownedBy']>
 export type TurnOutcome = 'completed' | 'failed' | 'aborted'
 
 export const TURN_FAILURE_ENTRY_KIND = 'helmx.turn_failure'
@@ -35,65 +37,13 @@ export type ModelThinkingLevel = (typeof MODEL_THINKING_LEVELS)[number]
 export const CONVERSATION_LIST_SORTS = ['id', 'updatedAt', 'createdAt'] as const
 export type ConversationListSort = (typeof CONVERSATION_LIST_SORTS)[number]
 
-export interface ConversationContextUsage {
-  tokens: number | null
-  contextWindow?: number
-  compacting?: boolean
-}
+export interface ConversationContextUsage extends NonNullable<ConversationSummary['contextUsage']> {}
 
-export interface ConversationForkSource {
-  conversationId: number
-  entryId?: number
-}
+export interface ConversationForkSource extends NonNullable<ConversationSummary['forkedFrom']> {}
 
-export interface ConversationSummary {
-  id: number
-  title: string
-  profileId: string
-  tags: string[]
-  parentConversationId?: number
-  parentToolCallId?: string
-  forkedFrom?: ConversationForkSource
-  ownedBy?: ConversationOwnership
-  nodeId?: string
-  cwd: string
-  model: string
-  modelOverride?: string
-  effectiveModelRef?: string
-  runtimeModelOverride?: boolean
-  thinkingLevel: string
-  thinkingLevelOverride?: string
-  status: ConversationStatus
-  doing?: string
-  lastError?: string
-  /** Identity of the currently reported turn failure. */
-  failureTaskId?: number
-  stateChangeSeq: number
-  completionSeq: number
-  lastEntryId?: number
-  contextUsage?: ConversationContextUsage
-  unread: boolean
-  pinned: boolean
-  pendingAskCount: number
-  runDurationMs?: number
-  /** The sole submission of the current run. Omitted when there is no single active submission. */
-  runSubmissionId?: number
-  runStartedAt?: number
-  pendingAskSince?: number
-  createdAt: number
-  updatedAt: number
-}
+export interface ConversationSummary extends ConversationDto<'summary'> {}
 
-export interface ConversationInit {
-  title?: string
-  profileId?: string
-  tags?: string[]
-  parentConversationId?: number
-  ownedBy?: ConversationOwnership
-  nodeId?: string
-  cwd?: string
-  model?: string
-}
+export interface ConversationInit extends RequestBody<'conversationInit'> {}
 
 export interface ConversationForkOptions {
   entryId?: number
@@ -103,17 +53,8 @@ export interface ConversationForkOptions {
   inheritPromptPrefix?: boolean
 }
 
-export interface ConversationPatch {
-  profileId?: string
-  title?: string
-  tags?: string[]
-  nodeId?: string
-  cwd?: string
-  model?: string | null
+export interface ConversationPatch extends Omit<RequestBody<'conversationPatch'>, 'thinkingLevel'> {
   thinkingLevel?: string | null
-  unread?: boolean
-  pinned?: boolean
-  clearError?: boolean
 }
 
 export const CONVERSATION_LIST_LEVELS = ['top', 'all'] as const
@@ -121,47 +62,15 @@ export const CONVERSATION_LIST_OWNERS = ['human', 'helmx', 'all'] as const
 export const DEFAULT_CONVERSATION_LIST_LIMIT = 50
 export const MAX_CONVERSATION_LIST_LIMIT = 500
 
-export interface ConversationListFilter {
-  profileId?: string
-  tag?: string
-  status?: ConversationStatus
-  ownedBy?: (typeof CONVERSATION_LIST_OWNERS)[number]
-  parentConversationId?: number
-  level?: (typeof CONVERSATION_LIST_LEVELS)[number]
-  q?: string
-  nodeId?: string
-  cwd?: string
-  sort?: ConversationListSort
-  limit?: number
-}
+export interface ConversationListFilter extends Omit<ConversationListQuery, 'conversationIds' | 'cursor'> {}
 
-export interface ConversationListQuery extends ConversationListFilter {
-  conversationIds?: number[]
-  cursor?: string
-}
+export interface ConversationListQuery extends RequestBody<'conversationListQuery'> {}
 
-export interface ConversationListPage {
-  conversations: ConversationSummary[]
-  nextCursor?: string
-}
+export interface ConversationListPage extends ConversationRead<'list'> {}
 
-export interface ConversationInputChannel {
-  readonly pluginId: string
-  readonly externalMessageId?: string
-  readonly externalThreadId?: string
-  readonly senderName?: string
-}
+export interface ConversationInputChannel extends Readonly<NonNullable<ConversationDto<'input'>['channel']>> {}
 
-export interface ConversationInput {
-  id: string
-  text: string
-  origin: InputOrigin
-  whenBusy?: WhenBusy
-  whenPendingAsk?: WhenPendingAsk
-  createdAt: number
-  meta?: Record<string, unknown>
-  attachments?: ConversationAttachmentRef[]
-  references?: ContextReference[]
+export interface ConversationInput extends ConversationDto<'input'> {
   channel?: ConversationInputChannel
 }
 
@@ -202,14 +111,7 @@ export interface ToolResultTruncation {
   totalLines?: number
 }
 
-export interface ConversationEntry {
-  id: number
-  kind: string
-  data?: unknown
-  model?: unknown[]
-  taskId?: number
-  createdAt?: number
-}
+export interface ConversationEntry extends ConversationDto<'entry'> {}
 
 export const CONVERSATION_DETAIL_VIEWS = ['summary', 'compact', 'full'] as const
 export const DEFAULT_CONVERSATION_DETAIL_LIMIT = 30
@@ -225,12 +127,7 @@ export interface ConversationDetailOptions {
   view?: 'full' | 'compact'
 }
 
-export interface ConversationDetail extends ConversationSummary {
-  entries: ConversationEntry[]
-  nextCursor?: string
-  newerCursor?: string
-  latestResetEntryId?: number
-}
+export interface ConversationDetail extends Extract<ConversationRead<'get'>, { entries: ConversationEntry[] }> {}
 
 export interface ConversationSubmissionAccepted {
   status: 'accepted'
@@ -261,11 +158,8 @@ export interface QueuedConversationInput extends Omit<ConversationInput, 'whenBu
 }
 
 /** `conversations.queued_input` 返回的完整排队输入（未裁剪）。 */
-export interface ConversationQueuedInput {
-  conversationId: number
-  submissionId: number
+export interface ConversationQueuedInput extends ConversationRead<'queuedInput'> {
   input: ConversationInput
-  mode: 'steer' | 'followUp'
 }
 
 export interface ConversationLive {

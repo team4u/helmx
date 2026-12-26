@@ -3,6 +3,8 @@
  * and conversation-produced files.
  */
 
+import type { ConversationDto } from './conversation-schemas.js'
+
 /** Artifact source category: upload = explicit user/tool upload, registered = local file registration, spill = over-long output snapshot. */
 export type ArtifactKind = 'upload' | 'registered' | 'spill'
 
@@ -30,9 +32,4 @@ export interface ArtifactMetadata {
 export type PublicArtifactMetadata = Omit<ArtifactMetadata, 'path'>
 
 /** Lightweight artifact pointer attached to conversation input (zero Base64 bloat in SQLite). */
-export interface ConversationAttachmentRef {
-  id: string
-  name: string
-  mimeType: string
-  size: number
-}
+export interface ConversationAttachmentRef extends ConversationDto<'attachmentRef'> {}

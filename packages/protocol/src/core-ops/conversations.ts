@@ -24,7 +24,7 @@ const SUBMISSION_ACCEPTED = s.object({ status: s.literal('accepted'), submission
 const INPUT_HANDLED = s.object({ status: s.literal('handled') })
 const INPUT_COMPLETED = s.object({ status: s.literal('completed'), conversationId: POS_INT, submissionId: POS_INT, entryId: POS_INT, text: s.string() })
 const SEND_OUTPUT = s.union([SUBMISSION_ACCEPTED, INPUT_HANDLED, INPUT_COMPLETED])
-const SUMMARY_OUTPUT = CONVERSATION_DTO_SCHEMAS.summary as unknown as JsonSchema
+const SUMMARY_OUTPUT = CONVERSATION_DTO_SCHEMAS.summary
 const ENTRY_PLACEMENT = { entryId: s.optional(POS_INT) }
 
 const CONV_PATH = { pathValidators: { id: 'positiveInt' as const } }
@@ -96,7 +96,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     description:
       'Read one still-queued input (steer or followUp) by submissionId with its full untruncated text and metadata. Returns null once the submission has left the queue; read the placed entry by entryId instead.',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationQueuedInput),
-    outputSchema: { anyOf: [CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput as unknown as JsonSchema, { type: 'null' }] },
+    outputSchema: { anyOf: [CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput, { type: 'null' }] },
     cli: { positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
   }),

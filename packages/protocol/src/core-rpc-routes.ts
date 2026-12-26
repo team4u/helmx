@@ -23,6 +23,7 @@ import type * as Plugin from './plugin-dto.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
 import type * as Search from './search.js'
 import type * as Kits from './skill-kits.js'
+import type { RequestBody } from './request-schemas.js'
 import type { UiPreferences } from './ui-preferences.js'
 
 export type CoreHttpRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -48,15 +49,7 @@ export interface ModelDefaultsState {
   defaultCompactionThinkingLevel?: string
 }
 
-export interface ModelDefaultsUpdateInput {
-  model?: string
-  thinkingLevel?: string
-  compactionModel?: string
-  compactionThinkingLevel?: string
-  modelThinking?: string
-  modelThinkingLevel?: string
-  modelThinkingLevels?: Record<string, string>
-}
+export interface ModelDefaultsUpdateInput extends RequestBody<'modelsDefaultPut'> {}
 
 export interface ProfileUpsertBody extends Omit<Assets.Profile, 'id' | 'thinkingLevel'> {
   thinkingLevel?: '' | ModelThinkingLevel
@@ -75,9 +68,7 @@ type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenB
   modelScope?: Assets.PromptModelScope
 }
 type RewriteInput = Omit<SendInput, 'whenBusy'> & { entryId: number; expectedStateSeq: number }
-type TemplateInput = Pick<Assets.PromptTemplate, 'id' | 'label' | 'prompt' | 'autoSend' | 'model' | 'modelScope'> & {
-  thinkingLevel?: '' | ModelThinkingLevel
-}
+type TemplateInput = IdInput & RequestBody<'templateSave'>
 
 const OMNIBOX_QP = ['limit', 'locale', 'conversationId', 'surface', 'pluginId', 'screenId', 'profileId', 'entityId', 'surfaceParams'] as const
 const ASK_P = { askId: 'id' } as const
@@ -117,8 +108,8 @@ const routes = {
   'asks.answer': rpc<{ id: string } & AskResponse, OkResponse>()('POST', '/api/asks/:askId/answer', { pathParams: ASK_P, ...REQUIRED }),
 
   'auth.status': rpc<EmptyInput, Http.AuthStatus>()('GET', '/api/auth/status'),
-  'auth.setup': rpc<{ password: string }, Http.AuthToken>()('POST', '/api/auth/setup', REQUIRED),
-  'auth.login': rpc<{ password: string }, Http.AuthToken>()('POST', '/api/auth/login', REQUIRED),
+  'auth.setup': rpc<RequestBody<'authPassword'>, Http.AuthToken>()('POST', '/api/auth/setup', REQUIRED),
+  'auth.login': rpc<RequestBody<'authPassword'>, Http.AuthToken>()('POST', '/api/auth/login', REQUIRED),
 
   'conversations.search': rpc<{ q: string } & Http.ConversationSearchOptions, Http.ConversationSearchResponse>()('GET', '/api/search', {
     queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'],
@@ -174,10 +165,10 @@ const routes = {
 
   'models.list': rpc<{ q?: string }, Assets.ModelCatalog>()('GET', '/api/models', { queryParams: ['q'] }),
   'models.providers': rpc<EmptyInput, Assets.ModelProviderSummary[]>()('GET', '/api/models/providers'),
-  'models.refresh': rpc<{ provider?: string; providers?: string[]; force?: boolean }, Assets.ModelProvidersRefreshResult>()(
+  'models.refresh': rpc<RequestBody<'modelsRefresh'>, Assets.ModelProvidersRefreshResult>()(
     'POST', '/api/models/refresh', OPTIONAL,
   ),
-  'models.test': rpc<{ provider: string }, Assets.ModelProviderTestResult>()('POST', '/api/models/test', REQUIRED),
+  'models.test': rpc<RequestBody<'modelsTest'>, Assets.ModelProviderTestResult>()('POST', '/api/models/test', REQUIRED),
   'models.default_get': rpc<EmptyInput, ModelDefaultsState>()('GET', '/api/models/default'),
   'models.default': rpc<ModelDefaultsUpdateInput, ModelDefaultsState>()('PUT', '/api/models/default', OPTIONAL),
   'models.filter': rpc<Assets.SetModelFilterBody, Assets.SetModelFilterResult>()('PUT', '/api/models/filter', OPTIONAL),
@@ -194,7 +185,7 @@ const routes = {
   'nodes.dirs': rpc<{ id: string; path?: string; includeFiles?: boolean }, Env.NodeDirectoryListing>()(
     'GET', '/api/nodes/:id/dirs', { ...BY_ID, queryParams: ['path', 'includeFiles'] },
   ),
-  'nodes.issue': rpc<{ nodeId: string; hubUrl?: string }, Env.NodeIssuedToken>()('POST', '/api/nodes/issue', REQUIRED),
+  'nodes.issue': rpc<RequestBody<'nodeIssue'>, Env.NodeIssuedToken>()('POST', '/api/nodes/issue', REQUIRED),
   'nodes.remove': rpc<IdInput, OkResponse>()('DELETE', '/api/nodes/:id', BY_ID),
   'nodes.upgrade_check': rpc<{ id: string; registryUrl?: string }, Env.NodeUpgradeCheckResult>()(
     'GET', '/api/nodes/:id/upgrade/check', { ...BY_ID, queryParams: ['registryUrl'] },
@@ -217,7 +208,7 @@ const routes = {
     'GET', '/api/plugins/:id/docs/:name', { pathParams: { id: 'pluginId', name: 'name' }, queryParams: ['conversationId'] },
   ),
   'plugins.config_get': rpc<IdInput, Plugin.PluginConfigResponse>()('GET', '/api/plugins/:id/config', BY_ID),
-  'plugins.doctor': rpc<{ path?: string; id?: string }, Plugin.PluginDoctorReport>()('POST', '/api/plugins/doctor', REQUIRED),
+  'plugins.doctor': rpc<RequestBody<'pluginDoctor'>, Plugin.PluginDoctorReport>()('POST', '/api/plugins/doctor', REQUIRED),
   'plugins.config_set': rpc<{ id: string; values: Record<string, unknown> }, OkResponse>()('PUT', '/api/plugins/:id/config', { ...BY_ID, ...REQUIRED }),
   'plugins.enable': rpc<IdInput, Plugin.PluginSummary[]>()('POST', '/api/plugins/:id/enable', BY_ID),
   'plugins.disable': rpc<{ id: string; force?: boolean }, Plugin.PluginSummary[]>()(
@@ -225,7 +216,7 @@ const routes = {
   ),
   'plugins.reload': rpc<IdInput, Plugin.PluginReloadResult>()('POST', '/api/plugins/:id/reload', BY_ID),
   'plugins.rescan': rpc<EmptyInput, Plugin.PluginRescanResult>()('POST', '/api/plugins/rescan'),
-  'plugins.install': rpc<{ source: string; enable?: boolean }, Plugin.PluginInstallResult>()('POST', '/api/plugins/install', REQUIRED),
+  'plugins.install': rpc<RequestBody<'pluginInstall'>, Plugin.PluginInstallResult>()('POST', '/api/plugins/install', REQUIRED),
   'plugins.update': rpc<{ id: string; source?: string }, Plugin.PluginUpdateResult>()('POST', '/api/plugins/:id/update', { ...BY_ID, ...OPTIONAL }),
   'plugins.remove': rpc<IdInput, Plugin.PluginRemoveResult>()('POST', '/api/plugins/:id/remove', BY_ID),
 

@@ -1,32 +1,30 @@
 /** Server-only runtime wire-shape schemas for conversation DTOs (never exported from `@helmx/protocol/browser`). */
-import { Type, type Static } from 'typebox'
-import type { ConversationAttachmentRef } from './artifact.js'
-import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
-import { CONVERSATION_STATUSES, type ConversationDetail, type ConversationEntry, type ConversationInput, type ConversationListPage, type ConversationQueuedInput, type ConversationSummary } from './conversation.js'
-import type { ConversationSearchResponse } from './http.js'
-import { TB, type AssertExact } from './typebox-primitives.js'
+import { s, type Infer } from './schema-builder.js'
+import { MAX_CONTEXT_REFERENCES_PER_INPUT } from './context-reference.js'
+import { CONVERSATION_STATUSES } from './conversation.js'
+import { field, openObject, patternMap } from './wire.js'
 
-const BoundedNonWhitespace = Type.String({ pattern: /\S/.source, maxLength: 256 })
+const BoundedNonWhitespace = s.string({ pattern: /\S/.source, maxLength: 256 })
 const TrimmedNoControl = /^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$/
 const NoControlChars = /^[^\x00-\x1f\x7f]*$/
 
-const attachmentRef = TB.obj({ id: TB.nonWhitespace, name: TB.nonEmpty, mimeType: TB.nonEmpty, size: TB.safeNonNegInt })
-const contextReference = TB.strictObj({
-  provider: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 128 }),
-  id: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 1024 }),
-  label: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 256 }),
-  hint: TB.opt(TB.pattern(NoControlChars, { maxLength: 512 })),
-  icon: TB.opt(TB.pattern(NoControlChars, { maxLength: 64 })),
-  target: TB.opt(TB.pattern(NoControlChars, { maxLength: 512 })),
+const attachmentRef = openObject({ id: field.nonWhitespace, name: field.nonEmpty, mimeType: field.nonEmpty, size: field.safeNonNegInt })
+const contextReference = s.object({
+  provider: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 128 }),
+  id: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 1024 }),
+  label: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 256 }),
+  hint: s.optional(field.pattern(NoControlChars, { maxLength: 512 })),
+  icon: s.optional(field.pattern(NoControlChars, { maxLength: 64 })),
+  target: s.optional(field.pattern(NoControlChars, { maxLength: 512 })),
 })
 
-const entry = TB.strictObj({
-  id: TB.safePosInt,
-  kind: TB.str,
-  data: TB.opt(TB.unk),
-  model: TB.opt(TB.arr(TB.unk)),
-  taskId: TB.optPosInt,
-  createdAt: TB.optNonNegInt,
+const entry = s.object({
+  id: field.safePosInt,
+  kind: field.str,
+  data: s.optional(field.unk),
+  model: s.optional(s.array(field.unk)),
+  taskId: field.optPosInt,
+  createdAt: field.optNonNegInt,
 })
 
 /** Validated runtime shapes of the conversation DTOs. */
@@ -34,105 +32,96 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   entry,
   attachmentRef,
   contextReference,
-  input: TB.obj({
-    id: TB.nonEmpty,
-    text: TB.str,
-    origin: TB.en(['human', 'agent', 'trigger'] as const),
-    whenBusy: TB.opt(TB.en(['steer', 'followUp', 'reject'] as const)),
-    whenPendingAsk: TB.opt(TB.en(['supersede', 'reject'] as const)),
-    createdAt: TB.safeNonNegInt,
-    meta: TB.opt(Type.Record(TB.str, TB.unk)),
-    attachments: TB.opt(TB.arr(attachmentRef)),
-    references: TB.opt(TB.arr(contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
-    channel: TB.opt(TB.strictObj({
-      pluginId: TB.nonWhitespace,
-      externalMessageId: TB.opt(BoundedNonWhitespace),
-      externalThreadId: TB.opt(BoundedNonWhitespace),
-      senderName: TB.opt(BoundedNonWhitespace),
+  input: openObject({
+    id: field.nonEmpty,
+    text: field.str,
+    origin: field.choice(['human', 'agent', 'trigger'] as const),
+    whenBusy: s.optional(field.choice(['steer', 'followUp', 'reject'] as const)),
+    whenPendingAsk: s.optional(field.choice(['supersede', 'reject'] as const)),
+    createdAt: field.safeNonNegInt,
+    meta: s.optional(patternMap('^.*$', field.unk)),
+    attachments: s.optional(s.array(attachmentRef)),
+    references: s.optional(s.array(contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
+    channel: s.optional(s.object({
+      pluginId: field.nonWhitespace,
+      externalMessageId: s.optional(BoundedNonWhitespace),
+      externalThreadId: s.optional(BoundedNonWhitespace),
+      senderName: s.optional(BoundedNonWhitespace),
     })),
   }),
-  summary: TB.obj({
-    id: TB.safePosInt,
-    title: TB.str,
-    profileId: TB.nonEmpty,
-    tags: TB.arr(TB.str),
-    parentConversationId: TB.optPosInt,
-    parentToolCallId: TB.optStr,
-    forkedFrom: TB.opt(TB.strictObj({ conversationId: TB.safePosInt, entryId: TB.optPosInt })),
-    ownedBy: TB.opt(TB.en(['human', 'helmx'] as const)),
-    nodeId: TB.optStr,
-    cwd: TB.nonEmpty,
-    model: TB.str,
-    modelOverride: TB.optStr,
-    effectiveModelRef: TB.optStr,
-    runtimeModelOverride: TB.optBool,
-    thinkingLevel: TB.str,
-    thinkingLevelOverride: TB.optStr,
-    status: TB.en(CONVERSATION_STATUSES),
-    doing: TB.optStr,
-    lastError: TB.optStr,
-    failureTaskId: TB.optPosInt,
-    stateChangeSeq: TB.safeNonNegInt,
-    completionSeq: TB.safeNonNegInt,
-    lastEntryId: TB.optNonNegInt,
-    contextUsage: TB.opt(TB.strictObj({
-      tokens: TB.union([Type.Number({ minimum: 0 }), Type.Null()]),
-      contextWindow: TB.opt(Type.Number({ exclusiveMinimum: 0 })),
-      compacting: TB.optBool,
+  summary: openObject({
+    id: field.safePosInt,
+    title: field.str,
+    profileId: field.nonEmpty,
+    tags: s.array(field.str),
+    parentConversationId: field.optPosInt,
+    parentToolCallId: field.optStr,
+    forkedFrom: s.optional(s.object({ conversationId: field.safePosInt, entryId: field.optPosInt })),
+    ownedBy: s.optional(field.choice(['human', 'helmx'] as const)),
+    nodeId: field.optStr,
+    cwd: field.nonEmpty,
+    model: field.str,
+    modelOverride: field.optStr,
+    effectiveModelRef: field.optStr,
+    runtimeModelOverride: field.optBool,
+    thinkingLevel: field.str,
+    thinkingLevelOverride: field.optStr,
+    status: field.choice(CONVERSATION_STATUSES),
+    doing: field.optStr,
+    lastError: field.optStr,
+    /** Identity of the currently reported turn failure. */
+    failureTaskId: field.optPosInt,
+    stateChangeSeq: field.safeNonNegInt,
+    completionSeq: field.safeNonNegInt,
+    lastEntryId: field.optNonNegInt,
+    contextUsage: s.optional(s.object({
+      tokens: s.union([s.number({ minimum: 0 }), s.null()]),
+      contextWindow: s.optional(s.number({ exclusiveMinimum: 0 })),
+      compacting: field.optBool,
     })),
-    unread: TB.bool,
-    pinned: TB.bool,
-    pendingAskCount: TB.safeNonNegInt,
-    runDurationMs: TB.optNonNegInt,
-    runSubmissionId: TB.optPosInt,
-    runStartedAt: TB.optNonNegInt,
-    pendingAskSince: TB.optNonNegInt,
-    createdAt: TB.safeNonNegInt,
-    updatedAt: TB.safeNonNegInt,
+    unread: field.bool,
+    pinned: field.bool,
+    pendingAskCount: field.safeNonNegInt,
+    runDurationMs: field.optNonNegInt,
+    /** Absent unless the current run has exactly one submission. */
+    runSubmissionId: field.optPosInt,
+    runStartedAt: field.optNonNegInt,
+    pendingAskSince: field.optNonNegInt,
+    createdAt: field.safeNonNegInt,
+    updatedAt: field.safeNonNegInt,
   }),
 })
 
-const summary = TB.strictObj(CONVERSATION_DTO_SCHEMAS.summary.properties)
-const detail = TB.strictObj({ ...summary.properties, entries: TB.arr(entry), nextCursor: TB.optNonEmpty, newerCursor: TB.optNonEmpty, latestResetEntryId: TB.optPosInt })
-const listPage = TB.strictObj({ conversations: TB.arr(summary), nextCursor: TB.optNonEmpty })
+const summary = s.object(CONVERSATION_DTO_SCHEMAS.summary.properties)
+const detail = s.object({ ...CONVERSATION_DTO_SCHEMAS.summary.properties, entries: s.array(entry), nextCursor: field.optNonEmpty, newerCursor: field.optNonEmpty, latestResetEntryId: field.optPosInt })
+const listPage = s.object({ conversations: s.array(summary), nextCursor: field.optNonEmpty })
 
-const queuedInput = TB.strictObj({
-  conversationId: TB.safePosInt,
-  submissionId: TB.safePosInt,
+const queuedInput = s.object({
+  conversationId: field.safePosInt,
+  submissionId: field.safePosInt,
   input: CONVERSATION_DTO_SCHEMAS.input,
-  mode: TB.en(['steer', 'followUp'] as const),
+  mode: field.choice(['steer', 'followUp'] as const),
 })
 
 export const CONVERSATION_READ_OUTPUT_SCHEMAS = Object.freeze({
-  search: TB.strictObj({
-    hits: TB.arr(TB.strictObj({
-      conversationId: TB.safePosInt,
-      entryId: TB.optPosInt,
-      snippet: TB.str,
-      title: TB.optStr,
-      profileId: TB.optStr,
-      ownedBy: TB.opt(TB.en(['human', 'helmx'] as const)),
-      updatedAt: TB.optNonNegInt,
-      highlights: TB.opt(TB.arr(TB.strictObj({ start: TB.safeNonNegInt, end: TB.safeNonNegInt }))),
+  search: s.object({
+    hits: s.array(s.object({
+      conversationId: field.safePosInt,
+      entryId: field.optPosInt,
+      snippet: field.str,
+      title: field.optStr,
+      profileId: field.optStr,
+      ownedBy: s.optional(field.choice(['human', 'helmx'] as const)),
+      updatedAt: field.optNonNegInt,
+      highlights: s.optional(s.array(s.object({ start: field.safeNonNegInt, end: field.safeNonNegInt }))),
     })),
-    hasMore: TB.bool,
+    hasMore: field.bool,
   }),
   list: listPage,
-  get: TB.union([summary, detail]),
+  get: s.union([summary, detail]),
   entry,
   queuedInput,
 })
 
-type _DtoLocks = [
-  AssertExact<Static<typeof entry>, ConversationEntry>,
-  AssertExact<Static<typeof detail>, ConversationDetail>,
-  AssertExact<Static<typeof CONVERSATION_READ_OUTPUT_SCHEMAS.search>, ConversationSearchResponse>,
-  AssertExact<Static<typeof listPage>, ConversationListPage>,
-  AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.attachmentRef>, ConversationAttachmentRef>,
-  AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,
-  AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.input>, ConversationInput>,
-  AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.summary>, ConversationSummary>,
-  AssertExact<Static<typeof queuedInput>, ConversationQueuedInput>,
-]
-const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true, true, true]
-void _assertDtoLocks
+export type ConversationDto<K extends keyof typeof CONVERSATION_DTO_SCHEMAS> = Infer<(typeof CONVERSATION_DTO_SCHEMAS)[K]>
+export type ConversationRead<K extends keyof typeof CONVERSATION_READ_OUTPUT_SCHEMAS> = Infer<(typeof CONVERSATION_READ_OUTPUT_SCHEMAS)[K]>

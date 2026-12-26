@@ -1,132 +1,127 @@
-/** Server-only TypeBox schemas for kernel event payload boundary validation. */
-import { Type, type TProperties, type TSchema } from 'typebox'
-import type { ConversationEntry } from './conversation.js'
-import type { LocalizedText } from './locale.js'
-import type { UiPreferences } from './ui-preferences.js'
+/** Server-only JSON schemas for kernel event payload boundary validation. */
+import { s, type Schema, type Infer } from './schema-builder.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { defineEventPayloads } from './event-payloads.js'
-import type { Schema } from './schema-builder.js'
-import { SIDEBAR_VIEWS_PREFERENCE_SCHEMA, TB } from './typebox-primitives.js'
+import { field, openObject, SIDEBAR_VIEWS_PREFERENCE_SCHEMA } from './wire.js'
 
-const STREAM_BLOCK = TB.en(['text', 'thinking', 'toolCall'] as const)
-const POS_OUTPUT = Type.Number({ exclusiveMinimum: 0 })
-const NON_NEG_TIME = Type.Number({ minimum: 0 })
+const STREAM_BLOCK = field.choice(['text', 'thinking', 'toolCall'] as const)
+const POS_OUTPUT = s.number({ exclusiveMinimum: 0 })
+const NON_NEG_TIME = s.number({ minimum: 0 })
 
-const streamVariant = <K extends string, E extends TProperties>(kind: K, extra: E) =>
-  TB.strictObj({
-    type: TB.lit('conversation.stream'),
-    kind: TB.lit(kind),
-    conversationId: TB.safePosInt,
-    taskId: TB.safePosInt,
-    attempt: TB.safePosInt,
+const streamVariant = <K extends string, E extends Record<string, Schema>>(kind: K, extra: E) =>
+  s.object({
+    type: s.literal('conversation.stream'),
+    kind: s.literal(kind),
+    conversationId: field.safePosInt,
+    taskId: field.safePosInt,
+    attempt: field.safePosInt,
     ...extra,
     at: NON_NEG_TIME,
   })
 
-const localizedOf = <S extends TSchema>(str: S) =>
-  TB.union([str, TB.strictObj({ en: TB.opt(str), 'zh-CN': TB.opt(str) }, { minProperties: 1 })])
+const localizedOf = <S extends Schema>(str: S) =>
+  s.union([str, s.object({ en: s.optional(str), 'zh-CN': s.optional(str) }, { minProperties: 1 })])
 
-const LOC_STR = localizedOf(TB.str)
-const LOC_NON_EMPTY = localizedOf(TB.nonEmpty)
+const LOC_STR = localizedOf(field.str)
+const LOC_NON_EMPTY = localizedOf(field.nonEmpty)
 
-const ASK_DECISION = TB.strictObj({
+const ASK_DECISION = s.object({
   label: LOC_NON_EMPTY,
-  value: TB.nonEmpty,
-  description: TB.opt(LOC_STR),
-  recommended: TB.optBool,
-  validateAnswers: TB.bool,
+  value: field.nonEmpty,
+  description: s.optional(LOC_STR),
+  recommended: field.optBool,
+  validateAnswers: field.bool,
 })
 
-
-// Reuse the host's nested DTO checks without pulling TypeBox into the browser
-// or offline SDK event type graph.
 const { schemas, payloads } = defineEventPayloads({
-  entry: CONVERSATION_DTO_SCHEMAS.entry as unknown as Schema<ConversationEntry>,
-  preferences: TB.strictObj({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }) as unknown as Schema<UiPreferences>,
-  localizedTitle: LOC_NON_EMPTY as unknown as Schema<LocalizedText>,
-  localizedBody: LOC_STR as unknown as Schema<LocalizedText>,
+  entry: CONVERSATION_DTO_SCHEMAS.entry,
+  preferences: s.object({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }),
+  localizedTitle: LOC_NON_EMPTY,
+  localizedBody: LOC_STR,
 })
 
 export const CORE_EVENT_PAYLOADS: ReturnType<typeof defineEventPayloads>['payloads'] = payloads
 
 const specialPayloads = {
   conversationSummary: CONVERSATION_DTO_SCHEMAS.summary,
-  conversationLive: TB.obj({
-    conversationId: TB.safePosInt,
-    text: TB.str,
-    tools: TB.arr(TB.unk),
-    updatedAt: TB.num,
-    thinking: TB.optStr,
-    queuedInputs: TB.opt(TB.arr(TB.unk)),
-    generation: TB.opt(TB.strictObj({
-      taskId: Type.Integer({ minimum: 1 }),
-      attempt: Type.Integer({ minimum: 1 }),
-      model: TB.opt(TB.strictObj({ provider: TB.nonEmpty, model: TB.nonEmpty, thinkingLevel: TB.optNonEmpty })),
-      message: TB.opt(TB.strictObj({
-        content: TB.arr(TB.union([
-          TB.strictObj({ type: TB.lit('text'), text: TB.str }),
-          TB.strictObj({ type: TB.lit('thinking'), thinking: TB.str }),
-          TB.strictObj({ type: TB.lit('toolCall'), name: TB.str, arguments: TB.opt(TB.unk) }),
+  conversationLive: openObject({
+    conversationId: field.safePosInt,
+    text: field.str,
+    tools: s.array(field.unk),
+    updatedAt: field.num,
+    thinking: field.optStr,
+    queuedInputs: s.optional(s.array(field.unk)),
+    generation: s.optional(s.object({
+      taskId: s.integer({ minimum: 1 }),
+      attempt: s.integer({ minimum: 1 }),
+      model: s.optional(s.object({ provider: field.nonEmpty, model: field.nonEmpty, thinkingLevel: field.optNonEmpty })),
+      message: s.optional(s.object({
+        content: s.array(s.union([
+          s.object({ type: s.literal('text'), text: field.str }),
+          s.object({ type: s.literal('thinking'), thinking: field.str }),
+          s.object({ type: s.literal('toolCall'), name: field.str, arguments: s.optional(field.unk) }),
         ])),
-        usage: TB.opt(TB.strictObj({ output: POS_OUTPUT })),
+        usage: s.optional(s.object({ output: POS_OUTPUT })),
       })),
     })),
-    rev: TB.optPosInt,
+    rev: field.optPosInt,
   }),
-  conversationStream: TB.union([
+  conversationStream: s.union([
     streamVariant('request_start', {}),
-    streamVariant('block_start', { blockType: STREAM_BLOCK, chars: TB.optNonNegInt, cjkChars: TB.optNonNegInt, usageOutput: TB.opt(POS_OUTPUT) }),
-    streamVariant('delta', { blockType: STREAM_BLOCK, chars: TB.safeNonNegInt, cjkChars: TB.safeNonNegInt, usageOutput: TB.opt(POS_OUTPUT) }),
-    streamVariant('block_end', { blockType: STREAM_BLOCK, usageOutput: TB.opt(POS_OUTPUT) }),
-    streamVariant('response_end', { stopReason: TB.nonEmpty, usageOutput: TB.opt(POS_OUTPUT) }),
+    streamVariant('block_start', { blockType: STREAM_BLOCK, chars: field.optNonNegInt, cjkChars: field.optNonNegInt, usageOutput: s.optional(POS_OUTPUT) }),
+    streamVariant('delta', { blockType: STREAM_BLOCK, chars: field.safeNonNegInt, cjkChars: field.safeNonNegInt, usageOutput: s.optional(POS_OUTPUT) }),
+    streamVariant('block_end', { blockType: STREAM_BLOCK, usageOutput: s.optional(POS_OUTPUT) }),
+    streamVariant('response_end', { stopReason: field.nonEmpty, usageOutput: s.optional(POS_OUTPUT) }),
   ]),
-  conversationTurnContext: TB.strictObj({
-    type: TB.lit('conversation.turn_context'),
-    conversationId: TB.safePosInt,
-    taskId: TB.safePosInt,
-    attempt: TB.safePosInt,
-    model: TB.nonEmpty,
+  conversationTurnContext: s.object({
+    type: s.literal('conversation.turn_context'),
+    conversationId: field.safePosInt,
+    taskId: field.safePosInt,
+    attempt: field.safePosInt,
+    model: field.nonEmpty,
     at: NON_NEG_TIME,
-    baseSystemChars: TB.safeNonNegInt,
-    baseSystemSha256: TB.sha256Hex,
-    sections: TB.arr(TB.strictObj({ id: TB.nonEmpty, chars: TB.safeNonNegInt, sha256: TB.sha256Hex, tone: TB.opt(TB.lit('warn')) })),
-    sectionsChars: TB.safeNonNegInt,
-    sectionsSha256: TB.sha256Hex,
-    toolCount: TB.safeNonNegInt,
-    toolNames: TB.arr(TB.nonEmpty),
-    toolsChars: TB.safeNonNegInt,
-    toolsSha256: TB.sha256Hex,
-    prefixSha256: TB.sha256Hex,
-    historyMessageCount: TB.safeNonNegInt,
-    historyChars: TB.safeNonNegInt,
-    historyEstimatedTokens: TB.safeNonNegInt,
-    totalEstimatedTokens: TB.safeNonNegInt,
+    baseSystemChars: field.safeNonNegInt,
+    baseSystemSha256: field.sha256Hex,
+    sections: s.array(s.object({ id: field.nonEmpty, chars: field.safeNonNegInt, sha256: field.sha256Hex, tone: s.optional(s.literal('warn')) })),
+    sectionsChars: field.safeNonNegInt,
+    sectionsSha256: field.sha256Hex,
+    toolCount: field.safeNonNegInt,
+    toolNames: s.array(field.nonEmpty),
+    toolsChars: field.safeNonNegInt,
+    toolsSha256: field.sha256Hex,
+    prefixSha256: field.sha256Hex,
+    historyMessageCount: field.safeNonNegInt,
+    historyChars: field.safeNonNegInt,
+    historyEstimatedTokens: field.safeNonNegInt,
+    totalEstimatedTokens: field.safeNonNegInt,
   }),
-  askSpec: TB.strictObj({
-    id: TB.nonEmpty,
-    conversationId: Type.Integer(),
-    kind: TB.en(['question', 'approval'] as const),
+  askSpec: s.object({
+    id: field.nonEmpty,
+    conversationId: s.integer(),
+    kind: field.choice(['question', 'approval'] as const),
     title: LOC_NON_EMPTY,
-    inputSchema: TB.dictOf(TB.unk),
-    initialValues: TB.dictOf(TB.unk),
-    decisions: TB.opt(TB.arr(ASK_DECISION, { minItems: 1, maxItems: 32 })),
-    cancelOnRestart: TB.optBool,
-    status: TB.en(['pending', 'answered', 'cancelled', 'superseded'] as const),
-    createdAt: TB.num,
-    ownerPluginId: TB.optStr,
-    description: TB.opt(LOC_STR),
-    hint: TB.opt(LOC_STR),
-    context: TB.opt(TB.strictObj({ terminalSnapshot: TB.str })),
-    expectedStateSeq: TB.opt(Type.Integer()),
+    inputSchema: field.dictOf(field.unk),
+    initialValues: field.dictOf(field.unk),
+    decisions: s.optional(s.array(ASK_DECISION, { minItems: 1, maxItems: 32 })),
+    cancelOnRestart: field.optBool,
+    status: field.choice(['pending', 'answered', 'cancelled', 'superseded'] as const),
+    createdAt: field.num,
+    ownerPluginId: field.optStr,
+    description: s.optional(LOC_STR),
+    hint: s.optional(LOC_STR),
+    context: s.optional(s.object({ terminalSnapshot: field.str })),
+    expectedStateSeq: s.optional(s.integer()),
   }),
-  sessionDocUpdate: TB.obj({
-    pluginId: TB.nonEmpty,
-    name: TB.nonEmpty,
-    conversationId: TB.safePosInt,
-    value: TB.unk,
-    deleted: TB.opt(TB.lit(true)),
+  sessionDocUpdate: openObject({
+    pluginId: field.nonEmpty,
+    name: field.nonEmpty,
+    conversationId: field.safePosInt,
+    value: field.unk,
+    deleted: s.optional(s.literal(true)),
   }),
 }
 
 export const EVENT_PAYLOAD_SCHEMAS: Readonly<typeof specialPayloads & ReturnType<typeof defineEventPayloads>['schemas']> =
   Object.freeze({ ...specialPayloads, ...schemas })
+
+export type EventBody<K extends keyof typeof specialPayloads> = Infer<(typeof specialPayloads)[K]>

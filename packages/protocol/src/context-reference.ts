@@ -1,5 +1,6 @@
 /** Unified `@` Context References contract (browser-safe). */
 import type { ConversationSummary } from './conversation.js'
+import type { ConversationDto } from './conversation-schemas.js'
 
 export const CORE_WORKSPACE_REF_PROVIDER = 'core:workspace' as const
 export const CORE_CONVERSATION_REF_PROVIDER = 'core:conversation' as const
@@ -8,14 +9,7 @@ export const MAX_CONTEXT_REFERENCES_PER_INPUT = 20 as const
 export const CONTEXT_REF_MAX_SINGLE_BYTES = 24_576 as const
 export const CONTEXT_REF_MAX_TOTAL_BYTES = 65_536 as const
 
-export interface ContextReference {
-  provider: string
-  id: string
-  label: string
-  hint?: string
-  icon?: string
-  target?: string
-}
+export interface ContextReference extends ConversationDto<'contextReference'> {}
 
 export interface ResolvedContextReferenceContent {
   content: string

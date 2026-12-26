@@ -1,5 +1,7 @@
 /** Fixed HTTP boundary DTOs and canonical static core CLI command paths (browser-safe). */
-import type { ConversationOwnership, ConversationSummary, ModelThinkingLevel, QueuedConversationInput } from './conversation.js'
+import type { RequestBody } from './request-schemas.js'
+import type { ConversationSummary, QueuedConversationInput } from './conversation.js'
+import type { ConversationRead } from './conversation-schemas.js'
 import type { HelmxErrorDetail } from './error.js'
 
 export interface ApiErrorBody { error: HelmxErrorDetail }
@@ -7,98 +9,56 @@ export interface AuthStatus { configured: boolean; authenticated: boolean }
 export interface AuthToken { token: string }
 export interface CredentialSummary { id: string; configured: boolean }
 
-export interface ConversationRuntimeModelRequest {
-  model: string | null
-  thinkingLevel?: '' | ModelThinkingLevel
-  resetOnRunEnd?: boolean
-}
+export interface ConversationRuntimeModelRequest extends RequestBody<'conversationRuntimeModel'> {}
 
 export interface SkillSaveRequest {
   skillMd: string
   references?: Record<string, string>
 }
 
-export interface ConversationForkRequest {
-  ownedBy?: ConversationOwnership
-  entryId?: number
-  title?: string
-}
+export interface ConversationForkRequest extends RequestBody<'conversationFork'> {}
 
 export interface ConversationCompactResponse {
   taskId: number
   conversation: ConversationSummary
 }
 
-export interface ConversationWithdrawRequest { submissionId: number }
+export interface ConversationWithdrawRequest extends RequestBody<'conversationWithdraw'> {}
 export interface ConversationWithdrawResponse {
   status: 'withdrawn' | 'already_placed' | 'settled'
   entryId?: number
   input?: Pick<QueuedConversationInput, 'text' | 'attachments' | 'references'>
 }
 
-export interface ConversationPromoteQueuedRequest { submissionId: number }
+export interface ConversationPromoteQueuedRequest extends RequestBody<'conversationPromote'> {}
 export interface ConversationPromoteQueuedResponse {
   status: 'promoted' | 'already_steer' | 'already_placed' | 'settled'
   entryId?: number
 }
 
 export const MAX_CONVERSATION_BULK_DELETE_IDS = 1000
-export interface ConversationBulkDeleteRequest { ids: number[]; expectedArchived?: boolean }
+export interface ConversationBulkDeleteRequest extends RequestBody<'conversationBulkDelete'> {}
 export interface ConversationBulkDeleteFailure { id: number; code: string; message: string }
 export interface ConversationBulkDeleteResponse { deleted: number[]; failures: ConversationBulkDeleteFailure[] }
 export interface SearchHighlightRange { start: number; end: number }
 
 export const MAX_SEARCH_CONVERSATION_IDS = 1000
 
-export interface ConversationSearchOptions {
-  conversationId?: number
-  /** Mutually exclusive with conversationId. An empty array matches nothing. */
-  conversationIds?: number[]
-  profileId?: string
-  ownedBy?: ConversationOwnership
-  topLevelOnly?: boolean
-  tag?: string
-  updatedAfter?: number
-  updatedBefore?: number
-  limit?: number
-  offset?: number
-  maxPerConversation?: number
-}
+/** conversationIds excludes conversationId. An empty array matches nothing. */
+export interface ConversationSearchOptions extends Omit<RequestBody<'conversationSearchQuery'>, 'q'> {}
 
-export interface SearchHit {
-  conversationId: number
-  entryId?: number
-  snippet: string
-  title?: string
-  profileId?: string
-  ownedBy?: ConversationOwnership
-  updatedAt?: number
-  highlights?: SearchHighlightRange[]
-}
+export interface SearchHit extends SearchResult {}
+type SearchResult = ConversationSearchResponse['hits'][number]
 
-export interface ConversationSearchResponse {
-  hits: SearchHit[]
-  hasMore: boolean
-}
+export interface ConversationSearchResponse extends ConversationRead<'search'> {}
 
 export const CONVERSATION_GREP_ROLES = ['user', 'assistant', 'tool', 'thinking'] as const
 export const CONVERSATION_GREP_TOOL_PHASES = ['call', 'result'] as const
 export type ConversationGrepRole = (typeof CONVERSATION_GREP_ROLES)[number]
 export type ConversationGrepToolPhase = (typeof CONVERSATION_GREP_TOOL_PHASES)[number]
 
-export interface ConversationGrepOptions {
-  /** Omit to search the calling conversation since its latest reset. */
-  conversationIds?: number[]
-  pattern?: string
-  roles?: ConversationGrepRole[]
-  toolName?: string
-  toolPhase?: ConversationGrepToolPhase
-  toolCallId?: string
-  isError?: boolean
-  afterResetOnly?: boolean
-  limit?: number
-  cursor?: string
-}
+/** Omit conversationIds to search the calling conversation since its latest reset. */
+export interface ConversationGrepOptions extends RequestBody<'conversationGrep'> {}
 
 export interface ConversationGrepHit {
   conversationId: number

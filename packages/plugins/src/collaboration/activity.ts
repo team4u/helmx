@@ -1,6 +1,6 @@
 import {
   CONVERSATION_DTO_SCHEMAS, HelmxError, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
-  type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
+  type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
@@ -17,7 +17,7 @@ export const activityOptions = s.object({
   previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Select this many newest unarchived attention and other unresolved conversations each, before pagination.' })),
 })
 export const activityItemSchema = s.object({
-  conversation: CONVERSATION_DTO_SCHEMAS.summary as unknown as Schema<ConversationSummary>,
+  conversation: CONVERSATION_DTO_SCHEMAS.summary,
   bucket: s.enum(['attention', 'running', 'tracking', 'recent', 'resolved']), targetConversationId: cid,
   tracking: s.optional(trackingSchema),
   report: s.optional(s.object({ kind: s.enum(['result', 'blocked']), summary: s.string(), createdAt: s.number(), entryId: s.optional(cid) })),

@@ -1,17 +1,17 @@
 /**
- * Server-only TypeBox schemas for `ctx.action(...)` registration-time shape validation.
+ * Server-only JSON schemas for `ctx.action(...)` registration-time shape validation.
  * Exported ONLY from `@helmx/protocol` (never `@helmx/protocol/browser`).
  */
-import { Type } from 'typebox'
-import { TB } from './typebox-primitives.js'
+import { s } from './schema-builder.js'
+import { field } from './wire.js'
 
 export const ACTION_SPEC_SCHEMAS = Object.freeze({
-  cliCommand: Type.Array(TB.nonEmpty, { minItems: 1 }),
-  exposeAsToolObject: TB.strictObj({
-    name: Type.Optional(Type.String()),
-    description: Type.Optional(TB.nonWhitespace),
-    replay: Type.Optional(Type.Enum(['safe', 'unsafe'] as const)),
-    formatOutput: Type.Optional(Type.Unknown()),
+  cliCommand: s.array(field.nonEmpty, { minItems: 1 }),
+  exposeAsToolObject: s.object({
+    name: s.optional(s.string()),
+    description: s.optional(field.nonWhitespace),
+    replay: s.optional(field.choice(['safe', 'unsafe'] as const)),
+    formatOutput: s.optional(s.unknown()),
   }),
-  visibility: Type.Enum(['public', 'ui', 'internal'] as const),
+  visibility: field.choice(['public', 'ui', 'internal'] as const),
 })

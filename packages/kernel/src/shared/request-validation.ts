@@ -2,7 +2,7 @@
  * Boundary field validation shared by every transport (`core:*` actions here, HTTP routes in `@helmx/hub-http`):
  * compiles `@helmx/protocol`'s `REQUEST_SCHEMAS` and enforces cross-field / UTF-16 length / path absoluteness rules.
  */
-import type { Static, TSchema } from 'typebox'
+import type { TSchema } from 'typebox'
 import {
   omitUndefined,
   assertJsonSafe,
@@ -15,6 +15,7 @@ import {
   validateProfileStarters,
   type ConversationInit,
   type ConversationPatch,
+  type Infer,
   type JsonSchema,
   type Profile,
   type ValidationIssue,
@@ -79,7 +80,7 @@ export function isSafeRelativePath(path: string): boolean {
 }
 
 function extractConversationCommon(
-  parsed: Static<typeof REQUEST_SCHEMAS.conversationInit> | Static<typeof REQUEST_SCHEMAS.conversationPatch>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.conversationInit> | Infer<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationInit {
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
   if (parsed.tags?.some((t) => t.length > 64)) throw new ValidationError('each tags item must be 1-64 characters')
@@ -96,7 +97,7 @@ function extractConversationCommon(
 }
 
 export function normalizeConversationInit(
-  parsed: Static<typeof REQUEST_SCHEMAS.conversationInit>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.conversationInit>,
 ): ConversationInit {
   return omitUndefined({
     ...extractConversationCommon(parsed),
@@ -107,7 +108,7 @@ export function normalizeConversationInit(
 }
 
 export function normalizeConversationPatch(
-  parsed: Static<typeof REQUEST_SCHEMAS.conversationPatch>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationPatch {
   const patch: ConversationPatch = omitUndefined({
     ...extractConversationCommon(parsed),
@@ -124,7 +125,7 @@ export function normalizeConversationPatch(
 export type ConversationRuntimeModelTarget = { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null
 
 export function normalizeConversationRuntimeModelBody(
-  parsed: Static<typeof REQUEST_SCHEMAS.conversationRuntimeModel>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.conversationRuntimeModel>,
 ): ConversationRuntimeModelTarget {
   return parsed.model === null
     ? null
@@ -132,7 +133,7 @@ export function normalizeConversationRuntimeModelBody(
 }
 
 export function normalizeSkillSaveBody(
-  parsed: Static<typeof REQUEST_SCHEMAS.skillSave>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.skillSave>,
 ): { skillMd: string; references?: Record<string, string> } {
   return omitUndefined({
     skillMd: parsed.skillMd,
@@ -140,12 +141,12 @@ export function normalizeSkillSaveBody(
   })
 }
 
-export function normalizeRewriteBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationRewrite>) {
+export function normalizeRewriteBody(parsed: Infer<typeof REQUEST_SCHEMAS.conversationRewrite>) {
   const { entryId, ...input } = parsed
   return { ...normalizeInputBody(input), replaceFromEntryId: entryId }
 }
 
-export function normalizeInputBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationInput>) {
+export function normalizeInputBody(parsed: Infer<typeof REQUEST_SCHEMAS.conversationInput>) {
   if (parsed.modelScope !== undefined && parsed.model === undefined && parsed.thinkingLevel === undefined) {
     throw new ValidationError('modelScope requires model or thinkingLevel')
   }
@@ -175,13 +176,13 @@ function normalizeOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
   return omitUndefined({ [key]: text }) as { [P in K]?: string }
 }
 
-export const normalizeConversationResetBody = (parsed: Static<typeof REQUEST_SCHEMAS.conversationReset>) =>
+export const normalizeConversationResetBody = (parsed: Infer<typeof REQUEST_SCHEMAS.conversationReset>) =>
   normalizeOptionalTextActionBody(parsed, 'handoff')
 
-export const normalizeConversationCompactBody = (parsed: Static<typeof REQUEST_SCHEMAS.conversationCompact>) =>
+export const normalizeConversationCompactBody = (parsed: Infer<typeof REQUEST_SCHEMAS.conversationCompact>) =>
   normalizeOptionalTextActionBody(parsed, 'instructions')
 
-export function normalizeConversationForkBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationFork>) {
+export function normalizeConversationForkBody(parsed: Infer<typeof REQUEST_SCHEMAS.conversationFork>) {
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
   return omitUndefined({ entryId: parsed.entryId, title: parsed.title, ownedBy: parsed.ownedBy })
 }
@@ -191,7 +192,7 @@ const throwValidationError = (message: string): never => {
 }
 
 export function normalizeProfileBody(
-  parsed: Static<typeof REQUEST_SCHEMAS.profileCreate> | Static<typeof REQUEST_SCHEMAS.profileUpdate>,
+  parsed: Infer<typeof REQUEST_SCHEMAS.profileCreate> | Infer<typeof REQUEST_SCHEMAS.profileUpdate>,
 ): Profile {
   if (parsed.managedByPlugin !== undefined && parsed.managedByPlugin.trim() === '') {
     throw new ValidationError('managedByPlugin must be a non-empty plugin ID')
@@ -220,7 +221,7 @@ export function normalizeProfileBody(
 
 export function parseActionInvokeBody(body: Record<string, unknown>): { input: unknown; conversationId?: number } {
   assertBodySchema(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
-  const parsed = body as Static<typeof REQUEST_SCHEMAS.actionInvoke>
+  const parsed = body as Infer<typeof REQUEST_SCHEMAS.actionInvoke>
   return omitUndefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 

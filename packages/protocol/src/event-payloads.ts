@@ -8,25 +8,11 @@ import type { JsonSchema, PluginSummary } from './plugin-dto.js'
 import { s, SCHEMA_PRIMITIVES, type Infer, type Schema } from './schema-builder.js'
 import type { PluginUiContribution } from './ui.js'
 import type { UiPreferences } from './ui-preferences.js'
-
-type EventSchema<T> = Schema<T> & { readonly properties: Record<string, unknown> }
-
-// The event envelope accepts extra input fields. Only declared properties are published.
-function openObject<P extends Record<string, Schema>>(properties: P, additional?: JsonSchema): EventSchema<Infer<ReturnType<typeof s.object<P>>>> {
-  const { additionalProperties: _, ...schema } = s.object(properties)
-  return (additional === undefined ? schema : { ...schema, additionalProperties: additional }) as EventSchema<Infer<ReturnType<typeof s.object<P>>>>
-}
-
-function enumSchema<const V extends readonly string[]>(values: V): Schema<V[number]> {
-  // Keep enum-only diagnostics at the event boundary.
-  return { enum: values } as unknown as Schema<V[number]>
-}
+import { field, openObject } from './wire.js'
 
 // The host supplies fully typed DTOs. The wire validates only the boundary shape.
 const eventDto = <T>(schema: JsonSchema): Schema<T> => schema as Schema<T>
-const str = s.string()
-const bool = s.boolean()
-const nonEmpty = s.string({ minLength: 1 })
+const { str, bool, nonEmpty } = field
 
 export function defineEventPayloads(nested: {
   entry: Schema<ConversationEntry>
@@ -42,7 +28,7 @@ export function defineEventPayloads(nested: {
     }),
     askResolved: openObject({
       askId: str,
-      status: enumSchema(['answered', 'cancelled', 'superseded'] as const),
+      status: field.choice(['answered', 'cancelled', 'superseded'] as const),
       answers: eventDto<AskAnswers>(openObject({})),
       decision: s.optional(nonEmpty),
     }),
@@ -51,11 +37,11 @@ export function defineEventPayloads(nested: {
     nodeChanged: openObject({
       node: eventDto<NodeInfo>(openObject({
         id: nonEmpty,
-        kind: enumSchema(['local', 'byom'] as const),
+        kind: field.choice(['local', 'byom'] as const),
         online: bool,
-        installMode: s.optional(enumSchema(['source', 'release'] as const)),
+        installMode: s.optional(field.choice(['source', 'release'] as const)),
         autoUpgrade: s.optional(openObject({
-          status: enumSchema(['pending', 'upgrading', 'failed', 'source_skipped', 'unknown_mode', 'not_supported'] as const),
+          status: field.choice(['pending', 'upgrading', 'failed', 'source_skipped', 'unknown_mode', 'not_supported'] as const),
           targetVersion: nonEmpty,
           attempts: SCHEMA_PRIMITIVES.safeNonNegativeInt,
           updatedAt: s.number(),
@@ -87,7 +73,7 @@ export function defineEventPayloads(nested: {
     }),
     uiPreferencesChanged: openObject({ preferences: nested.preferences }),
     notification: openObject({
-      level: enumSchema(['info', 'warning', 'error'] as const),
+      level: field.choice(['info', 'warning', 'error'] as const),
       title: nested.localizedTitle,
       body: s.optional(nested.localizedBody),
       conversationId: s.optional(s.integer()),

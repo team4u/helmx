@@ -1,4 +1,5 @@
 /** Companion Skill Kit (`helmx/kit.json`) contracts, baseline sync DTOs, and browser-safe validators. */
+import type { RequestBody } from './request-schemas.js'
 import type { ProfileStarterPrompt, PromptModelScope, SkillScopeTarget } from './assets.js'
 import { HelmxError } from './error.js'
 import { isReservedPluginNamespace } from './namespace.js'
@@ -170,12 +171,8 @@ export interface SkillKitsStatusResponse {
   kits: SkillKitStatusSummary[]
 }
 
-export interface SkillKitRecordInput extends SkillScopeTarget {
+export interface SkillKitRecordInput extends RequestBody<'skillKitRecord'> {
   id: string
-  remove?: boolean
-  profiles?: string[]
-  templates?: string[]
-  plugins?: string[]
 }
 
 export interface SkillKitRecordResult {
@@ -185,23 +182,10 @@ export interface SkillKitRecordResult {
   state?: SyncedKitState
 }
 
-export interface SkillKitExportPluginInput {
-  id: string
-  mode: SkillKitPluginExportMode
-  source?: string
-}
+type SkillKitPluginInput = NonNullable<SkillKitExportInput['plugins']>[number]
+export interface SkillKitExportPluginInput extends SkillKitPluginInput {}
 
-export interface SkillKitExportInput {
-  skillId: string
-  name?: string
-  description?: string
-  version?: string
-  profiles?: string[]
-  includeReferencedSkills?: boolean
-  templates?: string[]
-  plugins?: SkillKitExportPluginInput[]
-  allowSuspectedSecrets?: boolean
-}
+export interface SkillKitExportInput extends RequestBody<'skillKitExport'> {}
 
 export interface SkillKitExportResult {
   files: Record<string, string>

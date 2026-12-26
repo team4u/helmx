@@ -1,8 +1,9 @@
-/** Server-only plugin UI spec TypeBox schemas and validation patterns (never exported from `@helmx/protocol/browser`). */
-import { Type, type Static, type TObject } from 'typebox'
+/** Typed extension fields. Only their types enter browser and offline SDK contracts. */
+import { s, type Infer, type Schema } from './schema-builder.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
+import type { LocalizedText } from './locale.js'
 import { OMNIBOX_SURFACE_KINDS } from './search.js'
-import { TB, type AssertExact } from './typebox-primitives.js'
+import { field, openObject, patternMap } from './wire.js'
 import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_PURPOSES,
@@ -12,25 +13,7 @@ import {
   WORKBENCH_PANEL_LAYOUTS,
   WORKBENCH_PANEL_PURPOSES,
   WORKBENCH_PANEL_WIDTHS,
-  type CommandSpec,
-  type ComposerCompleterSpec,
-  type ComposerCompletionItem,
-  type ComposerCompletionSource,
-  type MarkdownCodeBlockSpec,
-  type PluginSlotContributionSpec,
-  type ScreenActivityMarkReadSpec,
-  type ScreenActivitySpec,
-  type ScreenSpec,
-  type ScreenWorkspaceTabItemStatusSpec,
-  type ScreenWorkspaceTabsSpec,
-  type SettingsPanelSpec,
-  type SidebarItemBadgeSpec,
-  type SidebarItemSpec,
-  type TimelineRendererSpec,
-  type ToolViewSpec,
   type UiSurfaceName,
-  type WorkbenchPanelBadgeSpec,
-  type WorkbenchPanelSpec,
 } from './ui.js'
 
 /** Single source of truth of UI spec field format regex patterns. */
@@ -49,159 +32,138 @@ export const UI_SPEC_PATTERNS = Object.freeze({
   screenParamKey: /^[A-Za-z0-9._-]+$/,
 })
 
-const SearchKeyword = TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1 })
-const Keywords = TB.arr(SearchKeyword)
-const CompleterDocName = TB.pattern(UI_SPEC_PATTERNS.completerDocName)
-const CompleterItemsField = TB.pattern(UI_SPEC_PATTERNS.completerItemsField)
-const ScreenParamKey = TB.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 1 })
+const SearchKeyword = field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1 })
+const Keywords = s.array(SearchKeyword)
+const CompleterDocName = field.pattern(UI_SPEC_PATTERNS.completerDocName)
+const CompleterItemsField = field.pattern(UI_SPEC_PATTERNS.completerItemsField)
+const ScreenParamKey = field.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 1 })
 
-const MarkReadSchema = TB.strictObj({
-  actionId: TB.pattern(UI_SPEC_PATTERNS.commandActionId),
-  itemIdParam: TB.opt(ScreenParamKey),
-  tones: TB.opt(TB.arr(TB.en(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
+const MarkReadSchema = s.object({
+  actionId: field.pattern(UI_SPEC_PATTERNS.commandActionId),
+  itemIdParam: s.optional(ScreenParamKey),
+  tones: s.optional(s.array(field.choice(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
 })
 
-const TabItemStatusSchema = TB.strictObj({
+const TabItemStatusSchema = s.object({
   doc: CompleterDocName,
-  itemsField: TB.opt(CompleterItemsField),
-  keyParam: TB.opt(ScreenParamKey),
-  pruneMissing: TB.optBool,
-  markRead: TB.opt(MarkReadSchema),
+  itemsField: s.optional(CompleterItemsField),
+  keyParam: s.optional(ScreenParamKey),
+  pruneMissing: field.optBool,
+  markRead: s.optional(MarkReadSchema),
 })
 
-const WorkspaceTabsSchema = TB.strictObj({
-  keyParams: TB.arr(ScreenParamKey, { minItems: 1 }),
-  requiredKeyParams: TB.opt(TB.arr(ScreenParamKey, { minItems: 1 })),
-  itemIcon: TB.opt(SearchKeyword),
-  titleParam: TB.opt(ScreenParamKey),
-  itemStatus: TB.opt(TabItemStatusSchema),
+const WorkspaceTabsSchema = s.object({
+  keyParams: s.array(ScreenParamKey, { minItems: 1 }),
+  requiredKeyParams: s.optional(s.array(ScreenParamKey, { minItems: 1 })),
+  itemIcon: s.optional(SearchKeyword),
+  titleParam: s.optional(ScreenParamKey),
+  itemStatus: s.optional(TabItemStatusSchema),
 })
 
-const ScreenParamsSchema = Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
+const ScreenParamsSchema = patternMap(UI_SPEC_PATTERNS.screenParamKey.source, field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
   minProperties: 1, maxProperties: 16, additionalProperties: false,
 })
 
-const ActivitySchema = TB.strictObj({
+const ActivitySchema = s.object({
   doc: CompleterDocName,
-  itemsField: TB.opt(CompleterItemsField),
-  itemParam: TB.opt(ScreenParamKey),
-  defaultParams: TB.opt(ScreenParamsSchema),
-  quietNotify: TB.optBool,
-  markRead: TB.opt(MarkReadSchema),
+  itemsField: s.optional(CompleterItemsField),
+  itemParam: s.optional(ScreenParamKey),
+  defaultParams: s.optional(ScreenParamsSchema),
+  quietNotify: field.optBool,
+  markRead: s.optional(MarkReadSchema),
 })
 
-const ActivityPreviewSchema = TB.strictObj({
-  export: TB.pattern(/^[A-Za-z_$][A-Za-z0-9_$]*$/),
-  screenParam: TB.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9._-]+$/),
-  workbenchPanel: TB.opt(TB.pattern(UI_SPEC_PATTERNS.screenParamKey)),
+const ActivityPreviewSchema = s.object({
+  export: field.pattern(/^[A-Za-z_$][A-Za-z0-9_$]*$/),
+  screenParam: field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9._-]+$/),
+  workbenchPanel: s.optional(field.pattern(UI_SPEC_PATTERNS.screenParamKey)),
 })
 
-const CompletionSourceSchema = TB.union([
-  TB.strictObj({
-    kind: TB.lit('action'),
-    actionId: TB.pattern(UI_SPEC_PATTERNS.actionIdNoDot, { minLength: 1 }),
-    actionPluginId: TB.optNonEmpty,
+const CompletionSourceSchema = s.union([
+  s.object({
+    kind: s.literal('action'),
+    actionId: field.pattern(UI_SPEC_PATTERNS.actionIdNoDot, { minLength: 1 }),
+    actionPluginId: field.optNonEmpty,
   }),
-  TB.strictObj({ kind: TB.en(COMPOSER_COMPLETER_DOC_KINDS), name: CompleterDocName, itemsField: CompleterItemsField }),
+  s.object({ kind: field.choice(COMPOSER_COMPLETER_DOC_KINDS), name: CompleterDocName, itemsField: CompleterItemsField }),
 ])
 
-export const COMPOSER_COMPLETION_ITEM_SCHEMA = TB.strictObj({
-  id: TB.nonEmpty,
-  label: TB.nonEmpty,
-  insertText: TB.str,
-  hint: TB.optStr,
-  icon: TB.optStr,
-  reference: TB.opt(CONVERSATION_DTO_SCHEMAS.contextReference),
+export const COMPOSER_COMPLETION_ITEM_SCHEMA = s.object({
+  id: field.nonEmpty,
+  label: field.nonEmpty,
+  insertText: field.str,
+  hint: field.optStr,
+  icon: field.optStr,
+  reference: s.optional(CONVERSATION_DTO_SCHEMAS.contextReference),
 })
 
-const WorkbenchBadgeSchema = TB.strictObj({
-  doc: TB.nonEmpty,
-  countField: TB.optNonEmpty,
-  toneField: TB.optNonEmpty,
-  byConversationField: TB.optNonEmpty,
+const WorkbenchBadgeSchema = s.object({
+  doc: field.nonEmpty,
+  countField: field.optNonEmpty,
+  toneField: field.optNonEmpty,
+  byConversationField: field.optNonEmpty,
 })
 
-const GroupLabel = TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })])
-const ConversationGroupsSchema = TB.strictObj({
+const GroupLabel: Schema<LocalizedText> = s.union([field.nonWhitespace, s.object({ en: field.optNonWhitespace, 'zh-CN': field.optNonWhitespace }, { minProperties: 1 })])
+const ConversationGroupsSchema = s.object({
   doc: CompleterDocName, label: GroupLabel, groupParam: ScreenParamKey,
-  homeParams: TB.opt(ScreenParamsSchema),
-  links: TB.opt(TB.arr(TB.strictObj({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
+  homeParams: s.optional(ScreenParamsSchema),
+  links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
 })
 
-const SidebarBadgeSchema = TB.strictObj({
-  doc: TB.nonEmpty,
-  countField: TB.nonEmpty,
-  toneField: TB.optNonEmpty,
-  dotField: TB.optNonEmpty,
-  summaryField: TB.optNonEmpty,
+const SidebarBadgeSchema = s.object({
+  doc: field.nonEmpty,
+  countField: field.nonEmpty,
+  toneField: field.optNonEmpty,
+  dotField: field.optNonEmpty,
+  summaryField: field.optNonEmpty,
 })
 
-const TimelineMatchMetaSchema = TB.strictObj({ renderer: TB.nonEmpty })
+const TimelineMatchMetaSchema = s.object({ renderer: field.nonEmpty })
 
-/** TypeBox schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
+/** JSON schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
 export const UI_SPEC_SCHEMAS = Object.freeze({
-  'sidebar.item': TB.obj({ badge: TB.opt(SidebarBadgeSchema), conversationGroups: TB.opt(ConversationGroupsSchema) }),
-  screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema), activityPreview: TB.opt(ActivityPreviewSchema) }),
-  'timeline.renderer': TB.obj({ matchMeta: TB.opt(TimelineMatchMetaSchema), coalesceAdjacent: TB.optBool }),
-  'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
-  'tool.view': TB.obj({
-    placement: TB.opt(TB.en(TOOL_VIEW_PLACEMENTS)),
-    progressField: TB.opt(TB.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)),
-    batch: TB.opt(TB.strictObj({ id: CompleterDocName, title: GroupLabel, icon: SearchKeyword })),
-    replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }),
-    actionId: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandActionId)),
-    detailClient: TB.opt(TB.strictObj({ module: TB.nonEmpty, export: TB.nonEmpty })),
+  'sidebar.item': openObject({ badge: s.optional(SidebarBadgeSchema), conversationGroups: s.optional(ConversationGroupsSchema) }),
+  screen: openObject({ keywords: s.optional(Keywords), workspaceTabs: s.optional(WorkspaceTabsSchema), activity: s.optional(ActivitySchema), activityPreview: s.optional(ActivityPreviewSchema) }),
+  'timeline.renderer': openObject({ matchMeta: s.optional(TimelineMatchMetaSchema), coalesceAdjacent: field.optBool }),
+  'markdown.codeBlock': openObject({ languages: s.array(field.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
+  'tool.view': openObject({
+    placement: s.optional(field.choice(TOOL_VIEW_PLACEMENTS)),
+    progressField: s.optional(field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)),
+    batch: s.optional(s.object({ id: CompleterDocName, title: GroupLabel, icon: SearchKeyword })),
+    replaceRow: field.optBool, foldable: field.optBool, toolNames: s.array(field.nonEmpty, { minItems: 1 }),
+    actionId: s.optional(field.pattern(UI_SPEC_PATTERNS.commandActionId)),
+    detailClient: s.optional(s.object({ module: field.nonEmpty, export: field.nonEmpty })),
   }),
-  'composer.completer': TB.obj({
-    trigger: TB.en(COMPOSER_COMPLETER_TRIGGERS),
+  'composer.completer': openObject({
+    trigger: field.choice(COMPOSER_COMPLETER_TRIGGERS),
     source: CompletionSourceSchema,
-    purpose: TB.opt(TB.en(COMPOSER_COMPLETER_PURPOSES)),
+    purpose: s.optional(field.choice(COMPOSER_COMPLETER_PURPOSES)),
   }),
-  'workbench.panel': TB.obj({
-    layout: TB.opt(TB.en(WORKBENCH_PANEL_LAYOUTS)),
-    preferredWidth: TB.opt(TB.en(WORKBENCH_PANEL_WIDTHS)),
-    purpose: TB.opt(TB.en(WORKBENCH_PANEL_PURPOSES)),
-    badge: TB.opt(WorkbenchBadgeSchema),
-    visibleFor: TB.opt(TB.strictObj({ doc: TB.nonEmpty, byConversationField: TB.nonEmpty })),
+  'workbench.panel': openObject({
+    layout: s.optional(field.choice(WORKBENCH_PANEL_LAYOUTS)),
+    preferredWidth: s.optional(field.choice(WORKBENCH_PANEL_WIDTHS)),
+    purpose: s.optional(field.choice(WORKBENCH_PANEL_PURPOSES)),
+    badge: s.optional(WorkbenchBadgeSchema),
+    visibleFor: s.optional(s.object({ doc: field.nonEmpty, byConversationField: field.nonEmpty })),
   }),
-  commandPalette: TB.obj({
-    slash: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
-    acceptsArgs: TB.optBool,
-    argField: TB.optNonEmpty,
-    actionId: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandActionId)),
-    actionPluginId: TB.optNonEmpty,
-    shortcut: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandShortcut, { minLength: 1, maxLength: 32 })),
-    target: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandTarget, { minLength: 1, maxLength: 512 })),
-    keywords: TB.opt(Keywords),
-    surfaces: TB.opt(TB.arr(TB.en(OMNIBOX_SURFACE_KINDS), { minItems: 1 })),
-    screenIds: TB.opt(TB.arr(TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 })),
-    create: TB.opt(Type.Literal(true)),
-    requiresClient: TB.opt(Type.Literal(true)),
+  commandPalette: openObject({
+    slash: s.optional(field.pattern(UI_SPEC_PATTERNS.commandSlash)),
+    acceptsArgs: field.optBool,
+    argField: field.optNonEmpty,
+    actionId: s.optional(field.pattern(UI_SPEC_PATTERNS.commandActionId)),
+    actionPluginId: field.optNonEmpty,
+    shortcut: s.optional(field.pattern(UI_SPEC_PATTERNS.commandShortcut, { minLength: 1, maxLength: 32 })),
+    target: s.optional(field.pattern(UI_SPEC_PATTERNS.commandTarget, { minLength: 1, maxLength: 512 })),
+    keywords: s.optional(Keywords),
+    surfaces: s.optional(s.array(field.choice(OMNIBOX_SURFACE_KINDS), { minItems: 1 })),
+    screenIds: s.optional(s.array(field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 })),
+    create: s.optional(s.literal(true)),
+    requiresClient: s.optional(s.literal(true)),
   }),
-  'settings.panel': TB.obj({ keywords: TB.opt(Keywords) }),
-  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }), trackingDoc: TB.opt(CompleterDocName) }),
-} as const satisfies { readonly [S in UiSurfaceName]: TObject })
+  'settings.panel': openObject({ keywords: s.optional(Keywords) }),
+  'plugin.slot': openObject({ target: s.string({ minLength: 1, maxLength: 512 }), trackingDoc: s.optional(CompleterDocName) }),
+} as const satisfies { readonly [S in UiSurfaceName]: Schema })
 
-type _UiLocks = [
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS.commandPalette>, Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds' | 'create' | 'requiresClient'>>,
-  AssertExact<Static<typeof MarkReadSchema>, ScreenActivityMarkReadSpec>,
-  AssertExact<Static<typeof TabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
-  AssertExact<Static<typeof WorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
-  AssertExact<Static<typeof ActivitySchema>, ScreenActivitySpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity' | 'activityPreview'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['settings.panel']>, Pick<SettingsPanelSpec, 'keywords'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target' | 'trackingDoc'>>,
-  AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'progressField' | 'batch' | 'placement' | 'toolNames' | 'actionId' | 'detailClient'>>,
-  AssertExact<Static<typeof CompletionSourceSchema>, ComposerCompletionSource>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
-  AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
-  AssertExact<Static<typeof WorkbenchBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge' | 'visibleFor'>>,
-  AssertExact<Static<typeof SidebarBadgeSchema>, SidebarItemBadgeSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge' | 'conversationGroups'>>,
-]
-const _assertUiLocks: _UiLocks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
-void _assertUiLocks
+export type SurfaceFields<K extends UiSurfaceName> = Infer<(typeof UI_SPEC_SCHEMAS)[K]>
+export type CompletionItem = Infer<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>

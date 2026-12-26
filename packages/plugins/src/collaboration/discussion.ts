@@ -1,6 +1,6 @@
 import {
   CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isJsonObject, s,
-  type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver, type Schema,
+  type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver,
 } from '@helmx/protocol'
 import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
 import { caller, topLevel } from './member.js'
@@ -20,7 +20,7 @@ const proposal = { ...fields, scope: s.nullable(scopeSchema) }
 export type ScopeDirectory = { pluginId: string; doc: string }
 const presentation = s.object(proposal)
 const output = s.object({
-  ...proposal, reference: CONVERSATION_DTO_SCHEMAS.contextReference as unknown as Schema<ContextReference>,
+  ...proposal, reference: CONVERSATION_DTO_SCHEMAS.contextReference,
   profileId: s.string(), nodeId: s.optional(s.string()), cwd: s.optional(s.string()),
 })
 export type DiscussionSuggestion = Infer<typeof suggestion>

@@ -330,14 +330,15 @@ function resolveRelativeSource(fromFile: string, specifier: string): string | un
   return [base, `${stripped}.ts`, `${stripped}.tsx`, `${stripped}.mts`, `${stripped}.mjs`, join(base, 'index.ts'), join(base, 'index.tsx')].find(existsSync)
 }
 
-function collectTransitiveLocalSources(entryFile: string): Set<string> {
+function collectTransitiveLocalSources(entryFile: string, runtimeOnly = false): Set<string> {
   const visited = new Set<string>()
   const queue = [resolve(entryFile)]
   while (queue.length > 0) {
     const current = queue.pop()!
     if (visited.has(current) || !existsSync(current)) continue
     visited.add(current)
-    for (const { specifier } of imports(current)) {
+    for (const { specifier, typeOnly } of imports(current, runtimeOnly)) {
+      if (runtimeOnly && typeOnly) continue
       if (!specifier.startsWith('.')) continue
       const target = resolveRelativeSource(current, specifier)
       if (target && !visited.has(target)) queue.push(target)
@@ -364,16 +365,19 @@ test('browser sources and @helmx/protocol/browser transitive closure never impor
   const browserEntry = join(packagesDir, 'protocol/src/browser.ts')
   assert.ok(existsSync(browserEntry), 'missing @helmx/protocol/browser entry file')
   const browserClosure = collectTransitiveLocalSources(browserEntry)
-  for (const forbiddenRel of ['protocol/src/plugin.ts', 'protocol/src/ui-schemas.ts', 'protocol/src/request-schemas.ts']) {
-    if (browserClosure.has(resolve(packagesDir, forbiddenRel))) {
-      violations.push(`protocol/src/browser.ts closure must not reach ${forbiddenRel}`)
-    }
+  // Browser DTOs derive their types from pure JSON schemas. No validator or schema table ships to the browser.
+  const runtimeClosure = collectTransitiveLocalSources(browserEntry, true)
+  for (const name of ['plugin', 'schema', 'core-ops/index']) {
+    if (browserClosure.has(resolve(packagesDir, `protocol/src/${name}.ts`))) violations.push(`protocol/browser must not depend on ${name}`)
+  }
+  for (const name of ['ui-schemas', 'request-schemas', 'conversation-schemas', 'action-schemas', 'event-schemas', 'wire']) {
+    if (runtimeClosure.has(resolve(packagesDir, `protocol/src/${name}.ts`))) violations.push(`protocol/browser must not load ${name}`)
   }
   for (const file of browserClosure) {
     for (const { specifier } of imports(file)) {
       const problem = isForbiddenBrowserRuntimeImport(specifier)
       if (problem) violations.push(`${relative(packagesDir, file)}: ${problem}`)
-      if (specifier === 'typebox' || specifier === 'typebox/compile') {
+      if (specifier === 'typebox' || specifier.startsWith('typebox/')) {
         violations.push(`${relative(packagesDir, file)}: browser entry must not import ${specifier}`)
       }
     }

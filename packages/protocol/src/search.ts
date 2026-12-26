@@ -1,4 +1,5 @@
 /** Global Omnibox search, plugin config catalog, and keyword filtering contracts (browser-safe). */
+import type { RequestBody } from './request-schemas.js'
 import type { ModelCatalog, SkillSummary } from './assets.js'
 import { HelmxError } from './error.js'
 import type { SearchHit } from './http.js'
@@ -155,22 +156,7 @@ export interface OmniboxPluginHit extends Omit<PluginSearchItem, 'id'> {
   contextMatch?: OmniboxContextMatch
 }
 
-interface OmniboxContextQueryFields {
-  limit?: number
-  locale?: HelmxLocale
-  conversationId?: number
-  pluginId?: string
-  screenId?: string
-  profileId?: string
-  entityId?: string
-  surfaceParams?: string
-}
-
-export interface OmniboxSearchQuery extends OmniboxContextQueryFields {
-  q: string
-  surface?: OmniboxSurfaceKind
-  contextOnly?: boolean
-}
+export interface OmniboxSearchQuery extends RequestBody<'omniboxSearchQuery'> {}
 
 export interface OmniboxSearchResponse {
   query: string
@@ -180,9 +166,7 @@ export interface OmniboxSearchResponse {
   failedPlugins?: string[]
 }
 
-export interface OmniboxSuggestQuery extends OmniboxContextQueryFields {
-  surface: OmniboxSurfaceKind
-}
+export interface OmniboxSuggestQuery extends RequestBody<'omniboxSuggestQuery'> {}
 
 export interface OmniboxSuggestResponse {
   surface: OmniboxSurfaceContext

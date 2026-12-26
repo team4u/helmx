@@ -1,6 +1,6 @@
 import {
   CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s,
-  type ConversationSearchResponse, type HelmxPluginContext, type Infer, type PluginSearchProvider, type Schema,
+  type ConversationSearchResponse, type HelmxPluginContext, type Infer, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { activityItemSchema, activityOptions, activityPageSchema, readActivity } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
@@ -39,7 +39,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
   }
   ctx.action<Infer<typeof searchInput>, ConversationSearchResponse>({
     id: 'search', description: 'Search project conversations and their execution descendants for original messages. Use entry IDs to verify decisions.',
-    idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search as unknown as Schema<ConversationSearchResponse>,
+    idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search,
     async handler({ projectId, q, ...pageOptions }) {
       const { ids } = collectTrees(ctx, projectRoots(store, projectId))
       if (!ids.size) return { hits: [], hasMore: false }

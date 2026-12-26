@@ -1,7 +1,7 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
 import type { ConversationActivityItem } from '../collaboration/activity.js'
 import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
-import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, s, type Infer } from '@helmx/protocol'
 
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
@@ -16,7 +16,7 @@ export const projectIdSchema = s.string({ minLength: 1, maxLength: 80, pattern: 
 export const projectConversationIdSchema = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export const projectNameSchema = s.string({ minLength: 1, maxLength: 120, pattern: '^[^\\x00-\\x1f\\x7f]+$' })
 const coordinate = { nodeId: s.string({ minLength: 1, maxLength: 128 }), path: s.string({ minLength: 1, maxLength: 2048 }) }
-export const projectReferenceSchema = CONVERSATION_DTO_SCHEMAS.contextReference as unknown as Schema<ContextReference>
+export const projectReferenceSchema = CONVERSATION_DTO_SCHEMAS.contextReference
 const resourceProps = { id: projectIdSchema, name: projectNameSchema }
 export const projectResourceSchema = s.union([
   s.object({ ...resourceProps, kind: s.literal('workspace'), nodeId: coordinate.nodeId, cwd: coordinate.path }),

@@ -6,7 +6,8 @@ import type { NotificationEvent } from './events.js'
 import type { NodeInfo } from './env-rpc.js'
 import type { HelmxLocale, LocaleTranslator, LocalizedText } from './locale.js'
 import type { PluginSummary } from './plugin-dto.js'
-import { isOmniboxSurfaceKind, type OmniboxSurfaceKind } from './search.js'
+import type { SurfaceFields, CompletionItem } from './ui-schemas.js'
+import { isOmniboxSurfaceKind } from './search.js'
 import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
 
@@ -37,13 +38,7 @@ export interface UiSpecBase {
 export const SIDEBAR_BADGE_TONES = ['error', 'warn', 'accent', 'ok', 'neutral'] as const
 export type SidebarBadgeTone = (typeof SIDEBAR_BADGE_TONES)[number]
 
-export interface SidebarItemBadgeSpec {
-  doc: string
-  countField: string
-  toneField?: string
-  dotField?: string
-  summaryField?: string
-}
+export interface SidebarItemBadgeSpec extends NonNullable<SurfaceFields<'sidebar.item'>['badge']> {}
 
 export const SIDEBAR_ITEM_BADGE_FIELDS = [
   'doc', 'countField', 'toneField', 'dotField', 'summaryField',
@@ -54,21 +49,11 @@ type _AssertAllSidebarBadgeFieldsListed = Exclude<keyof SidebarItemBadgeSpec, Si
 const _assertAllSidebarBadgeFieldsListed: _AssertAllSidebarBadgeFieldsListed = true
 void _assertAllSidebarBadgeFieldsListed
 
-export interface SidebarItemSpec extends UiSpecBase {
+export interface SidebarItemSpec extends UiSpecBase, SurfaceFields<'sidebar.item'> {
   label: LocalizedText
   icon?: string
   target?: string
   order?: number
-  badge?: SidebarItemBadgeSpec
-  /** Public grouping directory. groupParam selects the group on the sidebar item's screen. */
-  conversationGroups?: {
-    doc: string
-    label: LocalizedText
-    groupParam: string
-    /** Explicit homepage and management destinations on the same screen. */
-    homeParams?: Record<string, string>
-    links?: Array<{ label: LocalizedText; icon: string; params: Record<string, string> }>
-  }
   quickEntry?: boolean
 }
 
@@ -90,70 +75,31 @@ export type WorkspaceTabStatusItem = ScreenActivityItem
 export const SCREEN_ACTIVITY_MARK_READ_TONES = ['done', 'failed'] as const
 export type ScreenActivityMarkReadTone = (typeof SCREEN_ACTIVITY_MARK_READ_TONES)[number]
 
-export interface ScreenActivityMarkReadSpec {
-  actionId: string
-  itemIdParam?: string
-  tones?: ScreenActivityMarkReadTone[]
-}
-
-export interface ScreenActivitySpec {
-  doc: string
-  itemsField?: string
-  itemParam?: string
-  defaultParams?: Record<string, string>
-  quietNotify?: boolean
-  markRead?: ScreenActivityMarkReadSpec
-}
-
-export interface ScreenWorkspaceTabItemStatusSpec {
-  doc: string
-  itemsField?: string
-  keyParam?: string
-  pruneMissing?: boolean
-  markRead?: ScreenActivityMarkReadSpec
-}
-
-export interface ScreenWorkspaceTabsSpec {
-  keyParams: string[]
-  requiredKeyParams?: string[]
-  itemIcon?: string
-  titleParam?: string
-  itemStatus?: ScreenWorkspaceTabItemStatusSpec
-}
-
+type ScreenFields = SurfaceFields<'screen'>
+export interface ScreenActivitySpec extends NonNullable<ScreenFields['activity']> {}
+export interface ScreenActivityMarkReadSpec extends NonNullable<ScreenActivitySpec['markRead']> {}
+export interface ScreenWorkspaceTabsSpec extends NonNullable<ScreenFields['workspaceTabs']> {}
+export interface ScreenWorkspaceTabItemStatusSpec extends NonNullable<ScreenWorkspaceTabsSpec['itemStatus']> {}
 /** A read-only activity view exported by the same client module as the screen. */
-export interface ScreenActivityPreviewSpec {
-  export: string
-  /** Only offer the preview on screen targets carrying this item parameter. */
-  screenParam: string
-  /** Also offer the preview for this plugin-owned workbench panel. */
-  workbenchPanel?: string
-}
+export interface ScreenActivityPreviewSpec extends NonNullable<ScreenFields['activityPreview']> {}
 
 export interface ScreenActivityPreviewProps {
   surface: 'screen' | 'workbench'
   params?: Readonly<Record<string, string>>
 }
 
-export interface ScreenSpec extends UiSpecBase {
+export interface ScreenSpec extends UiSpecBase, ScreenFields {
   label: LocalizedText
   icon?: string
   description?: LocalizedText
-  keywords?: string[]
-  workspaceTabs?: ScreenWorkspaceTabsSpec
-  activity?: ScreenActivitySpec
-  activityPreview?: ScreenActivityPreviewSpec
 }
 
-export interface TimelineRendererSpec extends UiSpecBase {
+export interface TimelineRendererSpec extends UiSpecBase, SurfaceFields<'timeline.renderer'> {
   priority?: number
   kinds?: string[]
-  matchMeta?: { renderer: string }
-  coalesceAdjacent?: boolean
 }
 
-export interface MarkdownCodeBlockSpec extends UiSpecBase {
-  languages: string[]
+export interface MarkdownCodeBlockSpec extends UiSpecBase, SurfaceFields<'markdown.codeBlock'> {
   priority?: number
   client: ClientComponentRef
 }
@@ -172,35 +118,18 @@ export interface MarkdownCodeBlockProps {
 
 export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as const
 
-export interface ToolViewSpec extends UiSpecBase {
+/**
+ * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
+ * progressField names public metadata, a successful update without text clears progress.
+ * Adjacent views with the same batch ID form one expandable group. Placement defaults to
+ * process. Successful answer and after-answer rows need a client, replaceRow and no folding.
+ * Pending and failed calls stay in the process. detailClient renders in the host dialog.
+ */
+export interface ToolViewSpec extends UiSpecBase, SurfaceFields<'tool.view'> {
   priority?: number
-  toolNames: string[]
-  /** Plugin-local action ID. Also match its execution via action tools and the mcp__helmx__ aliases of toolNames. */
-  actionId?: string
-  replaceRow?: boolean
-  foldable?: boolean
-  /** Top-level public text field of presentationMeta. A successful update with no text clears the previous progress. */
-  progressField?: string
-  /** Adjacent standalone views sharing this plugin-local ID form a single expandable group. */
-  batch?: { id: string; title: LocalizedText; icon: string }
-  /**
-   * Defaults to 'process'. On success, 'answer' interleaves with reply text in generation order
-   * and 'after-answer' places follow-up actions after all reply content. Both require a client,
-   * replaceRow: true and a non-foldable row. Pending and failed calls stay in the process.
-   */
-  placement?: (typeof TOOL_VIEW_PLACEMENTS)[number]
-  /** Optional content inside the host-owned tool detail dialog. */
-  detailClient?: ClientComponentRef
 }
 
-export interface ComposerCompletionItem {
-  id: string
-  label: string
-  insertText: string
-  hint?: string
-  icon?: string
-  reference?: ContextReference
-}
+export interface ComposerCompletionItem extends CompletionItem {}
 
 export interface ComposerCompletionQuery {
   query: string
@@ -218,28 +147,18 @@ export type ComposerCompleterTrigger = (typeof COMPOSER_COMPLETER_TRIGGERS)[numb
 export const COMPOSER_COMPLETER_DOC_KINDS = ['doc', 'sessionDoc'] as const
 export type ComposerCompleterDocKind = (typeof COMPOSER_COMPLETER_DOC_KINDS)[number]
 
-export type ComposerCompletionSource =
-  | { kind: 'action'; actionId: string; actionPluginId?: string }
-  | { kind: ComposerCompleterDocKind; name: string; itemsField: string }
+export type ComposerCompletionSource = SurfaceFields<'composer.completer'>['source']
 
 export const COMPOSER_COMPLETER_PURPOSES = ['workspace-files'] as const
 export type ComposerCompleterPurpose = (typeof COMPOSER_COMPLETER_PURPOSES)[number]
 
-export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'> {
+export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'>, SurfaceFields<'composer.completer'> {
   label: LocalizedText
   icon?: string
-  trigger: ComposerCompleterTrigger
   priority?: number
-  source: ComposerCompletionSource
-  purpose?: ComposerCompleterPurpose
 }
 
-export interface WorkbenchPanelBadgeSpec {
-  doc: string
-  countField?: string
-  toneField?: string
-  byConversationField?: string
-}
+export interface WorkbenchPanelBadgeSpec extends NonNullable<SurfaceFields<'workbench.panel'>['badge']> {}
 
 export const WORKBENCH_PANEL_BADGE_FIELDS = [
   'doc', 'countField', 'toneField', 'byConversationField',
@@ -259,51 +178,30 @@ export type WorkbenchPanelWidth = (typeof WORKBENCH_PANEL_WIDTHS)[number]
 export const WORKBENCH_PANEL_PURPOSES = ['workspace-changes'] as const
 export type WorkbenchPanelPurpose = (typeof WORKBENCH_PANEL_PURPOSES)[number]
 
-export interface WorkbenchPanelSpec extends UiSpecBase {
+/** visibleFor limits the panel to conversations present in the public document. */
+export interface WorkbenchPanelSpec extends UiSpecBase, SurfaceFields<'workbench.panel'> {
   label: LocalizedText
   icon?: string
   order?: number
-  layout?: WorkbenchPanelLayout
-  preferredWidth?: WorkbenchPanelWidth
-  purpose?: WorkbenchPanelPurpose
-  badge?: WorkbenchPanelBadgeSpec
-  /** Only offer the panel when this conversation has an entry in the public document. */
-  visibleFor?: { doc: string; byConversationField: string }
 }
 
-export interface CommandSpec extends UiSpecBase {
+/**
+ * create offers a global screen command in the mobile New sheet. requiresClient forbids
+ * actionId fallback when the client handler is missing, loading or broken.
+ */
+export interface CommandSpec extends UiSpecBase, SurfaceFields<'commandPalette'> {
   title: LocalizedText
   icon?: string
-  slash?: string
-  acceptsArgs?: boolean
-  argField?: string
   description?: LocalizedText
-  shortcut?: string
-  actionId?: string
-  actionPluginId?: string
   input?: Record<string, unknown>
-  target?: string
-  keywords?: string[]
-  surfaces?: OmniboxSurfaceKind[]
-  screenIds?: string[]
-  /** Offer this global screen navigation command in the mobile New sheet. */
-  create?: true
   /** Short visible label in the mobile New sheet. The command title still names the action. */
   createLabel?: LocalizedText
-  /**
-   * The command is implemented by the plugin client (e.g. a confirmation dialog via `useComposerCommand` /
-   * `usePluginCommand`). Hosts list and route it like any bound command but never fall back to `actionId`
-   * when no local handler is registered; they fail explicitly instead, so a client-gated write action
-   * cannot run unattended while the client is missing, still loading, or broken.
-   */
-  requiresClient?: true
 }
 
-export interface SettingsPanelSpec extends UiSpecBase {
+export interface SettingsPanelSpec extends UiSpecBase, SurfaceFields<'settings.panel'> {
   label: LocalizedText
   order?: number
   description?: LocalizedText
-  keywords?: string[]
 }
 
 export type ConversationTracking = 'open' | 'resolved'
@@ -313,10 +211,8 @@ export interface ConversationTrackingDoc {
   attentionScopes?: Record<number, (DraftScope | null)[]>
 }
 
-export interface PluginSlotContributionSpec extends UiSpecBase {
-  target: string
-  /** OVERVIEW_CARD_META_SLOT only. Names a public ConversationTrackingDoc for overview and sidebar grouping. */
-  trackingDoc?: string
+/** trackingDoc names a public ConversationTrackingDoc for OVERVIEW_CARD_META_SLOT only. */
+export interface PluginSlotContributionSpec extends UiSpecBase, SurfaceFields<'plugin.slot'> {
   client: ClientComponentRef
   order?: number
   priority?: number

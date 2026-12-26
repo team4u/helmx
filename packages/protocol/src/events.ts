@@ -5,6 +5,7 @@ import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
 import { isPlainObject } from './utils.js'
 import type { ConversationLiveDelta } from './live-delta.js'
+import type { EventBody } from './event-schemas.js'
 import type { CoreEventPayloadMap } from './event-payloads.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
 import type { PluginUiContribution } from './ui.js'
@@ -86,45 +87,14 @@ export interface ConversationLiveEvent extends HelmxTransientLiveFrame {
   type: 'conversation.live'
 }
 
-export type ConversationStreamBlockType = 'text' | 'thinking' | 'toolCall'
+export type ConversationStreamEvent = EventBody<'conversationStream'>
+export type ConversationStreamBlockType = Extract<ConversationStreamEvent, { kind: 'delta' }>['blockType']
 
-type StreamBase = { type: 'conversation.stream'; conversationId: number; taskId: number; attempt: number; at: number }
-
-export type ConversationStreamEvent =
-  | (StreamBase & { kind: 'request_start' })
-  | (StreamBase & { kind: 'block_start'; blockType: ConversationStreamBlockType; chars?: number; cjkChars?: number; usageOutput?: number })
-  | (StreamBase & { kind: 'delta'; blockType: ConversationStreamBlockType; chars: number; cjkChars: number; usageOutput?: number })
-  | (StreamBase & { kind: 'block_end'; blockType: ConversationStreamBlockType; usageOutput?: number })
-  | (StreamBase & { kind: 'response_end'; stopReason: string; usageOutput?: number })
-
-export interface ConversationTurnContextSection {
-  readonly id: string
-  readonly chars: number
-  readonly sha256: string
-  readonly tone?: 'warn'
-}
-
-export interface ConversationTurnContextEvent {
-  readonly type: 'conversation.turn_context'
-  readonly conversationId: number
-  readonly taskId: number
-  readonly attempt: number
-  readonly model: string
-  readonly at: number
-  readonly baseSystemChars: number
-  readonly baseSystemSha256: string
+type TurnContext = EventBody<'conversationTurnContext'>
+export interface ConversationTurnContextSection extends Readonly<TurnContext['sections'][number]> {}
+export interface ConversationTurnContextEvent extends Readonly<Omit<TurnContext, 'sections' | 'toolNames'>> {
   readonly sections: ReadonlyArray<ConversationTurnContextSection>
-  readonly sectionsChars: number
-  readonly sectionsSha256: string
-  readonly toolCount: number
   readonly toolNames: ReadonlyArray<string>
-  readonly toolsChars: number
-  readonly toolsSha256: string
-  readonly prefixSha256: string
-  readonly historyMessageCount: number
-  readonly historyChars: number
-  readonly historyEstimatedTokens: number
-  readonly totalEstimatedTokens: number
 }
 
 export interface AskUpsertEvent extends CoreEvent<'ask.upsert'> {}

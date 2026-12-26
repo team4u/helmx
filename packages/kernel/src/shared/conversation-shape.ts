@@ -9,18 +9,13 @@ import {
   formatValidationIssues,
   s,
   type CompiledSchemaValidator,
-  type JsonSchema,
 } from '@helmx/protocol'
 
-const SUMMARY_SCHEMA = CONVERSATION_DTO_SCHEMAS.summary as unknown as JsonSchema & { properties: Record<string, JsonSchema> }
+const SUMMARY_SCHEMA = CONVERSATION_DTO_SCHEMAS.summary
 const HOOK_SUMMARY = compileValidator({ ...SUMMARY_SCHEMA, properties: { ...SUMMARY_SCHEMA.properties, title: s.string({ minLength: 1 }) } })
 const INPUT_CHECKER = compileValidator(CONVERSATION_DTO_SCHEMAS.input)
 const REF_CHECKER = compileValidator(CONVERSATION_DTO_SCHEMAS.contextReference)
-const REFS_CHECKER = compileValidator({
-  type: 'array',
-  items: CONVERSATION_DTO_SCHEMAS.contextReference as unknown as JsonSchema,
-  maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT,
-})
+const REFS_CHECKER = compileValidator(s.array(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT }))
 
 const violationOf = (checker: CompiledSchemaValidator, value: unknown): string | null => {
   if (checker.check(value)) return null

@@ -1,4 +1,5 @@
 /** Compute node and remote execution environment RPC protocol (Hub <-> BYOM node, WS + birpc). */
+import type { RequestBody } from './request-schemas.js'
 import type { EnvWatchOpen, EnvWatchHandle, EnvWatchEvent } from './env-watch.js'
 import type { NodeConnectGuide } from './node-connect.js'
 import type { TargetPlatform } from './target-path.js'
@@ -121,11 +122,7 @@ export interface NodeUpgradeCheckResult {
   blocked?: NodeBlockedRelease
 }
 
-export interface NodeUpgradeInput {
-  targetVersion?: string
-  registryUrl?: string
-  force?: boolean
-}
+export interface NodeUpgradeInput extends RequestBody<'nodeUpgrade'> {}
 
 export interface NodeUpgradeRpcInput extends NodeUpgradeInput {
   attemptId?: string
