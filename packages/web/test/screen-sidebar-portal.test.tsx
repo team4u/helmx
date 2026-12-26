@@ -1,69 +1,30 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { clickAndFlush } from './helpers/shell-interactions.js'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
-import type { PluginUiContribution } from '@helmx/protocol'
-import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
-import { stubFetch } from './helpers/fetch-stub.js'
+import type { PluginUiContribution, ScreenSpec } from '@helmx/protocol'
+import { screenNavPair } from './helpers/shell-catalog.js'
+import { actClick, ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
 import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
-import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
 const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger, Screen, useScreenSidebarHosted } = await import('@helmx/ui')
 const { flushSync } = await import('react-dom')
-const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { setupScreenSuite, updateScreen } = await import('./helpers/screen-harness.js')
 const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
 const { useLocationTargets, useSidebarCollapsed } = await import('../src/lib/store-context.js')
 
-let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | undefined
-let restoreFetch: (() => void) | undefined
-
-async function mount(element: React.ReactElement): Promise<HTMLElement> {
-  mounted?.unmount()
-  mounted = await mountDomRoot(element)
-  await flushMacrotask(0)
-  return mounted.host
-}
-
-function seedScreens(entries: Array<[string, Record<string, unknown>, string]>): void {
-  const hashByPlugin: Record<string, string> = {}
-  for (const [pluginId, mod, hash] of entries) {
-    seedPluginClientModule(pluginId, 'index.tsx', mod, hash)
-    hashByPlugin[pluginId] = hash
-  }
-  restoreFetch?.()
-  restoreFetch = stubFetch(async (input) => {
-    const url = String(input)
-    for (const [pluginId, hash] of Object.entries(hashByPlugin)) {
-      if (url.includes(`/api/plugins/${encodeURIComponent(pluginId)}/client.mjs`)) {
-        return new Response('', { status: 200, headers: { 'x-helmx-client-hash': hash } })
-      }
-    }
-    return new Response('{}', { status: 200 })
-  })
-}
-
 function makeScreenPair(
   pluginId: string, screenId: string, navId: string,
   label: { en: string; 'zh-CN': string }, icon: string, exportName: string,
-  opts: { order?: number; quickEntry?: boolean; workspaceTabs?: Record<string, unknown> } = {},
-): PluginUiContribution[] {
-  return [
-    {
-      pluginId, surface: 'screen',
-      spec: { id: screenId, label, icon, client: { module: 'index.tsx', export: exportName }, ...(opts.workspaceTabs ? { workspaceTabs: opts.workspaceTabs } : {}) },
-    },
-    {
-      pluginId, surface: 'sidebar.item',
-      spec: { id: navId, label, icon, target: `screen:${pluginId}/${screenId}`, ...(opts.order !== undefined ? { order: opts.order } : {}), ...(opts.quickEntry ? { quickEntry: true } : {}) },
-    },
-  ]
+  { workspaceTabs, ...nav }: { order?: number; quickEntry?: boolean; workspaceTabs?: ScreenSpec['workspaceTabs'] } = {},
+) {
+  const client = { module: 'index.tsx', export: exportName }
+  return screenNavPair(pluginId, screenId, navId, label, { icon, client, ...(workspaceTabs && { workspaceTabs }) }, nav)
 }
 
 const UI_CONTRIBUTIONS: PluginUiContribution[] = [
@@ -130,11 +91,10 @@ function MobileDrawerHarness({ onCloseCb, onNavigateCloseCb, useFlushSync = fals
   )
 }
 
-const makeStore = (overrides: TestStoreOverrides) => {
-  const s = makeTestStore({ localePreference: 'en', uiContributions: UI_CONTRIBUTIONS, ...overrides })
-  activeStore = s
-  return s
-}
+const { seedScreens, mountScreen } = setupScreenSuite()
+const makeStore = (overrides: TestStoreOverrides) => makeTestStore({
+  localePreference: 'en', uiContributions: UI_CONTRIBUTIONS, ...overrides,
+})
 
 const labels = (root: ParentNode, sel: string) =>
   [...root.querySelectorAll<HTMLButtonElement>(sel)].map((b) => b.textContent ?? '')
@@ -148,18 +108,6 @@ const tapElement = async (el: HTMLElement): Promise<void> => {
 }
 
 describe('screen-sidebar-portal', () => {
-  beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })
-
-  afterEach(() => {
-    mounted?.unmount()
-    mounted = undefined
-    activeStore?.dispose()
-    activeStore = undefined
-    document.body.innerHTML = ''
-    restoreFetch?.()
-    restoreFetch = undefined
-    resetPluginClientCache()
-  })
 
   test('primary non-quickEntry <Screen sidebar> portals into Sidebar with data-plugin-id and supports escape-hatch toggles without losing state', async () => {
     let sidebarMountCount = 0
@@ -191,7 +139,7 @@ describe('screen-sidebar-portal', () => {
     ])
 
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' } })
-    const host = await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    const host = await mountScreen(store, <TestShellStage />)
     const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar')!
     const pluginSlot = sidebar.querySelector<HTMLElement>('.sidebar-plugin-slot')!
 
@@ -226,31 +174,26 @@ describe('screen-sidebar-portal', () => {
     assert.ok(!pluginSlot.hidden && sidebar.querySelector('.sidebar-group') === null)
 
     const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
-    await actClick(quickBtn)
-    await flushMacrotask(0)
+    await clickAndFlush(quickBtn)
     assert.ok(!pluginSlot.hidden && pluginSlot.querySelector('.notes-sidebar-body') !== null && quickBtn.classList.contains('rail-btn-active') && !viewsRailBtn.classList.contains('rail-btn-active'))
 
-    await act(async () => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
     await act(async () => store.actions.setLocalePreference('zh-CN'))
     assert.equal(sidebar.querySelector<HTMLButtonElement>('.sidebar-back-to-views-btn')?.getAttribute('aria-label'), '返回视图列表')
 
-    await act(async () => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:plain', screenId: 'board' }))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:plain', screenId: 'board' }))
     assert.ok(pluginSlot.hidden && pluginSlot.childElementCount === 0 && sidebar.querySelector('.sidebar-group') !== null && sidebar.querySelector('.sidebar-back-to-views-btn') === null)
 
-    await act(async () => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
     assert.ok(!pluginSlot.hidden && pluginSlot.querySelector('.helmx-screen-sidebar-portal[data-plugin-id="ext:tree"]') !== null)
 
     const disabledStore = makeStore({
       primaryTarget: { kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' },
       uiContributions: UI_CONTRIBUTIONS.filter((c) => c.pluginId !== 'ext:tree'),
     })
-    const host2 = await mount(<HostStoreProviders value={disabledStore}><TestShellStage /></HostStoreProviders>)
+    const host2 = await mountScreen(disabledStore, <TestShellStage />)
     const disabledSlot = host2.querySelector<HTMLElement>('.helmx-sidebar .sidebar-plugin-slot')!
     assert.ok(disabledSlot.hidden && disabledSlot.childElementCount === 0 && host2.querySelector('.sidebar-back-to-views-btn') === null)
-    store.dispose()
   })
 
   test('quickEntry <Screen sidebar> has mutually exclusive Rail highlight, preserves sp.* params, and exits to Views on Views click', async () => {
@@ -260,7 +203,7 @@ describe('screen-sidebar-portal', () => {
     ])
     const notesTarget = { kind: 'screen' as const, pluginId: 'ext:notes', screenId: 'library', params: { folder: 'inbox', path: 'inbox/welcome.md' } }
     const store = makeStore({ primaryTarget: notesTarget })
-    const host = await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    const host = await mountScreen(store, <TestShellStage />)
     const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar')!
     const pluginSlot = sidebar.querySelector<HTMLElement>('.sidebar-plugin-slot')!
     const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
@@ -275,16 +218,14 @@ describe('screen-sidebar-portal', () => {
     assert.deepEqual(store.getPrimaryTarget(), notesTarget)
 
     await act(async () => store.actions.pinWorkspaceTab('screen:ext:notes/library'))
-    await actClick(viewsRailBtn)
-    await flushMacrotask(0)
+    await clickAndFlush(viewsRailBtn)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:plain', screenId: 'board' })
     assert.ok(pluginSlot.hidden && sidebar.querySelector('.sidebar-group') !== null)
     assert.ok(!labels(sidebar, '.sidebar-views-unpinned .nav-item-main').some((l) => l.includes('Notes')))
     assert.ok(viewsRailBtn.classList.contains('rail-btn-active') && viewsRailBtn.getAttribute('aria-current') === 'page')
     assert.ok(!quickBtn.classList.contains('rail-btn-active') && quickBtn.getAttribute('aria-current') === null)
 
-    await actClick(quickBtn)
-    await flushMacrotask(0)
+    await clickAndFlush(quickBtn)
     assert.deepEqual(store.getPrimaryTarget(), notesTarget)
     assert.ok(!pluginSlot.hidden && quickBtn.classList.contains('rail-btn-active') && !viewsRailBtn.classList.contains('rail-btn-active'))
   })
@@ -293,7 +234,7 @@ describe('screen-sidebar-portal', () => {
     const canvasUi = makeScreenPair('ext:canvas', 'board', 'canvas-nav', { en: 'Canvas', 'zh-CN': '画板' }, 'pen-tool', 'CanvasScreen', { quickEntry: true })
     seedScreens([['ext:canvas', { CanvasScreen: () => <Screen title="Canvas"><div data-testid="canvas-stage">Canvas body</div></Screen> }, 'canvas-hash']])
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:canvas', screenId: 'board' }, uiContributions: canvasUi })
-    const host = await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    const host = await mountScreen(store, <TestShellStage />)
     const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar')!
     assert.ok(sidebar.querySelector('.rail-quick-btn')?.classList.contains('rail-btn-active'))
     assert.ok(!sidebar.querySelector('button[aria-label="Views space"]')?.classList.contains('rail-btn-active'))
@@ -307,7 +248,7 @@ describe('screen-sidebar-portal', () => {
       ['ext:plain', { PlainScreen: PlainScreenComp }, 'plain-col-hash'],
     ])
     const store = makeStore({ sidebarCollapsed: true, primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    const host = await mountScreen(store, <TestShellStage />)
     const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar')!
     const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
     const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
@@ -318,18 +259,15 @@ describe('screen-sidebar-portal', () => {
     assert.equal(store.getNavSlice().sidebarCollapsed, false)
 
     await act(async () => store.actions.setSidebarCollapsed(true))
-    await actClick(viewsRailBtn)
-    await flushMacrotask(0)
+    await clickAndFlush(viewsRailBtn)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:plain', screenId: 'board' })
 
-    await act(async () => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' }))
     await act(async () => store.actions.setSidebarCollapsed(true))
     await actClick(viewsRailBtn)
     assert.ok(!store.getNavSlice().sidebarCollapsed && sidebar.querySelector('.sidebar-group') !== null)
 
-    await act(async () => store.actions.openTarget({ kind: 'profiles' }))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.openTarget({ kind: 'profiles' }))
     await act(async () => store.actions.setSidebarCollapsed(true))
     await actClick(settingsRailBtn)
     assert.equal(store.getNavSlice().sidebarCollapsed, false)
@@ -357,7 +295,7 @@ describe('screen-sidebar-portal', () => {
       rightTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
       conversations: [makeConversation({ id: 1, title: 'Daily Chat', createdAt: 1000, updatedAt: 1000 })],
     })
-    let host = await mount(<HostStoreProviders value={convStore}><TestShellStage showSplitNotes /></HostStoreProviders>)
+    let host = await mountScreen(convStore, <TestShellStage showSplitNotes />)
     const sidebarA = host.querySelector<HTMLElement>('.helmx-sidebar')!
     const slotA = sidebarA.querySelector<HTMLElement>('.sidebar-plugin-slot')!
     assert.ok(slotA.hidden && slotA.childElementCount === 0)
@@ -369,8 +307,7 @@ describe('screen-sidebar-portal', () => {
     const quickRailBtn = sidebarA.querySelector<HTMLButtonElement>('.rail-quick-btn')!
     assert.ok(!quickRailBtn.classList.contains('rail-btn-active') && quickRailBtn.getAttribute('aria-current') === null)
 
-    await act(async () => convStore.actions.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
-    await flushMacrotask(0)
+    await updateScreen(() => convStore.actions.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
     const slotB = host.querySelector<HTMLElement>('.helmx-sidebar .sidebar-plugin-slot')!
     assert.ok(!slotB.hidden && slotB.querySelectorAll('.helmx-screen-sidebar-portal').length === 1)
     assert.ok(slotB.querySelector('[data-tree-origin="primary"]') !== null && slotB.querySelector('[data-tree-origin="split"]') === null)
@@ -378,7 +315,7 @@ describe('screen-sidebar-portal', () => {
     assert.equal(host.querySelector('[data-pane="primary"] [data-pane-hosted]')?.getAttribute('data-pane-hosted'), 'true')
     assert.equal(host.querySelector('[data-pane="split"] [data-pane-hosted]')?.getAttribute('data-pane-hosted'), 'false')
 
-    host = await mount(<HostStoreProviders value={convStore}><TestShellStage showSplitNotes={false} /></HostStoreProviders>)
+    host = await mountScreen(convStore, <TestShellStage showSplitNotes={false} />)
     const slotAfter = host.querySelector<HTMLElement>('.helmx-sidebar .sidebar-plugin-slot')!
     assert.ok(!slotAfter.hidden && slotAfter.querySelector('[data-tree-origin="primary"]') !== null)
   })
@@ -409,7 +346,7 @@ describe('screen-sidebar-portal', () => {
     }, 'notes-mobile-hash']])
 
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} /></HostStoreProviders>)
+    const host = await mountScreen(store, <MobileDrawerHarness onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />)
     const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
     const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
 
@@ -458,7 +395,7 @@ describe('screen-sidebar-portal', () => {
     }, 'notes-mobile-flush-hash']])
 
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness useFlushSync onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} /></HostStoreProviders>)
+    const host = await mountScreen(store, <MobileDrawerHarness useFlushSync onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />)
     const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
 
     await actClick(slot().querySelector<HTMLElement>('.tree-note-label')!)
@@ -490,10 +427,8 @@ describe('screen-sidebar-portal', () => {
     }, 'notes-pointer-hash']])
 
     const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' } })
-    const host = await mount(
-      <HostStoreProviders value={store}>
-        <MobileDrawerHarness onCloseCb={() => { onCloseCount += 1 }} onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />
-      </HostStoreProviders>,
+    const host = await mountScreen(store,
+      <MobileDrawerHarness onCloseCb={() => { onCloseCount += 1 }} onNavigateCloseCb={() => { navCloseCount += 1; order.push('drawer-close') }} />,
     )
     const slot = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
     const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
@@ -516,8 +451,7 @@ describe('screen-sidebar-portal', () => {
     assert.deepEqual([leafClicks, navCloseCount, onCloseCount, state()], [1, 1, 0, 'closed'])
     assert.deepEqual(order, ['leaf-click', 'drawer-close'])
 
-    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    await flushMacrotask(0)
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
     assert.equal(state(), 'open')
     await tapElement(host.querySelector<HTMLElement>('.helmx-main-stage')!)
     assert.deepEqual([onCloseCount, state()], [1, 'closed'])
@@ -534,27 +468,22 @@ describe('screen-sidebar-portal', () => {
     ])
     const store = makeStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, uiContributions: mobileQuickUi })
     let navCloseCount = 0
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness onNavigateCloseCb={() => { navCloseCount += 1 }} /></HostStoreProviders>)
+    const host = await mountScreen(store, <MobileDrawerHarness onNavigateCloseCb={() => { navCloseCount += 1 }} />)
     const getSidebar = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
     const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
 
-    await actClick(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!)
-    await flushMacrotask(0)
+    await clickAndFlush(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace' })
     assert.deepEqual([navCloseCount, state()], [0, 'open'])
     assert.ok(getSidebar().querySelector('.multi-sidebar-list') !== null)
 
-    await act(async () => { store.actions.openTarget({ kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace', params: { id: 't-1' } }) })
-    await flushMacrotask(0)
-    await actClick(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!)
-    await flushMacrotask(0)
+    await updateScreen(() => { store.actions.openTarget({ kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace', params: { id: 't-1' } }) })
+    await clickAndFlush(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:multi', screenId: 'workspace' })
     assert.deepEqual([navCloseCount, state()], [1, 'closed'])
 
-    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    await flushMacrotask(0)
-    await actClick(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Single Panel"]')!)
-    await flushMacrotask(0)
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
+    await clickAndFlush(getSidebar().querySelector<HTMLButtonElement>('button[aria-label="Single Panel"]')!)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:single', screenId: 'panel' })
     assert.deepEqual([navCloseCount, state()], [2, 'closed'])
   })
@@ -570,7 +499,7 @@ describe('screen-sidebar-portal', () => {
     ])
     const wfTarget = { kind: 'screen', pluginId: 'ext:workflow', screenId: 'library' } as const
     const store = makeStore({ primaryTarget: wfTarget, uiContributions: mobileFallbackUi })
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness /></HostStoreProviders>)
+    const host = await mountScreen(store, <MobileDrawerHarness />)
     await flushMacrotask(0)
     const getSidebar = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
     const state = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
@@ -584,18 +513,15 @@ describe('screen-sidebar-portal', () => {
     const railCurrent = [...sidebar.querySelectorAll<HTMLButtonElement>('.activity-rail [aria-current="page"]')]
     assert.ok(railCurrent.length === 1 && railCurrent[0]!.getAttribute('aria-label') === 'Workflow Library')
 
-    await actClick(sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!)
-    await flushMacrotask(0)
+    await clickAndFlush(sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!)
     assert.deepEqual(store.getPrimaryTarget(), wfTarget)
     const railAfter = [...sidebar.querySelectorAll<HTMLButtonElement>('.activity-rail [aria-current="page"]')]
     assert.ok(railAfter.length === 1 && railAfter[0]!.getAttribute('aria-label') === 'Views space')
 
-    await actClick(sidebar.querySelector<HTMLButtonElement>('.mobile-sidebar-close')!)
-    await flushMacrotask(0)
+    await clickAndFlush(sidebar.querySelector<HTMLButtonElement>('.mobile-sidebar-close')!)
     assert.equal(state(), 'closed')
     assert.deepEqual(store.getPrimaryTarget(), wfTarget)
-    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
-    await flushMacrotask(0)
+    await clickAndFlush(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
     const reopened = getSidebar()
     assert.equal(reopened.querySelector<HTMLButtonElement>('.activity-rail [aria-current="page"]')?.getAttribute('aria-label'), 'Workflow Library')
 
@@ -605,8 +531,7 @@ describe('screen-sidebar-portal', () => {
     assert.ok(reopened.querySelector('[data-testid="sidebar-views-manager"]') === null && reopened.querySelector('.sidebar-views-unpinned') !== null)
     assert.deepEqual(store.getPrimaryTarget(), wfTarget)
 
-    await actClick([...reopened.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')].find((b) => b.textContent?.includes('Triggers'))!)
-    await flushMacrotask(0)
+    await clickAndFlush([...reopened.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')].find((b) => b.textContent?.includes('Triggers'))!)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:triggers', screenId: 'triggers' })
     assert.equal(state(), 'closed')
   })
@@ -616,7 +541,7 @@ describe('screen-sidebar-portal', () => {
     seedScreens([['ext:workflow', { WorkflowScreen: () => <Screen title="Workflow Library"><div data-testid="wf-stage">Workflows</div></Screen> }, 'wf-all-pinned-hash']])
     const wfTarget = { kind: 'screen', pluginId: 'ext:workflow', screenId: 'library' } as const
     const store = makeStore({ primaryTarget: wfTarget, uiContributions: allPinnedUi })
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness /></HostStoreProviders>)
+    const host = await mountScreen(store, <MobileDrawerHarness />)
     await flushMacrotask(0)
 
     const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
@@ -629,36 +554,39 @@ describe('screen-sidebar-portal', () => {
     assert.deepEqual(store.getPrimaryTarget(), wfTarget)
   })
 
+  function terminalStore(mobile: boolean, onRename?: () => void) {
+    const prefix = mobile ? 'plugin' : 'desktop'
+    function TerminalScreen() {
+      const [open, setOpen] = useState(!mobile)
+      const menu = (
+        <DropdownMenu open={open} onOpenChange={setOpen}>
+          <DropdownMenuTrigger asChild>
+            <button type="button" data-testid={`${prefix}-sidebar-menu-trigger`} data-sidebar-nav-close={mobile ? 'false' : undefined}>Actions</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent data-testid={`${prefix}-sidebar-menu-content`} align="end">
+              <DropdownMenuItem data-testid={mobile ? 'plugin-sidebar-menu-rename' : undefined} onSelect={onRename}>Rename</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenu>
+      )
+      const sidebar = mobile ? <div data-testid="plugin-sidebar-menu-host">{menu}</div> : menu
+      return <Screen title="Terminal" sidebarTitle="Terminal" sidebar={sidebar}>
+        <div data-testid={mobile ? 'term-stage' : undefined}>Terminal</div>
+      </Screen>
+    }
+    seedScreens([['ext:terminal', { TerminalScreen }, mobile ? 'terminal-mobile-menu-hash' : 'terminal-desktop-menu-hash']])
+    return makeStore({
+      primaryTarget: { kind: 'screen', pluginId: 'ext:terminal', screenId: 'workspace' },
+      uiContributions: makeScreenPair('ext:terminal', 'workspace', 'term-nav', { en: 'Terminal', 'zh-CN': '终端' }, 'terminal', 'TerminalScreen'),
+    })
+  }
+
   test('mobile drawer propagates OverlayLayerContext across plugin sidebar portal so dropdown menus stack above the drawer and stay selectable', async () => {
     let selectedAction: string | null = null
     let drawerClosed = 0
-    seedScreens([['ext:terminal', {
-      TerminalScreen: () => {
-        const [menuOpen, setMenuOpen] = useState(false)
-        return (
-          <Screen title="Terminal" sidebarTitle="Terminal" sidebar={
-            <div data-testid="plugin-sidebar-menu-host">
-              <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-                <DropdownMenuTrigger asChild>
-                  <button type="button" data-testid="plugin-sidebar-menu-trigger" data-sidebar-nav-close="false">Actions</button>
-                </DropdownMenuTrigger>
-                <DropdownMenuPortal>
-                  <DropdownMenuContent data-testid="plugin-sidebar-menu-content" align="end">
-                    <DropdownMenuItem data-testid="plugin-sidebar-menu-rename" onSelect={() => { selectedAction = 'rename' }}>Rename</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenuPortal>
-              </DropdownMenu>
-            </div>
-          }>
-            <div data-testid="term-stage">Terminal</div>
-          </Screen>
-        )
-      },
-    }, 'terminal-mobile-menu-hash']])
-
-    const terminalUi = makeScreenPair('ext:terminal', 'workspace', 'term-nav', { en: 'Terminal', 'zh-CN': '终端' }, 'terminal', 'TerminalScreen')
-    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:terminal', screenId: 'workspace' }, uiContributions: terminalUi })
-    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness onCloseCb={() => { drawerClosed += 1 }} onNavigateCloseCb={() => { drawerClosed += 1 }} /></HostStoreProviders>)
+    const store = terminalStore(true, () => { selectedAction = 'rename' })
+    const host = await mountScreen(store, <MobileDrawerHarness onCloseCb={() => { drawerClosed += 1 }} onNavigateCloseCb={() => { drawerClosed += 1 }} />)
     await flushMacrotask(0)
 
     const drawer = host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
@@ -678,39 +606,15 @@ describe('screen-sidebar-portal', () => {
     assert.ok(Number.isFinite(menuZ) && menuZ > drawerZ, `expected dropdown z-index (${content.style.zIndex}) > drawer z-index (${drawer.style.zIndex})`)
 
     const renameItem = document.querySelector<HTMLElement>('[data-testid="plugin-sidebar-menu-rename"]')!
-    await actClick(renameItem)
-    await flushMacrotask(0)
+    await clickAndFlush(renameItem)
     assert.equal(selectedAction, 'rename')
     assert.equal(drawerClosed, 0)
     assert.equal(host.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
   })
 
   test('desktop sidebar slot resets OverlayLayerContext to null for portalled plugin sidebars', async () => {
-    seedScreens([['ext:terminal', {
-      TerminalScreen: () => {
-        const [menuOpen, setMenuOpen] = useState(true)
-        return (
-          <Screen title="Terminal" sidebarTitle="Terminal" sidebar={
-            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <button type="button" data-testid="desktop-sidebar-menu-trigger">Actions</button>
-              </DropdownMenuTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuContent data-testid="desktop-sidebar-menu-content" align="end">
-                  <DropdownMenuItem>Rename</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenu>
-          }>
-            <div>Terminal</div>
-          </Screen>
-        )
-      },
-    }, 'terminal-desktop-menu-hash']])
-
-    const terminalUi = makeScreenPair('ext:terminal', 'workspace', 'term-nav', { en: 'Terminal', 'zh-CN': '终端' }, 'terminal', 'TerminalScreen')
-    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:terminal', screenId: 'workspace' }, uiContributions: terminalUi })
-    await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    const store = terminalStore(false)
+    await mountScreen(store, <TestShellStage />)
     await flushMacrotask(0)
 
     const content = document.querySelector<HTMLElement>('[data-testid="desktop-sidebar-menu-content"]')

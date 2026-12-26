@@ -1,11 +1,10 @@
 /**
  * Maintenance commands: `upgrade`, `doctor`, and `service` (`install` | `uninstall` | `status`).
  */
-import { logPathOf, readPidRecord, UsageError, type NodeCliIo } from '../cli-context.js';
+import { readLinuxUnitState, isLinuxUnitCrashed, readLinuxServiceLogs, readLogTailBounded, type LinuxUnitState } from '@helmx/env-io';
+import { logPathOf, readPidRecord, UsageError, type NodeCliIo, type ServiceStartContext } from '../cli-context.js';
 import {
-  controlRequest,
-  CONTROL_TIMEOUT_MS,
-  CONTROL_UPGRADE_TIMEOUT_MS,
+  requestTrackedDaemon,
   READY_TIMEOUT_MS,
   validateUpgradeResult,
   type DaemonReadyState,
@@ -45,7 +44,7 @@ export async function upgradeCommand({ io, parsed, dataDir, emit }: CommandConte
     ...(registryUrl !== undefined ? { registryUrl } : {}),
     ...(parsed.flags.get('force') === true ? { force: true } : {}),
   };
-  const response = await controlRequest(record.endpoint, { type: 'upgrade', instanceId: record.instanceId, input }, CONTROL_UPGRADE_TIMEOUT_MS, { pid: record.pid, instanceId: record.instanceId });
+  const response = await requestTrackedDaemon(record, 'upgrade', input);
   if (response === null) {
     throw new Error(`upgrade request failed: control channel unreachable or invalid response (endpoint ${record.endpoint}; daemon may have yielded during upgrade; check helmx-node status before retrying)`);
   }
@@ -104,7 +103,7 @@ async function defaultProbeRegistration(
   }
 }
 
-function formatUnitStateSummary(state: import('../daemon/service.js').LinuxUnitState | null): string {
+function formatUnitStateSummary(state: LinuxUnitState | null): string {
   if (state === null) return 'unavailable';
   const extras = [
     ...(state.result !== '' && state.result !== 'success' ? [`result=${state.result}`] : []),
@@ -119,17 +118,9 @@ async function stopIfPresent(io: NodeCliIo, dataDir: string): Promise<{ stoppedP
   return stopped.outcome === 'stopped' ? { stoppedPreviousPid: stopped.pid } : { cleanedStalePid: stopped.pid };
 }
 
-async function verifyNodeServiceStarted(params: {
-  io: NodeCliIo;
-  dataDir: string;
-  exec: import('../daemon/service.js').ServiceExec;
-  desc: import('../daemon/service.js').ServiceSpec;
-  profile: import('../daemon/service.js').OsServiceProfile;
-  previousInstanceId?: string;
-}): Promise<{ pid: number; state: DaemonReadyState }> {
-  const { io, dataDir, exec, desc, profile, previousInstanceId } = params;
-  const { readLinuxUnitState, isLinuxUnitCrashed, readLinuxServiceLogs } = await import('../daemon/service.js');
-  const { readLogTailBounded } = await import('@helmx/env-io');
+async function verifyNodeServiceStarted(
+  io: NodeCliIo, dataDir: string, { exec, desc, profile, previousInstanceId }: ServiceStartContext,
+): Promise<{ pid: number; state: DaemonReadyState }> {
   const timeoutMs = io.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
 
@@ -159,7 +150,7 @@ async function verifyNodeServiceStarted(params: {
     await throwIfLinuxCrashed('failed immediately after startup');
     const record = await readPidRecord(dataDir).catch(() => null);
     if (record !== null && record.instanceId !== previousInstanceId) {
-      const status = await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, CONTROL_TIMEOUT_MS, { pid: record.pid, instanceId: record.instanceId }).catch(() => null);
+      const status = await requestTrackedDaemon(record, 'status').catch(() => null);
       if (status?.ok === true) {
         await throwIfLinuxCrashed('crashed right after reporting ready');
         return { pid: record.pid, state: status.state === 'registered' ? 'registered' : 'starting' };
@@ -183,7 +174,7 @@ export async function serviceCommand({ io, parsed, dataDir, emit }: CommandConte
   void _ignoredHub;
 
   if (action === 'install') {
-    const { assertValidHubUrl, bindIdentityFromJoinToken, readNodeIdentity, updateNodeIdentityHubUrl, validateJoinTokenBind } = await import('../daemon/index.js');
+    const { assertValidHubUrl, bindIdentityFromJoinToken, readNodeIdentity, updateNodeIdentityHubUrl, validateJoinTokenBind } = await import('../daemon/identity.js');
     const token = flagString(parsed, 'token');
     const explicitHub = flagString(parsed, 'hub') || undefined;
     const envHub = io.env?.['HELMX_HUB_URL'] || undefined;
@@ -237,15 +228,12 @@ export async function serviceCommand({ io, parsed, dataDir, emit }: CommandConte
       },
       afterStart: async (afterCtx) => {
         await serviceOpts.afterStart?.(afterCtx);
-        if (io.verifyServiceStarted !== undefined) {
-          const v = await io.verifyServiceStarted({ ...afterCtx, ...(previousInstanceId !== undefined ? { previousInstanceId } : {}) });
-          if (v?.pid !== undefined) startedPid = v.pid;
-          if (v?.state !== undefined) startedState = v.state;
-          return;
-        }
-        const v = await verifyNodeServiceStarted({ io, dataDir, exec: afterCtx.exec, desc: afterCtx.desc, profile: afterCtx.profile, ...(previousInstanceId !== undefined ? { previousInstanceId } : {}) });
-        startedPid = v.pid;
-        startedState = v.state;
+        const context = { ...afterCtx, ...(previousInstanceId !== undefined ? { previousInstanceId } : {}) };
+        const verified = io.verifyServiceStarted
+          ? await io.verifyServiceStarted(context)
+          : await verifyNodeServiceStarted(io, dataDir, context);
+        startedPid = verified?.pid;
+        startedState = verified?.state;
       },
     });
 

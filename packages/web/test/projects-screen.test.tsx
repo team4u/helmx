@@ -1,44 +1,52 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
-import { beforeAll, beforeEach, onTestFinished, test } from 'vitest'
-import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
+import { ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { resolveTargetString } from '../src/lib/types.js'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
 import { deferred, makeAsk, makeConversation, makePlugin } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
-let Picker: ComponentType<Record<string, unknown>>
 let Panel: ComponentType<WorkbenchPanelProps>
 const collaborationId = 'builtin:collaboration'
-type Slot = ComponentType<Record<string, unknown>>
-const collaborationSlots = new Map<string, Slot>()
+const memoryId = 'builtin:memory'
+const slot = (pluginId: string, id: string, target: string, module: string, component: string) => ({
+  pluginId, surface: 'plugin.slot' as const, spec: { id, target, client: { module, export: component } },
+})
+const slots = [
+  slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
+  slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
+  slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
+  slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'DispatchHistory'),
+  slot(collaborationId, 'results', 'builtin:collaboration/results', 'results.tsx', 'RecentResults'),
+]
+const registry = (enabled: boolean) => ({
+  plugins: [note.provider, collaborationId, memoryId].map(id => makePlugin({
+    id, enabled: id !== note.provider || enabled,
+    clientHashes: Object.fromEntries(slots.filter(s => s.pluginId === id).map(s => [s.spec.client.module, 'seeded'])),
+  })),
+  uiContributions: slots.filter(s => enabled || s.pluginId !== note.provider),
+})
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
-  const client = await importCompiledPluginClient(pluginId, root)
+  const client = await importBuiltinClientModule(pluginId)
   Screen = client.ProjectsScreen as typeof Screen
-  Picker = (await importBuiltinClientModule('builtin:notes', 'notes-picker.tsx')).NotesPicker as typeof Picker
   Panel = client.ProjectsPanel as typeof Panel
-  const collaboration = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  for (const [name, module, component] of [
-    ['tracking', 'tracking.tsx', 'TrackingActions'], ['requests', 'history.tsx', 'DispatchHistory'], ['results', 'results.tsx', 'RecentResults'],
-  ] as const) {
-    const client = await importCompiledPluginClient(collaborationId, collaboration, module)
-    collaborationSlots.set(`${collaborationId}/${name}`, client[component] as Slot)
+  for (const { pluginId: owner, spec: { client: { module } } } of slots) {
+    if (owner !== memoryId) seedPluginClientModule(owner, module, await importBuiltinClientModule(owner, module))
   }
 })
+afterAll(resetPluginClientCache)
 beforeEach(() => resetHappyDom())
 function Page() {
   return <Screen pluginId={pluginId} screenId="projects" {...useScreenParams()!} />
@@ -101,19 +109,29 @@ const initialItems: ProjectActivityItem[] = [
 ]
 const basicItems = initialItems.filter(({ conversation }) => [1, 2, 4].includes(conversation.id))
 const noMain = { ...project, mainConversationId: undefined }
-function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
+function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory?: Record<string, unknown>) {
+  seedPluginClientModule(memoryId, 'index.tsx', memory ?? {
+    ProjectMemorySection: ({ projectId }: { projectId: string }) => <div>Memory for {projectId}</div>,
+  })
   let directory: ProjectDirectory = {
     revision: 1, groups: [{ id: 'alpha', label: 'Alpha', mainConversationId: initial.mainConversationId }, { id: 'other', label: 'Other' }],
     byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' },
   }
   const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
   let libraryVaults = vaults
-  let sources = { vaults: vaults.slice(1) }
-  let hostNodes = nodes
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
   const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
-    plugins: [makePlugin({ id: 'builtin:notes' }), makePlugin({ id: collaborationId })], onAction: (_id, action, args) => {
+    ...registry(true),
+    nodes: [...nodes], profiles: [...profiles], pendingAsks: [makeAsk({ conversationId: 9, title: 'Approval required' })],
+    docs: { directory }, pluginDocs: { 'builtin:notes/sources': { vaults: vaults.slice(1) }, [`${collaborationId}/revision`]: { revision: 1 } },
+    onAction: (_id, action, args) => {
+      if (_id === memoryId) {
+        if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
+        if (action === 'dream_status') return { ...detail, config: { enabled: true, hour: 8, timezone: 'UTC' }, globalEnabled: true,
+          running: [], projects: [{ ...detail, autoEnabled: true, candidateCount: 2 }] }
+        throw new Error(`Unexpected memory action ${action}`)
+      }
       if (action === state.failure) throw new Error('project_conflict')
       if (_id === note.provider) {
         if (action === 'vaults') return { vaults: libraryVaults }
@@ -151,60 +169,24 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
-  const approvals = [makeAsk({ conversationId: 9, title: 'Approval required' })]
-  const otherAsks = h.port.getConversationPendingAsks
-  h.port.getConversationPendingAsks = id => id === 9 ? approvals : otherAsks(id)
   h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
   h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
-  h.port.getNodes = () => hostNodes
-  h.port.getProfiles = () => profiles
-  h.port.subscribeProfiles = () => () => {}
-  const revision = { revision: 1 }
-  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory
-    : key === 'builtin:notes/sources' ? sources : key === `${collaborationId}/revision` ? revision : undefined
-  const listeners = new Set<() => void>()
-  const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
-  h.port.subscribeNodes = h.port.subscribePlugins = subscribe
-  h.port.subscribePluginDoc = (_key, listener) => subscribe(listener)
-  let registry = h.port.getPluginsSnapshot()
-  h.port.getPluginsSnapshot = () => registry
   const enableNotes = (enabled: boolean) => act(async () => {
-    registry = { ...registry, plugins: [makePlugin({ id: note.provider, enabled }), makePlugin({ id: collaborationId })] }
-    for (const listener of listeners) listener()
+    h.store.updateLive(live => ({ ...live, ...registry(enabled) }))
   })
   const setVaults = (next: typeof vaults) => act(async () => {
     libraryVaults = next
-    sources = { vaults: next.slice(1) }
-    for (const listener of listeners) listener()
+    h.publishDoc('sources', { vaults: next.slice(1) }, note.provider)
   })
   const setOnline = (online: boolean) => act(async () => {
-    hostNodes = nodes.map(n => n.id === 'build' ? { ...n, online } : n)
     libraryVaults = vaults.map(v => v.id === 'work' ? { ...v, online, exists: online } : v)
-    for (const listener of listeners) listener()
+    h.store.updateLive(live => ({ ...live, nodes: nodes.map(n => n.id === 'build' ? { ...n, online } : n) }))
   })
   const revise = (patch?: Partial<ProjectDirectory>) => act(async () => {
     directory = { ...directory, ...patch, revision: directory.revision + 1 }
-    for (const listener of listeners) listener()
+    h.publishDoc('directory', directory)
   })
-  const notesContext = { ...h.ctx, pluginId: note.provider, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: note.provider }) }
-  const collaborationContext = { ...h.ctx, pluginId: collaborationId, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: collaborationId }) }
-  h.port.slots = {
-    collectItems: target => collaborationSlots.has(target) && registry.plugins.some(p => p.id === collaborationId && p.enabled)
-      ? [{ pluginId: collaborationId, contributionId: target, spec: { id: target, target, client: { module: 'test', export: 'Component' } } }]
-      : target === 'builtin:projects/memory'
-      ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
-      : target === 'builtin:notes/picker' && registry.plugins[0]!.enabled
-        ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
-        : [],
-    renderItem: (item, { slotProps }) => {
-      const Contribution = collaborationSlots.get(item.spec.target)
-      if (Contribution) return <PluginClientContext.Provider value={collaborationContext}><Contribution {...slotProps} /></PluginClientContext.Provider>
-      return item.pluginId === note.provider
-        ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
-        : <div>Memory for {String(slotProps?.projectId)}</div>
-    },
-  }
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
   const saveResources = async () => {
     await click('Save', dialog())
@@ -569,20 +551,7 @@ test('resource links use the right node, preserve note targets, expose memory, a
 })
 
 test('project resources keep the Memory draft through collapse, view changes and failed refresh, and guard leaving', async () => {
-  const h = setup()
-  const root = fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url))
-  const client = await importCompiledPluginClient('builtin:memory', root)
-  const Memory = client.ProjectMemorySection as ComponentType<Record<string, unknown>>
-  const ctx = { ...h.ctx, pluginId: 'builtin:memory', callAction: async (action: string) => {
-    if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
-    if (action === 'dream_status') return { ...detail, config: { enabled: true, hour: 8, timezone: 'UTC' }, globalEnabled: true,
-      running: [], projects: [{ ...detail, autoEnabled: true, candidateCount: 2 }] }
-    throw new Error(`Unexpected memory action ${action}`)
-  } }
-  const render = h.port.slots.renderItem
-  h.port.slots.renderItem = (item, options) => item.pluginId === ctx.pluginId
-    ? <PluginClientContext.Provider value={ctx}><Memory {...options.slotProps} /></PluginClientContext.Provider>
-    : render(item, options)
+  const h = setup('en', project, await importBuiltinClientModule(memoryId))
   let guard: ScreenBeforeTabCloseHandler | null = null
   let dirty = false
   let closed = false
@@ -908,8 +877,6 @@ test('editing a note replaces one reference and preserves the resource ID and cu
 })
 
 const projectHome = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
-const projectClient = (module: string) => importCompiledPluginClient(pluginId,
-  fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), module)
 
 test('workbench shows shared resources and compares anchored history results only when permitted', async () => {
   const h = setup()
@@ -1006,7 +973,7 @@ test('workbench links an unassigned conversation and keeps settings, linking and
 test('mobile overview dismisses its sheet on navigation and hands details off to the project screen', async () => {
   const { Dialog, DialogTitle, MobileSheet } = await import('@helmx/ui')
   const { useState } = await import('react')
-  const Overview = (await projectClient('overview.tsx')).ProjectOverview as ComponentType<WorkbenchPanelProps & { onNavigate: () => void }>
+  const Overview = (await importBuiltinClientModule(pluginId, 'overview.tsx')).ProjectOverview as ComponentType<WorkbenchPanelProps & { onNavigate: () => void }>
   function Sheet() {
     const [open, setOpen] = useState(true)
     return <Dialog open={open} onOpenChange={setOpen}>

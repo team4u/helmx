@@ -22,6 +22,7 @@ import { useTempDir } from '@helmx/test-kit/node'
 import {
   callMockApi as call,
   createMockRoutesKernel as makeKernel,
+  hubRequest,
   expectAll400,
   expectMock400 as expect400,
 } from './helpers/mock-kernel.js'
@@ -38,7 +39,7 @@ function parseWith<T, R>(schema: Parameters<typeof assertBodySchema>[0], normali
 const GOOD_PROVIDER = { id: 'faux', protocol: 'openai', baseUrl: 'https://api.example.com', models: ['m'], enabled: true }
 
 async function checkBodyCases(
-  kernel: ReturnType<typeof makeKernel>,
+  kernel: ReturnType<typeof makeKernel>['kernel'],
   [method, path, status]: readonly [string, string, number],
   accepted: readonly unknown[],
   rejected: readonly unknown[],
@@ -50,8 +51,7 @@ async function checkBodyCases(
 }
 
 test('conversation input/fork/withdraw/promote/reset/asks validation & passthrough', async () => {
-  const calls: Record<string, unknown[]> = {}
-  const kernel = makeKernel(calls)
+  const { kernel, ports } = makeKernel()
 
   // POST /api/conversations/1/input
   const inputCases: Array<[unknown, unknown]> = [
@@ -85,7 +85,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     { text: 'x', references: Array.from({ length: 21 }, (_, idx) => ({ provider: 'core:workspace', id: `f-${idx}.ts`, label: `f-${idx}.ts` })) },
     { text: 'x', replaceFromEntryId: 2 ** 60 }, { text: 'x', replaceFromEntryId: 0 }, { text: 'x', unknown: 1 },
   ])
-  assert.deepEqual(calls.submitInput, inputCases.map(([, expected]) => expected))
+  assert.deepEqual(ports.conversations.submitInput.mock.calls, inputCases.map(([, expected]) => expected))
 
   // POST /api/conversations/1/fork, withdraw, promote, reset
   const forkCases: Array<[unknown, unknown]> = [
@@ -98,7 +98,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     { entryId: 1.5 }, { entryId: 0 }, { entryId: -1 }, { entryId: 2 ** 60 }, { entryId: '5' },
     { entryId: null }, { title: '' }, { entryId: 1, title: '' }, { extra: 2 }, { entryId: 1, extra: 2 },
   ])
-  assert.deepEqual(calls.forkConversation, forkCases.map(([, expected]) => expected))
+  assert.deepEqual(ports.conversations.forkConversation.mock.calls, forkCases.map(([, expected]) => expected))
   for (const [path, body, rejected] of [
     ['/api/conversations/1/withdraw', { submissionId: 9 }, [{ submissionId: 2 ** 60 }, {}]],
     ['/api/conversations/1/promote', { submissionId: 10 }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }]],
@@ -109,10 +109,10 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
       { answers: { a: 'x' }, extra: 1 },
     ]],
   ] as const) await checkBodyCases(kernel, ['POST', path, 200], [body], rejected)
-  assert.deepEqual(calls.withdrawQueuedInput, [[1, { submissionId: 9 }]])
-  assert.deepEqual(calls.promoteQueuedInput, [[1, { submissionId: 10 }]])
-  assert.deepEqual(calls.resetConversation, [[1, { handoff: '' }]])
-  assert.deepEqual(calls.answerAsk, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }]])
+  assert.deepEqual(ports.conversations.withdrawQueuedInput.mock.calls, [[1, { submissionId: 9 }, {}]])
+  assert.deepEqual(ports.conversations.promoteQueuedInput.mock.calls, [[1, { submissionId: 10 }, {}]])
+  assert.deepEqual(ports.conversations.resetConversation.mock.calls, [[1, { handoff: '' }, {}]])
+  assert.deepEqual(ports.asks.answerAsk.mock.calls, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }]])
 
   // Asks list query filters
   for (const [i, [qs, expected]] of ([
@@ -122,7 +122,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     ['?conversationId=42&status=answered', { conversationId: 42, status: 'answered' }],
   ] as const).entries()) {
     assert.equal((await call(kernel, 'GET', `/api/asks${qs}`)).status, 200)
-    assert.deepEqual(calls.listAsks![i], expected)
+    assert.deepEqual(ports.asks.listAsks.mock.calls[i]![0], expected)
   }
   for (const bad of ['conversationId=0', 'conversationId=-1', 'conversationId=abc', 'conversationId=', 'conversationId=999999999999999999999', 'status=done', 'status=PENDING', 'status=']) {
     await expect400(kernel, 'GET', `/api/asks?${bad}`, undefined, bad)
@@ -130,8 +130,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
 })
 
 test('models default/filter/refresh/test, providers, credentials, actions, plugins, nodes, env/exec & auth schemas', async () => {
-  const calls: Record<string, unknown[]> = {}
-  const kernel = makeKernel(calls)
+  const { kernel, ports } = makeKernel()
   // models/default: partial, atomic map, and per-model pair
   await checkBodyCases(kernel, ['PUT', '/api/models/default', 200], [
     { thinkingLevel: 'high' },
@@ -143,7 +142,7 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
     { modelThinking: 1, modelThinkingLevel: 'high' }, { modelThinkingLevels: [] },
     { modelThinkingLevels: { 'faux/faux-1': 1 } }, { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high', modelThinkingLevels: {} },
   ])
-  assert.deepEqual(calls.setDefaultModel, [
+  assert.deepEqual(ports.models.setDefaultModel.mock.calls, [
     [undefined, 'high', undefined, undefined, undefined, undefined],
     ['', undefined, undefined, undefined, undefined, undefined],
     [undefined, undefined, 'faux/faux-2', 'low', undefined, undefined],
@@ -154,7 +153,7 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   })
   assert.equal(mapRes.status, 200)
   assert.deepEqual(mapRes.json.modelThinkingLevels, { 'faux/faux-1': 'high', 'openrouter/vendor/nested': 'max' })
-  assert.equal(calls.setModelThinkingDefault!.length, 0)
+  assert.equal(ports.models.setModelThinkingDefault.mock.calls.length, 0)
   const pairRes = await call(kernel, 'PUT', '/api/models/default', { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high' })
   assert.equal(pairRes.status, 200)
   assert.equal(pairRes.json.ok, true)
@@ -165,17 +164,17 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
 
   // models/filter, refresh, test
   await checkBodyCases(kernel, ['PUT', '/api/models/filter', 200], [{ provider: 'p', disabledModels: ['m1'] }], [{}, undefined, { disabledModels: 'x' }, { disabledModels: [1] }, { provider: 1, disabledModels: [] }, { disabledModels: [], extra: 1 }])
-  assert.deepEqual(calls.setDisabledModels, [['p', ['m1']]])
+  assert.deepEqual(ports.models.setDisabledModels.mock.calls, [['p', ['m1']]])
   await checkBodyCases(kernel, ['POST', '/api/models/refresh', 200], [
     undefined, {}, { provider: ' ' }, { provider: 'a', providers: ['b', 'c'], force: true },
   ], [{ provider: '' }, { providers: ['a', ''] }, { providers: 'a' }, { force: 1 }, { force: 'yes' }, { extra: true }])
-  assert.deepEqual(calls.refreshModels, [{}, {}, { providers: [' '] }, { providers: ['a', 'b', 'c'], force: true }])
+  assert.deepEqual(ports.models.refreshModels.mock.calls.map(args => args[0]), [{}, {}, { providers: [' '] }, { providers: ['a', 'b', 'c'], force: true }])
 
   await checkBodyCases(kernel, ['POST', '/api/models/test', 200], [{ provider: 'openai' }], [{}, { provider: '' }, { provider: '   ' }, { provider: 123 }, { provider: 'openai', baseUrl: 'https://evil.example.com' }, { provider: 'openai', apiKey: 'sk-arbitrary' }])
-  assert.deepEqual(calls.testProviderConnection, ['openai'])
+  assert.deepEqual(ports.models.testProviderConnection.mock.calls.map(args => args[0]), ['openai'])
   // providers & credentials
   assert.equal((await call(kernel, 'PUT', '/api/providers', { providers: [GOOD_PROVIDER] })).status, 200)
-  assert.equal(calls.providersSave!.length, 1)
+  assert.equal(ports.providers.save.mock.calls.length, 1)
   for (const nonObj of [[GOOD_PROVIDER], '"str"', 42]) {
     const res = await call(kernel, 'PUT', '/api/providers', nonObj)
     assert.equal(res.status, 400)
@@ -189,31 +188,31 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
     { providers: [GOOD_PROVIDER], extra: 1 },
   ])
   assert.equal((await call(kernel, 'PUT', '/api/credentials/faux', { value: 'k' })).status, 200)
-  assert.deepEqual(calls.credentialSet![0], ['faux', 'k'])
+  assert.deepEqual(ports.credentials.set.mock.calls[0], ['faux', 'k'])
   await expectAll400(kernel, 'PUT', '/api/credentials/faux', [{ value: '' }, { value: 'k', extra: 1 }, {}, { value: 'x'.repeat(64 * 1024 + 1) }])
 
   // actions, plugin disable/config
   await checkBodyCases(kernel, ['POST', '/api/actions/builtin:x/echo', 200], [
     { input: null }, { input: { a: 1 }, conversationId: 3 },
   ], [{}, { conversationId: 3 }, { input: {}, conversationId: 1.5 }, { input: {}, conversationId: 0 }, { input: {}, extra: 1 }])
-  const actionCalls = calls.actionInvoke as Array<[string, string, unknown, { conversationId?: number; signal: AbortSignal }]>
-  assert.deepEqual(actionCalls.map(([plugin, action, input, ctx]) => [plugin, action, input, ctx.conversationId]), [
+  const actionCalls = ports.plugins.invokeAction.mock.calls
+  assert.deepEqual(actionCalls.map(([plugin, action, input, ctx]) => [plugin, action, input, ctx?.conversationId]), [
     ['builtin:x', 'echo', null, undefined], ['builtin:x', 'echo', { a: 1 }, 3],
   ])
-  assert.ok(actionCalls.every(([, , , ctx]) => ctx.signal instanceof AbortSignal && !ctx.signal.aborted))
+  assert.ok(actionCalls.every(([, , , ctx]) => ctx?.signal instanceof AbortSignal && !ctx.signal.aborted))
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable', { force: true })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable?force=1')).status, 200)
-  assert.deepEqual(calls.pluginDisable, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])
+  assert.deepEqual(ports.plugins.disable.mock.calls, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])
   await expectAll400(kernel, 'POST', '/api/plugins/builtin:x/disable', [{ force: 'yes' }, { extra: 1 }])
 
   const patch = { nested: { deep: 1, reset: null }, arr: [1], flag: true }
   assert.equal((await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: patch })).status, 200)
-  assert.deepEqual(calls.pluginConfig![0], ['builtin:x', patch])
+  assert.deepEqual(ports.plugins.setConfig.mock.calls[0], ['builtin:x', patch])
   await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [{}, { values: [] }, { values: 'x' }, { values: {}, extra: 1 }])
 
   // nodes issue / upgrade / forward / env exec
   await checkBodyCases(kernel, ['POST', '/api/nodes/issue', 201], [{ nodeId: 'node.a-1' }, { nodeId: 'node.a-2', hubUrl: 'https://hub.example.com:3202' }], [{}, { nodeId: '' }, { nodeId: 1 }, { nodeId: 'node.a-1', hubUrl: 'not-a-url' }, { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' }, { nodeId: 'node.a-1', hubUrl: 123 }, { nodeId: 'x', extra: 1 }])
-  assert.deepEqual(calls.issueNodeToken, [['node.a-1', undefined], ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }]])
+  assert.deepEqual(ports.nodes.issueNodeToken.mock.calls, [['node.a-1', undefined], ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }]])
   assert.equal((await call(kernel, 'POST', '/api/nodes/endpoints')).status, 404)
   assert.equal((await call(kernel, 'DELETE', '/api/nodes/issue')).status, 404)
 
@@ -221,13 +220,13 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
     { attemptId: 'user-controlled' }, { force: 'yes' }, { registryUrl: 'javascript:alert(1)' }, { registryUrl: 'ftp://x' },
     { targetVersion: null }, { targetVersion: 1 }, { targetVersion: 'x'.repeat(65) }, { targetVersion: '   ' }, { targetVersion: '1.2' }, { targetVersion: '1.2.3-+bad' },
   ])
-  assert.deepEqual(calls.upgradeNode, [['node-a', {}], ['node-a', { targetVersion: '  v1.2.3  ' }]])
+  assert.deepEqual(ports.nodes.upgradeNode.mock.calls, [['node-a', {}], ['node-a', { targetVersion: '  v1.2.3  ' }]])
   assert.equal((await call(kernel, 'GET', '/api/nodes/node-a/upgrade/check?registryUrl=ftp://x')).status, 400)
   assert.equal((await call(kernel, 'GET', '/api/nodes/node-a/upgrade/check?registryUrl=https://registry.example.com')).status, 200)
 
   assert.equal((await call(kernel, 'POST', '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 80 })).status, 201)
   assert.equal((await call(kernel, 'POST', '/api/nodes/node-a/forward', { listenHost: 'db.internal', listenPort: 1, targetHost: 'remote', targetPort: 2 })).status, 201)
-  assert.deepEqual((calls.startNodeForward as unknown[][]).map((f) => f[1]), [
+  assert.deepEqual(ports.nodeForward.start.mock.calls.map((f) => f[1]), [
     { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 80 },
     { listenHost: 'db.internal', listenPort: 1, targetHost: 'remote', targetPort: 2 },
   ])
@@ -244,7 +243,7 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   assert.equal((await call(kernel, 'POST', '/api/env/exec', { command: ['echo', 'hi'], cwd: 'C:\\work', nodeId: 'n1', conversationId: 2, env: { A_B: 'v' }, timeoutMs: 5000 })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/env/exec', { command: 'x', cwd: '\\\\srv\\share\\dir' })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/env/exec', { command: 'x', timeoutMs: 1800000 })).status, 200)
-  assert.deepEqual(calls.execEnv![1], { command: ['echo', 'hi'], cwd: 'C:\\work', nodeId: 'n1', conversationId: 2, env: { A_B: 'v' }, timeoutMs: 5000 })
+  assert.deepEqual(ports.nodes.execEnv.mock.calls[1]![0], { command: ['echo', 'hi'], cwd: 'C:\\work', nodeId: 'n1', conversationId: 2, env: { A_B: 'v' }, timeoutMs: 5000 })
   await expectAll400(kernel, 'POST', '/api/env/exec', [
     {}, { command: '' }, { command: ' ' }, { command: [] }, { command: [1] }, { command: 1 },
     { command: 'x', nodeId: 'bad node!' }, { command: 'x', nodeId: '' }, { command: 'x', cwd: 'relative/dir' },
@@ -256,18 +255,13 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   // auth setup/login
   await expectAll400(kernel, 'POST', '/api/auth/setup', [{ password: 'long-enough-password', extra: 1 }, {}, { password: '' }, { password: 1 }])
   await expect400(kernel, 'POST', '/api/auth/login', { password: 'long-enough-password', extra: 1 })
-  assert.deepEqual(calls.authSetup, [])
-  assert.deepEqual(calls.authLogin, [])
+  assert.deepEqual(ports.auth.setup.mock.calls, [])
+  assert.deepEqual(ports.auth.login.mock.calls, [])
 })
 
 test('schema rejection attaches AJV field path diagnostics (details.errors identifies failing fields)', async () => {
   await assert.rejects(
-    handleApi(
-      new Request('http://hub/api/models/filter', {
-        method: 'PUT', body: JSON.stringify({ disabledModels: 'x', provider: 1 }), headers: { 'content-type': 'application/json' },
-      }),
-      makeKernel(),
-    ),
+    handleApi(hubRequest('PUT', '/api/models/filter', { baseUrl: 'http://hub', body: { disabledModels: 'x', provider: 1 } }), makeKernel().kernel),
     (error: unknown) => {
       assert.ok(error instanceof ValidationError)
       const errors = (error.details as { errors?: Array<{ instancePath?: string }> } | undefined)?.errors ?? []
@@ -285,7 +279,7 @@ test('schema rejection attaches AJV field path diagnostics (details.errors ident
 // ---------------------------------------------------------------------------
 
 test('UTF-16 code-unit length caps hold for fork/credential/forward and input/reset/compact parsers', async () => {
-  const kernel = makeKernel()
+  const { kernel } = makeKernel()
   const emoji = '\uD83D\uDE00'
   // fork 200 / credential 64k / forward 255
   await expect400(kernel, 'POST', '/api/conversations/1/fork', { entryId: 1, title: emoji.repeat(101) })
@@ -317,8 +311,7 @@ test('UTF-16 code-unit length caps hold for fork/credential/forward and input/re
 // ---------------------------------------------------------------------------
 
 test('routing parity: Object.prototype guard, 404/405 matrix, empty body handling, and conversation/profile/plugin/skill routers', async (t) => {
-  const calls: Record<string, unknown[]> = {}
-  const kernel = makeKernel(calls)
+  const { kernel, ports } = makeKernel()
 
   for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
     const r = await call(kernel, 'GET', `/api/${name}`)
@@ -387,7 +380,7 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
 
   assert.equal((await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true })).status, 200)
   assert.equal((await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { model: null })).status, 200)
-  assert.deepEqual(calls.runtimeModel, [[1, { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true }], [1, null]])
+  assert.deepEqual(ports.conversations.setConversationRuntimeModel.mock.calls, [[1, { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true }, {}], [1, null, {}]])
   await expectAll400(kernel, 'PUT', '/api/conversations/1/runtime-model', [
     {}, { clear: false }, { clear: true, model: 'faux/alt' }, { clear: true, thinkingLevel: 'high' },
     { clear: true, resetOnRunEnd: true }, { clear: false, model: 'faux/alt' }, { thinkingLevel: 'high' },
@@ -395,9 +388,9 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
   ])
 
   assert.equal((await call(kernel, 'PUT', '/api/skills/custom-1', { skillMd: '---\nname: custom-1\n---\n# Body\n', references: { 'references/a.md': 'alpha' } })).status, 200)
-  assert.deepEqual(calls.skillSave![0], ['custom-1', { skillMd: '---\nname: custom-1\n---\n# Body\n', references: { 'references/a.md': 'alpha' } }])
+  assert.deepEqual(ports.skills.saveCustomSkill.mock.calls[0], ['custom-1', { skillMd: '---\nname: custom-1\n---\n# Body\n', references: { 'references/a.md': 'alpha' } }])
   assert.equal((await call(kernel, 'DELETE', '/api/skills/custom-1')).status, 200)
-  assert.deepEqual(calls.skillDelete, ['custom-1'])
+  assert.deepEqual(ports.skills.deleteCustomSkill.mock.calls.map(args => args[0]), ['custom-1'])
   await expectAll400(kernel, 'PUT', '/api/skills/custom-1', [{}, { skillMd: '' }, { skillMd: '   ' }, { skillMd: 123 }, { skillMd: 'ok', references: [] }, { skillMd: 'ok', references: { 'references/a.md': 1 } }, { skillMd: 'ok', extra: true }])
   await expect400(kernel, 'PUT', '/api/skills/bad:colon', { skillMd: 'ok' })
   await expect400(kernel, 'DELETE', '/api/skills/bad:colon')
@@ -406,10 +399,10 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
   const dir = await useTempDir(t, 'helmx-profile-put-')
   const store = new ProfileService(dir)
   await store.save({ id: 'worker', name: 'Initial' })
-  ;(kernel as { profiles: unknown }).profiles = store
-  assert.equal((await call(kernel, 'PUT', '/api/profiles/worker', { id: 'worker', name: 'Renamed' })).json.name, 'Renamed')
-  assert.equal((await call(kernel, 'PUT', '/api/profiles/worker', { name: 'No Body Id' })).json.name, 'No Body Id')
-  await expectAll400(kernel, 'PUT', '/api/profiles/worker', [
+  const withProfiles = { ...kernel, profiles: store }
+  assert.equal((await call(withProfiles, 'PUT', '/api/profiles/worker', { id: 'worker', name: 'Renamed' })).json.name, 'Renamed')
+  assert.equal((await call(withProfiles, 'PUT', '/api/profiles/worker', { name: 'No Body Id' })).json.name, 'No Body Id')
+  await expectAll400(withProfiles, 'PUT', '/api/profiles/worker', [
     { id: 'other', name: 'Mismatch' }, { profileId: 'worker', name: 'Forbidden Field' }, { memory: 'removed field' },
   ])
 })
@@ -476,13 +469,10 @@ it('conversation & Profile parsers: thinkingLevel, slash-nested model IDs, and r
 // ---------------------------------------------------------------------------
 
 function dispatchArgs(method: string, path: string, body?: unknown) {
-  const url = new URL(`http://127.0.0.1${path}`)
+  const request = hubRequest(method, path, { baseUrl: 'http://127.0.0.1', body })
+  const url = new URL(request.url)
   const segments = url.pathname.split('/').filter(Boolean)
   if (segments[0] === 'api') segments.shift()
-  const request = new Request(url, {
-    method,
-    ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
-  })
   return { request, method, segments, url, sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }
 }
 

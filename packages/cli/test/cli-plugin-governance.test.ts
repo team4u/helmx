@@ -26,7 +26,7 @@ test('plugins disable (--force & 409 plugin_in_use) and plugins config (--unset,
     { kind: 'cron_job', id: 'rule-1', label: 'Daily check (cron 0 9 * * *)' },
     { kind: 'profile_runtime', id: 'watchdog', label: 'Profile watchdog runtime depends on this plugin' },
   ]
-  const { hub, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { hub, json, fail, run, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
       lastForce = (body as { force?: boolean } | undefined)?.force
       return rejectInUse ? inUseResponse(usages) : { body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })] }
@@ -39,8 +39,7 @@ test('plugins disable (--force & 409 plugin_in_use) and plugins config (--unset,
   assert.equal(lastHit()?.method, 'POST')
   assert.equal(lastForce, undefined)
 
-  await json(['plugins', 'disable', 'builtin:triggers', '--force'])
-  assert.deepEqual(lastHit()?.body, { force: true })
+  assert.deepEqual(await requestBody(['plugins', 'disable', 'builtin:triggers', '--force']), { force: true })
   assert.equal(lastForce, true)
 
   // 409 plugin_in_use in human & --json modes
@@ -53,10 +52,11 @@ test('plugins disable (--force & 409 plugin_in_use) and plugins config (--unset,
   assert.equal(inUseErr.details?.usages.length, 2)
 
   // config --unset, combined with --set, conflict, invalid key
-  await json(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath'])
-  assert.deepEqual(lastHit()?.body, { values: { socketPath: null } })
-  await json(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--unset', 'socketPath', '--unset', 'verbose'])
-  assert.deepEqual(lastHit()?.body, { values: { retries: 5, socketPath: null, verbose: null } })
+  assert.deepEqual(await requestBody(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath']), { values: { socketPath: null } })
+  assert.deepEqual(
+    await requestBody(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--unset', 'socketPath', '--unset', 'verbose']),
+    { values: { retries: 5, socketPath: null, verbose: null } },
+  )
 
   const hitsBeforeConflict = hub.hits.length
   await fail(['plugins', 'config', 'builtin:herdr', '--set', 'verbose=true', '--unset', 'verbose'], 'conflicting_flags', { match: /verbose/ })

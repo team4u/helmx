@@ -12,7 +12,8 @@ import {
   extractContentText,
   installCleanModelEnv,
 } from './helpers/conv-fixture.js'
-import { submitAndWait, makeSkillFixtureDir, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { makeSkillFixtureDir } from './helpers/store-fixture.js'
+import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 installCleanModelEnv()

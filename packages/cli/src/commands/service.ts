@@ -2,8 +2,9 @@
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getOsServiceStatus, installOsService, uninstallOsService, type OsServiceProfile, type ServiceOperationOptions } from '@helmx/env-io'
+import { readHubPidRecord, getOsServiceStatus, installOsService, uninstallOsService, type OsServiceProfile, type ServiceOperationOptions } from '@helmx/env-io'
 import { flagValue } from '../args.js'
+import { printSuccess } from '../output.js'
 import { CliError } from '../errors.js'
 import { assertNoExtraPositionals, requirePositional, type CommandContext, type CommandSpec } from './shared.js'
 
@@ -41,15 +42,10 @@ export interface HubServiceActionOptions {
 async function stopLingeringHubIfPresent(ctx: CommandContext, options: HubServiceActionOptions): Promise<number | undefined> {
   const launcher = await import('../launcher/index.js')
   const root = options.launcherRoot ?? launcher.resolveInstallRoot(ctx.env)
-  if ((await launcher.readPidRecord(root)) === null) return undefined
+  if ((await readHubPidRecord(root)) === null) return undefined
   const io = options.isAlive ? { ...ctx.io, isAlive: options.isAlive } : ctx.io
-  try {
-    const stopped = await launcher.stopHubGraceful(root, io)
-    return stopped.wasRunning ? stopped.pid : undefined
-  } catch (error) {
-    if (error instanceof launcher.UsageError) throw new CliError(error.message, error.code)
-    throw error
-  }
+  const stopped = await launcher.stopHubGraceful(root, io)
+  return stopped.wasRunning ? stopped.pid : undefined
 }
 
 export async function runHubServiceAction(
@@ -73,63 +69,54 @@ export async function runHubServiceAction(
       },
     })
     if (!result.ok) throw new CliError(result.message, 'service_error', 1, { action, ...result })
-    if (ctx.json) { ctx.io.out(`${JSON.stringify({ action, ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) }, null, 2)}\n`); return 0 }
     const lingerText = result.lingerEnabled === undefined ? undefined : result.lingerEnabled ? (result.lingerAutoEnabled ? 'enabled (auto-enabled)' : 'enabled') : 'disabled (service will stop on SSH logout)'
-    ctx.io.out(
-      [
-        ...(stoppedPreviousPid !== undefined ? [`stopped previous hub (pid ${stoppedPreviousPid})`] : []),
-        result.message,
-        `config:  ${result.configPath}`,
-        ...(result.targetPath !== undefined ? [`active:  ${result.targetPath}`] : []),
-        ...(result.nodePath !== undefined ? [`node:    ${result.nodePath}`] : []),
-        ...(result.platform !== 'win32' ? [`path:    ${result.envPath ?? '(not set)'}`] : []),
-        ...(lingerText !== undefined ? [`linger:  ${lingerText}`] : []),
-        ...(result.startWarning !== undefined ? [`warn:    ${result.startWarning}`] : []),
-        'the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login',
-        ...(result.lingerWarning !== undefined ? ['', `WARNING: ${result.lingerWarning}`] : []),
-      ].join('\n') + '\n',
-    )
-    return 0
+    return printSuccess(ctx.io, ctx.json, { action, ...result, stoppedPreviousPid }, () => [
+      ...(stoppedPreviousPid !== undefined ? [`stopped previous hub (pid ${stoppedPreviousPid})`] : []),
+      result.message,
+      `config:  ${result.configPath}`,
+      ...(result.targetPath !== undefined ? [`active:  ${result.targetPath}`] : []),
+      ...(result.nodePath !== undefined ? [`node:    ${result.nodePath}`] : []),
+      ...(result.platform !== 'win32' ? [`path:    ${result.envPath ?? '(not set)'}`] : []),
+      ...(lingerText !== undefined ? [`linger:  ${lingerText}`] : []),
+      ...(result.startWarning !== undefined ? [`warn:    ${result.startWarning}`] : []),
+      'the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login',
+      ...(result.lingerWarning !== undefined ? ['', `WARNING: ${result.lingerWarning}`] : []),
+    ])
   }
 
   if (action === 'uninstall') {
     const result = await uninstallOsService(entry, dataDir, hubServiceProfile(dataDir), serviceOpts)
     if (!result.ok) throw new CliError(result.message, 'service_error', 1, { action, ...result })
     const stoppedPreviousPid = await stopLingeringHubIfPresent(ctx, options)
-    if (ctx.json) { ctx.io.out(`${JSON.stringify({ action, ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) }, null, 2)}\n`); return 0 }
-    ctx.io.out(`${[...(stoppedPreviousPid !== undefined ? [`stopped hub (pid ${stoppedPreviousPid})`] : []), result.message].join('\n')}\n`)
-    return 0
+    return printSuccess(ctx.io, ctx.json, { action, ...result, stoppedPreviousPid }, () => [
+      ...(stoppedPreviousPid !== undefined ? [`stopped hub (pid ${stoppedPreviousPid})`] : []),
+      result.message,
+    ])
   }
 
   const status = await getOsServiceStatus(entry, dataDir, hubServiceProfile(dataDir), serviceOpts)
-  if (ctx.json) { ctx.io.out(`${JSON.stringify({ action, ...status }, null, 2)}\n`); return 0 }
-  ctx.io.out(
-    [
-      `platform:  ${status.platform}`,
-      `installed: ${status.installed === null ? 'unknown (query failed)' : status.installed ? 'yes' : 'no'}`,
-      `running:   ${status.running}`,
-      ...(status.platform !== 'win32' && (status.envPath !== undefined || status.installed === true) ? [`path:      ${status.envPath ?? '(not set)'}`] : []),
-      `config:    ${status.configPath}`,
-      ...(status.lingerWarning !== undefined ? [`warn:      ${status.lingerWarning}`] : []),
-      ...(status.detail ? [status.detail] : []),
-    ].join('\n') + '\n',
-  )
-  return 0
+  return printSuccess(ctx.io, ctx.json, { action, ...status }, () => [
+    `platform:  ${status.platform}`,
+    `installed: ${status.installed === null ? 'unknown (query failed)' : status.installed ? 'yes' : 'no'}`,
+    `running:   ${status.running}`,
+    ...(status.platform !== 'win32' && (status.envPath !== undefined || status.installed === true) ? [`path:      ${status.envPath ?? '(not set)'}`] : []),
+    `config:    ${status.configPath}`,
+    ...(status.lingerWarning !== undefined ? [`warn:      ${status.lingerWarning}`] : []),
+    ...(status.detail ? [status.detail] : []),
+  ])
 }
 
-export const serviceCommands: CommandSpec[] = [
-  {
-    path: ['service'],
-    description: 'Manage the OS startup service for the local Hub (install | uninstall | status)',
-    positional: '<install|uninstall|status>',
-    flags: [{ name: 'data-dir', type: 'string', help: 'Hub data directory the service runs with (default ~/.helmx or HELMX_DATA_DIR)' }],
-    async run(ctx) {
-      assertNoExtraPositionals(ctx.positionals, 1)
-      const action = requirePositional(ctx.positionals, 0, 'service action (install | uninstall | status)')
-      if (!ACTIONS.includes(action as ServiceAction)) throw new CliError(`unknown service action "${action}" (expected install, uninstall, or status)`, 'invalid_argument')
-      const value = flagValue<string>(ctx.flags, 'data-dir')
-      if (value?.trim() === '') throw new CliError('--data-dir requires a non-empty value', 'invalid_flag_value')
-      return runHubServiceAction(action as ServiceAction, ctx, value)
-    },
+export const serviceCommand: CommandSpec = {
+  path: ['service'],
+  description: 'Manage the OS startup service for the local Hub (install | uninstall | status)',
+  positional: '<install|uninstall|status>',
+  flags: [{ name: 'data-dir', type: 'string', help: 'Hub data directory the service runs with (default ~/.helmx or HELMX_DATA_DIR)' }],
+  async run(ctx) {
+    assertNoExtraPositionals(ctx.positionals, 1)
+    const action = requirePositional(ctx.positionals, 0, 'service action (install | uninstall | status)')
+    if (!ACTIONS.includes(action as ServiceAction)) throw new CliError(`unknown service action "${action}" (expected install, uninstall, or status)`, 'invalid_argument')
+    const value = flagValue<string>(ctx.flags, 'data-dir')
+    if (value?.trim() === '') throw new CliError('--data-dir requires a non-empty value', 'invalid_flag_value')
+    return runHubServiceAction(action as ServiceAction, ctx, value)
   },
-]
+}

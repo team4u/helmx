@@ -3,8 +3,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  pickDefinedFields,
-  HelmxError, MODEL_THINKING_LEVELS, isPlainObject, s,
+  MODEL_THINKING_LEVELS, isPlainObject, pickDefinedFields, s,
   type AskCreateSpec, type JsonSchema, type AskResult, type ConversationSummary,
   type HelmxPluginContext, type Infer, type PluginToolResultEnvelope, type Profile,
 } from '@helmx/protocol'
@@ -14,7 +13,7 @@ import {
   PLAN_TOOL_META_SCHEMA, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE, isPlanConversationEligible, validateAndRedactPlanDraft,
   type PlanApprovedInfo, type PlanConversationRecord, type PlanDraftSummary, type PlanProposeOutcome, type PlanToolPresentationMeta,
 } from './contracts.js'
-import { archivePlan, buildPlanHandoffText, executeCrossProfilePlanApprovalHandoff, loadActiveProfiles } from './handoff.js'
+import { archivePlan, buildPlanHandoffText, handoffApprovedPlan, loadActiveProfiles } from './handoff.js'
 import type { PlanStateManager } from './state.js'
 
 type AskOutcome = { ok: true; askResult: AskResult } | { ok: false; error: unknown }
@@ -25,14 +24,10 @@ const toolError = (output: string, presentationMeta?: PlanToolPresentationMeta):
   output, isError: true, ...(presentationMeta !== undefined ? { presentationMeta } : {}),
 })
 
-const proposeMeta = (draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra?: ProposeMetaExtra): PlanToolPresentationMeta => {
-  const base: PlanToolPresentationMeta = { kind: 'propose', title: draft.title, version: draft.version, outcome }
-  if (!extra) return base
-  return {
-    ...base,
-    ...pickDefinedFields(extra, 'artifactId', 'artifactName', 'executionModel', 'executionProfileId', 'handoffConversationId'),
-  }
-}
+const proposeMeta = (draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra?: ProposeMetaExtra): PlanToolPresentationMeta => ({
+  kind: 'propose', title: draft.title, version: draft.version, outcome,
+  ...pickDefinedFields(extra ?? {}, 'artifactId', 'artifactName', 'executionModel', 'executionProfileId', 'handoffConversationId'),
+})
 
 function checkPlanningPrecondition(
   ctx: HelmxPluginContext,
@@ -59,62 +54,33 @@ interface Proposal {
 
 async function awaitPlanAsk(proposal: Proposal, askSpec: AskCreateSpec, signal?: AbortSignal): Promise<PluginToolResultEnvelope> {
   const { ctx, state, conversationId, askId } = proposal
-  const clearIfMatching = async (latest: PlanConversationRecord | undefined): Promise<void> => {
-    if (latest?.pendingAskId !== askId) return
-    const { pendingAskId: _cleared, ...rest } = latest
-    await state.commitRecord(conversationId, latest, rest)
-  }
-
-  const runPromise = (async (): Promise<PluginToolResultEnvelope> => {
-    const onAbort = () => void state.cancelAskSafe(askId, 'cancelled').catch(() => {})
-    // createAsk waits for settlement. Retry invalidation if cancellation raced with publication.
-    const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
-      if (!isPlainObject(event) || !isPlainObject(event['ask']) || event['ask']['id'] !== askId) return
-      return state.enqueueConversation(conversationId, async () => {
-        const record = state.getRecord(conversationId)
-        if (signal?.aborted || state.isStopping() || record?.mode === 'normal') {
-          await state.cancelAskSafe(askId, 'cancelled')
-        } else if (record?.pendingAskId !== askId) {
-          await state.cancelAskSafe(askId, 'superseded')
-        }
-      })
+  const onAbort = () => void state.cancelAskSafe(askId, 'cancelled').catch(() => {})
+  // createAsk waits for settlement. Retry invalidation if cancellation raced with publication.
+  const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
+    if (!isPlainObject(event) || !isPlainObject(event['ask']) || event['ask']['id'] !== askId) return
+    return state.enqueueConversation(conversationId, async () => {
+      const record = state.getRecord(conversationId)
+      if (signal?.aborted || state.isStopping() || record?.mode === 'normal') {
+        await state.cancelAskSafe(askId, 'cancelled')
+      } else if (record?.pendingAskId !== askId) {
+        await state.cancelAskSafe(askId, 'superseded')
+      }
     })
-    signal?.addEventListener('abort', onAbort, { once: true })
-    let askOutcome: AskOutcome
-    try {
-      const askResult: AskResult = signal?.aborted || state.isStopping()
-        ? { id: askId, status: 'cancelled', answers: {} }
-        : await ctx.host.createAsk(askSpec)
-      askOutcome = { ok: true, askResult }
-    } catch (error) {
-      askOutcome = { ok: false, error }
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-      unsubscribe()
-    }
-    return state.enqueueConversation(conversationId, () => {
-      const latest = state.getRecord(conversationId)
-      return settlePlanProposal(proposal, askOutcome, latest, () => clearIfMatching(latest))
-    })
-  })()
-
-  state.trackInFlightAsk(askId, conversationId, runPromise)
-  let settled: { status: 'fulfilled'; value: PluginToolResultEnvelope } | { status: 'rejected'; reason: unknown }
+  })
+  signal?.addEventListener('abort', onAbort, { once: true })
+  let askOutcome: AskOutcome
   try {
-    settled = { status: 'fulfilled', value: await runPromise }
-  } catch (reason) {
-    settled = { status: 'rejected', reason }
+    const askResult: AskResult = signal?.aborted || state.isStopping()
+      ? { id: askId, status: 'cancelled', answers: {} }
+      : await ctx.host.createAsk(askSpec)
+    askOutcome = { ok: true, askResult }
+  } catch (error) {
+    askOutcome = { ok: false, error }
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    unsubscribe()
   }
-  state.deleteInFlightAsk(askId)
-  try {
-    await state.enqueueConversation(conversationId, () => clearIfMatching(state.getRecord(conversationId)))
-  } catch (err) {
-    // Preserve the original proposal error when cleanup fails too.
-    const gone = err instanceof HelmxError && (err.code === 'plugin_context_closed' || err.status === 404)
-    if (settled.status === 'fulfilled' && !gone) throw err
-  }
-  if (settled.status === 'rejected') throw settled.reason
-  return settled.value
+  return state.enqueueConversation(conversationId, () => settlePlanProposal(proposal, askOutcome))
 }
 
 function validateProposeSummary(
@@ -189,8 +155,10 @@ function buildPlanApprovalAskSpec(params: {
 
 async function settlePlanProposal(
   { ctx, state, conversationId, askId, draft }: Proposal,
-  settled: AskOutcome, latest: PlanConversationRecord | undefined, clearPendingOnly: () => Promise<void>,
+  settled: AskOutcome,
 ): Promise<PluginToolResultEnvelope> {
+  const latest = state.getRecord(conversationId)
+  const clearPendingOnly = () => state.clearPendingAsk(conversationId, askId, latest)
   const fail = async (message: string, extra?: ProposeMetaExtra): Promise<PluginToolResultEnvelope> => {
     await clearPendingOnly()
     return toolError(message, proposeMeta(draft, 'error', extra))
@@ -248,15 +216,13 @@ async function settlePlanProposal(
 
   const model = selectedModel ? { executionModel: selectedModel } : {}
   const explain = (err: unknown) => `${ctx.host.redact(errorMessageOf(err))}. Staying in planning mode.`
-  let artifact: Awaited<ReturnType<typeof archivePlan>>
+  const plan = { draft, feedback, ...model, redact: (text: string) => ctx.host.redact(text) }
+  let archive: Awaited<ReturnType<typeof archivePlan>>
   let targetConv: ConversationSummary | undefined
   if (targetProfileId !== undefined) {
     try {
-      const result = await executeCrossProfilePlanApprovalHandoff({
-        ctx, sourceConversation: sourceConv, targetProfileId, draft, feedback,
-        ...model, executionThinkingLevel: selectedThinkingLevel,
-      })
-      artifact = result.artifact
+      const result = await handoffApprovedPlan(ctx, sourceConv, targetProfileId, plan, selectedThinkingLevel)
+      archive = result.archive
       targetConv = result.conversation
     } catch (err) {
       return fail(`Failed to hand off plan to profile "${targetProfileId}": ${explain(err)}`, { ...model, executionProfileId: targetProfileId })
@@ -272,13 +238,12 @@ async function settlePlanProposal(
       }
     }
     try {
-      artifact = await archivePlan(ctx, conversationId, draft)
+      archive = await archivePlan(ctx, conversationId, draft)
     } catch (err) {
       return fail(`Failed to save approved plan artifact plan-v${draft.version}.md: ${explain(err)}`, model)
     }
   }
 
-  const archive = { artifactId: artifact.id, artifactName: artifact.name }
   const destination = targetConv ? { executionProfileId: targetProfileId, handoffConversationId: targetConv.id } : {}
   const { pendingAskId: _cleared, ...rest } = latest
   await state.commitRecord(conversationId, latest, {
@@ -287,7 +252,8 @@ async function settlePlanProposal(
   })
   const presentationMeta = proposeMeta(draft, handoffUsed ? 'approved_handoff' : 'approved', { ...archive, ...model, ...destination })
   const approved = `Plan v${draft.version} ("${draft.title}") approved`
-  const saved = `${approved}, saved as ${artifact.name} (${artifact.id}), and`
+  const artifact = `${archive.artifactName} (${archive.artifactId})`
+  const saved = `${approved}, saved as ${artifact}, and`
   if (targetConv) {
     const modelClause = selectedModel ? ` using model ${selectedModel}` : ''
     return {
@@ -299,15 +265,12 @@ async function settlePlanProposal(
     const modelClause = selectedModel ? ` Conversation model switched to ${selectedModel}.` : ''
     const fbClause = feedback ? `\nUser feedback: ${feedback}` : ''
     return {
-      output: `${approved} and saved as artifact ${artifact.name} (${artifact.id}).${modelClause} Plan mode exited. Read this artifact for the approved plan before implementing it.${fbClause}`,
+      output: `${approved} and saved as artifact ${artifact}.${modelClause} Plan mode exited. Read this artifact for the approved plan before implementing it.${fbClause}`,
       presentationMeta,
     }
   }
 
-  const handoff = buildPlanHandoffText({
-    draft, ...archive, feedback,
-    executionModel: selectedModel, redact: (text) => ctx.host.redact(text),
-  })
+  const handoff = buildPlanHandoffText({ ...plan, ...archive })
   state.markExpectedHandoffReset(conversationId)
   return {
     output: `${saved} handing off to ${selectedModel ?? 'a fresh context'}.`,
@@ -397,7 +360,7 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
         })
         // Start the waiter before releasing the queue without holding it through human approval.
         const result = awaitPlanAsk({ ctx, state, conversationId, askId, draft }, askSpec, context.signal)
-        return { result }
+        return { result: state.trackAsk(conversationId, askId, result) }
       })
       return result
     },

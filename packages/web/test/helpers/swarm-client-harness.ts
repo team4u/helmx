@@ -1,23 +1,14 @@
 import * as React from 'react'
 import { act } from 'react'
 import assert from 'node:assert/strict'
-import type { Root } from 'react-dom/client'
-import type { AskSpec, ConversationSummary, PluginClientContext as PluginClientContextType, TimelineRendererProps, ToolViewProps } from '@helmx/protocol'
-import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey } from '@helmx/plugin-client'
-import { createProxyMock } from '@helmx/test-kit'
-import { loadTestActivityLine } from './builtin-clients.js'
+import type { ConversationLive, ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol'
+import type { PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import { importBuiltinClientModule } from './builtin-clients.js'
+import { createSessionDocHost } from './plugin-session-doc.js'
 import { actClick, actKey, flushMacrotask, resetHappyDom } from './dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides, type SpyPluginClientContext } from './fixtures.js'
-
-const e = React.createElement
-export const T0 = 1_700_000_000_000
-const EMPTY_SESSION_DOC = Object.freeze({ hasValue: false, deleted: false, connected: false })
-const EMPTY_ASKS: AskSpec[] = []
-const EMPTY_SLOTS: ReadonlyArray<never> = []
-const PLUGINS_SNAPSHOT = { plugins: [], screens: [] }
-const noop = () => {}
-const noopAsync = async (): Promise<undefined> => undefined
-
+import { makeGroup, makePost, boardViewFixture as fixedBoard } from './swarm-board.js'
+export { T0, makeMember as makeBoardMember } from './swarm-board.js'
 export interface SwarmClientComponents {
   SwarmToolView: (p: ToolViewProps) => React.ReactElement
   SwarmActiveTray: (p: { conversation?: ConversationSummary }) => React.ReactElement
@@ -45,18 +36,11 @@ export const DEFAULT_SWARM_CONVERSATIONS: ConversationSummary[] = [
   convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'] }),
 ]
 
-export const makeBoardGroup = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
-  id: 'grp-live', title: '协同审改组', objective: '零回归完成鉴权改造', coordinatorConversationId: 50,
-  status: 'active', activeWorkerCount: 2, headSeq: 3, createdAt: Date.now() - 3 * 60_000, updatedAt: 2000, ...o,
-})
-export const makeBoardMember = (name: string, conversationId: number, o: Record<string, unknown> = {}): Record<string, unknown> => ({
-  name, conversationId, profileId: 'coder', access: 'readwrite', isolation: 'inherit', nodeId: 'local',
-  cwd: '/repo', lifecycle: 'active', readCursorSeq: 1, pendingWakeupSeq: 1, createdAt: 1000, liveState: 'working', ...o,
-})
-export const makeBoardPost = (seq: number, o: Record<string, unknown> = {}): Record<string, unknown> => {
-  const to = (o['to'] as string[] | undefined) ?? ['verifier']
-  return { seq, groupId: 'grp-live', from: 'author', to, resolvedTargets: to, wake: true, kind: 'handoff', refs: [], body: `Post #${seq}`, createdAt: 1000 + seq * 1000, ...o }
-}
+// DOM scenarios use relative age and wider post intervals than the fixed-clock model cases.
+export const makeBoardGroup = (o: Record<string, unknown> = {}): Record<string, unknown> =>
+  makeGroup({ createdAt: Date.now() - 3 * 60_000, updatedAt: 2000, ...o })
+export const makeBoardPost = (seq: number, o: Record<string, unknown> = {}): Record<string, unknown> =>
+  makePost(seq, { createdAt: 1000 + seq * 1000, ...o })
 export const makeReceiptEntry = (id: number, meta: Record<string, unknown>, extraData: Record<string, unknown> = {}) => ({
   id, kind: 'helmx.input', data: { ...extraData, meta: { renderer: 'swarm:board-report', groupId: 'grp-live', ...meta } },
 })
@@ -67,23 +51,7 @@ export const coordinatorIndexFixture = (): Record<string, unknown> => ({
   ],
   groups: [{ id: 'grp-live', title: '协同审改组', coordinatorConversationId: 50, status: 'active', activeWorkerCount: 2, headSeq: 3, createdAt: 1000, updatedAt: 2000 }],
 })
-export const boardViewFixture = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
-  group: makeBoardGroup(),
-  headline: { text: 'author handoff #2 awaiting verifier', tone: 'info', kind: 'normal' },
-  members: [
-    makeBoardMember('author', 51, { isolation: 'worktree', cwd: '/repo-wt/author', worktreeId: 'wt-author-1', lastPostSeq: 2, liveState: 'done', model: 'openai/gpt-5' }),
-    makeBoardMember('verifier', 52, { profileId: 'reviewer', access: 'readonly', pendingWakeupSeq: 2, liveState: 'working', model: 'anthropic/claude-sonnet-4-5' }),
-  ],
-  posts: [
-    makeBoardPost(1, { from: 'coordinator', to: ['author'], kind: 'brief', body: 'Implement token refresh in isolated worktree.', createdAt: 1100 }),
-    makeBoardPost(2, {
-      refs: [1], body: 'Token refresh implemented, ready for review.', createdAt: 1500,
-      worktreeSnapshot: { worktreeId: 'wt-author-1', branch: 'helmx/author', commitsAhead: 2, dirtyCount: 1, changedFilesPreview: ['src/auth.ts'] },
-    }),
-  ],
-  activeWorkingMembers: ['verifier'],
-  ...o,
-})
+export const boardViewFixture = (o: Record<string, unknown> = {}) => fixedBoard({ group: makeBoardGroup(), ...o })
 function digestPostBody(body: string, maxChars = 90): string {
   const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
   return first.length <= maxChars ? first : `${first.slice(0, maxChars - 1)}…`
@@ -144,33 +112,34 @@ export async function selectSwarmGroupOption(host: HTMLElement, predicate: (el: 
   return options
 }
 
-export type SwarmStubOptions = { docs?: Record<string, unknown>; sessionDocs?: Record<string, unknown>; conversationLives?: Record<number, unknown> }
+export type SwarmStubOptions = { docs?: Record<string, unknown>; sessionDocs?: Record<string, unknown>; conversationLives?: Record<number, ConversationLive> }
 export type SwarmMountOptions = { spy?: SpyPluginClientContext; ctx?: SpyHostOverrides; conversations?: ConversationSummary[]; serverNowMs?: number }
 export type SwarmMountHandle = { host: HTMLElement; spy: SpyPluginClientContext; subscribedSessionKeys: PluginSessionDocKey[] }
 
 export async function createSwarmDomHarness() {
-  const [{ createRoot }, { MarkdownText, PluginClientContext, PluginClientHostContext }, { importBuiltinClientModule, mountSharedPluginNamespaces }] =
-    await Promise.all([import('react-dom/client'), import('@helmx/plugin-client'), import('./builtin-clients.js')])
-  mountSharedPluginNamespaces({ realHooks: true })
   const rawModule = await importBuiltinClientModule('builtin:swarm', 'index.tsx')
   const components = rawModule as unknown as SwarmClientComponents
-  const conversationActivityLine = await loadTestActivityLine()
-
   let docs: Record<string, unknown> = {}
-  let sessionStates: Record<string, { value: unknown; hasValue: boolean; deleted: boolean; connected: boolean }> = {}
-  let conversationLives: Record<number, unknown> = {}
+  let conversationLives: Record<number, ConversationLive> = {}
+  let sessionDocs: Record<string, PluginSessionDocState> = {}
   let stubbedPostsByGroup = new Map<string, Array<Record<string, unknown>>>()
-  const sessionListeners = new Set<() => void>()
+  const sessions = new Set<ReturnType<typeof createSessionDocHost>>()
 
   function setStubState(o: SwarmStubOptions): void {
     if (o.docs !== undefined) docs = o.docs
-    if (o.sessionDocs !== undefined) {
-      sessionStates = Object.fromEntries(
-        Object.entries(o.sessionDocs).filter(([, v]) => v !== undefined).map(([k, v]) => [k, { value: v, hasValue: true, deleted: false, connected: true }]),
-      )
-      for (const listener of [...sessionListeners]) listener()
-    }
     if (o.conversationLives !== undefined) conversationLives = o.conversationLives
+    for (const { store } of sessions) {
+      const pluginDocs = Object.fromEntries(Object.entries(docs).map(([key, value]) => [`builtin:swarm/${key}`, value]))
+      store.updateLive(live => ({ ...live, pluginDocs, conversationLives }))
+    }
+    if (o.sessionDocs !== undefined) {
+      const previous = sessionDocs
+      sessionDocs = Object.fromEntries(Object.entries(o.sessionDocs).filter(([, v]) => v !== undefined)
+        .map(([key, value]) => [key, { value, hasValue: true, deleted: false, connected: true }]))
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(sessionDocs)])) {
+        for (const session of sessions) session.setSessionState(key, sessionDocs[key])
+      }
+    }
   }
   const stubBoard = (board?: Record<string, unknown>, index = coordinatorIndexFixture(), extra?: SwarmStubOptions) => {
     stubbedPostsByGroup = new Map()
@@ -186,9 +155,6 @@ export async function createSwarmDomHarness() {
   }
   resetDefaultStubs()
 
-  let sharedHost: HTMLDivElement | undefined
-  let sharedRoot: Root | undefined
-  let mountSeq = 0
   const defaultCallAction = async (actionId: string, input?: Record<string, unknown>): Promise<unknown> => {
     if (actionId !== 'board_read') return {}
     const gid = typeof input?.['groupId'] === 'string' ? input['groupId'] : ''
@@ -207,57 +173,27 @@ export async function createSwarmDomHarness() {
   const makeSpyCtx = (o: SpyHostOverrides = {}): SpyPluginClientContext => makeSpyHost({ pluginId: 'builtin:swarm', theme: 'dark', conversationId: 50, callAction: defaultCallAction, ...o })
 
   async function withMount<T>(element: React.ReactElement, fn: (m: SwarmMountHandle) => Promise<T> | T, opts: SwarmMountOptions = {}): Promise<T> {
-    if (!sharedHost?.isConnected || sharedRoot === undefined) {
-      sharedHost = document.createElement('div')
-      document.body.appendChild(sharedHost)
-      sharedRoot = createRoot(sharedHost)
-    }
     const spy = opts.spy ?? makeSpyCtx(opts.ctx)
-    const conversations = opts.conversations ?? DEFAULT_SWARM_CONVERSATIONS
-    const pluginDocs = Object.fromEntries(Object.entries(docs).filter(([, v]) => v !== undefined).map(([k, v]) => [`builtin:swarm/${k}`, v]))
-    const subscribedSessionKeys: PluginSessionDocKey[] = []
-    const hostPort = createProxyMock<PluginClientHostPort>(
-      {
-        getAuthenticated: () => false,
-        getTheme: () => 'dark',
-        getConversations: () => conversations,
-        getConversationSummary: (id: number) => conversations.find((c) => c.id === id),
-        getConversationLive: (id: number) => conversationLives[id],
-        getConversationPendingAsks: () => EMPTY_ASKS,
-        getLoadError: () => undefined,
-        getPluginsSnapshot: () => PLUGINS_SNAPSHOT,
-        slots: { collectItems: () => EMPTY_SLOTS, renderItem: () => null },
-        getPluginDocValue: (k: string) => (Object.hasOwn(pluginDocs, k) ? pluginDocs[k] : undefined),
-        ensurePluginDoc: noopAsync,
-        subscribeSessionDoc: (k: PluginSessionDocKey, listener?: () => void) => {
-          subscribedSessionKeys.push(k)
-          if (listener) sessionListeners.add(listener)
-          return () => { if (listener) sessionListeners.delete(listener) }
-        },
-        getSessionDocState: (k: PluginSessionDocKey) => sessionStates[`${k.pluginId}/${k.docName}/${k.conversationId}`] ?? EMPTY_SESSION_DOC,
-        loadConversationDetail: noopAsync,
-        getServerNow: opts.serverNowMs !== undefined ? () => opts.serverNowMs! : undefined,
-        conversationActivityLine,
-        markdown: {
-          view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
-            e('div', { className: className ? `msg-ai-body ${className}` : 'msg-ai-body', ...(conversationId !== undefined ? { 'data-md-conv-id': String(conversationId) } : {}) }, e(MarkdownText, { text, onLinkClick })),
-          codeBlock: ({ code }: CodeBlockViewProps) => e('pre', null, code),
-        },
-      },
-      (prop) => (prop.startsWith('subscribe') ? () => noop : prop === 'getConversationDetail' ? () => undefined : undefined),
-    )
-    const renderKey = ++mountSeq
-    await act(async () => {
-      sharedRoot!.render(e(PluginClientHostContext.Provider, { value: hostPort }, e(PluginClientContext.Provider, { value: spy as PluginClientContextType }, e(React.Fragment, { key: renderKey }, element))))
+    const session = createSessionDocHost('builtin:swarm', 'board-state', sessionDocs, {
+      conversations: opts.conversations ?? DEFAULT_SWARM_CONVERSATIONS, docs, conversationLives,
     })
-    await act(async () => {})
-    try { return await fn({ host: sharedHost, spy, subscribedSessionKeys }) }
-    finally { if (sharedRoot !== undefined) act(() => sharedRoot?.render(null)) }
+    session.hostPort.getAuthenticated = () => false
+    if (opts.serverNowMs !== undefined) session.hostPort.getServerNow = () => opts.serverNowMs!
+    sessions.add(session)
+    try {
+      return await session.withRoot(spy, element, async ({ host }) => {
+        await act(async () => {})
+        return fn({ host, spy, subscribedSessionKeys: session.subscribedKeys })
+      })
+    } finally {
+      sessions.delete(session)
+      session.store.dispose()
+    }
   }
 
-  function dispose(): void {
-    if (sharedRoot !== undefined) { act(() => sharedRoot?.unmount()); sharedRoot = undefined }
-    sharedHost?.remove(); sharedHost = undefined; resetDefaultStubs(); resetHappyDom()
+  function dispose() {
+    resetDefaultStubs()
+    resetHappyDom()
   }
 
   return { rawModule, components, makeSpyCtx, setStubState, stubBoard, resetDefaultStubs, withMount, dispose }

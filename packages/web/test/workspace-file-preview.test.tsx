@@ -144,85 +144,63 @@ describe('MarkdownView workspace file links and inline images', () => {
         conv(31, '/repo'),
       ])
 
+      type Preview = Extract<ActiveModal, { kind: 'workspace-file' }>
+      async function checkLinks(conversationId: number, text: string, expected: Omit<Preview, 'kind'>[], options: {
+        firstLabel?: RegExp; external?: RegExp; firstOnly?: boolean
+      } = {}) {
+        opened.length = 0
+        await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId })), async ({ host }) => {
+          const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
+          if (options.firstLabel) assert.match(chips[0]!.textContent ?? '', options.firstLabel)
+          if (options.external) assert.match(host.querySelector('a')?.textContent ?? '', options.external)
+          else assert.ok(host.querySelector('a') === null)
+          const selected = options.firstOnly ? chips.slice(0, 1) : chips
+          assert.equal(selected.length, expected.length, text)
+          for (const chip of selected) await clickAndFlush(chip)
+          assert.deepEqual(opened, expected.map(file => ({ kind: 'workspace-file', ...file })), text)
+        })
+      }
+
       // Relative + external link
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'See [App](src/App.tsx#L10-L25) and [External](github.com/foo/bar)', conversationId: 12 })), async ({ host }) => {
-        const chip = host.querySelector<HTMLButtonElement>('button.attachment-chip')!
-        assert.match(chip.textContent ?? '', /App/)
-        assert.match(host.querySelector<HTMLAnchorElement>('a')?.textContent ?? '', /External/)
-        await clickAndFlush(chip)
-        assert.deepEqual([calls.length, calls[0]!.scope], [1, 'node'])
-        assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 12, path: 'src/App.tsx', startLine: 10, endLine: 25 }])
-      })
+      await checkLinks(12, 'See [App](src/App.tsx#L10-L25) and [External](github.com/foo/bar)', [
+        { conversationId: 12, path: 'src/App.tsx', startLine: 10, endLine: 25 },
+      ], { firstLabel: /App/, external: /External/ })
+      assert.deepEqual([calls.length, calls[0]!.scope], [1, 'node'])
 
       // Bare absolute inside/outside cwd
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: '在 [SKILL.md](/root/code/helm/packages/plugins/src/profile/skill/SKILL.md#L12) 查看索引，外置路径 [Etc](/etc/passwd) 与 [WinOutside](C:/secret.txt)。', conversationId: 15 })), async ({ host }) => {
-        const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-        assert.ok(chips.length === 3 && host.querySelector('a') === null)
-        for (const chip of chips) await clickAndFlush(chip)
-        assert.deepEqual(opened, [
-          { kind: 'workspace-file', conversationId: 15, path: 'packages/plugins/src/profile/skill/SKILL.md', startLine: 12 },
-          { kind: 'workspace-file', conversationId: 15, path: '/etc/passwd' },
-          { kind: 'workspace-file', conversationId: 15, path: 'C:\\secret.txt' },
-        ])
-      })
+      await checkLinks(15, '在 [SKILL.md](/root/code/helm/packages/plugins/src/profile/skill/SKILL.md#L12) 查看索引，外置路径 [Etc](/etc/passwd) 与 [WinOutside](C:/secret.txt)。', [
+        { conversationId: 15, path: 'packages/plugins/src/profile/skill/SKILL.md', startLine: 12 },
+        { conversationId: 15, path: '/etc/passwd' },
+        { conversationId: 15, path: 'C:\\secret.txt' },
+      ])
 
       // Same-tree worktree sibling resolution (from parent & from sibling)
       const wtMd = '- [conversations.ts:137](/root/code/.helmx-worktrees/helm-bbcc88d1/packages/cli/src/commands/conversations.ts:137)\n- [other.ts:12](/root/code/.helmx-worktrees/helm-other/src/other.ts:12)'
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: wtMd, conversationId: 1 })), async ({ host }) => {
-        const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-        assert.ok(chips.length === 2 && /conversations\.ts:137/.test(chips[0]!.textContent ?? ''))
-        for (const c of chips) await clickAndFlush(c)
-        assert.deepEqual(opened, [
-          { kind: 'workspace-file', conversationId: 2, path: 'packages/cli/src/commands/conversations.ts', startLine: 137 },
-          { kind: 'workspace-file', conversationId: 1, path: '/root/code/.helmx-worktrees/helm-other/src/other.ts', startLine: 12 },
-        ])
-      })
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: wtMd, conversationId: 3 })), async ({ host }) => {
-        await clickAndFlush(host.querySelector<HTMLButtonElement>('button.attachment-chip'))
-        assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 2, path: 'packages/cli/src/commands/conversations.ts', startLine: 137 }])
-      })
+      const sibling = { conversationId: 2, path: 'packages/cli/src/commands/conversations.ts', startLine: 137 }
+      await checkLinks(1, wtMd, [sibling, {
+        conversationId: 1, path: '/root/code/.helmx-worktrees/helm-other/src/other.ts', startLine: 12,
+      }], { firstLabel: /conversations\.ts:137/ })
+      await checkLinks(3, wtMd, [sibling], { firstOnly: true })
 
       // Colon line ranges, file://, Windows backslash
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: '[CHANGELOG.md](CHANGELOG.md:3) · [v0.6.0](CHANGELOG.md:3-74) · [FileUrl](file:///repo/CHANGELOG.md:3)', conversationId: 21 })), async ({ host }) => {
-        const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-        assert.ok(chips.length === 3 && host.querySelector('a') === null)
-        for (const c of chips) await clickAndFlush(c)
-        assert.deepEqual(opened, [
-          { kind: 'workspace-file', conversationId: 21, path: 'CHANGELOG.md', startLine: 3 },
-          { kind: 'workspace-file', conversationId: 21, path: 'CHANGELOG.md', startLine: 3, endLine: 74 },
-          { kind: 'workspace-file', conversationId: 21, path: 'CHANGELOG.md', startLine: 3 },
-        ])
-      })
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: String.raw`[WinBackslash](C:\repo\src\app.ts:7) · [WinOutside](C:\secret.txt)`, conversationId: 22 })), async ({ host }) => {
-        const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-        assert.ok(chips.length === 2 && host.querySelector('a') === null)
-        for (const c of chips) await clickAndFlush(c)
-        assert.deepEqual(opened, [
-          { kind: 'workspace-file', conversationId: 22, path: 'src/app.ts', startLine: 7 },
-          { kind: 'workspace-file', conversationId: 22, path: 'C:\\secret.txt' },
-        ])
-      })
+      const changelog = { conversationId: 21, path: 'CHANGELOG.md', startLine: 3 }
+      await checkLinks(21, '[CHANGELOG.md](CHANGELOG.md:3) · [v0.6.0](CHANGELOG.md:3-74) · [FileUrl](file:///repo/CHANGELOG.md:3)', [
+        changelog, { ...changelog, endLine: 74 }, changelog,
+      ])
+      await checkLinks(22, String.raw`[WinBackslash](C:\repo\src\app.ts:7) · [WinOutside](C:\secret.txt)`, [
+        { conversationId: 22, path: 'src/app.ts', startLine: 7 },
+        { conversationId: 22, path: 'C:\\secret.txt' },
+      ])
 
       // CommonMark [label](<path>) links
-      opened.length = 0
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: '[Space](<src/my file.ts#L10-L20>) · [Chinese](</Users/me/文档/笔记.md>) · [Home](<~/.config/my app.toml>) · [FileUri](<file:///etc/hosts>)', conversationId: 30 })), async ({ host }) => {
-        const chips = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-        assert.equal(chips.length, 4)
-        for (const c of chips) await clickAndFlush(c)
-        assert.deepEqual(opened, [
-          { kind: 'workspace-file', conversationId: 30, path: 'src/my file.ts', startLine: 10, endLine: 20 },
-          { kind: 'workspace-file', conversationId: 30, path: '/Users/me/文档/笔记.md' },
-          { kind: 'workspace-file', conversationId: 30, path: '~/.config/my app.toml' },
-          { kind: 'workspace-file', conversationId: 30, path: '/etc/hosts' },
-        ])
-        assert.deepEqual(parseWorkspaceFileRef('<src/my file.ts>', { conversationCwd: '/repo', scope: 'node' }), { path: 'src/my file.ts' })
-        assert.deepEqual(parseWorkspaceFileRef('%3C/etc/hosts%3E', { conversationCwd: '/repo', scope: 'node' }), { path: '/etc/hosts' })
-      })
+      await checkLinks(30, '[Space](<src/my file.ts#L10-L20>) · [Chinese](</Users/me/文档/笔记.md>) · [Home](<~/.config/my app.toml>) · [FileUri](<file:///etc/hosts>)', [
+        { conversationId: 30, path: 'src/my file.ts', startLine: 10, endLine: 20 },
+        { conversationId: 30, path: '/Users/me/文档/笔记.md' },
+        { conversationId: 30, path: '~/.config/my app.toml' },
+        { conversationId: 30, path: '/etc/hosts' },
+      ])
+      assert.deepEqual(parseWorkspaceFileRef('<src/my file.ts>', { conversationCwd: '/repo', scope: 'node' }), { path: 'src/my file.ts' })
+      assert.deepEqual(parseWorkspaceFileRef('%3C/etc/hosts%3E', { conversationCwd: '/repo', scope: 'node' }), { path: '/etc/hosts' })
 
       // Inline code paths remain plain <code>, explicit Markdown links become chips
       opened.length = 0
@@ -349,19 +327,21 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await flush()
           const body = document.querySelector<HTMLElement>('.preview-modal-body')!
           body.scrollTop = 180
-          send('{"type":"rea')
-          send('dy","mode":"polling"}\n')
+          await act(async () => {
+            send('{"type":"rea')
+            send('dy","mode":"polling"}\n')
+          })
           await waitForCondition(() => document.body.textContent?.includes('Snapshot 2') === true)
-          send('{"type":"change"}\n{"type":"overflow"}\n')
+          await act(async () => send('{"type":"change"}\n{"type":"overflow"}\n'))
           await waitForCondition(() => document.body.textContent?.includes('Snapshot 3') === true)
           assert.ok(document.querySelector('.preview-modal-body') === body)
           assert.equal(body.scrollTop, 180)
           assert.equal(reads, 3)
-          send('{"type":"error","error":{"code":"node_offline","message":"node disconnected"}}\n')
+          await act(async () => send('{"type":"error","error":{"code":"node_offline","message":"node disconnected"}}\n'))
           await flush()
           assert.ok(document.querySelector('[title*="node_offline"]'))
           await waitForCondition(() => connections === 2)
-          send('{"type":"ready","mode":"native"}\n')
+          await act(async () => send('{"type":"ready","mode":"native"}\n'))
           await waitForCondition(() => document.body.textContent?.includes('Snapshot 4') === true)
           assert.ok(document.querySelector('[title*="node_offline"]') === null)
         })

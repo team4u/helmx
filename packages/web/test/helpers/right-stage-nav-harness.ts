@@ -3,13 +3,13 @@
  */
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, PluginSummary, PluginUiContribution, ScreenSpec } from '@helmx/protocol'
 import { flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './dom-harness.js'
 import { jsonOk, stubFetch } from './fetch-stub.js'
-import { makeConversation, makeSnapshotFrame } from './fixtures.js'
-import type { PluginSummary } from '@helmx/protocol'
+import { makeConversation, makePlugin } from './fixtures.js'
 import { clearWindowUiStateStorage } from './store.js'
-import { hangingEventStream } from './sse-stream.js'
+import { snapshotRoute } from './shell-api.js'
+import { seedPluginClientModule } from '../../src/lib/plugin-client.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../../src/shell/split-ratio-model.js'
 import { activeRightStageFrame } from '../../src/lib/right-stage-model.js'
 import { isInlineRightStageViewport, RIGHT_STAGE_INLINE_MIN_WIDTH, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ActiveModal, type ResolvedTarget, type RightStageState } from '../../src/lib/types.js'
@@ -49,7 +49,7 @@ export interface FetchFixture {
   /** Active plugins advertised by the boot snapshot (`clientHashes` keep seeded client modules cached). */
   plugins?: PluginSummary[]
   detailMap?: Record<number, ConversationSummary & { entries?: unknown[] }>
-  ui?: unknown[]
+  ui?: PluginUiContribution[]
   onFetch?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined
 }
 
@@ -67,19 +67,16 @@ export function mockViewportWidth(minWidthInline: boolean): void {
 
 function installFetch(fixture: FetchFixture = {}): void {
   restoreFetch?.()
-  const list = fixture.list ?? conversations, detailMap = fixture.detailMap ?? {}, ui = (fixture.ui ?? []) as never[]
+  const list = fixture.list ?? conversations, detailMap = fixture.detailMap ?? {}, ui = fixture.ui ?? []
+  const events = snapshotRoute({ bootId: 'test-boot', conversations: list, ui, ...(fixture.plugins ? { plugins: fixture.plugins } : {}) },
+    send => { sendSseEvent = send })
   restoreFetch = stubFetch(async (input, init) => {
     const url = String(input)
     const handled = await fixture.onFetch?.(url, init)
     if (handled !== undefined) return handled
     if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (url === '/api/profiles') return jsonOk([{ id: 'assistant', name: 'Assistant' }])
-    if (url === '/api/events') {
-      return new Response(
-        hangingEventStream((send) => { sendSseEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations: list, ui, ...(fixture.plugins ? { plugins: fixture.plugins } : {}) }))) }, { signal: init?.signal }),
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      )
-    }
+    if (url === events.match) return events.respond({ signal: init?.signal })
     if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url)) return jsonOk([])
     if (/^\/api\/conversations\/(\d+)\/files\/content/.test(url)) return new Response('export const x = 1\n', { status: 200, headers: { 'content-type': 'text/plain' } })
     const dm = /^\/api\/conversations\/(\d+)/.exec(url)
@@ -114,7 +111,11 @@ export async function navHash(hash: string): Promise<void> {
   window.history.replaceState(null, '', hash)
   await act(async () => { window.dispatchEvent(new HashChangeEvent('hashchange')) })
 }
-export async function doAndSettle(fn: () => void): Promise<void> { await act(async () => fn()); await settle() }
+export async function doAndSettle(fn: () => void, ready?: () => boolean): Promise<void> {
+  await act(async () => fn())
+  await settle()
+  if (ready) await waitForCondition(ready)
+}
 
 async function mountWith(element: React.ReactElement, hash: string, fixture?: FetchFixture): Promise<void> {
   if (mounted !== undefined) reset()
@@ -142,6 +143,21 @@ export async function mountReal(hash: string, fixture?: FetchFixture, opts: { wa
   await mountWith(e(RealApp), hash, fixture)
   const waitRight = opts.waitForRightStage !== false
   await waitForCondition(() => host?.querySelector('.helmx-shell') !== null && (!waitRight || document.querySelector('.right-stage-shell.is-inline, .right-stage-overlay-dialog') !== null))
+}
+
+export async function mountDocumentApp(hash: string, screen: {
+  pluginId: string; screenId: string; label: string; version: string; clientHash: string
+  component: React.ComponentType; exportName: string; workspaceTabs: NonNullable<ScreenSpec['workspaceTabs']>
+}) {
+  const { pluginId, screenId, label, version, clientHash, component, exportName, workspaceTabs } = screen
+  const client = { module: 'docs.tsx', export: exportName }
+  seedPluginClientModule(pluginId, client.module, { [exportName]: component }, clientHash)
+  await mountReal(hash, {
+    ui: [{ pluginId, surface: 'screen', spec: { id: screenId, label, client, workspaceTabs } }],
+    plugins: [makePlugin({ id: pluginId, name: label, version, clientHashes: { [client.module]: clientHash } })],
+    onFetch: url => url.includes(`/api/plugins/${pluginId}/client.mjs`)
+      ? new Response('', { headers: { 'x-helmx-client-hash': clientHash } }) : undefined,
+  }, { waitForRightStage: false })
 }
 
 export function reset(): void {

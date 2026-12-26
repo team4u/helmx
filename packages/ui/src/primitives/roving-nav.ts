@@ -89,7 +89,7 @@ export interface ArrowNavigationItem {
   readonly height: number
 }
 
-function isPlainNavKey(event: UseListKeyboardNavKeyEvent): boolean {
+export function isPlainNavKey(event: UseListKeyboardNavKeyEvent): boolean {
   return (
     event.defaultPrevented !== true &&
     !isImeComposingEvent(event) &&
@@ -133,6 +133,13 @@ export function findSteppedEnabledIndex(
     if (isDisabled?.(idx) !== true) return idx
   }
   return isDisabled?.(current) !== true ? current : -1
+}
+
+export function verticalNavIndex(
+  key: string, count: number, current: number, loop: boolean, disabled?: (index: number) => boolean,
+): number | undefined {
+  if (key === 'Home' || key === 'End') return findEdgeEnabledIndex(count, key === 'End', disabled)
+  if (key === 'ArrowUp' || key === 'ArrowDown') return findSteppedEnabledIndex(count, current, key === 'ArrowUp' ? -1 : 1, loop, disabled)
 }
 
 function parsePositivePx(value: string): number {
@@ -253,149 +260,126 @@ export function useListHoverGuard(): ListHoverGuard {
 
 export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListKeyboardNavResult {
   const {
-    count,
-    initialIndex = -1,
-    focusItems = false,
-    scrollActiveItem = true,
-    scrollOnKeyboardOnly = false,
-    scrollContainerRef,
-    resetKey,
-    clearOutOfBounds = false,
-    loop = true,
+    count, initialIndex = -1, focusItems = false, enabled = true, resetKey,
+    scrollActiveItem = true, scrollOnKeyboardOnly = false, scrollContainerRef,
     activeIndex: controlledActiveIndex,
-    onActiveIndexChange,
-    onSelect,
-    isDisabled,
-    enabled = true,
   } = options
 
-  const isControlled = controlledActiveIndex !== undefined
   const resolvedInitial = clampNavIndex(initialIndex, count)
   const [selection, setSelection] = useState(() => ({ resetKey, index: resolvedInitial }))
   const reset = selection.resetKey !== resetKey
   if (reset) setSelection({ resetKey, index: resolvedInitial })
   const internalIndex = reset ? resolvedInitial : selection.index
   const activeIndex = controlledActiveIndex ?? internalIndex
-  const boundedIndex = clearOutOfBounds && activeIndex >= count ? -1 : clampNavIndex(activeIndex, count)
+  const boundedIndex = options.clearOutOfBounds && activeIndex >= count ? -1 : clampNavIndex(activeIndex, count)
   const effectiveActiveIndex = enabled ? boundedIndex : resolvedInitial
 
-  const itemRefs = useRef<Array<HTMLElement | null>>([])
-  const refCallbacks = useRef<Map<number, (node: HTMLElement | null) => void>>(new Map())
-  const pendingScroll = useRef<(() => void) | null>(null)
-  const movement = useRef<'hover' | 'keyboard' | 'programmatic' | undefined>(undefined)
   const hoverGuard = useListHoverGuard()
   const prevRef = useRef({ enabled, count, resetKey })
-  const current = { enabled, count, resetKey, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled }
-  const latestRef = useRef(current)
-  latestRef.current = current
+  const current = {
+    enabled, count, resetKey, activeIndex: effectiveActiveIndex, controlled: controlledActiveIndex !== undefined,
+    loop: options.loop, onActiveIndexChange: options.onActiveIndexChange, onSelect: options.onSelect, isDisabled: options.isDisabled,
+  }
+  const latest = useRef(current)
+  latest.current = current
+
+  // Keep stable per-index refs across filters and portal remounts. A portal may attach
+  // its options after the list owner's effect has run.
+  const state = useRef<{ pending?: () => void; movement?: 'hover' | 'keyboard' | 'programmatic' }>({})
+  const [list] = useState(() => {
+    const items: Array<HTMLElement | null> = []
+    const refs = new Map<number, (node: HTMLElement | null) => void>()
+    const getItemRef = (index: number) => {
+      const cached = refs.get(index)
+      if (cached) return cached
+      const attach = (node: HTMLElement | null) => {
+        if (index < 0) return
+        items[index] = node
+        const reveal = state.current.pending
+        if (!node || !reveal || latest.current.activeIndex !== index) return
+        queueMicrotask(() => {
+          if (state.current.pending !== reveal || !node.isConnected) return
+          state.current.pending = undefined
+          reveal()
+        })
+      }
+      refs.set(index, attach)
+      return attach
+    }
+    const move = (index: number, source: NonNullable<typeof state.current.movement>) => {
+      const nav = latest.current
+      const next = clampNavIndex(index, nav.count)
+      if (next === nav.activeIndex) return
+      state.current.movement = source
+      if (!nav.controlled) {
+        nav.activeIndex = next
+        setSelection({ resetKey: nav.resetKey, index: next })
+      }
+      nav.onActiveIndexChange?.(next)
+    }
+    const hoverIndex = (index: number, event?: ListHoverPointerEvent) => {
+      if (!hoverGuard.allowHover(event)) return
+      const { enabled, count, isDisabled } = latest.current
+      const next = clampNavIndex(index, count)
+      if (enabled && next >= 0 && !isDisabled?.(next)) move(next, 'hover')
+    }
+    const resumeHover = (target: EventTarget | null) => {
+      if (!(target instanceof Node)) return
+      const { count } = latest.current
+      const index = items.findIndex((el, i) => i < count && !!el?.isConnected && el.contains(target))
+      if (index >= 0) hoverIndex(index)
+    }
+    const setActiveIndex = (index: number) => move(index, 'programmatic')
+    return { items, move, resumeHover, getItemRef, hoverIndex, setActiveIndex }
+  })
+  const { items, getItemRef, hoverIndex, setActiveIndex } = list
 
   useEffect(() => {
     const prev = prevRef.current
     prevRef.current = { enabled, count, resetKey }
     if (!enabled || prev.resetKey !== resetKey) {
-      movement.current = undefined
+      state.current.movement = undefined
       hoverGuard.unlock()
     }
-    if (!isControlled) {
+    if (controlledActiveIndex === undefined) {
       if (internalIndex !== effectiveActiveIndex) setSelection({ resetKey, index: effectiveActiveIndex })
       return
     }
     if (enabled || prev.enabled || prev.count !== count) {
-      if (controlledActiveIndex !== effectiveActiveIndex) latestRef.current.onActiveIndexChange?.(effectiveActiveIndex)
+      if (controlledActiveIndex !== effectiveActiveIndex) latest.current.onActiveIndexChange?.(effectiveActiveIndex)
     }
-  }, [enabled, count, resetKey, hoverGuard, effectiveActiveIndex, isControlled, internalIndex, controlledActiveIndex])
+  }, [enabled, count, resetKey, hoverGuard, effectiveActiveIndex, state, internalIndex, controlledActiveIndex])
 
   useEffect(() => {
-    const source = movement.current
-    movement.current = undefined
+    const source = state.current.movement
+    state.current.movement = undefined
     if (!enabled || effectiveActiveIndex < 0 || source === 'hover') return
     if (scrollActiveItem && (!scrollOnKeyboardOnly || source === 'keyboard')) {
-      // A portal may attach its options after the list owner's effect has run.
-      const reveal = () => scrollListItemIntoView(itemRefs.current[effectiveActiveIndex], scrollContainerRef?.current)
-      if (itemRefs.current[effectiveActiveIndex]) reveal()
-      else pendingScroll.current = reveal
-      return () => { pendingScroll.current = null }
+      const reveal = () => scrollListItemIntoView(items[effectiveActiveIndex], scrollContainerRef?.current)
+      if (items[effectiveActiveIndex]) reveal()
+      else state.current.pending = reveal
+      return () => { state.current.pending = undefined }
     }
-  }, [scrollActiveItem, scrollOnKeyboardOnly, scrollContainerRef, enabled, effectiveActiveIndex, resetKey])
+  }, [scrollActiveItem, scrollOnKeyboardOnly, scrollContainerRef, enabled, effectiveActiveIndex, resetKey, items, state])
 
-  const commitActiveIndex = useCallback((nextIndex: number, source: NonNullable<typeof movement.current>) => {
-    const current = latestRef.current
-    const next = clampNavIndex(nextIndex, current.count)
-    if (next === current.activeIndex) return
-    movement.current = source
-    if (!current.isControlled) {
-      current.activeIndex = next
-      setSelection({ resetKey: current.resetKey, index: next })
+  const onKeyDown = useCallback((event: UseListKeyboardNavKeyEvent) => {
+    if (!isPlainNavKey(event)) return
+    const { enabled, count, loop = true, activeIndex, isDisabled, onSelect } = latest.current
+    if (!enabled || count <= 0) return
+    if (event.key === 'Enter' && onSelect && activeIndex >= 0 && activeIndex < count && !isDisabled?.(activeIndex)) {
+      event.preventDefault()
+      onSelect(activeIndex)
+      return
     }
-    current.onActiveIndexChange?.(next)
-  }, [])
-
-  const setActiveIndex = useCallback((nextIndex: number) => {
-    commitActiveIndex(nextIndex, 'programmatic')
-  }, [commitActiveIndex])
-
-  const hoverIndex = useCallback((nextIndex: number, event?: ListHoverPointerEvent) => {
-    if (!hoverGuard.allowHover(event)) return
-    const { enabled: en, count: c, isDisabled: dis } = latestRef.current
-    if (!en || c <= 0) return
-    const clamped = clampNavIndex(nextIndex, c)
-    if (clamped < 0 || dis?.(clamped) === true) return
-    commitActiveIndex(clamped, 'hover')
-  }, [hoverGuard, commitActiveIndex])
-
-  const onKeyDown = useCallback(
-    (event: UseListKeyboardNavKeyEvent) => {
-      if (!isPlainNavKey(event)) return
-      const { enabled: en, count: c, loop: lp, activeIndex: cur, isDisabled: dis, onSelect: sel } = latestRef.current
-      if (!en || c <= 0) return
-
-      let next = -2
-      if (event.key === 'ArrowDown') next = findSteppedEnabledIndex(c, cur, 1, lp, dis)
-      else if (event.key === 'ArrowUp') next = findSteppedEnabledIndex(c, cur, -1, lp, dis)
-      else if (event.key === 'Home') next = findEdgeEnabledIndex(c, false, dis)
-      else if (event.key === 'End') next = findEdgeEnabledIndex(c, true, dis)
-      else if (event.key === 'Enter' && sel && cur >= 0 && cur < c && dis?.(cur) !== true) {
-        event.preventDefault()
-        sel(cur)
-        return
-      }
-      if (next !== -2) {
-        event.preventDefault()
-        hoverGuard.lock((target) => {
-          if (!(target instanceof Node)) return
-          const { enabled, count, isDisabled } = latestRef.current
-          if (!enabled || count <= 0) return
-          const index = itemRefs.current.findIndex((el, i) => i < count && !!el?.isConnected && el.contains(target))
-          if (index >= 0 && isDisabled?.(index) !== true) commitActiveIndex(index, 'hover')
-        })
-        commitActiveIndex(next, 'keyboard')
-        if (next >= 0 && focusItems && event.target instanceof HTMLElement && itemRefs.current.includes(event.target)) {
-          itemRefs.current[next]?.focus({ preventScroll: true })
-        }
-      }
-    },
-    [hoverGuard, commitActiveIndex, focusItems],
-  )
-
-  const getItemRef = useCallback((index: number) => {
-    let cb = refCallbacks.current.get(index)
-    if (!cb) {
-      cb = (node: HTMLElement | null) => {
-        if (index < 0) return
-        itemRefs.current[index] = node
-        if (node && pendingScroll.current && latestRef.current.activeIndex === index) {
-          const reveal = pendingScroll.current
-          queueMicrotask(() => {
-            if (pendingScroll.current !== reveal || !node.isConnected) return
-            pendingScroll.current = null
-            reveal()
-          })
-        }
-      }
-      refCallbacks.current.set(index, cb)
+    const next = verticalNavIndex(event.key, count, activeIndex, loop, isDisabled)
+    if (next === undefined) return
+    event.preventDefault()
+    hoverGuard.lock(list.resumeHover)
+    list.move(next, 'keyboard')
+    if (next >= 0 && focusItems && event.target instanceof HTMLElement && items.includes(event.target)) {
+      items[next]?.focus({ preventScroll: true })
     }
-    return cb
-  }, [])
+  }, [hoverGuard, list, focusItems, items])
 
   return { activeIndex: effectiveActiveIndex, setActiveIndex, hoverIndex, onKeyDown, getItemRef }
 }

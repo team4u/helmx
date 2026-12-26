@@ -3,10 +3,9 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { act } from 'react'
 import { isApplePlatform } from '@helmx/protocol/browser'
-import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
-  blurNoteTitle, queryTitleInput, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
+  blurNoteTitle, queryTitleInput, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness, createNotesClient,
   askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
   expandSidebarDir, makePngResponse, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
@@ -164,7 +163,7 @@ describe('notes-client-multidoc', () => {
         if (input['path'] === missing) throw Object.assign(new Error('Not found on disk'), { code: 'not_found', details: { path: missing } })
       },
     })
-    const harness = await createHarness({ locale: 'en', observeHost: true, onAction: mem.onAction })
+    const harness = createNotesClient({ locale: 'en', observeHost: true, onAction: mem.onAction })
     const current = await harness.mount({ path: source })
     try {
       const link = (label: string) => [...current.stageHost.querySelectorAll('.notes-markdown-body a')].find((el) => el.textContent === label)!
@@ -220,20 +219,20 @@ describe('notes-client-multidoc', () => {
   })
 
   test('Shared SWR cache dedupes concurrent vault/index fetches across kept-alive tabs and syncs updates on meta.rev', async () => {
-    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let [indexCalls, vaultsCalls] = [0, 0]
     let currentIndex = structuredClone(SAMPLE_INDEX)
     const onAction = (id: string, input: Record<string, unknown>) =>
       id === 'vaults' ? (vaultsCalls += 1, { vaults: [makeVault('default', 'Default Vault', '/tmp-vault/notes')] })
       : id === 'index' ? (indexCalls += 1, structuredClone(currentIndex))
       : id === 'read' ? structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')]) : {}
-    const mountedList = await createHarness({ locale: 'en', observeHost: true, onAction }).mount({})
-    const mountedDoc = await createHarness({ locale: 'en', observeHost: true, onAction }).mount({ path: 'topics/overview.md' })
+    const tabs = createHarness({ locale: 'en', observeHost: true, metaRev: 1, onAction })
+    const mountedList = await tabs.mount({})
+    const mountedDoc = await tabs.mount({ path: 'topics/overview.md' })
     try {
       assert.deepEqual([indexCalls, vaultsCalls], [1, 1])
       currentIndex = { ...structuredClone(SAMPLE_INDEX), notes: [{ path: 'topics/brand-new.md', title: 'Brand New From Sync', excerpt: 'Synced across tabs.', modifiedAt: MODIFIED_OVERVIEW_MS + 9000, size: 40, folder: 'topics' }, ...SAMPLE_INDEX.notes] }
-      setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] })
-      await mountedList.rerender(); await mountedDoc.rerender()
+      await mountedList.updateMeta(2)
+      await mountedDoc.updateMeta(2)
       await waitForCondition(() => (mountedList.stageHost.textContent ?? '').includes('Brand New From Sync'))
       assert.equal(indexCalls, 2)
     } finally { mountedDoc.unmount(); mountedList.unmount() }

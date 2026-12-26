@@ -6,18 +6,17 @@ import path from 'node:path';
 import process from 'node:process';
 import { describe, test, type TestContext } from 'vitest';
 import { sanitizedHostEnv, useTempDir as makeDir } from '@helmx/test-kit/node';
-import { controlEndpoint, controlRequest, createControlServer } from '../src/control.js';
-import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
-import { getNodeVersion, writeCurrentRelease } from '../src/daemon/upgrader.js';
+import { controlEndpoint, controlRequest, createControlServer } from '@helmx/env-io';
 import {
+  bindIdentityFromJoinToken, getNodeVersion, writeCurrentRelease,
+  getNodeServiceStatus, installNodeService, uninstallNodeService, type ServiceExec,
   classifyFaultIsolation,
   defaultSpawnDaemon,
   extractDataDirArg,
   isDirectRun,
   resolveServiceEntry,
   type NodeCliIo,
-} from '../src/cli.js';
-import { getNodeServiceStatus, installNodeService, uninstallNodeService, type ServiceExec } from '../src/daemon/service.js';
+} from '../src/index.js';
 import {
   DIST_CLI_ENTRY,
   SRC_CLI_ENTRY,
@@ -31,7 +30,6 @@ import {
   realIsAlive,
   runCli,
   runCliEntry,
-  sendRawControl,
   waitFor,
   writePidFile,
   type Captured,
@@ -206,7 +204,7 @@ describe('node-cli-review', { concurrent: true }, () => {
     assert.ok((capturedEnv?.['HELMX_NODE_INSTANCE_ID'] ?? '').length >= 16 && (capturedEnv?.['HELMX_NODE_CONTROL_ENDPOINT'] ?? '').length > 0);
 
     const record = await readPid(dir);
-    const hostile = await sendRawControl(record.endpoint, { type: 'stop', instanceId: 'deadbeef'.repeat(4) }, 5_000);
+    const hostile = await controlRequest(record.endpoint, { type: 'stop', instanceId: 'deadbeef'.repeat(4) }, 5_000);
     assert.deepEqual([hostile?.ok, hostile?.error], [false, 'instance_mismatch']);
     await waitFor(() => realIsAlive(p.pid), 2_000, 'process stays alive on wrong nonce');
 

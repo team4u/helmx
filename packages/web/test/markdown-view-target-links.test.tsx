@@ -4,20 +4,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { PluginSummary, PluginUiContribution } from '@helmx/protocol/browser'
 import { actClick } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { disposeTestStores, makeTestStore } from './helpers/store.js'
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { NoteMarkdownView } = await import('../../plugins/src/notes/client/NoteMarkdownView.js')
 const { parseLocationHash } = await import('../src/lib/url-hash-model.js')
 const { resolveTargetString } = await import('../src/lib/types.js')
-const e = React.createElement
 
 const notesCatalog = (): { plugins: PluginSummary[]; uiContributions: PluginUiContribution[] } => ({
   plugins: [makePlugin({ id: 'builtin:notes', name: 'Notes', enabled: true })],

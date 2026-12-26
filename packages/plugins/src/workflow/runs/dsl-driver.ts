@@ -7,18 +7,15 @@ import type { WorkflowNodeState } from '../../contracts.js'
 import {
   JournalWriter,
   redactJournalEntry,
-  type JournalReadResult,
-  type WorkflowJournalEntry,
   type WorkflowRunResult,
   type WorkflowRuntimeEvent,
 } from '../dsl/index.js'
 import { runWorkflowWithProgress } from '../dsl/runtime.js'
 import { MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
-import { classifyRunFailureCode } from './recovery.js'
-import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
+import { classifyRunFailureCode, type RecoveryJournal } from './recovery.js'
+import { createRunSignal, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj } from './run-repository.js'
-import { isProfileRestrictedToCwd, resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
 
@@ -34,10 +31,7 @@ export interface NodeScriptLaunchParams {
 }
 
 export class DslRunDriver {
-  constructor(
-    private readonly core: RunCoordinatorCore,
-    private readonly runtimeReadyGate: Promise<void>,
-  ) {}
+  constructor(private readonly core: RunCoordinatorCore) {}
 
   private scheduleLiveEvent(run: ActiveRun, immediate: boolean): void {
     const publish = (): void => {
@@ -64,37 +58,29 @@ export class DslRunDriver {
     header: DslWorkflowRunHeader,
     detail: RunDetail,
     script: string,
-    journal: JournalReadResult,
+    journal: RecoveryJournal,
     releaseAdmission: () => void,
-    inheritedEntries?: ReadonlySet<WorkflowJournalEntry>,
   ): Promise<void> {
     const parentId = header.conversationId ?? header.carrierConversationId
-    const parent = parentId !== undefined ? this.core.deps.host.getConversation(parentId) : undefined
-    const ownEntries = inheritedEntries === undefined ? journal.entries : journal.entries.filter((i) => !inheritedEntries.has(i))
-    const initialSeq = ownEntries.reduce((max, item) => Math.max(max, item.seq + 1), 0)
-    const writer = new JournalWriter(header.journalPath, true, initialSeq, {
+    const parent = parentId !== undefined ? this.core.host.getConversation(parentId) : undefined
+    const writer = new JournalWriter(header.journalPath, true, journal.nextLocalSeq, {
       initialRows: journal.rows,
-      maxBytes: MAX_JOURNAL_BYTES - ((journal.historyBytes ?? journal.bytes) - journal.bytes),
-      maxRows: MAX_JOURNAL_ROWS - ((journal.historyRows ?? journal.rows) - journal.rows),
+      maxBytes: MAX_JOURNAL_BYTES - (journal.historyBytes - journal.bytes),
+      maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
     const run = this.core.createActiveRun(header, detail, releaseAdmission, writer)
     this.core.active.set(header.id, run)
 
-    let resolveHorizon: () => void = () => {}
-    const horizonGate = new Promise<void>((r) => {
-      resolveHorizon = r
-    })
+    const horizon = createRunSignal()
     this.driveWorkflowRun(run, parent, writer, {
       script,
       args: detail.args,
-      replayEntries: journal.entries,
+      replay: journal,
       inPlaceResume: true,
       retryFailedCalls: false,
-      resumeJournalIoErrors: journal.ioErrors > 0 ? [`journal ${header.id} has ${journal.ioErrors} corrupt/unreadable line(s)`] : undefined,
-      runtimeReadyGate: this.runtimeReadyGate,
-      onReattachHorizon: resolveHorizon,
+      onReattachHorizon: horizon.resolve,
     })
-    return horizonGate
+    return horizon.promise
   }
 
   /** Single-flight lazy creation of a hidden `ownedBy: 'helmx'` carrier conversation when a standalone run first calls `agent()`. */
@@ -104,10 +90,10 @@ export class DslRunDriver {
     if (run.carrierCreatePromise !== undefined) return run.carrierCreatePromise
 
     const promise = (async (): Promise<number> => {
-      if (this.core.closed || run.abort.signal.aborted || this.core.deps.host.isHostClosing?.() === true) {
+      if (this.core.closed || run.abort.signal.aborted || this.core.isHostClosing()) {
         throw new HelmxError('aborted', '工作流已中止，拒绝创建载体会话', 409)
       }
-      const createConversation = this.core.deps.host.createConversation
+      const createConversation = this.core.host.createConversation
       if (createConversation === undefined) {
         throw new HelmxError('not_supported', '当前工作流宿主不支持创建独立运行的载体会话', 501)
       }
@@ -125,7 +111,7 @@ export class DslRunDriver {
       header.carrierConversationId = created.id
       header.updatedAt = Date.now()
       this.core.saveLiveHeader(run)
-      await this.core.deps.repo.flush()
+      await this.core.repo.flush()
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
       return created.id
     })()
@@ -145,75 +131,14 @@ export class DslRunDriver {
     opts: {
       script: string
       args?: unknown
-      replayEntries: readonly WorkflowJournalEntry[]
+      replay?: RecoveryJournal
       inPlaceResume: boolean
       retryFailedCalls: boolean
-      resumeJournalIoErrors?: string[]
-      runtimeReadyGate?: Promise<void>
       onReattachHorizon?: () => void
     },
   ): void {
-    const { host, repo, library, cancellation, redact, caps } = this.core.deps
-    const engineHost = buildEngineHost(
-      {
-        host,
-        redact,
-        isClosed: () => this.core.closed,
-        isCancelling: (id) => cancellation.isCancelling(id),
-        isSuspending: (r) => this.core.isRunSuspending(r),
-        ensureSpawnParentConversation: (r) => this.ensureSpawnParentConversation(r),
-        persistChildConversationFact: (r, childId) => {
-          try {
-            this.core.saveLiveHeader(r)
-            void repo.flush().catch((e) => writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} flush failed`, e))
-          } catch (e) {
-            writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} persist failed`, e)
-          }
-        },
-        loadWorkflowRef: async (ref) => {
-          try {
-            const header = run.header as DslWorkflowRunHeader
-            let effectiveParent = parent
-            if (run.conversationId !== undefined) {
-              try { effectiveParent = host.getConversation(run.conversationId) } catch { /* fall back to launch snapshot */ }
-              if (effectiveParent === undefined && ref.scriptPath !== undefined) {
-                throw new HelmxError(
-                  'not_found',
-                  `会话 ${run.conversationId} 不存在，无法校验嵌套 workflow({ scriptPath }) 的工作目录边界`,
-                  404,
-                  { conversationId: run.conversationId },
-                )
-              }
-            }
-            const inConv = run.conversationId !== undefined
-            const restrictToCwd =
-              ref.scriptPath !== undefined
-                ? await isProfileRestrictedToCwd(host, inConv ? effectiveParent?.profileId : header.profileId)
-                : false
-            const loaded = await resolveWorkflowScriptSource(
-              compactObj({
-                source: ref,
-                allowSavedName: true,
-                conversationId: run.conversationId,
-                nodeId: inConv ? (effectiveParent?.nodeId ?? 'local') : (header.nodeId ?? 'local'),
-                cwd: inConv ? effectiveParent?.cwd : header.cwd,
-                profileId: inConv ? undefined : header.profileId,
-                restrictToCwd: restrictToCwd ? true : undefined,
-                host,
-                library,
-                redact,
-                signal: run.abort.signal,
-              }),
-            )
-            return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
-          } catch (error) {
-            return { ok: false, message: errorMessageOf(error) }
-          }
-        },
-      },
-      run,
-      parent,
-    )
+    const { redact, caps } = this.core
+    const engineHost = buildEngineHost(this.core, run, parent, () => this.ensureSpawnParentConversation(run))
 
     let lastPersistAt = Date.now()
     const onEvent = (event: WorkflowRuntimeEvent): void => {
@@ -245,13 +170,13 @@ export class DslRunDriver {
             host: engineHost,
             signal: run.abort.signal,
             isSuspended: () => this.core.isRunSuspending(run),
-            runtimeReadyGate: opts.runtimeReadyGate,
+            runtimeReadyGate: opts.inPlaceResume ? this.core.runtimeReady.promise : undefined,
             onReattachHorizon: opts.onReattachHorizon,
             ...caps,
             redact,
             onEvent,
             journal: compactObj({
-              entries: opts.replayEntries.length > 0 ? opts.replayEntries : undefined,
+              entries: opts.replay?.entries.length ? opts.replay.entries : undefined,
               copyReplayResults: false,
               inPlaceResume: opts.inPlaceResume,
               retryFailedCalls: opts.retryFailedCalls,
@@ -267,7 +192,28 @@ export class DslRunDriver {
       } finally {
         opts.onReattachHorizon?.()
       }
-      await this.settleWorkflow(run, writer, opts.resumeJournalIoErrors, result, failure)
+
+      await writer.close().catch(() => {})
+      const replayIoErrors = opts.replay?.ioErrors ?? 0
+      const sourceRunId = opts.inPlaceResume ? run.runId : run.header.replayedFrom
+      await this.core.executeSettlement(run, (hostClosing) => {
+        const journalIoErrors = [
+          ...(result?.journalIoErrors ?? []),
+          ...(replayIoErrors > 0 ? [`journal ${sourceRunId} has ${replayIoErrors} corrupt/unreadable line(s)`] : []),
+          ...(writer.agentIoErrors > 0 ? [`${writer.agentIoErrors} journal agent-line append(s) failed`] : []),
+        ]
+        if (journalIoErrors.length > 0) run.header.journalIoErrors = journalIoErrors.map((message) => redact(message))
+        if (this.core.isRunSuspending(run) && result?.status !== 'completed') return { kind: 'suspended' }
+        if (result?.status === 'completed') return { kind: 'completed', value: result.value, redactValue: true }
+
+        const status = hostClosing || result?.status === 'killed' ? 'aborted' : 'failed'
+        const error = result !== undefined ? result.error : (failure !== undefined ? errorMessageOf(failure) : 'unknown workflow failure')
+        if (result === undefined) run.progress.settleInflight({ status: 'aborted', settledAt: Date.now(), error: status === 'aborted' ? error : undefined })
+        return {
+          kind: 'terminated', status, error, value: result?.value, redactValue: true,
+          errorCode: status === 'failed' ? classifyRunFailureCode(failure, error, 'workflow_failed') : undefined,
+        }
+      })
     })()
   }
 
@@ -287,7 +233,7 @@ export class DslRunDriver {
     run.progress.setNode(0, scriptNode)
     this.scheduleLiveEvent(run, true)
 
-    const { host, redact } = this.core.deps
+    const { host, redact } = this.core
     void (async () => {
       let result: RunNodeScriptOutput | undefined
       let failure: unknown
@@ -335,34 +281,5 @@ export class DslRunDriver {
         }
       })
     })()
-  }
-
-  private async settleWorkflow(
-    run: ActiveRun,
-    writer: JournalWriter,
-    resumeJournalIoErrors: string[] | undefined,
-    result: WorkflowRunResult | undefined,
-    failure?: unknown,
-  ): Promise<void> {
-    const { redact } = this.core.deps
-    await writer.close().catch(() => {})
-    await this.core.executeSettlement(run, (hostClosing) => {
-      const journalIoErrors = [
-        ...(result?.journalIoErrors ?? []),
-        ...(resumeJournalIoErrors ?? []),
-        ...(writer.agentIoErrors > 0 ? [`${writer.agentIoErrors} journal agent-line append(s) failed`] : []),
-      ]
-      if (journalIoErrors.length > 0) run.header.journalIoErrors = journalIoErrors.map((message) => redact(message))
-      if (this.core.isRunSuspending(run) && result?.status !== 'completed') return { kind: 'suspended' }
-      if (result?.status === 'completed') return { kind: 'completed', value: result.value, redactValue: true }
-
-      const status = hostClosing || result?.status === 'killed' ? 'aborted' : 'failed'
-      const error = result !== undefined ? result.error : (failure !== undefined ? errorMessageOf(failure) : 'unknown workflow failure')
-      if (result === undefined) run.progress.settleInflight({ status: 'aborted', settledAt: Date.now(), error: status === 'aborted' ? error : undefined })
-      return {
-        kind: 'terminated', status, error, value: result?.value, redactValue: true,
-        errorCode: status === 'failed' ? classifyRunFailureCode(failure, error, 'workflow_failed') : undefined,
-      }
-    })
   }
 }

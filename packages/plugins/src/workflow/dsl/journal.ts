@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
 import { errorMessageOf, type AgentSpawnRequest } from '@helmx/protocol'
+import { createSerialQueue } from '../../shared-helpers.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
 import { canonicalJsonStringify, hasValidScopeIdentity, omitUndefined, redactPlainValue } from './boundary.js'
 import type {
@@ -120,9 +121,6 @@ export interface JournalReadResult {
   entries: WorkflowJournalEntry[]
   bytes: number
   rows: number
-  historyBytes?: number
-  historyRows?: number
-  historyFiles?: number
   actionUncertain: boolean
   ioErrors: number
   failedActions: number
@@ -280,7 +278,7 @@ export class JournalWriter {
   private poisoned = false
   private closed = false
   private needsTailNewlineCheck = true
-  private writeChain: Promise<void> = Promise.resolve()
+  private readonly writes = createSerialQueue()
   agentIoErrors = 0
 
   constructor(private readonly path: string, private readonly fsyncActions = true, initialSeq = 0, limits?: { initialRows?: number; maxBytes?: number; maxRows?: number }) {
@@ -288,12 +286,6 @@ export class JournalWriter {
     this.maxBytes = limits?.maxBytes ?? MAX_JOURNAL_BYTES
     this.maxRows = limits?.maxRows ?? MAX_JOURNAL_ROWS
     if (Number.isInteger(initialSeq) && initialSeq > 0) this.seq = initialSeq
-  }
-
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const task = this.writeChain.then(fn)
-    this.writeChain = task.then(() => undefined, () => undefined)
-    return task
   }
 
   private async ensureHandle(): Promise<FileHandle | undefined> {
@@ -329,7 +321,7 @@ export class JournalWriter {
   async append(entry: JournalWriteInput): Promise<number> {
     if (this.pendingRows >= 256) throw new WorkflowBudgetError(`journal ${this.path}: too many pending writes`)
     this.pendingRows++
-    return this.enqueue(async () => {
+    return this.writes.enqueue(async () => {
       if (this.poisoned) throw new JournalWriteError(`workflow journal is poisoned (${this.path}); refusing further writes`)
       const isActionLine = entry.type === 'action_started' || entry.type === 'action'
       const handle = await this.ensureHandle()
@@ -372,7 +364,7 @@ export class JournalWriter {
   }
 
   close(): Promise<void> {
-    return this.enqueue(async () => {
+    return this.writes.enqueue(async () => {
       this.closed = true
       const fh = this.handle
       this.handle = undefined

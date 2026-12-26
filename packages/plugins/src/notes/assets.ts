@@ -17,25 +17,24 @@ import {
   type ScopedFsBinaryStreamResult,
   type ScopedNodeFs,
   type SniffedBinaryMime,
-  type TargetPathRef,
 } from '@helmx/protocol'
 import { truncateUtf8 } from '@helmx/env-io'
 import { readBoundedUpload } from '../bounded-upload.js'
-import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
-import { MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
-import { normalizeNoteRelPath, readVaultNoteWithFs, runWithConcurrency, scanVaultAssetReferencesWithFs } from './vault.js'
+import { NOTES_ASSET_DIR, MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
+import {
+  type DeleteVaultNoteWithFsDeps, FS_CONCURRENT_READS, mapScopedFsNoteError, normalizeNoteRelPath, readVaultNoteWithFs,
+  runWithConcurrency, scanVaultAssetReferencesWithFs, validateVaultRelPathSegments,
+} from './vault.js'
 
-export const NOTES_ASSET_DIR = 'assets' as const
+export { NOTES_ASSET_DIR }
 export const NOTES_MAX_ASSET_BYTES = 20 * 1024 * 1024
 export const NOTES_MAX_SCAN_ASSETS = 2000
 
-const MAX_REL_PATH_LENGTH = 512
 const MAX_SAFE_FILENAME_UTF8_BYTES = 160
 const MAX_EXTENSION_UTF8_BYTES = 24
 const MAX_COLLISION_ATTEMPTS = 10_000
-const ASSET_SNIFF_CONCURRENCY = 8
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const WINDOWS_UNSAFE_CHARS_RE = /[<>:"/\\|?*]/g
 const MISSING_ASSET_ERROR_CODES = new Set(['not_found', 'path_escape', 'notes_path_escape', 'validation_error', 'is_directory'])
@@ -101,10 +100,7 @@ export interface WriteVaultAssetResult extends NoteAssetSummary { sha256: string
 export interface ImportVaultAssetInput extends Infer<typeof IMPORT_ASSET_INPUT_SCHEMA> { now?: Date }
 export type DeleteVaultAssetResult = Infer<typeof DELETE_ASSET_OUTPUT_SCHEMA>
 export type DeleteVaultAssetInput = Infer<typeof DELETE_ASSET_INPUT_SCHEMA>
-export interface VaultAssetFsLockDeps {
-  withTargetLock<T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
-  signal?: AbortSignal
-}
+export type VaultAssetFsLockDeps = Pick<DeleteVaultNoteWithFsDeps, 'withTargetLock' | 'signal'>
 export type ScanNodeTreeFn = (
   nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal,
 ) => Promise<EnvScanTreeResult>
@@ -124,28 +120,7 @@ function assertNotMarkdownFilename(candidate: string, rawName: string): void {
 }
 
 export function normalizeAssetRelPath(rawPath: string, options: { allowAnyVaultFolder?: boolean } = {}): string {
-  if (typeof rawPath !== 'string') throw new HelmxError('validation_error', 'Asset path must be a string', 400)
-  const trimmed = rawPath.trim()
-  if (
-    !trimmed ||
-    trimmed.length > MAX_REL_PATH_LENGTH ||
-    hasControlChar(trimmed) ||
-    trimmed.includes('\\') ||
-    trimmed.startsWith('/') ||
-    /^[A-Za-z]:/.test(trimmed)
-  ) {
-    throw new HelmxError('validation_error', `Invalid Vault-relative asset path: '${rawPath}'`, 400, { path: rawPath })
-  }
-  const segments = trimmed.split('/')
-  if (!options.allowAnyVaultFolder && (segments.length < 2 || segments[0] !== NOTES_ASSET_DIR)) {
-    throw new HelmxError('validation_error', `Asset path must reside strictly under '${NOTES_ASSET_DIR}/': '${rawPath}'`, 400, { path: rawPath })
-  }
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      throw new HelmxError('validation_error', `Illegal or hidden path segment in asset path: '${rawPath}'`, 400, { path: rawPath, segment: seg })
-    }
-  }
-  const normalized = segments.join('/')
+  const normalized = validateVaultRelPathSegments(rawPath, 'asset', options.allowAnyVaultFolder)
   if (MARKDOWN_EXT_RE.test(normalized)) {
     throw new HelmxError('validation_error', `Markdown (.md) files are managed as notes, not binary assets: '${normalized}'`, 400, { path: normalized })
   }
@@ -241,13 +216,10 @@ export function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTE
 }
 
 function mapScopedFsAssetError(err: unknown, relPath?: string): never {
-  if (err instanceof HelmxError) {
-    const details = { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) }
-    if (err.code === 'path_escape') throw new HelmxError('notes_path_escape', err.message, 403, details)
-    if (err.code === 'payload_too_large') throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, details)
-    if (err.code === 'is_directory' || err.code === 'not_a_directory') throw new HelmxError('validation_error', err.message, 400, details)
+  if (err instanceof HelmxError && err.code === 'payload_too_large') {
+    throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) })
   }
-  throw err
+  mapScopedFsNoteError(err, relPath)
 }
 
 export async function openVaultAssetStreamWithFs(
@@ -439,7 +411,7 @@ export async function listVaultAssetsWithFs(
     })
 
   const results: NoteAssetSummary[] = []
-  await runWithConcurrency(candidates, ASSET_SNIFF_CONCURRENCY, signal, async (item) => {
+  await runWithConcurrency(candidates, FS_CONCURRENT_READS, signal, async (item) => {
     try {
       results.push(await readHeadSummaryWithFs(fs, item.relPath, signal))
     } catch (err) {

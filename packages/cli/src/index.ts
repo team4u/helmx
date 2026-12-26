@@ -5,7 +5,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseFlags, type FlagSpec } from './args.js'
-import type { CommandContext, CommandSpec } from './commands/index.js'
+import type { CommandSpec } from './commands/index.js'
 import { coreCommands } from './commands/index.js'
 import { describeSkippedAction, findSkippedInvocation, loadDynamicCommands, warnSkippedActions, type DynamicRegistry } from './actions.js'
 import { HubClient, resolveEndpoint } from './hub-client.js'
@@ -132,17 +132,22 @@ function extractCommandGlobals(args: readonly string[], specs: readonly FlagSpec
 
 const isOptionLike = (token: string): boolean => token.startsWith('-') && token !== '-' && token !== '--'
 
-function matchCommand(commands: readonly CommandSpec[], tokens: readonly string[]): { command: CommandSpec; consumed: number } | undefined {
-  const maxDepth = Math.min(tokens.length, Math.max(...commands.map((c) => c.path.length)))
-  for (let depth = maxDepth; depth >= 1; depth--) {
-    const exact = commands.find((c) => c.path.length === depth && c.path.every((seg, i) => seg === tokens[i]))
-    if (exact) return { command: exact, consumed: depth }
+// Both registries reject duplicate paths and prefixes, so at most one command matches.
+const matchCommand = (commands: readonly CommandSpec[], tokens: readonly string[]) =>
+  commands.find(cmd => cmd.path.every((segment, i) => tokens[i] === segment))
+
+function longestPrefix(commands: readonly CommandSpec[], tokens: readonly string[]): readonly string[] | undefined {
+  let best: readonly string[] | undefined
+  let length = 0
+  for (const { path } of commands) {
+    let i = 0
+    while (i < path.length && path[i] === tokens[i]) i++
+    if (i > length) {
+      best = path
+      length = i
+    }
   }
-  for (let depth = maxDepth; depth >= 1; depth--) {
-    const partial = commands.find((c) => c.path.length > depth && c.path.slice(0, depth).every((seg, i) => seg === tokens[i]))
-    if (partial) return { command: partial, consumed: -1 }
-  }
-  return undefined
+  return best
 }
 
 function printCommandDetail(io: Io, cmd: CommandSpec): void {
@@ -174,43 +179,12 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     return described.exitCode
   }
   const core = coreCommands()
-  const corePaths = core.map((c) => c.path)
-  const env = options.env ?? process.env
+  const { env } = io
   const dataDir = dataDirFor(env)
-
-  const makeContext = (json: boolean): CommandContext => {
-    let client: HubClient | undefined
-    return {
-      io,
-      env,
-      json,
-      args: [],
-      flags: new Map(),
-      positionals: [],
-      dataDir,
-      cwd: options.cwd ?? process.cwd(),
-      async hub() {
-        return (client ??= await hubFromEnv(env, dataDir, io))
-      },
-    }
-  }
-
-  const fetchDynamicHelp = async (): Promise<{ dynamic: CommandSpec[]; diagnostics: string[] }> => {
-    try {
-      const registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
-      return { dynamic: registry.commands.map((d) => d.spec), diagnostics: registry.skipped.map(describeSkippedAction) }
-    } catch (err) {
-      return { dynamic: [], diagnostics: [`dynamic plugin commands unavailable: ${describeError(err).message}`] }
-    }
-  }
-
-  if (leading.rest.length === 0) {
-    if (!leading.help && leading.json) {
-      return emitError(new CliError('missing command (run helmx --help for usage)', 'missing_command'), true)
-    }
-    const { dynamic, diagnostics } = await fetchDynamicHelp()
-    printHelp(io, core, dynamic, diagnostics)
-    return 0
+  let client: HubClient | undefined
+  const hub = async () => client ??= await hubFromEnv(env, dataDir, io)
+  if (!leading.rest.length && !leading.help && leading.json) {
+    return emitError(new CliError('missing command (run helmx --help for usage)', 'missing_command'), true)
   }
 
   async function execute(cmd: CommandSpec, dynamic?: DynamicRegistry, corePartial?: readonly string[]): Promise<number> {
@@ -229,23 +203,22 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     try {
       // Plugin fields can also arrive via --input, a file or positionals. Check them after binding.
       const parsed = parseFlags(specs, rest, !dynamic)
-      return (await cmd.run({ ...makeContext(effectiveJson), args: rest, ...parsed })) ?? 0
+      return (await cmd.run({ io, env, dataDir, cwd: options.cwd ?? process.cwd(), hub, json: effectiveJson, ...parsed })) ?? 0
     } catch (err) {
       return emitError(err, effectiveJson)
     }
   }
 
   const coreMatched = matchCommand(core, leading.rest)
-  if (coreMatched && coreMatched.consumed > 0) return execute(coreMatched.command)
+  if (coreMatched) return execute(coreMatched)
 
   const fallback = extractCommandGlobals(leading.rest, [])
   const fallbackJson = leading.json || fallback.json
-  const fallbackHelp = leading.help || fallback.help
+  const fallbackHelp = !leading.rest.length || leading.help || fallback.help
   const nonOptionTokens = fallback.rest.filter((t) => !isOptionLike(t))
   const coreGroupMembers = commandsUnderPrefix(core, nonOptionTokens)
   if (fallbackHelp && coreGroupMembers.length > 0) { printGroupHelp(io, nonOptionTokens, coreGroupMembers); return 0 }
 
-  const corePartial = coreMatched && coreMatched.consumed < 0 ? coreMatched.command.path : undefined
   const missingSubcommandErr = (prefix: readonly string[], members: readonly CommandSpec[]): CliError => {
     const nextSegments = [...new Set(members.map((m) => m.path[prefix.length]).filter((s): s is string => s !== undefined))]
     return new CliError(`missing subcommand for "helmx ${prefix.join(' ')}"; available: ${nextSegments.join(', ')} (run helmx ${prefix.join(' ')} --help)`, 'unknown_command')
@@ -253,16 +226,15 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
 
   let registry: DynamicRegistry
   try {
-    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
+    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), core.map(cmd => cmd.path))
   } catch (err) {
     if (fallbackHelp) { printHelp(io, core, [], [`dynamic plugin commands unavailable: ${describeError(err).message}`]); return 0 }
     return emitError(coreGroupMembers.length > 0 ? missingSubcommandErr(nonOptionTokens, coreGroupMembers) : err, fallbackJson)
   }
 
-  const dynamicSpecs = registry.commands.map((d) => d.spec)
-  const allCommands = [...core, ...dynamicSpecs]
+  const dynamicSpecs = registry.commands
   const matched = matchCommand(dynamicSpecs, leading.rest)
-  if (matched && matched.consumed > 0) return execute(matched.command, registry, corePartial)
+  if (matched) return execute(matched, registry, longestPrefix(core, leading.rest))
 
   if (fallbackHelp) {
     const dynGroup = commandsUnderPrefix(dynamicSpecs, nonOptionTokens)
@@ -271,7 +243,7 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     return 0
   }
 
-  const groupMembers = commandsUnderPrefix(allCommands, nonOptionTokens)
+  const groupMembers = [...coreGroupMembers, ...commandsUnderPrefix(dynamicSpecs, nonOptionTokens)]
   const skippedHit = groupMembers.length === 0 ? findSkippedInvocation(registry.skipped, nonOptionTokens) : undefined
   if (!skippedHit) warnSkippedActions(io, fallbackJson, registry.skipped)
   if (groupMembers.length > 0) return emitError(missingSubcommandErr(nonOptionTokens, groupMembers), fallbackJson)

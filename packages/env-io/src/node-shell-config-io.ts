@@ -90,14 +90,20 @@ function appendTailBytes(buf: { chunks: Buffer[]; total: number; truncated: bool
   }
 }
 
-function captureOutput(stream: ChildProcess['stdout'], mode: 'bytes' | 'utf8', cap: number) {
+function captureOutput(stream: ChildProcess['stdout'], mode: 'bytes' | 'utf8' | 'probe', cap: number) {
   const output = { chunks: [] as Buffer[], total: 0, text: '', truncated: false }
   if (mode === 'bytes') {
     stream?.on('data', (chunk: Buffer | string) => appendTailBytes(output, typeof chunk === 'string' ? Buffer.from(chunk) : chunk, cap))
   } else {
     stream?.setEncoding('utf8')
+    if (mode === 'probe') stream?.once('error', () => {})
     stream?.on('data', (chunk: string) => {
       if (!chunk.length) return
+      // Shell lookup takes the first match. Service logs and update diagnostics need the tail.
+      if (mode === 'probe') {
+        if (output.text.length < cap) output.text += chunk.slice(0, cap - output.text.length)
+        return
+      }
       if (output.text.length + chunk.length > cap) output.truncated = true
       const combined = chunk.length >= cap ? chunk : output.text + chunk
       output.text = combined.length > cap ? combined.slice(combined.length - cap) : combined
@@ -138,19 +144,22 @@ export function execBounded(
   args: readonly string[],
   options: ExecBoundedOptions,
 ): Promise<ExecBoundedResult> {
-  const mode = options.encoding ?? 'utf8'
+  return runBounded(command, args, options, options.encoding ?? 'utf8')
+}
+
+function runBounded(command: string, args: readonly string[], options: ExecBoundedOptions, mode: 'bytes' | 'utf8' | 'probe') {
   const cap = mode === 'bytes' ? (options.maxBytes ?? 256 * 1024) : (options.maxChars ?? 400_000)
   const emptyResult = (spawnError: Error): ExecBoundedResult => ({
     code: null, stdoutBytes: Buffer.alloc(0), stderrBytes: Buffer.alloc(0),
     stdout: '', stderr: '', timedOut: false, stdoutTruncated: false, stderrTruncated: false, spawnError,
   })
-  return new Promise((resolve) => {
+  return new Promise<ExecBoundedResult>((resolve) => {
     let child: ChildProcess
     try {
       child = spawn(command, [...args], {
         ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
         ...(options.env !== undefined ? { env: options.env } : {}),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', mode === 'probe' ? 'ignore' : 'pipe'],
         detached: process.platform !== 'win32',
         windowsHide: true,
         shell: false,
@@ -167,6 +176,10 @@ export function execBounded(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (mode === 'probe') {
+        child.stdout?.removeAllListeners('data')
+        child.stdout?.destroy()
+      }
       const concat = (b: typeof stdout) => (b.total === 0 ? Buffer.alloc(0) : b.chunks.length === 1 ? b.chunks[0]! : Buffer.concat(b.chunks, b.total))
       resolve({
         code,
@@ -184,7 +197,7 @@ export function execBounded(
       if (settled) return
       killing = true
       if (child.pid !== undefined) killProcessTree(child.pid)
-      else child.kill('SIGKILL')
+      else if (mode !== 'probe') child.kill('SIGKILL')
       const done = () => {
         child.stdout?.destroy()
         child.stderr?.destroy()
@@ -203,47 +216,9 @@ export function execBounded(
   })
 }
 
-async function execProbeCommand(
-  command: string,
-  args: string[],
-  timeoutMs: number,
-): Promise<{ stdout: string; status: number | null }> {
-  return await new Promise((resolve) => {
-    let stdout = ''
-    let settled = false
-    let child: ChildProcess
-    try {
-      child = spawn(command, args, {
-        stdio: ['ignore', 'pipe', 'ignore'],
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-      })
-    } catch {
-      resolve({ stdout: '', status: null })
-      return
-    }
-    const finish = (result: { stdout: string; status: number | null }): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timeout)
-      child.stdout?.removeAllListeners('data')
-      child.stdout?.destroy()
-      resolve(result)
-    }
-    const timeout = setTimeout(() => {
-      if (child.pid !== undefined) killProcessTree(child.pid)
-      child.unref?.()
-      finish({ stdout: '', status: null })
-    }, timeoutMs)
-    timeout.unref?.()
-    child.stdout?.setEncoding('utf8')
-    child.stdout?.once('error', () => {})
-    child.stdout?.on('data', (chunk: string) => {
-      if (stdout.length < MAX_PROBE_STDOUT_CHARS) stdout += chunk.slice(0, MAX_PROBE_STDOUT_CHARS - stdout.length)
-    })
-    child.once('error', () => finish({ stdout: '', status: null }))
-    child.once('close', (status) => finish({ stdout, status }))
-  })
+const execProbeCommand: ShellProbeIo['execProbe'] = async (command, args, timeoutMs) => {
+  const result = await runBounded(command, args, { timeoutMs, maxChars: MAX_PROBE_STDOUT_CHARS }, 'probe')
+  return result.timedOut || result.spawnError ? { stdout: '', status: null } : { stdout: result.stdout, status: result.code }
 }
 
 const pathExists = (targetPath: string): Promise<boolean> =>

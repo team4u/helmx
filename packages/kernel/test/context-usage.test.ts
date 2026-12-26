@@ -22,6 +22,7 @@ import {
 } from '../src/runtime/context-usage.js'
 import { buildModels } from '../src/runtime/models.js'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 
 const userMsg = (text: string): UserMessage => ({ role: 'user', content: text, timestamp: 1 })
 const sysMsg = (spec: { content?: string; sections?: Record<string, string | null>; toolsAdded?: Tool[] }): SystemMessage => ({
@@ -142,7 +143,7 @@ describe('contextUsage assembly, compaction notices & EventHub boundary', () => 
   it('EventHub accepts valid contextUsage shapes and rejects removed dead fields without advancing seq', () => {
     const hub = new EventHub({
       initialSeq: 0,
-      snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [], conversationLives: [], nodes: [] }),
+      snapshot: () => ({ ...emptySnapshot(), conversationLives: [], nodes: [] }),
     })
     const base = makeConversationSummary({ id: 1 })
     hub.publish('conversation.upsert', { conversation: { ...base, contextUsage: { tokens: null, contextWindow: 128_000, compacting: true } } })
@@ -188,8 +189,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
   it('compat gateway default model includes tokens while omitting unknown contextWindow', async (t) => {
     const compat: ProviderConfig = { id: 'gw-static', protocol: 'openai', baseUrl: 'http://127.0.0.1:9', models: ['static-model'], label: 'static', enabled: true }
     const kernel = await openTestRuntime(t, { model: 'gw-static/static-model', models: buildModels({ providers: [compat], apiKeys: () => ({}) }) })
-    const recorded = recordUpserts(kernel, 1)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(kernel, 1, t)
     const first = await kernel.conversations.getConversationDetail(1, { limit: 5 })
     assert.equal(first.model, 'gw-static/static-model')
     await waitFor(() => usageOf(kernel) !== undefined, 10_000)
@@ -201,8 +201,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
   it('post-turn tokens matches measured anchor; usage-only upsert keeps stateChangeSeq; reset zeroes tokens', async (t) => {
     const kernel = await openTestRuntime(t)
     kernel.__faux.setResponses([fauxAssistantMessage('answer one')])
-    const recorded = recordUpserts(kernel, 1)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(kernel, 1, t)
     await submitAndWait(kernel.conversations, 1, 'a question')
     await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 0)
 
@@ -227,8 +226,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     const gate = deferred<void>()
     t.onTestFinished(() => gate.resolve())
     kernel.__faux.setResponses([async () => { await gate.promise; return fauxAssistantMessage('history compacted into summary') }])
-    const recorded = recordUpserts(kernel, 1)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(kernel, 1, t)
 
     await kernel.conversations.compactConversation(1)
     await waitFor(() => usageOf(kernel)?.compacting === true, 20_000)
@@ -275,8 +273,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
       fauxToolMsg('bash', { command: 'printf ok' }),
       async () => { secondStarted.resolve(); await secondGate.promise; return fauxAssistantMessage('final answer after tool call') },
     ])
-    const recorded = recordUpserts(kernel, 1)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(kernel, 1, t)
 
     await kernel.conversations.submitInput(1, 'run a tool and answer')
     await secondStarted.promise

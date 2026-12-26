@@ -4,17 +4,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { composerStore, withComposerEditor } from './helpers/composer-app.js'
 import type { ConversationSummary, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
-import { withStoreRoot } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
 import { flushAct, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { slashMenuSkills, slashMenuSkillsWithScope } from '../src/conversation/slash-menu-skills.js'
-import { Composer } from '../src/conversation/Composer.js'
-import { findVisibleComposerEditor, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 afterEach(() => resetHappyDom())
 
@@ -53,21 +48,16 @@ async function withComposerPopover(
   opts: { profiles: Profile[]; skills?: SkillSummary[]; plugins?: PluginSummary[] },
   fn: (typeSlash: (text: string) => Promise<HTMLElement | null>) => Promise<void>,
 ) {
-  const store = makeTestStore({
-    conversations: [conversation],
+  const store = composerStore(conversation, {
     plugins: opts.plugins ?? [makePlugin({ id: 'builtin:mentions', name: 'mentions', enabled: true }), makePlugin({ id: 'builtin:herdr', name: 'herdr', enabled: true })],
     profiles: opts.profiles,
     skills: opts.skills ?? CATALOG,
-    primaryTarget: { kind: 'conversation', conversationId: conversation.id },
   })
-  await withStoreRoot(store, React.createElement(Composer, { conversation, prefill: null }), async ({ host }) => {
-    await waitForComposerEditor(host)
-    await fn(async (text) => {
-      await act(async () => setComposerText(findVisibleComposerEditor(host)!, text))
-      await flushAct()
-      return host.querySelector<HTMLElement>('.composer-popover')
-    })
-  })
+  await withComposerEditor(store, conversation, app => fn(async text => {
+    await app.type(text)
+    await flushAct()
+    return app.host.querySelector<HTMLElement>('.composer-popover')
+  }))
 }
 
 test('interaction: profile.skills unset / empty / whitelist+disabled plugin / missing profile', async () => {

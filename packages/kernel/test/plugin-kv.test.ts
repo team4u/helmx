@@ -3,6 +3,7 @@
  * CRUD, prefix/cursor pagination, isolation, restart persistence, corruption detection, SecretStash
  * redaction, size/key/option limits, epoch guards, 501 unwired, and `doctorPluginDir`.
  */
+import { throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,16 +14,16 @@ import { SecretStash } from '../src/services/index.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createGlobalDocumentStore, createPluginKvStore } from '../src/runtime/runtime-host-backend.js'
-import { assertRejectsCode, doctorPluginDir, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
-import { createTempDir, openStoreAt } from './helpers/runtime-fixture.js'
+import { assertRejectsCode, doctorPluginDir, useTempDir as allocTempDir, type CleanupRegistrar } from './helpers.js'
+import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
+import { openStoreAt } from './helpers/store-fixture.js'
 
 async function openKvEnv(
   t: CleanupRegistrar,
   options: { dir?: string; stash?: SecretStash; maxKvValueBytes?: number } = {},
 ) {
-  const dir = options.dir ?? (await createTempDir(t, 'helmx-kv-'))
-  const { database, store } = await openStoreAt(dir)
+  const dir = options.dir ?? allocTempDir(t, 'helmx-kv-')
+  const { database, store, close: closeStore } = await openStoreAt(dir)
   const stash = options.stash ?? new SecretStash()
   const { host } = createTestPluginHost({
     dataDir: join(dir, 'plugins-data'),
@@ -37,15 +38,14 @@ async function openKvEnv(
     if (closed) return
     closed = true
     await host.dispose().catch(() => {})
-    await store.close().catch(() => {})
-    await database.close().catch(() => {})
+    await closeStore().catch(() => {})
   }
   t.onTestFinished(close)
   return { dir, database, store, stash, host, close }
 }
 
 test('ctx.kv: CRUD, prefix/cursor pagination, isolation, restart persistence, and corruption detection', async (t) => {
-  const dir = await useTempDir(t, 'helmx-kv-crud-')
+  const dir = allocTempDir(t, 'helmx-kv-crud-')
   const env1 = await openKvEnv(t, { dir })
   let kvA!: PluginKvHandle<{ label: string; n: number }>
   let kvAOtherNs!: PluginKvHandle<string>
@@ -193,7 +193,7 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
   )
 
   // doctorPluginDir dry-run passes for an external plugin using ctx.kv + ctx.provide
-  const extDir = await useTempDir(t, 'helmx-kv-doctor-')
+  const extDir = allocTempDir(t, 'helmx-kv-doctor-')
   writeFileSync(join(extDir, 'plugin.json'), JSON.stringify({ id: 'ext-kv-demo', version: '0.1.0', main: 'index.mjs' }))
   writeFileSync(
     join(extDir, 'index.mjs'),

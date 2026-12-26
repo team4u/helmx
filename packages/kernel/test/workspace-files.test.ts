@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import http from 'node:http'
+import { openNodeGateway } from './helpers/node-fixture.js'
 import { afterAll, beforeAll, describe, it, vi } from 'vitest'
 import { mkdir, realpath, rename, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createNodeDaemon } from '@helmx/node'
-import { attachNodeWsGateway } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../src/index.js'
 import { createHubHandler } from '@helmx/hub-http'
@@ -324,13 +323,10 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     await writeFile(remoteOutside, 'remote-outside-secret', 'utf8')
     await symlink(remoteOutside, join(remoteWs, 'escape-remote.txt'))
 
-    const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as { port: number }).port
-    const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(kernel.__fabric) })
+    const gateway = await openNodeGateway(testRegistryOf(kernel.__fabric))
     const issued = await kernel.nodes.issueNodeToken('remote-ws-node')
     const daemon = await createNodeDaemon({
-      hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: issued.nodeId, token: issued.token }, dataDir: remoteData,
+      hubUrl: gateway.baseUrl, identity: { nodeId: issued.nodeId, token: issued.token }, dataDir: remoteData,
       reconnectBaseDelayMs: 50, reconnectMaxDelayMs: 200, log: () => undefined,
     })
     try {
@@ -360,7 +356,6 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     } finally {
       await daemon.close().catch(() => {})
       await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
 })

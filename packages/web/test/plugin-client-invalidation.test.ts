@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { isolatePluginLoader } from './helpers/plugin-client-serving.js'
 import * as React from 'react'
 import { act } from 'react'
 import { scopePluginCss } from '@helmx/plugin-build'
@@ -13,7 +14,7 @@ import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 test('已挂载插件视图在快照重建后重载模块与样式，无关插件失效不重建视图', async () => {
   Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
   mountSharedPluginNamespaces({ realHooks: true })
-  const orig = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+  isolatePluginLoader()
   const globals = globalThis as Record<string, unknown>
   globals.__helmxCssViewGeneration = 0
 
@@ -74,10 +75,6 @@ export function Panel() {
       assert.equal(fetches, 3)
     })
   } finally {
-    globalThis.fetch = orig.fetch
-    URL.createObjectURL = orig.create
-    URL.revokeObjectURL = orig.revoke
-    resetPluginClientCache()
     delete globals.__helmxCssViewGeneration
   }
 })

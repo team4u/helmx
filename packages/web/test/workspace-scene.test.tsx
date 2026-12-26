@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, it, onTestFinished } from 'vitest'
+import { createViewport } from './helpers/shell-viewport.js'
+import { afterAll, afterEach, describe, it, onTestFinished } from 'vitest'
 import React, { act, useState } from 'react'
 import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile, ScreenSpec } from '@helmx/protocol/browser'
 import { UiStateScope, UiStateStore, usePersistedState, type UiStateStorageLike } from '@helmx/ui'
@@ -28,12 +29,12 @@ import { Sidebar } from '../src/shell/Sidebar.js'
 import { RightStageShell } from '../src/conversation/RightStageShell.js'
 import { PluginClientLoader } from '../src/ui/PluginClientLoader.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { actClick, ensureHappyDom, mockMatchMedia, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin as makeBasePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { clearWindowUiStateStorage, createMemoryUiStateStorage } from './helpers/store.js'
-import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
+import { snapshotRoute } from './helpers/shell-api.js'
 
 ensureHappyDom()
 
@@ -61,24 +62,18 @@ const makeCatalog = (overrides?: Partial<WorkspaceTabsCatalog>): WorkspaceTabsCa
   groupedUi: GROUPED_UI, profiles: PROFILES, locale: 'en', t: createWebTranslator('en'), ...overrides,
 })
 
-function setViewportWidth(width: number): void {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
-  mockMatchMedia((query) => {
-    const min = /\(min-width:\s*(\d+)px\)/.exec(query)
-    const max = /\(max-width:\s*(\d+)px\)/.exec(query)
-    return min ? width >= Number(min[1]) : max ? width <= Number(max[1]) : false
-  })
-}
+const viewport = createViewport()
+const setViewportWidth = (width: number) => viewport.set(width, false)
 
 function seedAuthenticatedStore(
   hash: string,
   options: {
-    uiState: UiStateStore; needsHomeLanding?: boolean
+    uiState?: UiStateStore; needsHomeLanding?: boolean
     conversations?: ConversationSummary[]; plugins?: PluginSummary[]; uiContributions?: PluginUiContribution[]
-  },
+  } = {},
 ): HelmxExternalStore {
   const store = new HelmxExternalStore(parseLocationHash(hash), {
-    uiState: options.uiState, needsHomeLanding: options.needsHomeLanding ?? false,
+    uiState: options.uiState ?? makeUiState(), needsHomeLanding: options.needsHomeLanding ?? false,
   })
   const internal = store as unknown as {
     patchAuth(p: Partial<AuthSlice>): void; patchCatalog(p: Partial<CatalogSlice>): void
@@ -102,6 +97,7 @@ function cleanupDom(): void {
 }
 
 afterEach(cleanupDom)
+afterAll(viewport.restore)
 
 describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution', () => {
   it('round-trips all ResolvedTarget & RightStageFrame tokens (incl. ssp.*)', () => {
@@ -271,7 +267,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
 
   it('saves and restores companion right stages across ALL 5 primary tab kinds and reopenLastClosedTab', () => {
     setViewportWidth(1280)
-    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    const store = seedAuthenticatedStore('#/c/1')
 
     store.navActions.openRightWorkbench({ tab: 'artifacts' })
     store.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'side-conv.md' } }, { split: true })
@@ -448,7 +444,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     archivedBoot.dispose()
 
     // Non-destructive applyExternalLocation back/forward without ?right=
-    const navStore = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    const navStore = seedAuthenticatedStore('#/c/1')
     navStore.navActions.openRightWorkbench({ tab: 'artifacts' })
     navStore.navActions.openRightConversation(2)
     navStore.navActions.applyExternalLocation(parseLocationHash('#/c/1'))
@@ -522,7 +518,7 @@ const noteDocContributions = UI_CONTRIBUTIONS.map((entry) => entry.pluginId === 
 
 describe('Split groups in the workspace scene', () => {
   function groupStore(hash = '#/c/1', uiContributions = UI_CONTRIBUTIONS) {
-    const store = seedAuthenticatedStore(hash, { uiState: makeUiState(), uiContributions })
+    const store = seedAuthenticatedStore(hash, { uiContributions })
     onTestFinished(() => store.dispose())
     return store
   }
@@ -872,14 +868,10 @@ describe('Split groups in the workspace scene', () => {
       const count = useHelmxSelector((state) => Object.keys(state.splitGroups).length)
       return <button type="button" onClick={() => createSplitGroup([artifact])}>Groups {count}</button>
     }
+    const events = snapshotRoute({ bootId: 'groups-test' })
     await withFetchStub(async (input, init) => {
       if (input === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (input === '/api/events') {
-        return eventStreamResponse(hangingEventStream((send) => {
-          const snapshot = { bootId: 'groups-test', seq: 1, conversations: [], pendingAsks: [], plugins: [], ui: [] }
-          send(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`))
-        }, { signal: init?.signal }))
-      }
+      if (input === events.match) return events.respond({ signal: init?.signal })
       return jsonOk([])
     }, async () => {
       await withMountedRoot(<HelmxStoreProvider uiState={uiState}><Probe /></HelmxStoreProvider>, async ({ host }) => {
@@ -968,7 +960,7 @@ describe('WorkspaceScene DOM integration & save/load preference', () => {
 
   it('Sidebar click restores saved sp.*/sub-tab target and RightStageShell inline collapse preserves React state', async () => {
     setViewportWidth(1280)
-    const store = seedAuthenticatedStore('#/views/notes/library?sp.note=deep.md', { uiState: makeUiState() })
+    const store = seedAuthenticatedStore('#/views/notes/library?sp.note=deep.md')
     store.actions.pinWorkspaceTab('screen:notes/library')
     store.navActions.openTarget({ kind: 'profiles', tab: 'templates', templateId: 'tpl-7' }, { tabMode: 'pinned' })
     store.navActions.openTarget({ kind: 'screen', pluginId: 'plan', screenId: 'board' })
@@ -983,7 +975,7 @@ describe('WorkspaceScene DOM integration & save/load preference', () => {
       })
     } finally { store.dispose() }
 
-    const rsStore = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    const rsStore = seedAuthenticatedStore('#/c/1')
     rsStore.navActions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'keepalive.md' } }, { split: true })
     let mountCount = 0
     function StatefulRightPane() {

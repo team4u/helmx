@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { act } from 'react'
 import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type MarkdownEditorLoader } from '@helmx/ui'
-import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_OVERVIEW_MS, actClick, actKey, actType, buttonByText,
   selectNoteText, blurNoteTitle, queryTitleInput, clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
@@ -23,7 +23,7 @@ const mockRect = (el: HTMLElement, top: number, height: number, left = 24, width
 }
 const mountNote = <T,>(
   path: string,
-  opts: Partial<NotesHarnessOptions & { metaRev?: number }> & { onAction: NotesHarnessOptions['onAction'] },
+  opts: NotesHarnessOptions,
   fn: (ctx: NotesMounted & { harness: NotesHarness }) => T | Promise<T>,
 ) => withNotesMounted({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, ...opts }, { path }, fn)
 
@@ -475,6 +475,7 @@ describe('notes-client-editor', () => {
   test('Edit-mode live sync: self-save followed by immediate AI edit, IME deferral, TOCTOU dirty conflict with safe reload/overwrite exits, and background 404 preservation', async () => {
     let metaRev = 1; const notePath = 'topics/overview.md'
     let failRead404 = false
+    let publishMeta: NotesHarness['publishMeta']
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-save',
       onAction: async (id, input, store) => {
@@ -485,17 +486,18 @@ describe('notes-client-editor', () => {
       beforeSave: (input, store) => {
         const cur = store[String(input['path'] ?? '')]!
         if (input['expectedSha256'] !== undefined && input['expectedSha256'] !== cur.sha256) throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
-        metaRev += 1; setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] })
+        publishMeta(++metaRev)
       },
     })
 
-    await mountNote(notePath, { metaRev, onAction: mem.onAction }, async ({ stageHost, rerender, harness }) => {
+    await mountNote(notePath, { metaRev, onAction: mem.onAction }, async ({ stageHost, updateMeta, harness }) => {
+      publishMeta = harness.publishMeta
       const bump = async (content: string, sha256: string) => {
         mem.noteStore[notePath] = { ...mem.noteStore[notePath]!, content, ...noteLineMeta(content), sha256, modifiedAt: Date.now(), size: content.length }
-        metaRev += 1; setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] }); await rerender()
+        await updateMeta(++metaRev)
       }
       const pm = await enterEdit(stageHost)
-      await setWysiwygBody(stageHost, 'Local saved paragraph'); await actKey(pm, 's', { ctrlKey: true }); await rerender(); await settle()
+      await setWysiwygBody(stageHost, 'Local saved paragraph'); await actKey(pm, 's', { ctrlKey: true }); await settle()
       assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
 
       await bump('Local saved paragraph\n\nAppended immediately by AI.', 'sha-ai-1')
@@ -535,7 +537,7 @@ describe('notes-client-editor', () => {
       assert.equal((stageHost.textContent ?? '').includes('Modified on disk'), false)
 
       await setWysiwygBody(stageHost, 'Draft preserved despite external 404')
-      failRead404 = true; metaRev += 1; setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] }); await rerender(); await settle()
+      failRead404 = true; await updateMeta(++metaRev); await settle()
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved despite external 404')
       assert.match(stageHost.textContent!, /moved or been deleted/)
       await actClick(buttonByText(stageHost, 'Save as new note'))

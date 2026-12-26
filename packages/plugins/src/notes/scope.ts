@@ -1,15 +1,14 @@
 import { HelmxError, pathRulesForShape, splitSearchTerms, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
 import { hasControlChar } from '../shared-helpers.js'
-import { NOTES_IGNORED_DIR_NAMES, NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from './contracts.js'
-import { deriveFilenameTitle } from './note-markdown.js'
+import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from './contracts.js'
+import { deriveFilenameTitle, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 import type { NotesScope, NotesScopeReader, NotesScopeReadResult } from './scope-contract.js'
 import { resolveVaultPathShape } from './sources.js'
-import { mapScopedFsNoteError, normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency } from './vault.js'
+import { FS_CONCURRENT_READS, mapScopedFsNoteError, normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency } from './vault.js'
 import type { VaultRegistry } from './vault-registry.js'
 
 const SEARCH_LIMIT = 100
-const CONCURRENT_READS = 8
 const NO_MATCHES = '未找到匹配的笔记。'
 
 function visible(path: string, kind: 'folder' | 'note'): boolean {
@@ -17,7 +16,7 @@ function visible(path: string, kind: 'folder' | 'note'): boolean {
   try {
     const normalized = kind === 'folder' ? normalizeNoteFolderRelPath(path) : normalizeNoteRelPath(path)
     if (normalized !== path || hasControlChar(path) || /[:*?]/.test(path)) return false
-    return !path.toLowerCase().split('/').some(part => part.trim() !== part || part === 'assets' || NOTES_IGNORED_DIR_NAMES.has(part))
+    return !path.toLowerCase().split('/').some(part => part.trim() !== part || RESERVED_FOLDER_SEGMENTS.has(part))
   } catch { return false }
 }
 
@@ -66,7 +65,7 @@ function searchHit(path: string, safe: string, needles: string[]): string | unde
 async function scan(fs: ScopedNodeFs, prefix: string, signal?: AbortSignal) {
   // The index scanner drops oversized files and converts a missing root to an empty snapshot.
   const tree = await fs.scanTree({
-    ignoreDirs: [...NOTES_IGNORED_DIR_NAMES, 'assets'], ignoreHidden: true, extensions: ['.md'],
+    ignoreDirs: [...RESERVED_FOLDER_SEGMENTS], ignoreHidden: true, extensions: ['.md'],
     includeDirs: true, maxEntries: NOTES_MAX_SCAN_FILES,
   }, signal)
   signal?.throwIfAborted()
@@ -128,10 +127,10 @@ export function createNotesScopeReader(
     let missing = 0
     // Keep path order independent of I/O completion. Even an all-hit batch stops at the first excess result.
     for (let i = 0; i < notes.length && hits.length <= SEARCH_LIMIT;) {
-      const count = Math.min(CONCURRENT_READS, SEARCH_LIMIT + 1 - hits.length)
+      const count = Math.min(FS_CONCURRENT_READS, SEARCH_LIMIT + 1 - hits.length)
       const batch = notes.slice(i, i + count)
       i += batch.length
-      const results = await runWithConcurrency(batch, CONCURRENT_READS, signal, async path => {
+      const results = await runWithConcurrency(batch, FS_CONCURRENT_READS, signal, async path => {
         if (host.redact(path) !== path) return
         try {
           return searchHit(path, await readText(path.slice(prefix.length)), needles)

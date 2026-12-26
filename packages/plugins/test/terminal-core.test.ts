@@ -21,7 +21,6 @@ import {
   createTestTerminalManager, isHelmxErr, withManager,
   killTestTmuxServer,
   makeFakeTmuxProvider, type FakeTmuxProviderOptions,
-  makeTestActor,
   makeProbeStdout,
   makeTerminalSession,
   tmuxCmdReply,
@@ -81,9 +80,9 @@ import {
   TERMINAL_SUMMARY_DOC, TERMINAL_VIEW_ITEM_SCHEMA,
   WAIT_INPUT_SCHEMA, WAIT_OUTPUT_SCHEMA,
   isAllowedNamedKey,
-  type TerminalIdentityDoc, type TerminalLaunchDoc,
-  type TerminalPresetsDoc, type TerminalServerControlMessage, type TerminalSession,
-  type TerminalSessionsDoc, type TerminalSummaryDoc, type TerminalWaitResult,
+  type TerminalIdentityDoc,
+  type TerminalServerControlMessage, type TerminalSession,
+  type TerminalSessionsDoc, type TerminalWaitResult,
 } from '../src/terminal/contracts.js'
 import {
   BUILTIN_TERMINAL_PRESETS,
@@ -99,7 +98,7 @@ import {
 import { TerminalRingBuffer, stripAnsiAndControl } from '../src/terminal/ring-buffer.js'
 import {
   OscBellParser, TerminalStateMachine, areTerminalSummariesEqual,
-  classifyAgentScreen, classifyGenericAgentScreen, detectAgentKindFromCommand,
+  classifyAgentScreen, detectAgentKindFromCommand,
   detectAgentKindFromProcessArgs, extractDirectChildProcessInfo,
   findEphemeralDescendantPids, isInteractiveShellCommand,
   matchBlockedTailHeuristic, matchWorkingTailHeuristic,
@@ -585,10 +584,10 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.throws(() => validatePresetSaveInput({ id: 'opencode', name: 'OpenCode', statusStrategy: 'agent-heuristic', workingPatterns: ['>'] }), isHelmxErr('validation_error'))
     assert.deepEqual(validatePresetSaveInput({ id: 'opencode', name: 'OpenCode', command: 'opencode', statusStrategy: 'agent-heuristic', blockedPatterns: ['Permission required'], workingPatterns: ['ctrl+c to interrupt', 'esc to cancel'] }).workingPatterns, ['ctrl+c to interrupt', 'esc to cancel'])
     assert.equal(matchWorkingTailHeuristic(['> hello'], ['>']), undefined)
-    assert.equal(classifyGenericAgentScreen({ screenLines: ['△ Permission required: write foo.ts', 'enter confirm · esc to cancel'], extraBlockedPatterns: ['Permission required'], extraWorkingPatterns: ['esc to cancel'] }).kind, 'needs_attention')
-    const genW = classifyGenericAgentScreen({ screenLines: ['Generating patch...', 'ctrl+c to interrupt'], extraBlockedPatterns: ['Permission required'], extraWorkingPatterns: ['ctrl+c to interrupt'] })
+    assert.equal(classifyAgentScreen(null, { screenLines: ['△ Permission required: write foo.ts', 'enter confirm · esc to cancel'], extraBlockedPatterns: ['Permission required'], extraWorkingPatterns: ['esc to cancel'] }).kind, 'needs_attention')
+    const genW = classifyAgentScreen(null, { screenLines: ['Generating patch...', 'ctrl+c to interrupt'], extraBlockedPatterns: ['Permission required'], extraWorkingPatterns: ['ctrl+c to interrupt'] })
     assert.deepEqual([genW.kind, genW.summary], ['working', 'ctrl+c to interrupt'])
-    const titleW = classifyGenericAgentScreen({ screenLines: ['>'], paneTitle: '◐ Qwen working on build' })
+    const titleW = classifyAgentScreen(null, { screenLines: ['>'], paneTitle: '◐ Qwen working on build' })
     assert.deepEqual([titleW.kind, titleW.source], ['working', 'tmux_meta'])
 
     let now = 30_000
@@ -747,6 +746,12 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
     assert.deepEqual(upserted.keybindings.map((kb) => kb.id), ['kb-git-status', 'kb-pi-tree'])
     assert.deepEqual([upserted.keybindings[0]?.label, upserted.keybindings[1]?.processes, upserted.keybindings[1]?.target], ['Git Status Short', ['pi', 'agy'], 'sendbox'])
 
+    const replacement = { ...upserted.keybindings[0]!, label: 'Replacement' }
+    const patch = { removeKeybindingIds: [replacement.id], upsertKeybindings: [replacement] }
+    const replaced = applyPreferencesSave(upserted, patch, 1_700_000_001_500)
+    assert.deepEqual(replaced.keybindings, [replacement, upserted.keybindings[1]])
+    assert.deepEqual(replaced.mobileToolbarIds, saved.mobileToolbarIds)
+
     const removed = applyPreferencesSave(upserted, { removeKeybindingIds: ['kb-git-status'] }, 1_700_000_002_000)
     assert.deepEqual([removed.keybindings.map((k) => k.id), removed.mobileToolbarIds], [['kb-pi-tree'], ['esc', 'ctrl', 'alt', 'shift']])
 
@@ -832,11 +837,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
   })
 
   it('reads a plain bounded terminal preview and observes partial output without attaching a channel client', async () => {
-    const { provider, lastPipe } = makeFakeTmuxProvider()
-    const actor = makeTestActor(provider)
-    try {
-      await actor.attach()
-      const pipe = lastPipe()!
+    await makeFakeTmuxProvider().withActor({}, async (actor, pipe) => {
       assert.match(await actor.readPreview(), /initial snapshot line/)
       const capture = pipe.writtenCommands.find((command) => command.includes('capture-pane -p -S -5'))
       assert.ok(capture?.startsWith('capture-pane -p -S -5'))
@@ -849,46 +850,41 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       unsubscribe()
       actor.dispose()
       assert.equal(closed, false)
-    } finally { actor.dispose() }
+    })
   })
 
   it('handles slow-client 512KiB backpressure, hydration queue overflow, same-chunk %end replay, ping/pong, and focus resize debounce', async () => {
     // 1. Backpressure + unfocused/focused resize debounce + hidden client reconnect
-    const { provider, lastPipe } = makeFakeTmuxProvider({ paneMeta: tmuxPaneMetaLine({ cursorX: 2, cursorY: 1, width: 100, height: 30 }) })
-    const actor = makeTestActor(provider, { session: { id: 'term_bp1' }, resizeDebounceMs: 40 })
-    try {
-      await actor.attach()
-      const pipe = lastPipe()!
+    const backpressure = makeFakeTmuxProvider({ paneMeta: tmuxPaneMetaLine({ cursorX: 2, cursorY: 1, width: 100, height: 30 }) })
+    await backpressure.withActor({ session: { id: 'term_bp1' }, resizeDebounceMs: 40 }, async (actor, pipe) => {
       const [fast, slow] = [new FakeChannelClient(), new FakeChannelClient()]
       actor.attachClient(fast); actor.attachClient(slow)
-      await waitForCondition(() => fast.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') && slow.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+      await waitForCondition(() => fast.ready && slow.ready)
       assert.ok(fast.jsonMessages.some((m) => m.type === 'reset' && m.cols === 100 && m.rows === 30) && /initial snapshot line/.test(fast.concatBinaryUtf8()))
 
       slow.mockBufferedAmount = 600 * 1024
       pipe.pushStdout('%output %0 live-for-fast-only\\012\n')
       await waitForCondition(() => fast.concatBinaryUtf8().includes('live-for-fast-only'))
       assert.equal(slow.concatBinaryUtf8().includes('live-for-fast-only'), false)
-      assert.ok(slow.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'client_backpressure'))
+      assert.ok(slow.desynced('client_backpressure'))
 
       // Unfocused resize ignored; focused rapid resizes coalesce; hidden client reconnect doesn't resize until focused
-      const rBefore = pipe.writtenCommands.filter((c) => c.startsWith('refresh-client -C')).length
+      const rBefore = pipe.commands('refresh-client -C').length
       fast.emitClientMessage({ type: 'resize', cols: 60, rows: 20 })
       await new Promise((r) => setTimeout(r, 80))
-      assert.equal(pipe.writtenCommands.filter((c) => c.startsWith('refresh-client -C')).length, rBefore)
+      assert.equal(pipe.commands('refresh-client -C').length, rBefore)
 
       fast.emitClientMessage({ type: 'focus', focused: true })
       fast.emitClientMessage({ type: 'resize', cols: 80, rows: 24 })
       fast.emitClientMessage({ type: 'resize', cols: 132, rows: 40 })
       await waitForCondition(() => pipe.writtenCommands.includes('refresh-client -C 132x40'))
-      assert.deepEqual(pipe.writtenCommands.filter((c) => c.startsWith('refresh-client -C')), ['refresh-client -C 132x40'])
+      assert.deepEqual(pipe.commands('refresh-client -C'), ['refresh-client -C 132x40'])
 
-      const hidden = new FakeChannelClient()
-      actor.attachClient(hidden, { cols: 48, rows: 12 })
-      await waitForCondition(() => hidden.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
-      assert.deepEqual(pipe.writtenCommands.filter((c) => c.startsWith('refresh-client -C')), ['refresh-client -C 132x40'])
+      const hidden = await FakeChannelClient.connect((hidden) => actor.attachClient(hidden, { cols: 48, rows: 12 }))
+      assert.deepEqual(pipe.commands('refresh-client -C'), ['refresh-client -C 132x40'])
       hidden.emitClientMessage({ type: 'focus', focused: true })
       await waitForCondition(() => pipe.writtenCommands.includes('refresh-client -C 48x12'))
-    } finally { actor.dispose() }
+    })
 
     // 2. Hydration >256KiB overflow -> desynced -> re-hydrate recovery
     let holdCap = true
@@ -901,18 +897,16 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         return true
       },
     })
-    const hqActor = makeTestActor(hq.provider, { session: { id: 'term_hq1' } })
-    try {
-      await hqActor.attach()
+    await hq.withActor({ session: { id: 'term_hq1' } }, async (hqActor, pipe) => {
       const c = new FakeChannelClient()
       hqActor.attachClient(c)
       await waitForCondition(() => releaseCap !== undefined)
       const chunk = 'A'.repeat(32 * 1024)
-      for (let i = 0; i < 9; i += 1) hq.lastPipe()!.pushStdout(`%output %0 ${chunk}\n`)
-      await waitForCondition(() => c.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'hydration_queue_overflow'))
+      for (let i = 0; i < 9; i += 1) pipe.pushStdout(`%output %0 ${chunk}\n`)
+      await waitForCondition(() => c.desynced('hydration_queue_overflow'))
       holdCap = false; releaseCap?.()
-      await waitForCondition(() => c.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') && c.concatBinaryUtf8().includes('snapshot-recovered'))
-    } finally { hqActor.dispose() }
+      await waitForCondition(() => c.ready && c.concatBinaryUtf8().includes('snapshot-recovered'))
+    })
 
     // Each in-flight capture applies only to the hydration that started it.
     const captures: Array<(body: string) => void> = []
@@ -923,22 +917,20 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         return true
       },
     })
-    const replaying = makeTestActor(superseded.provider)
-    try {
-      await replaying.attach()
+    await superseded.withActor({}, async (replaying, pipe) => {
       const client = new FakeChannelClient()
       replaying.attachClient(client)
       await waitForCondition(() => captures.length === 1)
       client.emitClientMessage({ type: 'resync' })
-      await waitForCondition(() => superseded.lastPipe()!.writtenCommands.filter((command) => command.startsWith('display-message')).length >= 3)
+      await waitForCondition(() => pipe.commands('display-message').length >= 3)
       captures[0]!('superseded snapshot')
       await waitForCondition(() => captures.length === 2)
       captures[1]!('current snapshot')
-      await waitForCondition(() => client.jsonMessages.some((frame) => frame.type === 'status' && frame.phase === 'ready'))
+      await waitForCondition(() => client.ready)
       assert.equal(client.jsonMessages.filter((frame) => frame.type === 'reset').length, 1)
       assert.match(client.concatBinaryUtf8(), /current snapshot/)
       assert.doesNotMatch(client.concatBinaryUtf8(), /superseded snapshot/)
-    } finally { replaying.dispose() }
+    })
 
     // 3. Same-chunk %output after %end is replayed; ping->pong, seq sync:true, unchanged focus skips refresh-client
     const sameChunk = makeFakeTmuxProvider({
@@ -951,9 +943,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     })
     await withManager(sameChunk.provider, { ownerId: 'abcdef012345', resizeDebounceMs: 10 }, async ({ manager }) => {
       const term = (await manager.create({ nodeId: 'local', cwd: '/work' })).item
-      const ws = new FakeChannelClient()
-      manager.attachClient(term.id, ws)
-      await waitForCondition(() => ws.jsonMessages.some((f) => f.type === 'status' && f.phase === 'ready'))
+      const ws = await FakeChannelClient.connect((ws) => manager.attachClient(term.id, ws))
       const seqMsg = ws.jsonMessages.find((f) => f.type === 'seq')
       assert.ok(seqMsg?.type === 'seq' && seqMsg.sync === true)
       const combined = ws.concatBinaryUtf8()
@@ -964,11 +954,11 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       const pipe = sameChunk.lastPipe()!
       ws.emitClientMessage({ type: 'resize', cols: 120, rows: 32 })
       await new Promise((r) => setTimeout(r, 30))
-      const before = pipe.writtenCommands.filter((c) => c.startsWith('refresh-client')).length
+      const before = pipe.commands('refresh-client').length
       ws.emitClientMessage({ type: 'focus', focused: false })
       ws.emitClientMessage({ type: 'focus', focused: true })
       await new Promise((r) => setTimeout(r, 30))
-      assert.equal(pipe.writtenCommands.filter((c) => c.startsWith('refresh-client')).length, before)
+      assert.equal(pipe.commands('refresh-client').length, before)
       ws.emitClientMessage({ type: 'resize', cols: 140, rows: 40 })
       await waitForCondition(() => pipe.writtenCommands.some((c) => c.includes('refresh-client -C 140x40')))
     })
@@ -1012,9 +1002,9 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 
       const s1 = await manager.send({ id: c1.item.id, text: 'echo hi', enter: true, requestId: 'send-req-1', expectedGeneration: 1 })
       const pipe = lastPipe()!
-      const cnt = pipe.writtenCommands.filter((c) => c.startsWith('send-keys')).length
+      const cnt = pipe.commands('send-keys').length
       const sDup = await manager.send({ id: c1.item.id, text: 'echo hi', enter: true, requestId: 'send-req-1', expectedGeneration: 1 })
-      assert.deepEqual([s1.deduplicated, sDup.deduplicated, pipe.writtenCommands.filter((c) => c.startsWith('send-keys')).length], [false, true, cnt])
+      assert.deepEqual([s1.deduplicated, sDup.deduplicated, pipe.commands('send-keys').length], [false, true, cnt])
       await assert.rejects(manager.send({ id: c1.item.id, text: 'nope', expectedGeneration: 99 }), isHelmxErr('terminal_generation_conflict', 409))
 
       const ac = new AbortController()
@@ -1081,17 +1071,10 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     let releaseProbe: (() => void) | undefined
     let probeMode: 'ok' | 'timeout' | 'missing' = 'ok'
     let nodeOnline = true
-    const spawnedArgs: string[][] = []
-    const respawnedArgs: string[][] = []
-    const { provider } = makeFakeTmuxProvider({
+    const { provider, executions } = makeFakeTmuxProvider({
       getNodeInfo: (id) => (id === 'local' ? { id: 'local', online: nodeOnline, platform: 'linux' } : undefined),
       paneMeta: tmuxPaneMetaLine({ width: 120, height: 32, fgCmd: 'agy', title: 'agy', panePid: 12345 }),
       probeStdout: makeProbeStdout({ subscription: false, pauseAfter: false, sendKeysHex: true, bins: { agy: true } }),
-      onExec(_nid, cmd, args) {
-        if (cmd === 'tmux' && args.includes('new-session')) { spawnedArgs.push([...args]); return { exitCode: 0, stderr: '', stdout: '%0\n' } }
-        if (cmd === 'tmux' && args.includes('respawn-pane')) { respawnedArgs.push([...args]); return { exitCode: 0, stderr: '', stdout: '' } }
-        return undefined
-      },
       async execEnv(req): Promise<TerminalEnvExecResult> {
         execEnvCalls += 1
         assert.deepEqual(req.command, ['agy', 'models'])
@@ -1101,9 +1084,11 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         return { ok: true, exitCode: 0, timedOut: false, output: 'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-high\tGemini 4 Neon (High)\n' }
       },
     })
-    const launchDoc = createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} })
-    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-    await withManager(provider, { ownerId: 'aabbccddeeff', launchDoc, sessionsDoc, now: () => nowMs }, async ({ manager }) => {
+    await withManager(provider, { ownerId: 'aabbccddeeff', now: () => nowMs }, async ({ manager, launchDoc, sessionsDoc }) => {
+      const checkModelArgs = (command: string) => {
+        const { args } = executions('tmux', command)[0]!
+        assert.deepEqual(args.slice(args.indexOf('--')), ['--', 'agy', '--mode', 'plan', '--model', 'gemini-4-carbon-high'])
+      }
       assert.deepEqual((await manager.presetModels({ presetId: 'shell' })).supported, false)
       const cm = await manager.presetModels({ presetId: 'claude' })
       assert.ok(cm.supported && !cm.probed && cm.items.every((m) => m.source === 'static') && execEnvCalls === 0)
@@ -1142,9 +1127,9 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       assert.equal('args' in created.item || 'command' in created.item || 'env' in created.item, false)
       assert.deepEqual(launchDoc.get().sessions[created.item.id], { command: 'agy', args: ['--mode', 'plan', '--model', 'gemini-4-carbon-high'] })
       assert.equal(JSON.stringify(sessionsDoc.get()).includes('--model'), false)
-      assert.deepEqual(spawnedArgs[0]!.slice(spawnedArgs[0]!.indexOf('--')), ['--', 'agy', '--mode', 'plan', '--model', 'gemini-4-carbon-high'])
+      checkModelArgs('new-session')
       assert.equal((await manager.restart({ id: created.item.id })).item.model, 'gemini-4-carbon-high')
-      assert.deepEqual(respawnedArgs[0]!.slice(respawnedArgs[0]!.indexOf('--')), ['--', 'agy', '--mode', 'plan', '--model', 'gemini-4-carbon-high'])
+      checkModelArgs('respawn-pane')
     })
 
     // Hot presetSave + shell dynamic borrow + post-send grace + detachable ps probe
@@ -1274,7 +1259,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       assert.ok(manager.liveTasks()[0]!.startsWith(`terminal-send:${sh.id}:`))
       await mp
       assert.equal(manager.liveTasks().length, 0)
-      assert.deepEqual(shPipe.writtenCommands.slice(beforeSteps).filter((c) => c.startsWith('send-keys')), ['send-keys -t %0 Down', 'send-keys -t %0 -H 79', 'send-keys -t %0 Enter'])
+      assert.deepEqual(shPipe.commands('send-keys', beforeSteps), ['send-keys -t %0 Down', 'send-keys -t %0 -H 79', 'send-keys -t %0 Enter'])
 
       const ac = new AbortController()
       const beforeAbort = shPipe.writtenCommands.length
@@ -1283,7 +1268,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       ac.abort()
       await assert.rejects(ap, isHelmxErr('aborted', 499))
       assert.equal(manager.liveTasks().length, 0)
-      assert.deepEqual(shPipe.writtenCommands.slice(beforeAbort).filter((c) => c.startsWith('send-keys')), ['send-keys -t %0 Up'])
+      assert.deepEqual(shPipe.commands('send-keys', beforeAbort), ['send-keys -t %0 Up'])
 
       for (const bad of [{ id: sh.id }, { id: sh.id, steps: [] }, { id: sh.id, steps: [{}] }, { id: sh.id, steps: [{ key: 'BadKey' }] }, { id: sh.id, steps: [{ text: 'a'.repeat(4097) }] }, { id: sh.id, steps: Array.from({ length: 7 }, () => ({ delayMs: 5_000 })) }]) {
         await assert.rejects(manager.send(bad), isHelmxErr('validation_error', 400))
@@ -1314,13 +1299,10 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
     const identityDocA = createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerA, createdAt: Date.now() })
-    const sessionsDocA = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
-    const presetsDocA = createMemoryDoc<TerminalPresetsDoc>({ items: [] })
-    const summaryDocA = createMemoryDoc<TerminalSummaryDoc>({ attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] })
 
     let revokeCalled = 0
-    const { manager: managerA } = createTestTerminalManager(provider, {
-      identityDoc: identityDocA, sessionsDoc: sessionsDocA, presetsDoc: presetsDocA, summaryDoc: summaryDocA,
+    const { manager: managerA, sessionsDoc, presetsDoc, summaryDoc } = createTestTerminalManager(provider, {
+      identityDoc: identityDocA,
       debounceMs: 50, onRevokeChannels: () => { revokeCalled += 1 },
     })
     await managerA.start()
@@ -1336,9 +1318,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     const created = await managerA.create({ nodeId: 'local', cwd: process.cwd(), presetId: 'shell', title: 'Local Shell E2E', command: '/bin/sh', requestId: 'live-e2e-req-1' })
     const [termId, tmuxName] = [created.item.id, created.item.tmuxSessionName]
-    const client = new FakeChannelClient()
-    managerA.attachClient(termId, client)
-    await waitForCondition(() => client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+    const client = await FakeChannelClient.connect((client) => managerA.attachClient(termId, client))
     assert.ok(client.jsonMessages.some((m) => m.type === 'reset'))
 
     await managerA.send({ id: termId, text: 'printf "HELMX_UTF8_OK:你好世界\\n"', enter: true, expectedGeneration: 1 })
@@ -1351,7 +1331,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     assert.equal(hookSet.status, 0, hookSet.stderr)
     const wRes = await waitP
     assert.deepEqual([wRes.status, wRes.matchedTarget, wRes.agentSignal.source, wRes.agentSignal.confidence, wRes.agentSignal.summary], ['matched', 'needs_attention', 'hook', 'high', 'Approve production deploy?'])
-    assert.deepEqual([summaryDocA.get().attentionCount, summaryDocA.get().attentionTone], [1, 'warn'])
+    assert.deepEqual([summaryDoc.get().attentionCount, summaryDoc.get().attentionTone], [1, 'warn'])
 
     client.emitClientMessage({ type: 'focus', focused: true })
     const afterFocus = managerA.list().items.find((i) => i.id === termId)!
@@ -1386,9 +1366,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     assert.equal((await managerA.restart({ id: termId, expectedGeneration: 1 })).item.generation, 2)
 
     // 5-step stop(): cancels wait, closes WS 4009, keeps tmux alive, fresh reboot reattaches
-    const client2 = new FakeChannelClient()
-    managerA.attachClient(termId, client2)
-    await waitForCondition(() => client2.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+    const client2 = await FakeChannelClient.connect((client2) => managerA.attachClient(termId, client2))
     const pendingWait = managerA.wait({ id: termId, targets: ['exited'], timeoutMs: 30_000 })
     await managerA.stop()
     assert.equal((await pendingWait).status, 'cancelled')
@@ -1396,7 +1374,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     const afterStop = spawnSync('tmux', ['-L', tmuxSocketName(ownerA), 'list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' })
     assert.ok(afterStop.status === 0 && afterStop.stdout.includes(tmuxName))
 
-    await withManager(provider, { identityDoc: identityDocA, sessionsDoc: sessionsDocA, presetsDoc: presetsDocA, summaryDoc: summaryDocA }, async ({ manager: reboot }) => {
+    await withManager(provider, { identityDoc: identityDocA, sessionsDoc, presetsDoc, summaryDoc }, async ({ manager: reboot }) => {
       await reboot.reconcile('local')
       const reatt = await reboot.read({ id: termId, lines: 20 })
       assert.deepEqual([reatt.source, reatt.generation], ['live_tmux', 2])
@@ -1510,37 +1488,29 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
         cols = Number(m[1]); rows = Number(m[2]); reply(); return true
       },
     })
-    const preActor = makeTestActor(pre.provider, { session: { id: 'term_pre_resize' } })
-    try {
-      await preActor.attach()
-      const pipe = pre.lastPipe()!
+    await pre.withActor({ session: { id: 'term_pre_resize' } }, async (preActor, pipe) => {
       const before = pipe.writtenCommands.length
-      const mob = new FakeChannelClient()
-      preActor.attachClient(mob, { cols: 48, rows: 22 })
-      await waitForCondition(() => mob.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+      const mob = await FakeChannelClient.connect((mob) => preActor.attachClient(mob, { cols: 48, rows: 22 }))
       const cmds = pipe.writtenCommands.slice(before)
       const [rIdx, dIdx, cIdx] = [cmds.indexOf('refresh-client -C 48x22'), cmds.findIndex((c) => c.startsWith('display-message')), cmds.findIndex((c) => c.startsWith('capture-pane'))]
       assert.ok(rIdx >= 0 && dIdx > rIdx && cIdx > rIdx)
       const reset = mob.jsonMessages.find((m) => m.type === 'reset')
       assert.ok(reset?.type === 'reset' && reset.cols === 48 && reset.rows === 22)
       assert.equal(mob.concatBinaryUtf8(), 'line-1\r\nline-2\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;4H')
-    } finally { preActor.dispose() }
+    })
 
     // 2. wheel attention guard
     const wh = makeFakeTmuxProvider({ paneMeta: tmuxPaneMetaLine({ width: 80, height: 24, fgCmd: 'claude', title: 'claude', hook: 'needs_attention:Approve deploy?' }) })
-    const whActor = makeTestActor(wh.provider, { session: { id: 'term_wheel_attention' } })
-    try {
-      await whActor.attach()
-      const pipe = wh.lastPipe()!
+    await wh.withActor({ session: { id: 'term_wheel_attention' } }, async (whActor, pipe) => {
       assert.deepEqual([whActor.getDetailedRuntime().agentSignal.kind, whActor.getDetailedRuntime().unreadAttention, whActor.lastHumanInteractionAt], ['needs_attention', true, 0])
       const before = pipe.writtenCommands.length
       await whActor.sendInput({ text: '\x1b[<64;10;5M\x1b[<64;10;5M', bracketedPaste: false, humanInteraction: true })
       await whActor.sendInput({ text: enc.encode('\x1b[<65;10;5M'), bracketedPaste: false, humanInteraction: true })
-      assert.equal(pipe.writtenCommands.slice(before).filter((c) => c.startsWith('send-keys ')).length, 2)
+      assert.equal(pipe.commands('send-keys ', before).length, 2)
       assert.deepEqual([whActor.getDetailedRuntime().unreadAttention, whActor.lastHumanInteractionAt], [true, 0])
       await whActor.sendInput({ text: 'y', bracketedPaste: false, humanInteraction: true })
       assert.ok(whActor.getDetailedRuntime().unreadAttention === false && whActor.lastHumanInteractionAt > 0)
-    } finally { whActor.dispose() }
+    })
 
     // 3. ps descendant PID tree diff
     const psOut = '1 0 Ss\n1000 1 Ss\n1001 1000 Sl+\n1002 1001 Sl\n2001 1001 S\n2002 2001 R\n2003 2001 Z+\n9999 1 S\n9998 9999 S\n'
@@ -1568,14 +1538,11 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       captureBody: () => scr,
       onExec: (_n, cmd, _a, opts) => (cmd === 'ps' ? (psOpts.push(opts), { stdout: psOut, stderr: '', exitCode: 0 }) : undefined),
     })
-    const agentActor = makeTestActor(agentTmux.provider, {
+    await agentTmux.withActor({
       session: { id: 'term_bg_agent', presetId: 'agy' }, preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'agy'),
       capabilities: { supportsSubscription: true, installedBinaries: { agy: true } },
       debounceMs: 0, pendingIdleMs: 60, sendGraceMs: 40, bgProcessWatchIntervalMs: 30,
-    })
-    try {
-      await agentActor.attach()
-      const pipe = agentTmux.lastPipe()!
+    }, async (agentActor, pipe) => {
       await vi.advanceTimersByTimeAsync(40)
       assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'idle_hint')
 
@@ -1601,7 +1568,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       await agentActor.sendInput({ text: 'check status', enter: true })
       await untilSignal(agentActor, 'idle_hint')
       assert.equal(agentActor.getDetailedRuntime().unreadAttention, true)
-    } finally { agentActor.dispose() }
+    })
     assert.ok(psOpts.length > 0 && psOpts.every((o) => o?.detachable === true))
 
     // Plain shell `sleep 10 &`
@@ -1611,12 +1578,10 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       paneMeta: tmuxPaneMetaLine({ width: 80, height: 24, fgCmd: 'zsh', title: 'zsh', panePid: 5000 }),
       onExec: (_n, cmd, _a, opts) => (cmd === 'ps' ? (shOpts.push(opts), { stdout: shPs, stderr: '', exitCode: 0 }) : undefined),
     })
-    const shActor = makeTestActor(shTmux.provider, {
+    await shTmux.withActor({
       session: { id: 'term_bg_shell' }, capabilities: { supportsSubscription: true },
       debounceMs: 0, pendingIdleMs: 60, sendGraceMs: 40, bgProcessWatchIntervalMs: 30,
-    })
-    try {
-      await shActor.attach()
+    }, async (shActor) => {
       await vi.advanceTimersByTimeAsync(40)
       shPs = '5000 1 Ss\n5001 5000 S\n'
       await shActor.sendInput({ text: 'sleep 10 &', enter: true })
@@ -1624,7 +1589,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       shPs = '5000 1 Ss\n'
       await untilSignal(shActor, 'idle_hint')
       assert.equal(shActor.getDetailedRuntime().unreadAttention, true)
-    } finally { shActor.dispose() }
+    })
     assert.ok(shOpts.length > 0 && shOpts.every((o) => o?.detachable === true))
   })
 
@@ -1636,16 +1601,14 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       captureBody: '$ ',
       onCommand(c) { sent.push(c); return false },
     })
-    const actor = makeTestActor(cp.provider, { session: { id: 'clear1', tmuxSessionName: 'term_clear1' }, capabilities: { supportsSubscription: true }, debounceMs: 0 })
-    try {
-      await actor.attach()
+    await cp.withActor({ session: { id: 'clear1', tmuxSessionName: 'term_clear1' }, capabilities: { supportsSubscription: true }, debounceMs: 0 }, async (actor) => {
       sent.length = 0
       assert.deepEqual(await actor.clearScreen(), { clearedHistory: true, alternateScreen: false })
       assert.ok(sent.some((c) => c.startsWith('send-keys -t %1 C-l')) && sent.includes('clear-history -t %1'))
       alt = 1; sent.length = 0
       assert.deepEqual(await actor.clearScreen(), { clearedHistory: false, alternateScreen: true })
       assert.equal(sent.some((c) => c.startsWith('clear-history')), false)
-    } finally { actor.dispose() }
+    })
 
     const ownerHex = '112233445566'
     const killed: string[] = []
@@ -1687,56 +1650,36 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
 // 10. Review Regression Hardening & Attachments
 // ===========================================================================
 
-interface LifecycleHooks {
-  nodeOnline: boolean; setOptionExitCode: number; killExitCode: number; listExitCode: number; execDelayMs: number
-  remoteSessions: Array<{ sessionName: string; ownerId: string; terminalId: string }>
-  spawned: string[][]; respawned: string[][]; killed: string[][]; setOptions: string[][]
-}
-
-function makeLifecycleHooks(overrides: Partial<LifecycleHooks> = {}): LifecycleHooks {
-  return { nodeOnline: true, setOptionExitCode: 0, killExitCode: 0, listExitCode: 0, execDelayMs: 0, remoteSessions: [], spawned: [], respawned: [], killed: [], setOptions: [], ...overrides }
-}
-
-function createLifecycleManager(hooks: LifecycleHooks, extra?: { sessionsDoc?: ReturnType<typeof createMemoryDoc<TerminalSessionsDoc>>; launchDoc?: ReturnType<typeof createMemoryDoc<TerminalLaunchDoc>>; redact?: (t: string) => string }) {
-  const tmux = makeFakeTmuxProvider({
-    getNodeInfo: (id) => (id === 'node-1' ? { id: 'node-1', online: hooks.nodeOnline, platform: 'linux' } : undefined),
+function lifecycleNode(execDelayMs = 0) {
+  const faults = { setOptionExitCode: 0, killExitCode: 0, listExitCode: 0 }
+  const sessions = new Map<string, string>()
+  const ownerId = 'aabbccddeeff'
+  const { provider, lastPipe, executions } = makeFakeTmuxProvider({
+    nodes: { 'node-1': { id: 'node-1', online: true, platform: 'linux' } },
     paneMeta: tmuxPaneMetaLine({ width: 120, height: 32 }),
     captureBody: 'snapshot',
     async onExec(_nid, cmd, args) {
-      if (hooks.execDelayMs > 0) await new Promise((r) => setTimeout(r, hooks.execDelayMs))
-      if (cmd === 'tmux' && args.includes('new-session')) {
-        hooks.spawned.push([...args])
+      if (execDelayMs > 0) await new Promise((r) => setTimeout(r, execDelayMs))
+      if (cmd !== 'tmux') return
+      if (args.includes('new-session')) {
         const name = args[args.indexOf('-s') + 1] ?? 'unknown'
-        hooks.remoteSessions.push({ sessionName: name, ownerId: 'aabbccddeeff', terminalId: `id-${name}` })
-        return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        sessions.set(name, `id-${name}`)
+      } else if (args.includes('set-option')) {
+        const i = args.indexOf('@helmx_term_id')
+        const name = args[i - 1]
+        if (i !== -1 && !faults.setOptionExitCode && name && sessions.has(name)) sessions.set(name, args[i + 1]!)
+        return { exitCode: faults.setOptionExitCode, stderr: 'set-option failed', stdout: '' }
+      } else if (args.includes('list-sessions')) {
+        if (faults.listExitCode) return { exitCode: faults.listExitCode, stderr: 'list failed', stdout: '' }
+        const lines = [...sessions].map(([name, id]) => `${name}\t%0\t${ownerId}\t${id}\t0\t\tbash\ttitle`)
+        return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
+      } else if (args.includes('kill-session')) {
+        if (faults.killExitCode) return { exitCode: faults.killExitCode, stderr: 'kill failed', stdout: '' }
+        sessions.delete(args[args.indexOf('-t') + 1]!)
       }
-      if (cmd === 'tmux' && args.includes('respawn-pane')) { hooks.respawned.push([...args]); return { exitCode: 0, stderr: '', stdout: '' } }
-      if (cmd === 'tmux' && args.includes('set-option')) {
-        hooks.setOptions.push([...args])
-        const oi = args.indexOf('@helmx_term_id')
-        if (oi !== -1 && hooks.setOptionExitCode === 0) {
-          const stamped = hooks.remoteSessions.find((s) => s.sessionName === (args[oi - 1] ?? ''))
-          if (stamped) stamped.terminalId = args[oi + 1] ?? stamped.terminalId
-        }
-        return { exitCode: hooks.setOptionExitCode, stderr: 'set-option failed', stdout: '' }
-      }
-      if (cmd === 'tmux' && args.includes('list-sessions')) {
-        if (hooks.listExitCode !== 0) return { exitCode: hooks.listExitCode, stderr: 'list failed', stdout: '' }
-        return { exitCode: 0, stderr: '', stdout: hooks.remoteSessions.map((s) => `${s.sessionName}\t%0\t${s.ownerId}\t${s.terminalId}\t0\t\tbash\ttitle`).join('\n') + '\n' }
-      }
-      if (cmd === 'tmux' && args.includes('kill-session')) {
-        hooks.killed.push([...args])
-        if (hooks.killExitCode !== 0) return { exitCode: hooks.killExitCode, stderr: 'kill failed', stdout: '' }
-        const name = args[args.indexOf('-t') + 1]
-        hooks.remoteSessions = hooks.remoteSessions.filter((s) => s.sessionName !== name)
-        return { exitCode: 0, stderr: '', stdout: '' }
-      }
-      return undefined
     },
   })
-  const provider = Object.assign(tmux.provider, { livePipe: () => tmux.lastPipe()! })
-  const { manager, sessionsDoc, launchDoc } = createTestTerminalManager(provider, { ownerId: 'aabbccddeeff', ...extra, debounceMs: 10 })
-  return { manager, provider, sessionsDoc, launchDoc }
+  return { provider, lastPipe, sessions, faults, options: { ownerId, debounceMs: 10 }, count: (cmd: string) => executions('tmux', cmd).length }
 }
 
 describe('builtin:terminal review regression hardening', () => {
@@ -1753,62 +1696,56 @@ describe('builtin:terminal review regression hardening', () => {
     assert.deepEqual(toPublicPreset(privatePreset), { id: 'p', name: 'P' })
 
     // Create: trimmed requestId lock + stamp failure rollback + atomic MAX_TERMINALS admission
-    const hooks = makeLifecycleHooks({ execDelayMs: 5 })
-    const { manager, sessionsDoc, launchDoc } = createLifecycleManager(hooks)
-    await manager.start()
-    try {
+    const admission = lifecycleNode(5)
+    await withManager(admission.provider, admission.options, async ({ manager, sessionsDoc, launchDoc }) => {
       const [a, b] = await Promise.all([
         manager.create({ nodeId: 'node-1', cwd: '/work', requestId: ' req-dup-1', args: ['--flag'] }),
         manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-dup-1', args: ['--flag'] }),
       ])
-      assert.ok((a.deduplicated !== b.deduplicated) && a.item.id === b.item.id && hooks.spawned.length === 1 && a.item.requestId === 'req-dup-1')
+      assert.ok((a.deduplicated !== b.deduplicated) && a.item.id === b.item.id && admission.count('new-session') === 1 && a.item.requestId === 'req-dup-1')
       assert.deepEqual(launchDoc.get().sessions[a.item.id], { args: ['--flag'] })
       assert.equal(JSON.stringify(sessionsDoc.get()).includes('--flag') || 'args' in a.item, false)
 
-      hooks.setOptionExitCode = 1
+      admission.faults.setOptionExitCode = 1
       await assert.rejects(manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-fail-1' }), isHelmxErr('terminal_create_failed', 500))
-      assert.deepEqual([sessionsDoc.get().items.length, Object.keys(launchDoc.get().sessions).length, hooks.spawned.length, hooks.killed.length, hooks.remoteSessions.length], [1, 1, 2, 1, 1])
-      hooks.setOptionExitCode = 0
+      assert.deepEqual([sessionsDoc.get().items.length, Object.keys(launchDoc.get().sessions).length, admission.count('new-session'), admission.count('kill-session'), admission.sessions.size], [1, 1, 2, 1, 1])
+      admission.faults.setOptionExitCode = 0
 
       const filler = Array.from({ length: MAX_TERMINALS - 2 }, (_, i) => makeTerminalSession({ id: `term_filler_${i}`, nodeId: 'node-1', cwd: '/work', title: `f${i}`, tmuxSessionName: `term_filler_${i}`, ownerId: 'aabbccddeeff' }))
       sessionsDoc.set({ items: [...sessionsDoc.get().items, ...filler] })
-      const spawnedBefore = hooks.spawned.length
+      const spawnedBefore = admission.count('new-session')
       const res = await Promise.allSettled([1, 2, 3].map((n) => manager.create({ nodeId: 'node-1', cwd: '/work', requestId: `cap-${n}` })))
       const fulfilled = res.filter((r) => r.status === 'fulfilled')
       const rejected = res.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-      assert.deepEqual([fulfilled.length, rejected.length, hooks.spawned.length, sessionsDoc.get().items.length, Object.keys(launchDoc.get().sessions).length], [1, 2, spawnedBefore + 1, MAX_TERMINALS, 2])
+      assert.deepEqual([fulfilled.length, rejected.length, admission.count('new-session'), sessionsDoc.get().items.length, Object.keys(launchDoc.get().sessions).length], [1, 2, spawnedBefore + 1, MAX_TERMINALS, 2])
       for (const r of rejected) assert.ok(r.reason instanceof HelmxError && /Maximum of 100 active terminals reached/.test(r.reason.message))
-    } finally { await manager.stop() }
+    })
 
     // Close/reconcile verified deletion + closing tombstone retry
-    const h2 = makeLifecycleHooks()
-    const { manager: m2, sessionsDoc: sd2, launchDoc: ld2 } = createLifecycleManager(h2)
-    await m2.start()
-    try {
-      const c = await m2.create({ nodeId: 'node-1', cwd: '/work', presetId: 'agy', env: { API_TOKEN: 'secret-value' } })
-      assert.equal(JSON.stringify(sd2.get()).includes('secret-value') || 'env' in c.item, false)
-      assert.equal(ld2.get().sessions[c.item.id]?.env?.API_TOKEN, 'secret-value')
-      h2.killExitCode = 1
-      assert.equal((await m2.close({ id: c.item.id })).tombstoned, true)
-      assert.deepEqual([sd2.get().items.length, sd2.get().items[0]!.desiredState, m2.list().items.length], [1, 'closing', 0])
-      h2.listExitCode = 1; await m2.reconcile('node-1'); assert.equal(sd2.get().items.length, 1)
-      h2.listExitCode = 0; await m2.reconcile('node-1'); assert.deepEqual([sd2.get().items.length, h2.killed.length], [1, 2])
-      h2.killExitCode = 0; await m2.reconcile('node-1'); assert.deepEqual([sd2.get().items.length, ld2.get().sessions[c.item.id], h2.remoteSessions.length], [0, undefined, 0])
-      const s2 = await m2.create({ nodeId: 'node-1', cwd: '/work' })
-      assert.equal((await m2.close({ id: s2.item.id })).tombstoned, false)
-      assert.deepEqual([sd2.get().items.length, ld2.get().sessions[s2.item.id]], [0, undefined])
-    } finally { await m2.stop() }
+    const closing = lifecycleNode()
+    await withManager(closing.provider, closing.options, async ({ manager, sessionsDoc, launchDoc }) => {
+      const c = await manager.create({ nodeId: 'node-1', cwd: '/work', presetId: 'agy', env: { API_TOKEN: 'secret-value' } })
+      assert.equal(JSON.stringify(sessionsDoc.get()).includes('secret-value') || 'env' in c.item, false)
+      assert.equal(launchDoc.get().sessions[c.item.id]?.env?.API_TOKEN, 'secret-value')
+      closing.faults.killExitCode = 1
+      assert.equal((await manager.close({ id: c.item.id })).tombstoned, true)
+      assert.deepEqual([sessionsDoc.get().items.length, sessionsDoc.get().items[0]!.desiredState, manager.list().items.length], [1, 'closing', 0])
+      closing.faults.listExitCode = 1; await manager.reconcile('node-1'); assert.equal(sessionsDoc.get().items.length, 1)
+      closing.faults.listExitCode = 0; await manager.reconcile('node-1'); assert.deepEqual([sessionsDoc.get().items.length, closing.count('kill-session')], [1, 2])
+      closing.faults.killExitCode = 0; await manager.reconcile('node-1'); assert.deepEqual([sessionsDoc.get().items.length, launchDoc.get().sessions[c.item.id], closing.sessions.size], [0, undefined, 0])
+      const s2 = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+      assert.equal((await manager.close({ id: s2.item.id })).tombstoned, false)
+      assert.deepEqual([sessionsDoc.get().items.length, launchDoc.get().sessions[s2.item.id]], [0, undefined])
+    })
   })
 
   it('serializes sends/WS keys/restart op lock, enforces hydration budget, redacts wait lines safely, sanitizes legacy docs, gates reconnect, and defaults COLORTERM', async () => {
     // 1. In-flight send dedup, send serialization, shared restart lock, MAX_SEND_KEYS
-    const h = makeLifecycleHooks()
-    const { manager, provider } = createLifecycleManager(h)
-    await manager.start()
-    try {
+    const node = lifecycleNode()
+    await withManager(node.provider, node.options, async ({ manager }) => {
       const id = (await manager.create({ nodeId: 'node-1', cwd: '/work' })).item.id
-      const pipe = provider.livePipe()
-      const sends = () => pipe.writtenCommands.filter((c) => c.startsWith('send-keys'))
+      const pipe = node.lastPipe()!
+      const sends = () => pipe.commands('send-keys')
       const first = manager.send({ id, text: 'inflight-text', steps: [{ delayMs: 250 }], requestId: 'inflight-1' })
       await waitForCondition(() => sends().length > 0)
       const retry = await manager.send({ id, text: 'inflight-text', steps: [{ delayMs: 250 }], requestId: 'inflight-1' })
@@ -1822,9 +1759,9 @@ describe('builtin:terminal review regression hardening', () => {
       await waitForCondition(() => sends().length > before + 6)
       const restarted = await manager.restart({ id })
       await slowSend
-      assert.ok(restarted.item.generation === 2 && h.respawned.length === 1 && pipe.writtenCommands.some((c) => c.endsWith('Enter')))
+      assert.ok(restarted.item.generation === 2 && node.count('respawn-pane') === 1 && pipe.writtenCommands.some((c) => c.endsWith('Enter')))
       await assert.rejects(manager.send({ id, keys: Array.from({ length: MAX_SEND_KEYS + 1 }, () => 'Enter') }), isHelmxErr('validation_error', 400))
-    } finally { await manager.stop() }
+    })
 
     // 2. WS keys bounds + concurrent sendInput batch serialization + hydration byte budget
     const kp = makeFakeTmuxProvider({
@@ -1832,23 +1769,18 @@ describe('builtin:terminal review regression hardening', () => {
       captureBody: () => Array.from({ length: 400 }, (_, i) => `L${String(i).padStart(3, '0')}:${'x'.repeat(990)}`).join('\n'),
       onCommand(cmd, _s, _p, reply) { if (!cmd.startsWith('send-keys')) return false; setTimeout(() => reply(), 10); return true },
     })
-    const ka = makeTestActor(kp.provider, { session: { id: 'term_keys1' } })
-    try {
-      await ka.attach()
-      const pipe = kp.lastPipe()!
-      const c = new FakeChannelClient()
-      ka.attachClient(c)
-      await waitForCondition(() => c.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+    await kp.withActor({ session: { id: 'term_keys1' } }, async (ka, pipe) => {
+      const c = await FakeChannelClient.connect((c) => ka.attachClient(c))
       const snap = c.concatBinaryUtf8()
       assert.ok(enc.encode(snap).length <= MAX_HYDRATION_SNAPSHOT_BYTES + 64 && snap.includes('L399:') && !snap.includes('L000:'))
 
       const congested = new FakeChannelClient()
       congested.mockBufferedAmount = MAX_CLIENT_BUFFERED_BYTES
       ka.attachClient(congested)
-      await waitForCondition(() => congested.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'client_backpressure'))
+      await waitForCondition(() => congested.desynced('client_backpressure'))
       assert.equal(congested.concatBinaryUtf8().includes('L399:'), false)
 
-      const cnt = () => pipe.writtenCommands.filter((x) => x.startsWith('send-keys')).length
+      const cnt = () => pipe.commands('send-keys').length
       c.emitClientMessage({ type: 'keys', keys: Array.from({ length: MAX_SEND_KEYS + 1 }, () => 'Enter') })
       c.emitClientMessage({ type: 'keys', keys: ['Enter', 'BOGUS; kill-server'] })
       c.emitClientMessage({ type: 'keys', keys: [42, 'Enter'] })
@@ -1859,34 +1791,33 @@ describe('builtin:terminal review regression hardening', () => {
       pipe.writtenCommands.length = 0
 
       await Promise.all([ka.sendInput({ text: 'first', enter: true }), ka.sendInput({ text: 'second', enter: true })])
-      assert.deepEqual(pipe.writtenCommands.filter((x) => x.startsWith('send-keys')), [
+      assert.deepEqual(pipe.commands('send-keys'), [
         ...buildControlSendLiteralCommands('%0', 'first', true), buildControlSendNamedKeyCommand('%0', 'Enter'),
         ...buildControlSendLiteralCommands('%0', 'second', true), buildControlSendNamedKeyCommand('%0', 'Enter'),
       ])
-    } finally { ka.dispose() }
+    })
 
     // 3. wait redact-before-truncate & open cursor line mid-secret
     const SECRET = 'SECRET_TOKEN_12345'
-    const { manager: rm, provider: rp } = createLifecycleManager(makeLifecycleHooks(), { redact: (t) => t.replaceAll(SECRET, '[REDACTED]') })
-    await rm.start()
-    try {
+    const redacted = lifecycleNode()
+    await withManager(redacted.provider, { ...redacted.options, redact: (t) => t.replaceAll(SECRET, '[REDACTED]') }, async ({ manager: rm }) => {
       const id = (await rm.create({ nodeId: 'node-1', cwd: '/work' })).item.id
-      rp.livePipe().pushStdout(`%output %0 ${'X'.repeat(225)} ${SECRET} DONE_MARKER\\012\n`)
+      redacted.lastPipe()!.pushStdout(`%output %0 ${'X'.repeat(225)} ${SECRET} DONE_MARKER\\012\n`)
       let res: TerminalWaitResult | undefined
       await waitForCondition(async () => { res = (await rm.wait({ id, matchText: 'DONE_MARKER', timeoutMs: 200 })) as TerminalWaitResult; return res.status === 'matched' })
       assert.ok(Array.from(res!.matchedLine!).length === MAX_WAIT_MATCHED_LINE_LENGTH && res!.matchedLine!.includes('[REDACTED]') && !res!.matchedLine!.includes('SECRET_TOK'))
 
-      rp.livePipe().pushStdout(`%output %0 CHUNK_CONSUMED\\012E2E_AUTONOMY_DONE SECRET=${SECRET.slice(0, 10)}\n`)
+      redacted.lastPipe()!.pushStdout(`%output %0 CHUNK_CONSUMED\\012E2E_AUTONOMY_DONE SECRET=${SECRET.slice(0, 10)}\n`)
       const consumed = (await rm.wait({ id, matchText: 'CHUNK_CONSUMED', timeoutMs: 2_000, includeTailLines: 3 })) as TerminalWaitResult
       assert.ok(consumed.status === 'matched' && !consumed.tail?.includes('E2E_AUTONOMY_DONE'))
       assert.equal((await rm.wait({ id, matchText: 'E2E_AUTONOMY_DONE', timeoutMs: 300 })).status, 'timeout')
-      rp.livePipe().pushStdout(`%output %0 ${SECRET.slice(10)}\\012\n`)
+      redacted.lastPipe()!.pushStdout(`%output %0 ${SECRET.slice(10)}\\012\n`)
       const done = (await rm.wait({ id, matchText: 'E2E_AUTONOMY_DONE', timeoutMs: 2_000 })) as TerminalWaitResult
       assert.ok(done.status === 'matched' && done.matchedLine?.includes('[REDACTED]') && !done.matchedLine?.includes('SECRET_TOK'))
-    } finally { await rm.stop() }
+    })
 
     // 4. Legacy public sessions doc sanitization & idempotent start()
-    const lh = makeLifecycleHooks()
+    const legacy = lifecycleNode()
     const lDoc = createMemoryDoc<TerminalSessionsDoc>({
       items: [{
         id: 'term_legacy1', nodeId: 'node-1', cwd: '/work', title: 'Legacy claude', presetId: 'claude',
@@ -1894,9 +1825,9 @@ describe('builtin:terminal review regression hardening', () => {
         command: 'claude', args: ['--dangerously-skip-permissions'], env: { ANTHROPIC_API_KEY: 'legacy-credential-value' },
       } as TerminalSession],
     })
-    lh.remoteSessions.push({ sessionName: 'term_legacy1', ownerId: 'aabbccddeeff', terminalId: 'term_legacy1' })
+    legacy.sessions.set('term_legacy1', 'term_legacy1')
     const PUB_KEYS = ['createdAt', 'cwd', 'desiredState', 'generation', 'id', 'nodeId', 'ownerId', 'presetId', 'requestId', 'title', 'tmuxSessionName']
-    const { manager: lm, launchDoc: lLaunch } = createLifecycleManager(lh, { sessionsDoc: lDoc })
+    const { manager: lm, launchDoc: lLaunch } = createTestTerminalManager(legacy.provider, { ...legacy.options, sessionsDoc: lDoc })
     const preListed = lm.list()
     assert.doesNotThrow(() => validateOrThrow(LIST_OUTPUT_SCHEMA, preListed, 'list'))
     assert.equal(JSON.stringify(preListed).includes('legacy-credential-value'), false)
@@ -1927,9 +1858,8 @@ describe('builtin:terminal review regression hardening', () => {
         return true
       },
     })
-    const ra = makeTestActor(rc.provider, { session: { id: 'term_reconnect1' }, capabilities: { supportsExtendedKeys: false, supportsAllowPassthrough: false } })
-    try {
-      await ra.attach(); assert.deepEqual([ra.getDetailedRuntime().processState, ra.getDetailedRuntime().exitCode], ['running', null])
+    await rc.withActor({ session: { id: 'term_reconnect1' }, capabilities: { supportsExtendedKeys: false, supportsAllowPassthrough: false } }, async (ra) => {
+      assert.deepEqual([ra.getDetailedRuntime().processState, ra.getDetailedRuntime().exitCode], ['running', null])
       rep = 'dead'; await ra.refreshMetadata(); assert.deepEqual([ra.getDetailedRuntime().processState, ra.getDetailedRuntime().exitCode], ['exited', 7])
       rc.lastPipe()!.emitTransportDrop(); await waitForCondition(() => ra.getDetailedRuntime().processState === 'offline')
       rep = 'empty'; await ra.attach(); assert.deepEqual([ra.isPipeAttached, ra.getDetailedRuntime().processState], [true, 'offline'])
@@ -1937,7 +1867,7 @@ describe('builtin:terminal review regression hardening', () => {
       rep = 'alive'; await ra.refreshMetadata(); assert.deepEqual([ra.getDetailedRuntime().processState, ra.getDetailedRuntime().exitCode], ['running', null])
       rc.lastPipe()!.emitTransportDrop(); await waitForCondition(() => ra.getDetailedRuntime().processState === 'offline')
       rep = 'dead'; await ra.attach(); assert.deepEqual([ra.getDetailedRuntime().processState, ra.getDetailedRuntime().exitCode], ['exited', 7])
-    } finally { ra.dispose() }
+    })
 
     // 6. COLORTERM=truecolor default & explicit override across create & restart
     const colorArgs: string[][] = []
@@ -2134,13 +2064,17 @@ describe('SP-6a terminal backend refactor invariants', () => {
     const runRedraw = async (presetId: string, panePid: number) => {
       const preset = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === presetId)!
       const sent: string[] = []
-      const { provider, execCalls } = makeFakeTmuxProvider({
+      const { withActor, execCalls } = makeFakeTmuxProvider({
         getNodeInfo: (id) => ({ id, online: true, platform: 'linux' }),
         paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 120, height: 32, fgCmd: preset.command ?? 'zsh', panePid }),
         onCommand(line) { sent.push(line); return false },
       })
-      const a = makeTestActor(provider, { session: { id: `redraw_${presetId}`, presetId }, preset, launch: preset.command ? { command: preset.command, args: [...(preset.args ?? [])] } : undefined, capabilities: { supportsSubscription: true }, debounceMs: 0 })
-      try { await a.attach(); execCalls.length = 0; sent.length = 0; await a.triggerRedraw(); return { execCalls, sent } } finally { a.dispose() }
+      return withActor({ session: { id: `redraw_${presetId}`, presetId }, preset, launch: preset.command ? { command: preset.command, args: [...(preset.args ?? [])] } : undefined, capabilities: { supportsSubscription: true }, debounceMs: 0 }, async (actor) => {
+        execCalls.length = 0
+        sent.length = 0
+        await actor.triggerRedraw()
+        return { execCalls, sent }
+      })
     }
     const agyR = await runRedraw('agy', 42424)
     assert.ok(agyR.execCalls.some((c) => c.command === 'kill' && c.args[0] === '-CONT' && c.args[1] === '42424') && agyR.sent.some((c) => c.startsWith('refresh-client -C ')))
@@ -2159,21 +2093,20 @@ describe('SP-6a terminal backend refactor invariants', () => {
       paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 80, height: 24, fgCmd: 'zsh', title: 'zsh', panePid: 4000 }),
       captureBody: () => '$ ',
     })
-    const pa = makeTestActor(pp.provider, { session: { id: 't-shell-act' }, capabilities: { supportsSubscription: true, supportsPauseAfter: true }, now: () => nowMs })
     const cl = new FakeChannelClient()
     const rFrames = () => cl.jsonMessages.filter((m): m is Extract<TerminalServerControlMessage, { type: 'runtime' }> => m.type === 'runtime')
-    try {
-      await pa.attach(); pa.attachClient(cl, { cols: 80, rows: 24 })
+    await pp.withActor({ session: { id: 't-shell-act' }, capabilities: { supportsSubscription: true, supportsPauseAfter: true }, now: () => nowMs }, async (pa, pipe) => {
+      pa.attachClient(cl, { cols: 80, rows: 24 })
       await waitForCondition(() => rFrames().length >= 1, 1_000)
       const before = rFrames().length
       assert.equal(pa.getDetailedRuntime().lastActivityAt, undefined)
       nowMs += 5_000
       await pa.sendInput({ text: '\x1b[I', humanInteraction: true })
-      pp.lastPipe()!.stdout.write('%output %1 \x1b[?25h\n')
+      pipe.stdout.write('%output %1 \x1b[?25h\n')
       assert.deepEqual([pa.getDetailedRuntime().lastActivityAt, rFrames().length], [undefined, before])
       nowMs += 5_000
       await pa.sendInput({ text: 'ls', enter: true, humanInteraction: true })
       assert.deepEqual([pa.getDetailedRuntime().lastActivityAt, rFrames().length, rFrames().at(-1)?.detail.lastActivityAt], [nowMs, before + 1, nowMs])
-    } finally { pa.dispose() }
+    })
   })
 })

@@ -3,6 +3,7 @@
  * bootstrap guards, AssetWatcher, SecretStash, CredentialService/ProviderService + file locks,
  * and ArtifactService (register, spill, redaction, readSlice, bounded handle reads).
  */
+import { isHelmxError } from './helpers/errors.js'
 import { afterAll, test } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -58,7 +59,7 @@ import { createProfileFileHost } from '@helmx/platform/testing'
 import { atomicWriteFile, atomicWriteJson, isPrivateMode, readJsonFile, readTextFile, withProcessFileLock } from '@helmx/env-io'
 import { CredentialService, ProfileService, ProviderService, SkillService, type ProviderConfig } from '@helmx/platform'
 import { ArtifactService, AssetWatcher, InMemoryArtifactRepository, SecretStash, ensureDataDir, resolveDataDir } from '../src/services/index.js'
-import { assert, waitFor } from './helpers.js'
+import { withResource, assert, waitFor } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
@@ -378,8 +379,7 @@ test('core skill bootstrap, owner reconciliation, symlink safety, and runtime en
     await writeFile(join(rtDir, 'skills', id, 'SKILL.md'), `---\nname: ${id}\ndescription: d\nmanagedByPlugin: ${owner}\n---\nx\n`)
   }
   await seedSkill(rtDir, 'user-custom')
-  const k = await openRuntime(rtDir, { useFaux: false, autoResume: false, externalSkillRoots: [] })
-  try {
+  await withResource(openRuntime(rtDir, { useFaux: false, autoResume: false, externalSkillRoots: [] }), async (k) => {
     const listed = await k.skills.list()
     assert.equal(listed.find((s) => s.id === 'helmx-cli')?.managedByPlugin, 'core:host')
     assert.equal(listed.find((s) => s.id === 'plugin-dev')?.managedByPlugin, 'core:plugins')
@@ -387,7 +387,7 @@ test('core skill bootstrap, owner reconciliation, symlink safety, and runtime en
     assert.equal(listed.find((s) => s.id === 'conversations')?.managedByPlugin, 'core:conversations')
     assert.equal(listed.find((s) => s.id === 'profiles')?.managedByPlugin, 'core:profiles')
     assert.equal(listed.find((s) => s.id === 'nodes')?.managedByPlugin, 'core:nodes')
-    await assert.rejects(() => k.skills.saveCustomSkill('conversations', { skillMd: '---\nname: t\n---\nt\n' }), (e: unknown) => e instanceof HelmxError && e.code === 'managed_skill_readonly' && e.status === 403)
+    await assert.rejects(() => k.skills.saveCustomSkill('conversations', { skillMd: '---\nname: t\n---\nt\n' }), isHelmxError('managed_skill_readonly', 403))
 
     await k.plugins.register({ id: 'builtin:mentions', name: 'M', version: '0.1.0', definePlugin() {} }, { enabled: true })
     await k.plugins.register({ id: 'ext-disabled', name: 'D', version: '0.1.0', definePlugin() {} }, { enabled: false })
@@ -400,13 +400,11 @@ test('core skill bootstrap, owner reconciliation, symlink safety, and runtime en
       ['empty-owner', '---\nname: empty-owner\nmanagedByPlugin:\n---\nbody\n'],
       ['core-spoof', '---\nname: core-spoof\nmanagedByPlugin: core:host\n---\nbody\n'],
     ] as const) {
-      await assert.rejects(() => k.ensurePluginSkill({ id, skillMd, references: {} }, 'ext-valid'), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_plugin_skill' && e.status === 400)
+      await assert.rejects(() => k.ensurePluginSkill({ id, skillMd, references: {} }, 'ext-valid'), isHelmxError('invalid_plugin_skill', 400))
     }
     await k.ensurePluginSkill({ id: 'quoted-valid', skillMd: '---\nname: quoted-valid\ndescription: ok\nmanagedByPlugin: "ext-valid"\n---\nbody\n', references: {} }, 'ext-valid')
     assert.equal((await k.skills.list()).find((s) => s.id === 'quoted-valid')?.managedByPlugin, 'ext-valid')
-  } finally {
-    await k.close()
-  }
+  })
 })
 
 test('AssetWatcher debounce, close silence, missing dir error, non-recursive mode, and MemoryStore integration', async () => {
@@ -668,7 +666,7 @@ test('ArtifactService: register, spill, UTF-8/redaction, path escape guards, rea
   const sl = await artifacts.readSlice(up.id, 4, 6)
   assert.equal(sl.totalSize, 16); assert.equal(Buffer.from(sl.slice).toString('utf8'), '456789')
   await rm(join(dataDir, up.path))
-  await assert.rejects(() => artifacts.readSlice(up.id, 0, 4), (e: unknown) => e instanceof HelmxError && e.status === 404 && e.code === 'artifact_file_missing')
+  await assert.rejects(() => artifacts.readSlice(up.id, 0, 4), isHelmxError('artifact_file_missing', 404))
 
   // readBufferForMetadata: exact boundary, invalid maxBytes, stale fstat 413, concurrent append probe 413, EIO distinction
   const exactMeta = await artifacts.writeUploaded(1, { name: 'exact.txt', bytes: Buffer.from('exact-8b'), mimeType: 'text/plain' })
@@ -676,7 +674,7 @@ test('ArtifactService: register, spill, UTF-8/redaction, path escape guards, rea
   assert.equal(Buffer.from(await artifacts.readBufferForMetadata(exactMeta, { maxBytes: 8 })).toString('utf8'), 'exact-8b')
   assert.equal((await artifacts.readBufferForMetadata(emptyMeta, { maxBytes: 0 })).byteLength, 0)
   for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    await assert.rejects(() => artifacts.readBufferForMetadata(exactMeta, { maxBytes: bad }), (e: unknown) => e instanceof HelmxError && e.status === 400 && e.code === 'validation_error')
+    await assert.rejects(() => artifacts.readBufferForMetadata(exactMeta, { maxBytes: bad }), isHelmxError('validation_error', 400))
   }
 
   const internal = artifacts as unknown as {

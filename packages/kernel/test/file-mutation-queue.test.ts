@@ -3,61 +3,24 @@
  * kernel `edit` tool shared queue, symlink aliasing/redirects, abort chains, reentrancy, and file lock IO errors).
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { useTempDir } from './helpers.js'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterAll, beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { withProcessFileLock } from '@helmx/env-io'
 import { envWithFileMutationQueue, localWithFileMutationQueue } from '@helmx/envfabric'
 import { fileMutationQueueSize } from '@helmx/envfabric/testing'
-import type { ExecutionTargetPort } from '@helmx/kernel'
 import { createEditTool } from '../src/runtime/tools.js'
-import { makeMockToolApi, makeTestToolDeps } from './helpers/tool-fixture.js'
-
-let rootDir: string
-beforeAll(() => { rootDir = mkdtempSync(join(tmpdir(), 'helmx-file-queue-')) })
-afterAll(() => { rmSync(rootDir, { recursive: true, force: true }) })
-
-function makeRecordingEnv(files: Map<string, string>, delays: Map<string, number> = new Map()) {
-  const knownDirs = new Set(['/workspace'])
-  return {
-    id: 'remote:test-node',
-    absolutePath: async (p: string) => ({ ok: true as const, value: p }),
-    joinPath: async (parts: string[]) => {
-      const segs: string[] = []
-      for (const seg of parts.join('/').split('/')) {
-        if (!seg || seg === '.') continue
-        if (seg === '..') segs.pop(); else segs.push(seg)
-      }
-      return { ok: true as const, value: '/' + segs.join('/') }
-    },
-    canonicalPath: async (p: string) => (files.has(p) || knownDirs.has(p) ? { ok: true as const, value: p } : { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${p}` } }),
-    readTextFile: async (p: string) => {
-      const d = delays.get(p); if (d !== undefined) await delay(d)
-      const c = files.get(p)
-      return c === undefined ? { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${p}` } } : { ok: true as const, value: c }
-    },
-    writeFile: async (p: string, c: string) => {
-      const d = delays.get(p); if (d !== undefined) await delay(d)
-      files.set(p, c); return { ok: true as const, value: void 0 }
-    },
-    createDir: async () => ({ ok: true as const, value: void 0 }),
-  }
-}
-
-const makeStubFabric = (env: unknown): ExecutionTargetPort => ({
-  envFor: () => env as never, envForTarget: () => env as never, isOnline: () => true, waitForOnline: async () => true,
-  getNodeHubUrl: () => 'http://10.0.0.5:3202', hubPlatform: () => process.platform, nodePlatformOf: () => undefined, evictConversation: () => undefined,
-}) as never
+import { makeMockToolApi, makeRemoteEditEnv, makeTestToolDeps, remoteEditFabric } from './helpers/tool-fixture.js'
 
 describe('envWithFileMutationQueue core semantics, canonical keys, and cross-node namespaces', () => {
-  test('same-file serialization, cross-file parallelism, self-heal after throw, and abort chain/in-flight behavior', async () => {
-    const dir = join(rootDir, 'core'); mkdirSync(dir, { recursive: true })
+  test('same-file serialization, cross-file parallelism, self-heal after throw, and abort chain/in-flight behavior', async (t) => {
+    const dir = useTempDir(t, 'helmx-file-queue-core-')
     const env = new NodeExecutionEnv({ cwd: dir })
 
     // 8 concurrent +1 on same file
@@ -101,8 +64,9 @@ describe('envWithFileMutationQueue core semantics, canonical keys, and cross-nod
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('canonical keys (symlink alias, new file, ENOTDIR), cross-node isolation, and dual-entry local/env prefix sharing', async () => {
-    const dir = join(rootDir, 'keys'); mkdirSync(join(dir, 'sub'), { recursive: true })
+  test('canonical keys (symlink alias, new file, ENOTDIR), cross-node isolation, and dual-entry local/env prefix sharing', async (t) => {
+    const dir = useTempDir(t, 'helmx-file-queue-keys-')
+    mkdirSync(join(dir, 'sub'), { recursive: true })
     const env = new NodeExecutionEnv({ cwd: dir })
 
     // Symlink alias shares lock with real path
@@ -134,7 +98,7 @@ describe('envWithFileMutationQueue core semantics, canonical keys, and cross-nod
     relHold(); assert.equal(await envHold, 'held'); assert.equal(await locTask, 'local')
 
     // Cross-node distinct keys run in parallel; dual-entry localWithFileMutationQueue + NodeExecutionEnv share mutex
-    const remote = makeRecordingEnv(new Map([['/workspace/shared.txt', '0']]))
+    const remote = makeRemoteEditEnv(new Map([['/workspace/shared.txt', '0']]), { directories: ['/workspace'] })
     const t0 = Date.now()
     await Promise.all([
       envWithFileMutationQueue(env, '/workspace/hub-local-file.txt', async () => { await delay(150) }, BACKGROUND_CONTEXT),
@@ -152,8 +116,8 @@ describe('envWithFileMutationQueue core semantics, canonical keys, and cross-nod
 })
 
 describe('kernel edit shared queue, error semantics, reentrancy, and symlink redirect guards', () => {
-  test('built-in edit serializes concurrent local & remote-plugin mutations without lost updates', async () => {
-    const dir = join(rootDir, 'edit-race'); mkdirSync(dir, { recursive: true })
+  test('built-in edit serializes concurrent local & remote-plugin mutations without lost updates', async (t) => {
+    const dir = useTempDir(t, 'helmx-file-queue-edit-race-')
     const file = join(dir, 'lines.txt'); writeFileSync(file, ['a', 'b', 'c', 'd', 'e', 'f'].join('\n'))
     const tool = createEditTool(await makeTestToolDeps(dir))
     const res = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map((w) => tool.execute({ path: file, oldText: w, newText: `${w}!` }, makeMockToolApi(dir), BACKGROUND_CONTEXT)))
@@ -164,8 +128,8 @@ describe('kernel edit shared queue, error semantics, reentrancy, and symlink red
     // Remote recording env: built-in edit + 5 plugin appends share queue
     const target = '/workspace/journal.md'
     const files = new Map([[target, 'S0\nEND']])
-    const rec = makeRecordingEnv(files, new Map([[target, 40]]))
-    const remTool = createEditTool(await makeTestToolDeps(join(dir, 'deps'), { envFabric: makeStubFabric(rec), nodeIdOf: () => 'test-node' }))
+    const rec = makeRemoteEditEnv(files, { directories: ['/workspace'], delays: new Map([[target, 40]]) })
+    const remTool = createEditTool(await makeTestToolDeps(join(dir, 'deps'), { envFabric: remoteEditFabric(rec), nodeIdOf: () => 'test-node' }))
     const pluginAppend = (k: number) => envWithFileMutationQueue(rec as never, target, async () => { const c = files.get(target)!; await delay(50); files.set(target, `${c}P${k}\n`) }, BACKGROUND_CONTEXT)
     const builtinEdit = async () => { assert.equal(!!(await remTool.execute({ path: target, oldText: 'S0\nEND', newText: 'S1\nEND' }, makeMockToolApi('/workspace'), BACKGROUND_CONTEXT)).isError, false) }
     await Promise.all([pluginAppend(1), pluginAppend(2), pluginAppend(3), builtinEdit(), pluginAppend(4), pluginAppend(5)])
@@ -174,8 +138,8 @@ describe('kernel edit shared queue, error semantics, reentrancy, and symlink red
     for (let k = 1; k <= 5; k++) assert.ok(finalRem.includes(`P${k}\n`))
   })
 
-  test('error classification, deep missing walk, reentrancy detection, cross-chain nesting, EISDIR lock, and symlink redirect guard', async () => {
-    const dir = join(rootDir, 'errors'); mkdirSync(dir, { recursive: true })
+  test('error classification, deep missing walk, reentrancy detection, cross-chain nesting, EISDIR lock, and symlink redirect guard', async (t) => {
+    const dir = useTempDir(t, 'helmx-file-queue-errors-')
     const env = new NodeExecutionEnv({ cwd: dir })
 
     // permission_denied propagates verbatim; deep missing path terminates cleanly
@@ -201,16 +165,15 @@ describe('kernel edit shared queue, error semantics, reentrancy, and symlink red
     assert.equal(await outer, 'outer'); assert.equal(await inner, 'inner')
 
     // Unreadable lock dir preserves EISDIR
-    const lockDir = await mkdtemp(join(tmpdir(), 'helmx-file-lock-err-'))
+    const lockDir = useTempDir(t, 'helmx-file-lock-err-')
     const lockPath = `${join(lockDir, 'config.json')}.lock`; await mkdir(lockPath)
     let ran = false
-    try {
-      await assert.rejects(withProcessFileLock(join(lockDir, 'config.json'), async () => { ran = true }), (e: unknown) => (e as NodeJS.ErrnoException).code === 'EISDIR')
-      assert.equal(ran, false); assert.equal((await stat(lockPath)).isDirectory(), true)
-    } finally { await rm(lockDir, { recursive: true, force: true }) }
+    await assert.rejects(withProcessFileLock(join(lockDir, 'config.json'), async () => { ran = true }), (e: unknown) => (e as NodeJS.ErrnoException).code === 'EISDIR')
+    assert.equal(ran, false)
+    assert.equal((await stat(lockPath)).isDirectory(), true)
 
     // Symlink swap redirects queued task onto target lock + infinite redirect guard
-    const redirDir = join(rootDir, 'redir'); mkdirSync(redirDir, { recursive: true })
+    const redirDir = useTempDir(t, 'helmx-file-queue-redir-')
     const rA = join(redirDir, 'a.txt'); const rB = join(redirDir, 'b.txt')
     writeFileSync(rA, 'a'); writeFileSync(rB, 'b')
     const events: string[] = []

@@ -4,18 +4,17 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { assertSameDir, assertSiblingWorktreeDir, gitConfigExecutablePath, nativePathFromShellOutput, removeDirSync } from '@helmx/test-kit/node'
 import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { SecretStash } from '@helmx/kernel'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from '../src/worktree/worktree.js'
 import { WORKTREES_KV_NAMESPACE } from '../src/worktree/worktree-store.js'
 import { resolveWorktreeContextSection } from '../src/worktree/worktree-context.js'
 import { extractWorktreeExecutionMeta } from '../src/contracts.js'
-import { MemoryKvStore, createGitTemplate, createMemoryWorktreeKv, type GitTemplate } from './helpers/plugin-test-env.js'
+import { MemoryKvStore, createMemoryWorktreeKv } from './helpers/plugin-test-env.js'
 import {
   assertHelmxReject,
   bareAllocator,
@@ -23,29 +22,13 @@ import {
   childPromptText,
   dirnameOf,
   localNodePorts,
-  openSpawnHarness,
+  nativeWorktreeSuite,
   rawRecords,
   spawnOneWorktreeRecord,
   stubChunkedExec,
 } from './helpers/native-worktree-harness.js'
 
-let rootDir: string
-let gitTemplate: GitTemplate
-
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-alloc-'))
-  gitTemplate = createGitTemplate('helmx-native-wt-alloc-tpl-')
-})
-afterAll(() => { gitTemplate.cleanup(); removeDirSync(rootDir) })
-
-const makeGitRepo = (dir: string) => gitTemplate.cloneTo(dir)
-
-async function withHarness(name: string, fn: (ctx: { dir: string; repo: string; th: Awaited<ReturnType<typeof openSpawnHarness>> }) => Promise<void>, repoOverride?: (dir: string) => string) {
-  const dir = join(rootDir, name)
-  const repo = repoOverride ? repoOverride(dir) : makeGitRepo(join(dir, 'repo'))
-  const th = await openSpawnHarness(repo, join(dir, 'data'))
-  try { await fn({ dir, repo, th }) } finally { await th.close() }
-}
+const { dirFor, makeGitRepo, withHarness } = nativeWorktreeSuite('alloc')
 
 const stubPath = 'C:\\dev space\\wt'
 const stubId = `local:${stubPath}`
@@ -126,7 +109,7 @@ describe('原生 isolation: worktree 分配、并发、边界、resume 与嵌套
     }, (dir) => { const p = join(dir, 'plain'); mkdirSync(p, { recursive: true }); return p })
 
     // 嵌套分配 + detached HEAD + 4 git calls + 非常规布局
-    const dir = join(rootDir, 't12-23')
+    const dir = dirFor('t12-23')
     const repo = makeGitRepo(join(dir, 'repo'))
     const subDir = join(repo, 'nested', 'module')
     mkdirSync(subDir, { recursive: true })
@@ -164,7 +147,7 @@ describe('原生 isolation: worktree 分配、并发、边界、resume 与嵌套
     }
 
     // 机密路径/分支名拒绝
-    const secDir = join(rootDir, 't13-sec')
+    const secDir = dirFor('t13-sec')
     const secRepo = makeGitRepo(join(secDir, 'repo'))
     const docs = new MemoryKvStore()
     const SECRET = '{{SECRET_wt99}}'
@@ -180,7 +163,7 @@ describe('原生 isolation: worktree 分配、并发、边界、resume 与嵌套
 
 describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受限分块采集', () => {
   it('真实 git：切换分支仍可检视，目录消失或被同基线同名分支的另一仓占用时不读取差异', async () => {
-    const dir = join(rootDir, 'inspect ownership')
+    const dir = dirFor('inspect ownership')
     const repo = makeGitRepo(join(dir, 'main repo'))
     const allocator = bareAllocator(new MemoryKvStore())
     const { id: worktreeId, path, branch, baseCommit } = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
@@ -209,7 +192,7 @@ describe('inspect 只读检视：脱敏、diff 驱动隔离、失效基线与受
   })
 
   it('真实 git：脱敏、--no-ext-diff/--no-textconv 隔离与失效 baseCommit 拒绝', async () => {
-    const dir = join(rootDir, 't16-17')
+    const dir = dirFor('t16-17')
     const repo = makeGitRepo(join(dir, 'repo'))
     const driverMarker = join(dir, 'ext-diff-invoked')
     const textconvMarker = join(dir, 'textconv-invoked')

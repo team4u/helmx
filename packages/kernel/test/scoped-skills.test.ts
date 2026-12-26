@@ -2,6 +2,7 @@
  * Coordinate-scoped skill discovery, HTTP `/api/skills*`, `core:skills` actions, `load_skill` tool,
  * `ScopedSkillService.readForHost`, `readFileBounded` TOCTOU symlink guard, and `TurnContextAssembler`.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
@@ -15,8 +16,9 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { readFileBounded } from '@helmx/env-io'
 import { ProfileService, SkillService } from '@helmx/platform'
 import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, decodeSegment, handleSkillsDomain } from '@helmx/hub-http'
-import { assertRejectsCode, makeConversationSummary, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { createTempDir, makeSkillFixtureDir, openTestRuntime } from './helpers/runtime-fixture.js'
+import { assertRejectsCode, makeConversationSummary, useTempDir as allocTempDir, type CleanupRegistrar } from './helpers.js'
+import { makeSkillFixtureDir } from './helpers/store-fixture.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
 import {
   MAX_NODE_SKILLS,
@@ -73,8 +75,8 @@ async function createSkillEnv(t: CleanupRegistrar, opts: {
   online?: (nodeId: string) => boolean; envFor?: (nodeId: string, cwd: string) => ExecutionEnv
   redact?: (t: string) => string; homeDir?: string; dataDir?: string; hubAgents?: string
 } = {}): Promise<TestEnv> {
-  const dataDir = opts.dataDir ?? await createTempDir(t, 'helmx-kernel-skills-')
-  const homeDir = opts.homeDir ?? (await createTempDir(t, 'helmx-kernel-home-'))
+  const dataDir = opts.dataDir ?? allocTempDir(t, 'helmx-kernel-skills-')
+  const homeDir = opts.homeDir ?? allocTempDir(t, 'helmx-kernel-home-')
   const profiles = new ProfileService(dataDir); await profiles.ensureDefault()
   const skills = new SkillService(dataDir, opts.hubAgents === undefined ? [] : [opts.hubAgents])
   const conversations = new Map<number, ConversationSummary>()
@@ -137,7 +139,7 @@ function controlledEnv(workspace: string, over: {
 
 test('Skill catalog & TurnContextAssembler: empty/remote roots, filtering, managedByPlugin strip, project priority, isolation, online/offline, and profile dedup', async (t) => {
   // Local and remote both scan the declared machine roots without a workspace.
-  const emptyWs = await useTempDir(t, 'helmx-node-skills-ws-')
+  const emptyWs = allocTempDir(t, 'helmx-node-skills-ws-')
   const empty = await createSkillEnv(t)
   assert.deepEqual((await empty.scopedSkills.listCatalog({ nodeId: 'local', cwd: emptyWs })).skills, [])
   assert.deepEqual((await empty.scopedSkills.listCatalog({ nodeId: 'local' })).skills, [])
@@ -146,7 +148,7 @@ test('Skill catalog & TurnContextAssembler: empty/remote roots, filtering, manag
   assert.deepEqual(remoteScan.skills.map((s) => s.id), ['remote-shared'])
 
   // 2. Injection skips hidden/node_modules/bad-id/no-SKILL.md/broken-frontmatter & strips spoofed managedByPlugin
-  const ws = await useTempDir(t, 'helmx-node-skills-ws-')
+  const ws = allocTempDir(t, 'helmx-node-skills-ws-')
   writeNodeSkill(ws, 'deploy-helper', SKILL_MD('Deploy Helper', 'Node runbook'), {
     'references/runbook.md': '# runbook\nstep 1\n', 'references/advanced/tuning.md': '# tuning\n',
     LICENSE: 'MIT\n', 'NOTICE.md': 'Notice\n',
@@ -212,7 +214,7 @@ test('Skill catalog & TurnContextAssembler: empty/remote roots, filtering, manag
 })
 
 test('load_skill live reads, path safety, whitelist, caps, permission fail, symlinks, mid-read 502, and readFileBounded TOCTOU', async (t) => {
-  const ws = await useTempDir(t, 'helmx-node-skills-ws-')
+  const ws = allocTempDir(t, 'helmx-node-skills-ws-')
   const dir = writeNodeSkill(ws, 'node-tool', SKILL_MD('Node Tool', 'v1 desc'), { 'references/guide.md': '# v1\n' })
   const other = writeNodeSkill(ws, 'node-other', SKILL_MD('Node Other', 'd'))
   const env = await createSkillEnv(t)
@@ -254,17 +256,17 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
   assert.ok(permSecs.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('permission_denied') && skillSection(permSecs))
 
   // Oversized, MAX_NODE_SKILLS, canonical dedup and mid-read size change (502)
-  const hugeWs = await useTempDir(t, 'helmx-node-huge-')
+  const hugeWs = allocTempDir(t, 'helmx-node-huge-')
   writeNodeSkill(hugeWs, 'huge-skill', 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 1))
   const hugeScan = await env.scopedSkills.listCatalog({ nodeId: 'local', cwd: hugeWs })
   assert.match(hugeScan.nodeUnavailable ?? '', /huge-skill/)
 
-  const capWs = await useTempDir(t, 'helmx-node-cap-')
+  const capWs = allocTempDir(t, 'helmx-node-cap-')
   for (let i = 0; i <= MAX_NODE_SKILLS; i++) writeNodeSkill(capWs, `s${String(i).padStart(4, '0')}`, SKILL_MD(`s${i}`, 'd'))
   const capScan = await env.scopedSkills.listCatalog({ nodeId: 'local', cwd: capWs })
   assert.ok(capScan.nodeUnavailable?.includes(String(MAX_NODE_SKILLS)))
 
-  const symWs = await useTempDir(t, 'helmx-node-sym-')
+  const symWs = allocTempDir(t, 'helmx-node-sym-')
   const realDir = writeNodeSkill(symWs, 'real-skill', SKILL_MD('Real', 'd'))
   symlinkSync(realDir, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'z-linked-skill'), 'junction')
   const symIds = (await env.scopedSkills.listCatalog({ nodeId: 'local', cwd: symWs })).skills.map((s) => s.id)
@@ -290,7 +292,7 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
   assert.equal(readFileSync(join(other, 'SKILL.md'), 'utf8'), SKILL_MD('Node Other', 'd'))
 
   // readFileBounded canonicalizes withinDir and traps post-open intermediate symlink swaps
-  const base = await useTempDir(t, 'helmx-bounded-toctou-')
+  const base = allocTempDir(t, 'helmx-bounded-toctou-')
   const realRoot = join(base, 'real-root'); const subDir = join(realRoot, 'sub'); const outDir = join(base, 'outside')
   mkdirSync(subDir, { recursive: true }); mkdirSync(outDir, { recursive: true })
   writeFileSync(join(subDir, 'note.txt'), 'SAFE_INSIDE'); writeFileSync(join(outDir, 'note.txt'), 'LEAKED')
@@ -314,7 +316,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   // Delegation of kits_* actions only when builtin:skill-kits is registered
   const probeEnv = await createSkillEnv(t)
   assert.equal(probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills').length, 5)
-  assert.throws(() => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}), (e: unknown) => e instanceof HelmxError && e.code === 'unknown_plugin' && e.status === 404)
+  assert.throws(() => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}), isHelmxError('unknown_plugin', 404))
   await probeEnv.host.register(makeTestPlugin('builtin:skill-kits', (ctx) => {
     for (const id of ['status', 'record', 'export']) {
       ctx.action({ id, description: id, visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ by: 'plugin' }) })
@@ -329,7 +331,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
     assert.equal(m.idempotent, ['save', 'delete', 'kits_record'].includes(m.id) ? undefined : true)
   }
 
-  const wsA = await useTempDir(t, 'helmx-core-skills-a-'); const wsB = await useTempDir(t, 'helmx-core-skills-b-')
+  const wsA = allocTempDir(t, 'helmx-core-skills-a-'); const wsB = allocTempDir(t, 'helmx-core-skills-b-')
   writeNodeSkill(wsA, 'shared-name', SKILL_MD('Node Variant', 'shadowed'))
   writeNodeSkill(wsA, 'node-only', SKILL_MD('Node Only', 'node body'), { 'references/guide.md': '# node guide\n' })
   writeNodeSkill(wsB, 'ws-b-skill', SKILL_MD('WS B', 'from B'))
@@ -383,7 +385,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   await actionErr(rReadEnv, 'read', { id: 'node-only', nodeId: 'remote-1', cwd: wsA }, 'node_offline', 409)
 
   // Remote root precedence (<cwd> > ~/.helmx/skills > ~/.agents/skills > Hub) + home==cwd dedup
-  const mWs = await useTempDir(t, 'helmx-node-roots-'); const mEnv = await createSkillEnv(t)
+  const mWs = allocTempDir(t, 'helmx-node-roots-'); const mEnv = await createSkillEnv(t)
   writeHubSkill(mEnv.dataDir, 'hub-wins', SKILL_MD('Hub Wins', 'hub'))
   const helmxR = join(mEnv.homeDir, '.helmx', 'skills'); const agentsR = join(mEnv.homeDir, '.agents', 'skills')
   makeSkillFixtureDir(helmxR, 'hub-wins', SKILL_MD('Shadowed', 'x'))
@@ -410,7 +412,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
 })
 
 test('node skills bound reference indexing and redact provenance, IDs, and errors', async (t) => {
-  const ws = await useTempDir(t, 'helmx-node-skills-opt-')
+  const ws = allocTempDir(t, 'helmx-node-skills-opt-')
   const shadowedDir = makeSkillFixtureDir(join(ws, '.agents', 'skills'), 'visible-skill', SKILL_MD('Shadowed', 'no'))
   const atCap = Array.from({ length: MAX_NODE_SKILL_REFERENCE_DEPTH }, (_, i) => `a${i}`).join('/') + '/guide.md'
   const overDepth = atCap.replace('/guide.md', '/beyond/guide.md')
@@ -433,7 +435,7 @@ test('node skills bound reference indexing and redact provenance, IDs, and error
   assert.ok(first.skills[0]!.references.includes(atCap) && !first.skills[0]!.references.includes(overDepth))
 
   // MAX_NODE_SKILL_REFERENCES early bailout
-  const manyWs = await useTempDir(t, 'helmx-node-skills-cap-')
+  const manyWs = allocTempDir(t, 'helmx-node-skills-cap-')
   const refs: Record<string, string> = {}
   for (let b = 0; b < 10; b++) for (let f = 0; f < 100; f++) refs[`b${String(b).padStart(2, '0')}/f${String(f).padStart(3, '0')}.md`] = 'x'
   writeNodeSkill(manyWs, 'too-many-refs', SKILL_MD('Many', 'cap'), refs)
@@ -449,7 +451,7 @@ test('node skills bound reference indexing and redact provenance, IDs, and error
 
   // Dynamic redaction across the catalog, collision details, diagnostics, and errors
   const sA = 'sk-id-secret-alpha'; const sB = 'sk-id-secret-beta'
-  const rWs = await useTempDir(t, 'helmx-node-skills-redact-')
+  const rWs = allocTempDir(t, 'helmx-node-skills-redact-')
   writeNodeSkill(rWs, `tool-${sA}-${sB}`, '---\ndescription: safe\n---\n# body\n', { [`references/${sA}.md`]: 'ref' })
   const redactedId = `tool-${sA}-${sB}`
   makeSkillFixtureDir(join(rWs, '.agents', 'skills'), redactedId, SKILL_MD('Shadowed', 'd'))
@@ -466,7 +468,7 @@ test('node skills bound reference indexing and redact provenance, IDs, and error
   const cCat = skillSection(await assembleTurn(cEnv, rWs))!
   assert.ok(cCat.includes('tool-[REDACTED]-[REDACTED]') && !cCat.includes(sA) && !cCat.includes(sB))
 
-  const badWs = await useTempDir(t, 'helmx-node-skills-bad-')
+  const badWs = allocTempDir(t, 'helmx-node-skills-bad-')
   writeNodeSkill(badWs, `big-${sA}`, 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 16))
   const unavail = await cEnv.scopedSkills.listCatalog({ nodeId: 'local', cwd: badWs })
   assert.ok(unavail.nodeUnavailable?.includes('[REDACTED]') && !unavail.nodeUnavailable.includes(sA))
@@ -485,8 +487,8 @@ test('node skills bound reference indexing and redact provenance, IDs, and error
 
 test('ScopedSkillService.readForHost (conversation & standalone scopes) and load_skill progressive folding', async (t) => {
   // 1. readForHost conversation scope (3-tier priority, whitelist, disabled plugin, validation)
-  const ws = await useTempDir(t, 'helmx-host-skill-ws-')
-  const extAgents = await useTempDir(t, 'helmx-host-skill-agents-')
+  const ws = allocTempDir(t, 'helmx-host-skill-ws-')
+  const extAgents = allocTempDir(t, 'helmx-host-skill-agents-')
   const env = await createSkillEnv(t)
   const scoped = new ScopedSkillService({
     skills: new SkillService(env.dataDir, [extAgents]), profiles: env.profiles,
@@ -529,7 +531,7 @@ test('ScopedSkillService.readForHost (conversation & standalone scopes) and load
 
   // 2. load_skill progressive folding, *.gz filter, Hub/node parity, symlink/node_modules block, 403 guard
   const secretToken = 'sk-dir-secret-999'
-  const kitWs = await useTempDir(t, 'helmx-skill-tree-ws-'); const outside = await useTempDir(t, 'helmx-skill-tree-outside-')
+  const kitWs = allocTempDir(t, 'helmx-skill-tree-ws-'); const outside = allocTempDir(t, 'helmx-skill-tree-outside-')
   writeFileSync(join(outside, 'leak.txt'), 'secret outside')
   const kEnv = await createSkillEnv(t, { redact: (s) => s.split(secretToken).join('[REDACTED]') })
   const kitFiles: Record<string, string> = {
@@ -595,7 +597,7 @@ test('ScopedSkillService.readForHost (conversation & standalone scopes) and load
 })
 
 test('project skills use the nearest Git boundary, root order, and a single canonical winner', async (t) => {
-  const base = await useTempDir(t, 'helmx-project-skills-')
+  const base = allocTempDir(t, 'helmx-project-skills-')
   const repo = join(base, 'repo')
   const cwd = join(repo, 'packages', 'app')
   const env = await createSkillEnv(t)
@@ -646,7 +648,7 @@ test('project skills use the nearest Git boundary, root order, and a single cano
   assert.deepEqual((await scoped.listCatalog(aliasedScope)).skills.map(({ id }) => id), catalog.skills.map(({ id }) => id))
   assert.match((await scoped.readScoped({ ...aliasedScope, skillId: 'repo-helmx' })).text, /Repo Helmx/)
 
-  const plain = await useTempDir(t, 'helmx-plain-skills-')
+  const plain = allocTempDir(t, 'helmx-plain-skills-')
   writeNodeSkill(plain, 'outside-plain-cwd', SKILL_MD('Parent', 'ignored'))
   const plainCwd = join(plain, 'nested')
   agents(plainCwd, 'plain-cwd', 'Plain Cwd')
@@ -659,7 +661,7 @@ test('project skills use the nearest Git boundary, root order, and a single cano
 })
 
 test('restricted skill catalogs, reads, and kit resolution share canonical cwd and machine boundaries', async (t) => {
-  const base = await useTempDir(t, 'helmx-restricted-skills-')
+  const base = allocTempDir(t, 'helmx-restricted-skills-')
   const repo = join(base, 'repo')
   const cwd = join(repo, 'inside')
   const env = await createSkillEnv(t)
@@ -726,7 +728,7 @@ test('restricted skill catalogs, reads, and kit resolution share canonical cwd a
 
 
 test('a readable skill body remains available when its reference directory cannot be indexed', async (t) => {
-  const cwd = await useTempDir(t, 'helmx-skill-reference-permissions-')
+  const cwd = allocTempDir(t, 'helmx-skill-reference-permissions-')
   const body = SKILL_MD('Entry', 'readable')
   const skillDir = writeNodeSkill(cwd, 'entry', body, { 'references/guide.md': 'guide' })
   const env = await createSkillEnv(t, {
@@ -747,7 +749,7 @@ test('a readable skill body remains available when its reference directory canno
 })
 
 test('managed registration and plugin lifecycle control visibility across scoped and Hub reads', async (t) => {
-  const cwd = await useTempDir(t, 'helmx-managed-skill-project-')
+  const cwd = allocTempDir(t, 'helmx-managed-skill-project-')
   const kernel = await openTestRuntime(t, { cwd, autoResume: false })
   const pluginId = 'skill-state-probe'
   const id = 'lifecycle-guide'
@@ -802,7 +804,7 @@ test('managed registration and plugin lifecycle control visibility across scoped
 })
 
 test('canonical claims are ranked globally and companion reads stay inside the winning bundle', async (t) => {
-  const root = await useTempDir(t, 'helmx-skill-global-rank-')
+  const root = allocTempDir(t, 'helmx-skill-global-rank-')
   const cwd = join(root, 'repo', 'app')
   const hubAgents = join(root, 'hub-home', '.agents', 'skills')
   const env = await createSkillEnv(t, { hubAgents, redact: (s) => s.replaceAll('private-pack', '[REDACTED]') })
@@ -863,7 +865,7 @@ test('canonical claims are ranked globally and companion reads stay inside the w
 })
 
 test('Hub scopes use the Hub libraries without a separate local machine scan', async (t) => {
-  const homeDir = await useTempDir(t, 'helmx-shared-skill-home-')
+  const homeDir = allocTempDir(t, 'helmx-shared-skill-home-')
   const dataDir = join(homeDir, '.helmx')
   const hubAgents = join(homeDir, '.agents', 'skills')
   const cwd = join(homeDir, 'repo')
@@ -886,7 +888,7 @@ test('Hub scopes use the Hub libraries without a separate local machine scan', a
 
 
 test('a failed higher-priority alias claim cannot silently select a different skill bundle', async (t) => {
-  const repo = await useTempDir(t, 'helmx-skill-alias-read-')
+  const repo = allocTempDir(t, 'helmx-skill-alias-read-')
   const cwd = join(repo, 'app')
   const projectAgents = join(cwd, '.agents', 'skills')
   const high = writeNodeSkill(cwd, 'a', SKILL_MD('High', 'first'))

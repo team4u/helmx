@@ -202,7 +202,7 @@ function readActiveElement(): HTMLElement | null {
   return active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
 }
 
-function elementMatchesFocusVisible(el: HTMLElement): boolean {
+export function elementMatchesFocusVisible(el: HTMLElement): boolean {
   if (typeof el.matches !== 'function') return true
   try { return el.matches(':focus-visible') } catch { return true }
 }

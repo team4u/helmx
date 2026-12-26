@@ -4,6 +4,7 @@
  * `withFileLock` epoch re-check, `openTunnel` tracking/dispose, `onUpdate`, prompt projection,
  * `forkConversation`, artifacts/attachments, reset+compact, `deliverAgentReport`, `searchConversations`, `nodeIpc.listNodes`.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { rm, symlink, writeFile } from 'node:fs/promises'
 import net from 'node:net'
@@ -20,8 +21,8 @@ import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
-import { holdNextTurn } from './helpers/conv-fixture.js'
+import { captureHostApi, makeTestPlugin, createTestPluginHost, makeConversation } from './helpers/plugin-fixture.js'
+import { holdNextTurn, pauseInput } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
@@ -72,12 +73,6 @@ function usePluginHost(t: CleanupRegistrar, hostOverrides: Partial<PluginHostBac
   const bundle = createTestPluginHost({ hostOverrides: { ...makeBackendOverrides(), ...hostOverrides } })
   t.onTestFinished(() => bundle.host.dispose().catch(() => {}))
   return bundle
-}
-
-async function captureHostApi(host: ReturnType<typeof createTestPluginHost>['host'], id: string): Promise<HelmxHostApi> {
-  let api!: HelmxHostApi
-  await host.register({ id, definePlugin(ctx) { api = ctx.host } }, { enabled: true })
-  return api
 }
 
 describe('host public mechanism suite', () => {
@@ -360,16 +355,10 @@ describe('host public mechanism suite', () => {
       requestId: 'report-1', expectedStateSeq: stateChangeSeq, meta: { renderer: 'test:report' },
       whenPendingAsk: 'reject', whenBusy: 'reject',
     } as const
-    const entered = deferred<void>(), release = deferred<void>()
-    t.onTestFinished(() => release.resolve())
-    await runtime.plugins.register(makeTestPlugin('test:report-delay', (ctx) => {
-    ctx.hook.onInput(async ({ input }) => {
-      if (input.text === 'delayed') { entered.resolve(); await release.promise }
-    })
-  }))
+    const reportHook = await pauseInput(t, runtime, 'test:report-delay', ({ input }) => input.text === 'delayed')
     faux.setResponses([fauxAssistantMessage('received')])
     const concurrent = host.deliverAgentReport(id, 'delayed', options)
-    await entered.promise
+    await reportHook.entered
     await host.deliverAgentReport(id, 'original', options)
     await runtime.conversations.waitForIdle(id)
     const record = await host.getConversationSubmission(id, options.requestId)
@@ -377,7 +366,7 @@ describe('host public mechanism suite', () => {
     assert.equal(record.requestId, options.requestId)
     assert.equal(await host.getConversationSubmission(1, options.requestId), undefined)
     assert.ok(host.getConversation(id).stateChangeSeq > stateChangeSeq)
-    release.resolve()
+    reportHook.release()
     await concurrent
     await rejectsCode(() => host.deliverAgentReport(id, 'stale', { ...options, requestId: 'stale' }), 'state_seq_conflict', 409)
     assert.equal(await host.getConversationSubmission(id, 'stale'), undefined)

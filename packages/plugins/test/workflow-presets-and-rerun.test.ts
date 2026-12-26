@@ -6,7 +6,7 @@ import { test, type TestContext } from 'vitest'
 import { HELMX_SEARCH_CAPABILITY_ID, HelmxError, type PluginSearchItem, type PluginSearchProvider } from '@helmx/protocol'
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { assertRejectsCode, createTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 import type { WorkflowPreset } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import { createWorkflowSearchProvider } from '../src/workflow/search.js'
@@ -84,8 +84,7 @@ test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严
     await assertRejectsCode(() => svc.savePreset(input), code, status)
   }
 
-  const run1 = await svc.run({ preset: stagingRes.preset.id, args: { note: 'hotfix' } })
-  await svc.wait(run1.id)
+  const run1 = await runAndWait(svc, { preset: stagingRes.preset.id, args: { note: 'hotfix' } })
   const inspected1 = svc.getRun(run1.id)
   assert.deepEqual(
     [inspected1.status, inspected1.presetId, inspected1.presetName, inspected1.nodeId, inspected1.cwd],
@@ -123,17 +122,15 @@ test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严
 
 test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、继承 presetId）与 SecretStash 脱敏防线', async (t) => {
   const dataDir = createTempDir(t, 'helmx-wf-presets-rerun-')
-  const svc = new WorkflowService({
-    dataDir, kv: createMemoryKvStore<RunHeader>(), presetsKv: createMemoryKvStore<WorkflowPreset>(),
+  const svc = openTestService(t, {
+    dataDir,
     host: makeHost(), redact: (s) => s.replaceAll('MY_LIVE_SECRET', '[REDACTED]'),
   })
-  t.onTestFinished(() => svc.close())
   await svc.init()
   await svc.save({ script: ECHO_SCRIPT })
   const presetRes = await svc.savePreset({ id: 'echo-preset', name: '回显预设', workflowName: 'echo-args', cwd: '/srv/work', args: { mode: 'fast' } })
 
-  const r1 = await svc.run({ preset: presetRes.preset.id })
-  await svc.wait(r1.id)
+  const r1 = await runAndWait(svc, { preset: presetRes.preset.id })
   writeFileSync(join(dataDir, 'workflows', 'echo-args.js'), 'export const meta = { name: "echo-args", description: "v2" }\nreturn { v: 2, received: args }\n', 'utf8')
 
   const r2 = await svc.run({ rerunFromRunId: r1.id }); await svc.wait(r2.id)
@@ -146,8 +143,7 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   const cloned = await svc.savePreset({ name: '从运行克隆', fromRunId: r2.id })
   assert.deepEqual([cloned.preset.workflowName, cloned.preset.cwd, cloned.preset.args], ['echo-args', '/srv/work', { mode: 'fast' }])
 
-  const secretRun = await svc.run({ name: 'echo-args', args: { apiKey: 'MY_LIVE_SECRET', env: 'prod' } })
-  await svc.wait(secretRun.id)
+  const secretRun = await runAndWait(svc, { name: 'echo-args', args: { apiKey: 'MY_LIVE_SECRET', env: 'prod' } })
   const inspectedSecret = svc.getRun(secretRun.id)
   assert.equal(inspectedSecret.argsRedacted, true)
   assert.deepEqual(inspectedSecret.args, { apiKey: '[REDACTED]', env: 'prod' })
@@ -155,18 +151,16 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   await assertRejectsCode(() => svc.run({ rerunFromRunId: secretRun.id }), 'redacted_args_cannot_replay', 409)
   await assertRejectsCode(() => svc.savePreset({ name: 'bad-clone', fromRunId: secretRun.id }), 'redacted_args_cannot_replay', 409)
 
-  const overrideRun = await svc.run({ rerunFromRunId: secretRun.id, args: { apiKey: 'fresh-non-secret', env: 'prod' } })
-  await svc.wait(overrideRun.id)
+  const overrideRun = await runAndWait(svc, { rerunFromRunId: secretRun.id, args: { apiKey: 'fresh-non-secret', env: 'prod' } })
   assert.deepEqual([svc.getRun(overrideRun.id).status, svc.getRun(overrideRun.id).argsRedacted], ['completed', undefined])
 })
 
 test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/null 整体替换）、危险键拒绝、保存不固化默认与断点沿用参数快照', async (t) => {
   const dataDir = createTempDir(t, 'helmx-wf-preset-merge-')
-  const svc = new WorkflowService({
-    dataDir, kv: createMemoryKvStore<RunHeader>(), presetsKv: createMemoryKvStore<WorkflowPreset>(),
+  const svc = openTestService(t, {
+    dataDir,
     host: makeHost(),
   })
-  t.onTestFinished(() => svc.close())
   await svc.init()
   await svc.save({ script: MERGE_SCRIPT })
   await svc.savePreset({ id: 'merge-preset', name: '合并预设', workflowName: 'merge-args', args: MERGE_PRESET_ARGS })
@@ -174,11 +168,10 @@ test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/nu
   assert.deepEqual(svc.getPreset('merge-preset').args, MERGE_PRESET_ARGS)
   assert.equal(svc.getPreset('merge-preset').health.status, 'ok')
 
-  const mergedRun = await svc.run({
+  const mergedRun = await runAndWait(svc, {
     preset: 'merge-preset',
     args: { webhook: { url: 'https://b.example/hook' }, extra: { only: 3 }, targets: [{ name: 'b' }, { name: 'c', enabled: false }], note: null },
   })
-  await svc.wait(mergedRun.id)
   const merged = svc.getRun(mergedRun.id)
   assert.equal(merged.status, 'completed')
   // webhook 为声明 properties 的对象 → 递归合并（url 覆盖、retries 保留、timeoutMs 补 default）
@@ -190,8 +183,7 @@ test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/nu
   })
   assert.deepEqual(merged.args, merged.result)
 
-  const partialRun = await svc.run({ preset: 'merge-preset', args: { tag: 'v2', webhook: { retries: 1 } } })
-  await svc.wait(partialRun.id)
+  const partialRun = await runAndWait(svc, { preset: 'merge-preset', args: { tag: 'v2', webhook: { retries: 1 } } })
   assert.deepEqual(svc.getRun(partialRun.id).result, {
     ...MERGE_PRESET_RESULT, tag: 'v2', webhook: { url: 'https://a.example/hook', retries: 1, timeoutMs: 5000 },
   })
@@ -201,11 +193,9 @@ test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/nu
   // 无 inputSchema 的定义保持原顶层浅合并；非对象整体替换
   await svc.save({ script: ECHO_SCRIPT })
   await svc.savePreset({ id: 'echo-preset', name: '回显预设', workflowName: 'echo-args', args: { mode: 'fast' } })
-  const shallowRun = await svc.run({ preset: 'echo-preset', args: { extra: 1, mode: 'slow' } })
-  await svc.wait(shallowRun.id)
+  const shallowRun = await runAndWait(svc, { preset: 'echo-preset', args: { extra: 1, mode: 'slow' } })
   assert.deepEqual(svc.getRun(shallowRun.id).result, { received: { mode: 'slow', extra: 1 } })
-  const rawRun = await svc.run({ preset: 'echo-preset', args: 'raw-text' })
-  await svc.wait(rawRun.id)
+  const rawRun = await runAndWait(svc, { preset: 'echo-preset', args: 'raw-text' })
   assert.deepEqual(svc.getRun(rawRun.id).result, { received: 'raw-text' })
 
   // 原型污染键与非 JSON 值在合并前拒绝，错误带字段路径，且不污染原型
@@ -216,18 +206,15 @@ test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/nu
 
   // 预设保存后定义调整 default，启动时仍按最新 schema 补全（证明未固化）
   await svc.save({ script: MERGE_SCRIPT.replace('default: "latest"', 'default: "v3"'), overwrite: true })
-  const defaultedRun = await svc.run({ preset: 'merge-preset' })
-  await svc.wait(defaultedRun.id)
+  const defaultedRun = await runAndWait(svc, { preset: 'merge-preset' })
   const snapshot = svc.getRun(defaultedRun.id).result
   assert.deepEqual(snapshot, { ...MERGE_PRESET_RESULT, tag: 'v3' })
 
   // 断点续跑 / 全新重跑沿用原运行的参数快照，不重新读取已修改的预设参数
   await svc.savePreset({ id: 'merge-preset', name: '合并预设', workflowName: 'merge-args', args: { env: 'prod', webhook: { url: 'https://c.example/hook' } }, overwrite: true })
-  const resumedRun = await svc.run({ resumeFromRunId: defaultedRun.id })
-  await svc.wait(resumedRun.id)
+  const resumedRun = await runAndWait(svc, { resumeFromRunId: defaultedRun.id })
   assert.deepEqual([svc.getRun(resumedRun.id).status, svc.getRun(resumedRun.id).result, svc.getRun(resumedRun.id).args], ['completed', snapshot, snapshot])
-  const rerunRun = await svc.run({ rerunFromRunId: defaultedRun.id })
-  await svc.wait(rerunRun.id)
+  const rerunRun = await runAndWait(svc, { rerunFromRunId: defaultedRun.id })
   assert.deepEqual([svc.getRun(rerunRun.id).status, svc.getRun(rerunRun.id).result], ['completed', snapshot])
 })
 

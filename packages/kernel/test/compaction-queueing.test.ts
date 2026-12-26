@@ -11,7 +11,7 @@ import type { HelmxEventFrame } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rewind.js'
-import { assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { withResource, assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { extractContentText, findLive, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
@@ -285,8 +285,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const fauxOptions = { models: [{ id: 'faux-1', reasoning: true, maxTokens: 128_000, contextWindow: 500_000 }, { id: 'faux-2', reasoning: true, maxTokens: 2_048, contextWindow: 128_000 }] }
     const seen: Array<{ modelId: string; maxTokens?: number; reasoning?: unknown }> = []
 
-    const k1 = await openRuntime(dir, { fauxOptions, externalSkillRoots: [] })
-    try {
+    await withResource(openRuntime(dir, { fauxOptions, externalSkillRoots: [] }), async (k1) => {
       await k1.models.setDefaultModel(undefined, 'high', 'faux/faux-2', 'low')
       const cat = await k1.models.listModels()
       assert.ok(cat.defaultCompactionModel === 'faux/faux-2' && cat.defaultCompactionThinkingLevel === 'low')
@@ -295,9 +294,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
       await k1.conversations.compactConversation(1)
       await waitFor(() => seen.length === 1 && k1.conversations.getConversation(1).contextUsage?.compacting === undefined, 20_000)
       assert.ok(seen[0]?.modelId === 'faux-2' && seen[0]?.reasoning === 'low' && (seen[0]?.maxTokens ?? 0) <= 2_048)
-    } finally {
-      await k1.close()
-    }
+    })
 
     const k2 = await openTestRuntime(t, { dir, fauxOptions, externalSkillRoots: [] })
     const reloaded = await k2.models.listModels()

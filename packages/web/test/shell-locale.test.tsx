@@ -4,12 +4,9 @@ import { test } from 'vitest'
 import { act } from 'react'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeSnapshotFrame } from './helpers/fixtures.js'
+import { jsonOk, stubFetchJson } from './helpers/fetch-stub.js'
 import { withLiveStore } from './helpers/live-store-harness.js'
-import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
-
-const encoder = new TextEncoder()
+import { snapshotRoute } from './helpers/shell-api.js'
 
 interface FetchPlan { authFailMessage?: string; skillsFailMessage?: string; nodesFailMessage?: string }
 
@@ -22,7 +19,7 @@ async function withLocaleProvider(
 
   const fetchStub = stubFetchJson([
     { match: '/api/auth/status', respond: () => plan.authFailMessage ? jsonOk({ error: { code: 'unavailable', message: plan.authFailMessage } }, 500) : { configured: true, authenticated: true } },
-    { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => eventStreamResponse(hangingEventStream((send) => send(encoder.encode(makeSnapshotFrame({ bootId: 'locale-test-boot', seq: 1 }))), { signal })) },
+    snapshotRoute({ bootId: 'locale-test-boot' }),
     { match: '/api/skills', respond: () => plan.skillsFailMessage ? jsonOk({ error: { code: 'skills_down', message: plan.skillsFailMessage } }, 503) : [] },
     { match: '/api/nodes', respond: () => plan.nodesFailMessage ? jsonOk({ error: { code: 'nodes_down', message: plan.nodesFailMessage } }, 503) : [] },
   ], { fallback: [] })

@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { COMPOSER_TOOLBAR_SLOT, type CommandSpec, type ComposerToolbarSlotProps, type PluginClientContext as PluginClientContextType, type PluginUiContribution } from '@helmx/protocol'
@@ -15,17 +15,17 @@ import { CoreRpcError } from '@helmx/protocol/browser'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
   PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID,
-  PLAN_SESSION_DOC, PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS,
+  PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS,
 } from '../../plugins/src/plan/client/types.ts'
 import { PLAN_COPY, planHandoffSourceLabel } from '../../plugins/src/plan/client/copy.ts'
 import {
   errorMessage, parseHandoffDraft, utf8ByteLength, validateHandoffDraftInput,
 } from '../../plugins/src/plan/client/models.ts'
-import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { makeConv, makeSpyCtx, planHost } from './helpers/plan-fixture.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { deferred, makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
+import { deferred, type SpyHostOverrides } from './helpers/fixtures.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -35,9 +35,7 @@ import { dispatchPluginSlashCommand } from '../src/conversation/plugin-command-e
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 ensureHappyDom()
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const { ComposerCommandContext, PluginClientContext, PluginClientHostContext, createComposerCommandRegistry } = HelmxPluginClient
-const { mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
+const { createComposerCommandRegistry } = await import('@helmx/plugin-client')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
@@ -51,15 +49,7 @@ const HANDOFF_CMD: QualifiedCommand = {
   } as CommandSpec,
 }
 
-const makeConv = (id: number, overrides?: Parameters<typeof makeConversation>[1]) =>
-  makeConversation(id, { title: `Conversation #${id}`, profileId: 'assistant', cwd: '/repo', model: 'openai/gpt-5', ...overrides })
-
-function toolbarHost(...ids: number[]) {
-  const { hostPort, setDocValue } = createSessionDocHost(PLAN_PLUGIN_ID, PLAN_SESSION_DOC)
-  hostPort.getAuthenticated = () => false
-  for (const id of ids) setDocValue(id, { mode: 'normal', awaitingApproval: false })
-  return hostPort
-}
+const toolbarHost = (...ids: number[]) => planHost(Object.fromEntries(ids.map(id => [id, { mode: 'normal', awaitingApproval: false }])))
 
 const GOAL_DRAFT = {
   sourceConversationId: 10, profileId: 'reviewer', profileName: 'Reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal',
@@ -84,8 +74,7 @@ interface ActionCall { actionId: string; input: unknown; options?: unknown }
 type ActionRouter = (actionId: string, input: Record<string, unknown>) => Promise<unknown>
 
 function makeCtx(router: ActionRouter, overrides: SpyHostOverrides = {}) {
-  return makeSpyHost({
-    pluginId: PLAN_PLUGIN_ID, conversationId: 10, theme: 'dark', locale: 'en',
+  return makeSpyCtx({
     callAction: (actionId, input) => router(actionId, (input ?? {}) as Record<string, unknown>),
     ...overrides,
   })
@@ -100,13 +89,9 @@ async function withPlanToolbar<T>(
   convId = 10,
   opts: { strictMode?: boolean } = {},
 ) {
-  const hostPort = toolbarHost(convId, 11)
-  const conv = (id: number) => e(C.PlanToolbarButton, { conversation: makeConv(id) })
-  const wrapInner = (el: React.ReactElement) =>
-    e(PluginClientHostContext.Provider, { value: hostPort }, e(PluginClientContext.Provider, { value: ctx }, e(ComposerCommandContext.Provider, { value: registry }, el)))
-  // 真实入口 main.tsx 包在 StrictMode 里：开发态会 setup → cleanup → setup，生命周期守卫必须能从模拟卸载中恢复
-  const wrap = (el: React.ReactElement) => (opts.strictMode ? e(React.StrictMode, null, wrapInner(el)) : wrapInner(el))
-  return withMountedRoot(wrap(conv(convId)), ({ host, rerender }) => fn({ host, rerender: (next) => rerender(wrap(next)), conv }))
+  const conv = (id: number) => e(PlanToolbarButton, { conversation: makeConv(id) })
+  // StrictMode 模拟卸载后仍需处理命令。
+  return toolbarHost(convId, 11).withRoot(ctx, conv(convId), ({ host, rerender }) => fn({ host, rerender, conv }), registry, opts.strictMode)
 }
 
 async function withKeptToolbar(
@@ -114,17 +99,8 @@ async function withKeptToolbar(
   registry: ReturnType<typeof createComposerCommandRegistry>,
   run: (setActive: (active: boolean) => Promise<void>) => Promise<void>,
 ) {
-  const hostPort = toolbarHost(10)
-  const tree = (active: boolean) => (
-    <PluginClientHostContext.Provider value={hostPort}>
-      <PluginClientContext.Provider value={ctx}>
-        <ComposerCommandContext.Provider value={registry}>
-          <KeepAliveBoundary active={active}><C.PlanToolbarButton conversation={makeConv(10)} /></KeepAliveBoundary>
-        </ComposerCommandContext.Provider>
-      </PluginClientContext.Provider>
-    </PluginClientHostContext.Provider>
-  )
-  await withMountedRoot(tree(true), ({ rerender }) => run(active => rerender(tree(active))))
+  const tree = (active: boolean) => <KeepAliveBoundary active={active}><PlanToolbarButton conversation={makeConv(10)} /></KeepAliveBoundary>
+  await toolbarHost(10).withRoot(ctx, tree(true), ({ rerender }) => run(active => rerender(tree(active))), registry)
 }
 
 /** Drives the host-side slash chain exactly as Composer.executePluginCommand does (minus the textarea). */
@@ -153,16 +129,10 @@ async function switchEditorToSourceAndType(dialog: HTMLElement, text: string): P
   await actType(area, text)
 }
 
-let rawModule: Record<string, unknown>
-let C: { PlanToolbarButton: (p: ComposerToolbarSlotProps) => React.ReactElement | null }
+const rawModule = await importBuiltinClientModule(PLAN_PLUGIN_ID)
+const PlanToolbarButton = rawModule.PlanToolbarButton as (p: ComposerToolbarSlotProps) => React.ReactElement | null
 
 describe('plan-handoff-client', () => {
-  beforeAll(async () => {
-    mountPluginNamespaceGlobals({ ...HelmxPluginClient })
-    rawModule = await importBuiltinClientModule(PLAN_PLUGIN_ID)
-    C = rawModule as unknown as typeof C
-  })
-
   test('pure: draft decoding (goal always needs an opening message), input bounds, and copy', () => {
     assert.deepEqual([PLAN_ACTION_HANDOFF_DRAFT, PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS], ['handoff_draft', 131_072, 120])
 
@@ -720,7 +690,7 @@ describe('plan-handoff-client', () => {
         await actClick(buttonByText(dialog, '取消'))
         await waitForCondition(() => dialogEl() === null)
 
-        await rerender(e(C.PlanToolbarButton, { conversation: makeConv(13, { parentConversationId: 10, ownedBy: 'helmx' }) }))
+        await rerender(e(PlanToolbarButton, { conversation: makeConv(13, { parentConversationId: 10, ownedBy: 'helmx' }) }))
         assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), false, 'child conversations expose no handoff')
         await rerender(conv(11))
         assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), true)

@@ -1,23 +1,22 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndWait, dismissWithEscape } from './helpers/shell-interactions.js'
 import * as React from 'react'
 import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import { Screen } from '@helmx/ui'
 import { useScreenParams } from '@helmx/plugin-client'
 import { useHelmxExternalStore } from '../src/lib/store-context.js'
-import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
+import { resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { PaneActionsContext, type PaneActions } from '../src/shell/pane-actions.js'
 import { changeMembers, PaneEditors } from '../src/shell/pane-operations.js'
 import type { WorkspaceGroup } from '../src/lib/split-group-model.js'
 import { actClick, actKey, actType, waitForCondition } from './helpers/dom-harness.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { makePlugin } from './helpers/fixtures.js'
-import { conversations, doAndSettle, mockViewportWidth, mountReal, originalMatchMedia, reset, settle } from './helpers/right-stage-nav-harness.js'
+import { doAndSettle, mockViewportWidth, mountDocumentApp, originalMatchMedia, reset, settle } from './helpers/right-stage-nav-harness.js'
 
 const pluginId = 'ext-pane-docs'
 const screenId = 'reader'
-const client = { module: 'docs.tsx', export: 'Document' }
 const doc = (path: string) => ({ kind: 'screen' as const, pluginId, screenId, params: { path } })
 const conv = (conversationId: number) => ({ kind: 'conversation' as const, conversationId })
 const q = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)
@@ -43,12 +42,10 @@ function Document() {
 
 async function mount() {
   mockViewportWidth(true)
-  seedPluginClientModule(pluginId, client.module, { Document }, 'test-pane')
-  await mountReal(`#/views/${pluginId}/${screenId}?sp.path=home`, {
-    list: conversations, ui: [{ pluginId, surface: 'screen', spec: { id: screenId, label: 'Reader', client, workspaceTabs: { keyParams: ['path'], titleParam: 'path' } } }],
-    plugins: [makePlugin({ id: pluginId, name: 'Reader', version: '1.0.0', clientHashes: { [client.module]: 'test-pane' } })],
-    onFetch: (url) => url.includes(`/api/plugins/${pluginId}/client.mjs`) ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'test-pane' } }) : undefined,
-  }, { waitForRightStage: false })
+  await mountDocumentApp(`#/views/${pluginId}/${screenId}?sp.path=home`, {
+    pluginId, screenId, label: 'Reader', version: '1.0.0', clientHash: 'test-pane', component: Document, exportName: 'Document',
+    workspaceTabs: { keyParams: ['path'], titleParam: 'path' },
+  })
   await waitForCondition(() => !!q('[data-document="home"]'))
 }
 
@@ -58,23 +55,33 @@ function currentGroup(): WorkspaceGroup {
   return store.getState().splitGroups[target.groupId]!
 }
 
+async function editHome(text: string) {
+  const home = q<HTMLInputElement>('[data-document="home"]')!
+  await actType(home, text)
+  return home
+}
+
+async function openRightEditor() {
+  await doAndSettle(() => store.actions.openTarget(doc('right'), { split: true }), () => !!q('.right-stage-body [data-document="right"]'))
+}
+
+async function minimizeFloatingPage() {
+  await clickAndWait(q('.workspace-floating-page button[aria-label="Minimize"]'), () => !!q('.helmx-modal-minimized-restore'))
+}
+
 describe('workspace pane ownership', () => {
   beforeAll(() => mountSharedPluginNamespaces({ realHooks: true }))
   beforeEach(mount)
   afterEach(() => { reset(); resetPluginClientCache(); window.matchMedia = originalMatchMedia; requests.length = 0; veto = ''; deferredClose = undefined })
 
   test('one editor instance follows its placement, keeps draft and writes only its document params', async () => {
-    const home = q<HTMLInputElement>('[data-document="home"]')!
-    await actType(home, 'unsaved draft')
-    await doAndSettle(() => panes.create([doc('home'), doc('other'), conv(1)]))
-    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="other"]'))
+    const home = await editHome('unsaved draft')
+    await doAndSettle(() => panes.create([doc('home'), doc('other'), conv(1)]), () => !!q('.workspace-pane-slot [data-document="other"]'))
     assert.ok(q('.workspace-pane-slot [data-document="home"]') === home)
-    await actClick(q<HTMLButtonElement>('[data-change="other"]')!)
-    await waitForCondition(() => q('[data-change="other"]')?.textContent === 'detail')
+    await clickAndWait(q('[data-change="other"]'), () => q('[data-change="other"]')?.textContent === 'detail')
     assert.equal(q('[data-change="home"]')?.textContent, 'list')
     const group = currentGroup()
-    await doAndSettle(() => store.actions.openTarget(doc('home')))
-    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
+    await doAndSettle(() => store.actions.openTarget(doc('home')), () => q('.screen-window-stage [data-document="home"]') === home)
     assert.equal(home.value, 'unsaved draft')
     await doAndSettle(() => store.actions.activateWorkspaceTab(`group:${group.id}`))
     assert.ok(q('.workspace-pane-slot [data-document="home"]') === home)
@@ -82,8 +89,7 @@ describe('workspace pane ownership', () => {
   })
 
   test('moving live tabs into a group and ungrouping keeps the dirty editor and route intact', async () => {
-    const home = q<HTMLInputElement>('[data-document="home"]')!
-    await actType(home, 'draft before grouping')
+    const home = await editHome('draft before grouping')
     const homeKey = store.getWorkspaceTabs().strip.activeKey
     await doAndSettle(() => store.actions.openTarget(doc('extra'), { tabMode: 'pinned' }))
     const otherKey = store.getWorkspaceTabs().strip.activeKey
@@ -96,8 +102,7 @@ describe('workspace pane ownership', () => {
     assert.ok(groupTab?.textContent?.includes('2'))
     await doAndSettle(() => store.actions.updateSplitGroup({ ...group, mode: 'tiled' }))
     await waitForCondition(() => !!q('.workspace-pane-slot [data-document="extra"]'))
-    await doAndSettle(() => store.actions.dissolveGroup(group.id))
-    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
+    await doAndSettle(() => store.actions.dissolveGroup(group.id), () => q('.screen-window-stage [data-document="home"]') === home)
     assert.equal(home.value, 'draft before grouping')
     assert.deepEqual(requests, [])
     assert.equal(store.getWorkspaceTabs().strip.activeKey, homeKey)
@@ -124,8 +129,7 @@ describe('workspace pane ownership', () => {
   })
 
   test('all visible conversations update, only the active pane is read and Alt+W removes that pane', async () => {
-    await doAndSettle(() => panes.create([conv(1), conv(11), conv(111), conv(999)]))
-    await waitForCondition(() => visibleEditors().length === 4)
+    await doAndSettle(() => panes.create([conv(1), conv(11), conv(111), conv(999)]), () => visibleEditors().length === 4)
     assert.deepEqual([...store.getState().visiblePaneConversationIds].sort((a, b) => a - b), [1, 11, 111, 999])
     const second = visibleEditors()[1]!
     await doAndSettle(() => second.focus())
@@ -133,11 +137,9 @@ describe('workspace pane ownership', () => {
     assert.deepEqual(store.getState().readingPaneTarget, conv(11))
     assert.equal(visibleEditors()[0]!.value, '')
     const group = currentGroup()
-    await doAndSettle(() => store.actions.updateSplitGroup({ ...group, maximizedId: group.focusedId }))
-    await waitForCondition(() => visibleEditors().length === 1)
+    await doAndSettle(() => store.actions.updateSplitGroup({ ...group, maximizedId: group.focusedId }), () => visibleEditors().length === 1)
     assert.ok(visibleEditors()[0] === second)
-    await actKey(window, 'Escape')
-    await waitForCondition(() => visibleEditors().length === 4)
+    await dismissWithEscape(window, () => visibleEditors().length === 4)
     assert.equal(second.value, 'draft in pane two')
     await doAndSettle(() => visibleEditors()[2]!.focus())
     await actKey(window, 'w', { altKey: true }); await settle()
@@ -149,8 +151,7 @@ describe('workspace pane ownership', () => {
     await doAndSettle(() => panes.create([conv(1), conv(11)]))
     const group = currentGroup()
     const single = { ...group, mode: 'single' as const, focusedId: group.panes[0]!.id }
-    await doAndSettle(() => store.actions.updateSplitGroup(single))
-    await waitForCondition(() => visibleEditors().length === 1)
+    await doAndSettle(() => store.actions.updateSplitGroup(single), () => visibleEditors().length === 1)
     const editor = visibleEditors()[0]!
     await actType(editor, 'retained draft')
     assert.deepEqual(store.getState().visiblePaneConversationIds, [1])
@@ -158,8 +159,7 @@ describe('workspace pane ownership', () => {
     await waitForCondition(() => store.getState().visiblePaneConversationIds[0] === 11)
     assert.deepEqual(store.getState().visiblePaneConversationIds, [11])
     assert.equal(store.getState().readingPaneTarget, null)
-    await doAndSettle(() => store.actions.updateSplitGroup(single))
-    await waitForCondition(() => visibleEditors()[0] === editor)
+    await doAndSettle(() => store.actions.updateSplitGroup(single), () => visibleEditors()[0] === editor)
     assert.equal(editor.value, 'retained draft')
   })
 
@@ -189,12 +189,10 @@ describe('workspace pane ownership', () => {
     await waitForCondition(() => !!q(composer))
     const input = q<HTMLTextAreaElement>(composer)!
     await actType(input, 'draft across minimization')
-    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
-    await waitForCondition(() => !!q('.helmx-modal-minimized-restore'))
+    await minimizeFloatingPage()
     assert.equal(store.getState().readingPaneTarget, null)
     assert.ok(!store.getState().visiblePaneConversationIds.includes(1))
-    await doAndSettle(() => panes.float(conv(1)))
-    await waitForCondition(() => q(composer) === input)
+    await doAndSettle(() => panes.float(conv(1)), () => q(composer) === input)
     assert.equal(store.getState().floatingPages.length, 1)
     assert.equal(input.value, 'draft across minimization')
   })
@@ -212,8 +210,7 @@ describe('workspace pane ownership', () => {
   test('floating a group member moves it out of the layout and restores it to that group', async () => {
     await doAndSettle(() => panes.create([doc('one'), doc('two'), doc('three')]))
     const group = currentGroup()
-    await doAndSettle(() => panes.float(doc('two'), group.id))
-    await waitForCondition(() => !!q('.workspace-floating-page [data-document="two"]'))
+    await doAndSettle(() => panes.float(doc('two'), group.id), () => !!q('.workspace-floating-page [data-document="two"]'))
     assert.equal(currentGroup().panes.length, 2)
     assert.equal(q('.workspace-page-notice'), null)
     await doAndSettle(() => store.actions.restoreFloatingPage(store.getState().floatingPages[0]!.id))
@@ -223,8 +220,7 @@ describe('workspace pane ownership', () => {
   })
 
   test('a floating editor returns to its original page after minimization without a second copy', async () => {
-    const home = q<HTMLInputElement>('[data-document="home"]')!
-    await actType(home, 'still here')
+    const home = await editHome('still here')
     const original = store.getState().workspaceTabs
     await doAndSettle(() => panes.float(doc('home')))
     const moved = store.getState().workspaceTabs
@@ -233,8 +229,7 @@ describe('workspace pane ownership', () => {
     assert.equal(q('.workspace-page-notice'), null)
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
     assert.equal(document.querySelectorAll('[data-document="home"]').length, 1)
-    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
-    await waitForCondition(() => !!q('.helmx-modal-minimized-restore'))
+    await minimizeFloatingPage()
     assert.ok(q('.screen-window-stage [data-document="home"]') === home)
     await actClick(q<HTMLButtonElement>('.helmx-modal-minimized-restore')!)
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
@@ -246,8 +241,7 @@ describe('workspace pane ownership', () => {
   })
 
   test('floating the last split tab collapses the empty right stage', async () => {
-    await doAndSettle(() => store.actions.openTarget(doc('right'), { split: true }))
-    await waitForCondition(() => !!q('.right-stage-body [data-document="right"]'))
+    await openRightEditor()
     await doAndSettle(() => panes.float(doc('right')))
     assert.equal(store.getRightStage().tabs.length, 0)
     assert.equal(store.getRightOpen(), false)
@@ -255,27 +249,22 @@ describe('workspace pane ownership', () => {
   })
 
   test('a dirty right-side editor stays unique when its document is added to a group', async () => {
-    await doAndSettle(() => store.actions.openTarget(doc('right'), { split: true }))
-    await waitForCondition(() => !!q('.right-stage-body [data-document="right"]'))
+    await openRightEditor()
     const input = q<HTMLInputElement>('[data-document="right"]')!
     await actType(input, 'right draft')
-    await doAndSettle(() => panes.create([conv(1), doc('right')]))
-    await waitForCondition(() => !!q('.split-group-pane .workspace-page-notice button'))
+    await doAndSettle(() => panes.create([conv(1), doc('right')]), () => !!q('.split-group-pane .workspace-page-notice button'))
     assert.equal(document.querySelectorAll('[data-document="right"]').length, 1)
-    await actClick(q<HTMLButtonElement>('.split-group-pane .workspace-page-notice button')!)
-    await waitForCondition(() => store.getRightOpen())
+    await clickAndWait(q('.split-group-pane .workspace-page-notice button'), () => store.getRightOpen())
     assert.ok(q('.right-stage-body [data-document="right"]') === input)
     assert.equal(input.value, 'right draft')
   })
 
   test('a group waiting for confirmation rechecks an earlier pane that became dirty', async () => {
-    await doAndSettle(() => panes.create([doc('first'), doc('wait')]))
-    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="wait"]'))
+    await doAndSettle(() => panes.create([doc('first'), doc('wait')]), () => !!q('.workspace-pane-slot [data-document="wait"]'))
     const group = currentGroup()
     const answer = deferred<boolean>()
     deferredClose = () => answer.promise
-    await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`))
-    await waitForCondition(() => requests.includes('wait'))
+    await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`), () => requests.includes('wait'))
     const input = q<HTMLInputElement>('[data-document="first"]')!
     await actType(input, 'late edit')
     await doAndSettle(() => answer.resolve(true))
@@ -284,21 +273,17 @@ describe('workspace pane ownership', () => {
   })
 
   test('a shared window cannot release the last draft while another group guard is pending', async () => {
-    await doAndSettle(() => panes.create([doc('shared'), doc('wait')]))
-    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="wait"]'))
+    await doAndSettle(() => panes.create([doc('shared'), doc('wait')]), () => !!q('.workspace-pane-slot [data-document="wait"]'))
     const group = currentGroup()
-    await doAndSettle(() => panes.float(doc('shared')))
-    await waitForCondition(() => !!q('.workspace-floating-page [data-document="shared"]'))
+    await doAndSettle(() => panes.float(doc('shared')), () => !!q('.workspace-floating-page [data-document="shared"]'))
     const answer = deferred<boolean>()
     deferredClose = () => answer.promise
     veto = 'shared'
-    await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`))
-    await waitForCondition(() => requests.includes('wait'))
+    await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`), () => requests.includes('wait'))
     const title = q<HTMLElement>('.workspace-floating-page .helmx-modal-header-main')!
     await doAndSettle(() => { title.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
     await actKey(title, 'w', { altKey: true })
-    await doAndSettle(() => answer.resolve(true))
-    await waitForCondition(() => store.getPrimaryTarget().kind !== 'group')
+    await doAndSettle(() => answer.resolve(true), () => store.getPrimaryTarget().kind !== 'group')
     assert.ok(q('.workspace-floating-page [data-document="shared"]'))
     await doAndSettle(() => { title.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
     await actKey(title, 'w', { altKey: true }); await settle()
@@ -307,16 +292,14 @@ describe('workspace pane ownership', () => {
   })
 
   test('existing pane and floating window take new parameters and follow document renames', async () => {
-    await doAndSettle(() => panes.create([doc('before'), conv(1)]))
-    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="before"]'))
+    await doAndSettle(() => panes.create([doc('before'), conv(1)]), () => !!q('.workspace-pane-slot [data-document="before"]'))
     const group = currentGroup()
     const input = q<HTMLInputElement>('[data-document="before"]')!
     const detail = { ...doc('before'), params: { path: 'before', mode: 'detail' } }
     await doAndSettle(() => store.actions.openTarget(detail, { split: true }))
     assert.equal(q('[data-change="before"]')?.textContent, 'detail')
     assert.equal(currentGroup().panes.length, 2)
-    await doAndSettle(() => panes.float(doc('before')))
-    await waitForCondition(() => q('.workspace-floating-page [data-document="before"]') === input)
+    await doAndSettle(() => panes.float(doc('before')), () => q('.workspace-floating-page [data-document="before"]') === input)
     await doAndSettle(() => panes.float(detail))
     assert.equal(q('.workspace-floating-page [data-change="before"]')?.textContent, 'detail')
     await actType(input, 'draft')

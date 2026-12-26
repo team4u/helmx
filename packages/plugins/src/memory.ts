@@ -7,7 +7,8 @@ import {
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type ExternalAgentContextMcpInfo,
   type ExternalAgentMcpActionTool, type HelmxHostProfilesPort, type Infer, type PluginActionContext, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { ensureCompanionSkill } from './companion-skill.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID } from './contracts.js'
 import { ProjectMemory, PROJECT_ID_PATTERN, disabledError, projectKey, projectIdOf, memoryTarget } from './memory/project.js'
 import { reportPluginError } from './shared-helpers.js'
@@ -507,7 +508,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       ctx.service({
         id: 'memory-dream', reconcile, reconcileAfter: [PROJECTS_PLUGIN_ID], liveTasks: () => dream.liveTasks(), stop: () => dream.stop(),
         async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({ pluginId: MEMORY_PLUGIN_ID, skillId: MEMORY_SKILL_ID, relativeDir: 'memory/skill', missingErrorCode: 'memory_skill_missing' }))
+          await ensureCompanionSkill(ctx, MEMORY_SKILL_ID)
           await reconcileDeletedProfiles()
           await dream.start()
         },

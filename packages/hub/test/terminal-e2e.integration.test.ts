@@ -15,7 +15,7 @@ import WebSocket from 'ws'
 import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
-  HelmxError,
+  type PluginChannelTicketResult,
   type PluginContextResolver,
   type PluginSearchProvider,
 } from '@helmx/protocol'
@@ -39,9 +39,9 @@ import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
 import { cleanupTestTmuxServers } from '@helmx/test-kit/node'
 import {
   cleanupDir,
+  isHelmxErr as isErr,
   makeConversationSummary,
   makeTempDir,
-  openHubHttpEnv,
   openHubTestEnv,
   sleep,
   waitFor,
@@ -55,7 +55,6 @@ const ownerSocketName = (ownerId: string) => `helmx-${ownerId}`
 const tmuxSocketExists = (ownerId: string, name: string) =>
   spawnSync('tmux', ['-L', ownerSocketName(ownerId), 'has-session', '-t', name], { encoding: 'utf8' }).status === 0
 
-const isErr = (code: string, status: number) => (e: unknown): boolean => e instanceof HelmxError && e.code === code && e.status === status
 const termAction = <T = unknown>(kernel: HubHttpTestEnv['kernel'], id: string, input: unknown, ctx?: Record<string, unknown>) =>
   kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, id, input, ctx as never) as Promise<T>
 
@@ -94,15 +93,9 @@ function createJunction(linkPath: string, targetDir: string): void {
 }
 
 // Shared WS + terminal polling helpers
-interface ConnectedWs {
-  ws: WebSocket
-  controlFrames: Array<Record<string, unknown>>
-  binaryChunks: Buffer[]
-  closedPromise: Promise<{ code: number; reason: string }>
-  sendJson(payload: Record<string, unknown>): void
-  allOutputText(): string
-  close(): void
-}
+type ConnectedWs = Awaited<ReturnType<typeof connectTerminalWs>>
+const channelPath = `/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}`
+const attachUrl = (hubUrl: string) => `${hubUrl.replace(/^http/, 'ws')}/ws${channelPath}/attach`
 
 function expectWsUpgradeFailure(url: string, headers: Record<string, string>): Promise<{ statusCode: number }> {
   return new Promise((resolve, reject) => {
@@ -117,16 +110,11 @@ function expectWsUpgradeFailure(url: string, headers: Record<string, string>): P
   })
 }
 
-async function requestTicket(hubUrl: string, token: string, scope: Record<string, unknown>) {
-  const res = await fetch(`${hubUrl}/api/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/channels/attach/ticket`, {
-    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(scope),
-  })
-  return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> }
-}
+const requestTicket = (env: HubHttpTestEnv, scope: Record<string, unknown>) =>
+  env.call<PluginChannelTicketResult>('POST', `/api${channelPath}/channels/attach/ticket`, scope)
 
-async function connectTerminalWs(hubUrl: string, ticket: string, extraAuth?: Record<string, unknown>): Promise<ConnectedWs> {
-  const wsUrl = `${hubUrl.replace(/^http/, 'ws')}/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/attach`
-  const ws = new WebSocket(wsUrl, { headers: { Origin: new URL(hubUrl).origin } })
+async function connectTerminalWs(hubUrl: string, ticket: string, extraAuth?: Record<string, unknown>) {
+  const ws = new WebSocket(attachUrl(hubUrl), { headers: { Origin: new URL(hubUrl).origin } })
   const controlFrames: Array<Record<string, unknown>> = []
   const binaryChunks: Buffer[] = []
   const closedPromise = new Promise<{ code: number; reason: string }>((r) => ws.once('close', (code, buf) => r({ code, reason: buf.toString('utf8') })))
@@ -138,7 +126,7 @@ async function connectTerminalWs(hubUrl: string, ticket: string, extraAuth?: Rec
   ws.send(JSON.stringify({ type: 'auth', ticket, ...(extraAuth ?? {}) }))
   return {
     ws, controlFrames, binaryChunks, closedPromise,
-    sendJson: (p) => ws.send(JSON.stringify(p)),
+    sendJson: (p: Record<string, unknown>) => ws.send(JSON.stringify(p)),
     allOutputText: () => Buffer.concat(binaryChunks).toString('utf8'),
     close: () => { try { ws.close() } catch {} },
   }
@@ -147,10 +135,10 @@ async function connectTerminalWs(hubUrl: string, ticket: string, extraAuth?: Rec
 const waitWsHydrated = (c: ConnectedWs, timeoutMs = 15_000) =>
   waitFor(() => c.controlFrames.some((f) => f['type'] === 'ok') && c.controlFrames.some((f) => f['type'] === 'reset'), { timeoutMs, intervalMs: 25, message: 'WS hydrate' })
 
-async function openHydratedWs(hubUrl: string, token: string, scope: Record<string, unknown>, bag: ConnectedWs[]): Promise<ConnectedWs> {
-  const t = await requestTicket(hubUrl, token, scope)
+async function openHydratedWs(env: HubHttpTestEnv, scope: Record<string, unknown>, bag: ConnectedWs[]): Promise<ConnectedWs> {
+  const t = await requestTicket(env, scope)
   assert.equal(t.status, 200)
-  const c = await connectTerminalWs(hubUrl, String(t.body['ticket']))
+  const c = await connectTerminalWs(env.hubUrl, t.body.ticket)
   bag.push(c)
   await waitWsHydrated(c)
   return c
@@ -193,7 +181,6 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await Promise.all([writeFile(join(workDir, 'README.md'), '# Terminal E2E\n'), writeFile(join(workDir, 'src', 'actor.ts'), 'export const ok = true\n')])
 
   let hubEnv: HubHttpTestEnv | undefined
-  let hubEnv2: HubHttpTestEnv | undefined
   let daemon: NodeDaemon | undefined
   const ownerIds = new Set<string>()
   const openWs: ConnectedWs[] = []
@@ -201,7 +188,6 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
     for (const c of openWs) c.close()
     await daemon?.close().catch(() => {})
     await hubEnv?.close().catch(() => {})
-    await hubEnv2?.close().catch(() => {})
     try {
       // One failing owner must neither skip the other owners nor the temp dir cleanup; failures surface afterwards.
       await cleanupTestTmuxServers([...ownerIds].map(ownerSocketName))
@@ -210,9 +196,9 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
     }
   })
 
-  hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-  const { kernel, hubUrl, token } = hubEnv
-  const wsAttachUrl = `${hubUrl.replace(/^http/, 'ws')}/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/attach`
+  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel, hubUrl } = hubEnv
+  const wsAttachUrl = attachUrl(hubUrl)
   const SECRET = 'sk-helmx-term-e2e-secret-99887766'
   kernel.stash.addRedaction(SECRET)
 
@@ -242,10 +228,11 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await waitFor(() => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 5_000, intervalMs: 25 })
   assert.equal((await termAction<TerminalProbeNodeResult>(kernel, 'probe_node', { nodeId: 'remote-e2e', refresh: true })).capabilities.available, true)
 
-  const cRemote = await termAction<{ item: TerminalViewItem; deduplicated: boolean }>(kernel, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title: 'Remote E2E Shell', command: '/bin/sh', requestId: 'req-remote-1' })
+  const createRemote = () => termAction<{ item: TerminalViewItem; deduplicated: boolean }>(kernel, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title: 'Remote E2E Shell', command: '/bin/sh', requestId: 'req-remote-1' })
+  const cRemote = await createRemote()
   assert.equal(cRemote.deduplicated, false)
   const termRemote = cRemote.item; ownerIds.add(termRemote.ownerId)
-  const cRemoteDup = await termAction<{ item: TerminalViewItem; deduplicated: boolean }>(kernel, 'create', { nodeId: 'remote-e2e', cwd: workDir, presetId: 'shell', title: 'Remote E2E Shell', command: '/bin/sh', requestId: 'req-remote-1' })
+  const cRemoteDup = await createRemote()
   assert.deepEqual([cRemoteDup.deduplicated, cRemoteDup.item.id], [true, termRemote.id])
   const termLocal = (await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: workDir, presetId: 'shell', title: 'Local E2E Shell', command: '/bin/sh' })).item
   ownerIds.add(termLocal.ownerId)
@@ -253,14 +240,14 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   // 3. WS Origin 403 gate, missing ticket 404, first-frame tamper rejection, and live UTF-8 WS stream
   assert.equal((await expectWsUpgradeFailure(wsAttachUrl, { Origin: 'null' })).statusCode, 403)
   assert.equal((await expectWsUpgradeFailure(wsAttachUrl, { Origin: 'https://evil.example' })).statusCode, 403)
-  assert.equal((await requestTicket(hubUrl, token, { terminalId: 'term_nonexistent' })).status, 404)
+  assert.equal((await requestTicket(hubEnv, { terminalId: 'term_nonexistent' })).status, 404)
 
-  const tamperT = await requestTicket(hubUrl, token, { terminalId: termRemote.id })
-  const tamperWs = await connectTerminalWs(hubUrl, String(tamperT.body['ticket']), { terminalId: termLocal.id })
+  const tamperT = await requestTicket(hubEnv, { terminalId: termRemote.id })
+  const tamperWs = await connectTerminalWs(hubUrl, tamperT.body.ticket, { terminalId: termLocal.id })
   openWs.push(tamperWs)
   assert.notEqual((await tamperWs.closedPromise).code, 1000)
 
-  const remoteWs = await openHydratedWs(hubUrl, token, { terminalId: termRemote.id }, openWs)
+  const remoteWs = await openHydratedWs(hubEnv, { terminalId: termRemote.id }, openWs)
   remoteWs.sendJson({ type: 'data', data: 'printf "WS_REMOTE_你好_42\\n"\r' })
   await waitFor(() => remoteWs.allOutputText().includes('WS_REMOTE_你好_42'), { timeoutMs: 5_000, intervalMs: 30 })
 
@@ -401,8 +388,8 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await daemon.close(); daemon = undefined
   await hubEnv.close(); hubEnv = undefined
 
-  hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-  const k2 = hubEnv2.kernel
+  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const k2 = hubEnv.kernel
   assert.equal((await termAction<{ items: TerminalViewItem[] }>(k2, 'list', {})).items.find((i) => i.id === termLocal.id)?.processState, 'running')
   await termAction(k2, 'send', { id: termLocal.id, text: 'echo AFTER_HUB_RESTART_OK', enter: true })
   await waitReadContains(k2, termLocal.id, 'AFTER_HUB_RESTART_OK')
@@ -460,22 +447,20 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   const psmuxPath = process.env['HELMX_PSMUX_PATH']?.trim() || psmuxOverride || (hasPsmuxOnPath() ? 'psmux.exe' : undefined)
 
   let hubEnv: HubHttpTestEnv | undefined
-  let hubEnv2: HubHttpTestEnv | undefined
   let daemon: NodeDaemon | undefined
   const ownerIds = new Set<string>()
   const openWs: ConnectedWs[] = []
   t.onTestFinished(async () => {
     for (const c of openWs) c.close()
     await daemon?.close().catch(() => {})
-    await hubEnv2?.close().catch(() => {})
     await hubEnv?.close().catch(() => {})
     for (const id of ownerIds) killPsmuxBestEffort(psmuxPath, id, psmuxDataDir)
     await removeJunction(junctionPath)
     await cleanupDir(root)
   })
 
-  hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-  const { kernel, hubUrl, token } = hubEnv
+  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel, hubUrl } = hubEnv
   const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
   const startDaemon = async (targetHubUrl: string) => {
     const d = await createNodeDaemon({
@@ -511,7 +496,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   const term = await createWinTerm(kernel, 'Windows PSMUX Lifecycle')
   await waitTerminalItem(kernel, term.id, (i) => i.processState === 'running', 'running')
 
-  const ws1 = await openHydratedWs(hubUrl, token, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  const ws1 = await openHydratedWs(hubEnv, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
   ws1.sendJson({ type: 'data', data: 'Write-Output "HELMX_PID=$PID 中文验收测试"\r' })
   await waitFor(() => { const p = extractPid(ws1.allOutputText(), 'HELMX_PID'); return p !== undefined && stripAnsi(ws1.allOutputText()).includes(`HELMX_PID=${p} 中文验收测试`) }, { timeoutMs: 15_000, intervalMs: 40 })
   const initialPid = extractPid(ws1.allOutputText(), 'HELMX_PID')!
@@ -519,7 +504,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   ws1.close()
 
   // WS refresh
-  const ws2 = await openHydratedWs(hubUrl, token, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  const ws2 = await openHydratedWs(hubEnv, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
   await waitFor(() => extractPid(ws2.allOutputText(), 'HELMX_PID') === initialPid, { timeoutMs: 15_000, intervalMs: 40 })
   ws2.sendJson({ type: 'data', data: 'Write-Output "PID2=$PID"\r' })
   await waitFor(() => extractPid(ws2.allOutputText(), 'PID2') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
@@ -530,12 +515,12 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   for (const c of openWs) c.close()
   await daemon.close(); daemon = undefined
   await hubEnv.close(); hubEnv = undefined
-  hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
-  const { kernel: k2, hubUrl: hubUrl2, token: token2 } = hubEnv2
+  hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+  const { kernel: k2, hubUrl: hubUrl2 } = hubEnv
   daemon = await startDaemon(hubUrl2)
   await waitFor(() => k2.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 20_000, intervalMs: 50 })
   assert.equal((await waitTerminalItem(k2, term.id, (i) => i.processState === 'running', 'hub restart recover', 20_000)).generation, 1)
-  const ws3 = await openHydratedWs(hubUrl2, token2, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  const ws3 = await openHydratedWs(hubEnv, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
   await waitFor(() => extractPid(ws3.allOutputText(), 'HELMX_PID') === initialPid, { timeoutMs: 15_000, intervalMs: 40 })
   ws3.sendJson({ type: 'data', data: 'Write-Output "PID3=$PID"\r' })
   await waitFor(() => extractPid(ws3.allOutputText(), 'PID3') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
@@ -548,7 +533,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   daemon = await startDaemon(hubUrl2)
   await waitFor(() => k2.nodes.listOnlineNodeIds().includes('remote-e2e'), { timeoutMs: 20_000, intervalMs: 50 })
   await waitTerminalItem(k2, term.id, (i) => i.processState === 'running' && i.nodeOnline, 'daemon restart recover', 20_000)
-  const ws4 = await openHydratedWs(hubUrl2, token2, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
+  const ws4 = await openHydratedWs(hubEnv, { terminalId: term.id, cols: 120, rows: 40 }, openWs)
   ws4.sendJson({ type: 'data', data: 'Write-Output "PID4=$PID"\r' })
   await waitFor(() => extractPid(ws4.allOutputText(), 'PID4') !== undefined, { timeoutMs: 15_000, intervalMs: 40 })
   assert.equal(extractPid(ws4.allOutputText(), 'PID4'), initialPid)
@@ -566,7 +551,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   // Stage 2: Continuous resize, Ctrl+C, and >512B Chinese multi-line paste
   const termB = await createWinTerm(k2, 'Windows PSMUX Interaction')
   await waitTerminalItem(k2, termB.id, (i) => i.processState === 'running', 'stage 2 running')
-  const wsB = await openHydratedWs(hubUrl2, token2, { terminalId: termB.id, cols: 120, rows: 40 }, openWs)
+  const wsB = await openHydratedWs(hubEnv, { terminalId: termB.id, cols: 120, rows: 40 }, openWs)
   const assertHealthy = (phase: string) => {
     const bad = wsB.controlFrames.find((f) => (f['type'] === 'status' && f['phase'] === 'error') || f['type'] === 'desynced')
     assert.equal(bad, undefined, `${phase}: ${JSON.stringify(bad)}`)

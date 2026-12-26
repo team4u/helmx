@@ -2,12 +2,13 @@
  * Registration, boundary validation, display copy (`LocalizedText`), and PluginHost lifecycle tests
  * for UI contracts (`composer.completer`, `plugin.slot`, and same/cross-plugin completer action checks).
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KNOWN_PLUGIN_UI_SURFACES, OVERVIEW_CARD_META_SLOT, PLUGIN_UI_METHOD_NAMES, UI_SURFACES, type PluginActionSpec, type PluginDefinition, type UiSurfaceName } from '@helmx/protocol'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
-import { MemorySessionDocStore, makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { MemorySessionDocStore, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const noopAction = (id: string, extra: Partial<PluginActionSpec<unknown, unknown>> = {}): PluginActionSpec<unknown, unknown> => ({
   id, description: id, inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', additionalProperties: false }, handler: () => ({}), ...extra,

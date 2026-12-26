@@ -4,35 +4,28 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { onTestFinished, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, createRef } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type PreviewToolbarSlotProps } from '@helmx/protocol'
 import { ArtifactPreviewModal } from '../src/conversation/ArtifactPreviewModal.js'
 import { FilePreviewBody } from '../src/conversation/FilePreviewBody.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { actClick, flushMacrotask, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, type MountedDomRoot } from './helpers/dom-harness.js'
+import { clickTab, flushPreview as flush, trackObjectUrls } from './helpers/preview.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
-import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
+import { withStoreRoot } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
-const e = React.createElement
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 interface TestArtifact { id: string; name?: string; mimeType?: string; bytes: Uint8Array }
 const mkArt = (id: string, bytes: Uint8Array, name?: string, mimeType?: string): TestArtifact => ({ id, name, mimeType, bytes })
 const utf8 = (s: string) => new TextEncoder().encode(s)
-const flush = async () => { for (let i = 0; i < 8; i += 1) await flushMacrotask(0) }
 
 function installObjectUrlShim() {
-  const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL
-  const created: string[] = [], live = new Set<string>()
-  let seq = 0
-  URL.createObjectURL = (() => { const u = `blob:helmx-test-${++seq}`; created.push(u); live.add(u); return u }) as typeof URL.createObjectURL
-  URL.revokeObjectURL = ((u: string) => { live.delete(u) }) as typeof URL.revokeObjectURL
-  onTestFinished(() => { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke })
-  return { active: () => [...live], created: () => [...created] }
+  const shim = trackObjectUrls('helmx-test')
+  onTestFinished(shim.restore)
+  return shim
 }
 
 const artifactMeta = (a: TestArtifact, cid: number): ArtifactMetadata => ({
@@ -60,18 +53,21 @@ const artifactFetch = (artifacts: TestArtifact[]): typeof fetch => async (input)
 }
 
 async function withModal(
-  artifacts: TestArtifact[],
+  artifacts: TestArtifact[] | typeof fetch,
   store: HelmxExternalStore,
   artifactId: string,
   fn: (m: MountedDomRoot & { rerenderArtifact: (id: string) => Promise<void> }) => Promise<void>,
   cid = 7,
 ) {
-  await withFetchStub(artifactFetch(artifacts), async () => {
-    await withStoreRoot(store, e(ArtifactPreviewModal, { artifactId, conversationId: cid, onClose: () => {}, inline: true }), async (m) => {
+  const modal = (id: string) => e(ArtifactPreviewModal, { artifactId: id, conversationId: cid, onClose: () => {}, inline: true })
+  const fetch = typeof artifacts === 'function' ? artifacts : artifactFetch(artifacts)
+  await withFetchStub(fetch, () => withStoreRoot(store, modal(artifactId), async m => {
+    await flush()
+    await fn({ ...m, rerenderArtifact: async id => {
+      await m.rerender(modal(id))
       await flush()
-      await fn({ ...m, rerenderArtifact: (id) => m.rerender(e(ArtifactPreviewModal, { artifactId: id, conversationId: cid, onClose: () => {}, inline: true })) })
-    })
-  })
+    } })
+  }))
 }
 
 test('Markdown 富文本与源码大纲定位、切产物竞态/URL 回收、1MiB 超限、en/zh-CN 切换', async () => {
@@ -93,9 +89,7 @@ test('Markdown 富文本与源码大纲定位、切产物竞态/URL 回收、1Mi
       await actClick(opts.find((o) => (o.textContent ?? '').includes('安装'))!)
       assert.ok(scrolled.at(-1)?.tagName.toLowerCase() === 'h2' && scrolled.at(-1)?.dataset.headingIndex === '1')
 
-      const srcTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes('Source'))!
-      await act(async () => { srcTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); srcTab.click() })
-      await flush()
+      await clickTab(document, 'Source')
       const srcSeg = document.querySelector<HTMLElement>('.helmx-tabs-segmented')!
       const srcTrigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
       assert.ok((srcSeg.compareDocumentPosition(srcTrigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
@@ -112,7 +106,7 @@ test('Markdown 富文本与源码大纲定位、切产物竞态/URL 回收、1Mi
   const json = mkArt('art-b', utf8('{"x":1}'), 'b.json', 'application/json')
   await withModal([csv, json], buildStore([csv, json]), 'art-a', async ({ rerenderArtifact }) => {
     assert.match(document.body.textContent ?? '', /a\.csv/)
-    await rerenderArtifact('art-b'); await flush()
+    await rerenderArtifact('art-b')
     assert.match(document.body.textContent ?? '', /b\.json/)
     assert.doesNotMatch(document.body.textContent ?? '', /a\.csv|a,b/)
     assert.ok(shim.created().length >= 2 && shim.active().length === 1)
@@ -134,7 +128,7 @@ test('Markdown 富文本与源码大纲定位、切产物竞态/URL 回收、1Mi
       assert.ok(document.querySelector('button[aria-label="关闭预览"]') !== null)
       for (const re of [/富文本/, /源码/, /复制/, /下载/]) assert.match(document.body.textContent ?? '', re)
       await act(async () => i18nStore.setLocale('en'))
-      await rerenderArtifact('art-i18n'); await flush()
+      await rerenderArtifact('art-i18n')
       assert.equal(document.querySelector('[role="dialog"]')?.getAttribute('aria-label'), 'Artifact preview: notes.md')
       assert.ok(document.querySelector('button[aria-label="Close preview"]') !== null)
       for (const re of [/Rich text/, /Source/, /Copy/, /Download/]) assert.match(document.body.textContent ?? '', re)
@@ -152,8 +146,8 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
     const body = document.querySelector<HTMLElement>('.preview-modal-body')!
     const before = document.querySelector<HTMLElement>('.artifact-markdown-preview')!
     body.scrollTop = 240
-    stableStore.setConversationArtifacts({ 7: [artifactMeta(md, 7), artifactMeta(extra, 7)] })
-    await rerenderArtifact('art-stable'); await flush()
+    act(() => stableStore.setConversationArtifacts({ 7: [artifactMeta(md, 7), artifactMeta(extra, 7)] }))
+    await rerenderArtifact('art-stable')
     assert.ok(document.querySelector('.artifact-markdown-preview') === before && body.scrollTop === 240 && !document.querySelector('.preview-modal-code'))
   })
 
@@ -161,8 +155,8 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
   const lateStore = buildStore([lateMd], true)
   await withModal([lateMd], lateStore, 'art-late-md', async ({ rerenderArtifact }) => {
     assert.ok(document.querySelector('.artifact-markdown-preview') === null)
-    lateStore.setConversationArtifacts({ 7: [artifactMeta(lateMd, 7)] })
-    await rerenderArtifact('art-late-md'); await flush()
+    act(() => lateStore.setConversationArtifacts({ 7: [artifactMeta(lateMd, 7)] }))
+    await rerenderArtifact('art-late-md')
     assert.match(document.querySelector('.artifact-markdown-preview')?.textContent ?? '', /延迟识别/)
   })
 
@@ -198,7 +192,7 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
       assert.deepEqual([ts.display, ts.overflowX, ts.textOverflow, ts.whiteSpace, getComputedStyle(titleRow).flexWrap], ['block', 'clip', 'ellipsis', 'nowrap', 'nowrap'])
       assert.notEqual(ts.overflowY, 'hidden')
 
-      await rerenderArtifact('art-csv'); await flush()
+      await rerenderArtifact('art-csv')
       const csvToolbar = document.querySelector('.preview-modal .helmx-modal-toolbar')!
       assert.ok(csvToolbar.querySelector('button[aria-label="Copy"], button[aria-label="复制"]'))
       assert.ok(csvToolbar.querySelector('button[aria-label="Download"], button[aria-label="下载"]'))
@@ -208,7 +202,7 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
   // 3. FilePreviewBody binary & blob.text() 解码失败回退
   await withStoreRoot(buildStore([]), e(FilePreviewBody, {
     name: 'corrupt.md', mime: 'text/markdown', blobUrl: 'blob:test-binary', text: null, textState: 'binary',
-    isTextLike: true, markdown: true, view: 'rich', language: 'markdown', markdownPreviewRef: React.createRef<HTMLDivElement>(),
+    isTextLike: true, markdown: true, view: 'rich', language: 'markdown', markdownPreviewRef: createRef<HTMLDivElement>(),
   }), ({ host }) => {
     assert.match(host.querySelector('.callout')?.textContent ?? '', /no inline preview|暂不支持在线预览/i)
     assert.ok(!host.querySelector('.preview-modal-code'))
@@ -217,34 +211,28 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
   const brokenBlob = new Blob([new Uint8Array([0xff, 0xfe, 0x00])], { type: 'text/plain' })
   brokenBlob.text = () => Promise.reject(new Error('decode failed'))
   const brokenStore = buildStore([mkArt('art-broken', new Uint8Array([0xff, 0xfe, 0x00]), 'broken.txt', 'text/plain')])
-  await withFetchStub(async (input) =>
+  await withModal(async (input) =>
     String(input).includes('/api/artifacts/art-broken')
       ? ({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/plain' }), blob: async () => brokenBlob } as unknown as Response)
       : new Response('not found', { status: 404 }),
-  async () => {
-    await withMountedRoot(e(HostStoreProviders, { value: brokenStore }, e(ArtifactPreviewModal, { artifactId: 'art-broken', conversationId: 7, onClose: () => {}, inline: true })), async () => {
-      await flush()
-      assert.match(document.querySelector('.preview-modal-body .callout')?.textContent ?? '', /no inline preview|暂不支持在线预览/i)
-      assert.ok(!document.querySelector('.preview-modal-code'))
-    })
+  brokenStore, 'art-broken', async () => {
+    assert.match(document.querySelector('.preview-modal-body .callout')?.textContent ?? '', /no inline preview|暂不支持在线预览/i)
+    assert.ok(!document.querySelector('.preview-modal-code'))
   })
 
   // 4. 失败重试恢复
   let attempt = 0
   const retryStore = buildStore([mkArt('art-retry-md', new Uint8Array([1, 2, 3]), 'retry.md', 'text/markdown')])
-  await withFetchStub(async (input) => {
+  await withModal(async (input) => {
     if (String(input).includes('/api/artifacts/art-retry-md/content')) {
       return ++attempt === 1 ? jsonOk({ error: 'temporary upstream error' }, 500) : new Response(new Blob(['# 恢复成功\n\n已重载'], { type: 'text/markdown' }), { status: 200 })
     }
     return jsonOk([])
-  }, async () => {
-    await withStoreRoot(retryStore, e(ArtifactPreviewModal, { artifactId: 'art-retry-md', conversationId: 7, onClose: () => {}, inline: true }), async () => {
-      await flush()
-      const retryBtn = document.querySelector<HTMLButtonElement>('.preview-modal-error-row button')!
-      assert.match(retryBtn.textContent ?? '', /Retry|重试/)
-      await actClick(retryBtn); await flush()
-      assert.ok(attempt === 2 && !document.querySelector('.preview-modal-error-row') && /恢复成功/.test(document.querySelector('.artifact-markdown-preview')?.textContent ?? ''))
-    })
+  }, retryStore, 'art-retry-md', async () => {
+    const retryBtn = document.querySelector<HTMLButtonElement>('.preview-modal-error-row button')!
+    assert.match(retryBtn.textContent ?? '', /Retry|重试/)
+    await actClick(retryBtn); await flush()
+    assert.ok(attempt === 2 && !document.querySelector('.preview-modal-error-row') && /恢复成功/.test(document.querySelector('.artifact-markdown-preview')?.textContent ?? ''))
   })
 })
 

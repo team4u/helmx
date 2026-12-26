@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'vitest';
 import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node';
-import { readProcessStartTime, type HubPidRecord } from '../../src/launcher/records.js';
+import { readProcessStartTime, type HubPidRecord } from '@helmx/env-io';
 import { describeActivityCounts, readHubActivityGate } from '../../src/launcher/activity.js';
 import { captureIo, cleanupPid, spawnAlienProcess, startFakeControlServer } from './fixtures.js';
 
@@ -19,8 +19,7 @@ const makeHeartbeat = (pid: number, startTime: number | null, overrides: Record<
   schema: 1, launchId: 'test-launch', pid, ppid: process.pid, port: 3202, startTime, updatedAt: Date.now(), counts: idleCounts(), ...overrides,
 });
 async function spawnTracked(t: CleanupRegistrar) {
-  const pid = spawnAlienProcess();
-  t.onTestFinished(() => cleanupPid(pid));
+  const pid = spawnAlienProcess(t);
   const startTime = await readProcessStartTime(pid);
   assert.ok(startTime !== null);
   return { pid, startTime };

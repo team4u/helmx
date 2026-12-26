@@ -7,15 +7,15 @@ import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import { useTempDir as makeDir } from '@helmx/test-kit/node';
 import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeInstallMode } from '@helmx/protocol';
-import { createNodeDaemon } from '../src/daemon/index.js';
-import { writeBlockedRelease } from '../src/index.js';
 import {
+  createNodeDaemon,
+  writeBlockedRelease,
   UpgradeCommitUnconfirmedError,
   getNodeVersion,
   readBlockedRelease,
   readCurrentRelease,
   type StagedNodeRelease,
-} from '../src/daemon/upgrader.js';
+} from '../src/index.js';
 import {
   assertRpcErr,
   openEnvRpcServer,

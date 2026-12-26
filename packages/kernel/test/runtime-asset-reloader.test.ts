@@ -6,7 +6,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it, vi, type TestContext } from 'vitest'
 import { AssetReloader } from '../src/runtime/asset-reloader.js'
-import { deferred, useTempDir } from './helpers.js'
+import { createBarrier, deferred, useTempDir } from './helpers.js'
 
 type AssetReloaderOptions = ConstructorParameters<typeof AssetReloader>[0]
 
@@ -76,30 +76,31 @@ describe('AssetReloader unit tests', () => {
     let concurrency = 0
     let maxConcurrency = 0
     let started = 0
-    const s1 = deferred<void>(), g1 = deferred<void>(), s2 = deferred<void>(), g2 = deferred<void>()
+    const first = createBarrier()
+    const second = createBarrier()
     const { reloader } = makeReloader({
       reloadModels: async () => {
         const idx = started++
         maxConcurrency = Math.max(maxConcurrency, ++concurrency)
-        if (idx === 0) { s1.resolve(); await g1.promise } else { s2.resolve(); await g2.promise }
+        await (idx === 0 ? first : second).wait()
         concurrency -= 1
       },
     })
 
     reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(200)
-    await s1.promise
+    await first.entered
     assert.deepEqual([started, concurrency, maxConcurrency], [1, 1, 1])
 
     reloader.onAssetsChanged(['credentials.json'])
     vi.advanceTimersByTime(200)
     assert.deepEqual([started, concurrency], [1, 1])
 
-    g1.resolve()
-    await s2.promise
+    first.release()
+    await second.entered
     assert.deepEqual([started, concurrency, maxConcurrency], [2, 1, 1])
 
-    g2.resolve()
+    second.release()
     await reloader.waitForInflight()
     assert.deepEqual([started, concurrency, maxConcurrency], [2, 0, 1])
     await reloader.close()
@@ -136,32 +137,30 @@ describe('AssetReloader unit tests', () => {
 
   it('waitForInflight awaits already-started model & config reloads after stop', async (t) => {
     useFakeTimeout(t)
-    const mStart = deferred<void>(), mGate = deferred<void>()
+    const model = createBarrier()
     let modelDone = false
     const { reloader } = makeReloader({
-      reloadModels: async () => { mStart.resolve(); await mGate.promise; modelDone = true },
+      reloadModels: async () => { await model.wait(); modelDone = true },
     })
     reloader.onAssetsChanged(['providers.json'])
     vi.advanceTimersByTime(200)
-    await mStart.promise
+    await model.entered
     assert.equal(modelDone, false)
     reloader.stop()
-    mGate.resolve()
+    model.release()
     await reloader.waitForInflight()
     assert.equal(modelDone, true)
 
-    const cStart = deferred<void>(), cGate = deferred<void>()
-    const { reloader: cfgReloader } = makeReloader({
-      reloadPluginConfig: async () => { cStart.resolve(); await cGate.promise },
-    })
+    const config = createBarrier()
+    const { reloader: cfgReloader } = makeReloader({ reloadPluginConfig: config.wait })
     cfgReloader.onAssetsChanged(['config.json'])
-    await cStart.promise
+    await config.entered
     cfgReloader.stop()
     let drained = false
     const waiting = cfgReloader.waitForInflight().then(() => { drained = true })
     await Promise.resolve()
     assert.equal(drained, false)
-    cGate.resolve()
+    config.release()
     await waiting
     assert.equal(drained, true)
   })
@@ -169,35 +168,32 @@ describe('AssetReloader unit tests', () => {
   it('in-flight reload failure after stop notifies error, and rejects barrier if notifyError throws', async (t) => {
     useFakeTimeout(t)
     const failure = new Error('simulated reload failure during shutdown')
-    const s1 = deferred<void>(), g1 = deferred<void>()
-    const { reloader: r1, notifications } = makeReloader({
-      reloadModels: async () => { s1.resolve(); await g1.promise },
-    })
-    r1.onAssetsChanged(['providers.json'])
-    vi.advanceTimersByTime(200)
-    await s1.promise
-    r1.stop()
-    g1.reject(failure)
-    await r1.waitForInflight()
-    assert.deepEqual(notifications, [{ title: 'Model config hot reload failed', error: failure }])
-
     const reportFailure = new Error('notification publish failed')
-    const s2 = deferred<void>(), g2 = deferred<void>()
-    const { reloader: r2 } = makeReloader({
-      reloadModels: async () => { s2.resolve(); await g2.promise },
-      notifyError: (title, error) => {
-        assert.equal(title, 'Model config hot reload failed')
-        assert.equal(error, failure)
-        throw reportFailure
-      },
-    })
-    r2.onAssetsChanged(['providers.json'])
-    vi.advanceTimersByTime(200)
-    await s2.promise
-    r2.stop()
-    const rejected = assert.rejects(r2.waitForInflight(), (err) => err === reportFailure)
-    g2.reject(failure)
-    await rejected
+    const title = 'Model config hot reload failed'
+    for (const throws of [false, true]) {
+      const reload = createBarrier()
+      const { reloader, notifications } = makeReloader({
+        reloadModels: reload.wait,
+        ...(throws && { notifyError: (label, error) => {
+          assert.equal(label, title)
+          assert.equal(error, failure)
+          throw reportFailure
+        } }),
+      })
+      reloader.onAssetsChanged(['providers.json'])
+      vi.advanceTimersByTime(200)
+      await reload.entered
+      reloader.stop()
+      if (throws) {
+        const rejected = assert.rejects(reloader.waitForInflight(), (err) => err === reportFailure)
+        reload.reject(failure)
+        await rejected
+      } else {
+        reload.reject(failure)
+        await reloader.waitForInflight()
+        assert.deepEqual(notifications, [{ title, error: failure }])
+      }
+    }
   })
 
   it('reports watcher errors via notifyError rather than failing silently', async () => {

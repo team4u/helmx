@@ -39,57 +39,52 @@ function assertEntryPath(key, rel) {
   return problems;
 }
 
-function loadManifest() {
-  let manifest;
+function fail(message, code = EXIT_ERROR, hint) {
+  console.error(`[payload] ${message}`);
+  if (hint) console.error(hint);
+  process.exit(code);
+}
+
+function readMetadata(file, label) {
   try {
-    manifest = JSON.parse(readFileSync(path.join(payloadRoot, 'manifest.json'), 'utf-8'));
+    return JSON.parse(readFileSync(path.join(payloadRoot, file), 'utf-8'));
   } catch (err) {
-    console.error(`[payload] manifest.json missing or invalid: ${errMsg(err)}`);
-    process.exit(EXIT_ERROR);
+    fail(`${label} missing or invalid: ${errMsg(err)}`);
   }
-  if (manifest.formatVersion !== 1) {
-    console.error(`[payload] unsupported manifest.formatVersion: ${String(manifest.formatVersion)} (expected 1)`);
-    process.exit(EXIT_ERROR);
-  }
+}
+
+function loadManifest() {
+  const manifest = readMetadata('manifest.json', 'manifest.json');
+  if (manifest.formatVersion !== 1) fail(`unsupported manifest.formatVersion: ${String(manifest.formatVersion)} (expected 1)`);
   const entries = manifest.entries ?? {};
   const checksums = manifest.entryChecksums ?? {};
   const entryKeys = Object.keys(entries).sort();
   const checksumKeys = Object.keys(checksums).sort();
   if (entryKeys.length === 0 || JSON.stringify(entryKeys) !== JSON.stringify(checksumKeys)) {
-    console.error(`[payload] manifest.entries and entryChecksums keys mismatch or are empty: ${entryKeys} vs ${checksumKeys}`);
-    process.exit(EXIT_ERROR);
+    fail(`manifest.entries and entryChecksums keys mismatch or are empty: ${entryKeys} vs ${checksumKeys}`);
   }
   const pathProblems = Object.entries(entries).flatMap(([k, rel]) => assertEntryPath(k, rel));
-  if (pathProblems.length > 0) {
-    console.error(`[payload] manifest.entries path check failed:\n${pathProblems.join('\n')}`);
-    process.exit(EXIT_ERROR);
+  if (pathProblems.length) fail(`manifest.entries path check failed:\n${pathProblems.join('\n')}`);
+  return manifest;
+}
+
+function checkLayout({ entries, entryChecksums, version }) {
+  const files = Object.entries(entries);
+  const missing = files.filter(([, rel]) => rel.split('/').includes('node_modules') && !existsSync(path.resolve(payloadRoot, rel)));
+  if (missing.length) {
+    fail(`runtime packages not installed yet (${missing.length} manifest entries missing under node_modules/, first: ${missing[0][1]})`, EXIT_DEPS_MISSING, INSTALL_HINT);
   }
-  return { manifest, entries, checksums };
-}
-
-function assertRuntimeInstalled(entries) {
-  const missing = Object.entries(entries).filter(([, rel]) => rel.split('/').includes('node_modules') && !existsSync(path.resolve(payloadRoot, rel)));
-  if (missing.length === 0) return;
-  console.error(`[payload] runtime packages not installed yet (${missing.length} manifest entries missing under node_modules/, first: ${missing[0][1]})`);
-  console.error(INSTALL_HINT);
-  process.exit(EXIT_DEPS_MISSING);
-}
-
-function checkLayout(entries, checksums, version) {
   const problems = [];
-  for (const [key, rel] of Object.entries(entries)) {
+  for (const [key, rel] of files) {
     try {
       const actual = createHash('sha256').update(readFileSync(path.resolve(payloadRoot, rel))).digest('hex');
-      if (actual !== checksums[key]) problems.push(`- ${key} (${rel}): checksum mismatch (expected ${checksums[key]}, actual ${actual})`);
+      if (actual !== entryChecksums[key]) problems.push(`- ${key} (${rel}): checksum mismatch (expected ${entryChecksums[key]}, actual ${actual})`);
     } catch {
       problems.push(`- ${key} (${rel}): file missing or unreadable`);
     }
   }
-  if (problems.length > 0) {
-    console.error(`[payload] layout validation failed:\n${problems.join('\n')}`);
-    process.exit(EXIT_ERROR);
-  }
-  console.log(`[payload] layout validated: ${Object.keys(entries).length} entry checksums match (version ${String(version)})`);
+  if (problems.length) fail(`layout validation failed:\n${problems.join('\n')}`);
+  console.log(`[payload] layout validated: ${files.length} entry checksums match (version ${String(version)})`);
 }
 
 function canResolveFrom(req, entry, name) {
@@ -106,13 +101,7 @@ function canResolveFrom(req, entry, name) {
 }
 
 function resolveProdDeps(entries) {
-  let deps = {};
-  try {
-    deps = JSON.parse(readFileSync(path.join(payloadRoot, 'package.json'), 'utf-8')).dependencies ?? {};
-  } catch (err) {
-    console.error(`[payload] root package.json missing or invalid: ${errMsg(err)}`);
-    process.exit(EXIT_ERROR);
-  }
+  const deps = readMetadata('package.json', 'root package.json').dependencies ?? {};
   const bases = ENTRY_DEFAULTS.map(([name, fallback]) => {
     const entry = path.resolve(payloadRoot, entries[name] ?? fallback);
     return [name, entry, createRequire(entry)];
@@ -145,20 +134,17 @@ async function probeRuntimeCapabilities(entries) {
 }
 
 async function runPreflight(logSuccess) {
-  const { manifest, entries, checksums } = loadManifest();
-  assertRuntimeInstalled(entries);
-  checkLayout(entries, checksums, manifest.version);
+  const manifest = loadManifest();
+  checkLayout(manifest);
+  const { entries } = manifest;
   const result = resolveProdDeps(entries);
-  if (result.missing.length > 0) {
-    console.error(`[payload] missing runtime dependencies (${result.missing.length}): ${result.missing.join(', ')}`);
-    console.error(INSTALL_HINT);
-    process.exit(EXIT_DEPS_MISSING);
+  if (result.missing.length) {
+    fail(`missing runtime dependencies (${result.missing.length}): ${result.missing.join(', ')}`, EXIT_DEPS_MISSING, INSTALL_HINT);
   }
   if (logSuccess) console.log(`[payload] all production dependencies resolved (${result.total}/${result.total} across ${ENTRY_DEFAULTS.length} entry points)`);
   const failures = await probeRuntimeCapabilities(entries);
   if (failures.length > 0) {
-    console.error(`[payload] runtime capability check failed:\n${failures.map((f) => `- ${f}`).join('\n')}`);
-    process.exit(EXIT_DEPS_MISSING);
+    fail(`runtime capability check failed:\n${failures.map((f) => `- ${f}`).join('\n')}`, EXIT_DEPS_MISSING);
   }
   if (logSuccess) console.log('[payload] runtime capability check passed (node:sqlite + esbuild transform)');
   return entries;

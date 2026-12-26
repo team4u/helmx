@@ -7,7 +7,7 @@ import {
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
-import type { ProjectStore } from './ports.js'
+import type { ProjectStore } from './store.js'
 
 const readInput = s.object({
   projectId: projectIdSchema, resourceId: projectIdSchema, conversationId: s.optional(projectConversationIdSchema),

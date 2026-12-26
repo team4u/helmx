@@ -1,4 +1,4 @@
-import { DISPATCH_TOOLS_CAPABILITY_ID, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { DISPATCH_TOOLS_CAPABILITY_ID, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
 import { cid, scopeSchema } from './contracts.js'
 
 const id = s.string({ pattern: '^[a-f0-9]{32}$' })
@@ -24,9 +24,11 @@ const listInput = s.object({
   limit: s.optional(s.integer({ minimum: 0, maximum: 100 })), offset: s.optional(s.integer({ minimum: 0 })),
 })
 const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid }
+const reportKeys = { reportId: id, kind, entryId }
+const recipientConversationId = s.optional(cid)
 const reportFields = {
-  ...identity, reportId: id, kind, entryId, delivery: s.enum(['pending', 'delivered', 'stored']),
-  recipientConversationId: s.optional(cid), error: s.optional(s.string()),
+  ...identity, ...reportKeys, delivery: s.enum(['pending', 'delivered', 'stored']),
+  recipientConversationId, error: s.optional(s.string()),
 }
 const reportOutput = s.object(reportFields)
 const dispatchOutput = s.object({ ...identity, worktreeId: s.optional(s.string()) })
@@ -42,13 +44,18 @@ export type DispatchIdentity = Infer<typeof dispatchOutput>
 export type ReportOutput = Infer<typeof reportOutput>
 export type DispatchList = Infer<typeof listOutput>
 
-export function dispatchMeta({ scope, dispatchId, sourceConversationId, targetConversationId }: DispatchIdentity) {
-  return { renderer: 'collaboration:dispatch', ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId }
+// All delivery, tool and receipt projections share only these routing fields.
+export function dispatchRoute({ scope, dispatchId, sourceConversationId, targetConversationId }: DispatchIdentity) {
+  return { ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId }
+}
+export function dispatchMeta(task: DispatchIdentity) {
+  return { renderer: 'collaboration:dispatch', ...dispatchRoute(task) }
 }
 export function reportMeta(report: ReportOutput) {
-  return { ...dispatchMeta(report), renderer: 'collaboration:report', reportId: report.reportId, kind: report.kind,
-    ...(report.entryId !== undefined ? { entryId: report.entryId } : {}),
-    ...(report.recipientConversationId !== undefined ? { recipientConversationId: report.recipientConversationId } : {}) }
+  return {
+    renderer: 'collaboration:report', ...dispatchRoute(report), reportId: report.reportId, kind: report.kind,
+    ...pickDefinedFields(report, 'entryId', 'recipientConversationId'),
+  }
 }
 
 export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
@@ -67,7 +74,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   ctx.action<ReportInput, ReportOutput>({
     id: 'report', exposeToPrompt: false, description: 'Report only on a dispatch assigned to this conversation. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. A report is not a new assignment.',
     inputSchema: reportInput, outputSchema: reportOutput, exposeAsTool: { name: 'collaboration_report' }, scope: { topLevelOnly: true },
-    presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:report'), delivery: reportFields.delivery, reportId: id, kind, entryId, recipientConversationId: s.optional(cid) }),
+    presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:report'), delivery: reportFields.delivery, ...reportKeys, recipientConversationId }),
     projectPresentationMeta: (_, out) => ({ ...reportMeta(out), delivery: out.delivery }), handler: handlers.report,
   })
   ctx.action({

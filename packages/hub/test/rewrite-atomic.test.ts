@@ -1,22 +1,19 @@
 /**
  * 原地覆盖重写（replaceFromEntryId）原子性、并发竞态、hook 拦截、目标约束、分页投影与 FTS 回归测试。
  */
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { Harness } from '@earendil-works/pi-durable'
 import { HelmxError } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
-import { isHelmxErr, messageTextsOf, openHubTestEnv, runTurn, sdkEntrySummaries, type HubTestEnv } from './helpers/hub-test-env.js'
+import { isHelmxErr, messageTextsOf, openHubTestEnv, runTurn, sdkContext, sdkEntrySummaries, type HubTestEnv } from './helpers/hub-test-env.js'
 
 let env: HubTestEnv
 beforeAll(async () => { env = await openHubTestEnv({ builtinFactories: [], prefix: 'helmx-rewind-atomic-', swallowCloseError: true }) })
 afterAll(async () => { await env?.close() })
 
-const harnessOf = () => (env.kernel as unknown as { harness: Harness }).harness
 const contextTextsOf = async (cid: number) =>
-  messageTextsOf((await (await harnessOf().conversation(cid as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
+  messageTextsOf((await sdkContext(env.kernel, cid)).messages)
 const findInputId = async (cid: number, text: string) =>
   (await sdkEntrySummaries(env.kernel, cid)).find((e) => e.kind === 'helmx.input' && e.text === text)!.id
 
@@ -66,8 +63,8 @@ test('首轮覆盖与错误边界：全量截断保留 system；404/400/重复�
   await env.kernel.conversations.submitInput(conv.id, 'all new one round issue', { replaceFromEntryId: firstId })
   await env.kernel.conversations.waitForIdle(conv.id)
 
-  const ctx = await (await harnessOf().conversation(conv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)
-  const texts = messageTextsOf(ctx.messages as never)
+  const ctx = await sdkContext(env.kernel, conv.id)
+  const texts = messageTextsOf(ctx.messages)
   assert.ok((ctx.messages[0] as { role: string }).role === 'system' && !texts.some((t) => t.includes('old one round')) && texts.some((t) => t.includes('all new one round issue')) && texts.some((t) => t.includes('all new one round answer')))
 
   await assert.rejects(env.kernel.conversations.submitInput(conv.id, 'again', { replaceFromEntryId: firstId }), isHelmxErr('entry_already_rewound', 409))

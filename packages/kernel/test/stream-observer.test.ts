@@ -13,6 +13,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationLive, ConversationStreamEvent, HelmxEventFrame } from '@helmx/protocol'
 import { HelmxError, applyConversationLiveDelta } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { ModelStreamObserver, countDeltaChars, wrapModelsForStreamObservation } from '../src/runtime/stream-observer.js'
 import { fauxToolMsg, deferred, waitFor } from './helpers.js'
 import { makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
@@ -46,7 +47,7 @@ describe('countDeltaChars & EventHub.dispatchTransientStream', () => {
   })
 
   it('dispatchTransientStream delivers internally (seq=0, zero SSE) while publish rejects conversation.stream', () => {
-    const hub = new EventHub({ initialSeq: 0, snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }) })
+    const hub = new EventHub({ initialSeq: 0, snapshot: emptySnapshot })
     const durable: HelmxEventFrame[] = []
     const internal: unknown[] = []
     hub.subscribe((f) => durable.push(f))

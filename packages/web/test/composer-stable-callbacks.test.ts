@@ -4,46 +4,32 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
-import * as React from 'react'
+import { coderConversation, composerStore, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import { act } from 'react'
-import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol'
+import type { ArtifactMetadata } from '@helmx/protocol'
 import { conversationsApi, type SubmitInputPayload } from '../src/lib/api.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { actKey, actType, flushAct } from './helpers/dom-harness.js'
-import { deferred, makeConversation } from './helpers/fixtures.js'
-import { withStoreRoot } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
-import { findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { deferred } from './helpers/fixtures.js'
+import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
-const { Composer } = await import('../src/conversation/Composer.js')
-const e = React.createElement
-
-const conv = (id: number): ConversationSummary =>
-  makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', cwd: '/w', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
-const [convA, convB] = [conv(1), conv(2)]
-type Prefill = NonNullable<React.ComponentProps<typeof Composer>['prefill']>
+const [convA, convB] = [coderConversation(1), coderConversation(2)]
 
 async function withComposer(
   { uploadGate, submitGate, detail, onSendingChange }: {
     uploadGate?: Promise<void>; submitGate?: Promise<void>; detail?: boolean; onSendingChange?: (sending: boolean) => void
   },
-  run: (app: {
-    host: HTMLElement; store: ReturnType<typeof makeTestStore>
+  run: (app: ComposerApp & {
     uploads: { id: number; name: string }[]; submits: { id: number; payload: SubmitInputPayload }[]
-    show: (conversation: ConversationSummary, prefill?: Prefill) => Promise<void>
-    type: (text: string) => Promise<void>; text: () => string; chipCount: () => number
-    paste: () => Promise<void>; enter: () => Promise<void>
+    chipCount: () => number; paste: () => Promise<void>; enter: () => Promise<void>
   }) => Promise<void>,
 ) {
-  const store = makeTestStore({
+  const store = composerStore(convA, {
     conversations: [convA, convB], conversationArtifacts: { 1: [], 2: [] },
     conversationDetails: detail ? { 1: { ...convA, entries: [] } } : {},
-    primaryTarget: { kind: 'conversation', conversationId: 1 },
   })
   const uploads: Array<{ id: number; name: string }> = []
   const submits: Array<{ id: number; payload: SubmitInputPayload }> = []
-  const el = (conversation: ConversationSummary, prefill: Prefill | null = null) =>
-    e(Composer, { key: `composer-${conversation.id}`, conversation, prefill, onSendingChange })
   await withApiStubs(conversationsApi, {
     async uploadArtifact(id, file) {
       uploads.push({ id, name: file.name })
@@ -55,18 +41,21 @@ async function withComposer(
       if (submitGate) await submitGate
       return { status: 'accepted', submissionId: 1 }
     }) as typeof conversationsApi.submitInput,
-  }, () => withStoreRoot(store, el(convA), async ({ host, rerender }) => {
-    await waitForComposerEditor(host)
-    const ta = () => findVisibleComposerEditor(host)!
-    await run({ host, store, uploads, submits,
-      show: async (c, prefill) => { await rerender(el(c, prefill)); await waitForComposerEditor(host) },
-      type: text => typeComposerText(ta(), text), text: () => readComposerText(ta()), chipCount: () => host.querySelectorAll('.attachment-chip').length,
-      paste: () => paste(ta(), [testFile()]), enter: () => enter(ta()),
-    })
-  }))
+  }, () => withComposerEditor(store, convA, app => run({
+    ...app, uploads, submits,
+    async show(c, prefill) {
+      await app.show(c, prefill)
+      await waitForComposerEditor(app.host)
+    },
+    chipCount: () => app.host.querySelectorAll('.attachment-chip').length,
+    paste: () => paste(app.ta(), [testFile()]),
+    async enter() {
+      await app.key('Enter')
+      await flushAct()
+    },
+  }), { keyed: true, onSendingChange }))
 }
 
-const enter = async (ta: HTMLElement) => { await actKey(ta, 'Enter'); await flushAct() }
 const paste = (ta: HTMLElement, files: File[]) => act(async () => {
   const ev = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(ev, 'clipboardData', { value: { files } })

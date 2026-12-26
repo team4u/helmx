@@ -220,47 +220,6 @@ export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 
 type PickerRow = HostModelEntry | { id: string; tier: ModelTierCatalogEntry }
 
-const CLOSED_CATALOG = {
-  filteredTiers: [],
-  filteredModels: EMPTY_MODELS,
-  navItems: [] as readonly PickerRow[],
-  syncKey: '',
-  initialActiveIndex: -1,
-  allUnavailable: false,
-}
-
-function filterModelPickerCatalog(
-  open: boolean,
-  query: string,
-  rawTiers: ReadonlyArray<ModelTierCatalogEntry>,
-  models: ReadonlyArray<HostModelEntry>,
-  modelsById: ReadonlyMap<string, HostModelEntry>,
-  excludeAgentTurnModels: boolean,
-) {
-  if (!open) return CLOSED_CATALOG
-  const q = query.toLowerCase()
-  const eligibleTiers = excludeAgentTurnModels ? rawTiers.filter((t) => !isAgentTurnTierEntry(t, modelsById)) : rawTiers
-  const eligibleModels = excludeAgentTurnModels ? models.filter((m) => !isAgentTurnModelEntry(m)) : models
-  const matchesModel = (ref: string, label?: string) => ref.toLowerCase().includes(q) || label?.toLowerCase().includes(q)
-  const filteredTiers = eligibleTiers.filter(
-    (t) =>
-      t.available && t.disabled !== true &&
-      (q === '' || `${MODEL_TIER_PREFIX}/${t.id}`.toLowerCase().includes(q) || matchesModel(t.model, modelsById.get(t.model)?.label) || (t.description?.toLowerCase().includes(q) ?? false)),
-  ).map(tier => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}`, tier }))
-  const filteredModels = eligibleModels.filter((m) => m.available && m.disabled !== true && matchesModel(m.id, m.label))
-  const navItems: PickerRow[] = [...filteredTiers, ...filteredModels]
-  return {
-    filteredTiers,
-    filteredModels,
-    navItems,
-    syncKey: `${query}\0${navItems.map((i) => i.id).join('|')}`,
-    initialActiveIndex: initialModelActiveIndex(navItems, query),
-    allUnavailable:
-      eligibleModels.every((m) => !m.available || m.disabled === true) &&
-      eligibleTiers.every((t) => !t.available || t.disabled === true),
-  }
-}
-
 export function useModelPickerState(
   props: ModelPickerControlProps,
   catalog: HostModelsSlice | undefined,
@@ -287,7 +246,6 @@ export function useModelPickerState(
     hasStagedNextTurn && !isNextTurnDisabled && (nextTurnMode?.scope ?? 'nextTurn') !== 'session' ? 'nextTurn' : 'default'
   const isControlled = openProp !== undefined
   const open = isControlled ? openProp : uncontrolledOpen
-  const openRef = useLatest(open)
 
   const setOpen = useCallback((next: boolean): void => {
     if (!next) setPickerScope('default')
@@ -309,7 +267,7 @@ export function useModelPickerState(
   const interactedOutsideRef = useRef(false)
 
   usePanelShortcut(rootRef, 'toggle-model-picker', () => {
-    if (enableShortcut) handlePopoverOpenChange(!disabled && !pending && !openRef.current)
+    if (enableShortcut) handlePopoverOpenChange(!disabled && !pending && !open)
   }, fallbackPanel)
 
   useEffect(() => {
@@ -318,15 +276,36 @@ export function useModelPickerState(
 
   const modelsById = useMemo(() => new Map(models.map(model => [model.id, model])), [models])
   const rawTiers = allowTiers ? catalog?.modelTiers ?? EMPTY_TIERS : EMPTY_TIERS
-  const filtered = useMemo(
-    () => filterModelPickerCatalog(open, query, rawTiers, models, modelsById, excludeAgentTurnModels),
-    [open, query, rawTiers, models, modelsById, excludeAgentTurnModels],
-  )
+  const { tiers, choices, rows, syncKey, allUnavailable } = useMemo(() => {
+    const search = query.toLowerCase()
+    const matches = (text?: string) => text?.toLowerCase().includes(search)
+    const available = (item: HostModelEntry | ModelTierCatalogEntry) => item.available && item.disabled !== true
+    const tiers: Array<{ id: string; tier: ModelTierCatalogEntry }> = []
+    const choices: HostModelEntry[] = []
+    let allUnavailable = open
+    if (open) {
+      for (const tier of rawTiers) {
+        if (!available(tier) || (excludeAgentTurnModels && isAgentTurnTierEntry(tier, modelsById))) continue
+        allUnavailable = false
+        const id = `${MODEL_TIER_PREFIX}/${tier.id}`
+        if (matches(id) || matches(tier.model) || matches(modelsById.get(tier.model)?.label) || matches(tier.description)) tiers.push({ id, tier })
+      }
+      for (const model of models) {
+        if (!available(model) || (excludeAgentTurnModels && isAgentTurnModelEntry(model))) continue
+        allUnavailable = false
+        if (matches(model.id) || matches(model.label)) choices.push(model)
+      }
+    }
+    const rows: PickerRow[] = [...tiers, ...choices]
+    const syncKey = open ? `${query}\0${rows.map(row => row.id).join('|')}` : ''
+    return { tiers, choices, rows, syncKey, allUnavailable }
+  }, [open, query, rawTiers, models, modelsById, excludeAgentTurnModels])
+  const initialIndex = initialModelActiveIndex(rows, query)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [activeLevelIndex, setActiveLevelIndex] = useState(-1)
   const skipNextScrollRef = useRef(false)
   const hoverGuard = useListHoverGuard()
-  const navCountRef = useLatest(filtered.navItems.length)
+  const navCountRef = useLatest(rows.length)
 
   useEffect(() => {
     setQuery(''); setActiveLevelIndex(-1)
@@ -336,9 +315,9 @@ export function useModelPickerState(
   useEffect(() => {
     skipNextScrollRef.current = false
     hoverGuard.unlock()
-    setActiveIndex(filtered.initialActiveIndex)
+    setActiveIndex(initialIndex)
     setActiveLevelIndex(-1)
-  }, [filtered.syncKey, filtered.initialActiveIndex, hoverGuard])
+  }, [syncKey, initialIndex, hoverGuard])
   useEffect(() => {
     if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
     if (open && activeIndex >= 0) scrollListItemIntoView(itemRefs.current[activeIndex])
@@ -368,33 +347,29 @@ export function useModelPickerState(
     }
   }
 
-  const commitSelection = (model: string | null, level: string | null, asNextTurn = activeNextTurnTab): void => {
-    if (asNextTurn && (nextTurnMode === undefined || isNextTurnDisabled)) return
+  const applySelection = (model: string | null, level: string | null, temporary = false): void => {
+    if (model === '') return
+    const nextTurn = activeNextTurnTab || temporary
+    if (nextTurn && (!nextTurnMode || isNextTurnDisabled)) return
     setOpen(false)
-    if (asNextTurn && nextTurnMode !== undefined) {
-      nextTurnMode.onChange(model === null ? null : { model, ...(level !== null && level !== '' ? { thinkingLevel: level } : {}) })
+    if (nextTurn && nextTurnMode) {
+      nextTurnMode.onChange(model === null ? null : { model, ...(level ? { thinkingLevel: level } : {}) })
       return
     }
     if (initialMode?.enabled) initialMode.onChange?.(model)
     if (model === null) void onResetDefault?.()
     else void onApply(model, level)
   }
-
-  const applySelection = (model: string | undefined, level: string | null, temporary = false): void => {
-    if (model) commitSelection(model, level, activeNextTurnTab || temporary)
-  }
   const openNextTurnPicker = (): void => {
     setPickerScope('nextTurn')
     setOpen(true)
   }
-  const resetDefault = (): void => commitSelection(null, null)
+  const resetDefault = (): void => applySelection(null, null)
   const setItemRef = useCallback((index: number, node: HTMLElement | null): void => { itemRefs.current[index] = node }, [])
 
-  const activeModelLevels = (): ReadonlyArray<string> | null => {
-    const row = filtered.navItems[activeIndex]
-    if (!showThinkingLevels || !row || 'tier' in row) return null
-    return row.thinkingLevels?.some(level => level !== 'off') ? row.thinkingLevels : null
-  }
+  const active = rows[activeIndex]
+  const levels = showThinkingLevels && active && !('tier' in active) && active.thinkingLevels?.some(level => level !== 'off')
+    ? active.thinkingLevels : undefined
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
@@ -409,7 +384,7 @@ export function useModelPickerState(
 
     const jump = event.key === 'Home' || event.key === 'End'
     if (jump || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const count = filtered.navItems.length
+      const count = rows.length
       if ((jump && inModeBar) || !count) return
       event.preventDefault()
       skipNextScrollRef.current = false
@@ -424,8 +399,7 @@ export function useModelPickerState(
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      const levels = inModeBar ? null : activeModelLevels()
-      if (levels === null) return
+      if (inModeBar || !levels) return
       if (target !== null && target === searchInputRef.current && query !== '' && activeLevelIndex < 0) {
         const input = searchInputRef.current
         const atEnd = input !== null && input.selectionStart === input.value.length && input.selectionEnd === input.value.length
@@ -437,12 +411,10 @@ export function useModelPickerState(
       return
     }
     if (event.key === 'Enter' && !inModeBar && !onOutsideButton) {
-      const chosen = filtered.navItems[activeIndex]
-      if (chosen === undefined) return
+      if (!active) return
       event.preventDefault()
       event.stopPropagation()
-      const levels = activeLevelIndex >= 0 ? activeModelLevels() : null
-      applySelection(chosen.id, levels?.[activeLevelIndex] ?? null, temporary)
+      applySelection(active.id, levels?.[activeLevelIndex] ?? null, temporary)
     }
   }
 
@@ -450,7 +422,7 @@ export function useModelPickerState(
     open, setOpen, handlePopoverOpenChange, setPickerScope,
     activeNextTurnTab, hasStagedNextTurn, stagedNextTurnModel, stagedNextTurnThinking, isNextTurnDisabled,
     refreshing: refreshReq.loading, query, setQuery, activeIndex, setActiveIndex, hoverItem, activeLevelIndex, setActiveLevelIndex,
-    filtered, modelsById, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
+    tiers, choices, rows, allUnavailable, modelsById, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
     refreshCatalog, applySelection, openNextTurnPicker, resetDefault, handlePopoverKeyDown,
   }
 }

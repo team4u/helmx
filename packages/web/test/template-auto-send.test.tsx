@@ -3,28 +3,22 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
+import { afterEach, describe, test, vi } from 'vitest'
+import { createElement as e } from 'react'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
-import { actClick, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
+import { withApiStubs } from './helpers/fetch-stub.js'
+import { composerStore, pickerModels, withComposerEditor } from './helpers/composer-app.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { findVisibleComposerEditor, readComposerText, setComposerSelection, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-
-ensureHappyDom()
+import { setComposerSelection, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
-const { Composer } = await import('../src/conversation/Composer.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/conversation-stores.js')
-const e = React.createElement
 
-const BASE_MODELS = [
-  { id: 'faux/glm-4.6', provider: 'faux', modelId: 'glm-4.6', available: true, thinkingLevels: ['off', 'low', 'high'] },
-  { id: 'anthropic/claude-opus-4-6', provider: 'anthropic', modelId: 'claude-opus-4-6', available: true, thinkingLevels: ['off', 'medium', 'max'] },
-]
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `Conv ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
@@ -41,28 +35,27 @@ async function openPlusAndClick(host: HTMLElement, text: string, checkAutoSend =
   await actClick(opt)
 }
 
+function autoSendSpy(id: (index: number) => string) {
+  let index = 0
+  const result = () => ({ submissionId: id(++index), status: 'dispatched' })
+  const submit = vi.fn<typeof conversationsApi.submitInput>(async () => result() as unknown as Awaited<ReturnType<typeof conversationsApi.submitInput>>)
+  return { submit, submits: submit.mock.calls }
+}
+
 describe('prompt template autoSend', () => {
   afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
 
   test('Composer + template picker (draft untouched until pick) & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
-    let failNext = false
-    const submits: Array<{ id: number; body: Record<string, unknown> }> = []
-    const origSubmit = conversationsApi.submitInput
-    conversationsApi.submitInput = (async (id: number, body: Record<string, unknown>) => {
-      submits.push({ id, body })
-      if (failNext) throw new Error('network down')
-      return { submissionId: `sub-${submits.length}`, status: 'dispatched' }
-    }) as unknown as typeof conversationsApi.submitInput
-
+    const { submit, submits } = autoSendSpy(i => `sub-${i}`)
     const templates: PromptTemplate[] = [
       { id: 'quick-review', label: 'Quick Review', prompt: 'Run a quick review of recent changes.', autoSend: true, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max', modelScope: 'session' },
       { id: 'triage', label: 'Triage Now', prompt: 'Triage all open issues.', autoSend: true, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium' },
       { id: 'plain-note', label: 'Plain Note', prompt: 'Draft note prefix: ' },
     ]
     const conv = makeConv(42)
-    const store = makeTestStore({
-      locale: 'en', conversations: [conv], profiles: [{ id: 'assistant', name: 'Assistant' }],
-      templates, models: BASE_MODELS, primaryTarget: { kind: 'conversation', conversationId: 42 },
+    const store = composerStore(conv, {
+      locale: 'en', profiles: [{ id: 'assistant', name: 'Assistant' }],
+      templates, models: pickerModels,
     })
 
     const pickSlash = async (label: string, checkAutoSend = false) => {
@@ -71,76 +64,67 @@ describe('prompt template autoSend', () => {
       await actClick(opt)
     }
 
-    try {
-      await withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host, rerender }) => {
-        await waitForComposerEditor(host)
-        const ed = () => findVisibleComposerEditor(host)!
-
+    await withApiStubs(conversationsApi, { submitInput: submit }, async () => {
+      await withComposerEditor(store, conv, async ({ host, ta, text, type, show }) => {
         await openPlusAndClick(host, 'Quick Review', true)
         await waitForCondition(() => submits.length === 1)
-        assert.deepEqual(submits[0], {
-          id: 42, body: { text: 'Run a quick review of recent changes.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max', modelScope: 'session' },
-        })
-        assert.equal(readComposerText(ed()), '')
+        assert.deepEqual(submits[0], [42, { text: 'Run a quick review of recent changes.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max', modelScope: 'session' }])
+        assert.equal(text(), '')
 
         // Non-empty draft, working, pendingAsk -> fall back to filling editor without sending
-        await typeComposerText(ed(), 'Context first: ')
+        await type('Context first: ')
         await openPlusAndClick(host, 'Quick Review')
         assert.equal(submits.length, 1)
-        assert.equal(readComposerText(ed()), 'Context first: Run a quick review of recent changes.')
+        assert.equal(text(), 'Context first: Run a quick review of recent changes.')
         // A full selection is replaced by the pick only (auto-send never fires over replaced text)
-        await typeComposerText(ed(), 'obsolete selection')
-        setComposerSelection(ed(), 0, ed().value.length)
+        await type('obsolete selection')
+        setComposerSelection(ta(), 0, ta().value.length)
         await openPlusAndClick(host, 'Quick Review')
         assert.equal(submits.length, 1)
-        assert.equal(readComposerText(ed()), 'Run a quick review of recent changes.')
+        assert.equal(text(), 'Run a quick review of recent changes.')
 
         for (const patch of [{ status: 'working' as const }, { status: 'idle' as const, pendingAskCount: 1 }]) {
-          await typeComposerText(ed(), '')
-          await rerender(e(Composer, { conversation: makeConv(42, patch), prefill: null }))
+          await type('')
+          await show(makeConv(42, patch))
           await openPlusAndClick(host, 'Quick Review')
           assert.equal(submits.length, 1)
-          assert.equal(readComposerText(ed()), 'Run a quick review of recent changes.')
+          assert.equal(text(), 'Run a quick review of recent changes.')
         }
 
         // Prefill autoSend fires once per tick
-        await typeComposerText(ed(), '')
+        await type('')
         const idle = makeConv(42, { status: 'idle', pendingAskCount: 0 })
         const prefill = { text: 'Daily status check', tick: 7, onlyIfEmpty: true, activateTemplate: true, autoSend: true }
-        await rerender(e(Composer, { conversation: idle, prefill }))
+        await show(idle, prefill)
         await waitForCondition(() => submits.length === 2)
-        assert.equal(submits[1]!.body['text'], 'Daily status check')
-        await rerender(e(Composer, { conversation: idle, prefill: { ...prefill } }))
+        assert.equal(submits[1]![1].text, 'Daily status check')
+        await show(idle, { ...prefill })
         await Promise.resolve()
         assert.equal(submits.length, 2)
 
         // Slash menu autoSend, prefix fallback, and failure rollback
-        await typeComposerText(ed(), '/triage')
+        await type('/triage')
         await pickSlash('Triage Now', true)
         await waitForCondition(() => submits.length === 3)
-        assert.deepEqual(submits[2]!.body, { text: 'Triage all open issues.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium', modelScope: 'nextTurn' })
-        assert.equal(readComposerText(ed()), '')
+        assert.deepEqual(submits[2]![1], { text: 'Triage all open issues.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium', modelScope: 'nextTurn' })
+        assert.equal(text(), '')
 
-        await typeComposerText(ed(), 'Prefix /triage')
+        await type('Prefix /triage')
         await pickSlash('Triage Now')
         assert.equal(submits.length, 3)
-        assert.equal(readComposerText(ed()), 'Prefix Triage all open issues.')
+        assert.equal(text(), 'Prefix Triage all open issues.')
 
-        failNext = true
-        await typeComposerText(ed(), '')
+        submit.mockRejectedValue(new Error('network down'))
+        await type('')
         await openPlusAndClick(host, 'Triage Now')
-        await waitForCondition(() => submits.length === 4 && readComposerText(ed()) === 'Triage all open issues.')
+        await waitForCondition(() => submits.length === 4 && text() === 'Triage all open issues.')
       })
-    } finally { conversationsApi.submitInput = origSubmit }
+    })
   })
 
   test('AgentStandbyPane auto-sends pinned autoSend chip with references/model preset, and skips send when zero models available', async () => {
-    const creates: Array<Record<string, unknown>> = []
-    const submits: Array<{ id: number; body: Record<string, unknown> }> = []
-    const [origCreate, origSubmit] = [conversationsApi.create, conversationsApi.submitInput]
-    conversationsApi.create = (async (body: Record<string, unknown>) => { creates.push(body); return makeConv(901) }) as unknown as typeof conversationsApi.create
-    conversationsApi.submitInput = (async (id: number, body: Record<string, unknown>) => { submits.push({ id, body }); return { submissionId: 'sub-standby', status: 'dispatched' } }) as unknown as typeof conversationsApi.submitInput
-
+    const create = vi.fn<typeof conversationsApi.create>(async () => makeConv(901))
+    const { submit, submits } = autoSendSpy(() => 'sub-standby')
     const profile: Profile = {
       id: 'assistant', name: 'Assistant',
       starters: [
@@ -150,29 +134,27 @@ describe('prompt template autoSend', () => {
     }
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
 
-    try {
+    await withApiStubs(conversationsApi, { create, submitInput: submit }, async () => {
       updateStandbyDraft(draftKey, { references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }] })
-      const s1 = makeTestStore({ locale: 'en', profiles: [profile], models: BASE_MODELS, primaryTarget: { kind: 'agent', profileId: 'assistant' } })
-      await withStoreRoot(s1, e(AgentStandbyPane, { profileId: 'assistant' }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        await actClick(host.querySelector<HTMLButtonElement>('button.timeline-starter-btn[data-template-auto-send="true"]')!)
-        await waitForCondition(() => submits.length === 1)
-        assert.equal(creates.length, 1)
-        assert.deepEqual(submits[0], {
-          id: 901,
-          body: { text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high', references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }] },
+      for (const models of [pickerModels, []]) {
+        if (!models.length) resetStandbyDrafts()
+        const store = makeTestStore({ locale: 'en', profiles: [profile], models, primaryTarget: { kind: 'agent', profileId: 'assistant' } })
+        await withStoreRoot(store, e(AgentStandbyPane, { profileId: 'assistant' }), async ({ host }) => {
+          await waitForComposerEditor(host)
+          await actClick(host.querySelector<HTMLButtonElement>('button.timeline-starter-btn[data-template-auto-send="true"]')!)
+          if (models.length) {
+            await waitForCondition(() => submits.length === 1)
+            assert.deepEqual(submits[0], [901, {
+              text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
+              references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }],
+            }])
+          } else {
+            await Promise.resolve()
+            assert.equal(getStandbyDraft(draftKey).text, 'Say hello right now.')
+          }
+          assert.equal(create.mock.calls.length, 1)
         })
-      })
-
-      resetStandbyDrafts()
-      const s2 = makeTestStore({ locale: 'en', profiles: [profile], models: [], primaryTarget: { kind: 'agent', profileId: 'assistant' } })
-      await withStoreRoot(s2, e(AgentStandbyPane, { profileId: 'assistant' }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        await actClick(host.querySelector<HTMLButtonElement>('button.timeline-starter-btn[data-template-auto-send="true"]')!)
-        await Promise.resolve()
-        assert.equal(creates.length, 1)
-        assert.equal(getStandbyDraft(draftKey).text, 'Say hello right now.')
-      })
-    } finally { conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
+      }
+    })
   })
 })

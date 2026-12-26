@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { lstat, mkdir, opendir, readdir, symlink, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, parse } from 'node:path'
@@ -78,10 +79,10 @@ test('listNodeDirectories (local): sorting, symlinks, default home, root parent:
   assert.equal(rootListing.path, rootPath)
   assert.equal(rootListing.parent, null)
 
-  await assert.rejects(() => listNodeDirectories(deps, 'local', { path: join(root, 'missing-dir') }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
-  await assert.rejects(() => listNodeDirectories(deps, 'local', { path: regularFile }), (e: unknown) => e instanceof HelmxError && e.code === 'not_directory' && e.status === 400)
+  await assert.rejects(() => listNodeDirectories(deps, 'local', { path: join(root, 'missing-dir') }), isHelmxError('not_found', 404))
+  await assert.rejects(() => listNodeDirectories(deps, 'local', { path: regularFile }), isHelmxError('not_directory', 400))
   for (const badPath of ['', '   ', 'relative/dir', '/tmp/a\u0000b']) {
-    await assert.rejects(() => listNodeDirectories(deps, 'local', { path: badPath }), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400)
+    await assert.rejects(() => listNodeDirectories(deps, 'local', { path: badPath }), isHelmxError('validation_error', 400))
   }
 
   // Tolerant lstat skipping (Windows EINVAL / ACL EACCES) while keeping missing-dir 404 honest
@@ -113,14 +114,14 @@ test('listNodeDirectories (local): sorting, symlinks, default home, root parent:
     { name: 'dir-a', path: join(tolWork, 'dir-a') },
     { name: 'dir-b', path: join(tolWork, 'dir-b') },
   ])
-  await assert.rejects(() => listNodeDirectories(tolDeps, 'local', { path: join(root, 'missing-dir') }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
+  await assert.rejects(() => listNodeDirectories(tolDeps, 'local', { path: join(root, 'missing-dir') }), isHelmxError('not_found', 404))
 })
 
 test('listNodeDirectories (remote & includeFiles): 404/409, win32/UNC roots, truncation, and dirs-first priority', async (t) => {
   let envForCalled = false
   const offlineFabric = makeStubEnvFabric({ online: false, onEnvFor: () => { envForCalled = true } })
-  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => false }, 'gpu-1'), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
-  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => true }, 'gpu-1'), (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409)
+  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => false }, 'gpu-1'), isHelmxError('not_found', 404))
+  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => true }, 'gpu-1'), isHelmxError('node_offline', 409))
   assert.equal(envForCalled, false)
 
   let readerClosedCount = 0

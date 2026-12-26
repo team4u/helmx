@@ -1,8 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { useConversationDetail } from '../src/lib/store-context.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
@@ -13,7 +12,6 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 import { aEntry, hEntry, installManualRaf, makeConv, setupClampedScroll, timelineScrollHarness } from './helpers/timeline-scroll.js'
 
-const e = React.createElement
 
 async function withElementFromPoint<T>(target: Element | null, fn: () => Promise<T>): Promise<T> {
   const orig = document.elementFromPoint; document.elementFromPoint = () => target

@@ -6,9 +6,9 @@ import path from 'node:path';
 import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
-import { type DirScanIo, getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
+import { buildChildShellEnv as getShellEnv, type DirScanIo, getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
 import { LineScanner, StreamDecoder } from '@earendil-works/pi-durable/env';
-import { LocalExecutionEnv, getShellConfig, getShellEnv } from '../src/daemon/local-env.js';
+import { LocalExecutionEnv, getShellConfig } from '../src/daemon/local-env.js';
 import { resolveTargetPath } from '../src/daemon/target-path.js';
 import { assertRpcErr, withEnv } from './helpers/node-cli-helpers.js';
 

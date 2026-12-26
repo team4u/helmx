@@ -36,9 +36,7 @@ export const NOTES_SKILL_ID = 'notes' as const
 export const NOTES_VAULT_LABEL_MAX_LENGTH = 80 as const
 
 export const NOTES_VAULT_SUBDIRS = ['inbox', 'topics', 'projects', 'assets'] as const
-export const NOTES_IGNORED_DIR_NAMES: ReadonlySet<string> = new Set([
-  'node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__', '.next', 'coverage',
-])
+export { NOTES_IGNORED_DIR_NAMES } from './text-primitives.js'
 export const NOTES_MAX_FILE_BYTES = 1 * 1024 * 1024
 export const NOTES_MAX_SCAN_FILES = 2000
 export const NOTES_GREP_MAX_QUERIES = 16 as const

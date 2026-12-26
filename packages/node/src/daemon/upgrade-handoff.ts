@@ -6,7 +6,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import process from 'node:process';
-import { readLogTailBounded, requireReleaseEntry } from '@helmx/env-io';
+import { UpgradeCommitUnconfirmedError, requireReleaseEntry } from '@helmx/env-io';
 import {
   disconnectChildQuietly,
   formatFailureWithLogTail,
@@ -14,9 +14,7 @@ import {
   NODE_CONTROL_PRODUCT,
   spawnDetachedAndAwaitReady,
 } from '../control.js';
-import { UpgradeCommitUnconfirmedError, type PreparedNodeReplacement, type StagedNodeRelease } from './upgrader.js';
-
-export { readLogTailBounded };
+import type { PreparedNodeReplacement, StagedNodeRelease } from './upgrader.js';
 
 export const CANDIDATE_READY_TIMEOUT_MS = 150_000;
 export const ACTIVATE_ACK_TIMEOUT_MS = 30_000;

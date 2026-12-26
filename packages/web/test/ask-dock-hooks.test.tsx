@@ -4,41 +4,27 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, type ReactElement, type RefObject, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import type { AskAnswers, AskSpec } from '@helmx/protocol'
 import { AskDrafts } from '../src/conversation/ask-dock/ask-drafts.js'
 import type { AskDisplaySpec, AskDisplayField } from '../src/conversation/ask-dock/schema-model.js'
 import { createAnswerActions, useAskCardSubmission, type AskCardSubmission, type AskSubmitting } from '../src/conversation/ask-dock-model.js'
-import { ensureHappyDom, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { askPosts } from './helpers/ask-posts.js'
+import { jsonOk } from './helpers/fetch-stub.js'
 import { deferred, makeAsk } from './helpers/fixtures.js'
 
-ensureHappyDom()
-const e = React.createElement
 
 let mounted: MountedDomRoot | undefined
-let restoreFetch: (() => void) | undefined
-let posts: Array<{ url: string; body: Record<string, unknown> }> = []
+const { installFetch, posts, restore } = askPosts()
+const requests = () => posts().map(({ url, bodyText }) => ({ url, body: JSON.parse(bodyText ?? '{}') as unknown }))
 
-function installFetch(responder: () => Promise<Response> = () => Promise.resolve(jsonOk({ ok: true }))): void {
-  restoreFetch?.()
-  posts = []
-  restoreFetch = stubFetch(async (input, init) => {
-    if ((init?.method ?? 'GET') === 'POST') {
-      posts.push({ url: String(input), body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown> })
-      return responder()
-    }
-    return jsonOk([])
-  })
-}
-
-const mount = async (el: React.ReactElement) => { mounted?.unmount(); mounted = await mountDomRoot(el) }
+const mount = async (el: ReactElement) => { mounted?.unmount(); mounted = await mountDomRoot(el) }
 
 afterEach(() => {
   mounted?.unmount(); mounted = undefined
-  restoreFetch?.(); restoreFetch = undefined
+  restore()
   resetHappyDom()
 })
 
@@ -52,9 +38,10 @@ const askOf = (id: string, fields: AskDisplayField[], expectedStateSeq?: number)
 async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; isSingleConfirm?: boolean; isSingleQuickChoice?: boolean; submitting?: AskSubmitting }) {
   const draft = new AskDrafts().get(opts.ask)
   draft.setState({ submitting: opts.submitting ?? null })
-  const probe = { draft, api: undefined as unknown as ReturnType<typeof createAnswerActions> & { answers: AskAnswers; activeStep: number }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
+  let latest: ReturnType<typeof createAnswerActions> & { answers: AskAnswers; activeStep: number }
+  const probe = { draft, get api() { return latest }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
   function Harness(): null {
-    const [activeStep, setActiveStep] = React.useState(0)
+    const [activeStep, setActiveStep] = useState(0)
     const answers = useStore(draft, state => state.answers)
     const api = createAnswerActions({
       draft, ask: opts.ask, isStepper: opts.isStepper ?? false, isSingleConfirm: opts.isSingleConfirm ?? false,
@@ -62,7 +49,7 @@ async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; is
       submitAnswers: async (p) => { probe.submits.push(p) },
       focusStepPrimaryControl: (i) => { probe.focusedSteps.push(i); return true }, setActiveStep,
     })
-    probe.api = { ...api, activeStep, answers }
+    latest = { ...api, activeStep, answers }
     return null
   }
   await mount(e(Harness))
@@ -71,11 +58,12 @@ async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; is
 
 async function mountSubmission(opts: { hasNextPendingAsk?: boolean; ask?: AskSpec } = {}) {
   const drafts = new AskDrafts()
-  const probe = { api: undefined as unknown as AskCardSubmission, formRef: { current: null } as React.RefObject<HTMLFormElement | null>, focusReturns: [] as number[] }
+  let latest: AskCardSubmission
+  const probe = { get api() { return latest }, formRef: { current: null } as RefObject<HTMLFormElement | null>, focusReturns: [] as number[] }
   function Harness() {
-    const formRef = React.useRef<HTMLFormElement | null>(null)
+    const formRef = useRef<HTMLFormElement | null>(null)
     probe.formRef = formRef
-    probe.api = useAskCardSubmission({
+    latest = useAskCardSubmission({
       drafts, ask: opts.ask ?? askOf('ask-1', [textField('t')], 7),
       hasNextPendingAsk: opts.hasNextPendingAsk ?? false,
       formRef, onFocusReturn: () => probe.focusReturns.push(1),
@@ -153,35 +141,35 @@ describe('useAskCardSubmission', () => {
     assert.ok(document.activeElement === p1.formRef.current)
     let pending!: Promise<void>
     act(() => { pending = p1.api.submitAnswers({ t: 'x' }) })
-    assert.deepEqual(posts, [{ url: '/api/asks/ask-1/answer', body: { answers: { t: 'x' }, expectedStateSeq: 7 } }])
+    assert.deepEqual(requests(), [{ url: '/api/asks/ask-1/answer', body: { answers: { t: 'x' }, expectedStateSeq: 7 } }])
     assert.equal(p1.api.draft.getState().submitting, 'answer')
     await flushMacrotask(0)
     assert.deepEqual([p1.api.state.submitting, p1.focusReturns], ['answer', []])
     await act(async () => { gate.resolve(jsonOk({ ok: true })); await pending })
     assert.deepEqual([p1.api.state.submitting, p1.api.draft.getState().submitting, p1.api.state.error, p1.focusReturns], [null, null, null, [1]])
 
-    installFetch(() => Promise.resolve(jsonOk({ error: { code: 'internal_error', message: 'temporary outage' } }, 500)))
+    installFetch(() => jsonOk({ error: { code: 'internal_error', message: 'temporary outage' } }, 500))
     const p2 = await mountSubmission()
     p2.formRef.current?.focus()
     await act(async () => p2.api.submitAnswers({ t: 'x' }))
     assert.deepEqual([p2.api.state.error, p2.api.state.submitting, p2.api.state.locked, p2.focusReturns], ['temporary outage', null, false, []])
     await act(async () => p2.api.submitAnswers({ t: 'x' }))
-    assert.equal(posts.length, 2)
+    assert.equal(posts().length, 2)
   })
 
   test('P1-5 409 lock/unlock, cancel flow, and focus-return guards for stacked/external focus', async () => {
-    installFetch(() => Promise.resolve(jsonOk({ error: { code: 'ask_state_conflict', message: 'state moved on' } }, 409)))
+    installFetch(() => jsonOk({ error: { code: 'ask_state_conflict', message: 'state moved on' } }, 409))
     let p = await mountSubmission({ ask: askOf('ask-lock', [textField('t')], 7) })
     await act(async () => p.api.submitAnswers({ t: 'x' }))
-    assert.deepEqual([p.api.state.error, p.api.state.locked, posts.length], ['state moved on', true, 1])
+    assert.deepEqual([p.api.state.error, p.api.state.locked, posts().length], ['state moved on', true, 1])
     await act(async () => p.api.submitAnswers({ t: 'x' }))
-    assert.equal(posts.length, 1)
+    assert.equal(posts().length, 1)
 
-    installFetch(() => Promise.resolve(jsonOk({ error: { code: 'ask_already_settled', message: 'already settled' } }, 409)))
+    installFetch(() => jsonOk({ error: { code: 'ask_already_settled', message: 'already settled' } }, 409))
     p = await mountSubmission({ ask: askOf('ask-lock', [textField('t')], 8) })
     assert.equal(p.api.state.locked, false)
     await act(async () => p.api.submitAnswers({ t: 'y' }))
-    assert.deepEqual([p.api.state.locked, posts.length], [true, 1])
+    assert.deepEqual([p.api.state.locked, posts().length], [true, 1])
 
     // Cancel clears error, tracks in-flight kind, and returns focus
     installFetch()
@@ -189,7 +177,7 @@ describe('useAskCardSubmission', () => {
     act(() => { cancelP = p.api.cancel() })
     assert.deepEqual([p.api.draft.getState().submitting, p.api.state.error], ['cancel', null])
     await act(async () => cancelP)
-    assert.deepEqual(posts, [{ url: '/api/asks/ask-lock/cancel', body: {} }])
+    assert.deepEqual(requests(), [{ url: '/api/asks/ask-lock/cancel', body: {} }])
     assert.deepEqual([p.api.state.submitting, p.focusReturns], [null, [1]])
 
     // Focus-return guards

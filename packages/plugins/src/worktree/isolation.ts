@@ -8,7 +8,7 @@ import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
 import type { WorktreeExecOptions, WorktreeExecResult } from './worktree-git.js'
-import { reattachWithWorktree, resumeWithWorktree, spawnWithWorktree, type IsolationSpawnContext } from './isolation-spawn.js'
+import { continueWithWorktree, spawnWithWorktree, type IsolationSpawnContext } from './isolation-spawn.js'
 import type {
   AcquireWorktreeInput,
   AcquireWorktreeResult,
@@ -113,21 +113,21 @@ export class WorktreeIsolation {
       throw new HelmxError('validation_error', 'fork 与 resume 互斥：不能同时从父会话分叉并续接既有子会话', 400, { resume: request.resume })
     }
     if (request.reattach !== undefined) {
-      if (request.reattach.conversationId !== undefined) {
-        const existing = this.allocator.getForConversation(request.reattach.conversationId)
-        return existing !== undefined ? reattachWithWorktree(this.spawnCtx(), request, existing, next) : next({ ...request, isolation: undefined })
-      }
-      return next(request)
+      const childId = request.reattach.conversationId
+      if (childId === undefined) return next(request)
+      const existing = this.allocator.getForConversation(childId)
+      return existing === undefined ? next({ ...request, isolation: undefined })
+        : continueWithWorktree(this.spawnCtx(), request, { kind: 'reattach', childId }, existing, next)
     }
     if (request.resume !== undefined) {
       const resumeChildId = this.store.resolveResumeChildId(request)
       if (resumeChildId !== undefined) {
         const existing = this.allocator.getForConversation(resumeChildId)
-        if (existing !== undefined) return resumeWithWorktree(this.spawnCtx(), request, { kind: 'conversation', childId: resumeChildId }, existing, next)
+        if (existing !== undefined) return continueWithWorktree(this.spawnCtx(), request, { kind: 'conversation', childId: resumeChildId }, existing, next)
       }
       const existingByExecution = this.allocator.getForExecution(request.resume)
       if (existingByExecution !== undefined) {
-        return resumeWithWorktree(this.spawnCtx(), request, { kind: 'execution', executionId: request.resume }, existingByExecution, next)
+        return continueWithWorktree(this.spawnCtx(), request, { kind: 'execution', executionId: request.resume }, existingByExecution, next)
       }
       if (resumeChildId !== undefined && request.isolation === 'worktree') {
         throw new HelmxError('resume_cwd_conflict', `子会话 ${request.resume} 创建时未启用 worktree 隔离，不支持在 resume 时中途切换为 worktree 隔离`, 409, { resume: request.resume })

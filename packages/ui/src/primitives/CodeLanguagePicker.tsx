@@ -6,8 +6,7 @@ import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverItem, PopoverPortal } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
-import { usePopoverOptions } from './roving-nav.js'
+import { usePopoverOptions, isPlainNavKey } from './roving-nav.js'
 import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
 export interface CodeLanguagePickerProps {
@@ -79,8 +78,7 @@ export function CodeLanguagePicker({
   }, [query, open, initialActiveIndex])
 
   const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.defaultPrevented || isImeComposingEvent(event)) return
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!isPlainNavKey(event)) return
     if (event.key !== 'Enter' && event.key !== 'Escape') return nav.onKeyDown(event)
     event.preventDefault()
     event.stopPropagation()

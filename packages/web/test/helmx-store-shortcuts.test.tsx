@@ -4,11 +4,11 @@ import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createPortal } from 'react-dom'
-import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
+import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, openMenuAndClick } from './helpers/dom-interactions.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
+import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, planCommand, withShortcutListener, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
   formatModShiftShortcut,
@@ -23,7 +23,6 @@ import {
   isEditableShortcutTarget,
   isInlineInputEscapeTarget,
   persistSidebarCollapsed,
-  type HelmxShortcutDetail,
 } from '../src/shell/shortcuts-model.js'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { bindPaneShortcutScope, focusedPaneShortcutScope, PaneShortcutContext, type PaneShortcutScope } from '../src/lib/pane-shortcuts.js'
@@ -38,11 +37,6 @@ const { App } = await import('../src/App.js')
 
 const harness = createShortcutsAppHarness(undefined, App)
 let capturedStore: HelmxStoreValue | undefined
-
-const PLAN_CMD_UI: PluginUiContribution[] = [{
-  pluginId: 'ext:plan-like', surface: 'commandPalette',
-  spec: { id: 'toggle-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} },
-}]
 
 function ShortcutHarness(): React.ReactNode {
   const store = useHelmxStore()
@@ -78,23 +72,11 @@ async function mountProvider(hash: string, options: FetchHarnessOptions & { escA
   return capturedStore
 }
 
-async function withShortcutListener(fn: (fired: HelmxShortcutDetail[]) => Promise<void> | void): Promise<void> {
-  const fired: HelmxShortcutDetail[] = []
-  const listener = (ev: Event) => fired.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
-  window.addEventListener('helmx:shortcut', listener)
-  try { await fn(fired) } finally { window.removeEventListener('helmx:shortcut', listener) }
-}
-
-function appendDom(html: string): HTMLElement {
+async function withDom<T>(html: string, fn: (el: HTMLElement) => Promise<T> | T): Promise<T> {
   const wrap = document.createElement('div')
   wrap.innerHTML = html
   const el = wrap.firstElementChild as HTMLElement
   document.body.appendChild(el)
-  return el
-}
-
-async function withDom<T>(html: string, fn: (el: HTMLElement) => Promise<T> | T): Promise<T> {
-  const el = appendDom(html)
   try { return await fn(el) } finally { el.remove() }
 }
 
@@ -360,7 +342,7 @@ describe('helmx-store-shortcuts', () => {
     harness.cleanup()
 
     // Authenticated split focus + Ctrl+L/O/./; + Mod+K/J/B
-    const store = await mountProvider('#/c/1', { ui: PLAN_CMD_UI, escAbortWindowMs: 30 })
+    const store = await mountProvider('#/c/1', { ui: planCommand(), escAbortWindowMs: 30 })
     assert.equal(store.focusedPanel, 'primary')
     await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { split: true }))
     await flushMicrotasks()
@@ -380,14 +362,10 @@ describe('helmx-store-shortcuts', () => {
         { action: 'toggle-plus-menu', panel: 'split' },
       ])
 
-      const claimTempModel = (event: Event) => {
-        if ((event as CustomEvent<HelmxShortcutDetail>).detail.action === 'toggle-next-turn-picker') event.preventDefault()
-      }
-      window.addEventListener('helmx:shortcut', claimTempModel)
-      try {
+      await withShortcutListener(() => {
         assert.equal(dispatchWindowKey({ key: 'L', ctrlKey: true, shiftKey: true }).defaultPrevented, true)
         assert.deepEqual(fired.at(-1), { action: 'toggle-next-turn-picker', panel: 'split' })
-      } finally { window.removeEventListener('helmx:shortcut', claimTempModel) }
+      }, { claim: d => d.action === 'toggle-next-turn-picker' })
 
       await withDom('<div role="menu" class="composer-plus-menu"></div>', () => {
         const n = fired.length
@@ -502,7 +480,7 @@ describe('helmx-store-shortcuts', () => {
     await mountProvider('#/overview', {
       conversations, profiles,
       ui: [
-        ...PLAN_CMD_UI,
+        ...planCommand(),
         { pluginId: 'ext:notes', surface: 'commandPalette', spec: { id: 'new-note', title: 'New Note', shortcut: 'N', screenIds: ['library'], target: 'command:new-note' } },
         { pluginId: 'ext:global-tools', surface: 'commandPalette', spec: { id: 'quick-sync', title: 'Quick Sync', shortcut: 'Ctrl+Alt+S', actionId: 'sync' } },
       ],
@@ -574,12 +552,9 @@ describe('helmx-store-shortcuts', () => {
           capturedStore?.setFocusedPanel('split')
         })
         checkOutline(panel)
-        const claim = (ev: Event) => {
-          const detail = (ev as CustomEvent<HelmxShortcutDetail>).detail
-          if (detail.action === 'toggle-outline' && detail.panel === panel) ev.preventDefault()
-        }
-        window.addEventListener('helmx:shortcut', claim)
-        try { checkOutline(panel, true) } finally { window.removeEventListener('helmx:shortcut', claim) }
+        await withShortcutListener(() => checkOutline(panel, true), {
+          claim: d => d.action === 'toggle-outline' && d.panel === panel,
+        })
       }
       await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => checkOutline('split'))
       await withDom('<div role="dialog"></div>', () => checkOutline(null))
@@ -589,9 +564,7 @@ describe('helmx-store-shortcuts', () => {
       await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }) })
 
       // Alt+Shift+A claimed vs unclaimed task view
-      const claimAct = (ev: Event) => { if ((ev as CustomEvent<{ action?: string }>).detail?.action === 'toggle-activity') ev.preventDefault() }
-      window.addEventListener('helmx:shortcut', claimAct)
-      try {
+      await withShortcutListener(async () => {
         for (const key of ['A', 'Å']) {
           assert.equal(dispatchWindowKey({ key, code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
           assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
@@ -601,7 +574,7 @@ describe('helmx-store-shortcuts', () => {
         const before = fired.length
         assert.deepEqual([dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, fired.length], [false, before])
         await act(async () => capturedStore?.setActiveModal(null))
-      } finally { window.removeEventListener('helmx:shortcut', claimAct) }
+      }, { claim: d => d.action === 'toggle-activity' })
       assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
       assert.deepEqual(capturedStore?.activeModal, { kind: 'command-palette', initialScope: 'activity' })
       await act(async () => capturedStore?.setActiveModal(null))
@@ -728,15 +701,12 @@ describe('helmx-store-shortcuts', () => {
       const n = fired.length
       assert.deepEqual([dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, fired.length], [false, n])
 
-      const claimedPanels: string[] = []
-      const onClaim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'focus-composer' && d.panel === 'split') { claimedPanels.push(d.panel); ev.preventDefault() } }
-      window.addEventListener('helmx:shortcut', onClaim)
-      try {
+      await withShortcutListener(claims => {
         act(() => primaryTa.blur())
         assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
-        assert.deepEqual(claimedPanels, ['split'])
+        assert.deepEqual(claims.map(d => d.panel), ['split'])
         assert.ok(document.activeElement !== primaryTa)
-      } finally { window.removeEventListener('helmx:shortcut', onClaim) }
+      }, { claim: d => d.action === 'focus-composer' && d.panel === 'split' })
       act(() => primaryTa.blur())
       assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, false)
       assert.ok(document.activeElement !== primaryTa)
@@ -788,7 +758,7 @@ describe('helmx-store-shortcuts', () => {
   })
 
   test('App E2E: ShortcutsModal via Mod+/ & sidebar button (with/without plugin Ctrl+.), clean URL, and standby draft refocus', async () => {
-    await harness.mountApp('#/overview', () => harness.getHost()?.querySelector('.overview-card') !== null, { ui: PLAN_CMD_UI })
+    await harness.mountApp('#/overview', () => harness.getHost()?.querySelector('.overview-card') !== null, { ui: planCommand() })
     dispatchWindowKey(modInit('/'))
     await waitForCondition(() => {
       const m = document.querySelector<HTMLElement>('.shortcuts-modal')
@@ -802,7 +772,7 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(window.location.hash.includes('modal='), false)
 
     // Standby sidebar toggle + refocus without wiping draft + without builtin:plan omits Ctrl+.
-    const planUi: PluginUiContribution[] = [{ pluginId: 'builtin:plan', surface: 'commandPalette', spec: { id: 'toggle-plan-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} } }]
+    const planUi = planCommand('builtin:plan', 'toggle-plan-mode')
     const readyStandby = () => harness.getHost()?.querySelector('[data-testid="rail-more-toggle"]') !== null && harness.getSendEvent() !== undefined
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })

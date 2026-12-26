@@ -5,43 +5,18 @@ import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { Button } from './Button.js'
 import {
-  DialogFrameContent, DialogFrameDescription, DialogFrameOverlay, DialogFramePortal, DialogFrameRoot, DialogFrameTitle,
-  ModalShell, type DialogFrameOptions,
+  AlertDialogRoot, AlertDialogPortal, AlertDialogTitle, AlertDialogDescription, AlertDialogOverlay,
+  AlertDialogContent as Content, ModalShell, type DialogFrameOptions,
 } from './DialogFrame.js'
 
 export interface AlertDialogProps extends RadixAlertDialog.AlertDialogProps, DialogFrameOptions {}
-
-export function AlertDialog(props: AlertDialogProps) {
-  return <DialogFrameRoot Root={RadixAlertDialog.Root} props={props} />
-}
-
-export interface AlertDialogPortalProps extends RadixAlertDialog.AlertDialogPortalProps {
-  inline?: boolean
-}
-
-export function AlertDialogPortal(props: AlertDialogPortalProps) {
-  return <DialogFramePortal Portal={RadixAlertDialog.Portal} props={props} />
-}
-
-export interface AlertDialogOverlayProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Overlay> {}
-export const AlertDialogOverlay = React.forwardRef<HTMLDivElement, AlertDialogOverlayProps>(function AlertDialogOverlay(props, ref) {
-  return <DialogFrameOverlay {...props} ref={ref} Overlay={RadixAlertDialog.Overlay} />
-})
-
-export interface AlertDialogContentProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Content> {}
-export const AlertDialogContent = React.forwardRef<HTMLDivElement, AlertDialogContentProps>(function AlertDialogContent(props, ref) {
-  return <DialogFrameContent {...props} ref={ref} Content={RadixAlertDialog.Content} alert />
-})
-
-export interface AlertDialogTitleProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Title> {}
-export const AlertDialogTitle = React.forwardRef<HTMLHeadingElement, AlertDialogTitleProps>(function AlertDialogTitle(props, ref) {
-  return <DialogFrameTitle {...props} ref={ref} Title={RadixAlertDialog.Title} />
-})
-
-export interface AlertDialogDescriptionProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Description> {}
-export const AlertDialogDescription = React.forwardRef<HTMLParagraphElement, AlertDialogDescriptionProps>(function AlertDialogDescription(props, ref) {
-  return <DialogFrameDescription {...props} ref={ref} Description={RadixAlertDialog.Description} />
-})
+export interface AlertDialogPortalProps extends RadixAlertDialog.AlertDialogPortalProps { inline?: boolean }
+export interface AlertDialogOverlayProps extends RadixAlertDialog.AlertDialogOverlayProps {}
+export interface AlertDialogContentProps extends RadixAlertDialog.AlertDialogContentProps {}
+export interface AlertDialogTitleProps extends RadixAlertDialog.AlertDialogTitleProps {}
+export interface AlertDialogDescriptionProps extends RadixAlertDialog.AlertDialogDescriptionProps {}
+export { AlertDialogPortal, AlertDialogOverlay, AlertDialogTitle, AlertDialogDescription }
+export const AlertDialogContent: typeof RadixAlertDialog.Content = Content
 
 export interface AlertDialogActionProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Action> {}
 export const AlertDialogAction: React.ForwardRefExoticComponent<AlertDialogActionProps & React.RefAttributes<HTMLButtonElement>> = RadixAlertDialog.Action
@@ -50,15 +25,18 @@ export const AlertDialogCancel: React.ForwardRefExoticComponent<AlertDialogCance
 export interface AlertDialogTriggerProps extends React.ComponentPropsWithoutRef<typeof RadixAlertDialog.Trigger> {}
 export const AlertDialogTrigger: React.ForwardRefExoticComponent<AlertDialogTriggerProps & React.RefAttributes<HTMLButtonElement>> = RadixAlertDialog.Trigger
 
-AlertDialog.Root = RadixAlertDialog.Root
-AlertDialog.Portal = AlertDialogPortal
-AlertDialog.Overlay = AlertDialogOverlay
-AlertDialog.Content = AlertDialogContent
-AlertDialog.Title = AlertDialogTitle
-AlertDialog.Description = AlertDialogDescription
-AlertDialog.Action = AlertDialogAction
-AlertDialog.Cancel = AlertDialogCancel
-AlertDialog.Trigger = AlertDialogTrigger
+const parts = {
+  Root: RadixAlertDialog.Root,
+  Portal: AlertDialogPortal,
+  Overlay: AlertDialogOverlay,
+  Content: AlertDialogContent,
+  Title: AlertDialogTitle,
+  Description: AlertDialogDescription,
+  Action: AlertDialogAction,
+  Cancel: AlertDialogCancel,
+  Trigger: AlertDialogTrigger,
+}
+export const AlertDialog = Object.assign<(props: AlertDialogProps) => React.JSX.Element, typeof parts>(AlertDialogRoot, parts)
 
 export interface ConfirmDialogProps {
   open: boolean

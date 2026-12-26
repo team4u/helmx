@@ -7,7 +7,7 @@ import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
-import { fauxToolMsg, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { withResource, fauxToolMsg, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { collectSettled, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -49,18 +49,16 @@ describe('input uniqueness and no resurrection of history', () => {
   it('followUp queued while busy: every input settles exactly once, never duplicated or dropped', async (t) => {
     const k = await openNoResume(t, 'helmx-tracker-fu-')
     const settled = await collectSettled(k)
-    const firstInFlight = deferred<void>()
-    const releaseFirst = deferred<void>()
-    t.onTestFinished(() => releaseFirst.resolve())
+    const firstTurn = createBarrier(t)
     k.__faux.setResponses([
-      async () => { firstInFlight.resolve(); await releaseFirst.promise; return fauxToolMsg('bash', { command: 'true' }) },
+      async () => { await firstTurn.wait(); return fauxToolMsg('bash', { command: 'true' }) },
       fauxAssistantMessage('tool round answer'),
       fauxAssistantMessage('queued input answer'),
     ])
     await k.conversations.submitInput(1, 'first input', { origin: 'human' })
-    await firstInFlight.promise
+    await firstTurn.entered
     await k.conversations.submitInput(1, 'queued second', { origin: 'agent', whenBusy: 'followUp' })
-    releaseFirst.resolve()
+    firstTurn.release()
     await k.conversations.waitForIdle(1)
 
     const texts = settled.flatMap((s) => s.inputs).map((i) => i.text)
@@ -105,9 +103,8 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
     }
     {
       const settled: TurnSettledPayload[] = []
-      const p2 = await openRawHarness(dir, settled)
-      p2.harness.resume()
-      try {
+      await withResource(openRawHarness(dir, settled), async (p2) => {
+        p2.harness.resume()
         const conv = await p2.harness.conversation(cid as never, BACKGROUND_CONTEXT)
         assert.ok(conv)
         const { tracker } = p2
@@ -126,9 +123,7 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
         const payload = settled.find((s) => s.conversation.id === cid)!
         assert.ok(payload.inputs.length === 1 && payload.inputs[0]!.origin === 'agent')
         assert.deepEqual(payload.inputs[0]!.meta, { from: 'test', seq: 7 })
-      } finally {
-        await p2.close()
-      }
+      })
     }
   })
 
@@ -139,8 +134,7 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
       ['fail', fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }), 'failed'],
     ] as const) {
       const settled: TurnSettledPayload[] = []
-      const raw = await openRawHarness(dir, settled)
-      try {
+      await withResource(openRawHarness(dir, settled), async (raw) => {
         raw.harness.resume()
         const { conv, id } = await raw.createConv({ cwd: dir })
         const { tracker } = raw
@@ -162,9 +156,7 @@ describe('duplicate requestId, restart recovery, and instant-settle SDK ordering
         assert.deepEqual(outcomes[0]!.inputs.map((i) => i.id), [input.id])
         const mirror = tracker.mirrors.get(id)
         assert.ok((mirror?.trackedInputs.size ?? 0) === 0 && (mirror?.submissionIndex.size ?? 0) === 0 && mirror?.consumedInputs === undefined)
-      } finally {
-        await raw.close()
-      }
+      })
     }
   })
 

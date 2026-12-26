@@ -1,17 +1,16 @@
 /** Plugin document subscription and compiled client bundle inspection commands (`plugins doc`, `plugins client`). */
 import { atomicWriteFile } from '@helmx/env-io'
-import { isPlainObject, PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
+import { isPlainObject } from '@helmx/protocol'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { CliError } from '../errors.js'
 import { printValue } from '../output.js'
 import { watchJsonSse } from '../stream.js'
-import { requestCoreRoute } from './from-operations.js'
-import { schemaFlag } from './schema-flag-overrides.js'
+import { operation, requestCoreRoute, schemaFlag } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, errMessage, printPlainText, printResult, requirePositional, resolveConversationFlag } from './shared.js'
 
-const PLUGIN_DOC_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.doc')!
+const PLUGIN_DOC_SPEC = operation('plugins.doc')
 
 export const pluginsDocCommand: CommandSpec = {
   path: ['plugins', 'doc'],
@@ -47,9 +46,7 @@ export const pluginsDocCommand: CommandSpec = {
       })
       return
     }
-    const doc = await requestCoreRoute<{ name: string; value: unknown }>(hub, 'plugins.doc', {
-      pluginId, name, ...(conversationId !== undefined ? { conversationId } : {}),
-    })
+    const doc = await requestCoreRoute(hub, 'plugins.doc', { pluginId, name, conversationId })
     if (ctx.json) return printResult(ctx, doc)
     if (typeof doc.value === 'string') { ctx.io.out(`${doc.name}\n`); return printPlainText(ctx, doc.value) }
     printValue(ctx.io, doc.value, false)

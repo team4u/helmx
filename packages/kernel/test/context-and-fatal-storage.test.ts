@@ -17,13 +17,13 @@ import { HelmxError, type HelmxEventFrame, type ProviderConfig } from '@helmx/pr
 import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
 import type { PlatformServices, PluginSecretStore } from '../src/platform-ports.js'
 import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
+import { failSqlRuns, openTestStore } from './helpers/store-fixture.js'
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
 import { resolveToolTarget } from '../src/runtime/tools/tool-target.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeTestToolDeps, openTestRuntimeCtx, type FauxHandle } from './helpers/runtime-fixture.js'
+import { assertRejectsCode, createBarrier, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeTestToolDeps } from './helpers/tool-fixture.js'
+import { openTestRuntimeCtx, type FauxHandle } from './helpers/runtime-fixture.js'
 
 const snapshotPlatformFiles = async (dir: string) =>
   Object.fromEntries(Object.entries(await snapshotFiles(dir)).filter(([f]) => /^(providers|credentials|templates)\.json$/.test(f) || f.startsWith('profiles/')))
@@ -59,11 +59,9 @@ async function openWithPlatform(t: CleanupRegistrar, options: { onDiagnostic?: (
 }
 
 function gateNextResponse(t: CleanupRegistrar, faux: FauxHandle, replyText: string) {
-  const started = deferred<void>()
-  const gate = deferred<void>()
-  t.onTestFinished(() => gate.resolve())
-  faux.setResponses([async () => { started.resolve(); await gate.promise; return fauxAssistantMessage(replyText) }])
-  return { started: started.promise, release: () => gate.resolve() }
+  const responseGate = createBarrier(t)
+  faux.setResponses([async () => { await responseGate.wait(); return fauxAssistantMessage(replyText) }])
+  return responseGate
 }
 
 function breakStorageCommit(kernel: KernelRuntime, message: string): void {
@@ -142,7 +140,7 @@ describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', () => {
     const admission = await kernel.conversations.submitInput(1, 'slow turn')
     assert.equal(admission.status, 'accepted')
     const submissionId = admission.submissionId
-    await turn.started
+    await turn.entered
 
     const ac = new AbortController()
     const waitP = kernel.conversations.waitForInput(1, submissionId, ac.signal)
@@ -181,7 +179,7 @@ describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', () => {
     req.on('error', () => {})
     req.end(body)
 
-    await Promise.all([turn.started, waitEntered.promise])
+    await Promise.all([turn.entered, waitEntered.promise])
     assert.equal(waitSettledAt, undefined)
     req.destroy()
     await waitFor(() => waitSettledAt !== undefined, 3_000)
@@ -240,11 +238,9 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
 
   it('fatal race: queued platform write re-checks fatal guard under file lock and never lands on disk', async (t) => {
     const { kernel, dir } = await openWithPlatform(t)
-    const lockHeld = deferred<void>()
-    const release = deferred<void>()
-    t.onTestFinished(() => release.resolve())
-    const holding = withFileLock(join(dir, 'credentials.json'), async () => { lockHeld.resolve(); await release.promise })
-    await lockHeld.promise
+    const lockGate = createBarrier(t)
+    const holding = withFileLock(join(dir, 'credentials.json'), async () => { await lockGate.wait() })
+    await lockGate.entered
 
     const pending = kernel.credentials.set('raced-provider', 'sk-raced')
     breakStorageCommit(kernel, 'sqlite write failed (fatal race)')
@@ -252,7 +248,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await waitFor(() => kernel.fatalError !== undefined, 3_000)
 
     const before = await snapshotPlatformFiles(dir)
-    release.resolve()
+    lockGate.release()
     await holding
     await assert.rejects(pending, (err: unknown) => err === kernel.fatalError)
     assert.deepEqual(await snapshotPlatformFiles(dir), before)
@@ -272,9 +268,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     kernelA.onEvent('notification', (p) => { hostNotesA.push(p) })
     kernelB.onEvent('notification', (p) => { hostNotesB.push(p) })
 
-    const dbA = (kernelA as unknown as { database: { db: { run: (sql: string, ...p: unknown[]) => Promise<unknown> } } }).database.db
-    const origRun = dbA.run.bind(dbA)
-    dbA.run = (sql, ...p) => (sql.includes('INSERT INTO helmx_plugin_docs') ? Promise.reject(new Error(`injected store write failure: ${secretA}`)) : origRun(sql, ...p))
+    failSqlRuns(kernelA['database'].db, (sql) => sql.includes('INSERT INTO helmx_plugin_docs'), `injected store write failure: ${secretA}`)
 
     kernelA.documentStore.set('pluginA:k', { ok: true })
     await assertRejectsCode(() => kernelA.documentStore.flush(), 'store_flush_failed')
@@ -303,14 +297,11 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     assert.ok(!captured[0]!.message.includes('super-secret-value') && !(captured[0]!.error ?? '').includes('super-secret-value'))
     assert.doesNotThrow(() => createDiagnosticEmitter({ sink: () => { throw new Error('sink crashed') } })({ source: 'unit.throw', message: 'ok' }))
 
-    const db = await openHelmxDatabase(useTempDir(t, 'helmx-standalone-store-'))
     const storeEvents: KernelDiagnosticEvent[] = []
-    const store = new HelmxStore(db, { onDiagnostic: (e) => storeEvents.push(e), redact: (s) => stash.redact(s) })
-    t.onTestFinished(async () => { await store.close().catch(() => {}); await db.close().catch(() => {}) })
-    await store.load()
-    const rawDb = (store as unknown as { db: { run: (sql: string, ...p: unknown[]) => Promise<void> } }).db
-    const orig = rawDb.run.bind(rawDb)
-    rawDb.run = (sql, ...p) => (sql.includes('helmx_plugin_docs') ? Promise.reject(new Error('standalone super-secret-value')) : orig(sql, ...p))
+    const { store, database } = await openTestStore(t, 'helmx-standalone-store-', {
+      onDiagnostic: (e) => storeEvents.push(e), redact: (s) => stash.redact(s),
+    })
+    failSqlRuns(database.db, (sql) => sql.includes('helmx_plugin_docs'), 'standalone super-secret-value')
     store.putPluginDoc('p', 'k', '{"a":1}')
     await assert.rejects(() => store.flushPublic(), HelmxError)
     assert.ok(storeEvents.length === 1 && storeEvents[0]!.source === 'store' && !(storeEvents[0]!.error ?? '').includes('super-secret-value'))

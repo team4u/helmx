@@ -5,7 +5,7 @@ import { test } from 'vitest';
 import { sleep as delay, waitFor, withTimeout } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
-import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity, writeNodeIdentity } from '../src/daemon/index.js';
+import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity, writeNodeIdentity } from '../src/index.js';
 import { cliFail, openTokenHub, reservePort, runCli } from './helpers/node-cli-helpers.js';
 
 type RegisterAck = (input: NodeRegisterInput) => NodeRegisterResult;

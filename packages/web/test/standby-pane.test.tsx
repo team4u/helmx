@@ -5,11 +5,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, useState } from 'react'
 import type { Profile } from '@helmx/protocol'
 import {
-  actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot,
+  actClick, actKey, actType, flushMacrotask, mockMatchMedia, mountDomRoot,
   resetHappyDom, stubScrollIntoView, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
@@ -21,8 +20,6 @@ import {
 } from '../src/conversation/conversation-stores.js'
 import { appendComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
-ensureHappyDom()
-
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ProfilePickerRoot } = await import('../src/profiles/ProfilePicker.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
@@ -30,7 +27,6 @@ const { conversationsApi } = await import('../src/lib/api.js')
 const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
 const { useLocationTargets } = await import('../src/lib/store-context.js')
 
-const e = React.createElement
 const COARSE_QUERY = '(hover: none) and (pointer: coarse)'
 const twoProfiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo' }]
 const defaultModels = [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }]
@@ -63,6 +59,12 @@ async function mountStandby(store: ReturnType<typeof makeTestStore>, profileId =
   return mounted
 }
 
+async function mountSplit(profileId: string, focusedPanel: 'primary' | 'split', primaryTarget: TestStoreOverrides['primaryTarget'] = { kind: 'conversation', conversationId: 1 }) {
+  const store = makeStandbyStore({ primaryTarget, rightTarget: { kind: 'agent', profileId }, focusedPanel })
+  const root = await mountStandby(store, profileId, { isSplit: true, panelWrap: true })
+  return { ...root, store }
+}
+
 const dispatchShortcut = (action: string, panel: 'primary' | 'split') =>
   act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action, panel } })) })
 
@@ -92,7 +94,7 @@ describe('standby-pane UX', () => {
     cleanup()
 
     const blocked: Array<[string, () => Promise<MountedDomRoot>]> = [
-      ['unfocused split', () => { setTouch(false); return mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'primary' }), 'coder', { isSplit: true, panelWrap: true }) }],
+      ['unfocused split', () => { setTouch(false); return mountSplit('coder', 'primary') }],
       ['activeModal', () => { setTouch(false); return mountStandby(makeStandbyStore({ activeModal: { kind: 'command-palette' } })) }],
       ['drawer stack', () => { setTouch(false); return mountStandby(makeStandbyStore({ rightStage: { tabs: [{ kind: 'workbench', tab: 'artifacts' }], activeKey: 'wb:primary:artifacts', mru: ['wb:primary:artifacts'] } })) }],
       ['DOM dialog', () => { setTouch(false); const d = document.createElement('div'); d.setAttribute('role', 'dialog'); document.body.appendChild(d); return mountStandby(makeStandbyStore()) }],
@@ -128,7 +130,7 @@ describe('standby-pane UX', () => {
     const opp = document.createElement('div'); opp.setAttribute('data-helmx-panel', 'primary')
     const oppIn = Object.assign(document.createElement('input'), { type: 'text' })
     opp.appendChild(oppIn); document.body.appendChild(opp); oppIn.focus()
-    await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'split' }), 'coder', { isSplit: true, panelWrap: true })
+    await mountSplit('coder', 'split')
     await flushRaf()
     assert.ok(document.activeElement === oppIn)
   })
@@ -136,7 +138,7 @@ describe('standby-pane UX', () => {
   test('shortcuts: focus-composer & toggle-profile-picker respect panel scoping, draft preservation, and locked fallback', async () => {
     setTouch(false)
     updateStandbyDraft(keyOf('split', 'coder'), { text: 'keep my draft' })
-    const r1 = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'primary' }), 'coder', { isSplit: true, panelWrap: true })
+    const r1 = await mountSplit('coder', 'primary')
     const pm1 = await waitForComposerEditor(r1.host)
     await flushRaf()
     assert.ok(document.activeElement !== pm1)
@@ -147,7 +149,7 @@ describe('standby-pane UX', () => {
     cleanup()
 
     setTouch(false)
-    const r2 = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' }), 'assistant', { isSplit: true, panelWrap: true })
+    const r2 = await mountSplit('assistant', 'split')
     const pm2 = await waitForComposerEditor(r2.host)
     await flushRaf()
     await dispatchShortcut('toggle-profile-picker', 'primary')
@@ -268,23 +270,26 @@ describe('standby-pane UX', () => {
 
     // Split switching: within split, collapse to primary, occupied primary guard
     const [saKey, scKey, pcKey] = [keyOf('split', 'assistant'), keyOf('split', 'coder'), keyOf('primary', 'coder')]
-    setTouch(false); updateStandbyDraft(saKey, { text: 'split draft' })
-    const sp1 = makeStandbyStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
-    await openPickerAndPick((await mountStandby(sp1, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    async function switchSplit(text: string, primary?: TestStoreOverrides['primaryTarget'], existing?: string) {
+      setTouch(false)
+      if (existing) updateStandbyDraft(pcKey, { text: existing })
+      updateStandbyDraft(saKey, { text })
+      const { host, store } = await mountSplit('assistant', 'split', primary)
+      await openPickerAndPick(host, 'coder')
+      return store
+    }
+    const sp1 = await switchSplit('split draft')
     assert.deepEqual(sp1.getRightTarget(), { kind: 'agent', profileId: 'coder' })
     assert.deepEqual(sp1.getRightStage().tabs.map((f) => (f.kind === 'agent' ? `a:${f.profileId}` : f.kind)), ['a:coder'])
     assert.deepEqual([sp1.pendingHistoryMode, getStandbyDraft(scKey).text, getStandbyDraft(saKey).text], ['replace', 'split draft', ''])
     cleanup()
 
-    setTouch(false); updateStandbyDraft(saKey, { text: 'carry to primary' })
-    const sp2 = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
-    await openPickerAndPick((await mountStandby(sp2, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    const coder = { kind: 'agent' as const, profileId: 'coder' }
+    const sp2 = await switchSplit('carry to primary', coder)
     assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp2.getRightStage().tabs.length, sp2.getFocusedPanel()], ['carry to primary', '', 0, 'primary'])
     cleanup()
 
-    setTouch(false); updateStandbyDraft(pcKey, { text: 'existing primary draft' }); updateStandbyDraft(saKey, { text: 'split draft kept safe' })
-    const sp3 = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
-    await openPickerAndPick((await mountStandby(sp3, 'assistant', { isSplit: true, panelWrap: true })).host, 'coder')
+    const sp3 = await switchSplit('split draft kept safe', coder, 'existing primary draft')
     assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp3.getRightStage().tabs.length, sp3.getNotices().some((n) => n.level === 'warning')], ['existing primary draft', 'split draft kept safe', 1, true])
   })
 
@@ -345,7 +350,7 @@ describe('standby-pane UX', () => {
     const options = Array.from({ length: 40 }, (_, i) => ({ profileId: `p${i}`, label: `Role ${i}`, tags: [], remoteNodeId: null }))
     const revealed = stubScrollIntoView()
     function Picker() {
-      const [open, setOpen] = React.useState(false)
+      const [open, setOpen] = useState(false)
       return <ProfilePickerRoot open={open} onOpenChange={setOpen} label="Role" profileId="p39" options={options}
         trigger={<button data-role-trigger>Choose</button>} onSelectProfile={() => {}} onReturnFocus={() => false} />
     }
@@ -360,7 +365,7 @@ describe('standby-pane UX', () => {
     mediaMock = mockMatchMedia(query => query.startsWith('(max-width:'))
     const selections: string[] = []
     function Picker() {
-      const [open, setOpen] = React.useState(false)
+      const [open, setOpen] = useState(false)
       return <ProfilePickerRoot open={open} onOpenChange={setOpen} label="Choose a role"
         trigger={<button type="button" data-role-trigger>Choose</button>}
         options={[{ profileId: 'coder', label: 'Coder', tags: [], remoteNodeId: null }]}

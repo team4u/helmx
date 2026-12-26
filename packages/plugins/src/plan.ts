@@ -6,33 +6,30 @@ import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
-  HelmxError,
-  MODEL_THINKING_LEVELS,
   s,
-  type ConversationActionGuardCapability,
   type ExternalAgentContextCapability,
   type Infer,
   type PluginActionContext,
   type PluginDefinition,
   type Schema,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
+import { registerReadOnlyGuard } from './conversation-guards.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
   PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
-  PLAN_HANDOFF_ARGS_MAX_CHARS, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH,
-  PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA, PLAN_HANDOFF_GOAL_MAX_CHARS, PLAN_HANDOFF_MAX_BYTES, PLAN_HANDOFF_OUTPUT_SCHEMA,
-  PLAN_MARKDOWN_MAX_BYTES, PLAN_MODES, PLAN_MODE_SECTION_ID, PLAN_PANEL_ID, PLAN_PLUGIN_ID, PLAN_RECORD_DOC,
-  PLAN_SESSION_DOC, PLAN_SESSION_VIEW_SCHEMA, PLAN_TITLE_MAX_CHARS, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE,
+  PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH,
+  PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA, PLAN_HANDOFF_OUTPUT_SCHEMA,
+  PLAN_MARKDOWN_MAX_BYTES, PLAN_MODES, PLAN_MODE_SECTION_ID, PLAN_PANEL_ID, PLAN_PLUGIN_ID,
+  PLAN_SESSION_VIEW_SCHEMA, PLAN_TITLE_MAX_CHARS, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE,
   isPlanConversationEligible,
-  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult,
+  type PlanHandoffDraft, type PlanHandoffResult,
   type PlanPluginConfig, type PlanPluginOptions, type PlanSessionView,
 } from './plan/contracts.js'
-import { buildHandoffDraft, executeStandaloneHandoff, resolveHandoffRequest } from './plan/handoff.js'
+import { buildHandoffDraft, conversationIdProp, executeStandaloneHandoff, handoffDraftSchema, handoffSchema, resolveHandoffRequest } from './plan/handoff.js'
 import { EXTERNAL_PLAN_MODE_SECTION, registerPlanHooks } from './plan/hooks.js'
-import { createEmptyPlanSessionView, createPlanStateManager } from './plan/state.js'
+import { createPlanStateManager } from './plan/state.js'
 import { registerPlanTools } from './plan/tools.js'
 
 export {
@@ -53,7 +50,7 @@ export {
   type PlanPluginConfig, type PlanPluginOptions, type PlanConversationRecord,
 } from './plan/contracts.js'
 export { serializeUpstreamContext } from './plan/handoff.js'
-export const PLAN_SKILL_ID = 'plan' as const
+export { PLAN_SKILL_ID } from './plan/state.js'
 
 export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinition {
   const clientAssets = options.clientAssets ?? resolvePluginClientAssets(PLAN_PLUGIN_ID, 'plan', 'plan_client_missing')
@@ -84,55 +81,16 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         })),
       }))
 
-      const recordDoc = ctx.sessionDoc<PlanConversationRecord | null>(PLAN_RECORD_DOC, null, { public: false, durable: true })
-      const planDoc = ctx.sessionDoc<PlanSessionView>(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })
-      const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
+      const state = createPlanStateManager(ctx)
       const getExecutionModel = (): string | undefined => {
         const raw = (ctx.getConfig() as PlanPluginConfig).executionModel
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
-      const state = createPlanStateManager({ ctx, recordDoc, planDoc, badgesDoc })
-
-      ctx.service({
-        id: 'plan-runtime',
-        prepare() {
-          state.setStopping(false)
-          state.pruneRecords()
-        },
-        async start() {
-          state.setStopping(false)
-          await ctx.host.skills.ensureSkill(
-            loadManagedSkillAsset({
-              pluginId: PLAN_PLUGIN_ID,
-              skillId: PLAN_SKILL_ID,
-              relativeDir: 'plan/skill',
-              missingErrorCode: 'plan_skill_missing',
-            }),
-          )
-          state.hydrateProjections()
-        },
-        reconcile: () => state.reconcileOrphanedAsks(),
-        liveTasks: () => state.liveTaskLabels(),
-        inUse: () => state.inUseItems(),
-        stop: () => state.stopAll(),
-      })
-
       registerPlanHooks(ctx, state)
       registerPlanTools(ctx, state, getExecutionModel)
 
-      ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
-        assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
-          if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) return
-          if (state.getRecord(conversationId)?.mode === 'planning') {
-            throw new HelmxError(
-              'action_read_only_violation',
-              `Cannot execute non-idempotent action '${pluginId}.${actionId}' via ${surface} while conversation #${conversationId} is in planning mode`,
-              403,
-              { conversationId, pluginId, actionId, surface },
-            )
-          }
-        },
-      })
+      registerReadOnlyGuard(ctx, id => state.getRecord(id)?.mode === 'planning'
+        ? `conversation #${id} is in planning mode` : undefined)
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext({ conversation }) {
           if (!isPlanConversationEligible(conversation) || state.getRecord(conversation.id)?.mode !== 'planning') {
@@ -142,7 +100,6 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      const conversationIdProp = s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }))
       const selectorSchema = s.object({ conversationId: conversationIdProp })
       const setModeSchema = s.object({
         conversationId: conversationIdProp,
@@ -153,23 +110,6 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)` }),
         markdown: s.string({ minLength: 1, description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
         expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
-      })
-      const handoffProfileIdProp = s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID (defaults to the source conversation profile; a leading @<profileId> in args also works)' }))
-      const handoffGoalProp = s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_GOAL_MAX_CHARS, description: `Handoff goal for the taker (1-${PLAN_HANDOFF_GOAL_MAX_CHARS} characters); always yields a model-distilled briefing around the goal, filtering any existing plan` }))
-      const handoffArgsProp = s.optional(s.string({ maxLength: PLAN_HANDOFF_ARGS_MAX_CHARS, description: 'Optional slash-command argument text ("[@<profileId>] <goal>")' }))
-      const handoffDraftSchema = s.object({
-        conversationId: conversationIdProp,
-        profileId: handoffProfileIdProp,
-        goal: handoffGoalProp,
-        args: handoffArgsProp,
-      })
-      const handoffSchema = s.extend(handoffDraftSchema, {
-        draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
-        expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'nodeId from handoff_draft (required with draft; give together with expectedCwd); 409 handoff_target_changed if the target now resolves elsewhere' })),
-        expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'cwd from handoff_draft (required with draft; give together with expectedNodeId); 409 handoff_target_changed if the target now resolves elsewhere' })),
-        title: s.optional(s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Optional title for the new conversation (1-${PLAN_TITLE_MAX_CHARS} characters; defaults to the goal or the source conversation)` })),
-        model: s.optional(s.string({ minLength: 1, maxLength: 200, description: 'Optional model ref (provider/model or tier/<id>) for the new conversation' })),
-        thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
       })
       const publicAction = { visibility: 'public', exposeToPrompt: false } as const
       function sessionAction<I extends { conversationId?: number }>(
@@ -189,11 +129,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       sessionAction('get', 'Read current plan mode state, draft, and latest approved plan info for a conversation', selectorSchema, state.getView)
       sessionAction('update_draft', 'Update the plan draft title and markdown for a top-level conversation', updateDraftSchema, state.updateDraft)
 
-      const handoffParams = (input: Infer<typeof handoffSchema>, context: PluginActionContext) => ({
-        ctx, state, input, sourceConversationId: resolveTargetConversationId(input.conversationId, context),
-        enforceSourceCwdScope: context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process'),
-        signal: context.signal,
-      })
+      const resolveHandoff = (input: Infer<typeof handoffSchema>, context: PluginActionContext) =>
+        resolveHandoffRequest(ctx, state, input, context)
       ctx.action<Infer<typeof handoffDraftSchema>, PlanHandoffDraft>({
         id: PLAN_ACTION_HANDOFF_DRAFT,
         description: 'Prepare the opening handoff message for a target profile without creating anything: a model-distilled briefing around --goal (an existing plan is only excerpted and reconciled with the goal), else the plan verbatim, else the neutral recent-turn excerpt (--conversation-id or --current, --profile-id, --args)',
@@ -203,10 +140,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         cli: { timeoutMs: 0 },
         inputSchema: handoffDraftSchema,
         outputSchema: PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
-        handler: async (input, context) => {
-          const request = await resolveHandoffRequest(handoffParams(input, context))
-          return buildHandoffDraft({ ctx, state, request, signal: context.signal })
-        },
+        handler: async (input, context) => buildHandoffDraft(await resolveHandoff(input, context)),
       })
       ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
@@ -219,7 +153,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] },
         inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
-        handler: (input, context) => executeStandaloneHandoff(handoffParams(input, context)),
+        handler: async (input, context) => executeStandaloneHandoff(await resolveHandoff(input, context)),
       })
 
       ctx.ui.command({

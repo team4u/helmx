@@ -18,41 +18,10 @@ import { resolveGroupTimingView, resolvePanelMemberTimingView, resolvePostTimeDi
 import { resolveSwarmToolFacts } from '../../plugins/src/swarm/client/model-tool-view.js'
 import { SWARM_WORKBENCH_PANEL_ID } from '../../plugins/src/swarm/client/models.js'
 import { buildSwarmPanelModel } from '../../plugins/src/swarm/client/model-panel.js'
+import { T0, makeGroup, makeMember, makePost, boardViewFixture } from './helpers/swarm-board.js'
 import { registerSwarmUi } from '../../plugins/src/swarm/ui.js'
 
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
-const T0 = 1_700_000_000_000
-
-const makeGroup = (o: Record<string, unknown> = {}) => ({
-  id: 'grp-live', title: '协同审改组', objective: '零回归完成鉴权改造', coordinatorConversationId: 50,
-  status: 'active' as const, activeWorkerCount: 2, headSeq: 3, createdAt: T0, updatedAt: T0 + 2000, ...o,
-})
-const makeMember = (name: string, conversationId: number, o: Record<string, unknown> = {}) => ({
-  name, conversationId, profileId: 'coder', access: 'readwrite', isolation: 'inherit', nodeId: 'local',
-  cwd: '/repo', lifecycle: 'active', readCursorSeq: 1, pendingWakeupSeq: 1, createdAt: 1000, liveState: 'working', ...o,
-})
-const makePost = (seq: number, o: Record<string, unknown> = {}) => {
-  const to = (o['to'] as string[] | undefined) ?? ['verifier']
-  return { seq, groupId: 'grp-live', from: 'author', to, resolvedTargets: to, wake: true, kind: 'handoff', refs: [], body: `Post #${seq}`, createdAt: 1000 + seq * 100, ...o }
-}
-const boardViewFixture = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
-  group: makeGroup(),
-  headline: { text: 'author handoff #2 awaiting verifier', tone: 'info', kind: 'normal' },
-  members: [
-    makeMember('author', 51, { isolation: 'worktree', cwd: '/repo-wt/author', worktreeId: 'wt-author-1', lastPostSeq: 2, liveState: 'done', model: 'openai/gpt-5' }),
-    makeMember('verifier', 52, { profileId: 'reviewer', access: 'readonly', pendingWakeupSeq: 2, model: 'anthropic/claude-sonnet-4-5' }),
-  ],
-  posts: [
-    makePost(1, { from: 'coordinator', to: ['author'], kind: 'brief', body: 'Implement token refresh in isolated worktree.' }),
-    makePost(2, {
-      refs: [1], body: 'Token refresh implemented, ready for review.', createdAt: 1500,
-      worktreeSnapshot: { worktreeId: 'wt-author-1', branch: 'helmx/author', commitsAhead: 2, dirtyCount: 1, changedFilesPreview: ['src/auth.ts'] },
-    }),
-  ],
-  activeWorkingMembers: ['verifier'],
-  ...o,
-})
-
 describe('swarm-client-model', () => {
   test('UI 注册契约：toolView/slot/workbenchPanel/回执/补全源，零 screen 与顶栏 action，双语文案非空且无 Emoji', () => {
     const recorded: Array<{ method: string; spec: Record<string, unknown> }> = []
@@ -185,7 +154,7 @@ describe('swarm-client-model', () => {
 
   test('buildSwarmTraySummary：在途成员严格按 conversationId 升序固定，不因 blocked/working 或名字字典序跳动', () => {
     const view = parseBoardView(boardViewFixture({
-      members: [makeMember('worker-10', 102, { liveState: 'blocked' }), makeMember('worker-2', 101), makeMember('worker-3', 103)],
+      members: [makeMember('worker-10', 102, { liveState: 'blocked' }), makeMember('worker-2', 101, {}), makeMember('worker-3', 103, {})],
       activeWorkingMembers: ['worker-10', 'worker-2', 'worker-3'],
     }))!
     assert.deepEqual(buildSwarmTraySummary(view, []).items.map((i) => [i.name, i.conversationId]), [['worker-2', 101], ['worker-10', 102], ['worker-3', 103]])

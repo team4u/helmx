@@ -3,14 +3,15 @@
  */
 import { compareStrictSemver, isStrictSemver } from '@helmx/protocol';
 import { readPidRecord, UsageError } from '../cli-context.js';
-import { controlRequest } from '../control.js';
+import { controlRequest, readCurrentRelease } from '@helmx/env-io';
+import { bindIdentityFromJoinToken, readNodeIdentity } from '../daemon/identity.js';
 import { runDaemonProcess } from '../daemon-process.js';
-import { startDaemon } from '../launcher.js';
+import { runForegroundLauncher, startDaemon } from '../launcher.js';
 import { detectNodeInstallMode } from '../service-entry.js';
 import { flagString, readNodeIdentityStrict, resolveHubUrl, statusDaemon, stopDaemon, type CommandContext } from './shared.js';
 
 export async function connectCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
-  const { bindIdentityFromJoinToken, readNodeIdentity, runNodeDaemonHandle } = await import('../daemon/index.js');
+  const { runNodeDaemonHandle } = await import('../daemon/index.js');
   const hubUrl = parsed.positional[0] && /^https?:\/\//.test(parsed.positional[0]) ? parsed.positional[0] : await resolveHubUrl(io, parsed, true);
   const token = flagString(parsed, 'token');
   if (token === undefined) throw new UsageError('connect requires --token <token> (JOIN token nodeId:secret)', 'missing_token');
@@ -36,7 +37,6 @@ export async function startCommand(ctx: CommandContext): Promise<number> {
   const token = flagString(parsed, 'token');
 
   if (parsed.flags.get('daemon') === true || parsed.flags.get('d') === true) {
-    const { bindIdentityFromJoinToken } = await import('../daemon/index.js');
     let previousPid: number | null = null;
     if (token !== undefined) {
       await bindIdentityFromJoinToken(dataDir, token, hubUrl);
@@ -71,7 +71,6 @@ export async function startCommand(ctx: CommandContext): Promise<number> {
   const instanceId = io.env?.['HELMX_NODE_INSTANCE_ID'];
   const endpoint = io.env?.['HELMX_NODE_CONTROL_ENDPOINT'];
   if (instanceId && endpoint) {
-    const { readNodeIdentity } = await import('../daemon/index.js');
     const identity = await readNodeIdentity(dataDir);
     const effectiveToken = token ?? identity?.token;
     const effectiveHub = hubUrl || identity?.hubUrl || '';
@@ -81,8 +80,6 @@ export async function startCommand(ctx: CommandContext): Promise<number> {
     return runDaemonProcess({ io, json: parsed.json, dataDir, hubUrl: effectiveHub, token: effectiveToken, nodeId: identity?.nodeId ?? '?', control: { instanceId, endpoint } });
   }
 
-  const { bindIdentityFromJoinToken } = await import('../daemon/index.js');
-  const { runForegroundLauncher } = await import('../launcher.js');
   if (token !== undefined && hubUrl !== '') await bindIdentityFromJoinToken(dataDir, token, hubUrl);
   const launcherIdentity = await readNodeIdentityStrict(dataDir);
   const launcherHub = hubUrl || launcherIdentity.hubUrl || '';
@@ -98,7 +95,6 @@ export async function stopCommand({ io, parsed, dataDir, emit }: CommandContext)
 }
 
 export async function restartCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
-  const { bindIdentityFromJoinToken, readNodeIdentity } = await import('../daemon/index.js');
   const hubUrl = await resolveHubUrl(io, parsed, false);
   const token = flagString(parsed, 'token');
   if (token !== undefined) {
@@ -129,15 +125,14 @@ export async function restartCommand({ io, parsed, dataDir, emit }: CommandConte
 }
 
 export async function statusCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
-  const { readNodeIdentity } = await import('../daemon/index.js');
-  const { getNodeVersion, readCurrentRelease, resolveEffectiveNodeVersion } = await import('../daemon/upgrader.js');
+  const { getNodeVersion } = await import('../daemon/upgrader.js');
   const identity = await readNodeIdentity(dataDir);
   const daemon = await statusDaemon(io, dataDir);
   const installMode = daemon.installMode ?? io.installMode ?? detectNodeInstallMode();
   const currentRelease = installMode === 'release' ? await readCurrentRelease(dataDir) : null;
   const selfVersion = getNodeVersion();
   const launcherVersion = io.launcherVersion ?? selfVersion;
-  const version = daemon.version ?? (installMode === 'release' ? (currentRelease?.version ?? selfVersion) : await resolveEffectiveNodeVersion(dataDir, installMode));
+  const version = daemon.version ?? currentRelease?.version ?? selfVersion;
 
   let launcherWarning: string | undefined;
   if (installMode === 'release' && currentRelease !== null) {

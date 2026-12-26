@@ -5,13 +5,12 @@ import {
   HelmxError,
   type ConversationSummary,
   type HelmxPluginContext,
-  type PluginDocHandle,
   type PluginInUseItem,
-  type PluginSessionDocHandle,
 } from '@helmx/protocol'
+import { ensureCompanionSkill } from '../companion-skill.js'
 import { createKeyedQueue, getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import {
-  isPlanConversationEligible,
+  PLAN_BADGES_DOC, PLAN_RECORD_DOC, PLAN_SESSION_DOC, isPlanConversationEligible,
   validateAndRedactPlanDraft,
   type PlanBadgeEntry,
   type PlanBadgesDoc,
@@ -21,12 +20,7 @@ import {
   type PlanSessionView,
 } from './contracts.js'
 
-interface PlanInFlightAsk {
-  askId: string
-  conversationId: number
-  promise: Promise<unknown>
-}
-
+export const PLAN_SKILL_ID = 'plan' as const
 export const MAX_PLAN_BADGE_ENTRIES = 200
 
 export function resolveNextPreviousDraft(current: PlanConversationRecord | undefined): PlanDraftSummary | undefined {
@@ -86,19 +80,16 @@ const isNotFoundOrSettledError = (err: unknown): boolean =>
 const planBadgeRecencyMs = (record: PlanConversationRecord | undefined): number =>
   record ? Math.max(record.approved?.approvedAt ?? 0, record.draft?.updatedAt ?? 0) : 0
 
-export function createPlanStateManager(deps: {
-  ctx: HelmxPluginContext
-  recordDoc: PluginSessionDocHandle<PlanConversationRecord | null>
-  planDoc: PluginSessionDocHandle<PlanSessionView>
-  badgesDoc: PluginDocHandle<PlanBadgesDoc>
-}) {
-  const { ctx, recordDoc, planDoc, badgesDoc } = deps
+export function createPlanStateManager(ctx: HelmxPluginContext) {
+  const recordDoc = ctx.sessionDoc<PlanConversationRecord | null>(PLAN_RECORD_DOC, null, { public: false, durable: true })
+  const planDoc = ctx.sessionDoc(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })
+  const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
 
   let stopping = false
   let badgeSequence = 0
   let badgesHydrated = false
   const { enqueue: enqueueConversation } = createKeyedQueue<number>()
-  const inFlightAsks = new Map<string, PlanInFlightAsk>()
+  const inFlightAsks = new Map<string, { conversationId: number; promise: Promise<unknown> }>()
   const expectedHandoffResets = new Map<number, number>()
   const badges = new Map<string, { entry: PlanBadgeEntry; json: string; recency: number }>()
 
@@ -258,27 +249,78 @@ export function createPlanStateManager(deps: {
     return applyModeTransition(id, mode ?? (getRecord(id)?.mode === 'planning' ? 'normal' : 'planning'))
   })
 
-  return {
-    isStopping: () => stopping,
-    setStopping: (value: boolean) => { stopping = value },
-    enqueueConversation,
-    getRecord,
-    listAllRecords,
-    commitRecord,
-    saveDraft,
-    pruneRecords: () => { readLiveRecords() },
-    hydrateProjections,
-    cancelAskSafe,
-    trackInFlightAsk: (askId: string, conversationId: number, promise: Promise<unknown>) => {
-      inFlightAsks.set(askId, { askId, conversationId, promise })
+  ctx.service({
+    id: 'plan-runtime',
+    prepare() {
+      stopping = false
+      readLiveRecords()
     },
-    deleteInFlightAsk: (askId: string) => { inFlightAsks.delete(askId) },
-    hasInFlightAsk: (conversationId: number) => [...inFlightAsks.values()].some((task) => task.conversationId === conversationId),
-    liveTaskLabels: () => Array.from(inFlightAsks.values(), (t) => `plan:ask:${t.conversationId}:${t.askId}`),
-    inUseItems: (): PluginInUseItem[] =>
+    async start() {
+      stopping = false
+      await ensureCompanionSkill(ctx, PLAN_SKILL_ID)
+      hydrateProjections()
+    },
+    liveTasks: () => Array.from(inFlightAsks, ([id, task]) => `plan:ask:${task.conversationId}:${id}`),
+    inUse: (): PluginInUseItem[] =>
       listAllRecords()
         .filter((r) => r.mode === 'planning')
         .map((r) => ({ kind: 'plan_session', id: String(r.conversationId), label: `Conversation #${r.conversationId} is currently in planning mode` })),
+    async reconcile() {
+      const candidates = listAllRecords().filter((r) => r.pendingAskId && !inFlightAsks.has(r.pendingAskId))
+      if (candidates.length === 0) return
+      let changed = false
+      for (const candidate of candidates) {
+        await enqueueConversation(candidate.conversationId, async () => {
+          const latest = getRecord(candidate.conversationId)
+          if (!latest?.pendingAskId || latest.pendingAskId !== candidate.pendingAskId || inFlightAsks.has(latest.pendingAskId)) return
+          await cancelAskSafe(latest.pendingAskId, 'superseded')
+          const { pendingAskId: _removed, ...rest } = latest
+          writeRecord(candidate.conversationId, rest)
+          changed = true
+        })
+      }
+      if (changed) {
+        await recordDoc.flush()
+        hydrateProjections()
+      }
+    },
+    async stop() {
+      stopping = true
+      expectedHandoffResets.clear()
+      const active = [...inFlightAsks]
+      for (const [id] of active) void cancelAskSafe(id, 'cancelled').catch(() => {})
+      if (active.length > 0) await Promise.allSettled(active.map(([, task]) => task.promise))
+      await recordDoc.flush()
+    },
+  })
+
+  const clearPendingAsk = async (conversationId: number, askId: string, latest = getRecord(conversationId)) => {
+    if (latest?.pendingAskId !== askId) return
+    const { pendingAskId: _removed, ...rest } = latest
+    await commitRecord(conversationId, latest, rest)
+  }
+
+  return {
+    isStopping: () => stopping,
+    enqueueConversation, getRecord, commitRecord, saveDraft, cancelAskSafe, clearPendingAsk,
+    hasInFlightAsk: (conversationId: number) => [...inFlightAsks.values()].some(task => task.conversationId === conversationId),
+    async trackAsk<T>(conversationId: number, askId: string, promise: Promise<T>): Promise<T> {
+      inFlightAsks.set(askId, { conversationId, promise })
+      const cleanup = () => {
+        inFlightAsks.delete(askId)
+        return enqueueConversation(conversationId, () => clearPendingAsk(conversationId, askId))
+      }
+      let result: T
+      try { result = await promise } catch (err) {
+        // Preserve the original proposal error when cleanup fails too.
+        await cleanup().catch(() => {})
+        throw err
+      }
+      try { await cleanup() } catch (err) {
+        if (!(err instanceof HelmxError && (err.code === 'plugin_context_closed' || err.status === 404))) throw err
+      }
+      return result
+    },
     requireEligibleConversation,
     getView: (conversationId: number): PlanSessionView =>
       isPlanConversationEligible(ctx.host.getConversation(conversationId))
@@ -291,10 +333,7 @@ export function createPlanStateManager(deps: {
         const askId = getRecord(conversationId)?.pendingAskId
         if (!askId) return
         await cancelAskSafe(askId, 'superseded')
-        const latest = getRecord(conversationId)
-        if (!latest || latest.pendingAskId !== askId) return
-        const { pendingAskId: _removed, ...rest } = latest
-        await commitRecord(conversationId, latest, rest)
+        await clearPendingAsk(conversationId, askId)
       }),
     setMode: (id: number, mode: PlanMode) => changeMode(id, mode),
     toggleMode: (id: number) => changeMode(id),
@@ -346,38 +385,11 @@ export function createPlanStateManager(deps: {
     cleanupDeletedConversation: (conversationId: number) => enqueueConversation(conversationId, async () => {
       expectedHandoffResets.delete(conversationId)
       // The kernel has removed the session doc by the time it publishes conversation.deleted.
-      for (const task of inFlightAsks.values()) {
-        if (task.conversationId === conversationId) await cancelAskSafe(task.askId, 'cancelled')
+      for (const [askId, task] of inFlightAsks) {
+        if (task.conversationId === conversationId) await cancelAskSafe(askId, 'cancelled')
       }
       syncProjections(conversationId, undefined)
     }),
-    reconcileOrphanedAsks: async () => {
-      const candidates = listAllRecords().filter((r) => r.pendingAskId && !inFlightAsks.has(r.pendingAskId))
-      if (candidates.length === 0) return
-      let changed = false
-      for (const candidate of candidates) {
-        await enqueueConversation(candidate.conversationId, async () => {
-          const latest = getRecord(candidate.conversationId)
-          if (!latest?.pendingAskId || latest.pendingAskId !== candidate.pendingAskId || inFlightAsks.has(latest.pendingAskId)) return
-          await cancelAskSafe(latest.pendingAskId, 'superseded')
-          const { pendingAskId: _removed, ...rest } = latest
-          writeRecord(candidate.conversationId, rest)
-          changed = true
-        })
-      }
-      if (changed) {
-        await recordDoc.flush()
-        hydrateProjections()
-      }
-    },
-    stopAll: async () => {
-      stopping = true
-      expectedHandoffResets.clear()
-      const active = [...inFlightAsks.values()]
-      for (const task of active) void cancelAskSafe(task.askId, 'cancelled').catch(() => {})
-      if (active.length > 0) await Promise.allSettled(active.map((task) => task.promise))
-      await recordDoc.flush()
-    },
   }
 }
 

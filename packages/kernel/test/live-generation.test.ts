@@ -4,6 +4,7 @@
  * 2. EventHub boundary: transient live generation shape validation and entry.taskId validation;
  * 3. Real SDK: faux provider driving ConversationTracker streaming text & tool-call arguments.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -12,6 +13,7 @@ import type { ConversationEntry, ConversationLive, HelmxSnapshot } from '@helmx/
 import { HelmxError } from '@helmx/protocol'
 import { deriveConversationLive, liveGenerationOf } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { fauxToolMsg, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { openRawTracker } from './helpers/conv-fixture.js'
 
@@ -132,7 +134,7 @@ describe('conversation.live generation event boundary validation', () => {
   const makeHub = () =>
     new EventHub({
       initialSeq: 0,
-      snapshot: () => ({ bootId: 'test-boot', seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [], conversationLives: [], nodes: [] } as HelmxSnapshot),
+      snapshot: () => ({ bootId: 'test-boot', ...emptySnapshot(), conversationLives: [], nodes: [] } as HelmxSnapshot),
     })
 
   it('valid generation passes publishTransientLive (seq=0); durable publish rejects live & validates entry.taskId', () => {
@@ -140,7 +142,7 @@ describe('conversation.live generation event boundary validation', () => {
     try {
       const received: number[] = []
       hub.subscribeTransientLive((f) => received.push(f.live.generation?.attempt ?? 0))
-      assert.throws(() => hub.publish('conversation.live', { live: { ...baseLive, generation: { taskId: 1, attempt: 1 } } }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_event')
+      assert.throws(() => hub.publish('conversation.live', { live: { ...baseLive, generation: { taskId: 1, attempt: 1 } } }), isHelmxError('invalid_event'))
 
       hub.publishTransientLive({ ...baseLive, generation: { taskId: 1, attempt: 1 } })
       hub.publishTransientLive({ ...baseLive, generation: { taskId: 1, attempt: 1, model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' } } })

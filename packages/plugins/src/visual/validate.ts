@@ -1,16 +1,10 @@
 import { functions, presentation, properties, units } from './css.js'
+import type { LayoutWarning } from './layout.js'
 import { limits, VisualError } from './policy.js'
 import { referenceRules, svgTags } from './references.js'
 import { common, geometry, htmlAttrs, htmlTags, inspectCard, resourceAttrs, svgAttrs, type CardSource } from './sanitize.js'
 
-export interface VisualIssue {
-  code: string
-  message: string
-  severity: 'error' | 'warning'
-  line?: number
-  column?: number
-  suggestion: string
-}
+export type VisualIssue = LayoutWarning | (Omit<LayoutWarning, 'code' | 'severity'> & { code: string; severity: 'error' })
 
 function capabilities() {
   return {
@@ -45,7 +39,7 @@ export function visualReference() {
 /** Share the rendering decision without returning executable markup or echoing the source. */
 export function validateVisual(source: CardSource) {
   const { card, stats, layout } = inspectCard(source)
-  const issues: VisualIssue[] = layout.warnings
+  const issues: VisualIssue[] = [...layout.warnings]
   if (card instanceof VisualError) {
     const { code, message, line, column, hint } = card
     issues.push({ code, message, severity: 'error', line, column, suggestion: hint })

@@ -8,11 +8,11 @@ import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type Helmx
 import { worktreeExecutionMeta, type WorkflowRunSummary } from '../src/contracts.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
-  createMemoryKvStore, inspectRunResumability, WorkflowService,
+  createMemoryKvStore, inspectRunResumability,
   type RunDetail, type RunHeader, type SubagentRunHeader, type WorkflowKvStore,
 } from '../src/workflow/runs/index.js'
 import { createGitTemplate, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, openWorkflowRuntime, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost, openWorkflowRuntime, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 import { readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
 const gitTemplate = createGitTemplate('helmx-wf-ext-rec-')
@@ -69,14 +69,13 @@ describe('WorkflowService：外部运行时重启恢复非幂等边界', { concu
 
     const spawns: AgentSpawnRequest[] = []
     const settledCalls: SettledRecord[] = []
-    const service = new WorkflowService({
+    const service = openTestService(t, {
       dataDir, kv, autoRecoverOnRestart: true,
       host: makeHost(dataDir, spawns, settledCalls, async (req) => {
         req.onResolved?.({ nodeId: 'local', executionId: req.resume ?? 'new-exec', effectiveCwd: wtPath, meta: worktreeExecutionMeta({ worktree: wtMeta }) })
         return 'EXT_RESUMED_OK'
       }),
     })
-    t.onTestFinished(() => service.close().catch(() => {}))
     await service.init()
 
     assert.equal(spawns.length, 0)
@@ -99,8 +98,7 @@ describe('WorkflowService：外部运行时重启恢复非幂等边界', { concu
     assert.deepEqual(settledCalls.map((c) => c.info.execution?.executionId).sort(), ['ext_exec_crash_1', 'ext_exec_susp_2'])
     assert.ok(settledCalls.every((c) => c.info.parentConversationId === 1 && c.info.agentType === 'ext:runner'))
 
-    const resumed = await service.run({ resumeFromRunId: 'wf_ext_crash_001', conversationId: 1 })
-    await service.wait(resumed.id)
+    const resumed = await runAndWait(service, { resumeFromRunId: 'wf_ext_crash_001', conversationId: 1 })
     assert.equal(spawns.length, 1)
     assert.deepEqual({ resume: spawns[0]!.resume, agentType: spawns[0]!.agentType, isolation: spawns[0]!.isolation }, {
       resume: 'ext_exec_crash_1', agentType: 'ext:runner', isolation: 'worktree',
@@ -121,8 +119,7 @@ describe('WorkflowService：外部运行时重启恢复非幂等边界', { concu
 
     const spawns: AgentSpawnRequest[] = []
     const settledCalls: SettledRecord[] = []
-    const service = new WorkflowService({ dataDir, kv, autoRecoverOnRestart: true, host: makeHost(dataDir, spawns, settledCalls) })
-    t.onTestFinished(() => service.close().catch(() => {}))
+    const service = openTestService(t, { dataDir, kv, autoRecoverOnRestart: true, host: makeHost(dataDir, spawns, settledCalls) })
     await service.init()
 
     assert.equal(spawns.length, 0)

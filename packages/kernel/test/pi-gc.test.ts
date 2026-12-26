@@ -9,15 +9,11 @@ import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { purgeUnreferencedTombstones } from '../src/runtime/store/pi-gc.js'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../src/runtime/conversation-reachability.js'
 import { createDiagnosticEmitter } from '../src/runtime/diagnostics.js'
-import { useTempDir } from './helpers.js'
-import { withRawDb, submitAndWait, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { withResource, useTempDir } from './helpers.js'
+import { withRawDb } from './helpers/store-fixture.js'
+import { submitAndWait, openRuntime } from './helpers/runtime-fixture.js'
 
 const ZERO_COUNTS = { conversations: 0, entries: 0, tasks: 0, submissions: 0, documents: 0, documentRevisions: 0, recordIds: 0, artifacts: 0 }
-
-async function withRuntime<T>(dir: string, fn: (rt: TestRuntime) => Promise<T>): Promise<T> {
-  const rt = await openRuntime(dir)
-  try { return await fn(rt) } finally { await rt.close() }
-}
 
 function inspectConversationRows(dbPath: string, cid: number) {
   return withRawDb(dbPath, (db) => {
@@ -62,7 +58,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
 
     const dir = useTempDir(t, 'helmx-pi-gc-basic-')
     const dbPath = join(dir, 'state.sqlite')
-    const conv2Id = await withRuntime(dir, async (rt1) => {
+    const conv2Id = await withResource(openRuntime(dir), async (rt1) => {
       rt1.__faux.setResponses([fauxAssistantMessage('reply on root #1'), fauxAssistantMessage('reply on conv #2')])
       await submitAndWait(rt1.conversations, 1, 'hello root')
       await rt1.artifacts.writeUploaded(1, { name: 'root.txt', bytes: Buffer.from('root body'), mimeType: 'text/plain' })
@@ -79,7 +75,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
     assert.ok(before1.autoVacuum === 2 && before1.tombstoned && before1.counts.entries > 0 && before2.counts.entries > 0)
     const nextIdBefore = before2.nextId
 
-    await withRuntime(dir, async (rt2) => {
+    await withResource(openRuntime(dir), async (rt2) => {
       assert.equal(rt2.conversations.listConversations().length, 0)
       assert.ok((await rt2.conversations.createConversation({ title: 'after-gc' })).id >= nextIdBefore)
     })
@@ -96,7 +92,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
   it('protects multi-hop forked ancestors & unmirrored forks, purges chain + disk artifacts, and fails safe on schema mismatch', async (t) => {
     const dir = useTempDir(t, 'helmx-pi-gc-fork-')
     const dbPath = join(dir, 'state.sqlite')
-    const { idA, idB, idC } = await withRuntime(dir, async (rt1) => {
+    const { idA, idB, idC } = await withResource(openRuntime(dir), async (rt1) => {
       rt1.__faux.setResponses([fauxAssistantMessage('ancestor A secret answer'), fauxAssistantMessage('middle hop B answer'), fauxAssistantMessage('leaf C answer')])
       const convA = await rt1.conversations.createConversation({ title: 'A' })
       await rt1.conversations.submitInput(convA.id, 'prompt A'); await rt1.conversations.waitForIdle(convA.id)
@@ -110,7 +106,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
       return { idA: convA.id, idB: convB.id, idC: convC.id }
     })
 
-    await withRuntime(dir, async (rt2) => {
+    await withResource(openRuntime(dir), async (rt2) => {
       const texts = JSON.stringify((await rt2.conversations.getConversationDetail(idC, { limit: 100 })).entries)
       assert.match(texts, /ancestor A secret answer/)
       assert.match(texts, /middle hop B answer/)
@@ -142,7 +138,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
       raw.prepare('DELETE FROM pi_conversations WHERE id = ?').run(idD)
       raw.prepare('DELETE FROM pi_record_ids WHERE id = ?').run(idD)
     })
-    await withRuntime(dir, async (rt3) => {
+    await withResource(openRuntime(dir), async (rt3) => {
       assert.equal(rt3.conversations.listConversations().some((c) => c.id === idA || c.id === idB || c.id === idC), false)
     })
     assert.deepEqual(inspectConversationRows(dbPath, idA).counts, ZERO_COUNTS)
@@ -151,7 +147,7 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
     // Schema guard: unknown pi_* table & version mismatch both skip with warn diagnostics
     const gDir = useTempDir(t, 'helmx-pi-gc-guard-')
     const gDb = join(gDir, 'state.sqlite')
-    await withRuntime(gDir, async (rt) => {
+    await withResource(openRuntime(gDir), async (rt) => {
       rt.__faux.setResponses([fauxAssistantMessage('hello')])
       await rt.conversations.submitInput(1, 'hi'); await rt.conversations.waitForIdle(1)
       await rt.conversations.deleteConversation(1)

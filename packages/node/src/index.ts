@@ -6,33 +6,26 @@
  * primitives, and the CLI runner (`runNodeCli`).
  */
 export * from './daemon/env-rpc-server.js';
+export * from './daemon/index.js';
+export * from './daemon/doctor.js';
+export * from './daemon/upgrader.js';
+export * from './daemon/service.js';
+export { collectNodeHealth, type HubSideFunctions } from './daemon/connection.js';
 export {
-  collectNodeHealth,
-  createNodeDaemon,
   bindIdentityFromJoinToken,
   parseJoinToken,
   readNodeIdentity,
   resolveNodeDataDir,
-  runNodeDaemonHandle,
   writeNodeIdentity,
-  type HubSideFunctions,
-  type NodeDaemon,
-  type NodeDaemonOptions,
   type NodeIdentity,
-} from './daemon/index.js';
-export * from './daemon/doctor.js';
+} from './daemon/identity.js';
 export {
   UpgradeRejectedError,
   UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
-  checkNodeUpgrade,
   compareSemver,
   normalizeTargetVersion,
-  getNodeVersion,
-  resolveEffectiveNodeVersion,
   filterRpcRegistryUrl,
-  stageReleaseFromNpm,
-  performNodeUpgrade,
   readCurrentRelease,
   writeCurrentRelease,
   deleteCurrentRelease,
@@ -40,24 +33,12 @@ export {
   writeBlockedRelease,
   clearBlockedRelease,
   type BlockedReleaseRecord,
-  type CheckNodeUpgradeOptions,
   type CurrentReleaseRecord,
-  type PerformNodeUpgradeOptions,
-  type PreparedNodeReplacement,
   type StageReleaseOptions,
-  type StagedNodeRelease,
-} from './daemon/upgrader.js';
-export {
   defaultServiceExec,
-  getNodeServiceStatus,
-  installNodeService,
-  renderServiceSpec,
-  uninstallNodeService,
   type ServiceExec,
   type ServiceOperationOptions,
   type ServiceOperationResult,
   type ServiceSpec,
-  type NodeServiceSpecOptions,
-  type NodeServiceStatus,
-} from './daemon/service.js';
+} from '@helmx/env-io';
 export * from './cli.js';

@@ -28,11 +28,6 @@ import { waitFor } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
-const apiJson = async <T = any>(kernel: Parameters<typeof apiCall>[0], method: string, path: string) => {
-  const res = await apiCall(kernel, method, path)
-  return { status: res.status, body: res.body as T, code: res.code }
-}
-
 test('GET /api/plugins/config-catalog: secret-stripped schemas across enabled/disabled plugins without PluginSummary bloat', async (t) => {
   const kernel = await openTestRuntime(t, { prefix: 'helmx-config-catalog-' })
   kernel.stash.addRedaction('SUPER_SECRET_STASH_VALUE')
@@ -61,7 +56,7 @@ test('GET /api/plugins/config-catalog: secret-stripped schemas across enabled/di
 
   for (const s of kernel.plugins.list()) assert.equal(Object.hasOwn(s, 'configFields'), false)
 
-  const res = await apiJson<PluginConfigCatalogEntry[]>(kernel, 'GET', '/api/plugins/config-catalog')
+  const res = await apiCall<PluginConfigCatalogEntry[]>(kernel, 'GET', '/api/plugins/config-catalog')
   assert.equal(res.status, 200)
   assert.deepEqual(res.body.map((e) => e.pluginId), ['a:disabled-cfg', 'z:alpha'])
 
@@ -79,8 +74,8 @@ test('GET /api/plugins/config-catalog: secret-stripped schemas across enabled/di
   for (const leaked of ['LIVE_API_SECRET_999', 'SUPER_SECRET_STASH_VALUE']) {
     assert.equal(raw.includes(leaked), false)
   }
-  assert.equal((await apiJson(kernel, 'POST', '/api/plugins/config-catalog')).code, 'method_not_allowed')
-  assert.equal((await apiJson(kernel, 'GET', '/api/plugins/config-catalog/extra')).status, 404)
+  assert.equal((await apiCall(kernel, 'POST', '/api/plugins/config-catalog')).code, 'method_not_allowed')
+  assert.equal((await apiCall(kernel, 'GET', '/api/plugins/config-catalog/extra')).status, 404)
 })
 
 test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-conv & profile-scoped boost, and strict validation', async (t) => {
@@ -124,10 +119,10 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
   })
 
   // /api/search stays pure FTS; /api/omnibox/search aggregates + clamps score + disables cleanly
-  const pure = await apiJson<{ hits: unknown[] }>(kernel, 'GET', '/api/search?q=nebula')
+  const pure = await apiCall<{ hits: unknown[] }>(kernel, 'GET', '/api/search?q=nebula')
   assert.equal(pure.status, 200); assert.ok(pure.body.hits.length >= 1)
 
-  const omni = await apiJson<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=nebula&limit=5&locale=zh-CN&conversationId=${conv.id}`)
+  const omni = await apiCall<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=nebula&limit=5&locale=zh-CN&conversationId=${conv.id}`)
   assert.equal(omni.status, 200); assert.equal(omni.body.query, 'nebula')
   assert.ok(omni.body.messages.length >= 1); assert.equal(omni.body.messagesUnavailable, undefined); assert.equal(omni.body.failedPlugins, undefined)
   assert.deepEqual(omni.body.pluginItems.map((i) => [i.id, i.score]), [['demo:tiers/tier-nebula', 100], ['demo:workflows/wf-nebula', 92]])
@@ -135,9 +130,9 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
   for (const c of received) assert.deepEqual([c.query, c.limit, c.locale, c.conversationId], ['nebula', 5, 'zh-CN', conv.id])
 
   await kernel.plugins.disable('demo:tiers')
-  assert.deepEqual((await apiJson<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula')).body.pluginItems.map((i) => i.id), ['demo:workflows/wf-nebula'])
+  assert.deepEqual((await apiCall<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula')).body.pluginItems.map((i) => i.id), ['demo:workflows/wf-nebula'])
   await kernel.plugins.enable('demo:tiers')
-  assert.equal((await apiJson<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula')).body.pluginItems.length, 2)
+  assert.equal((await apiCall<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula')).body.pluginItems.length, 2)
 
   // Current-conversation FTS recall despite newer conversations + short-term + profile-scoped agent contextOnly
   const target = await kernel.conversations.createConversation({ title: 'Target Quantum' })
@@ -146,9 +141,9 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
     const o = await kernel.conversations.createConversation({ title: `Other ${i}` })
     await runTurn(o.id, `quantum_beacon 量子 quantum_beacon newer ${i}`, `quantum_beacon 量子 newer ${i}`)
   }
-  const boosted = await apiJson<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=quantum_beacon&limit=3&conversationId=${target.id}`)
+  const boosted = await apiCall<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=quantum_beacon&limit=3&conversationId=${target.id}`)
   assert.equal(boosted.body.messages[0]!.conversationId, target.id)
-  const convOnly = await apiJson<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=quantum_beacon&surface=conversation&conversationId=${target.id}&contextOnly=true`)
+  const convOnly = await apiCall<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=quantum_beacon&surface=conversation&conversationId=${target.id}&contextOnly=true`)
   assert.ok(convOnly.body.messages.length >= 1 && convOnly.body.messages.every((m) => m.conversationId === target.id))
   const shortHits = (await kernel.conversations.search('量子', { conversationId: target.id, limit: 10 })).hits
   assert.ok(shortHits.length >= 1 && shortHits.every((m) => m.conversationId === target.id))
@@ -164,7 +159,7 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
     const bc = await kernel.conversations.createConversation({ title: `Beta ${i}`, profileId: 'prof-beta' })
     await runTurn(bc.id, `nebula_profile_token nebula_profile_token beta ${i}`, `nebula_profile_token beta ${i}`)
   }
-  const agentScoped = await apiJson<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula_profile_token&limit=2&surface=agent&profileId=prof-alpha&contextOnly=true')
+  const agentScoped = await apiCall<OmniboxSearchResponse>(kernel, 'GET', '/api/omnibox/search?q=nebula_profile_token&limit=2&surface=agent&profileId=prof-alpha&contextOnly=true')
   assert.ok(agentScoped.body.messages.length >= 1 && agentScoped.body.messages.every((m) => m.conversationId === alphaC.id))
 
   // Strict HTTP query & method validation for search & suggest
@@ -191,13 +186,13 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
     `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ k: 123 }))}`,
   ]
   for (const url of badUrls) {
-    const r = await apiJson(kernel, 'GET', url)
+    const r = await apiCall(kernel, 'GET', url)
     assert.equal(r.status, 400, url); assert.equal(r.code, 'validation_error', url)
   }
   const invalidContext = { surface: 'models', screenId: '😀'.repeat(129), surfaceParams: '{invalid' } as const
   for (const [endpoint, fields] of [['search', { q: 'ok', ...invalidContext }], ['suggest', invalidContext]] as const) {
     const query = new URLSearchParams(fields)
-    const r = await apiJson<{ error: { message: string } }>(kernel, 'GET', `/api/omnibox/${endpoint}?${query}`)
+    const r = await apiCall<{ error: { message: string } }>(kernel, 'GET', `/api/omnibox/${endpoint}?${query}`)
     assert.equal(r.status, 400)
     assert.equal(r.code, 'validation_error')
     assert.equal(r.body.error.message, 'surfaceParams must be valid JSON')
@@ -210,11 +205,11 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
   await assert.rejects(() => runOmniboxSuggest(kernel, invalidContext), screenIdError)
 
   for (const path of ['/api/omnibox/search?q=ok', '/api/omnibox/suggest?surface=models']) {
-    const r = await apiJson(kernel, 'POST', path)
+    const r = await apiCall(kernel, 'POST', path)
     assert.equal(r.status, 405); assert.equal(r.code, 'method_not_allowed')
   }
-  assert.equal((await apiJson(kernel, 'GET', '/api/omnibox/search/extra')).status, 404)
-  assert.equal((await apiJson(kernel, 'GET', '/api/omnibox/suggest/extra')).status, 404)
+  assert.equal((await apiCall(kernel, 'GET', '/api/omnibox/search/extra')).status, 404)
+  assert.equal((await apiCall(kernel, 'GET', '/api/omnibox/suggest/extra')).status, 404)
 })
 
 test('runOmniboxSearch: timeout/error isolation, shape/secondaryAction validation, caps, redaction, and surface affinity', async () => {
@@ -403,8 +398,8 @@ test('runOmniboxSuggest & GET /api/omnibox/suggest: affinity filtering, sorting,
       })
     },
   })
-  const http = await apiJson<OmniboxSuggestResponse>(kernel, 'GET', `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ mode: SECRET }))}`)
+  const http = await apiCall<OmniboxSuggestResponse>(kernel, 'GET', `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ mode: SECRET }))}`)
   assert.equal(http.status, 200); assert.equal(http.body.items[0]!.contextMatch, 'domain'); assert.equal(JSON.stringify(http.body).includes(SECRET), false)
   await kernel.plugins.disable('demo:tiers')
-  assert.deepEqual((await apiJson<OmniboxSuggestResponse>(kernel, 'GET', '/api/omnibox/suggest?surface=models')).body.items, [])
+  assert.deepEqual((await apiCall<OmniboxSuggestResponse>(kernel, 'GET', '/api/omnibox/suggest?surface=models')).body.items, [])
 })

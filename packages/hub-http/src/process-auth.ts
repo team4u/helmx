@@ -4,7 +4,7 @@
  * and conversation-scoped Plan Mode guards (`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`).
  */
 import { HelmxError, type CoreOperationProcessAuth, type ProcessTokenScope } from '@helmx/protocol'
-import { isPermanentlyForbiddenScopedAction } from '@helmx/kernel'
+import { isPermanentlyForbiddenScopedAction, type PluginHost } from '@helmx/kernel'
 import type { RouteContext } from './http-utils.js'
 
 export interface ProcessAuthActionMeta {
@@ -14,15 +14,7 @@ export interface ProcessAuthActionMeta {
 }
 
 export interface ProcessAuthKernelPort {
-  readonly plugins?: {
-    assertConversationActionGuard?: (input: {
-      conversationId: number
-      pluginId: string
-      actionId: string
-      idempotent: boolean
-      surface: 'run_action' | 'plugin'
-    }) => void
-  }
+  readonly plugins?: Partial<Pick<PluginHost, 'assertConversationActionGuard'>>
 }
 
 export function isScopedProcessToken(
@@ -46,7 +38,7 @@ export function assertScopedProcessActionAllowed(
   pluginId: string,
   actionId: string,
 ): void {
-  if ((ctx.authKind ?? 'user') !== 'process' || !isScopedProcessToken(ctx.processScope)) return
+  if (ctx.authKind !== 'process' || !isScopedProcessToken(ctx.processScope)) return
   if (!isActionAllowedByProcessScope(ctx.processScope, pluginId, actionId)) {
     throw new HelmxError(
       'process_token_action_forbidden',
@@ -61,7 +53,14 @@ export function assertScopedProcessActionAllowed(
   }
 }
 
-function assertProcessPolicyNotForbidden(policy: CoreOperationProcessAuth, action: ProcessAuthActionMeta): void {
+export async function assertProcessAuth(
+  ctx: Pick<RouteContext, 'authKind' | 'processScope'>,
+  kernel: ProcessAuthKernelPort,
+  policy: CoreOperationProcessAuth,
+  action: ProcessAuthActionMeta,
+): Promise<void> {
+  if (ctx.authKind !== 'process') return
+  assertScopedProcessActionAllowed(ctx, action.pluginId, action.actionId)
   if (policy === 'forbid') {
     throw new HelmxError(
       'forbidden',
@@ -70,17 +69,6 @@ function assertProcessPolicyNotForbidden(policy: CoreOperationProcessAuth, actio
       { pluginId: action.pluginId, actionId: action.actionId, authKind: 'process' },
     )
   }
-}
-
-export async function assertProcessAuth(
-  ctx: Pick<RouteContext, 'authKind' | 'processScope'>,
-  kernel: ProcessAuthKernelPort,
-  policy: CoreOperationProcessAuth,
-  action: ProcessAuthActionMeta,
-): Promise<void> {
-  if ((ctx.authKind ?? 'user') !== 'process') return
-  assertScopedProcessActionAllowed(ctx, action.pluginId, action.actionId)
-  assertProcessPolicyNotForbidden(policy, action)
   const conversationId = ctx.processScope?.conversationId
   if (conversationId !== undefined) {
     kernel.plugins?.assertConversationActionGuard?.({
@@ -98,11 +86,6 @@ export async function assertProcessRequestAuth(
   policy: CoreOperationProcessAuth,
   action: ProcessAuthActionMeta,
 ): Promise<void> {
-  if ((ctx.authKind ?? 'user') !== 'process') return
-  if (ctx.assertProcessAuth !== undefined) {
-    await ctx.assertProcessAuth(policy, action)
-    return
-  }
-  assertScopedProcessActionAllowed(ctx, action.pluginId, action.actionId)
-  assertProcessPolicyNotForbidden(policy, action)
+  if (ctx.authKind !== 'process') return
+  return ctx.assertProcessAuth ? ctx.assertProcessAuth(policy, action) : assertProcessAuth(ctx, {}, policy, action)
 }

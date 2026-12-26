@@ -8,8 +8,8 @@ import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import { extractMeta, hasMetaDeclaration, runWorkflow, WorkflowMetaError, type WorkflowHost } from '../src/workflow/dsl/index.js'
-import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { createMemoryKvStore, type RunHeader } from '../src/workflow/runs/index.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "test" }\n`
@@ -43,17 +43,6 @@ function makeExternalSpawnHost(opts: ExternalSpawnHostOpts = {}) {
     get gateReports() { return gateReports },
     get runGateCalls() { return runGateCalls },
   }
-}
-
-function openSvc(
-  t: TestContext,
-  dataDir: string,
-  host: WorkflowServiceHost,
-  opts?: { kv?: WorkflowKvStore<RunHeader>; redact?: (s: string) => string },
-) {
-  const svc = new WorkflowService({ dataDir, host, kv: opts?.kv ?? createMemoryKvStore(), ...(opts?.redact ? { redact: opts.redact } : {}) })
-  t.onTestFinished(() => svc.close())
-  return svc
 }
 
 describe('engine external spawn metadata', () => {
@@ -111,9 +100,8 @@ describe('WorkflowService external spawn integration', () => {
 
   it('external executionId without gate report fails explicitly (gate_result_missing)', async (t) => {
     const host = makeExternalSpawnHost({ executionInfo: { executionId: 'herdr-tab-3', effectiveCwd: '/srv/remote' }, suppressGateReport: true })
-    const svc = openSvc(t, dataDir, host)
-    const sum = await svc.run({ conversationId: 1, script: `${META('ext-missing-gate')}return await agent("work", { gate: "make check" })` })
-    await svc.wait(sum.id)
+    const svc = openTestService(t, { dataDir, host })
+    const sum = await runAndWait(svc, { conversationId: 1, script: `${META('ext-missing-gate')}return await agent("work", { gate: "make check" })` })
     const final = svc.getRun(sum.id)
     const node = final.nodes?.find((n) => n.kind === 'agent')
     assert.deepEqual([final.status, node?.status, host.runGateCalls], ['completed', 'failed', 0])
@@ -126,9 +114,8 @@ describe('WorkflowService external spawn integration', () => {
       [`${META('bad-gate')}return await agent("x", { gate: "true" })`, (r) => { r.onResolved?.({ conversationId: 5 }); r.onGateResult?.({ ok: true } as { ok: boolean; output: string }); return 'text' }, 'gate_result_invalid'],
     ]
     for (const [script, spawn, code] of cases) {
-      const svc = openSvc(t, dataDir, makeWorkflowServiceHost({ spawnAgent: async (r) => spawn(r), runGate: async () => ({ ok: true, output: 'local' }) }))
-      const sum = await svc.run({ conversationId: 1, script })
-      await svc.wait(sum.id)
+      const svc = openTestService(t, { dataDir, host: makeWorkflowServiceHost({ spawnAgent: async (r) => spawn(r), runGate: async () => ({ ok: true, output: 'local' }) }) })
+      const sum = await runAndWait(svc, { conversationId: 1, script })
       const node = svc.getRun(sum.id).nodes?.find((n) => n.kind === 'agent')
       assert.ok(node?.status === 'failed' && (node.error ?? '').includes(code))
     }
@@ -136,9 +123,8 @@ describe('WorkflowService external spawn integration', () => {
 
   it('onResolved is idempotent, agentId is runId-namespaced, and runId rides spawn meta', async (t) => {
     const host = makeExternalSpawnHost({ resolvedCalls: 3, executionInfo: { conversationId: 101, effectiveCwd: '/tmp/child' } })
-    const svc = openSvc(t, dataDir, host)
-    const sum = await svc.run({ conversationId: 1, script: `${META('idem')}return await agent("x")` })
-    await svc.wait(sum.id)
+    const svc = openTestService(t, { dataDir, host })
+    const sum = await runAndWait(svc, { conversationId: 1, script: `${META('idem')}return await agent("x")` })
     assert.equal(svc.getRun(sum.id).nodes?.find((n) => n.kind === 'agent')?.conversationId, 101)
     assert.ok(String(host.spawns[0]?.agentId).startsWith(`${sum.id}:`))
     assert.equal(parseWorkflowSpawnMeta(host.spawns[0]?.meta).runId, sum.id)
@@ -152,12 +138,11 @@ describe('WorkflowService listRuns and settlement', () => {
   it('listRuns returns active (with live nodes) + settled runs and survives restart via state store', async (t) => {
     const kv = createMemoryKvStore<RunHeader>()
     const host = makeExternalSpawnHost()
-    const svc = openSvc(t, dataDir, host, { kv })
+    const svc = openTestService(t, { dataDir, host, kv })
     const spawnStarted = deferred<void>()
     const release = deferred<void>()
     try {
-      const first = await svc.run({ conversationId: 1, script: `${META('l1')}return 1` })
-      await svc.wait(first.id)
+      await runAndWait(svc, { conversationId: 1, script: `${META('l1')}return 1` })
       const realSpawn = host.spawnAgent.bind(host)
       host.spawnAgent = async (req) => { spawnStarted.resolve(); await release.promise; return realSpawn(req) }
       const second = await svc.run({ conversationId: 1, script: `${META('l2')}return await agent("hang")` })
@@ -167,7 +152,7 @@ describe('WorkflowService listRuns and settlement', () => {
       release.resolve()
       await svc.wait(second.id)
 
-      const revived = openSvc(t, dataDir, makeExternalSpawnHost(), { kv })
+      const revived = openTestService(t, { dataDir, host: makeExternalSpawnHost(), kv })
       const runs = revived.listRuns()
       assert.ok(runs.length === 2 && runs.every((r) => r.status !== 'running'))
     } finally {
@@ -180,15 +165,13 @@ describe('WorkflowService listRuns and settlement', () => {
     const settled: string[] = []
     let failNext = false
     host.onRunSettled = async (s) => { if (failNext) throw new Error('cleanup blew up'); settled.push(s.id) }
-    const svc = openSvc(t, dataDir, host)
+    const svc = openTestService(t, { dataDir, host })
 
-    const first = await svc.run({ conversationId: 1, script: `${META('r1')}return await agent("work", { gate: "true" })` })
-    await svc.wait(first.id)
+    const first = await runAndWait(svc, { conversationId: 1, script: `${META('r1')}return await agent("work", { gate: "true" })` })
     assert.equal(svc.getRun(first.id).replayedFrom, undefined)
     assert.deepEqual(settled, [first.id])
 
-    const resumed = await svc.run({ resumeFromRunId: first.id })
-    await svc.wait(resumed.id)
+    const resumed = await runAndWait(svc, { resumeFromRunId: first.id })
     assert.deepEqual([svc.getRun(resumed.id).replayedFrom, host.spawns.length, host.gateReports, host.runGateCalls], [first.id, 1, 1, 0])
 
     failNext = true
@@ -204,7 +187,7 @@ describe('WorkflowService listRuns and settlement', () => {
       executionInfo: { conversationId: 9, executionId: 'herdr-tab-1', effectiveCwd: `/tmp/wt-${SECRET}`, meta: { 'builtin:worktree': { worktree: { path: `/tmp/wt-${SECRET}`, branch: 'wf/x' } } } },
       externalGate: { ok: true, output: `checked ${SECRET}` },
     })
-    const svc = openSvc(t, dataDir, host, { redact: (s) => s.replaceAll(SECRET, '{{REDACTED}}') })
+    const svc = openTestService(t, { dataDir, host, redact: (s) => s.replaceAll(SECRET, '{{REDACTED}}') })
     const sum = await svc.run({ conversationId: 1, script: `${META('meta')}return await agent("do ${SECRET}", { gate: "make check" })` })
     assert.equal(await svc.wait(sum.id), 'external-result')
     const node = svc.getRun(sum.id).nodes?.find((n) => n.kind === 'agent')!
@@ -275,7 +258,7 @@ describe('WorkflowService.list() 填充 meta 摘要', () => {
     const dir = join(dataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
     for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content, 'utf8')
-    return { dir, items: openSvc(t, dataDir, listHost).list() }
+    return { dir, items: openTestService(t, { dataDir, host: listHost }).list() }
   }
 
   it('完整与最小 meta 摘要、impure metadataError 不阻断健康脚本、排除普通/非法名文件', (t) => {

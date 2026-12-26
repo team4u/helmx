@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, onTestFinished } from 'vitest'
 import * as React from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
+import type { OutlineAnchor } from '../../src/conversation/outline-model.js'
 import type { OutlineScrollRequest } from '../../src/conversation/ConversationTimeline.js'
 import { TimelineFixture as ConversationTimeline } from './timeline-fixture.js'
 import { mountDomRoot, resetHappyDom, type MountedDomRoot } from './dom-harness.js'
@@ -65,7 +66,8 @@ export function installManualRaf() {
   }
 }
 
-interface RenderOpts {
+export interface RenderOpts {
+  onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
   conv?: ConversationSummary; entries?: ConversationEntry[]; live?: ConversationLive; detailsReady?: boolean
   nextCursor?: string; highlightedEntry?: { conversationId: number; entryId: number } | null; outlineScrollRequest?: OutlineScrollRequest | null; strict?: boolean
 }
@@ -80,6 +82,7 @@ export const buildTimeline = (opts: RenderOpts) => {
   })
   const wrapped = e(HostStoreProviders, { value: store }, e(ConversationTimeline, {
     conversation: conv, detailEntries: entries, onRequestEdit: () => {},
+    ...(opts.onActiveOutlineChange && { onActiveOutlineChange: opts.onActiveOutlineChange }),
     ...(opts.live !== undefined ? { live: opts.live } : {}),
     ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
   }))

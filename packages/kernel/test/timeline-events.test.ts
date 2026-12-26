@@ -6,6 +6,7 @@
  *    throttling, `stopObserving` zero ghost events, `meta` propagation, `submissionIndex` cleanup,
  *    `lastEntryId` across visible/hidden entries & restart, and `onAssistantText` dedup / rewind reset.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -16,8 +17,9 @@ import { HelmxError } from '@helmx/protocol'
 import type { TrackerEvents } from '../src/runtime/conversations.js'
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { summaryOf } from '../src/runtime/store.js'
-import { fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { withResource, fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { openTrackerHarness, harnessOf, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
@@ -40,7 +42,7 @@ describe('toConversationEntry & deriveConversationLive', () => {
       { id: 1, kind: 'x', data: cyclic },
       { id: 1, kind: 'x', model: [{ role: 'assistant', extra: undefined }] },
     ]) {
-      assert.throws(() => toConversationEntry(bad), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_json_value')
+      assert.throws(() => toConversationEntry(bad), isHelmxError('invalid_json_value'))
     }
     assert.throws(() => toConversationEntry({ id: null, kind: 'x' } as never), HelmxError)
     assert.throws(() => toConversationEntry({ id: 1, kind: 3 } as never), HelmxError)
@@ -81,7 +83,7 @@ describe('EventHub core event types', () => {
     const frames: HelmxEventFrame[] = []
     const hub = new EventHub({
       initialSeq: 0,
-      snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [], ...snapshot }) as HelmxSnapshot,
+      snapshot: () => ({ ...emptySnapshot(), ...snapshot }) as HelmxSnapshot,
     })
     hub.subscribe((f) => frames.push(f))
     return { hub, frames }
@@ -116,7 +118,7 @@ describe('EventHub core event types', () => {
     const { hub, frames } = makeHub()
     try {
       for (const payload of [{ live }, { type: 'conversation.live', live }]) {
-        assert.throws(() => hub.publish('conversation.live', payload), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_event')
+        assert.throws(() => hub.publish('conversation.live', payload), isHelmxError('invalid_event'))
       }
       const received: HelmxTransientLiveFrame[] = []
       const unsub = hub.subscribeTransientLive((f) => received.push(f))
@@ -402,8 +404,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     let convId = 0
     {
       const emitted: Array<{ lastEntryId?: number }> = []
-      const sdk = await openSdkHarness(dir, { onSummaryChanged: (s) => emitted.push({ lastEntryId: s.lastEntryId }) })
-      try {
+      await withResource(openSdkHarness(dir, { onSummaryChanged: (s) => emitted.push({ lastEntryId: s.lastEntryId }) }), async (sdk) => {
         sdk.faux.setResponses([fauxAssistantMessage('hello back')])
         const { conv, id } = await sdk.createConv({})
         convId = id
@@ -437,9 +438,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
         await waitFor(() => sdk.tracker.summaryOf(id)?.lastEntryId === expectedVisibleId, 5_000)
         assert.equal(summaryOf({ meta: sdk.store.getConv(id)!, status: 'idle', pendingAskCount: 0 }).lastEntryId, expectedVisibleId)
         await sdk.store.flushPublic()
-      } finally {
-        await sdk.close()
-      }
+      })
     }
 
     // Reopen and verify persisted lastEntryId.

@@ -2,7 +2,8 @@
  * Subagent, workflow & swarm nesting depth contract (default ceiling 1, explicit maxSubagentDepth 2..5,
  * restart persistence, corrupt registry fail-closed, plugin config, and fork default leaf ceiling).
  */
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from '@helmx/kernel/testing'
+import { fauxAssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '@helmx/kernel'
@@ -140,7 +141,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
   test('top-level spawn depth=1 defaults to leaf (ceiling=1): strips dispatch tools & catalog, rejects spawnAgent/run with 403', async () => {
     const rootId = await createSharedRoot('depth1-default-leaf')
     await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'derive default depth-1', [
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'sub-task', background: false })], { stopReason: 'toolUse' }),
+      fauxToolMsg('subagent', { prompt: 'sub-task', background: false }),
       fauxAssistantMessage('subagent answer'),
       fauxAssistantMessage('main turn complete'),
     ])
@@ -179,8 +180,8 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
   test('explicit maxSubagentDepth=2 permits depth-1 -> depth-2 via subagent tool and workflow run; depth-2 strips dispatch tools', async () => {
     const rootId = await createSharedRoot('depth2-explicit')
     await runTurn({ kernel: sharedApp.kernel, faux: sharedFaux }, rootId, 'derive depth 2', [
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'layer 1', maxSubagentDepth: 2, background: false })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'layer 2', background: false })], { stopReason: 'toolUse' }),
+      fauxToolMsg('subagent', { prompt: 'layer 1', maxSubagentDepth: 2, background: false }),
+      fauxToolMsg('subagent', { prompt: 'layer 2', background: false }),
       fauxAssistantMessage('layer 2 answer'),
       fauxAssistantMessage('layer 1 complete'),
       fauxAssistantMessage('main complete'),
@@ -321,10 +322,10 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
       const req = captureModelRequest(ctx.messages)
       const last = req.userTexts.at(-1) ?? ''
       if (req.lastNonSystemRole === 'user' && last.includes('FORK_FACT_42')) { metas.top = req; return fauxAssistantMessage('recorded') }
-      if (req.lastNonSystemRole === 'user' && last.includes('delegate forked leaf')) return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'execute forked leaf work', fork: true, background: false }, { id: 'call-fork-leaf' })], { stopReason: 'toolUse' })
+      if (req.lastNonSystemRole === 'user' && last.includes('delegate forked leaf')) return fauxToolMsg('subagent', { prompt: 'execute forked leaf work', fork: true, background: false }, { id: 'call-fork-leaf' })
       if (req.lastNonSystemRole === 'user' && last.includes('execute forked leaf work')) { metas.child = req; return fauxAssistantMessage('forked leaf finished') }
       if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent') return fauxAssistantMessage('parent received')
-      if (req.lastNonSystemRole === 'user' && last.includes('resume forked leaf caller')) return fauxAssistantMessage([fauxToolCall('subagent', { resume: String(childIdForResume!), prompt: 'resume forked leaf work', background: false }, { id: 'call-fork-resume' })], { stopReason: 'toolUse' })
+      if (req.lastNonSystemRole === 'user' && last.includes('resume forked leaf caller')) return fauxToolMsg('subagent', { resume: String(childIdForResume!), prompt: 'resume forked leaf work', background: false }, { id: 'call-fork-resume' })
       if (req.lastNonSystemRole === 'user' && last.includes('resume forked leaf work')) { metas.resumed = req; return fauxAssistantMessage('resumed finished') }
       if (req.lastNonSystemRole === 'user' && last.includes('post-restart forked check')) { metas.restart = req; return fauxAssistantMessage('post-restart ok') }
       throw new Error(`unexpected faux request: role=${req.lastNonSystemRole}, last=${last}`)
@@ -379,8 +380,8 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
       const req = captureModelRequest(ctx.messages)
       const last = req.userTexts.at(-1) ?? ''
       if (req.lastNonSystemRole === 'user' && last.includes('OPT_IN_DEPTH2')) return fauxAssistantMessage('recorded')
-      if (req.lastNonSystemRole === 'user' && last.includes('delegate opt-in fork')) return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'depth1 forked task', fork: true, maxSubagentDepth: 2, background: false }, { id: 'call-optin-d1' })], { stopReason: 'toolUse' })
-      if (req.lastNonSystemRole === 'user' && last.includes('depth1 forked task')) { metas.d1 = req; return fauxAssistantMessage([fauxToolCall('subagent', { prompt: 'depth2 leaf task', background: false }, { id: 'call-optin-d2' })], { stopReason: 'toolUse' }) }
+      if (req.lastNonSystemRole === 'user' && last.includes('delegate opt-in fork')) return fauxToolMsg('subagent', { prompt: 'depth1 forked task', fork: true, maxSubagentDepth: 2, background: false }, { id: 'call-optin-d1' })
+      if (req.lastNonSystemRole === 'user' && last.includes('depth1 forked task')) { metas.d1 = req; return fauxToolMsg('subagent', { prompt: 'depth2 leaf task', background: false }, { id: 'call-optin-d2' }) }
       if (req.lastNonSystemRole === 'user' && last.includes('depth2 leaf task')) { metas.d2 = req; return fauxAssistantMessage('depth2 leaf finished') }
       if (req.lastNonSystemRole === 'toolResult' && req.lastToolName === 'subagent') return fauxAssistantMessage('done')
       throw new Error(`unexpected optIn request: role=${req.lastNonSystemRole}, last=${last}`)

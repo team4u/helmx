@@ -12,17 +12,15 @@ import { commandsFromOperations } from '../src/commands/from-operations.js'
 import { coreCommands } from '../src/commands/index.js'
 import { parsePositiveInt } from '../src/commands/shared.js'
 import { HubClient } from '../src/hub-client.js'
-import type { Io } from '../src/options.js'
 import { updateCliCredentials } from '../src/credentials.js'
 import { CliError } from '../src/errors.js'
 import {
   assertMatches,
   assertNotMatches,
-  makeCliEnv,
+  captureCommand,
   ndjsonRoute,
   openMockHubCli,
   parseCliError,
-  runCliCaptured,
   useTempDir,
   waitFor,
 } from './helpers/cli-harness.js'
@@ -255,13 +253,10 @@ test('commandsFromOperations: deduplicates extraFlags, applies flagHelp, interpo
   )
 
   const { dir, hub, env } = await openMockHubCli(t, { 'POST /api/items/42?parent=7': () => ({ body: { ok: true } }) })
-  const io: Io = { env, out: () => {}, err: () => {}, fetchImpl: fetch, stdin: { isTTY: false, readAll: async () => '' } }
-  const runCmd = (args: string[], hubFn: () => Promise<HubClient>) => {
-    const parsed = parseFlags(cmd.flags!, args)
-    return cmd.run({ io, env, json: true, args, flags: parsed.flags, positionals: parsed.positionals, dataDir: dir, cwd: dir, hub: hubFn })
-  }
+  const { ctx } = captureCommand({ env, json: true, dataDir: dir, cwd: dir })
+  const runCmd = (args: string[], hub: () => Promise<HubClient>) => cmd.run({ ...ctx, hub, ...parseFlags(cmd.flags!, args) })
 
-  await runCmd(['42', '--parent', '7', '--tags', 'alpha,beta'], async () => new HubClient({ baseUrl: hub.url, token: 'test-token' }, io))
+  await runCmd(['42', '--parent', '7', '--tags', 'alpha,beta'], async () => new HubClient({ baseUrl: hub.url, token: 'test-token' }, ctx.io))
   assert.equal(hub.hits[0]?.path, '/api/items/42?parent=7')
   assert.deepEqual(hub.hits[0]?.body, { tags: ['alpha', 'beta'] })
 
@@ -274,7 +269,7 @@ test('commandsFromOperations: deduplicates extraFlags, applies flagHelp, interpo
 // 2. env exec
 
 test('env exec: flags, exitCode/timeout propagation, single-string command, timeout boundary, --current omission', async (t) => {
-  const { dir, hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
     'POST /api/env/exec': (body) => {
       const cmd = (body as { command: string | string[] }).command
       const head = Array.isArray(cmd) ? cmd[0] : cmd
@@ -329,8 +324,7 @@ test('env exec: flags, exitCode/timeout propagation, single-string command, time
   await ok(['env', 'exec', '--current', '--node', 'gpu-box', '--', 'nvidia-smi'], { extraEnv: { HELMX_CONVERSATION_ID: '12' } })
   assert.deepEqual(lastHit()?.body, { command: ['nvidia-smi'], nodeId: 'gpu-box', conversationId: 12 })
 
-  const plain = await runCliCaptured(['env', 'exec', '--', 'ls'], makeCliEnv(hub.url, dir))
-  assert.equal(plain.code, 0, plain.err)
+  await ok(['env', 'exec', '--', 'ls'])
   assert.deepEqual(lastHit()?.body, { command: ['ls'] })
 })
 
@@ -442,7 +436,7 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
     id: 'worker', name: 'old name', model: 'old/m', nodeId: 'gpu-box', cwd: '/workspace',
     tags: ['a', 'b'], runtime: { kind: 'herdr', agent: 'agy' }, system: '# full system prompt',
   }
-  const { dir, hub, json, fail, lastHit } = await openMockHubCli(t, {
+  const { dir, hub, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
     'PATCH /api/conversations/7': (body) => ({ body: { id: 7, ...(body as object) } }),
     'POST /api/profiles': (body) => ({ body }),
@@ -458,14 +452,16 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   })
 
   // conversations create/update --node
-  await json(['conversations', 'create', '--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train'])
-  assert.deepEqual(lastHit()?.body, { nodeId: 'gpu-box', cwd: '/workspace', title: 'train' })
-  await json(['conversations', 'create', '--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b'])
-  assert.deepEqual(lastHit()?.body, { profileId: 'worker', model: 'openai/gpt', tags: ['a', 'b'] })
-  await json(['conversations', 'update', '7', '--node', 'gpu-box'])
-  assert.deepEqual(lastHit()?.body, { nodeId: 'gpu-box' })
-  await json(['conversations', 'update', '7', '--node', 'laptop', '--cwd', '/x', '--pinned'])
-  assert.deepEqual(lastHit()?.body, { nodeId: 'laptop', cwd: '/x', pinned: true })
+  assert.deepEqual(
+    await requestBody(['conversations', 'create', '--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train']),
+    { nodeId: 'gpu-box', cwd: '/workspace', title: 'train' },
+  )
+  assert.deepEqual(
+    await requestBody(['conversations', 'create', '--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b']),
+    { profileId: 'worker', model: 'openai/gpt', tags: ['a', 'b'] },
+  )
+  assert.deepEqual(await requestBody(['conversations', 'update', '7', '--node', 'gpu-box']), { nodeId: 'gpu-box' })
+  assert.deepEqual(await requestBody(['conversations', 'update', '7', '--node', 'laptop', '--cwd', '/x', '--pinned']), { nodeId: 'laptop', cwd: '/x', pinned: true })
 
   // profiles create: semantic flags, --system-file, --input override, empty rejection
   assert.deepEqual(
@@ -523,10 +519,14 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   await json(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--set', 'verbose=true', '--set', 'label=herdr host'])
   assert.equal(lastHit()?.method, 'PUT')
   assert.deepEqual(lastHit()?.body, { values: { retries: 5, verbose: true, label: 'herdr host' } })
-  await json(['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1'])
-  assert.deepEqual(lastHit()?.body, { values: { retries: 1, other: 'keep' } })
-  await json(['plugins', 'config', 'builtin:herdr', '--input', '{"network":{"port":null,"nodes":[{"id":"local"}]}}'])
-  assert.deepEqual(lastHit()?.body, { values: { network: { port: null, nodes: [{ id: 'local' }] } } })
+  assert.deepEqual(
+    await requestBody(['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1']),
+    { values: { retries: 1, other: 'keep' } },
+  )
+  assert.deepEqual(
+    await requestBody(['plugins', 'config', 'builtin:herdr', '--input', '{"network":{"port":null,"nodes":[{"id":"local"}]}}']),
+    { values: { network: { port: null, nodes: [{ id: 'local' }] } } },
+  )
   assert.deepEqual(await json(['plugins', 'config', 'builtin:herdr']), { values: { retries: 3 }, schema: {} })
   assert.equal(lastHit()?.method, 'GET')
   await fail(['plugins', 'config', 'builtin:herdr', '--set', 'novalue'], 'invalid_flag_value')
@@ -540,10 +540,11 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   assert.equal(lastHit()?.method, 'POST')
   assert.deepEqual(lastHit()?.body, { nodeId: 'dev-1' })
   await fail(['api', 'TRACE', '/api/nodes'], 'invalid_flag_value')
-  await json(['api', 'put', 'api/profiles/p1', '--field', 'n=42', '--field', 'ok=false', '--field', 's=plain text'])
-  assert.deepEqual(lastHit()?.body, { n: 42, ok: false, s: 'plain text' })
-  await json(['api', 'PUT', '/api/providers', '--input', '[{"id":"g"}]'])
-  assert.deepEqual(lastHit()?.body, [{ id: 'g' }])
+  assert.deepEqual(
+    await requestBody(['api', 'put', 'api/profiles/p1', '--field', 'n=42', '--field', 'ok=false', '--field', 's=plain text']),
+    { n: 42, ok: false, s: 'plain text' },
+  )
+  assert.deepEqual(await requestBody(['api', 'PUT', '/api/providers', '--input', '[{"id":"g"}]']), [{ id: 'g' }])
 })
 
 // 7. Dynamic-action fault isolation, help text, and static command table uniqueness

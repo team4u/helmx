@@ -1,9 +1,10 @@
 /** Shared launcher I/O hooks and UsageError. */
 import process from 'node:process'
+import { CliError } from '../errors.js'
 
-export class UsageError extends Error {
-  constructor(message: string, readonly code = 'usage_error') {
-    super(message)
+export class UsageError extends CliError {
+  constructor(message: string, code = 'usage_error') {
+    super(message, code)
   }
 }
 

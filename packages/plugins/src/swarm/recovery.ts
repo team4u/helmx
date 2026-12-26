@@ -19,7 +19,7 @@ import { WORKTREE_PLUGIN_ID, cleanupManagedWorktree, isUsageUnverifiableWorktree
 export type InflightIntentStatus = 'missing_conv' | 'active' | 'settled' | 'unanswered' | 'uncommitted'
 
 export async function classifyInflightIntent(
-  host: Pick<HelmxHostApi, 'getConversationSubmission'>, conversationId: number, summary: ConversationSummary | undefined, intent: { requestId: string },
+  host: Pick<HelmxHostApi, 'getConversationSubmission'>, conversationId: number, summary: Pick<ConversationSummary, 'status' | 'completionSeq'> | undefined, intent: { requestId: string },
 ): Promise<InflightIntentStatus> {
   if (summary === undefined) return 'missing_conv'
   try {
@@ -37,10 +37,7 @@ export async function isWakeCompletionLatchInFlight(
   if (member.lastWakeCompletionSeq === undefined || summary.completionSeq > member.lastWakeCompletionSeq) return false
   if (isStatusActiveRun(summary.status)) return true
   if (!member.lastWakeRequestId) return false
-  try {
-    const sub = await host.getConversationSubmission(member.conversationId, member.lastWakeRequestId)
-    return sub?.status === 'queued' || sub?.status === 'placed'
-  } catch (err) { if (isConversationNotFoundError(err)) return false; throw err }
+  return await classifyInflightIntent(host, member.conversationId, summary, { requestId: member.lastWakeRequestId }) === 'active'
 }
 
 export function nextUnansweredRecovery(intent: { requestId: string; attempt?: number }, toSeq: number): UnansweredRecoveryState {

@@ -2,6 +2,7 @@
  * UI extension validation, `ctx.sessionDoc` lifecycle, `SessionDocEventHub` (dedicated & multiplexed),
  * `HelmxStore` SQLite cascade persistence, and `durable: false` / redaction tests.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,8 +19,8 @@ import type { PluginSessionDocStore } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
-import { openTestStore } from './helpers/runtime-fixture.js'
+import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, makeConversation } from './helpers/plugin-fixture.js'
+import { openTestStore } from './helpers/store-fixture.js'
 import { useTempDir } from './helpers.js'
 
 function makeSessionHost(opts: {
@@ -242,7 +243,7 @@ test('SessionDocEventHub dedicated streams: dispatch, invalid payloads, targetin
 })
 
 test('HelmxStore session doc CRUD, cascade deletion, and restart persistence (real sqlite)', async (t) => {
-  const { store, database: db, reopen } = await openTestStore(t, { prefix: 'helmx-store-sd-' })
+  const { store, database: db, close, reopen } = await openTestStore(t, 'helmx-store-sd-')
   for (const id of [1, 2, 3]) store.upsertConv(convMeta(id))
   store.putPluginSessionDoc('p:a', 'm', 1, '{"n":1}')
   store.putPluginSessionDoc('p:a', 'm', 2, '{"n":2}')
@@ -262,7 +263,7 @@ test('HelmxStore session doc CRUD, cascade deletion, and restart persistence (re
   const rows = await db.db.all<{ conversation_id: number }>('SELECT conversation_id FROM helmx_plugin_session_docs')
   assert.deepEqual(rows.map((r) => r.conversation_id), [3])
 
-  await store.close(); await db.close()
+  await close()
   const { store: reopened } = await reopen()
   assert.equal(reopened.getPluginSessionDoc('p:a', 'm', 3), '{"persisted":true}')
   await reopened.close()

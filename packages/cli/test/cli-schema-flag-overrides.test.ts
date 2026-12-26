@@ -13,12 +13,10 @@ import {
 } from '@helmx/protocol'
 import { parseFlags, type FlagType } from '../src/args.js'
 import { coreCommands } from '../src/commands/index.js'
-import { commandsFromOperations, schemaFlagsForOperation } from '../src/commands/from-operations.js'
-import { schemaFlag } from '../src/commands/schema-flag-overrides.js'
+import { commandsFromOperations, schemaFlag, schemaFlagsForOperation } from '../src/commands/from-operations.js'
 import { CliError } from '../src/errors.js'
-import type { Io } from '../src/options.js'
 import { formatTableHuman } from '../src/output.js'
-import { assertMatches, openOfflineCli } from './helpers/cli-harness.js'
+import { assertMatches, captureCommand as capture, openOfflineCli } from './helpers/cli-harness.js'
 
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
 const SEND_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.send')!
@@ -135,11 +133,6 @@ test('composite commands expose protocol-derived flag types, offline --help, des
 })
 
 test('formatTableHuman & commandsFromOperations inputSchema pre-validation', async () => {
-  const capture = () => {
-    let out = ''
-    const io: Io = { env: {}, out: (s) => { out += s }, err: () => {}, fetchImpl: fetch, stdin: { isTTY: false, readAll: async () => '' } }
-    return { ctx: { io, json: false }, read: () => out }
-  }
   const renderStatic = formatTableHuman<{ id: string; count: number }>([{ label: 'id', value: (r) => r.id }, { label: 'count', value: (r) => String(r.count) }])
   const s = capture(); renderStatic(s.ctx, [{ id: 'a', count: 3 }]); assert.equal(s.read(), 'id  count\n--  -----\na   3    \n')
   const fb = capture(); renderStatic(fb.ctx, { ok: true }); assert.equal(fb.read(), 'ok  true\n')
@@ -164,12 +157,13 @@ test('formatTableHuman & commandsFromOperations inputSchema pre-validation', asy
     outputSchema: { type: 'object' }, http: { method: 'POST', path: '/api/demo/check', bodyMode: 'required' }, cli: { command: ['demo', 'check'] }, action: false,
   }] as const satisfies readonly CoreOperationSpec[]
 
-  const io: Io = { env: {}, out: () => {}, err: () => {}, fetchImpl: fetch, stdin: { isTTY: false, readAll: async () => '' } }
   let hubCalls = 0
-  const runCmd = (cmd: ReturnType<typeof commandsFromOperations>[number], argv: string[]) => {
-    const parsed = parseFlags(cmd.flags ?? [], argv)
-    return cmd.run({ io, env: {}, json: true, args: argv, flags: parsed.flags, positionals: parsed.positionals, dataDir: '/nonexistent', cwd: '/nonexistent', hub: async () => { hubCalls++; throw new CliError('hub_called', 'hub_called') } })
-  }
+  const { ctx } = capture({ json: true, hub: async () => {
+    hubCalls++
+    throw new CliError('hub_called', 'hub_called')
+  } })
+  const runCmd = (cmd: ReturnType<typeof commandsFromOperations>[number], argv: string[]) =>
+    cmd.run({ ...ctx, ...parseFlags(cmd.flags ?? [], argv) })
 
   const [strictCmd] = commandsFromOperations(ops)
   for (const argv of [['--count', '99', '--mode', 'fast'], ['--count', '5', '--mode', 'bogus']]) {

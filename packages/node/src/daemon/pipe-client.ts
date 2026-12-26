@@ -1,48 +1,15 @@
-/**
- * Reverse WebSocket pipe process client (`/ws/node-pipe`), 5-byte binary framing codec
- * (re-exported from `@helmx/env-io`), and bidirectional backpressure bridge to a `ChildProcess`.
- */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Duplex } from 'node:stream';
 import { encodePipeFrame, encodePipeFramesChunked, PipeFrameDecoder, type DecodedPipeFrame } from '@helmx/env-io';
 import { NODE_PIPE_FRAME, NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES, type NodePipeExitPayload } from '@helmx/protocol';
-import { openNodeWsStream } from './ws-stream-client.js';
 
-export {
-  encodePipeFrame as encodeNodePipeFrame,
-  encodePipeFramesChunked as encodeNodePipeFramesChunked,
-  PipeFrameDecoder as NodePipeFrameDecoder,
-  type DecodedPipeFrame as DecodedNodePipeFrame,
-};
-
-export interface OpenNodePipeOptions {
-  pipeWsUrl: string;
-  nodeId: string;
-  token: string;
-  pipeId: string;
-  isGenerationActive: () => boolean;
-  signal?: AbortSignal;
+export function sendPipeExit(duplex: Duplex, payload: NodePipeExitPayload): void {
+  if (duplex.destroyed || !duplex.writable) return;
+  try {
+    duplex.write(encodePipeFrame(NODE_PIPE_FRAME.EXIT, Buffer.from(JSON.stringify(payload), 'utf8')));
+    duplex.end();
+  } catch { /* transport closing */ }
 }
-
-export function openNodePipeStream({ pipeWsUrl, nodeId, token, pipeId, isGenerationActive, signal }: OpenNodePipeOptions): Promise<Duplex> {
-  return openNodeWsStream({
-    label: 'pipe',
-    wsUrl: pipeWsUrl,
-    helloPayload: { pipeId, nodeId, token },
-    isGenerationActive,
-    ...(signal !== undefined ? { signal } : {}),
-    wsOptions: { maxPayload: 1024 * 1024 },
-    streamHighWaterMark: NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES,
-    mapRejectionCode: ({ code }) => (code === 'timeout' ? 'timeout' : code === 'permission_denied' ? 'permission_denied' : 'invalid'),
-  });
-}
-
-const toBuffer = (chunk: Buffer | Uint8Array | string): Buffer =>
-  typeof chunk === 'string'
-    ? Buffer.from(chunk, 'utf8')
-    : Buffer.isBuffer(chunk)
-      ? chunk
-      : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
 
 export interface BridgeChildProcessOptions {
   onDone: (graceful: boolean) => void;
@@ -87,7 +54,7 @@ export function bridgeChildProcessToPipeStream(
 
   const writeDataFrames = (type: typeof NODE_PIPE_FRAME.STDOUT | typeof NODE_PIPE_FRAME.STDERR, chunk: Buffer | Uint8Array | string): void => {
     if (finished || duplex.destroyed || !duplex.writable) return;
-    for (const frame of encodePipeFramesChunked(type, toBuffer(chunk))) {
+    for (const frame of encodePipeFramesChunked(type, typeof chunk === 'string' ? Buffer.from(chunk) : chunk)) {
       if (duplex.destroyed || !duplex.writable) return;
       if (!duplex.write(frame) && !duplexBackpressured) {
         duplexBackpressured = true;
@@ -98,12 +65,7 @@ export function bridgeChildProcessToPipeStream(
 
   const sendExitAndEnd = (payload: NodePipeExitPayload): void => {
     if (finished) return;
-    if (!duplex.destroyed && duplex.writable) {
-      try {
-        duplex.write(encodePipeFrame(NODE_PIPE_FRAME.EXIT, Buffer.from(JSON.stringify(payload), 'utf8')));
-        duplex.end();
-      } catch { /* transport closing */ }
-    }
+    sendPipeExit(duplex, payload);
     finish(true);
   };
 
@@ -119,7 +81,7 @@ export function bridgeChildProcessToPipeStream(
     if (finished) return;
     let frames: DecodedPipeFrame[];
     try {
-      frames = decoder.push(toBuffer(raw));
+      frames = decoder.push(typeof raw === 'string' ? Buffer.from(raw) : raw);
     } catch (error) {
       abortWithError(error instanceof Error ? error : new Error(String(error)));
       return;

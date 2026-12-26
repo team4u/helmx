@@ -2,16 +2,14 @@ import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol'
-import { hangingEventStream, type SseFrameSender } from './sse-stream.js'
+import type { SseFrameSender } from './sse-stream.js'
+import { modelRoutes, snapshotRoute } from './shell-api.js'
 import { mountDomRoot, waitForCondition, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, type FetchJsonStubHandle, type RecordedFetchCall } from './fetch-stub.js'
-import { makeConversation, makeSnapshotFrame } from './fixtures.js'
-import { isApplePlatform, SIDEBAR_COLLAPSED_STORAGE_KEY } from '../../src/shell/shortcuts-model.js'
+import { makeConversation } from './fixtures.js'
+import { isApplePlatform, SIDEBAR_COLLAPSED_STORAGE_KEY, type HelmxShortcutDetail } from '../../src/shell/shortcuts-model.js'
 import { resetStandbyDrafts } from '../../src/conversation/conversation-stores.js'
-import type { HelmxStoreValue } from '../../src/lib/types.js'
 import { clearWindowUiStateStorage } from './store.js'
-
-const encoder = new TextEncoder()
 
 export interface FetchHarnessOptions {
   authenticated?: boolean
@@ -24,6 +22,30 @@ export interface FetchHarnessOptions {
 
 export const makeShortcutConversation = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation({ id, title: `测试会话 ${id}`, createdAt: id, updatedAt: id, ...overrides })
+
+export const planCommand = (pluginId = 'ext:plan-like', id = 'toggle-mode'): PluginUiContribution[] => [{
+  pluginId, surface: 'commandPalette',
+  spec: { id, title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} },
+}]
+
+type ShortcutFilter = (detail: HelmxShortcutDetail) => boolean
+export async function withShortcutListener(
+  run: (events: HelmxShortcutDetail[]) => Promise<void> | void,
+  options: { claim?: ShortcutFilter; observe?: ShortcutFilter } = {},
+) {
+  const events: HelmxShortcutDetail[] = []
+  function listener(event: Event) {
+    const detail = (event as CustomEvent<HelmxShortcutDetail>).detail
+    if (options.claim && !options.claim(detail)) return
+    if (options.claim) event.preventDefault()
+    if (!options.observe || options.observe(detail)) events.push(detail)
+  }
+  window.addEventListener('helmx:shortcut', listener)
+  try {
+    const pending = run(events)
+    if (pending) await pending
+  } finally { window.removeEventListener('helmx:shortcut', listener) }
+}
 
 export function dispatchWindowKey(init: KeyboardEventInit & { key: string }, target: EventTarget = window): KeyboardEvent {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
@@ -53,15 +75,9 @@ export function createShortcutsAppHarness(_createRootFn: ((container: Element) =
     fetchStub = stubFetchJson([
       { match: '/api/auth/status', respond: { configured: true, authenticated } },
       { match: '/api/profiles', method: 'GET', respond: profiles },
-      { match: '/api/models', method: 'GET', respond: { models: [{ id: 'faux/model', provider: 'faux', modelId: 'model', available: true, thinkingLevels: ['off', 'high'] }], thinkingLevels: ['off', 'high'], defaultModel: 'faux/model' } },
-      { match: '/api/nodes', method: 'GET', respond: [{ id: 'local', kind: 'local', online: true }] },
-      { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(
-        hangingEventStream((send) => {
-          sendEvent = send
-          send(encoder.encode(makeSnapshotFrame({ bootId: 'shortcuts-test-boot', seq: 1, conversations, plugins: options.plugins ?? [], ui: options.ui ?? [] })))
-        }, { signal, onTeardown: () => { sendEvent = undefined } }),
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      ) },
+      ...modelRoutes.map(route => ({ ...route, method: 'GET' })),
+      snapshotRoute({ bootId: 'shortcuts-test-boot', conversations, plugins: options.plugins ?? [], ui: options.ui ?? [] },
+        send => { sendEvent = send }, () => { sendEvent = undefined }),
       { match: /^\/api\/conversations\/(\d+)\/abort$/, method: 'POST', respond: ({ url }: RecordedFetchCall) => {
         abortCalls.push(Number(/^\/api\/conversations\/(\d+)\/abort$/.exec(url)![1]))
         return { ok: true }
@@ -97,5 +113,3 @@ export function createShortcutsAppHarness(_createRootFn: ((container: Element) =
 
   return { getHost: () => mounted?.host, getSendEvent: () => sendEvent, getAbortCalls: () => abortCalls, getArtifactRequests: () => artifactRequests, installFetch, mountElement, mountApp, unmountOnly, cleanup }
 }
-
-export type ShortcutsCapturedStore = HelmxStoreValue | undefined

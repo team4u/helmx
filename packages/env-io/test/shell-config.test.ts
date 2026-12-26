@@ -126,8 +126,9 @@ describe('shell-config: Windows Git Bash detection and WSL filtering', () => {
     const dir = useTempDir(t, 'helmx-shell-probe-')
     const { execProbe } = createNodeShellProbeIo()
 
-    const noisy = await execProbe(process.execPath, ['-e', "process.stdout.write('A'.repeat(120 * 1024))"], 5_000)
+    const noisy = await execProbe(process.execPath, ['-e', "process.stdout.write('first' + 'A'.repeat(120 * 1024))"], 5_000)
     assert.deepEqual([noisy.status, noisy.stdout.length], [0, 64 * 1024])
+    assert.ok(noisy.stdout.startsWith('first'))
 
     if (isPosix) {
       const grandPidFile = path.join(dir, 'grand.pid')

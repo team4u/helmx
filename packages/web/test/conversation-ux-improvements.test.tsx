@@ -9,10 +9,9 @@ import './helpers/register-happy-dom.js'
 import { createComposerCommandRegistry } from '@helmx/plugin-client'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, createRef, type ComponentProps, type ReactElement, useRef } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
-import { actClick, actEvent, ensureHappyDom, flushMacrotask, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, flushMacrotask, flushMicrotasks, mockMatchMedia, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import {
@@ -33,9 +32,7 @@ import {
   type HumanInputItem,
 } from '../src/conversation/timeline-model.js'
 
-ensureHappyDom()
-
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountStoreRoot } = await import('./helpers/host-store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
 const { useTimelineEntryActions } = await import('../src/conversation/timeline-actions.js')
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
@@ -52,7 +49,6 @@ const { StandbyComposer } = await import('../src/conversation/agent-standby/Stan
 const { ImageLightboxModal } = await import('../src/conversation/ImageLightboxModal.js')
 const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js')
 
-const e = React.createElement
 const mountedRoots: MountedDomRoot[] = []
 const noop = () => {}
 const asyncNoop = async () => {}
@@ -65,15 +61,15 @@ function makeMountedStore(overrides: TestStoreOverrides = {}) {
   return makeTestStore({ locale: 'en', conversations: [conv], conversationDetails: { 1: { ...conv, entries: [] } }, ...overrides })
 }
 
-async function mountWithStore(node: React.ReactElement, overrides: TestStoreOverrides = {}) {
+async function mountWithStore(node: ReactElement, overrides: TestStoreOverrides = {}) {
   const store = makeMountedStore(overrides)
-  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, node))
+  const mounted = await mountStoreRoot(store, node)
   mountedRoots.push(mounted)
   await flushMicrotasks()
   return { store, ...mounted }
 }
 
-const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra: Partial<React.ComponentProps<typeof TimelineHumanMessage>> = {}) =>
+const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra: Partial<ComponentProps<typeof TimelineHumanMessage>> = {}) =>
   e(TimelineHumanMessage, { item, conversation, onRequestEdit: noop, onForkFromHere: asyncNoop, onWithdrawQueuedEdit: asyncNoop, ...extra })
 
 /** 历史消息的「更多」菜单（Radix 浮层挂 document.body）；按中英文标签任一匹配菜单项。 */
@@ -105,7 +101,7 @@ describe('WebUI conversation UX improvements', () => {
       })
       let triggerFork: ((entryId: number) => Promise<void>) | undefined
       function Harness() { triggerFork = useTimelineEntryActions(conv, noop).forkFromHere; return e('div', null, 'harness') }
-      const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Harness)))
+      const m = await mountStoreRoot(store, e(Harness))
       mountedRoots.push(m)
       await flushMicrotasks()
       await act(async () => { await triggerFork?.(1) })
@@ -206,16 +202,16 @@ describe('WebUI conversation UX improvements', () => {
     let mockH = 500
     Object.defineProperties(body0, { clientHeight: { configurable: true, get: () => 200 }, scrollHeight: { configurable: true, get: () => mockH }, scrollTop: { configurable: true, get: () => mockTop, set: (v: number) => { mockTop = v } } })
     mockH = 700
-    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\nmore streaming tokens', true)))
+    await m.rerender(thinkingUi('initial reasoning\nmore streaming tokens', true))
     await flushMicrotasks()
     assert.equal(mockTop, 700)
     mockTop = 100
     await act(async () => { body0.dispatchEvent(new Event('scroll')); await flushMicrotasks() })
     mockH = 900
-    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\neven more tokens', true)))
+    await m.rerender(thinkingUi('initial reasoning\neven more tokens', true))
     await flushMicrotasks()
     assert.equal(mockTop, 100)
-    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\neven more tokens', false)))
+    await m.rerender(thinkingUi('initial reasoning\neven more tokens', false))
     await flushMicrotasks()
     assert.match(body0.textContent ?? '', /even more tokens/)
     await actClick(document.querySelector('.helmx-timeline-detail button[aria-label="Close"]'))
@@ -296,7 +292,7 @@ describe('WebUI conversation UX improvements', () => {
     const profile: Profile = { id: 'assistant', name: 'Assistant' }
     function Shell() {
       const wiring = useComposerShellWiring({
-        textareaRef: React.useRef<HTMLTextAreaElement>(null), text: '', readLiveDraft: () => '', setDraftState: noop,
+        textareaRef: useRef<HTMLTextAreaElement>(null), text: '', readLiveDraft: () => '', setDraftState: noop,
         ariaLabel: 'Message', placeholder: 'Ask', conversation: undefined, profile, skillScope: undefined,
         slashPluginCommands: [], runPluginCommand: noop, runPluginCommandDirect: noop,
         resetKey: 1, references: [], stageReference: noop, stageReferences: noop, removeReference: noop, acceptArtifact: noop,
@@ -318,7 +314,7 @@ describe('WebUI conversation UX improvements', () => {
         envError: null, anchoredConversation: undefined, slashPluginCommands: [],
         commands: { commandRegistry: createComposerCommandRegistry(), runningCommand: null, runPluginCommand: noop, runPluginCommandDirect: noop },
         draftActions: { addFiles: noop, applyStarter: noop, applySlashTemplate: noop },
-        textareaRef: React.createRef<HTMLTextAreaElement | null>(), onSend: noop,
+        textareaRef: createRef<HTMLTextAreaElement | null>(), onSend: noop,
       }),
     ), { profiles: [profile], models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }] })
 
@@ -395,7 +391,7 @@ describe('WebUI conversation UX improvements', () => {
         mkItem('h-ref-only', 202, '', { references: [docRef, staticRef] }),
         mkItem('h-external', 203, '[Docs](https://example.com/docs)\n\nCheck online'),
       ]
-      const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e('div', { 'data-helmx-panel': 'split' }, ...items.map((item) => humanRow(item, conv, { onRequestEdit: (t) => editReqs.push(t) })))))
+      const m = await mountStoreRoot(store, e('div', { 'data-helmx-panel': 'split' }, ...items.map((item) => humanRow(item, conv, { onRequestEdit: (t) => editReqs.push(t) }))))
       mountedRoots.push(m)
       await flushMicrotasks()
 

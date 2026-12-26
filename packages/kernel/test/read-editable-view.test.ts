@@ -29,7 +29,7 @@ import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { SecretStash, ensureDataDir } from '../src/services/index.js'
 import { cleanupDir, makeTempDir } from './helpers.js'
-import { makeMockToolApi, makeRecordingFileEnv, makeTestToolDeps } from './helpers/runtime-fixture.js'
+import { makeMockToolApi, makePlatformFabric, makeRecordingFileEnv, makeTestToolDeps } from './helpers/tool-fixture.js'
 
 const REV = 'a'.repeat(64)
 const textOf = (res: { output?: unknown }): string => ((res.output as Array<{ text?: string }>)?.[0]?.text ?? '')
@@ -518,19 +518,7 @@ function makeRemote(files: Map<string, Uint8Array>, opts: { platform?: string; o
     }),
     openBinaryReader: async (path: string) => { calls.push(`openBinaryReader:${path}`); throw new Error('the default read path must not be reached') },
   }
-  const online = opts.online ?? true
-  const fabric = {
-    hubPlatform: () => process.platform,
-    envFor: () => env as never,
-    envForTarget: () => env as never,
-    isOnline: () => online,
-    waitForOnline: () => Promise.resolve(online),
-    getNodeHubUrl: () => undefined,
-    nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : opts.platform),
-    openTunnel: () => { throw new Error('unused') },
-    inspectPathUsage: () => { throw new Error('unused') },
-    evictConversation: () => undefined,
-  } as never as ExecutionTargetPort
+  const fabric = makePlatformFabric({ env, online: opts.online, platform: opts.platform })
   return { calls, fabric }
 }
 

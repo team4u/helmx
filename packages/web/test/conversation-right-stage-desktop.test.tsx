@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { trackObjectUrls } from './helpers/preview.js'
 import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
@@ -158,10 +159,7 @@ describe('conversation-right-stage-desktop', () => {
   })
 
   test('端到端集成：桌面文件/产物 PreviewSurface、预览槽复用与双击固定、active 保活及窄屏弹窗/深链回退', async () => {
-    const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL
-    let urlSeq = 0
-    URL.createObjectURL = (() => `blob:e2e-preview-${++urlSeq}`) as typeof URL.createObjectURL
-    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
+    const urls = trackObjectUrls('e2e-preview')
 
     const fileFetches = new Map<string, number>()
     let secondFileBody = '# Second File v1\n\n[First](first.ts#L3)\n\n[Report](artifact:art-e2e-1)'
@@ -308,14 +306,11 @@ describe('conversation-right-stage-desktop', () => {
       await waitForCondition(() => q('[role="dialog"].preview-modal .code-line[data-line="2"]')?.getAttribute('data-highlighted') === 'true')
       await navHash('#/c/1?modal=artifact&conv=1&id=art-e2e-1')
       await waitForCondition(() => (q('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes('Artifact Report'))
-    } finally { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke }
+    } finally { urls.restore() }
   })
 
   test('Mod+G 大纲只对激活面板生效：右舞台 Markdown 预览与主会话各管各的，无大纲面板不回退也不劫持按键', async () => {
-    const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL
-    let urlSeq = 0
-    URL.createObjectURL = (() => `blob:e2e-outline-${++urlSeq}`) as typeof URL.createObjectURL
-    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
+    const urls = trackObjectUrls('e2e-outline')
     // Primary conversation carries assistant headings (live outline) and links to two Markdown files:
     // one with headings (outline in PreviewShell) and one without (no outline to claim).
     const conv1Detail = {
@@ -410,7 +405,7 @@ describe('conversation-right-stage-desktop', () => {
       assert.deepEqual([outlineOpenIn(primaryPane()), outlineOpenIn(rightPane())], [false, false])
     } finally {
       window.removeEventListener('helmx:shortcut', listener)
-      URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke
+      urls.restore()
     }
   })
 

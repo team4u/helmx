@@ -12,7 +12,7 @@ const CHECK_RESULT = {
 const UPGRADE_OK = { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true, pid: 4321 }
 
 test('nodes upgrade: --check, execute, human/json outcomes, 502 unconfirmed, --current, validation, nodes list version, retry-upgrade', async (t) => {
-  const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { ok, json, fail, humanError, rejectLocal, lastHit } = await openMockHubCli(t, {
     'GET /api/nodes/gpu-box/upgrade/check': () => ({ body: CHECK_RESULT }),
     'GET /api/nodes/gpu-box/upgrade/check?registryUrl=https%3A%2F%2Fregistry.npmjs.org': () => ({ body: CHECK_RESULT }),
     'GET /api/nodes/bad-check/upgrade/check': () => ({ body: { currentVersion: 'x' } }),
@@ -52,17 +52,13 @@ test('nodes upgrade: --check, execute, human/json outcomes, 502 unconfirmed, --c
   assertMatches((await ok(['nodes', 'upgrade', 'gpu-box'])).out, [/upgraded:/, /0\.1\.0/, /0\.2\.0/, /4321/])
   assert.match((await ok(['nodes', 'upgrade', 'n-noop'])).out, /does not need an upgrade/)
 
-  const failHuman = await run(['nodes', 'upgrade', 'n-fail'])
-  assert.equal(failHuman.code, 1)
-  assert.match(failHuman.err, /did not complete/)
+  const failHuman = await humanError(['nodes', 'upgrade', 'n-fail'], /did not complete/)
   assert.doesNotMatch(failHuman.out, /upgraded:|does not need an upgrade/)
 
   const { res: failJsonRes } = await fail(['nodes', 'upgrade', 'n-fail'], 'node_upgrade_failed', { match: /did not complete/ })
   assert.equal(failJsonRes.out.trim(), '')
 
-  const unconf = await run(['nodes', 'upgrade', 'n-unconf'])
-  assert.equal(unconf.code, 1)
-  assert.match(unconf.err, /unconfirmed/)
+  const unconf = await humanError(['nodes', 'upgrade', 'n-unconf'], /unconfirmed/)
   assert.doesNotMatch(unconf.out, /upgraded:|does not need an upgrade/)
 
   // --current
@@ -70,30 +66,20 @@ test('nodes upgrade: --check, execute, human/json outcomes, 502 unconfirmed, --c
   assert.equal(lastHit()?.path, '/api/nodes/env-node/upgrade')
 
   // Mutual exclusions & local validation (zero Hub hits)
-  const hitsBefore = hub.hits.length
-  for (const [argv, pattern, extraEnv] of [
+  await rejectLocal([
     [['nodes', 'upgrade', 'gpu-box', '--check', '--version', '1.0.0'], /mutually exclusive/],
     [['nodes', 'upgrade', 'gpu-box', '--check', '--force'], /mutually exclusive/],
     [['nodes', 'upgrade', 'gpu-box', '--current'], /mutually exclusive/, { HELMX_NODE_ID: 'env-node' }],
     [['nodes', 'upgrade', '--current'], /HELMX_NODE_ID/],
     [['nodes', 'upgrade', 'gpu-box', '--target'], /unknown option|--target/],
     [['nodes', 'upgrade'], /missing node target|nodeId/],
-  ] as Array<[string[], RegExp, Record<string, string>?]>) {
-    const r = await run(argv, extraEnv ? { extraEnv } : undefined)
-    assert.equal(r.code, 1, argv.join(' '))
-    assert.match(r.err, pattern)
-  }
-  assert.equal(hub.hits.length, hitsBefore)
+  ])
 
-  const badCheck = await run(['nodes', 'upgrade', 'bad-check', '--check'])
-  assert.equal(badCheck.code, 1)
-  assert.match(badCheck.err, /invalid_response|field/)
+  await humanError(['nodes', 'upgrade', 'bad-check', '--check'], /invalid_response|field/)
 
   // nodes list version column + retry-upgrade
   assertMatches((await ok(['nodes', 'list'])).out, [/version/, /0\.1\.0/, /0\.2\.0/])
   assertMatches((await ok(['nodes', 'retry-upgrade', 'mac-1'])).out, [/Node mac-1 auto-upgrade retry: upgrading \(target 0\.8\.0\)/, /upgrading from 0\.7\.0 to 0\.8\.0/])
   assert.equal((await json<{ autoUpgrade: { status: string } }>(['nodes', 'retry-upgrade', 'mac-1'])).autoUpgrade.status, 'upgrading')
-  const retryFail = await run(['nodes', 'retry-upgrade', 'offline-1'])
-  assert.equal(retryFail.code, 1)
-  assert.match(retryFail.err, /node_offline/)
+  await humanError(['nodes', 'retry-upgrade', 'offline-1'], /node_offline/)
 })

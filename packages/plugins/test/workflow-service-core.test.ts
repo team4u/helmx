@@ -9,7 +9,7 @@ import { deferred } from '@helmx/test-kit'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import { progressOf } from '../src/workflow/runs/run-repository.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalWriter, agentJournalKey, readJournal, redactJournalEntry, redactPlainValue, type JournalWriteInput,
 } from '../src/workflow/dsl/index.js'
@@ -178,8 +178,7 @@ test('redactJournalEntry 与 redactPlainValue：逐值脱敏且递归穿透 Obje
 test('KV 轻量 RunHeader + 懒落盘 RunDetail + 跨重启读回 + prompt 截断（256/1024）', async (t) => {
   const env = makeEnv(t, async () => '结果')
   const script = `${META('slim')}return await agent("任务")`
-  const started = await env.service.run({ conversationId: 1, script, args: { payload: 'x'.repeat(200) } })
-  await env.service.wait(started.id)
+  const started = await runAndWait(env.service, { conversationId: 1, script, args: { payload: 'x'.repeat(200) } })
 
   const header = env.kv.list().items[0]!.value as unknown as Record<string, unknown>
   assert.deepEqual([header['id'], header['status'], header['phase'], header['conversationId']], [started.id, 'completed', 'settled', 1])
@@ -190,16 +189,14 @@ test('KV 轻量 RunHeader + 懒落盘 RunDetail + 跨重启读回 + prompt 截�
   const headerNodes = header['nodes'] as Array<Record<string, unknown>>
   assert.deepEqual([headerNodes.length, headerNodes[0]?.['output'], headerNodes[0]?.['outputPreview']], [1, undefined, '结果'])
 
-  const revived = new WorkflowService({
+  const revived = openTestService(t, {
     dataDir: env.dataDir, kv: env.kv,
     host: makeWorkflowServiceHost({ spawnAgent: async () => 'unused', invokeAction: async () => ({}), getConversation: () => makeParent(1, env.dataDir) }),
   })
-  t.onTestFinished(() => revived.close())
   const revSum = revived.getRun(started.id)
   assert.deepEqual([revSum.status, revSum.result, revSum.nodes?.length], ['completed', '结果', 1])
 
-  const longRun = await env.service.run({ conversationId: 4, script: `${META('trunc')}return await agent(${JSON.stringify('x'.repeat(3000))})` })
-  await env.service.wait(longRun.id)
+  const longRun = await runAndWait(env.service, { conversationId: 4, script: `${META('trunc')}return await agent(${JSON.stringify('x'.repeat(3000))})` })
   const dPrompt = env.service.getRun(longRun.id).nodes![0]!.prompt!
   const hPrompt = env.kv.get(longRun.id)!.nodes![0]!.prompt!
   assert.ok(dPrompt.length <= 1024 && dPrompt.endsWith('…'))
@@ -368,18 +365,15 @@ test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume
   const svc = new WorkflowService({ dataDir, kv, host, onTakeoverUpdated: (p) => notifications.push({ id: p.id, resumedByRunId: p.resumedByRunId }) })
   t.onTestFinished(() => svc.close().catch(() => {}))
 
-  const first = await svc.run({ conversationId: 3, script: `${META('takeover')}return await agent("任务")` }, { notifyParentOnSettle: true })
-  await svc.wait(first.id)
-  const second = await svc.run({ resumeFromRunId: first.id })
-  await svc.wait(second.id)
+  const first = await runAndWait(svc, { conversationId: 3, script: `${META('takeover')}return await agent("任务")` }, { notifyParentOnSettle: true })
+  const second = await runAndWait(svc, { resumeFromRunId: first.id })
 
   assert.equal((kv.get(first.id) as unknown as Record<string, unknown>)['resumedByRunId'], undefined)
   assert.deepEqual([kv.get(second.id)!.replayedFrom, kv.get(second.id)!.notifyParentOnSettle, svc.getRun(first.id).resumedByRunId], [first.id, true, second.id])
   assert.ok(notifications.some((n) => n.id === first.id && n.resumedByRunId === second.id))
   await assertRejectsCode(() => svc.run({ resumeFromRunId: first.id }), 'conflict')
 
-  const restarted = new WorkflowService({ dataDir, kv, host })
-  t.onTestFinished(() => restarted.close())
+  const restarted = openTestService(t, { dataDir, kv, host })
   assert.equal(restarted.getRun(first.id).resumedByRunId, second.id)
   await assertRejectsCode(() => restarted.run({ resumeFromRunId: first.id }), 'conflict')
 })
@@ -470,8 +464,7 @@ test('agent timeoutMs 边界拒绝、resumeAgent 透传 requestId、label 校验
     req.onResolved?.({ conversationId: 33 })
     return 'ok'
   })
-  const bad = await env.service.run({ conversationId: 5, script: `${META('bad-timeout')}return await agent("p", { timeoutMs: 100 })` })
-  await env.service.wait(bad.id)
+  const bad = await runAndWait(env.service, { conversationId: 5, script: `${META('bad-timeout')}return await agent("p", { timeoutMs: 100 })` })
   assert.equal(env.service.getRun(bad.id).status, 'failed')
 
   for (const label of ['   ', 123 as unknown as string]) {
@@ -548,19 +541,17 @@ test('跨重启 resumeRef 直传 conversationId、损坏 KV header 拒绝且不�
     journal: [JSON.stringify({ v: 1, seq: 0, type: 'agent', index: 0, key: agentJournalKey({ prompt }), scopePath: 'root', scopeCallIndex: 0, ok: false, attempt: 1, error: '[agent_failed] 尝试失败', execution: { conversationId: 77 } })],
   })
   const spawns: Array<{ resume?: string; agentId?: string }> = []
-  const revived = new WorkflowService({
+  const revived = openTestService(t, {
     dataDir, kv,
     host: makeWorkflowServiceHost({ spawnAgent: async (r) => { spawns.push({ resume: r.resume, agentId: r.agentId }); return 'retry-ok' }, getConversation: (id) => makeParent(id, dataDir) }),
   })
-  t.onTestFinished(() => revived.close())
-  const s1 = await revived.run({ resumeFromRunId: 'wf_seedfail0001' })
-  await revived.wait(s1.id)
+  const s1 = await runAndWait(revived, { resumeFromRunId: 'wf_seedfail0001' })
   assert.deepEqual([revived.getRun(s1.id).status, spawns.length, spawns[0]!.resume], ['completed', 1, '77'])
   assert.ok(spawns[0]!.agentId!.includes(':'))
 
   // 2) 损坏 KV header -> workflow_record_corrupt，不改状态不中止
   const kvBad = createMemoryKvStore<RunHeader>()
-  const envBad = makeEnv(t, async () => 'unused', undefined, kvBad)
+  const envBad = makeEnv(t, async () => 'unused', undefined, { kv: kvBad })
   seedRun(envBad.dataDir, kvBad, { runId: 'wf_idxcrash001', conversationId: 21, status: 'running', kind: 'subagent', notifyParentOnSettle: true, childConversationIds: [88] })
   kvBad.set('wf_corrupt_row', { bad: true } as unknown as RunHeader)
   await assertRejectsCode(() => envBad.service.prepareRecovery(), 'workflow_record_corrupt')
@@ -569,7 +560,7 @@ test('跨重启 resumeRef 直传 conversationId、损坏 KV header 拒绝且不�
 
   // 3) 并发 resume flush 窗口内 409
   const gate = makeGatedSnapshotKv()
-  const envConc = makeEnv(t, async () => 'conc-resume-result', undefined, gate.kv)
+  const envConc = makeEnv(t, async () => 'conc-resume-result', undefined, { kv: gate.kv })
   seedRun(envConc.dataDir, gate.kv, { runId: 'wf_conc0000001', conversationId: 25, status: 'failed', error: '[agent_failed] 失败', script: `${META('conc')}return 7` })
   const first = envConc.service.run({ resumeFromRunId: 'wf_conc0000001' })
   try {
@@ -588,7 +579,7 @@ test('跨重启 resumeRef 直传 conversationId、损坏 KV header 拒绝且不�
 test('run 注册时序（wait/abort 启动窗口）、停机屏障（service_closed）与 emitEvent 故障收口', async (t) => {
   for (const operation of ['wait', 'abort'] as const) {
     const gate = makeGatedSnapshotKv()
-    const { service } = makeEnv(t, async () => 'ok', undefined, gate.kv)
+    const { service } = makeEnv(t, async () => 'ok', undefined, { kv: gate.kv })
     try {
       const run = service.run({ conversationId: 1, script: `${META(`${operation}-gate`)}return ${operation === 'wait' ? 42 : 7}` })
       await gate.entered
@@ -629,8 +620,7 @@ test('settledAt 防漂移、suspend 不写 settledAt、停机结算排空与 std
   await done1
   assert.ok(typeof e1.kv.get(first.id)!.notifiedAt === 'number' && e1.kv.get(first.id)!.settledAt === initSettledAt)
   await new Promise((r) => setTimeout(r, 15))
-  const second = await e1.service.run({ resumeFromRunId: first.id })
-  await e1.service.wait(second.id)
+  const second = await runAndWait(e1.service, { resumeFromRunId: first.id })
   assert.deepEqual([e1.service.getRun(first.id).resumedByRunId, e1.service.getRun(first.id).settledAt], [second.id, initSettledAt])
 
   // 2) suspend 不写 settledAt，非自动恢复标 failed 写 settledAt
@@ -644,11 +634,10 @@ test('settledAt 防漂移、suspend 不写 settledAt、停机结算排空与 std
   await e2.service.suspend()
   const sh = e2.kv.get(running.id)!
   assert.deepEqual([sh.status, sh.phase, sh.settledAt], ['running', 'suspended', undefined])
-  const revived = new WorkflowService({
+  const revived = openTestService(t, {
     dataDir: e2.dataDir, kv: e2.kv, autoRecoverOnRestart: false,
     host: makeWorkflowServiceHost({ spawnAgent: async () => 'unused', invokeAction: async () => ({}), getConversation: (id) => makeParent(id, e2.dataDir) }),
   })
-  t.onTestFinished(() => revived.close())
   await revived.init()
   const rec = revived.getRun(running.id)
   assert.ok(rec.status === 'failed' && typeof rec.settledAt === 'number' && rec.settledAt >= running.createdAt && e2.kv.get(running.id)!.settledAt === rec.settledAt)
@@ -670,11 +659,10 @@ test('settledAt 防漂移、suspend 不写 settledAt、停机结算排空与 std
   // 4) stderr 脱敏
   const dir4 = createTempDir(t, 'helmx-wf-stderr-redact-')
   const stderrChunks: string[] = []
-  const svc4 = new WorkflowService({
+  const svc4 = openTestService(t, {
     dataDir: dir4, redact: (s) => s.replaceAll('SUPER_SECRET_TOKEN', '[REDACTED]'), writeStderr: (c) => stderrChunks.push(c),
     host: makeWorkflowServiceHost({ spawnAgent: async () => 'ok', invokeAction: async () => ({}), getConversation: (id) => makeParent(id, dir4), onRunSettled: async () => { throw new Error('sink failed with SUPER_SECRET_TOKEN') } }),
   })
-  t.onTestFinished(() => svc4.close())
   const s4 = await svc4.run({ conversationId: 77, script: `${META('stderr-redact')}return 1` })
   await assert.rejects(() => svc4.wait(s4.id), /SUPER_SECRET_TOKEN/)
   const combined = stderrChunks.join('')
@@ -690,7 +678,7 @@ test('DSL agent() 未显式指定 model 时由 onResolved 回填真实模型并�
   const kv = createMemoryKvStore<RunHeader>()
   const convModels = new Map([[5, 'openai/parent-default'], [101, 'anthropic/claude-sonnet-4-5']])
   let failStep2 = true, spawns = 0
-  const svc = new WorkflowService({
+  const svc = openTestService(t, {
     dataDir: dir, kv,
     host: makeWorkflowServiceHost({
       spawnAgent: async (req) => {
@@ -703,10 +691,8 @@ test('DSL agent() 未显式指定 model 时由 onResolved 回填真实模型并�
       getConversation: (id) => ({ ...makeParent(id, dir), model: convModels.get(id) ?? 'google/gemini-2.5-pro' }),
     }),
   })
-  t.onTestFinished(() => svc.close())
   const script = `${META('persist-node-model')}const a = await agent("step1", { label: "s1" })\nconst b = await agent("step2", { label: "s2", model: "tier/pro" })\nif (b === null) throw new Error("step2 failed")\nreturn [a, b]`
-  const r1 = await svc.run({ conversationId: 5, script })
-  await svc.wait(r1.id)
+  const r1 = await runAndWait(svc, { conversationId: 5, script })
   const s1 = svc.getRun(r1.id)
   assert.deepEqual([s1.status, s1.nodes?.[0]?.model, s1.nodes?.[1]?.model, spawns], ['failed', 'anthropic/claude-sonnet-4-5', 'tier/pro', 2])
 
@@ -732,8 +718,7 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
   const script = `${META('a4-1-zero-crash')}const a = await action("once", { k: 1 })\nconst b = await agent("step1")\nconst c = await agent("step2")\nif (c === null) throw new Error("step2 transient fail")\nreturn [a, b, c]`
   let svc1 = new WorkflowService({ dataDir: dir, kv, host: host1, autoRecoverOnRestart: false })
   t.onTestFinished(() => svc1.close().catch(() => {}))
-  const run1 = await svc1.run({ conversationId: 5, script })
-  await svc1.wait(run1.id)
+  const run1 = await runAndWait(svc1, { conversationId: 5, script })
   assert.deepEqual([svc1.getRun(run1.id).status, actionCalls, spawned], ['failed', 1, ['step1', 'step2']])
   await svc1.close()
 
@@ -744,13 +729,12 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
     async flush() { await kv.flush(); if (run2JPath && !zeroChecked) { zeroChecked = true; assert.equal(readFileSync(run2JPath, 'utf8'), ''); crashKv = await snapshotDirAndKv(dir, crashDir, kv) } },
   }
   svc1 = new WorkflowService({ dataDir: dir, kv: snapKv, host: host1, autoRecoverOnRestart: false })
-  const run2 = await svc1.run({ resumeFromRunId: run1.id })
-  await svc1.wait(run2.id)
+  const run2 = await runAndWait(svc1, { resumeFromRunId: run1.id })
   assert.equal(zeroChecked, true)
 
   let recActions = 0
   const recSpawns: string[] = []
-  const svc2 = new WorkflowService({
+  const svc2 = openTestService(t, {
     dataDir: crashDir, kv: crashKv, autoRecoverOnRestart: true,
     host: makeWorkflowServiceHost({
       spawnAgent: async (r) => { recSpawns.push(r.prompt); return `${r.prompt}-recovered` },
@@ -758,12 +742,12 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
       listActions: () => onceAction, getConversation: (id) => makeParent(id, crashDir),
     }),
   })
-  t.onTestFinished(() => svc2.close())
   await svc2.init()
   assert.deepEqual(await svc2.wait(run2.id), ['action-1', 'step1-ok', 'step2-recovered'])
   assert.deepEqual([recActions, recSpawns], [0, ['step2']])
   const pj = readJournal((crashKv.get(run2.id) as Extract<RunHeader, { kind: 'workflow' }>).journalPath)
   assert.equal(pj.actionUncertain, false)
+  assert.equal(pj.entries[0]?.seq, 0, '祖先账本不占用新账本的本地序号')
   const coords = new Set<string>()
   for (const e of pj.entries) {
     if (e.type !== 'action' && e.type !== 'agent') continue
@@ -804,8 +788,7 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
   pauseDiv.resolve()
   await d2.wait(dr2.id)
 
-  const d3 = new WorkflowService({ dataDir: dCrashDir, kv: dCrashKv, host: makeDivHost(dCrashDir, 'recover'), autoRecoverOnRestart: true })
-  t.onTestFinished(() => d3.close())
+  const d3 = openTestService(t, { dataDir: dCrashDir, kv: dCrashKv, host: makeDivHost(dCrashDir, 'recover'), autoRecoverOnRestart: true })
   await d3.init()
   assert.deepEqual(await d3.wait(dr2.id), ['step1-same-done', 'step2-new-done', 'tail-2'])
   assert.deepEqual([tailCalls, dSpawned.filter((s) => s.startsWith('recover:'))], [2, ['recover:step2-new']])
@@ -816,7 +799,7 @@ test('repeated resume reuses large results without rewriting the ancestor ledger
   const kv = createMemoryKvStore<RunHeader>()
   let loads = 0
   let attempts = 0
-  const service = new WorkflowService({
+  const service = openTestService(t, {
     dataDir: dir, kv,
     host: makeWorkflowServiceHost({
       getConversation: (id) => makeParent(id, dir),
@@ -829,16 +812,13 @@ test('repeated resume reuses large results without rewriting the ancestor ledger
       },
     }),
   })
-  t.onTestFinished(() => service.close())
   const script = `${META('replay-budget')}
     for (let i = 0; i < 4; i++) await action('load', { i })
     return await action('finish', {})
   `
-  const first = await service.run({ script, conversationId: 1 })
-  await service.wait(first.id)
+  const first = await runAndWait(service, { script, conversationId: 1 })
   assert.equal(service.getRun(first.id).status, 'failed')
-  const second = await service.run({ resumeFromRunId: first.id })
-  await service.wait(second.id)
+  const second = await runAndWait(service, { resumeFromRunId: first.id })
   assert.equal(service.getRun(second.id).status, 'failed')
   const journal = kv.get(second.id)
   assert.ok(journal?.kind === 'workflow' && statSync(journal.journalPath).size < 4096)
@@ -853,8 +833,7 @@ test('A4-2：缺失 journal 拒绝盲重跑；幂等 action 双次重启恢复�
   const mHost = makeWorkflowServiceHost({ spawnAgent: async (r) => { if (r.prompt === 'boom') throw new Error('fail-with-journal'); return 'ok' }, invokeAction: async () => 'ok', getConversation: (id) => makeParent(id, dir) })
   let svc = new WorkflowService({ dataDir: dir, kv, host: mHost, autoRecoverOnRestart: false })
   t.onTestFinished(() => svc.close().catch(() => {}))
-  const r = await svc.run({ conversationId: 5, script: `${META('missing-j')}await agent("ok")\nconst b = await agent("boom")\nif (b === null) throw new Error("fail-with-journal")` })
-  await svc.wait(r.id)
+  const r = await runAndWait(svc, { conversationId: 5, script: `${META('missing-j')}await agent("ok")\nconst b = await agent("boom")\nif (b === null) throw new Error("fail-with-journal")` })
   const hdr = kv.get(r.id) as Extract<RunHeader, { kind: 'workflow' }>
   unlinkSync(hdr.journalPath)
   await assert.rejects(() => svc.run({ resumeFromRunId: r.id }), (e: unknown) => e instanceof HelmxError && /journal_read_failed|账本/.test(e.message))
@@ -889,8 +868,7 @@ test('A4-2：缺失 journal 拒绝盲重跑；幂等 action 双次重启恢复�
   const snap2 = await snapshotDirAndKv(d2, d3, snap1)
   p2.resolve(); await s2.wait(dRun.id); await s2.close()
 
-  const s3 = new WorkflowService({ dataDir: d3, kv: snap2, host: makeDblHost(d3, async () => 'final-agent-ok', async () => { callsAfterR2++; return 'unexpected' }), autoRecoverOnRestart: true })
-  t.onTestFinished(() => s3.close())
+  const s3 = openTestService(t, { dataDir: d3, kv: snap2, host: makeDblHost(d3, async () => 'final-agent-ok', async () => { callsAfterR2++; return 'unexpected' }), autoRecoverOnRestart: true })
   await s3.init()
   assert.deepEqual(await s3.wait(dRun.id), { res: 'idem-v2', a: 'final-agent-ok' })
   assert.equal(callsAfterR2, 0)
@@ -900,8 +878,8 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
   // A6
   const dir = createTempDir(t, 'helmx-wf-a6-')
   let sawLive = false
-  const svc = new WorkflowService({
-    dataDir: dir, kv: createMemoryKvStore(), redact: (s) => s.replaceAll('TOP_SECRET_A6', '[REDACTED]'),
+  const svc = openTestService(t, {
+    dataDir: dir, redact: (s) => s.replaceAll('TOP_SECRET_A6', '[REDACTED]'),
     host: makeWorkflowServiceHost({
       spawnAgent: async () => 'ok',
       invokeAction: async (_p, _a, inp) => { sawLive = (inp as { exactMatch?: boolean }).exactMatch === true; return 'action-ok' },
@@ -909,7 +887,6 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
       getConversation: (id) => makeParent(id, dir),
     }),
   })
-  t.onTestFinished(() => svc.close())
   const run = await svc.run({
     conversationId: 7,
     script: `${META('a6-redact')}const tok = "TOP_SECRET_A6"\nphase("阶段 TOP_SECRET_A6")\nconsole.log("日志 TOP_SECRET_A6")\nreturn await action("verify", { exactMatch: tok === ("TOP_" + "SECRET_A6") })`,
@@ -992,14 +969,13 @@ test('WorkflowService.collectRecoveryNodeIds returns only remote nodes for reatt
   seedRec('wf_reattach_local', { kind: 'workflow', conversationId: 30, nodeId: 'local' }, { script: `${META('reattach-local')}return "local-ok"` })
 
   const makeSvc = (autoRecoverOnRestart: boolean) => {
-    const s = new WorkflowService({
+    const s = openTestService(t, {
       dataDir: dir, kv, autoRecoverOnRestart, deferReconcile: true,
       host: makeWorkflowServiceHost({
         spawnAgent: async () => 'ok', invokeAction: async () => ({}),
         getConversation: (id) => { const n = convNodes.get(id); if (!n) throw new HelmxError('not_found', `conv ${id}`, 404); return { ...makeParent(id, dir), nodeId: n } },
       }),
     })
-    t.onTestFinished(() => s.close())
     return s
   }
 
@@ -1048,8 +1024,7 @@ test('超限 action 保留失败终态，拒绝重新执行已产生副作用的
     listActions: () => [{ pluginId: 'test:effects', id: 'write' }] as ReturnType<WorkflowServiceHost['listActions']>,
     invokeAction: async () => { calls++; return '中'.repeat(MAX_WORKER_MESSAGE_BYTES / 2) },
   })
-  const started = await env.service.run({ conversationId: 1, script: `${META('huge-action')}try { await action("test:effects.write", {}) } catch {}\nreturn 1` })
-  await env.service.wait(started.id)
+  const started = await runAndWait(env.service, { conversationId: 1, script: `${META('huge-action')}try { await action("test:effects.write", {}) } catch {}\nreturn 1` })
   const run = env.service.getRun(started.id)
   assert.equal(run.status, 'failed')
   assert.equal(run.errorCode, 'workflow_budget_exceeded')
@@ -1075,8 +1050,7 @@ test('恢复按创建顺序接纳，超额和超大历史显式收口并保留�
   const detailPath = runDetailPath(dir, 'wf_old_detail')
   truncateSync(detailPath, MAX_DETAIL_BYTES + 1)
   const host = makeWorkflowServiceHost({ getConversation: (id) => makeParent(id, dir) })
-  const service = new WorkflowService({ dataDir: dir, host, kv })
-  t.onTestFinished(() => service.close())
+  const service = openTestService(t, { dataDir: dir, host, kv })
   await service.prepareRecovery()
   await service.init()
   assert.deepEqual(service.listActiveRuns().map(({ id }) => id).sort(), Array.from({ length: MAX_PROCESS_RUNS }, (_, i) => `wf_seed_${i}`))

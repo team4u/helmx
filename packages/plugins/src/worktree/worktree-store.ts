@@ -388,7 +388,7 @@ export class WorktreeStore {
 
   private matchingLeases(nodeId: string, path: string): WorktreeLeaseRecord[] {
     const out: WorktreeLeaseRecord[] = []
-    for (const lease of this.listLeases().values()) {
+    for (const { value: lease } of listAllKvEntries(this.kv.leases)) {
       const leasePath = this.leasePathOf(lease, nodeId)
       if (leasePath !== undefined && this.containsPath(path, leasePath)) out.push(lease)
     }
@@ -426,17 +426,6 @@ export class WorktreeStore {
     }
   }
 
-  listLeases(): Map<string, WorktreeLeaseRecord> {
-    return new Map(listAllKvEntries(this.kv.leases).map((e) => [e.key, e.value]))
-  }
-
-  findConversationLease(worktreeId: string, conversationId: number): { token: string; lease: WorktreeLeaseRecord } | undefined {
-    for (const [token, lease] of this.listLeases()) {
-      if (lease.worktreeId === worktreeId && lease.info.conversationId === conversationId) return { token, lease }
-    }
-    return undefined
-  }
-
   private async persistNewLease(record: WorktreeLeaseRecord): Promise<string> {
     const token = randomUUID()
     this.liveLeaseTokens.add(token)
@@ -469,23 +458,24 @@ export class WorktreeStore {
 
   async acquireReattachLease(
     target: { worktreeId: string; nodeId: string; path: string },
-    match: { conversationId?: number },
-    info: AgentExecutionInfo,
-  ): Promise<string> {
-    const existing = match.conversationId !== undefined ? this.findConversationLease(target.worktreeId, match.conversationId) : undefined
-    if (existing !== undefined) {
-      this.liveLeaseTokens.add(existing.token)
-      this.kv.leases.set(existing.token, {
-        ...existing.lease,
+    info: AgentExecutionInfo & { conversationId: number },
+  ): Promise<{ token: string; previous?: WorktreeLeaseRecord }> {
+    // Keep the exact pre-claim snapshot for rollback if verification fails under the worktree lock.
+    for (const { key: token, value: previous } of listAllKvEntries(this.kv.leases)) {
+      if (previous.worktreeId !== target.worktreeId || previous.info.conversationId !== info.conversationId) continue
+      this.liveLeaseTokens.add(token)
+      this.kv.leases.set(token, {
+        ...previous,
         phase: 'running',
         nodeId: target.nodeId,
         path: target.path,
-        info: { ...existing.lease.info, ...info },
+        info: { ...previous.info, ...info },
       })
       await this.kv.leases.flush()
-      return existing.token
+      return { token, previous }
     }
-    return this.persistNewLease({ phase: 'running', nodeId: target.nodeId, path: target.path, info, worktreeId: target.worktreeId, createdAt: Date.now() })
+    const token = await this.persistNewLease({ phase: 'running', nodeId: target.nodeId, path: target.path, info, worktreeId: target.worktreeId, createdAt: Date.now() })
+    return { token }
   }
 
   async restoreLease(token: string, previous: WorktreeLeaseRecord): Promise<void> {
@@ -581,7 +571,7 @@ export class WorktreeStore {
     }
     this.ensureHydrated()
     if (this.recordsById.size === 0) return pruned
-    const leasedIds = new Set(Array.from(this.listLeases().values(), (l) => l.worktreeId))
+    const leasedIds = new Set(listAllKvEntries(this.kv.leases).map(({ value }) => value.worktreeId))
     for (const [kvKey, r] of [...this.recordsById.entries()]) {
       if (r.status === 'removed' && r.hold === undefined && !leasedIds.has(r.id) && shouldDropRecord(r)) {
         if (this.kv.worktrees.delete(kvKey)) pruned += 1

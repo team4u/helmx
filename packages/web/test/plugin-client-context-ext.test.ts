@@ -6,28 +6,21 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
 import type { ComposerController } from '@helmx/protocol'
 import { resetSessionDocSubscriptions, subscribeSessionDoc, type SessionDocKey } from '../src/lib/session-docs.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
-import { createPluginClientContext, PluginClientContext, usePluginDoc, usePluginDocState, usePluginSessionDoc, type PluginDocState } from '@helmx/plugin-client'
+import { createPluginClientContext, usePluginDoc, usePluginDocState, usePluginSessionDoc, type PluginDocState } from '@helmx/plugin-client'
 import { setStoredToken } from '../src/lib/api.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
 import { deferred, jsonResponse, makePlugin } from './helpers/fixtures.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
-import { withStoreRoot } from './helpers/host-store.js'
-import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { withPluginProbe as withProbe } from './helpers/builtin-clients.js'
 
-const e = React.createElement
 ensureHappyDom()
 afterEach(resetHappyDom)
 
-async function withProbe<T>(store: HelmxExternalStore, ctx: ReturnType<typeof createPluginClientContext>, use: () => T, fn: (res: () => T | undefined) => void | Promise<void>): Promise<void> {
-  let captured: T | undefined
-  await withStoreRoot(store, e(PluginClientContext.Provider, { value: ctx }, e(() => { captured = use(); return null })), () => fn(() => captured))
-}
 
 test('usePluginDoc / usePluginSessionDoc / usePluginDocState：跨插件寻址、无会话守卫与 error -> retry -> ready', async (t) => {
   const ensured: Array<[string, string]> = []

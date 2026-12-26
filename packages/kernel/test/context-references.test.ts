@@ -25,7 +25,8 @@ import {
 } from '../src/runtime/context-references.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers.js'
-import { submitAndWait, makeSkillFixtureDir, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeSkillFixtureDir } from './helpers/store-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { collectSettled, extractContentText, findLive } from './helpers/conv-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 

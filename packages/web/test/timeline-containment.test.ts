@@ -1,10 +1,9 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
-import { act } from 'react'
+import { act, createElement as e, useEffect } from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
+import type { ConversationLive } from '@helmx/protocol'
 import {
   containmentClassName, estimateContainmentBucket, resolveCharsPerLine, resolveContainmentClass,
   supportsTimelineContainment, timelineAnchorId,
@@ -12,16 +11,11 @@ import {
 import type { OutlineAnchor } from '../src/conversation/outline-model.js'
 import { LazyMount } from '../src/ui/LazyMount.js'
 import { buildTimelineItems, type AssistantTurn, type DividerItem, type HumanInputItem, type PluginCardItem, type ToolTrace } from '../src/conversation/timeline-model.js'
-import type { OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
-import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
+import { aEntry, buildTimeline, hEntry, makeConv, type RenderOpts } from './helpers/timeline-scroll.js'
 import { actClick, flushMacrotask, makeRect, mountDomRoot, waitForCondition, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
-import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
+import { makeUserEntry } from './helpers/fixtures.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const e = React.createElement
 
 class FakeIO {
   static instances: FakeIO[] = []
@@ -73,28 +67,16 @@ const tool = (key: string): ToolTrace => ({ key, toolName: 'bash', status: 'done
 const turn = (id: number, text: string, extra: AssistantTurn['segments'] = []): AssistantTurn =>
   ({ kind: 'assistant', key: `turn:${id}`, entryIds: [id], segments: text === '' ? extra : [{ kind: 'text', key: `text:${id}`, text }, ...extra], live: false })
 const noRelease = new Set<string>()
-const hEntry = (id: number, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
-const aEntry = (id: number, text: string) => makeAssistantEntry(text, { id })
 const hasCv = (el: Element | null | undefined) => el != null && /\btl-cv-/.test(el.className)
 
 describe('timeline-containment', () => {
   let mounted: MountedDomRoot | undefined
   afterEach(() => { mounted?.unmount(); mounted = undefined; document.body.innerHTML = '' })
 
-  async function renderTimeline(opts: {
-    conversation?: Partial<ConversationSummary>; entries: ConversationEntry[]; live?: ConversationLive
-    highlightedEntry?: { conversationId: number; entryId: number } | null; outlineScrollRequest?: OutlineScrollRequest | null; onActiveOutlineChange?: (a: OutlineAnchor | undefined) => void
-  }) {
+  async function renderTimeline(opts: RenderOpts) {
     mounted?.unmount()
-    const conv = makeConversation(10, { title: '长会话', cwd: '/tmp', model: 'faux/model', completionSeq: 2, ...opts.conversation })
-    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries: opts.entries } }, ...(opts.highlightedEntry !== undefined ? { highlightedEntry: opts.highlightedEntry } : {}) })
-    const tree = (detailEntries: ConversationEntry[]) => e(HostStoreProviders, { value: store }, e(ConversationTimeline, {
-      conversation: conv, detailEntries, onRequestEdit: () => {}, ...(opts.live ? { live: opts.live } : {}),
-      ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
-      ...(opts.onActiveOutlineChange ? { onActiveOutlineChange: opts.onActiveOutlineChange } : {}),
-    }))
-    mounted = await mountDomRoot(tree(opts.entries))
-    return { host: mounted.host, rerenderEntries: (next: ConversationEntry[]) => mounted!.rerender(tree(next)) }
+    mounted = await mountDomRoot(buildTimeline({ conv: makeConv(10, { title: '长会话' }), ...opts }))
+    return mounted
   }
 
   test('纯模型：分桶、窄屏估高、解除隔离、锚点推导与 CSS 支持', () => {
@@ -136,14 +118,14 @@ describe('timeline-containment', () => {
 
     const live: ConversationLive = { conversationId: 10, text: '流式', tools: [], updatedAt: 5, queuedInputs: [{ id: 'q1', submissionId: 1, text: '排队', mode: 'followUp', origin: 'human', createdAt: 1 }] }
     const base = [hEntry(1, '一问'), aEntry(2, '一答')]
-    const { host: hLive } = await renderTimeline({ conversation: { status: 'working' }, entries: base, live })
+    const { host: hLive } = await renderTimeline({ conv: makeConv(10, { title: '长会话', status: 'working' }), entries: base, live })
     assert.deepEqual([hasCv(hLive.querySelector('[data-entry-id="2"]')), hasCv(hLive.querySelector('[data-entry-id="queued:1"]')), hasCv(hLive.querySelector('[data-entry-id="1"]'))], [false, false, true])
 
     const scrolled: Array<{ el: HTMLElement; cls: string }> = []
     const origScroll = HTMLElement.prototype.scrollIntoView
     HTMLElement.prototype.scrollIntoView = function () { scrolled.push({ el: this, cls: this.closest('[data-entry-id]')?.className ?? '' }) }
     try {
-      const { host: hHi } = await renderTimeline({ conversation: { status: 'working' }, entries: base, live, highlightedEntry: { conversationId: 10, entryId: 1 } })
+      const { host: hHi } = await renderTimeline({ conv: makeConv(10, { title: '长会话', status: 'working' }), entries: base, live, highlightedEntry: { conversationId: 10, entryId: 1 } })
       const hiEl = hHi.querySelector<HTMLElement>('[data-entry-id="1"]')
       assert.ok(!hasCv(hiEl) && scrolled.some((s) => s.el === hiEl))
 
@@ -216,7 +198,7 @@ describe('timeline-containment', () => {
 
     await withFakeIO(FakeIO, async () => {
       let mounts = 0, unmounts = 0
-      function Probe() { React.useEffect(() => { mounts += 1; return () => { unmounts += 1 } }, []); return e('div', { className: 'lazy-child' }, 'loaded') }
+      function Probe() { useEffect(() => { mounts += 1; return () => { unmounts += 1 } }, []); return e('div', { className: 'lazy-child' }, 'loaded') }
       await withMountedRoot(e(LazyMount, { minHeight: 100, fallback: e('div', { className: 'lazy-fallback' }), children: e(Probe) }), async ({ host }) => {
         assert.ok(host.querySelector('.lazy-fallback') && !host.querySelector('.lazy-child')); assert.equal(mounts, 0)
         const io = FakeIO.instances[0]!; assert.equal(io.rootMargin, '400px 0px')

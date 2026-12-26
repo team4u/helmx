@@ -4,14 +4,14 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
-import type { ConversationDetail, ConversationSummary, PluginSummary, PreviewToolbarSlotProps, ScreenProps, ToolDiffRow } from '@helmx/protocol/browser'
-import type { HelmxLocale } from '@helmx/ui'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import type { ConversationDetail, ConversationSummary, PreviewToolbarSlotProps, ToolDiffRow } from '@helmx/protocol/browser'
+import { clickBuiltinControl as clickAndFlush, loadBuiltinExports } from './helpers/builtin-clients.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { changesConversation, changesHost, makeFileEntry, makeDiffRes, worktreePlugin, type ChangesOptions, type ChangesViews } from './helpers/changes-fixture.js'
+import { makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { WorkbenchSurfaceBody } from '../src/conversation/WorkbenchView.js'
@@ -21,17 +21,16 @@ ensureHappyDom()
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-let C: {
-  ChangesInspectorScreen: (p: Partial<ScreenProps>) => React.ReactElement
-  ChangesWorkbenchPanel: (p: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) => React.ReactElement
+const C = await loadBuiltinExports<ChangesViews & {
   SwarmWorktreeActionsSlot: (p: { worktreeId?: string; path?: string; branch?: string; nodeId?: string; parentConversationId?: number; mode?: 'member' | 'retained' | 'snapshot' }) => React.ReactElement
   PreviewFileDiffSlot: (p: PreviewToolbarSlotProps) => React.ReactElement | null
-}
+}>('builtin:changes', {
+  ChangesInspectorScreen: 'screen.tsx', ChangesWorkbenchPanel: 'workbench.tsx',
+  SwarmWorktreeActionsSlot: 'slots.tsx', PreviewFileDiffSlot: 'slots.tsx',
+})
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
-  makeConversation({ id, title: `Main session ${id}`, profileId: 'assistant', ownedBy: 'human', cwd: '/repo/main', model: 'faux/faux-1', stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000, ...overrides })
-
-const clickAndFlush = async (el: Element | null | undefined) => { await actClick(el); await flushMacrotask(0) }
+  changesConversation(id, { title: `Main session ${id}`, cwd: '/repo/main', ...overrides })
 
 const dispatchDragStart = (el: Element): Map<string, string> => {
   const dragData = new Map<string, string>()
@@ -53,32 +52,12 @@ const selectNodeText = async (el: Element) => {
   await flushMacrotask(0)
 }
 
-const makeFileEntry = (path: string, status: 'M' | 'A' | 'D' = 'M', additions = 1, deletions = 0, binary = false) =>
-  ({ path, status, additions, deletions, binary, untracked: false })
+const createChangesHarness = (options: ChangesOptions) => changesHost(options, makeConv(1))
 
-const makeDiffRes = (filePath: string, rows: Array<{ kind: 'add' | 'remove' | 'context'; oldLine?: number; newLine?: number; text: string }>, extra: Record<string, unknown> = {}) => ({
-  kind: 'diff', filePath, status: 'M', additions: 1, deletions: 1,
-  hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: '@@ -1,1 +1,1 @@', rows }],
-  ...extra,
+const pluginSummary = makePlugin({
+  id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active',
+  actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' },
 })
-
-function createChangesHarness(options: {
-  locale?: HelmxLocale; conversationId?: number; conversations?: ConversationSummary[]; plugins?: PluginSummary[]
-  onAction: (pluginId: string, actionId: string, input: Record<string, unknown>) => unknown
-}) {
-  return createBuiltinHostHarness({
-    pluginId: 'builtin:changes',
-    locale: options.locale,
-    conversationId: options.conversationId,
-    conversations: options.conversations ?? [makeConv(1)],
-    plugins: options.plugins ?? [
-      makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, version: '0.1.0', status: 'active' }),
-      makePlugin({ id: 'builtin:worktree', name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' }),
-    ],
-    onAction: options.onAction,
-  })
-}
-
 const SAMPLE_WORKSPACE_WORKING = {
   isGitRepo: true, nodeId: 'local', cwd: '/repo/main', repoRoot: '/repo/main', currentBranch: 'main',
   currentHead: 'aaaa111122223333444455556666777788889999', upstream: 'origin/main',
@@ -155,21 +134,6 @@ function makeChangesWorkbenchElement(
 }
 
 describe('changes-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces({ realHooks: true })
-    const [screenMod, wbMod, slotsMod] = await Promise.all([
-      importBuiltinClientModule('builtin:changes', 'screen.tsx'),
-      importBuiltinClientModule('builtin:changes', 'workbench.tsx'),
-      importBuiltinClientModule('builtin:changes', 'slots.tsx'),
-    ])
-    C = {
-      ChangesInspectorScreen: screenMod['ChangesInspectorScreen'] as typeof C.ChangesInspectorScreen,
-      ChangesWorkbenchPanel: wbMod['ChangesWorkbenchPanel'] as typeof C.ChangesWorkbenchPanel,
-      SwarmWorktreeActionsSlot: slotsMod['SwarmWorktreeActionsSlot'] as typeof C.SwarmWorktreeActionsSlot,
-      PreviewFileDiffSlot: slotsMod['PreviewFileDiffSlot'] as typeof C.PreviewFileDiffSlot,
-    }
-  })
-
   test('ChangesInspectorScreen：作用域严格收敛、无参数空态不盲猜、URL sp.file 窄屏导航、Commit 下拉框与换行切换', async () => {
     const convs = [makeConv(1), makeConv(2, { title: 'Other conv', cwd: '/repo/other' })]
     const emptyH = createChangesHarness({ conversations: convs, onAction: handleSampleAction })
@@ -372,8 +336,6 @@ describe('changes-client-interactions', () => {
   })
 
   test('ChangesWorkbenchPanel 只收无效筛选：已加载会话窗口内无按轮改动、提交为空时隐藏对应范围入口，生效范围与深链始终保留', async () => {
-    const pluginSummary = makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active', actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' } })
-    const worktreePlugin = makePlugin({ id: 'builtin:worktree', name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' })
     seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
     const conv1 = makeConv(1)
     const noEditDetail = {
@@ -561,7 +523,6 @@ describe('changes-client-interactions', () => {
         assert.ok(container.querySelector('[data-helmx-selection-bar="true"]') !== null)
       })
 
-      const pluginSummary = makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active', actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' } })
       const conv1 = makeConv(1, { cwd: '/tmp/non-git-dir' })
       const conv1Detail = {
         ...conv1,
@@ -611,7 +572,6 @@ describe('changes-client-interactions', () => {
       files: [makeFileEntry('packages/web/src/App.tsx', 'M', 3, 1), makeFileEntry('packages/kernel/src/index.ts', 'M', 2, 0), makeFileEntry('packages/web/src/removed.ts', 'D', 0, 1)],
     }
     const subdirConv = makeConv(1, { cwd: '/repo/main/packages/web' })
-    const pluginSummary = makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active', actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' } })
     const store = makeTestStore({ conversations: [subdirConv], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
     seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
 

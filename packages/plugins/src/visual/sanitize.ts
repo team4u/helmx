@@ -1,10 +1,10 @@
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5'
 import { presentation, safeCss } from './css.js'
-import { check, limits, VisualError, words } from './policy.js'
+import { check, limits, VisualError, words, type Format } from './policy.js'
 import { inspectDrawing, type DrawingLayout } from './layout.js'
 import { SvgReferences, svgTags } from './references.js'
 
-export type Format = 'visual' | 'svg'
+export type { Format }
 export interface CardSource { language: Format; code: string }
 export interface CleanCard {
   language: Format

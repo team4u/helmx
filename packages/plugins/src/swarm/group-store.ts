@@ -32,7 +32,7 @@ import { assertBoardBodySize, createSwarmAdmission, postAdmissionBytes } from '.
 const generateGroupId = (): string => `grp_${Date.now().toString(36)}_${randomUUID().replaceAll('-', '').slice(0, 8)}`
 
 function resolveMemberLiveSnapshot(coord: SwarmCoordinator, member: GroupMemberState): MemberLiveSnapshot {
-  const summary = coord.readMemberRuntime(member)
+  const summary = coord.readConversationOrUndefined(member.conversationId)
   if (!summary) return { liveState: 'missing' }
   return {
     liveState: summary.status, turnCount: summary.completionSeq, model: summary.model,
@@ -47,7 +47,7 @@ function collectBusyActiveMemberNames(group: CollabGroupRecord, coord: SwarmCoor
     const key = memberRuntimeKeyOf(m)
     if (m.lifecycle !== 'active' || key === excludeMemberKey) continue
     if (coord.settlingWorkers.has(key)) { busy.add(m.name); continue }
-    const s = coord.readMemberRuntime(m)
+    const s = coord.readConversationOrUndefined(m.conversationId)
     if (s && (isStatusActiveRun(s.status) || hasPendingDeliverableWakeup(m))) busy.add(m.name)
   }
   return busy

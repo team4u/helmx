@@ -1,7 +1,8 @@
 /**
  * 跨节点真实守护进程（createNodeDaemon + startHub + createHelmx）端到端集成测试。
  */
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg as tc } from '@helmx/kernel/testing'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
@@ -10,26 +11,18 @@ import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
 import { runCli } from '../../cli/src/index.js'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
-import { cleanupDir, makeTempDir, openHubHttpEnv, runTurn, waitFor, type HubHttpTestEnv } from './helpers/hub-test-env.js'
+import { cleanupDir, makeTempDir, openHubTestEnv, runTurn, waitFor } from './helpers/hub-test-env.js'
 
-const tc = (name: string, input: Record<string, unknown>) => fauxAssistantMessage([fauxToolCall(name, input as Record<string, never>)], { stopReason: 'toolUse' })
 const eventually = (check: () => Promise<boolean> | boolean, message: string) => waitFor(check, { timeoutMs: 5_000, intervalMs: 20, message })
 
-let env: {
-  root: string; hubDir: string; nodeDir: string; remoteCwd: string
-  hubEnv: HubHttpTestEnv; nodeToken: string; daemon: NodeDaemon
-  connect(): Promise<NodeDaemon>
-  cli(args: string[]): Promise<{ code: number; out: string; err: string }>
-  request(path: string, body?: unknown, signal?: AbortSignal): Promise<Response>
-  close(): Promise<void>
-}
+let env: Awaited<ReturnType<typeof openNodeTestEnv>>
 
-beforeAll(async () => {
+async function openNodeTestEnv() {
   const root = await makeTempDir('helmx-node-app-')
   const [hubDir, nodeDir, remoteCwd] = [join(root, 'hub'), join(root, 'node'), join(root, 'remote-workspace')]
   await Promise.all([mkdir(hubDir, { recursive: true }), mkdir(nodeDir, { recursive: true }), mkdir(remoteCwd, { recursive: true })])
 
-  const hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: hubDir, swallowCloseError: true })
+  const hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: hubDir, swallowCloseError: true })
   const cliEnv = { HELMX_HUB_URL: hubEnv.hubUrl, HELMX_TOKEN: hubEnv.token, HELMX_DATA_DIR: join(root, 'client') }
   const cli = async (args: string[]) => {
     let out = '', err = ''
@@ -54,17 +47,15 @@ beforeAll(async () => {
   }
   await connect()
 
-  env = {
-    root, hubDir, nodeDir, remoteCwd, hubEnv, nodeToken,
+  return {
+    hubDir, nodeDir, remoteCwd, hubEnv, nodeToken,
     get daemon() { return daemon! }, connect, cli,
-    request: (path, body, signal) => fetch(`${hubEnv.hubUrl}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { authorization: `Bearer ${hubEnv.token}`, 'content-type': 'application/json' },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal,
-    }),
+    exec: (body: unknown, signal?: AbortSignal) => hubEnv.request('POST', '/api/env/exec', body, { signal }),
     async close() { try { await daemon?.close() } finally { try { await hubEnv.close() } finally { await cleanupDir(root) } } },
   }
-})
+}
+
+beforeAll(async () => { env = await openNodeTestEnv() })
 afterAll(async () => { await env?.close() })
 
 test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行远端 gate、CLI 清理受管 worktree', async () => {
@@ -114,12 +105,12 @@ test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行�
 
 test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器入口', async () => {
   for (const body of [{ command: [] }, { command: '   ' }, { command: 'true', nodeId: '--bad' }, { command: 'true', timeoutMs: 1_800_001 }, { command: 'true', env: { 'BAD-NAME': 'v' } }]) {
-    const res = await env.request('/api/env/exec', body)
+    const res = await env.exec(body)
     assert.deepEqual([res.status, ((await res.json()) as { error: { code: string } }).error.code], [400, 'validation_error'])
   }
   assert.match(await readFile(join(env.hubDir, 'bin', 'helmx'), 'utf8'), /packages[\\/]cli[\\/]src[\\/]index\.ts/)
   assert.equal(env.hubEnv.kernel.nodes.cliBinDir, join(env.hubDir, 'bin'))
-  const res = await env.request('/api/env/exec', { nodeId: 'local', cwd: env.hubDir, conversationId: 1, command: 'helmx status --json' })
+  const res = await env.exec({ nodeId: 'local', cwd: env.hubDir, conversationId: 1, command: 'helmx status --json' })
   assert.equal(res.status, 200)
   const body = (await res.json()) as { ok: boolean; output: string }
   assert.ok(body.ok && JSON.parse(body.output).authenticated === true)
@@ -187,7 +178,7 @@ test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏及 
   await mkdir(streamDir, { recursive: true })
   const { kernel } = env.hubEnv
 
-  const liveRes = await env.request('/api/env/exec', { nodeId: 'integration-node', cwd: streamDir, stream: true, command: [process.execPath, '-e', 'process.stdout.write("progress\\n"); setTimeout(() => process.stdout.write("finished"), 5000)'] })
+  const liveRes = await env.exec({ nodeId: 'integration-node', cwd: streamDir, stream: true, command: [process.execPath, '-e', 'process.stdout.write("progress\\n"); setTimeout(() => process.stdout.write("finished"), 5000)'] })
   const reader = liveRes.body!.getReader()
   const firstChunk = new TextDecoder().decode((await reader.read()).value)
   assert.match(firstChunk, /progress/)
@@ -197,7 +188,7 @@ test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏及 
   const conv = await kernel.conversations.createConversation({ nodeId: 'integration-node', cwd: streamDir })
   const secret = 'node-secret-across-chunks-7b0139'
   kernel.stash.addRedaction(secret)
-  const redRes = await env.request('/api/env/exec', {
+  const redRes = await env.exec({
     conversationId: conv.id, stream: true,
     command: [process.execPath, '-e', `process.stdout.write(${JSON.stringify(secret.slice(0, 13))}); setTimeout(() => process.stdout.write(${JSON.stringify(secret.slice(13))}), 50)`],
   })
@@ -213,7 +204,7 @@ test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏及 
   const ac = new AbortController()
   const childProg = 'setInterval(() => require("node:fs").appendFileSync("child-heartbeat", "x"), 20)'
   const prog = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(childProg)}], { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(() => {}, 1000)`
-  const completed = env.request('/api/env/exec', { nodeId: 'integration-node', cwd: streamDir, command: [process.execPath, '-e', prog] }, ac.signal).then(() => 'completed', (e: unknown) => e)
+  const completed = env.exec({ nodeId: 'integration-node', cwd: streamDir, command: [process.execPath, '-e', prog] }, ac.signal).then(() => 'completed', (e: unknown) => e)
   const hbPath = join(streamDir, 'child-heartbeat')
   await eventually(async () => readFile(hbPath, 'utf8').then((t) => t.length >= 3, () => false), 'child started')
   ac.abort()
@@ -271,7 +262,7 @@ test('节点断线与撤销：在途命令结果 unknown、重连绝不重放、
   await mkdir(discDir, { recursive: true })
   const countPath = join(discDir, 'executions.txt')
 
-  const pending = env.request('/api/env/exec', { nodeId: 'integration-node', cwd: discDir, command: [process.execPath, '-e', 'require("node:fs").appendFileSync("executions.txt", "once\\n"); setInterval(() => {}, 1000)'] })
+  const pending = env.exec({ nodeId: 'integration-node', cwd: discDir, command: [process.execPath, '-e', 'require("node:fs").appendFileSync("executions.txt", "once\\n"); setInterval(() => {}, 1000)'] })
   await eventually(async () => readFile(countPath, 'utf8').then((t) => t === 'once\n', () => false), 'remote started')
   await env.daemon.close()
   const body = (await (await pending).json()) as { ok?: boolean }
@@ -283,7 +274,7 @@ test('节点断线与撤销：在途命令结果 unknown、重连绝不重放、
   assert.equal((await env.cli(['nodes', 'remove', 'integration-node', '--json'])).code, 0)
   await eventually(() => !env.daemon.isConnected(), 'removed node disconnects')
 
-  const offline = await env.request('/api/env/exec', { nodeId: 'integration-node', cwd: env.hubDir, command: [process.execPath, '-e', 'require("node:fs").writeFileSync("must-not-run", "bad")'] })
+  const offline = await env.exec({ nodeId: 'integration-node', cwd: env.hubDir, command: [process.execPath, '-e', 'require("node:fs").writeFileSync("must-not-run", "bad")'] })
   assert.ok(!offline.ok && /node_offline|node_not_found/.test(JSON.stringify(await offline.json())))
   await assert.rejects(readFile(join(env.hubDir, 'must-not-run')), { code: 'ENOENT' })
 })

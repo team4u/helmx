@@ -1,6 +1,6 @@
 /** `builtin:swarm` 组合层集成测试共享环境基座。 */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll } from 'vitest'
@@ -9,7 +9,7 @@ import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { actionToolResult } from '@helmx/kernel/testing'
-import { HelmxError } from '@helmx/protocol'
+import { fastInspectPathUsage } from './native-worktree-harness.js'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
@@ -17,7 +17,7 @@ import { createMentionsPlugin } from '../../src/mentions.js'
 import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc, type CollabGroupRecord } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
-import { cleanupWorktreeLikeUser, fauxToolMsg, makeFauxProvider, openMinimalRuntime, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
+import { cleanupWorktreeLikeUser, createGitTemplate, fauxToolMsg, makeFauxProvider, openMinimalRuntime, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
 
 import { makePluginSeeder } from './plugin-seeder.js'
 export { PI_AI_FAUX_URL } from './plugin-seeder.js'
@@ -62,11 +62,7 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
   const installFastLocalPathUsage = (kernel: KernelRuntime): void => {
     if (hubPlatform !== undefined || process.platform !== 'linux') return
     const origInspect = kernel.envFabric.inspectPathUsage.bind(kernel.envFabric)
-    kernel.envFabric.inspectPathUsage = async (nodeId, targetPath, signal) => {
-      if (nodeId !== 'local') return origInspect(nodeId, targetPath, signal)
-      if (signal?.aborted) throw new HelmxError('aborted', 'path usage scan cancelled', 499, { nodeId })
-      return { path: targetPath, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, unobservable: 0, diagnostics: [] }
-    }
+    kernel.envFabric.inspectPathUsage = fastInspectPathUsage(origInspect)
   }
   const common = { dataDir, cwd, execution, hubPlatform, autoStart }
   if (fullHub) {
@@ -144,8 +140,17 @@ export const groupPaths = (dataDir: string, groupId: string) => {
 export const readGroupMeta = (dataDir: string, groupId: string) =>
   JSON.parse(readFileSync(groupPaths(dataDir, groupId).metaPath, 'utf8')) as CollabGroupRecord
 
+export function mutateGroupMeta(dataDir: string, groupId: string, mutate: (meta: CollabGroupRecord) => void) {
+  const meta = readGroupMeta(dataDir, groupId)
+  mutate(meta)
+  writeFileSync(groupPaths(dataDir, groupId).metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+}
+
 export const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
   (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
+
+export const getBoardReportEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
+  (await getInputEntries(kernel, convId, limit)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report'))
 
 export const readBoardPosts = async (kernel: Pick<KernelRuntime, 'plugins'>, groupId: string, extra: Record<string, unknown> = {}): Promise<BoardPost[]> =>
   (await swarmInvoke<{ posts: BoardPost[] }>(kernel, 'board_read', { groupId, ...extra })).posts
@@ -185,6 +190,12 @@ export async function createSwarmSquad(
   return { coordId: coord.id, groupId }
 }
 
+export function swarmGitTemplate(): GitTemplate {
+  const template = createGitTemplate()
+  afterAll(() => template.cleanup())
+  return template
+}
+
 export async function openSwarmEnv(
   root: string, gitTemplate: GitTemplate, options?: { hubPlatform?: () => string | undefined; fullHub?: boolean },
 ): Promise<SwarmTestEnv> {
@@ -192,11 +203,7 @@ export async function openSwarmEnv(
   const repoDir = join(root, 'repo')
   gitTemplate.cloneTo(repoDir)
   const faux = makeFauxProvider({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
-  const app = await openSwarmRuntime({
-    dataDir, cwd: repoDir, faux,
-    ...(options?.hubPlatform !== undefined ? { hubPlatform: options.hubPlatform } : {}),
-    ...(options?.fullHub !== undefined ? { fullHub: options.fullHub } : {}),
-  })
+  const app = await openSwarmRuntime({ dataDir, cwd: repoDir, faux, ...options })
   faux.setResponses([])
   const invoke: SwarmTestEnv['invoke'] = (actionId, input = {}, conversationId, callOpts) =>
     swarmInvoke(app.kernel, actionId, input, conversationId, callOpts)

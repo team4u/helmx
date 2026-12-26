@@ -16,7 +16,7 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
     { id: 'quick-temp', label: 'Quick Temp', prompt: 'Check once', model: 'openai/gpt-4o' },
     { id: 'plain-tpl', label: 'Plain', prompt: 'No model preset' },
   ]
-  const { hub, ok, json, run, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, run, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/profiles': (body) => ({ body }),
     'GET /api/profiles/worker': () => ({ body: existing }),
     'PUT /api/profiles/worker': (body) => ({ body }),
@@ -26,8 +26,10 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
   })
 
   // create + normalization + 20-item payload
-  await json(['profiles', 'create', 'helper', '--name', 'Assistant', '--starters', '[{"label":"Daily report","prompt":"Please write today\'s daily report"}]'])
-  assert.deepEqual(lastHit()?.body, { id: 'helper', name: 'Assistant', starters: [{ label: 'Daily report', prompt: "Please write today's daily report" }] })
+  assert.deepEqual(
+    await requestBody(['profiles', 'create', 'helper', '--name', 'Assistant', '--starters', '[{"label":"Daily report","prompt":"Please write today\'s daily report"}]']),
+    { id: 'helper', name: 'Assistant', starters: [{ label: 'Daily report', prompt: "Please write today's daily report" }] },
+  )
 
   await json(['profiles', 'create', 'w', '--starters', JSON.stringify([{ label: '  Padded  ', prompt: 'Do it', model: '', thinkingLevel: '', pinToEmpty: false, autoSend: true }])])
   assert.deepEqual((lastHit()?.body as { starters: unknown[] }).starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false, autoSend: true }])
@@ -41,18 +43,14 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
   assert.equal(posted20.length, 20)
   assert.deepEqual(posted20[0], { label: 'Template 1', prompt: 'Run task 1', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' })
 
-  // update: replace, clear with [], preserve on other flag update
-  await json(['profiles', 'update', 'worker', '--starters', '[{"label":"New starter","prompt":"New prompt"}]'])
-  const put1 = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual([put1.starters, put1.runtime, put1.nodeId, put1.tags], [[{ label: 'New starter', prompt: 'New prompt' }], existing.runtime, 'gpu-box', ['worker']])
-
-  await json(['profiles', 'update', 'worker', '--starters', '[]'])
-  const putClear = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual([putClear.starters, putClear.runtime], [[], existing.runtime])
-
-  await json(['profiles', 'update', 'worker', '--name', 'New Name'])
-  const putRename = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual([putRename.starters, putRename.name], [[{ label: 'Old starter', prompt: 'Old prompt' }], 'New Name'])
+  // Replacing, clearing or retaining starters must preserve all unrelated bindings.
+  for (const [args, patch] of [
+    [['--starters', '[{"label":"New starter","prompt":"New prompt"}]'], { starters: [{ label: 'New starter', prompt: 'New prompt' }] }],
+    [['--starters', '[]'], { starters: [] }],
+    [['--name', 'New Name'], { starters: [{ label: 'Old starter', prompt: 'Old prompt' }], name: 'New Name' }],
+  ] as const) {
+    assert.deepEqual(await requestBody(['profiles', 'update', 'worker', ...args]), { ...existing, nodeId: 'gpu-box', tags: ['worker'], ...patch })
+  }
 
   // Local validation rejects invalid starters with zero Hub hits
   const hitsBeforeBad = hub.hits.length
@@ -84,8 +82,10 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
   // templates list / save / delete
   assert.deepEqual(await json(['templates', 'list']), savedTemplates)
   assertMatches((await ok(['templates', 'list'])).out, [/code-review/, /Code Review/, /\bscope\b/, /\bsession\b/, /\bnextTurn\b/])
-  await json(['templates', 'save', 'code-review', '--label', 'Code Review', '--prompt', 'Review {{目录@directory}}', '--model', 'tier/reviewer', '--thinking', 'high', '--model-scope', 'session'])
-  assert.deepEqual(lastHit()?.body, { label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' })
+  assert.deepEqual(
+    await requestBody(['templates', 'save', 'code-review', '--label', 'Code Review', '--prompt', 'Review {{目录@directory}}', '--model', 'tier/reviewer', '--thinking', 'high', '--model-scope', 'session']),
+    { label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' },
+  )
   assert.deepEqual(await json(['templates', 'delete', 'code-review']), { ok: true })
   assert.equal(lastHit()?.method, 'DELETE')
 })

@@ -9,7 +9,7 @@ import {
   scopedResumeKey, ScriptCallOptionError, validateAgentCallOptions, type WorkflowHost,
 } from '../src/workflow/dsl/index.js'
 
-import { META, makeFakeHost, makeLedger, runAudited } from './helpers/workflow-dsl-harness.js'
+import { META, makeFakeHost, recordWorkflow, runAudited } from './helpers/workflow-dsl-harness.js'
 
 const baseHost = (over: Partial<WorkflowHost>): WorkflowHost => ({ ...makeFakeHost({ agentResult: () => 'ok' }), ...over })
 
@@ -64,28 +64,23 @@ describe('workflow runtime failure handle registration & attempt replay', () => 
   })
 
   it('journals each retry attempt and replays without re-spawning', async () => {
-    const ledger = makeLedger()
     const calls: string[] = []
     const script = `${META('attempt-journal')}return await agent.withMeta("job", { label: "worker", maxAttempts: 2 })`
-    const first = await runWorkflow({
-      script,
-      host: baseHost({
-        async spawnAgent(req) { calls.push(`spawn:${req.index}`); req.onResolved?.({ conversationId: 77 }); return { ok: false, error: 'gate failed' } },
-        async resumeAgent(id, prompt, opts) { calls.push(`resume:${id}:${opts?.resumeRef ?? 'mapped'}:${prompt.includes('[attempt 1 failed]')}`); return { ok: true, text: 'fixed' } },
-      }),
-      journal: ledger,
-    })
+    const first = await recordWorkflow(script, baseHost({
+      async spawnAgent(req) { calls.push(`spawn:${req.index}`); req.onResolved?.({ conversationId: 77 }); return { ok: false, error: 'gate failed' } },
+      async resumeAgent(id, prompt, opts) { calls.push(`resume:${id}:${opts?.resumeRef ?? 'mapped'}:${prompt.includes('[attempt 1 failed]')}`); return { ok: true, text: 'fixed' } },
+    }))
     assert.equal(first.status, 'completed', first.error)
     assert.deepEqual(first.value, { ok: true, output: 'fixed', attempts: 2, execution: { conversationId: 77 } })
     assert.deepEqual(calls, ['spawn:0', 'resume:wf-agent-0:77:true'])
-    const attempts = (entries: typeof ledger.entries) => entries.map(e => {
+    const attempts = (entries: typeof first.entries) => entries.map(e => {
       assert.equal(e.type, 'agent')
       return [e.index, e.attempt, e.ok]
     })
     const expected = [[0, 1, false], [1, 2, true]]
-    assert.deepEqual(attempts(ledger.entries), expected)
+    assert.deepEqual(attempts(first.entries), expected)
 
-    const resumed = await runAudited(script, ledger.entries)
+    const resumed = await runAudited(script, first.entries)
     assert.equal(resumed.status, 'completed')
     assert.deepEqual(resumed.value, first.value)
     assert.deepEqual([resumed.spawns.length, resumed.resumes.length], [0, 0])
@@ -129,7 +124,6 @@ describe('workflow gate result & helpers', () => {
 describe('dynamic nodeId pass-through, replay key, validation & reattach', () => {
   it('forwards nodeId across agent/agent.withMeta/goal and keys replay by nodeId', async () => {
     const seen: Array<{ prompt: string; nodeId?: string; cwd?: string }> = []
-    const ledger = makeLedger()
     const script =
       `${META('dyn-node-dsl')}` +
       'const a = await agent("step1", { label: "s1", nodeId: "gpu-1", cwd: "/srv/repo" })\n' +
@@ -137,17 +131,13 @@ describe('dynamic nodeId pass-through, replay key, validation & reattach', () =>
       'const c = await goal({ objective: "step3", label: "s3", nodeId: "win-build", cwd: "C:\\\\repo", maxAttempts: 1 })\n' +
       'return { a, b, c }'
 
-    const first = await runWorkflow({
-      script,
-      host: baseHost({
-        async spawnAgent(req) {
-          seen.push({ prompt: req.prompt, nodeId: req.nodeId, cwd: req.cwd })
-          req.onResolved?.({ nodeId: req.nodeId ?? 'local', conversationId: seen.length + 10 })
-          return { ok: true, text: `ran:${req.nodeId ?? 'default'}:${req.prompt}` }
-        },
-      }),
-      journal: ledger,
-    })
+    const first = await recordWorkflow(script, baseHost({
+      async spawnAgent(req) {
+        seen.push({ prompt: req.prompt, nodeId: req.nodeId, cwd: req.cwd })
+        req.onResolved?.({ nodeId: req.nodeId ?? 'local', conversationId: seen.length + 10 })
+        return { ok: true, text: `ran:${req.nodeId ?? 'default'}:${req.prompt}` }
+      },
+    }))
     assert.equal(first.status, 'completed', first.error)
     assert.deepEqual(seen, [
       { prompt: 'step1', nodeId: 'gpu-1', cwd: '/srv/repo' },
@@ -158,10 +148,10 @@ describe('dynamic nodeId pass-through, replay key, validation & reattach', () =>
     assert.deepEqual([val.a, val.b.execution?.nodeId, val.c.execution?.nodeId], ['ran:gpu-1:step1', 'local', 'win-build'])
 
     // 相同 nodeId 重放 0 次 spawn；修改 nodeId 失配重跑
-    const same = await runAudited(script, ledger.entries)
+    const same = await runAudited(script, first.entries)
     assert.deepEqual([same.status, same.replayedCount, same.spawns.length], ['completed', 3, 0])
 
-    const diff = await runAudited(script.replace('nodeId: "gpu-1"', 'nodeId: "gpu-2"'), ledger.entries)
+    const diff = await runAudited(script.replace('nodeId: "gpu-1"', 'nodeId: "gpu-2"'), first.entries)
     assert.deepEqual([diff.status, diff.replayedCount, diff.spawns[0]?.nodeId], ['completed', 0, 'gpu-2'])
   })
 

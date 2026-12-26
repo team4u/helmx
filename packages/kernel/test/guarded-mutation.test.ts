@@ -2,21 +2,20 @@
  * Deterministic race & contract tests for kernel guarded mutations, ownership persistence/inheritance,
  * HTTP process token parity & self-mutation/self-approval guards, and cascade delete deadlock immunity.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { withRawDb } from './helpers/store-fixture.js'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { ARCHIVED_TAG, HelmxError } from '@helmx/protocol'
+import { ARCHIVED_TAG } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { pauseLookup } from './helpers/conv-fixture.js'
-import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
+import { withResource, fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 type AsyncLookupFn = (id: never, ctx: unknown) => Promise<unknown>
-
-const isErr = (code: string, status: number) => (e: unknown) => e instanceof HelmxError && e.code === code && e.status === status
 
 test('mid-await ownership flip races reject 409 with zero side effects (abort, submit, reset, compact, update, delete) + control', async (t) => {
   // 1. Guarded abort race + control group plain abort
@@ -30,7 +29,7 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
     const b1 = pauseLookup(t, k, 'conversation')
     const guarded = k.conversations.abortConversationGuarded(1, { expectedOwnership: 'helmx' })
     await b1.entered; k.ownership.markOwnership(1, 'human'); b1.release()
-    await assert.rejects(guarded, isErr('ownership_conflict', 409))
+    await assert.rejects(guarded, isHelmxError('ownership_conflict', 409))
     assert.equal(k.conversations.getConversation(1).status, 'working')
 
     // Control: plain abortConversation still aborts across same barrier
@@ -50,7 +49,7 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
   const bSub = pauseLookup(t, k, 'conversation')
   const pSub = k.conversations.submitInputGuarded(cSub.id, 'auto', { origin: 'agent' }, { expectedOwnership: 'helmx' })
   await bSub.entered; k.ownership.markOwnership(cSub.id, 'human'); bSub.release()
-  await assert.rejects(pSub, isErr('ownership_conflict', 409))
+  await assert.rejects(pSub, isHelmxError('ownership_conflict', 409))
   assert.equal(k.conversations.getConversation(cSub.id).title, '')
   assert.equal((await k.conversations.getConversationDetail(cSub.id)).entries.filter((e) => e.kind === 'helmx.input').length, 0)
   assert.equal(k.__faux.getPendingResponseCount(), 1)
@@ -63,7 +62,7 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
   const bRes = pauseLookup(t, k, 'conversation')
   const pRes = k.conversations.resetConversationGuarded(cRes.id, { handoff: 'must not land' }, { expectedOwnership: 'helmx', expectedStateSeq: seqRes })
   await bRes.entered; k.ownership.markOwnership(cRes.id, 'human'); bRes.release()
-  await assert.rejects(pRes, isErr('ownership_conflict', 409))
+  await assert.rejects(pRes, isHelmxError('ownership_conflict', 409))
   assert.equal(k.conversations.getConversation(cRes.id).stateChangeSeq, seqRes)
   assert.equal(JSON.stringify((await k.conversations.getConversationDetail(cRes.id)).entries).includes('must not land'), false)
 
@@ -77,7 +76,7 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
     const b = pauseLookup(t, k, 'conversation')
     const p = invoke(c.id, c.stateChangeSeq)
     await b.entered; k.ownership.markOwnership(c.id, 'human'); b.release()
-    await assert.rejects(p, isErr('ownership_conflict', 409), kind)
+    await assert.rejects(p, isHelmxError('ownership_conflict', 409), kind)
     verify(c.id, c.stateChangeSeq)
   }
 })
@@ -100,7 +99,7 @@ test('guarded withdraw & promote mid-await submission barrier races + success pa
   const bw = pauseLookup(t, k, 'submission')
   const pw = k.conversations.withdrawQueuedInputGuarded(w1.conv.id, { submissionId: w1.subId }, { expectedOwnership: 'helmx' })
   await bw.entered; k.ownership.markOwnership(w1.conv.id, 'human'); bw.release()
-  await assert.rejects(pw, isErr('ownership_conflict', 409))
+  await assert.rejects(pw, isHelmxError('ownership_conflict', 409))
   w1.gate.resolve(); await k.conversations.waitForIdle(w1.conv.id)
   assert.equal(await k.conversations.getLastAssistantText(w1.conv.id), 'queued done')
 
@@ -114,7 +113,7 @@ test('guarded withdraw & promote mid-await submission barrier races + success pa
   const bp = pauseLookup(t, k, 'submission')
   const pp = k.conversations.promoteQueuedInputGuarded(pr.conv.id, { submissionId: pr.subId }, { expectedOwnership: 'helmx' })
   await bp.entered; k.ownership.markOwnership(pr.conv.id, 'human'); bp.release()
-  await assert.rejects(pp, isErr('ownership_conflict', 409))
+  await assert.rejects(pp, isHelmxError('ownership_conflict', 409))
   k.ownership.markOwnership(pr.conv.id, 'helmx')
   assert.equal((await k.conversations.promoteQueuedInputGuarded(pr.conv.id, { submissionId: pr.subId }, { expectedOwnership: 'helmx' })).status, 'promoted')
   pr.gate.resolve(); await k.conversations.waitForIdle(pr.conv.id)
@@ -156,7 +155,7 @@ test('guarded rejection matrices, success paths, serial gate, untitled CAS, bulk
   ] as const) await assertRejectsCode(fn, code, status)
 
   for (const badOwner of [() => k.ownership.markOwnership(cHelmx.id, 'bot' as never), () => k.ownership.markOwnership(cHelmx.id, '' as never), () => k.ownership.markOwnership(0, 'helmx')]) {
-    assert.throws(badOwner, isErr('validation_error', 400))
+    assert.throws(badOwner, isHelmxError('validation_error', 400))
   }
   assert.equal(k.ownership.getOwnership(cHelmx.id), 'helmx')
 
@@ -236,19 +235,17 @@ test('guarded rejection matrices, success paths, serial gate, untitled CAS, bulk
 
   // 5. Ownership persists on helmx_conversations.owned_by column across restart
   const pDir = await useTempDir(t, 'helmx-owned-by-col-')
-  const rt1 = await openRuntime(pDir)
-  let cid = 0
-  try {
-    cid = (await rt1.conversations.createConversation({ title: 'col' })).id
+  const cid = await withResource(openRuntime(pDir), async (rt1) => {
+    const cid = (await rt1.conversations.createConversation({ title: 'col' })).id
     assert.equal(rt1.ownership.getOwnership(cid), 'human')
     rt1.ownership.markOwnership(cid, 'helmx')
     assert.equal(rt1.conversations.getConversation(cid).ownedBy, 'helmx')
-  } finally { await rt1.close() }
-  const db = new DatabaseSync(join(pDir, 'state.sqlite'), { readOnly: true })
-  try {
+    return cid
+  })
+  withRawDb(join(pDir, 'state.sqlite'), (db) => {
     assert.equal((db.prepare('SELECT owned_by FROM helmx_conversations WHERE id = ?').get(cid) as { owned_by: string })?.owned_by, 'helmx')
     assert.equal(db.prepare("SELECT name FROM helmx_plugin_docs WHERE name = 'conversation-ownership'").get(), undefined)
-  } finally { db.close() }
+  }, true)
   const rt2 = await openTestRuntime(t, { dir: pDir })
   assert.equal(rt2.ownership.getOwnership(cid), 'helmx')
   rt2.ownership.markOwnership(cid, 'human')
@@ -274,7 +271,7 @@ test('批量删除在变更锁内核验归档状态，先提交的恢复保留�
   assert.deepEqual(result.failures.map(f => [f.id, f.code]), [[restored.id, 'archive_state_conflict']])
   assert.deepEqual(service.getConversation(restored.id).tags, ['keep'])
   assert.equal(service.getConversation(child.id).parentConversationId, restored.id)
-  assert.throws(() => service.getConversation(cascade.id), isErr('not_found', 404))
+  assert.throws(() => service.getConversation(cascade.id), isHelmxError('not_found', 404))
 })
 
 test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval guard, and cascade delete races/deadlock immunity', async (t) => {
@@ -354,7 +351,7 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
     await b.entered
     const cSub = k.conversations.submitInput(child.id, 'late')
     b.release()
-    await Promise.all([del, assert.rejects(cSub, isErr('not_found', 404))])
+    await Promise.all([del, assert.rejects(cSub, isHelmxError('not_found', 404))])
     assert.equal(k.__faux.getPendingResponseCount(), 1)
   }
 
@@ -378,6 +375,6 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
   assert.equal(ch.ownedBy, 'helmx')
   await k.conversations.deleteConversation(par.id)
   assert.deepEqual(k.conversations.listConversations({ parentConversationId: par.id }), [])
-  assert.throws(() => k.conversations.getConversation(par.id), isErr('not_found', 404))
-  assert.throws(() => k.conversations.getConversation(ch.id), isErr('not_found', 404))
+  assert.throws(() => k.conversations.getConversation(par.id), isHelmxError('not_found', 404))
+  assert.throws(() => k.conversations.getConversation(ch.id), isHelmxError('not_found', 404))
 })

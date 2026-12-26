@@ -3,17 +3,16 @@ import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'vitest'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type ConversationSummary, type ModelTierSpec, type ModelTiersCapability } from '@helmx/protocol'
+import { HelmxError, type ModelTierSpec, type ModelTiersCapability } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
-import { FULL_THINKING_MAP, createReasoningFauxProvider, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
+import { withResource, fauxToolMsg, assertRejectsCode, createBarrier, deferred, useTempDir, waitFor } from './helpers.js'
+import { FULL_THINKING_MAP, assertConvFields, createReasoningFauxProvider, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
 import { apiCall } from './helpers/http-api.js'
 import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 installCleanModelEnv()
 
-type ExtSummary = ConversationSummary & { thinkingLevelOverride?: string }
 type RawStore = { getConv(id: number): Record<string, unknown> | undefined; upsertConv(meta: Record<string, unknown>): void }
 const rawStore = (k: KernelRuntime) => (k as unknown as { store: RawStore }).store
 
@@ -49,12 +48,6 @@ async function openFixture(t: TestContext, dir?: string) {
 async function assertSdkState(kernel: KernelRuntime, id: number, model: string, thinking: string) {
   const agent = await sdkAgent(kernel, id)
   assert.deepEqual([`${agent.model?.provider}/${agent.model?.modelId}`, agent.thinkingLevel], [model, thinking])
-}
-
-function assertConvFields(s: ConversationSummary, expected: Partial<Record<keyof ExtSummary, unknown>>) {
-  const actual: Record<string, unknown> = {}
-  for (const k of Object.keys(expected)) actual[k] = (s as unknown as Record<string, unknown>)[k]
-  assert.deepEqual(actual, expected)
 }
 
 async function withPendingAsk(kernel: KernelRuntime, convId: number, askId: string, ownerPluginId: string, fn: () => Promise<void>) {
@@ -113,24 +106,22 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     const seqBefore = convs.getConversation(conv.id).stateChangeSeq
 
     const observedTurns: Array<{ model: string; thinking: string; runtimeOverride?: boolean }> = []
-    const toolStarted = deferred<void>()
-    const releaseTool = deferred<void>()
-    t.onTestFinished(() => releaseTool.resolve())
+    const probe = createBarrier(t)
     await kernel.plugins.register(makeTestPlugin('test:observer-and-tool', (ctx) => {
       ctx.hook.onBeforeTurn((p) => { observedTurns.push({ model: p.conversation.model, thinking: p.conversation.thinkingLevel, runtimeOverride: p.conversation.runtimeModelOverride }); return { action: 'continue' } })
       ctx.tool({
         name: 'slow_probe', description: 'Waits for test gate', inputSchema: { type: 'object', additionalProperties: false },
-        async execute() { toolStarted.resolve(); await releaseTool.promise; return { content: [{ type: 'text', text: 'probe-ok' }] } },
+        async execute() { await probe.wait(); return { content: [{ type: 'text', text: 'probe-ok' }] } },
       })
     }))
 
     core.setResponses([fauxToolMsg('slow_probe', {}), fauxAssistantMessage('turn-1-answer'), fauxAssistantMessage('turn-2-baseline-answer')])
     assert.equal((await apiCall(kernel, 'POST', `/api/conversations/${conv.id}/input`, { text: 'run with deep tier once', model: 'tier/deep' })).status, 202)
-    await toolStarted.promise
+    await probe.entered
     assertConvFields(convs.getConversation(conv.id), { model: 'faux/alt', thinkingLevel: 'max', runtimeModelOverride: true })
 
     await convs.submitInput(conv.id, 'follow up on baseline', { whenBusy: 'followUp' })
-    releaseTool.resolve()
+    probe.release()
     await convs.waitForIdle(conv.id)
     await waitFor(() => convs.getConversation(conv.id).status === 'done' && convs.getConversation(conv.id).runtimeModelOverride === undefined)
 
@@ -247,8 +238,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal((await convs.withdrawQueuedInput(id, { submissionId: steer.submissionId })).input?.text, 'pending steer')
     await assertRejectsCode(() => convs.submitInput(id, 'retry', { ...preset, modelScope: 'session' }), 'conversation_busy', 409)
     assert.equal((await convs.withdrawQueuedInput(id, { submissionId: follow.submissionId })).input?.text, 'pending follow-up')
-    const upserts = recordUpserts(kernel, id)
-    t.onTestFinished(upserts.stop)
+    const upserts = recordUpserts(kernel, id, t)
     await submitAndWait(convs, id, 'new draft', preset)
     const firstWorking = upserts.frames.find((frame) => frame.status === 'working')
     assert.deepEqual([firstWorking?.model, firstWorking?.thinkingLevel], ['faux/alt', 'max'])
@@ -258,13 +248,12 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
 
   it('cold restart re-aligns idle conversations whose transient SDK override was not persisted', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-restart-')
-    const k1 = await openRuntime(dir, { model: 'faux/base', models: buildFauxCatalog().models as never })
-    let convId = 0
-    try {
+    const convId = await withResource(openRuntime(dir, { model: 'faux/base', models: buildFauxCatalog().models as never }), async (k1) => {
       await k1.models.setDefaultModel('faux/base', 'low')
-      convId = (await k1.conversations.createConversation({ title: 'restart-align' })).id
+      const convId = (await k1.conversations.createConversation({ title: 'restart-align' })).id
       assertConvFields(await k1.conversations.setConversationRuntimeModel(convId, { model: 'faux/alt', thinkingLevel: 'max' }), { runtimeModelOverride: true, model: 'faux/alt' })
-    } finally { await k1.close() }
+      return convId
+    })
     const k2 = await openTestRuntime(t, { dir, model: 'faux/base', models: buildFauxCatalog().models as never })
     assertConvFields(k2.conversations.getConversation(convId), { runtimeModelOverride: undefined, model: 'faux/base', thinkingLevel: 'low' })
     await assertSdkState(k2, convId, 'faux/base', 'low')
@@ -298,8 +287,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model: 'faux/alt' })
     const inherited = await convs.createConversation({ title: 'inherited', profileId: 'tier-prof' })
     assert.equal(inherited.effectiveModelRef, undefined)
-    const upserts = recordUpserts(kernel, inherited.id)
-    t.onTestFinished(upserts.stop)
+    const upserts = recordUpserts(kernel, inherited.id, t)
 
     for (const [model, expectedRef] of [['tier/plain', 'tier/plain'], ['faux/alt', undefined]] as const) {
       await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model })
@@ -311,21 +299,19 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
 
   it('repopulates effectiveModelRef on cold restart without bumping stateChangeSeq', async (t) => {
     const dir = useTempDir(t, 'helmx-effective-ref-boot-')
-    let directId = 0, fromProfileId = 0, directSeq = 0, profileSeq = 0
-    const k1 = await openRuntime(dir, { model: 'faux/base', models: buildFauxCatalog().models as never })
-    try {
+    const { direct, fromProfile } = await withResource(openRuntime(dir, { model: 'faux/base', models: buildFauxCatalog().models as never }), async (k1) => {
       await regTiers(k1, () => ({ plain: { model: 'faux/base' } }), 'test:boot-tiers')
       await k1.services.profiles.save({ id: 'boot-prof', name: 'Boot Profile', model: 'tier/plain' })
       const direct = await k1.conversations.createConversation({ title: 'direct-plain', model: 'tier/plain' })
       const fromProfile = await k1.conversations.createConversation({ title: 'profile-plain', profileId: 'boot-prof' })
-      ;[directId, fromProfileId, directSeq, profileSeq] = [direct.id, fromProfile.id, direct.stateChangeSeq, fromProfile.stateChangeSeq]
-    } finally { await k1.close() }
+      return { direct, fromProfile }
+    })
 
     const k2 = await openTestRuntime(t, { dir, model: 'faux/base', models: buildFauxCatalog().models as never, autoResume: false })
     await regTiers(k2, () => ({ plain: { model: 'faux/base' } }), 'test:boot-tiers')
     await k2.start()
-    assertConvFields(k2.conversations.getConversation(directId), { modelOverride: 'faux/base', effectiveModelRef: undefined, stateChangeSeq: directSeq })
-    assertConvFields(k2.conversations.getConversation(fromProfileId), { effectiveModelRef: 'tier/plain', stateChangeSeq: profileSeq })
+    assertConvFields(k2.conversations.getConversation(direct.id), { modelOverride: 'faux/base', effectiveModelRef: undefined, stateChangeSeq: direct.stateChangeSeq })
+    assertConvFields(k2.conversations.getConversation(fromProfile.id), { effectiveModelRef: 'tier/plain', stateChangeSeq: fromProfile.stateChangeSeq })
   })
 
   it('tier/model alignment, runtime switches, and metadata PATCH preserve updatedAt', async (t) => {
@@ -385,26 +371,24 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
       }).provider)
     }))
     const openOpts = { useFaux: false, autoResume: false, nodeJoinGraceMs: 0, externalSkillRoots: [] as string[] }
-    let convId = 0, declaredSeq = 0, seqBeforeRestart = 0
-    const k1 = await openRuntime(dir, openOpts)
-    try {
+    const { convId, declaredSeq, seqBeforeRestart } = await withResource(openRuntime(dir, openOpts), async (k1) => {
       await regDynPlugin(k1)
       await k1.start()
       await k1.models.setDefaultModel('dyn-magpie/glm-5.4', 'medium')
       const conv = await k1.conversations.createConversation({ title: 'clamped-conv' })
-      convId = conv.id
+      const convId = conv.id
       assertConvFields(conv, { model: 'dyn-magpie/glm-5.4', thinkingLevel: 'high' })
       rawStore(k1).upsertConv({ ...rawStore(k1).getConv(convId)!, updatedAt: 2_000 })
 
-      declaredSeq = k1.conversations.getConversation(convId).stateChangeSeq
+      const declaredSeq = k1.conversations.getConversation(convId).stateChangeSeq
       let askUpserted = false
       const unsub = k1.events.subscribe((f) => { if (f.event.type === 'ask.upsert' && 'ask' in f.event && f.event.ask.conversationId === convId) askUpserted = true })
       void k1.asks.createAsk({ id: 'ask-across-provider-boot', conversationId: convId, ownerPluginId: 'test:dyn-magpie', title: 'Approve?', expectedStateSeq: declaredSeq, kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { confirm: { type: 'boolean', title: 'Confirm' } } } }).catch(() => {})
       await waitFor(() => askUpserted)
       unsub()
       rawStore(k1).upsertConv({ ...rawStore(k1).getConv(convId)!, updatedAt: 2_000 })
-      seqBeforeRestart = k1.conversations.getConversation(convId).stateChangeSeq
-    } finally { await k1.close() }
+      return { convId, declaredSeq, seqBeforeRestart: k1.conversations.getConversation(convId).stateChangeSeq }
+    })
 
     const k2 = await openTestRuntime(t, { dir, ...openOpts })
     await regDynPlugin(k2)

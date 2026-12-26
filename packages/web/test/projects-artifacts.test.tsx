@@ -1,14 +1,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
 import type { ComponentType } from 'react'
 import { beforeAll, beforeEach, test, vi } from 'vitest'
 import type { Project } from '../../plugins/src/projects/contracts.js'
 import type { ProjectArtifactPage } from '../../plugins/src/projects/artifacts.js'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:projects'
@@ -16,10 +14,8 @@ const resources = 'screen:builtin:projects/projects?projectId=alpha&tab=resource
 let Artifacts: ComponentType<{ projectId: string; compact: boolean; onNavigate?: () => void }>
 let Quick: ComponentType<{ project: Project; onNavigate?: () => void }>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
-  Artifacts = (await importCompiledPluginClient(pluginId, root, 'artifacts.tsx')).ProjectArtifacts as typeof Artifacts
-  Quick = (await importCompiledPluginClient(pluginId, root, 'resources.tsx')).ProjectQuickResources as typeof Quick
+  Artifacts = (await importBuiltinClientModule(pluginId, 'artifacts.tsx')).ProjectArtifacts as typeof Artifacts
+  Quick = (await importBuiltinClientModule(pluginId, 'resources.tsx')).ProjectQuickResources as typeof Quick
 })
 beforeEach(() => resetHappyDom())
 const labeled = (label: string) => mustQuery<HTMLButtonElement>(document.body, `button[aria-label="${label}"]`)
@@ -42,7 +38,10 @@ function setup() {
   const directory = { revision: 1, groups: [], byConversation: { 1: 'alpha' } }
   const state = { path: '/notes', fail: false }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 8, conversations: [makeConversation(8), makeConversation(1), makeConversation(9, { parentConversationId: 1 })],
-    plugins: [makePlugin({ id: note.provider })], onAction: (_, action, input) => {
+    plugins: [makePlugin({ id: note.provider })], docs: { directory },
+    nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
+    uiContributions: [{ pluginId: 'builtin:memory', surface: 'plugin.slot', spec: { id: 'p', target: `${pluginId}/memory`, client: { module: 'test', export: 'Memory' } } }],
+    onAction: (_, action, input) => {
       if (action === 'vaults') return { vaults: [{ id: 'default', nodeId: 'local', path: state.path, online: true, exists: true }] }
       if (action !== 'artifacts') throw new Error(`Unexpected action ${action}`)
       if (state.fail) throw new Error('project_membership_changed')
@@ -51,12 +50,6 @@ function setup() {
     } })
   const previews: unknown[] = []
   h.ctx.openArtifact = (id, options) => { previews.push({ id, options }) }
-  const nodes = [{ id: 'local', kind: 'local' as const, online: true }, { id: 'remote', kind: 'byom' as const, online: true }]
-  h.port.getNodes = () => nodes
-  h.port.subscribeNodes = () => () => {}
-  h.port.getPluginDocValue = key => key === `${pluginId}/directory` ? directory : undefined
-  h.port.slots.collectItems = target => target === `${pluginId}/memory`
-    ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }] : []
   return { ...h, previews, state }
 }
 

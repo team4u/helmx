@@ -3,6 +3,8 @@
  * Invariant: filename (without `.md`) is the sole title source; file content is plain Markdown.
  */
 import { HelmxError } from '@helmx/protocol'
+import { deriveFilenameTitle, FENCE_OPEN_RE, GFM_TABLE_DELIM_RE, isGfmTableRow } from './text-primitives.js'
+export { deriveFilenameTitle }
 
 export interface ParsedNoteMarkdown {
   title: string
@@ -19,18 +21,7 @@ const PREVIEW_MAX_TABLE_DATA_ROWS = 4
 const PREVIEW_MAX_CODE_LINES = 4
 const STANDALONE_BR_RE = /^<br\s*\/?\s*>$/i
 const LIST_ITEM_BR_RE = /^((?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)<br\s*\/?\s*>$/i
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/
-const GFM_TABLE_DELIM_RE = /^\s*(?:\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)+\s*\|?|\|\s*:?-{1,}:?\s*\|)\s*$/
 const FRONTMATTER_TOP_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]*\s*:/
-
-const isGfmTableRow = (line: string): boolean => {
-  const t = line.trim()
-  return t !== '' && t.includes('|') && t.replace(/\\\|/g, '').includes('|')
-}
-
-export function deriveFilenameTitle(relPath: string): string {
-  return relPath.slice(relPath.lastIndexOf('/') + 1).replace(/\.md$/i, '') || relPath
-}
 
 export function validateNoteFilenameTitle(rawTitle: string): string {
   if (typeof rawTitle !== 'string') throw new HelmxError('validation_error', 'Note title must be a string', 400)

@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
 import type {
   ActionManifest,
-  ConversationSummary,
   OmniboxSearchResponse,
   OmniboxSuggestResponse,
   PluginSummary,
@@ -20,20 +19,20 @@ import {
   ensureHappyDom,
   flushMacrotask,
   mockMatchMedia,
-  mountDomRoot,
   resetHappyDom,
   waitForCondition,
-  type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
 import { actPointerDown } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
-import { makeConversation as makeBaseConv, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
+import { makePlugin as makeBasePlugin } from './helpers/fixtures.js'
+import { makeConv } from './helpers/omnibox-context.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
 
+const { createShellRoot } = await import('./helpers/shell-root.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { readHostStyles } = await import('./helpers/host-styles.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
@@ -45,8 +44,6 @@ const { useActiveModal } = await import('../src/lib/store-context.js')
 const { formatLocationHash, parseLocationHash } = await import('../src/lib/url-hash-model.js')
 const { OMNIBOX_FRECENCY_STORAGE_KEY } = await import('../src/omnibox/frecency.js')
 
-const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeBaseConv(id, { title: `Topic ${id}`, profileId: 'coder', cwd: '/work', model: 'faux/model', completionSeq: 0, createdAt: id * 1000, updatedAt: id * 1000, ...overrides })
 const makePlugin = (id: string, name: string, enabled = true): PluginSummary =>
   makeBasePlugin({ id, name: { en: name, 'zh-CN': name }, enabled })
 const wsCompleter = (pluginId: string, actionId: string): { ui: PluginUiContribution; action: ActionManifest } => ({
@@ -63,12 +60,10 @@ const isScopeActive = (s: string) => document.querySelector(`[data-omnibox-scope
 const emptySearch = (query: string) => jsonOk({ query, messages: [], pluginItems: [] } satisfies OmniboxSearchResponse)
 
 describe('omnibox-modal', () => {
-  let mounted: MountedDomRoot | undefined
+  const { mount: mountEl, unmount } = createShellRoot()
   let restoreFetch: (() => void) | undefined
 
   const setFetch = (impl: Parameters<typeof stubFetch>[0]) => { restoreFetch?.(); restoreFetch = stubFetch(impl) }
-  const unmount = () => { mounted?.unmount(); mounted = undefined }
-  const mountEl = async (el: React.ReactElement) => { unmount(); mounted = await mountDomRoot(el); return mounted }
   const mountModal = (store: HelmxExternalStore, props: Partial<React.ComponentProps<typeof OmniboxModal>> = {}) =>
     mountEl(<HostStoreProviders value={store}><OmniboxModal onClose={() => {}} searchDebounceMs={0} {...props} /></HostStoreProviders>)
 

@@ -9,6 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndWait } from './helpers/shell-interactions.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
@@ -18,23 +19,15 @@ import type { ScreenProps } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { makePlugin } from './helpers/fixtures.js'
-import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
+import { resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import {
-  conversations, doAndSettle, host, mockViewportWidth, mountReal, navHash, originalMatchMedia,
+  doAndSettle, host, mockViewportWidth, mountDocumentApp, navHash, originalMatchMedia,
   reset, settle,
 } from './helpers/right-stage-nav-harness.js'
 
 const PLUGIN = 'ext-drafts'
-const MODULE = 'docs.tsx'
-const HASH = 'drafts-hash-1'
-const DOCS_UI = {
-  pluginId: PLUGIN, surface: 'screen',
-  spec: { id: 'docs', label: 'Drafts', client: { module: MODULE, export: 'DocsScreen' }, workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'], titleParam: 'path', itemIcon: 'file-text' } },
-}
-
 type GuardMode = 'allow' | 'veto' | 'async'
 type StoreHandle = ReturnType<typeof useHelmxStore>
 const control = {
@@ -104,6 +97,7 @@ const tabLabel = (path: string): string | undefined => q(`.helmx-tab-strip-item[
 const activeFrame = (): HTMLElement => q('.right-stage-frame[data-right-frame-visible="true"]')!
 /** Document paths whose frame instance is currently mounted (hidden frames included). */
 const mountedPaths = (): string[] => qa('[data-testid="doc-path"]').map((el) => el.textContent ?? '')
+const openPaths = () => S().rightStage.tabs.map(frame => frame.kind === 'screen' ? frame.params?.path : undefined)
 const visibleDocPath = (): string => q('[data-testid="doc-path"]', activeFrame())?.textContent ?? ''
 const draftInput = (path: string): HTMLInputElement => {
   const frame = qa<HTMLElement>('.right-stage-frame').find((f) => q('[data-testid="doc-path"]', f)?.textContent === path)
@@ -114,16 +108,15 @@ const openDoc = (path: string, opts?: { tabMode?: 'preview' | 'pinned' }) => doA
   { kind: 'screen', pluginId: PLUGIN, screenId: 'docs', params: { path } }, { split: true, ...(opts?.tabMode ? { tabMode: opts.tabMode } : {}) },
 ))
 const dialogButton = (name: string): HTMLButtonElement => getByRole<HTMLButtonElement>(getByRole(document, 'alertdialog'), 'button', { name, exact: true })
+const selectDoc = (path: string) => actClick(q(`.helmx-tab-strip-item[data-tab-key="${frameKey(path)}"] [role="tab"]`))
 const closeBtn = (path: string): HTMLButtonElement => q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey(path)}"] .helmx-tab-strip-close`)!
-async function mountDrafts(hash: string): Promise<void> {
-  seedPluginClientModule(PLUGIN, MODULE, { DocsScreen }, HASH)
-  await mountReal(hash, {
-    list: conversations, ui: [DOCS_UI],
-    plugins: [makePlugin({ id: PLUGIN, name: 'Drafts', version: '0.0.0', clientHashes: { [MODULE]: HASH } })],
-    onFetch: (url) => url.includes(`/api/plugins/${PLUGIN}/client.mjs`)
-      ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': HASH } })
-      : undefined,
-  }, { waitForRightStage: false })
+async function mountDrafts(path: string, inline = true): Promise<void> {
+  mockViewportWidth(inline)
+  await mountDocumentApp(docHash(path), {
+    pluginId: PLUGIN, screenId: 'docs', label: 'Drafts', version: '0.0.0', clientHash: 'drafts-hash-1',
+    component: DocsScreen, exportName: 'DocsScreen',
+    workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'], titleParam: 'path', itemIcon: 'file-text' },
+  })
   await waitForCondition(() => q('.helmx-shell', host!) !== null && control.store !== null && control.store.sseConnected)
 }
 
@@ -132,8 +125,7 @@ describe('right-stage-draft-guard', () => {
   afterEach(() => { reset(); resetPluginClientCache(); resetControl(); window.matchMedia = originalMatchMedia })
 
   test('document frames bind to their own params: sibling docs show independent titles/content, hidden writes never leak, evicted docs keep their title and dirty docs stay mounted', async () => {
-    mockViewportWidth(true)
-    await mountDrafts(docHash('test.md'))
+    await mountDrafts('test.md')
     await openDoc('第二篇笔记.md')
     await waitForCondition(() => tabLabel('test.md') === 'test' && tabLabel('第二篇笔记.md') === '第二篇笔记')
     assert.equal(visibleDocPath(), '第二篇笔记.md')
@@ -172,14 +164,13 @@ describe('right-stage-draft-guard', () => {
     assert.equal(draftInput('第二篇笔记.md').value, 'unsaved draft')
 
     // Re-activating an evicted document remounts it and the live title takes over again.
-    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('a7.md')}"] [role="tab"]`)!)
+    await selectDoc('a7.md')
     await waitForCondition(() => tabLabel('a7.md') === 'a7' && visibleDocPath() === 'a7.md')
     assert.equal(qa('[data-testid="doc-path"]').filter((el) => el.textContent === 'a7.md').length, 1)
   })
 
   test('primary navigation reveals an existing split draft and preserves the editor across unrelated primary tabs', async () => {
-    mockViewportWidth(true)
-    await mountDrafts(docHash('a.md'))
+    await mountDrafts('a.md')
     const input = draftInput('a.md')
     await actType(input, 'local only')
     await doAndSettle(() => S().collapseRightStage())
@@ -196,12 +187,10 @@ describe('right-stage-draft-guard', () => {
   })
 
   test('a late guard may not close a newly opened instance with the same key', async () => {
-    mockViewportWidth(true)
-    await mountDrafts(docHash('delayed.md'))
+    await mountDrafts('delayed.md')
     await actType(draftInput('delayed.md'), 'first')
     control.modes['delayed.md'] = 'async'
-    await actClick(closeBtn('delayed.md'))
-    await waitForCondition(() => control.pendingResolvers.length === 1)
+    await clickAndWait(closeBtn('delayed.md'), () => control.pendingResolvers.length === 1)
     await doAndSettle(() => S().closeRightTab(frameKey('delayed.md'), { force: true }))
     await openDoc('delayed.md')
     await actType(draftInput('delayed.md'), 'second')
@@ -210,15 +199,14 @@ describe('right-stage-draft-guard', () => {
   })
 
   test('every close path shares one guard: Alt+W / × / batch stop at the first veto, reveal the asking frame, never stack dialogs, and only close what was requested', async () => {
-    mockViewportWidth(true)
-    await mountDrafts(docHash('a.md'))
+    await mountDrafts('a.md')
     await openDoc('b.md'); await openDoc('c.md')
-    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('a.md')}"] [role="tab"]`)!)
+    await selectDoc('a.md')
     await actType(draftInput('a.md'), 'conflicting draft')
     await actType(draftInput('b.md'), 'b draft')
     await actType(draftInput('c.md'), 'c draft')
     control.modes['a.md'] = 'veto'
-    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('a.md')}"] [role="tab"]`)!)
+    await selectDoc('a.md')
     await waitForCondition(() => S().focusedPanel === 'split')
 
     // Alt+W used to close without asking: now it runs the same guard as × and keeps the tab.
@@ -226,40 +214,35 @@ describe('right-stage-draft-guard', () => {
     await waitForCondition(() => q('[role="alertdialog"]') !== null)
     assert.deepEqual([S().rightStage.tabs.length, control.guards], [3, ['a.md']])
     assert.equal(q('[data-testid="confirm-path"]')?.textContent, 'a.md')
-    await actClick(dialogButton('Keep editing'))
-    await waitForCondition(() => q('[role="alertdialog"]') === null)
+    await clickAndWait(dialogButton('Keep editing'), () => q('[role="alertdialog"]') === null)
     assert.equal(draftInput('a.md').value, 'conflicting draft')
 
-    await actClick(closeBtn('a.md'))
-    await waitForCondition(() => q('[role="alertdialog"]') !== null)
+    await clickAndWait(closeBtn('a.md'), () => q('[role="alertdialog"]') !== null)
     assert.deepEqual(control.guards, ['a.md', 'a.md'])
 
     // "Close all" from the strip menu with a clean tab active: the background veto wins attention,
     // later guards are not consulted, and exactly one confirmation is on screen.
-    await actClick(dialogButton('Keep editing'))
-    await waitForCondition(() => q('[role="alertdialog"]') === null)
-    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('b.md')}"] [role="tab"]`)!)
+    await clickAndWait(dialogButton('Keep editing'), () => q('[role="alertdialog"]') === null)
+    await selectDoc('b.md')
     await openMenuAndClick(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Close all', { exact: true })
     await waitForCondition(() => q('[role="alertdialog"]') !== null && S().rightStage.activeKey === frameKey('a.md'))
     assert.equal(qa('[role="alertdialog"]').length, 1)
     assert.deepEqual(control.guards, ['a.md', 'a.md', 'a.md'])
-    assert.deepEqual(S().rightStage.tabs.map((f) => (f as { params?: { path?: string } }).params?.path), ['a.md', 'b.md', 'c.md'])
+    assert.deepEqual(openPaths(), ['a.md', 'b.md', 'c.md'])
 
     // Discard confirms through the screen's own forced close: only the vetoed tab goes away.
-    await actClick(dialogButton('Discard changes'))
-    await waitForCondition(() => S().rightStage.tabs.length === 2)
-    assert.deepEqual(S().rightStage.tabs.map((f) => (f as { params?: { path?: string } }).params?.path), ['b.md', 'c.md'])
+    await clickAndWait(dialogButton('Discard changes'), () => S().rightStage.tabs.length === 2)
+    assert.deepEqual(openPaths(), ['b.md', 'c.md'])
 
     // Async guards: a tab opened while the guard is pending is never swept into the close.
     control.modes['b.md'] = 'async'
-    await actClick(closeBtn('b.md'))
-    await waitForCondition(() => control.pendingResolvers.length === 1)
+    await clickAndWait(closeBtn('b.md'), () => control.pendingResolvers.length === 1)
     assert.equal(S().rightStage.tabs.length, 2)
     await openDoc('d.md')
     assert.equal(S().rightStage.tabs.length, 3)
     await act(async () => { control.pendingResolvers.splice(0).forEach((resolve) => resolve()) })
     await waitForCondition(() => S().rightStage.tabs.length === 2)
-    assert.deepEqual(S().rightStage.tabs.map((f) => (f as { params?: { path?: string } }).params?.path).toSorted(), ['c.md', 'd.md'])
+    assert.deepEqual(openPaths().toSorted(), ['c.md', 'd.md'])
 
     // Repeated × on a pending guard does not start a second confirmation.
     control.modes['c.md'] = 'async'
@@ -271,8 +254,7 @@ describe('right-stage-draft-guard', () => {
   })
 
   test('background and collapsed vetoes surface a visible confirmation; ctx.closeScreen is guarded unless forced; promoting a dirty frame is blocked', async () => {
-    mockViewportWidth(true)
-    await mountDrafts(docHash('e.md'))
+    await mountDrafts('e.md')
     await openDoc('f.md')
     await actType(draftInput('e.md'), 'e draft')
     control.modes['e.md'] = 'veto'
@@ -309,22 +291,19 @@ describe('right-stage-draft-guard', () => {
   })
 
   test('phone overlay: collapse is not close — the draft DOM survives back → reopen and inline/overlay breakpoint switches, and hiding leaves no focus trap, menu or dialog behind', async () => {
-    mockViewportWidth(false)
-    await mountDrafts(docHash('m.md'))
+    await mountDrafts('m.md', false)
     await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
     const input = draftInput('m.md')
     await actType(input, 'keep this draft')
 
-    await actClick(q<HTMLButtonElement>('.right-stage-back-btn')!)
-    await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
+    await clickAndWait(q('.right-stage-back-btn'), () => q('.right-stage-overlay-dialog') === null)
     assert.deepEqual([S().rightOpen, input.isConnected, input.value], [false, true, 'keep this draft'])
     const parked = q('.right-stage-shell.is-inline[hidden]')!
     assert.ok(parked.contains(input) && parked.getAttribute('aria-hidden') === 'true')
     assert.equal(parked.contains(document.activeElement), false)
     assert.equal(qa('[role="dialog"], [role="alertdialog"]').length, 0)
 
-    await doAndSettle(() => S().expandRightStage())
-    await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
+    await doAndSettle(() => S().expandRightStage(), () => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft')
 
     // Crossing the breakpoint inline → overlay keeps the very same mounted editor.
@@ -338,18 +317,15 @@ describe('right-stage-draft-guard', () => {
     // An open menu inside the stage is dismissed when the stage collapses.
     await actPointerDown(q('.right-stage-overlay-dialog [data-testid="doc-more"]'))
     await waitForCondition(() => qa('[role="menuitem"]', document.body).length > 0)
-    await actClick(q<HTMLButtonElement>('.right-stage-back-btn')!)
-    await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
+    await clickAndWait(q('.right-stage-back-btn'), () => q('.right-stage-overlay-dialog') === null)
     assert.equal(qa('[role="menuitem"]').length, 0)
 
     // A conflict confirmation left open is cancelled safely (never auto-discarding) when the
     // browser history collapses the stage; the draft is still there when the stage reopens.
-    await doAndSettle(() => S().expandRightStage())
-    await waitForCondition(() => q('.right-stage-overlay-dialog') !== null)
+    await doAndSettle(() => S().expandRightStage(), () => q('.right-stage-overlay-dialog') !== null)
     // The compact `[N]` switcher closes through the same guard (Alt+W is desktop-only).
     control.modes['m.md'] = 'veto'
-    await actClick(q<HTMLButtonElement>('.right-stage-tab-count-btn')!)
-    await waitForCondition(() => q('.helmx-tab-switcher .helmx-tab-switcher-close') !== null)
+    await clickAndWait(q('.right-stage-tab-count-btn'), () => q('.helmx-tab-switcher .helmx-tab-switcher-close') !== null)
     await actClick(q<HTMLButtonElement>('.helmx-tab-switcher .helmx-tab-switcher-close')!)
     await waitForCondition(() => q('[role="alertdialog"]') !== null && q('.helmx-tab-switcher') === null)
     assert.deepEqual(control.guards, ['m.md'])
@@ -357,8 +333,7 @@ describe('right-stage-draft-guard', () => {
     await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
     await waitForCondition(() => q('[role="alertdialog"]') === null)
     assert.deepEqual([S().rightStage.tabs.length, input.value], [1, 'keep this draft'])
-    await doAndSettle(() => S().expandRightStage())
-    await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
+    await doAndSettle(() => S().expandRightStage(), () => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && q('[role="alertdialog"]') === null)
     await flushMacrotask(0)
   })

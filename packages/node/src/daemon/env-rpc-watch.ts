@@ -57,7 +57,7 @@ export function createWatchManager(
     }
     active.set(watchId, { cwd, close });
     const opening = Promise.resolve().then(() =>
-      lease.env.watch(targets, changed, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)),
+      lease.env.session.watch(targets, changed, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)),
     );
     try {
       const result = await opening;

@@ -4,13 +4,12 @@ import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
   memberDisplayRef, memberRuntimeKeyOf, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
-  type CollabGroupRecord, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
+  type CollabGroupRecord, type GroupMemberState,
   type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import type {
   CloseGroupInput, CreateGroupInput, GroupResult, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
 } from './action-schemas.js'
-import { computeStallWatermark } from './board-stall.js'
 import { clearMemberTaskFields } from './recovery.js'
 import {
   checkMemberWorktree, hasUnmergedWork, unmergedCount, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
@@ -79,29 +78,14 @@ export const buildWorkerCapacity = (
   return { activeWorkerCount, maxWorkersPerGroup, remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount) }
 }
 
-export const computeActiveStallWatermark = (
-  headSeq: number,
-  activeMembers: readonly GroupMemberState[],
-  readMemberRuntime: (member: GroupMemberState) => MemberRuntimeSummary | undefined,
-  override?: { memberKey: MemberRuntimeKey; completionSeq: number },
-): string =>
-  computeStallWatermark(
-    headSeq,
-    activeMembers.map((m) => ({
-      name: m.name,
-      completionSeq: override !== undefined && memberRuntimeKeyOf(m) === override.memberKey
-        ? override.completionSeq : (readMemberRuntime(m)?.completionSeq ?? 0),
-    })),
-  )
-
 export function archiveMemberDraft(
   m: GroupMemberState,
   now: number,
-  readMemberRuntime: (member: GroupMemberState) => MemberRuntimeSummary | undefined,
+  readConversationOrUndefined: SwarmCoordinator['readConversationOrUndefined'],
   options?: { clearTaskState?: boolean },
 ): void {
   if (m.lifecycle !== 'active') return
-  const summary = readMemberRuntime(m)
+  const summary = readConversationOrUndefined(m.conversationId)
   const timing = snapshotMemberTiming(summary, now)
   const archivedModel = summary?.model?.trim()
   const archivedThinkingLevel = normalizeThinkingLevel(summary?.thinkingLevel)
@@ -139,12 +123,12 @@ export function assertCoordinatorAuthority(conversationId: number | undefined, g
 }
 
 export const isWorkerBusy = (
-  coordinator: Pick<SwarmCoordinator, 'readMemberRuntime' | 'settlingWorkers' | 'groups'>,
+  coordinator: Pick<SwarmCoordinator, 'readConversationOrUndefined' | 'settlingWorkers' | 'groups'>,
   member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   status?: string,
   groupId?: string,
 ): boolean =>
-  isStatusActiveRun(status ?? coordinator.readMemberRuntime(member)?.status) ||
+  isStatusActiveRun(status ?? coordinator.readConversationOrUndefined(member.conversationId)?.status) ||
   coordinator.settlingWorkers.has(memberRuntimeKeyOf(member)) ||
   (groupId !== undefined && coordinator.groups.hasInflightWakeup(groupId, member.name))
 
@@ -256,10 +240,10 @@ export async function abortWorkerTurnWithCasRetry(
   member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   options?: { signal?: AbortSignal; skipPreDrain?: boolean },
 ): Promise<AbortAttemptResult> {
-  const { readMemberRuntime, settlingWorkers, groups, waitForWorkerSettled } = coordinator
+  const { readConversationOrUndefined, settlingWorkers, groups, waitForWorkerSettled } = coordinator
   const memberKey = memberRuntimeKeyOf(member)
-  const requireSummary = (): MemberRuntimeSummary => {
-    const s = readMemberRuntime(member)
+  const requireSummary = (): ConversationSummary => {
+    const s = readConversationOrUndefined(member.conversationId)
     if (!s) throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
     return s
   }
@@ -285,7 +269,7 @@ export async function abortWorkerTurnWithCasRetry(
       return { aborted: true, beforeCompletionSeq }
     } catch (err) {
       if (!isStateSeqConflictError(err)) throw err
-      const fresh = readMemberRuntime(member)
+      const fresh = readConversationOrUndefined(member.conversationId)
       if (!fresh) throw err
       if (!isStatusActiveRun(fresh.status)) return { aborted: false, beforeCompletionSeq }
       if (fresh.completionSeq > beforeCompletionSeq) return { aborted: false, beforeCompletionSeq, newerTurnStarted: true }
@@ -306,7 +290,7 @@ export async function abortAndWaitForWorkerSettled(
 ): Promise<{ attempt: AbortAttemptResult; settled: boolean }> {
   const attempt = await abortWorkerTurnWithCasRetry(ctx, coordinator, groupId, member, signal ? { signal } : undefined)
   if (attempt.newerTurnStarted) return { attempt, settled: false }
-  const afterSummary = coordinator.readMemberRuntime(member)
+  const afterSummary = coordinator.readConversationOrUndefined(member.conversationId)
   const minCompletionSeq = afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq ? afterSummary.completionSeq : undefined
   const busy = isWorkerBusy(coordinator, member, afterSummary?.status, groupId)
   const settled =
@@ -328,8 +312,8 @@ const busyMemberError = (freshGroup: CollabGroupRecord, m: GroupMemberState, msg
 
 async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: CollabGroupRecord, activeMembers: GroupMemberState[]): Promise<void> {
   const { ctx, coordinator } = closing
-  const { readMemberRuntime, groups, waitForWorkerSettled } = coordinator
-  const busyMembers = activeMembers.filter((m) => { const s = readMemberRuntime(m); return s !== undefined && isWorkerBusy(coordinator, m, s.status, freshGroup.id) })
+  const { readConversationOrUndefined, groups, waitForWorkerSettled } = coordinator
+  const busyMembers = activeMembers.filter((m) => { const s = readConversationOrUndefined(m.conversationId); return s !== undefined && isWorkerBusy(coordinator, m, s.status, freshGroup.id) })
   if (busyMembers.length === 0) return
   if (!closing.abortRunning) throw busyMemberError(freshGroup, busyMembers[0]!)
 
@@ -338,12 +322,12 @@ async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: Colla
   const abortOpts = { ...(closing.signal ? { signal: closing.signal } : {}), skipPreDrain: true as const }
 
   const abortIfRunning = async (m: GroupMemberState, onIdle: () => void): Promise<void> => {
-    const s = readMemberRuntime(m)
+    const s = readConversationOrUndefined(m.conversationId)
     if (!s) return
     if (!isStatusActiveRun(s.status)) { onIdle(); return }
     const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts)
     if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
-    const after = readMemberRuntime(m)
+    const after = readConversationOrUndefined(m.conversationId)
     const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
     toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
   }
@@ -366,7 +350,7 @@ async function abortOrRejectBusyMembers(closing: GroupClosing, freshGroup: Colla
   }
 
   for (const m of activeMembers) {
-    const s = readMemberRuntime(m)
+    const s = readConversationOrUndefined(m.conversationId)
     if (s && isWorkerBusy(coordinator, m, s.status, freshGroup.id)) {
       throw busyMemberError(
         freshGroup, m,
@@ -413,7 +397,7 @@ export function createGroupHandlers(
   coordinator: SwarmCoordinator,
   dispatchGuard: SwarmDispatchGuard = createSwarmDispatchGuard(),
 ) {
-  const { enqueueDispatch, groups, readConversationOrUndefined, readMemberRuntime } = coordinator
+  const { enqueueDispatch, groups, readConversationOrUndefined } = coordinator
 
   const createGroup = async (
     input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string,
@@ -502,7 +486,7 @@ export function createGroupHandlers(
           delete draft.lastReportHadActiveWorkers; delete draft.inflightReport; delete draft.reportRecovery; delete draft.peerHopsSinceCoordinator
           if (closing.summary?.trim()) draft.closeSummary = closing.summary.trim()
           if (input.acknowledgeWorkerErrors === true) draft.pendingWorkerErrorAcks = 'all'
-          for (const m of draft.members) archiveMemberDraft(m, now, readMemberRuntime)
+          for (const m of draft.members) archiveMemberDraft(m, now, readConversationOrUndefined)
         })
         for (const m of activeMembers) {
           const s = readConversationOrUndefined(m.conversationId)

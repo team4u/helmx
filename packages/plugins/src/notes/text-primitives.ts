@@ -3,6 +3,23 @@
  * Markdown link recognition outside code regions, relative href decoding/resolution,
  * and CommonMark destination/label encoding.
  */
+export const NOTES_IGNORED_DIR_NAMES: ReadonlySet<string> = new Set([
+  'node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__', '.next', 'coverage',
+])
+export const NOTES_ASSET_DIR = 'assets'
+export const RESERVED_FOLDER_SEGMENTS: ReadonlySet<string> = new Set([...NOTES_IGNORED_DIR_NAMES, NOTES_ASSET_DIR])
+
+export function deriveFilenameTitle(relPath: string): string {
+  return relPath.slice(relPath.lastIndexOf('/') + 1).replace(/\.md$/i, '') || relPath
+}
+
+export const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/
+export const GFM_TABLE_DELIM_RE = /^\s*(?:\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)+\s*\|?|\|\s*:?-{1,}:?\s*\|)\s*$/
+export const isGfmTableRow = (line: string): boolean => {
+  const t = line.trim()
+  return t !== '' && t.includes('|') && t.replace(/\\\|/g, '').includes('|')
+}
+
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 export const MARKDOWN_EXT_RE = /\.md$/i
 export const INLINE_LINK_RE = /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g

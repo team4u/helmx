@@ -13,6 +13,20 @@ import {
 
 afterEach(() => resetHappyDom())
 
+function draftForm(initial: SDK.SchemaFormValues, props: Omit<SDK.SchemaFormProps, 'values' | 'onFieldChange'>) {
+  let current = initial
+  const edits: Array<{ key: string; value: SDK.SchemaFormDraftValue | undefined }> = []
+  function Form({ disabled = false }: { disabled?: boolean }) {
+    const [values, setValues] = React.useState(initial)
+    current = values
+    return e(SDK.SchemaForm, { ...props, values, disabled, onFieldChange: (key, value) => {
+      edits.push({ key, value })
+      if (value !== undefined) setValues(prev => ({ ...prev, [key]: value }))
+    } })
+  }
+  return { Form, edits, values: () => current }
+}
+
 const ALL_KINDS_SCHEMA = {
   type: 'object', required: ['title', 'env', 'count'],
   properties: {
@@ -137,16 +151,10 @@ test('SchemaForm: SSR safe outside provider and DOM interactive with errors, dis
       return makeDirListing(opts?.path ?? '/srv/work', [{ name: 'app.toml', path: '/srv/work/app.toml', kind: 'file' }], { nodeId, home: '/srv/work' })
     },
   })
-  const edits: Array<{ key: string; value: SDK.SchemaFormDraftValue | undefined }> = []
-  function Harness({ disabled = false }: { disabled?: boolean }) {
-    const [vals, setVals] = React.useState(initialValues)
-    return withHost(port, e(SDK.SchemaForm, {
-      fields, values: vals, disabled, inline: true, browseNodeId: 'gpu-1', locale: 'zh-CN',
-      fieldErrors: { count: '“count” 为必填项' },
-      onFieldChange: (key, value) => { edits.push({ key, value }); if (value !== undefined) setVals((prev) => ({ ...prev, [key]: value })) },
-    }))
-  }
-  await withMountedRoot(e(Harness), async ({ host, rerender }) => {
+  const { Form, edits } = draftForm(initialValues, {
+    fields, inline: true, browseNodeId: 'gpu-1', locale: 'zh-CN', fieldErrors: { count: '“count” 为必填项' },
+  })
+  await withMountedRoot(withHost(port, e(Form)), async ({ host, rerender }) => {
     assert.equal(host.querySelectorAll('select:not([aria-hidden="true"])').length, 0)
     assert.ok(host.querySelectorAll('button[role="combobox"]').length >= 4)
     assert.match(host.textContent ?? '', /“count” 为必填项/)
@@ -158,7 +166,7 @@ test('SchemaForm: SSR safe outside provider and DOM interactive with errors, dis
     await actClick(browseButtons[1])
     await waitForCondition(() => listCalls.length > 0)
     assert.deepEqual(listCalls[0], { nodeId: 'gpu-1', includeFiles: true })
-    await rerender(e(Harness, { disabled: true }))
+    await rerender(withHost(port, e(Form, { disabled: true })))
     assert.deepEqual([titleInput.disabled, browseButtons[0]!.disabled], [true, true])
   })
 })
@@ -253,15 +261,8 @@ test('structured SchemaForm round-trips values and reports nested errors without
 
 test('structured SchemaForm opens invalid groups and edits a dictionary and date with shared controls', async () => {
   const { fields } = SDK.extractSchemaFormFields(STRUCTURED_SCHEMA)
-  let current: SDK.SchemaFormValues = {}
-  function Harness() {
-    const [values, setValues] = React.useState<SDK.SchemaFormValues>({})
-    current = values
-    return e(SDK.SchemaForm, { fields, values, locale: 'en', fieldErrors: { '/window/start': 'Select a start date' }, onFieldChange: (key, value) => {
-      if (value !== undefined) setValues((prev) => ({ ...prev, [key]: value }))
-    } })
-  }
-  await withMountedRoot(e(Harness), async ({ host }) => {
+  const draft = draftForm({}, { fields, locale: 'en', fieldErrors: { '/window/start': 'Select a start date' } })
+  await withMountedRoot(e(draft.Form), async ({ host }) => {
     const date = mustQuery<HTMLInputElement>(host, 'input[aria-label="Start date"]')
     assert.equal(date.type, 'date')
     await actType(date, '2026-03-01')
@@ -270,8 +271,29 @@ test('structured SchemaForm opens invalid groups and edits a dictionary and date
     await actClick([...env.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add')!)
     await actType(mustQuery<HTMLInputElement>(env, 'input[aria-label="Key 1"]'), 'LOG_LEVEL')
     await actType(mustQuery<HTMLInputElement>(env, 'input[aria-label="Value"]'), 'debug')
-    const partial = SDK.validateAndBuildSchemaFormPayload(fields, current, 'en', { partial: true, touched: { window: true, env: true } })
+    const partial = SDK.validateAndBuildSchemaFormPayload(fields, draft.values(), 'en', { partial: true, touched: { window: true, env: true } })
     assert.deepEqual(partial, { ok: true, payload: { window: { start: '2026-03-01' }, env: { LOG_LEVEL: 'debug' } } })
+  })
+})
+
+test('partial payload keeps explicit falsy values and marks only the duplicate dictionary row invalid', async () => {
+  const { fields } = SDK.extractSchemaFormFields({ type: 'object', properties: {
+    env: STRUCTURED_SCHEMA.properties.env, enabled: { type: 'boolean' }, choice: { enum: [1, 0] },
+  } })
+  const payload = { env: { 'A/B': '' }, enabled: false, choice: 0 }
+  const initial = SDK.hydrateSchemaFormValuesFromJson(fields, JSON.stringify(payload))
+  assert.ok(initial.ok)
+  const { values, touched } = initial
+  const env = values.env
+  assert.ok(env && typeof env === 'object' && 'kind' in env && env.kind === 'dictionary')
+  env.rows.push({ id: 7, name: 'A/B', value: 'duplicate' })
+  const result = SDK.validateAndBuildSchemaFormPayload(fields, values, 'en', { touched, partial: true })
+  assert.ok(!result.ok)
+  assert.deepEqual(result.partialPayload, payload)
+  assert.deepEqual(result.fieldErrors, { '/env/1': 'Enter a unique, valid key' })
+  await withMountedRoot(e(SDK.SchemaForm, { fields, values, touched, onFieldChange: () => {}, locale: 'en', fieldErrors: result.fieldErrors }), ({ host }) => {
+    const keys = [...host.querySelectorAll('input[aria-label^="Key "]')]
+    assert.deepEqual(keys.map(input => input.getAttribute('aria-invalid')), [null, 'true'])
   })
 })
 
@@ -327,13 +349,10 @@ test('conditional SchemaForm preserves the inactive draft and emits only the sel
   // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
   then: { required: ['day'] }, else: { properties: { day: false } } })
   let result: ReturnType<typeof SDK.validateAndBuildSchemaFormPayload> | undefined
-  function Harness() {
-    const [values, setValues] = React.useState<SDK.SchemaFormValues>({ manual: true, day: '2026-03-02' })
-    return e(SDK.SchemaForm, { fields, values, onFieldChange: (key, value) => {
-      if (value !== undefined) setValues((prev) => ({ ...prev, [key]: value }))
-    }, onSubmit: () => { result = SDK.validateAndBuildSchemaFormPayload(fields, values) } })
-  }
-  await withMountedRoot(e(Harness), async ({ host }) => {
+  const draft = draftForm({ manual: true, day: '2026-03-02' }, {
+    fields, onSubmit: () => { result = SDK.validateAndBuildSchemaFormPayload(fields, draft.values()) },
+  })
+  await withMountedRoot(e(draft.Form), async ({ host }) => {
     const toggle = mustQuery<HTMLButtonElement>(host, '[role="switch"][aria-label="Manual"]')
     assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="Run date"]').value, '2026-03-02')
     await actClick(toggle)

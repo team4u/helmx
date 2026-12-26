@@ -3,6 +3,7 @@
  * submitInput opts.meta & redaction, managed process tokens, snapshot/public plugin docs,
  * detail pagination, waitForInput, durable/transient live frames, and lastEntryId lifecycle.
  */
+import { throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -14,7 +15,7 @@ import { buildToolEnv } from '../src/runtime/tools.js'
 import { fauxToolMsg, assertRejectsCode, sleep, useTempDir, waitFor } from './helpers.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
-import { makeTestPlugin, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 import { collectSettled, recordUpserts } from './helpers/conv-fixture.js'
 
 describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => {
@@ -167,8 +168,7 @@ describe('conversation.entry, transient live frames & lastEntryId lifecycle', ()
   it('ConversationSummary.lastEntryId tracks latest visible entry across create, turn, rewind, compact, reset, and restart', async (t) => {
     const dir = useTempDir(t, 'helmx-last-entry-e2e-')
     const k = await openTestRuntime(t, { dir })
-    const recorded = recordUpserts(k)
-    t.onTestFinished(recorded.stop)
+    const recorded = recordUpserts(k, undefined, t)
 
     const created = await k.conversations.createConversation({ title: 'lastEntryId e2e' })
     assert.equal(created.lastEntryId, 0)

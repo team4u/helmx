@@ -6,7 +6,7 @@
  */
 import { resolvePublicPresets } from './public-presets.js'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
+import { omitUndefined, pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
@@ -64,6 +64,7 @@ import {
   assertAbsoluteWindowsPathInput,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
+  cloneLaunchConfig,
   deletePresetFromDoc,
   filterTerminalsByScope,
   injectModelFlagArgs,
@@ -166,14 +167,14 @@ export interface TerminalManagerOptions extends TerminalActorTiming {
   onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 }
 
-interface ActiveWaitRecord { waitId: string; terminalId: string; nodeId: string }
+interface ActiveWaitRecord { terminalId: string; nodeId: string }
 interface SendResult { id: string; accepted: boolean; deduplicated: boolean; generation: number }
 interface CreatePreflightReady {
   kind: 'ready'; nodeId: string; cwd: string; preset: TerminalPreset
   scopeVerdict: ScopeCreateResolution | undefined
   memoizedCanonicalize: ((nodeId: string, targetPath: string) => Promise<string>) | undefined
-  validatedCmd: { command?: string; args?: string[] }
-  selectedModel: string | undefined; mergedEnv: Record<string, string> | undefined; explicitTitle: string | undefined
+  launch: TerminalLaunchConfig
+  selectedModel: string | undefined; explicitTitle: string | undefined
 }
 type SessionIdentity = Pick<TerminalSession, 'id' | 'ownerId' | 'tmuxSessionName' | 'nodeId'>
 type TerminalBackend = Pick<OnlineBackend, 'adapter' | 'runtimeContext'>
@@ -186,8 +187,7 @@ function toWindowsCapabilities(r: WindowsProbeResult): NodeTmuxCapabilities {
     supportsControlMode: r.available, supportsExtendedKeys: false, supportsAllowPassthrough: false,
     supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: r.available,
     installedBinaries: r.installedBinaries, probedAt: r.probedAt,
-    ...(r.errorCode !== undefined ? { errorCode: r.errorCode } : {}),
-    ...(r.errorMessage !== undefined ? { errorMessage: r.errorMessage } : {}),
+    ...pickDefinedFields(r, 'errorCode', 'errorMessage'),
   }
 }
 
@@ -407,7 +407,7 @@ export class TerminalManager {
       if (openCount + this.#provisioning >= MAX_TERMINALS) throw new HelmxError('validation_error', `Maximum of ${MAX_TERMINALS} active terminals reached`, 400)
       this.#provisioning += 1
       try {
-        const { nodeId, validatedCmd, mergedEnv } = preflight
+        const { nodeId, launch } = preflight
         const backend = await this.#requireOnlineTerminalNode(nodeId, true)
         const { sessionCwd, spawnCwd } = await this.#resolveCreateCwd(preflight, input.cwd, backend.runtimeContext)
         this.#assertProbeEpochFresh(nodeId, backend.probeEpoch, 'session creation')
@@ -415,7 +415,6 @@ export class TerminalManager {
         const ownerId = assertValidOwnerId(this.ownerId)
         const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
         const session = { id, nodeId, ownerId, tmuxSessionName }
-        const launch = { ...validatedCmd, env: mergedEnv }
         await this.#launchSession(session, backend, spawnCwd, launch, input)
         try {
           await this.#stampSessionOptions(session, backend)
@@ -490,7 +489,8 @@ export class TerminalManager {
     }
     const mergedEnv = validateEnvMap({ ...(preset.env ?? {}), ...(input.env ?? {}) })
     const explicitTitle = input.title !== undefined ? validateTerminalTitle(input.title) : undefined
-    return { kind: 'ready', nodeId, cwd, preset, scopeVerdict, memoizedCanonicalize, validatedCmd, selectedModel, mergedEnv, explicitTitle }
+    const launch = mergedEnv && Object.keys(mergedEnv).length ? { ...validatedCmd, env: mergedEnv } : validatedCmd
+    return { kind: 'ready', nodeId, cwd, preset, scopeVerdict, memoizedCanonicalize, launch, selectedModel, explicitTitle }
   }
 
   async #canonicalizeUnrestrictedWindowsCwd(nodeId: string, rawCwd: string, canonicalize: (n: string, p: string) => Promise<string>): Promise<string> {
@@ -546,12 +546,7 @@ export class TerminalManager {
     backend: TerminalBackend,
   ): Promise<TerminalSession> {
     const { id, ownerId, tmuxSessionName, sessionCwd, requestId, conversationId } = meta
-    const { nodeId, preset, explicitTitle, selectedModel, validatedCmd, mergedEnv } = preflight
-    const launch: TerminalLaunchConfig = {
-      ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
-      ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
-      ...(mergedEnv && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
-    }
+    const { nodeId, preset, explicitTitle, selectedModel, launch } = preflight
     let committed!: TerminalSession
     await this.#mutateSessions(
       (current) => {
@@ -585,18 +580,13 @@ export class TerminalManager {
     const launch = this.#getLaunch().sessions[src.id]
     const rt = this.#actors.get(src.id)?.getDetailedRuntime()
     const conversationId = conversationIdOverride ?? src.conversationId
-    return this.create({
-      nodeId: src.nodeId, cwd: src.cwd, presetId: src.presetId,
-      ...(src.model !== undefined ? { model: src.model } : {}),
-      ...(launch?.command !== undefined ? { command: launch.command } : {}),
-      ...(launch?.args !== undefined ? { args: [...launch.args] } : {}),
-      ...(launch?.env !== undefined ? { env: { ...launch.env } } : {}),
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.cols !== undefined ? { cols: input.cols } : rt ? { cols: rt.cols } : {}),
-      ...(input.rows !== undefined ? { rows: input.rows } : rt ? { rows: rt.rows } : {}),
-      ...(requestId ? { requestId } : {}),
-      ...(conversationId !== undefined ? { conversationId } : {}),
-    }, scope)
+    return this.create(omitUndefined({
+      nodeId: src.nodeId, cwd: src.cwd, presetId: src.presetId, model: src.model,
+      ...cloneLaunchConfig(launch), title: input.title,
+      cols: input.cols === undefined ? rt?.cols : input.cols,
+      rows: input.rows === undefined ? rt?.rows : input.rows,
+      requestId: requestId || undefined, conversationId,
+    }), scope)
   }
 
   openPreview(id: string, scope?: TerminalScopeGuardContext) {
@@ -663,10 +653,10 @@ export class TerminalManager {
     const buildRes = (status: TerminalWaitResult['status'], matchedTarget?: TerminalWaitMatchedTarget, matchedLine?: string): TerminalWaitResult => {
       const rt = actor.getDetailedRuntime()
       const tail = includeTail > 0 ? this.#redact(actor.getRingBufferCompletedText(includeTail).content) : undefined
-      return {
-        id: session.id, status, ...(matchedTarget ? { matchedTarget } : {}), ...(matchedLine !== undefined ? { matchedLine } : {}),
-        processState: rt.processState, agentSignal: rt.agentSignal, generation: actor.session.generation, ...(tail !== undefined ? { tail } : {}),
-      }
+      return omitUndefined({
+        id: session.id, status, matchedTarget, matchedLine, processState: rt.processState,
+        agentSignal: rt.agentSignal, generation: actor.session.generation, tail,
+      })
     }
     const checkMatch = (): TerminalWaitTarget | undefined => {
       const rt = actor.getDetailedRuntime()
@@ -692,7 +682,7 @@ export class TerminalManager {
     if (immediate !== undefined) return buildRes('matched', immediate)
 
     const waitId = randomUUID()
-    this.#activeWaits.set(waitId, { waitId, terminalId: session.id, nodeId: session.nodeId })
+    this.#activeWaits.set(waitId, { terminalId: session.id, nodeId: session.nodeId })
     return new Promise<TerminalWaitResult>((resolve) => {
       let settled = false, refreshInFlight = false
       const finish = (status: TerminalWaitResult['status'], matchedTarget?: TerminalWaitMatchedTarget, matchedLine?: string): void => {
@@ -1005,7 +995,7 @@ export class TerminalManager {
       const n = this.#actors.get(s.id)?.attachedClients ?? 0
       items.push({ kind: 'terminal', id: s.id, label: n > 0 ? `${s.title} (${s.nodeId}, ${n} attached client${n === 1 ? '' : 's'})` : `${s.title} (${s.nodeId})` })
     }
-    for (const w of this.#activeWaits.values()) items.push({ kind: 'terminal_wait', id: w.waitId, label: `active wait on terminal ${w.terminalId}` })
+    for (const [id, w] of this.#activeWaits) items.push({ kind: 'terminal_wait', id, label: `active wait on terminal ${w.terminalId}` })
     return items
   }
 
@@ -1185,7 +1175,7 @@ export class TerminalManager {
       if (!p.statusStrategy || p.statusStrategy === 'shell') continue
       const cands = [normalizeCommandName(p.command), normalizeCommandName(p.probeBinary), ...(!p.command && !p.probeBinary ? [normalizeCommandName(p.id)] : [])].filter(Boolean)
       if (cands.includes(norm)) {
-        return { statusStrategy: p.statusStrategy, ...(p.blockedPatterns ? { blockedPatterns: p.blockedPatterns } : {}), ...(p.workingPatterns ? { workingPatterns: p.workingPatterns } : {}) }
+        return pickDefinedFields(p, 'statusStrategy', 'blockedPatterns', 'workingPatterns')
       }
     }
     return null
@@ -1193,11 +1183,7 @@ export class TerminalManager {
 
   #syncActorPresetPolicies(): void {
     const byId = new Map(this.#effectivePresets().map((p) => [p.id, p]))
-    for (const a of this.#actors.values()) {
-      const p = byId.get(a.session.presetId)
-      if (p) a.updatePresetPolicy({ statusStrategy: p.statusStrategy ?? 'shell', blockedPatterns: p.blockedPatterns, workingPatterns: p.workingPatterns })
-      else a.refreshRuntimePresetPolicy()
-    }
+    for (const actor of this.#actors.values()) actor.updatePresetPolicy(byId.get(actor.session.presetId))
   }
 
   #runtimeOf(session: TerminalSession, nodeOnline?: boolean): TerminalDetailedRuntime {

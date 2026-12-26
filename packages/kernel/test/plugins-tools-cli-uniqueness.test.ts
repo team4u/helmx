@@ -2,12 +2,13 @@
  * PluginHost tool, CLI command & core-action tests: cli.command semantic paths, provider-safe tool names,
  * cross-plugin tool/CLI collision guards, concurrent register/enable races, and reserved core:* actions.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { assertExternalDefinition } from '@helmx/plugin-build'
 import { HelmxError, type PluginActionSpec, type PluginDefinition } from '@helmx/protocol'
 import { deferred } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 const emptySchema = { type: 'object', properties: {} } as const
 

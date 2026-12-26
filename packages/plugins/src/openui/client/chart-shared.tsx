@@ -4,65 +4,10 @@
  * so keyboard, i18n, narrow-screen and honest-empty behaviour stay identical across them.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
-import { str, type SpecRenderContext } from './primitive-context.ts'
-import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartTone } from './chart-model.ts'
-import { formatChartValue, formatGroupedNumber } from './data-format.ts'
-import { cardFormat } from './copy.ts'
-
-export const CHART_COPY = {
-  noData: { en: 'No data', 'zh-CN': '暂无数据' },
-  truncatedRows: { en: 'Showing the first {shown} of {total} rows (limit {max})', 'zh-CN': '仅显示前 {shown} 行，共 {total} 行（上限 {max}）' },
-  truncatedSeries: { en: 'Showing the first {shown} of {total} series (limit {max})', 'zh-CN': '仅显示前 {shown} 个系列，共 {total} 个（上限 {max}）' },
-  truncatedCells: { en: 'Showing the first {shown} of {total} cells (limit {max})', 'zh-CN': '仅显示前 {shown} 个单元，共 {total} 个（上限 {max}）' },
-  emptyValues: { en: '{count} empty value(s) not drawn', 'zh-CN': '{count} 个空值未绘制' },
-  duplicateCells: { en: '{count} duplicate cell(s) collapsed to the last value', 'zh-CN': '{count} 个重复单元已按最后一个值合并' },
-  invalidData: { en: 'Chart data must be an array of objects', 'zh-CN': '图表 data 必须是对象数组' },
-  invalidField: { en: 'Chart field "{field}" is required', 'zh-CN': '图表字段 "{field}" 必填' },
-  invalidSeries: { en: 'Chart requires at least one series with a field', 'zh-CN': '图表至少需要一个带 field 的系列' },
-  invalidTone: { en: 'tone must be one of auto|accent|ok|warn|err (got "{tone}")', 'zh-CN': 'tone 必须是 auto|accent|ok|warn|err 之一（当前为 "{tone}"）' },
-  negativeIgnored: { en: '{count} negative value(s) are not representable in this chart and were skipped', 'zh-CN': '{count} 个负值无法在此图表中表达，已跳过' },
-  clamped: { en: 'Value clamped to the 0..{max} range', 'zh-CN': '数值已钳制到 0..{max} 范围' },
-  legendToggle: { en: 'Toggle series visibility', 'zh-CN': '切换系列显隐' },
-  seriesHidden: { en: '{label} hidden', 'zh-CN': '{label} 已隐藏' },
-  selectHint: { en: 'Press Enter to select', 'zh-CN': '按 Enter 选择' },
-  selected: { en: 'Selected', 'zh-CN': '已选择' },
-  dataTable: { en: 'Chart data table', 'zh-CN': '图表数据表' },
-  compareLine: { en: 'Baseline', 'zh-CN': '基线' },
-  baselineLabel: { en: 'baseline {value}', 'zh-CN': '基线 {value}' },
-  trendUp: { en: 'up', 'zh-CN': '上升' },
-  trendDown: { en: 'down', 'zh-CN': '下降' },
-  trendFlat: { en: 'flat', 'zh-CN': '持平' },
-  vsBaseline: { en: 'vs baseline {value}', 'zh-CN': '相对基线 {value}' },
-} as const satisfies Record<string, LocalizedText>
-
-export type ChartCopyKey = keyof typeof CHART_COPY
-export type Locale = ChartLocale
-
-export const chartLocale = (locale: string): Locale => (locale === 'zh-CN' ? 'zh-CN' : 'en')
-
-export function chartText(locale: Locale, key: ChartCopyKey, params: Record<string, string | number> = {}): string {
-  return cardFormat(resolveLocalizedText(CHART_COPY[key], locale), params)
-}
-
-/* ------------------------------------------------------------------ prop readers */
-
-type ChartProps = Readonly<Record<string, unknown>>
-
-export const propField = (props: ChartProps, key: string): string => str(props[key]).trim()
-export const hasExplicitFormat = (props: ChartProps): boolean => isChartFormat(props['format'])
-export const propFormat = (props: ChartProps): ChartFormat => isChartFormat(props['format']) ? props['format'] : 'number'
-export const propTone = (props: ChartProps, fallback: ChartTone): ChartTone => readChartTone(props['tone'], fallback)
-export const propBool = (props: ChartProps, key: string, fallback: boolean) => typeof props[key] === 'boolean' ? props[key] : fallback
-
-export interface Formatter { (value: number): string }
-
-/** Charts expose the shared format enum without decimals/unit knobs; number rendering follows data-format defaults. */
-export const makeFormatter = (format: ChartFormat, locale: Locale): Formatter => (value: number) => formatChartValue(value, format, { locale })
-
-/** Axis tick formatter: honours explicit `format`, drops redundant `.00` clutter when no `format` was declared. */
-export const makeAxisFormatter = (format: ChartFormat, locale: Locale, explicitFormat: boolean): Formatter =>
-  explicitFormat ? makeFormatter(format, locale) : (value: number) => formatGroupedNumber(value, locale)
+import { Tooltip } from '@helmx/ui'
+import type { SpecRenderContext } from './primitive-context.ts'
+import type { ChartLocale as Locale, ChartRecord } from './chart-model.ts'
+import { cardCopy } from './copy.ts'
 
 /* ------------------------------------------------------------------ responsive width */
 
@@ -94,10 +39,7 @@ export function usePlotWidth(ref: React.RefObject<HTMLDivElement | null>, fallba
 
 /* ------------------------------------------------------------------ truncation + diagnostics */
 
-export const readLimit = (props: ChartProps, key: string, fallback: number, max: number): number =>
-  clampNumber(props[key], fallback, 1, max)
-
-export function ChartDiagnostics({ messages }: { locale: Locale; messages: string[] }): ReactNode | null {
+export function ChartDiagnostics({ messages }: { messages: string[] }): ReactNode | null {
   if (messages.length === 0) return null
   return <div className="openui-chart-diagnostic">{messages.map((m, i) => <span key={i}>{m}</span>)}</div>
 }
@@ -123,7 +65,7 @@ export function useChartSelection(action: unknown, ctx: SpecRenderContext) {
     return {
       role: enabled ? 'button' : undefined,
       tabIndex: enabled ? 0 : undefined,
-      'aria-label': enabled ? `${label}. ${chartText(ctx.locale, 'selectHint')}` : label,
+      'aria-label': enabled ? `${label}. ${cardCopy('selectHint', ctx.locale)}` : label,
       onMouseEnter: enter, onFocus: enter, onBlur: () => hover(null), onClick: select,
       onKeyDown(e: React.KeyboardEvent) {
         if (e.key !== 'Enter' && e.key !== ' ') return
@@ -158,7 +100,7 @@ export function ChartLegend({ items, locale, onToggle, label, vertical }: {
       </li>
     )
     return (
-      <Tooltip key={key} content={hidden ? chartText(locale, 'seriesHidden', { label }) : value} disabled={!value && !hidden}>
+      <Tooltip key={key} content={hidden ? cardCopy('seriesHidden', locale, { label }) : value} disabled={!value && !hidden}>
         <button type="button" className={hidden ? 'openui-chart-legend-btn openui-chart-legend-btn--hidden' : 'openui-chart-legend-btn'}
           aria-pressed={!hidden} onClick={() => onToggle(key)}>
           {content}
@@ -168,9 +110,9 @@ export function ChartLegend({ items, locale, onToggle, label, vertical }: {
   })
   if (!onToggle) return <ul className={listClass} aria-label={label}>{entries}</ul>
   return (
-    <div role="group" aria-label={label ?? chartText(locale, 'legendToggle')} className={`${listClass} openui-chart-legend--toggle`}>
+    <div role="group" aria-label={label ?? cardCopy('legendToggle', locale)} className={`${listClass} openui-chart-legend--toggle`}>
       {entries}
-      {hiddenCount > 0 && <span className="sr-only">{chartText(locale, 'emptyValues', { count: hiddenCount })}</span>}
+      {hiddenCount > 0 && <span className="sr-only">{cardCopy('emptyValues', locale, { count: hiddenCount })}</span>}
     </div>
   )
 }
@@ -249,7 +191,7 @@ export function ChartHoverTip({ point, width, height, followY = false }: {
 /* ------------------------------------------------------------------ empty + frame */
 
 export function ChartEmpty({ locale, message }: { locale: Locale; message?: string }): ReactNode {
-  return <div className="openui-chart-empty">{message ?? chartText(locale, 'noData')}</div>
+  return <div className="openui-chart-empty">{message ?? cardCopy('tableEmpty', locale)}</div>
 }
 
 export function ChartFrame({ title, ariaLabel, children, footer, className }: {

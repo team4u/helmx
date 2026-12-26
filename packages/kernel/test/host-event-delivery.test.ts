@@ -9,6 +9,7 @@ import { withTimeout } from '@helmx/test-kit'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationEntry, HelmxEventFrame } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeTestPlugin, makeConversation } from './helpers/plugin-fixture.js'
@@ -106,7 +107,7 @@ describe('host event single-delivery contract', () => {
 
     const hub = new EventHub({
       initialSeq: 0,
-      snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
+      snapshot: emptySnapshot,
       persistSeq: () => {},
     })
     let delivered = 0

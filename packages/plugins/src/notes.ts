@@ -20,8 +20,6 @@ import {
   type NodeInfo,
   type PluginActionContext,
   type PluginActionCliSpec,
-  type Schema,
-  type Infer,
   type PluginContextResolver,
   type PluginDefinition,
   type PluginSearchItem,
@@ -32,6 +30,7 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit } from './search-utils.js'
 import { createSerialQueue, getConversationOrUndefined, resolveCatalogExecutionMode, resolveTargetConversationId } from './shared-helpers.js'
 import * as C from './notes/contracts.js'
+import { noteActions, type ActionInput, type ActionOutput, type NoteAction } from './notes/actions.js'
 import * as A from './notes/assets.js'
 import * as Cap from './notes/capture.js'
 import * as Git from './notes/git-history.js'
@@ -212,27 +211,27 @@ export function createNotesPlugin(): PluginDefinition {
         signal,
       })
 
-      // The wire schema uses arbitrary objects for children. Handlers must return recursive nodes.
-      type ActionOutput<O> = O extends Infer<typeof C.INDEX_OUTPUT_SCHEMA> ? C.NotesIndexResult : O
-      type NotesAction<I, O> = {
-        id: string
+      type NotesAction<K extends NoteAction> = {
+        id: K
         description: string
         idempotent: boolean
-        inputSchema: Schema<I>
-        outputSchema: Schema<O>
         cli: PluginActionCliSpec
       }
       const cli = (name: string, description: string, field?: string, required = true): PluginActionCliSpec => ({
         command: ['notes', name], description, ...(field ? { positional: [{ field, required }] } : {}),
       })
-      const registerNotesAction = <I, O>(spec: NotesAction<I, O> & {
-        handler: (input: I, context: PluginActionContext) => Promise<NoInfer<ActionOutput<O>>>
-      }) => ctx.action<I, ActionOutput<O>>({ ...spec, visibility: 'public', exposeToPrompt: false })
+      const registerNotesAction = <K extends NoteAction>(spec: NotesAction<K> & {
+        handler: (input: ActionInput<K>, context: PluginActionContext) => Promise<NoInfer<ActionOutput<K>>>
+      }) => {
+        const [inputSchema, outputSchema] = noteActions[spec.id]
+        ctx.action<ActionInput<K>, ActionOutput<K>>({ ...spec, inputSchema, outputSchema, visibility: 'public', exposeToPrompt: false })
+      }
 
-      const registerVaultAction = <I extends { vault?: string }, O>({ ensureDefaultSubdirs, handler, ...spec }: NotesAction<I, O> & {
+      type VaultAction = { [K in NoteAction]: 'vault' extends keyof ActionInput<K> ? K : never }[NoteAction]
+      const registerVaultAction = <K extends VaultAction>({ ensureDefaultSubdirs, handler, ...spec }: NotesAction<K> & {
         ensureDefaultSubdirs?: boolean
-        handler: (input: I, target: ResolvedVaultTarget, context: PluginActionContext) => Promise<NoInfer<ActionOutput<O>>>
-      }) => registerNotesAction<I, O>({
+        handler: (input: ActionInput<K>, target: ResolvedVaultTarget, context: PluginActionContext) => Promise<NoInfer<ActionOutput<K>>>
+      }) => registerNotesAction<K>({
         ...spec,
         handler: (input, context) => withResolvedVault(input?.vault, target => handler(input, target, context), {
           ensureDefaultSubdirs, signal: context.signal,
@@ -441,14 +440,14 @@ export function createNotesPlugin(): PluginDefinition {
 
       // Vault registry actions
       registerNotesAction({
-        id: 'vaults', idempotent: true, inputSchema: C.VAULTS_INPUT_SCHEMA, outputSchema: C.VAULTS_OUTPUT_SCHEMA,
+        id: 'vaults', idempotent: true,
         description: 'List the default Notes Vault and all mounted external local or remote folder vaults',
         cli: cli('vaults', 'List the default Notes Vault and all mounted external folder vaults'),
         handler: async (_input, context) => ({ vaults: await registry.listAllVaults(context.signal) }),
       })
 
       registerNotesAction({
-        id: 'add_vault', idempotent: false, inputSchema: C.ADD_VAULT_INPUT_SCHEMA, outputSchema: C.VAULT_INFO_SCHEMA,
+        id: 'add_vault', idempotent: false,
         description: 'Mount an existing local or remote node directory as an equal-footing external Notes Vault without modifying files on disk',
         cli: cli('add-vault', 'Mount an existing local or remote node directory as an external Notes Vault', 'path'),
         async handler(input, context) {
@@ -502,7 +501,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'update_vault', idempotent: false, inputSchema: C.UPDATE_VAULT_INPUT_SCHEMA, outputSchema: C.VAULT_INFO_SCHEMA,
+        id: 'update_vault', idempotent: false,
         description: 'Update the display label of a mounted external Notes Vault',
         cli: cli('update-vault', 'Update the display label of a mounted external Notes Vault', 'id'),
         async handler(input, context) {
@@ -519,7 +518,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'remove_vault', idempotent: false, inputSchema: C.REMOVE_VAULT_INPUT_SCHEMA, outputSchema: C.REMOVE_VAULT_OUTPUT_SCHEMA,
+        id: 'remove_vault', idempotent: false,
         description: 'Unlink a mounted external Notes Vault registration without deleting any files on disk',
         cli: cli('remove-vault', 'Unlink an external Notes Vault registration without deleting files on disk', 'id'),
         async handler(input) {
@@ -536,7 +535,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       // Vault-targeted note, folder, git & asset actions
       registerVaultAction({
-        id: 'index', idempotent: true, inputSchema: C.INDEX_INPUT_SCHEMA, outputSchema: C.INDEX_OUTPUT_SCHEMA,
+        id: 'index', idempotent: true,
         description: 'Scan a local or remote Notes Vault and return all visible notes and directory tree',
         cli: cli('index', 'Scan a Notes Vault (all visible notes and directory tree)'),
         async handler(input, target, context) {
@@ -546,7 +545,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'search', idempotent: true, inputSchema: C.SEARCH_INPUT_SCHEMA, outputSchema: C.SEARCH_OUTPUT_SCHEMA,
+        id: 'search', idempotent: true,
         description: 'Run hybrid full-text FTS5 and short-term search across mounted Notes Vaults',
         cli: cli('search', 'Full-text search notes across mounted Vaults', 'query'),
         async handler(input, context) {
@@ -565,7 +564,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'read', idempotent: true, inputSchema: C.READ_INPUT_SCHEMA, outputSchema: C.READ_OUTPUT_SCHEMA,
+        id: 'read', idempotent: true,
         description: 'Read Markdown with backlinks and optional 1-based offset/limit. Use editable:true for a bounded page of numbered lines and a revision for line-based edits.',
         cli: cli('read', 'Read a Markdown note with optional --offset, --limit and --editable', 'path'),
         async handler(input, target, context) {
@@ -586,14 +585,14 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'grep', idempotent: true, inputSchema: C.GREP_INPUT_SCHEMA, outputSchema: C.GREP_OUTPUT_SCHEMA,
+        id: 'grep', idempotent: true,
         description: 'Search literal keyword(s) inside a single Markdown note and return exact 1-based line numbers with optional context lines',
         cli: { command: ['notes', 'grep'], description: 'Search literal keyword(s) inside a single Markdown note with 1-based line numbers', positional: [{ field: 'path', required: true }, { field: 'query', required: false }] },
         handler: (input, target, context) => grepVaultNoteWithFs(target.fs, input, { redact, ...(context.signal !== undefined ? { signal: context.signal } : {}) }),
       })
 
       registerVaultAction({
-        id: 'edit', idempotent: false, inputSchema: C.EDIT_INPUT_SCHEMA, outputSchema: C.EDIT_OUTPUT_SCHEMA,
+        id: 'edit', idempotent: false,
         description: 'Apply exact replacement, line range replacement, directed insertion, range-scoped search, or append. Line operations require a revision from notes.read(editable:true). A mixed edits batch uses one original snapshot.',
         cli: cli('edit', 'Apply exact or versioned line edits, a batch, or a Markdown append', 'path'),
         async handler(input, target, context) {
@@ -604,7 +603,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'create', idempotent: false, ensureDefaultSubdirs: true, inputSchema: C.CREATE_INPUT_SCHEMA, outputSchema: C.READ_OUTPUT_SCHEMA,
+        id: 'create', idempotent: false, ensureDefaultSubdirs: true,
         description: 'Create a new Markdown note inside a local or remote Notes Vault without overwriting existing files',
         cli: cli('create', 'Create a new Markdown note inside a Notes Vault'),
         async handler(input, target, context) {
@@ -615,7 +614,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'import', idempotent: false, inputSchema: C.IMPORT_NOTE_INPUT_SCHEMA, outputSchema: C.IMPORT_NOTE_OUTPUT_SCHEMA,
+        id: 'import', idempotent: false,
         description: 'Import a local/remote file or artifact into a Notes Vault',
         cli: cli('import', 'Import an existing Markdown/text file or conversation artifact directly into a Notes Vault', 'sourcePath', false),
         async handler(input, context) {
@@ -633,7 +632,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'save', idempotent: false, ensureDefaultSubdirs: true, inputSchema: C.SAVE_INPUT_SCHEMA, outputSchema: C.SAVE_OUTPUT_SCHEMA,
+        id: 'save', idempotent: false, ensureDefaultSubdirs: true,
         description: 'Atomically save a Markdown note inside a local or remote Notes Vault with optional CAS digest check',
         cli: cli('save', 'Atomically save a Markdown note inside a Notes Vault with optional CAS digest check', 'path'),
         async handler(input, target, context) {
@@ -644,7 +643,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'rename', idempotent: false, inputSchema: C.RENAME_INPUT_SCHEMA, outputSchema: C.RENAME_OUTPUT_SCHEMA,
+        id: 'rename', idempotent: false,
         description: 'Atomically rename or move a Markdown note inside a local or remote Notes Vault and rewrite same-vault relative links',
         cli: cli('rename', 'Rename or move a Markdown note and automatically update relative links', 'path'),
         async handler(input, target, context) {
@@ -659,7 +658,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'delete', idempotent: false, inputSchema: C.DELETE_INPUT_SCHEMA, outputSchema: C.DELETE_OUTPUT_SCHEMA,
+        id: 'delete', idempotent: false,
         description: 'Delete a single Markdown note from a local or remote Notes Vault (optionally removing orphan assets under assets/)',
         cli: cli('delete', 'Delete a single Markdown note from a Notes Vault', 'path'),
         async handler(input, target, context) {
@@ -670,7 +669,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'create_folder', idempotent: false, inputSchema: C.CREATE_FOLDER_INPUT_SCHEMA, outputSchema: C.CREATE_FOLDER_OUTPUT_SCHEMA,
+        id: 'create_folder', idempotent: false,
         description: 'Create a new folder inside a local or remote Notes Vault (rejects reserved/hidden directories and duplicates)',
         cli: cli('create-folder', 'Create a new folder inside a Notes Vault', 'path'),
         async handler(input, target, context) {
@@ -681,7 +680,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'rename_folder', idempotent: false, inputSchema: C.RENAME_FOLDER_INPUT_SCHEMA, outputSchema: C.RENAME_FOLDER_OUTPUT_SCHEMA,
+        id: 'rename_folder', idempotent: false,
         description: 'Atomically rename or move a folder inside a local or remote Notes Vault and rewrite incoming/outgoing relative links and asset paths',
         cli: cli('rename-folder', 'Rename or move a folder inside a Notes Vault and automatically update relative links', 'path'),
         async handler(input, target, context) {
@@ -696,7 +695,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'delete_folder', idempotent: false, inputSchema: C.DELETE_FOLDER_INPUT_SCHEMA, outputSchema: C.DELETE_FOLDER_OUTPUT_SCHEMA,
+        id: 'delete_folder', idempotent: false,
         description: 'Delete an empty folder (or recursively delete a non-empty folder with explicit --recursive and optional orphan asset cleanup)',
         cli: cli('delete-folder', 'Delete a folder from a Notes Vault (empty by default; pass --recursive for non-empty folders)', 'path'),
         async handler(input, target, context) {
@@ -707,7 +706,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'capture_conversation', idempotent: false, inputSchema: C.CAPTURE_CONVERSATION_INPUT_SCHEMA, outputSchema: C.CAPTURE_CONVERSATION_OUTPUT_SCHEMA,
+        id: 'capture_conversation', idempotent: false,
         description: 'Silently distill a conversation into a Markdown note with source conversation provenance using AI completion (--conversation-id or --current)',
         cli: cli('capture', 'Distill a conversation silently into a Markdown note with source provenance'),
         async handler(input, context) {
@@ -750,7 +749,7 @@ export function createNotesPlugin(): PluginDefinition {
             })
             if (target.isDefault) await registry.ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
             const created = await V.writeUniqueMarkdownNoteWithFs(target.fs, {
-              folder: target.isDefault ? Cap.formatDefaultInboxFolder(new Date()) : '',
+              folder: target.isDefault ? V.formatDefaultInboxFolder(new Date()) : '',
               title: distilled.title, fullContent, emptySlugFallback: 'note',
             }, { redact, signal: context.signal })
             await publishVaultChanges(target.id, { upserted: [created] })
@@ -760,7 +759,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'history', idempotent: true, inputSchema: C.HISTORY_INPUT_SCHEMA, outputSchema: C.HISTORY_OUTPUT_SCHEMA,
+        id: 'history', idempotent: true,
         description: 'List read-only Git commit history for a single Markdown note inside a Vault',
         cli: cli('history', 'List read-only Git version history for a note', 'path'),
         async handler(input, target, context) {
@@ -774,7 +773,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'revision', idempotent: true, inputSchema: C.REVISION_INPUT_SCHEMA, outputSchema: C.REVISION_OUTPUT_SCHEMA,
+        id: 'revision', idempotent: true,
         description: 'Read a historical Git revision of a Markdown note via read-only git show',
         cli: cli('revision', 'Read a historical Git revision of a note without modifying disk', 'path'),
         handler: (input, target, context) =>
@@ -782,7 +781,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'init_git', idempotent: false, inputSchema: C.INIT_GIT_INPUT_SCHEMA, outputSchema: C.INIT_GIT_OUTPUT_SCHEMA,
+        id: 'init_git', idempotent: false,
         description: 'Initialize a new Git repository in a Notes Vault directory when not already inside a Git repository',
         cli: cli('init-git', 'Initialize a Git repository inside a Notes Vault'),
         handler(_input, target, context) {
@@ -791,7 +790,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'list_assets', idempotent: true, inputSchema: A.LIST_ASSETS_INPUT_SCHEMA, outputSchema: A.LIST_ASSETS_OUTPUT_SCHEMA,
+        id: 'list_assets', idempotent: true,
         description: 'List visible binary assets stored under assets/ in a local or remote Notes Vault',
         cli: cli('assets', 'List binary assets stored under assets/ in a Notes Vault'),
         handler: (input, target, context) =>
@@ -801,7 +800,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'import_asset', idempotent: false, inputSchema: A.IMPORT_ASSET_INPUT_SCHEMA, outputSchema: A.IMPORT_ASSET_OUTPUT_SCHEMA,
+        id: 'import_asset', idempotent: false,
         description: 'Import a local file into assets/ inside a local or remote Notes Vault',
         cli: cli('import-asset', 'Import a local file into assets/ inside a Notes Vault', 'sourcePath'),
         async handler(input, context) {
@@ -819,7 +818,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerVaultAction({
-        id: 'delete_asset', idempotent: false, inputSchema: A.DELETE_ASSET_INPUT_SCHEMA, outputSchema: A.DELETE_ASSET_OUTPUT_SCHEMA,
+        id: 'delete_asset', idempotent: false,
         description: 'Delete a single binary asset stored under assets/ in a local or remote Notes Vault',
         cli: cli('delete-asset', 'Delete a single binary asset stored under assets/ in a Notes Vault', 'path'),
         async handler(input, target, context) {
@@ -894,7 +893,7 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       registerNotesAction({
-        id: 'complete_notes', idempotent: true, inputSchema: C.COMPLETE_NOTES_INPUT_SCHEMA, outputSchema: C.COMPLETE_NOTES_OUTPUT_SCHEMA,
+        id: 'complete_notes', idempotent: true,
         description: 'Query notes across all online Notes Vaults for composer @ reference completion',
         cli: cli('complete_notes', 'Query notes across all online Notes Vaults for @ reference completion'),
         async handler(input, context) {

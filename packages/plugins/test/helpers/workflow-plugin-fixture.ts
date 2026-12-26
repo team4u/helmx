@@ -1,4 +1,5 @@
 import { PluginHost } from '@helmx/kernel'
+import type { PluginDefinition } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, createTempDir, type CleanupRegistrar } from './plugin-test-env.js'
@@ -10,14 +11,27 @@ export function workflowPluginFixture(t: CleanupRegistrar, prefix: string, backe
   const docs = new MemoryDocStore()
   const sessionDocs = new MemorySessionDocStore()
   const kv = new MemoryKvStore()
-  const makeHost = (options: { deferServices?: boolean } = {}) => new PluginHost({
+  const createHost = (options: { deferServices?: boolean } = {}) => new PluginHost({
     buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, sessionDocs, kv, ...options,
   })
-  const open = async () => {
-    const host = makeHost()
+  const makeHost = (options?: { deferServices?: boolean }) => {
+    const host = createHost(options)
     t.onTestFinished(() => host.dispose())
+    return host
+  }
+  const open = async (options?: { deferServices?: boolean }) => {
+    const host = makeHost(options)
     await host.register(createWorkflowPlugin())
     return host
   }
-  return { dataDir, backend, docs, sessionDocs, kv, makeHost, open }
+  // Restart tests need the old host fully disposed before reopening the same stores.
+  async function withHost<T>(fn: (host: PluginHost) => Promise<T>, extraPlugins: Array<() => PluginDefinition> = []) {
+    const host = createHost()
+    try {
+      await host.register(createWorkflowPlugin())
+      for (const plugin of extraPlugins) await host.register(plugin())
+      return await fn(host)
+    } finally { await host.dispose() }
+  }
+  return { dataDir, backend, docs, sessionDocs, kv, makeHost, open, withHost }
 }

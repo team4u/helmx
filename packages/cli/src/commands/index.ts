@@ -1,14 +1,14 @@
 /** Static core command registry across REST resource domains. */
 import { CORE_CLI_COMMAND_PATHS } from '@helmx/protocol'
 import { CliError } from '../errors.js'
-import { apiCommands } from './api.js'
+import { apiCommand } from './api.js'
 import { artifactsCommands } from './artifacts.js'
-import { askCommands } from './ask.js'
+import { askCommand } from './ask.js'
 import { asksCommands } from './asks.js'
 import { authCommands } from './auth.js'
 import { conversationsCommands } from './conversations.js'
-import { doctorCommands } from './doctor.js'
-import { envCommands } from './env.js'
+import { doctorCommand } from './doctor.js'
+import { envCommand } from './env.js'
 import { modelsCommands } from './models.js'
 import { nodesCommands } from './nodes.js'
 import { pluginsCommands } from './plugins.js'
@@ -16,7 +16,7 @@ import { preferencesCommands } from './preferences.js'
 import { profilesCommands } from './profiles.js'
 import { providersCommands } from './providers.js'
 import { searchCommands } from './search.js'
-import { serviceCommands } from './service.js'
+import { serviceCommand } from './service.js'
 import type { CommandSpec } from './shared.js'
 import { skillsCommands } from './skills.js'
 import { startCommands } from './start.js'
@@ -53,11 +53,11 @@ let cachedCoreCommands: CommandSpec[] | undefined
 export function coreCommands(): CommandSpec[] {
   if (cachedCoreCommands) return cachedCoreCommands
   const commands = [
-    ...authCommands(), ...doctorCommands(), ...startCommands, ...serviceCommands,
-    ...conversationsCommands(), ...askCommands(), ...asksCommands(), ...profilesCommands(),
+    ...authCommands(), doctorCommand, ...startCommands, serviceCommand,
+    ...conversationsCommands(), askCommand, ...asksCommands(), ...profilesCommands(),
     ...templatesCommands(), ...preferencesCommands(), ...providersCommands(), ...nodesCommands(),
-    ...envCommands(), ...pluginsCommands(), ...artifactsCommands(), ...skillsCommands(),
-    ...modelsCommands(), ...searchCommands(), ...apiCommands(),
+    envCommand, ...pluginsCommands(), ...artifactsCommands(), ...skillsCommands(),
+    ...modelsCommands(), ...searchCommands(), apiCommand,
   ]
   assertCommandTableValid(commands)
   return (cachedCoreCommands = commands)

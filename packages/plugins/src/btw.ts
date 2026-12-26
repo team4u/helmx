@@ -6,10 +6,11 @@
 import {
   pickDefinedFields,
   s,
-  COMPOSER_DOCK_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError,
-  type ConversationActionGuardCapability, type PluginActionCliSpec, type PluginDefinition, type Schema,
+  COMPOSER_DOCK_SLOT,
+  type PluginActionCliSpec, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
+import { registerReadOnlyGuard } from './conversation-guards.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
   BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
@@ -103,19 +104,8 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         stop: () => runner.stopAll(),
       })
 
-      ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
-        assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
-          if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) return
-          if (runner.isReadOnlyBtwConversation(conversationId)) {
-            throw new HelmxError(
-              'action_read_only_violation',
-              `Cannot execute non-idempotent action '${pluginId}.${actionId}' via ${surface} while /btw session #${conversationId} inherits read-only planning mode`,
-              403,
-              { conversationId, pluginId, actionId, surface },
-            )
-          }
-        },
-      })
+      registerReadOnlyGuard(ctx, id => runner.isReadOnlyBtwConversation(id)
+        ? `/btw session #${id} inherits read-only planning mode` : undefined)
 
       ctx.hook.onAgentSpawn((request) => { runner.assertAgentSpawnAllowed(request.parentConversationId); return { action: 'continue' } }, { priority: 400 })
       ctx.hook.onBeforeTurn((turn) => {

@@ -1,5 +1,5 @@
 /** Model commands: list / default / providers / refresh / filter / test. */
-import { MODEL_CORE_OPERATIONS, type ModelCatalog, type ModelProviderSummary } from '@helmx/protocol'
+import { MODEL_CORE_OPERATIONS, type ModelDefaultsUpdateInput, type ModelProviderSummary } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
@@ -23,7 +23,7 @@ const FILTER_FLAGS: readonly FlagSpec[] = [
 
 async function runModelsDefault(ctx: CommandContext): Promise<void> {
   assertNoExtraPositionals(ctx.positionals, 0)
-  const body: Record<string, unknown> = {}
+  const body: ModelDefaultsUpdateInput = {}
   for (const [flag, key] of [
     ['set', 'model'], ['thinking', 'thinkingLevel'], ['compaction', 'compactionModel'], ['compaction-thinking', 'compactionThinkingLevel'],
   ] as const) {
@@ -48,7 +48,7 @@ async function runModelsFilter(ctx: CommandContext): Promise<void> {
   if (provider !== undefined && !provider.trim()) throw new CliError('--provider must be a non-empty string', 'invalid_flag_value')
   const hub = await ctx.hub()
   if (disable.length === 0 && !clear) {
-    const catalog = await requestCoreRoute<ModelCatalog>(hub, 'models.list')
+    const catalog = await requestCoreRoute(hub, 'models.list')
     if (ctx.json) return printResult(ctx, provider === undefined ? catalog : { ...catalog, models: catalog.models.filter((m) => m.provider === provider) })
     const disabled = catalog.models.filter((m) => m.disabled === true && (provider === undefined || m.provider === provider))
     return printResult(ctx, disabled.length === 0 ? 'no disabled models' : disabled.map((m) => `${m.provider}/${m.modelId}`))

@@ -1,8 +1,9 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import * as React from 'react'
+import { createElement as e } from 'react'
 import type { ConversationEntry } from '@helmx/protocol'
+import { assistantEntry, collectToolTraces, toolCall } from './helpers/timeline-entries.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { actClick, flushMicrotasks, mountDomRoot, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
@@ -10,7 +11,6 @@ import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
 import { buildTimelineItems, type ToolTrace } from '../src/conversation/timeline-model.js'
 import { ToolExpandedBody } from '../src/conversation/ToolExpandedBody.js'
 
-const e = React.createElement
 afterEach(() => resetHappyDom())
 
 const PREVIEW_TEXT = Array.from({ length: 10 }, (_, i) => `预览第 ${i + 1} 行`).join('\n')
@@ -19,10 +19,7 @@ const FULL_ENTRY: ConversationEntry = {
   id: 42, kind: 'pi.tool-result',
   model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: FULL_TEXT }] }],
 }
-const assistantCallEntry: ConversationEntry = {
-  id: 2, kind: 'pi.assistant',
-  model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }],
-}
+const assistantCallEntry = assistantEntry(2, [toolCall('call-1', 'bash', { command: 'pnpm test' })])
 const truncatedEntries = (): ConversationEntry[] => [
   assistantCallEntry,
   { id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: PREVIEW_TEXT }], truncated: true, totalChars: 9000, totalLines: 300 }] },
@@ -32,14 +29,9 @@ const truncTrace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({
   resultTruncation: { truncated: true, totalChars: 9000, totalLines: 300 }, resultEntryId: 42, ...overrides,
 })
 function traceFromEntries(entries: ConversationEntry[]): ToolTrace {
-  for (const item of buildTimelineItems(entries)) {
-    if (item.kind !== 'assistant') continue
-    for (const seg of item.segments) {
-      if (seg.kind === 'tool') return seg.tool
-      if (seg.kind === 'step-group') for (const s of seg.steps) if (s.kind === 'tool') return s.tool
-    }
-  }
-  throw new Error('未生成工具轨迹')
+  const [first] = collectToolTraces(buildTimelineItems(entries))
+  assert.ok(first, '未生成工具轨迹')
+  return first
 }
 const makeStore = (backfill?: (conversationId: number, entry: ConversationEntry) => void) =>
   makeTestStore(backfill ? { actionOverrides: { backfillConversationEntry: backfill } } : {})

@@ -33,17 +33,8 @@ export function mergeAriaDescribedBy(
   callerDescribedBy: string | undefined,
   fieldDescribedBy: string | undefined,
 ): string | undefined {
-  const tokens: string[] = []
-  const seen = new Set<string>()
-  for (const raw of [callerDescribedBy, fieldDescribedBy]) {
-    if (raw === undefined || raw === '') continue
-    for (const token of raw.trim().split(/\s+/)) {
-      if (token === '' || seen.has(token)) continue
-      seen.add(token)
-      tokens.push(token)
-    }
-  }
-  return tokens.length > 0 ? tokens.join(' ') : undefined
+  const tokens = [callerDescribedBy, fieldDescribedBy].join(' ').split(/\s+/).filter(Boolean)
+  return [...new Set(tokens)].join(' ') || undefined
 }
 
 /** Explicit caller props that take precedence over the values supplied by `<Field>`. */

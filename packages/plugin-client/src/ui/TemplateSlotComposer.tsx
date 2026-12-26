@@ -2,7 +2,7 @@
  * Shared inline fill-in-the-blank template slot composer (`<TemplateSlotComposer />`).
  * Exports only the component and TS types (Fast Refresh compliant).
  */
-import { Fragment, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, isImeComposingEvent, Select, useIsomorphicLayoutEffect } from '@helmx/ui'
@@ -74,19 +74,14 @@ export function TemplateSlotComposer({
   const [openEnumOccurrence, setOpenEnumOccurrence] = useState<number | null>(null)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const controlNodesRef = useRef<Map<number, HTMLElement>>(new Map())
   const focusedTemplateRef = useRef<string | null>(null)
   const pendingCaretRef = useRef<{ occurrenceIndex: number; caret: number } | null>(null)
 
-  const bindControlNode = (occurrenceIndex: number) => (node: HTMLElement | null): void => {
-    if (node !== null) controlNodesRef.current.set(occurrenceIndex, node)
-    else controlNodesRef.current.delete(occurrenceIndex)
-  }
-
   const resolveControlElement = useCallback((occurrenceIndex: number): HTMLElement | null => {
-    const node = controlNodesRef.current.get(occurrenceIndex) ?? null
-    if (node === null || !node.isConnected) return null
-    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'BUTTON') return node
+    const node = rootRef.current?.querySelector<HTMLElement>(`:scope > .template-slot-body > [data-slot-occurrence="${occurrenceIndex}"]`)
+    if (!node?.isConnected) return null
+    const direct = node.querySelector<HTMLElement>(':scope > [data-slot-control]')
+    if (direct) return direct
     return node.querySelector<HTMLElement>(
       'input:not([disabled]), .helmx-select-trigger:not([disabled]), [role="combobox"]:not([disabled]), button:not([disabled]), textarea:not([disabled])',
     )
@@ -144,51 +139,32 @@ export function TemplateSlotComposer({
     textarea.setSelectionRange(pos, pos)
   })
 
-  const handleSlotValueChange = useCallback(
-    (name: string, nextValue: string): void => {
-      if (invalidSlotName === name && nextValue.trim() !== '') setInvalidSlotName(null)
-      onSlotChange(name, nextValue)
-    },
-    [invalidSlotName, onSlotChange],
-  )
+  const handleSlotValueChange = (name: string, nextValue: string) => {
+    if (invalidSlotName === name && nextValue.trim()) setInvalidSlotName(null)
+    onSlotChange(name, nextValue)
+  }
 
-  const promoteSlotWithInsertion = useCallback(
-    (el: HTMLInputElement, name: string, occurrenceIndex: number, value: string, inserted: string): void => {
-      const start = el.selectionStart ?? value.length
-      const end = el.selectionEnd ?? start
-      pendingCaretRef.current = { occurrenceIndex, caret: start + inserted.length }
-      setPromotedMultiline((prev) => (prev.has(name) ? prev : new Set(prev).add(name)))
-      handleSlotValueChange(name, value.slice(0, start) + inserted + value.slice(end))
-    },
-    [handleSlotValueChange],
-  )
-
-  const handleCommonSlotKeyDown = useCallback(
-    (e: React.KeyboardEvent, occurrenceIndex: number, skipSubmit = false): boolean => {
-      if (isImeComposingEvent(e)) return true
-      if (e.key === 'Escape') {
-        e.preventDefault(); e.stopPropagation()
-        if (openEnumOccurrence !== null) setOpenEnumOccurrence(null)
-        else if (isTemplateUntouched(parsed, session.values)) onClear()
-        else onEditAsText()
-        return true
-      }
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && openEnumOccurrence === null && parsed.occurrenceCount > 0) {
-        const nextIndex = occurrenceIndex + (e.shiftKey ? -1 : 1)
-        if (nextIndex >= 0 && nextIndex < parsed.occurrenceCount) {
-          e.preventDefault(); e.stopPropagation(); focusOccurrence(nextIndex); return true
-        }
-        return false
-      }
-      if (!skipSubmit && isTemplateSlotSubmitEnterEvent(e)) {
-        e.preventDefault(); e.stopPropagation()
-        if (!disabled && validateAndFocusMissing()) onSubmit({ metaKey: e.metaKey, ctrlKey: e.ctrlKey })
-        return true
-      }
-      return false
-    },
-    [disabled, focusOccurrence, onClear, onEditAsText, onSubmit, openEnumOccurrence, parsed, session.values, validateAndFocusMissing],
-  )
+  const handleCommonSlotKeyDown = (event: React.KeyboardEvent, index: number, skipSubmit = false) => {
+    if (isImeComposingEvent(event)) return
+    const { key, ctrlKey, metaKey, altKey, shiftKey } = event
+    if (key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (openEnumOccurrence !== null) setOpenEnumOccurrence(null)
+      else if (isTemplateUntouched(parsed, session.values)) onClear()
+      else onEditAsText()
+    } else if (key === 'Tab' && !ctrlKey && !metaKey && !altKey && openEnumOccurrence === null) {
+      const next = index + (shiftKey ? -1 : 1)
+      if (next < 0 || next >= parsed.occurrenceCount) return
+      event.preventDefault()
+      event.stopPropagation()
+      focusOccurrence(next)
+    } else if (!skipSubmit && isTemplateSlotSubmitEnterEvent(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!disabled && validateAndFocusMissing()) onSubmit({ metaKey, ctrlKey })
+    }
+  }
 
   const resolveEffectiveFormat = (format: TemplateSlotFormat | undefined): TemplateSlotFormat | undefined =>
     format !== undefined && (allowedFormatSet === null || allowedFormatSet.has(format)) ? format : undefined
@@ -248,7 +224,6 @@ export function TemplateSlotComposer({
               <span
                 key={`slot-${seg.occurrenceIndex}`} {...slotData} data-slot-format={effectiveFormat}
                 className={`template-slot-schema template-slot-schema-${effectiveFormat}${stateClasses}`}
-                ref={bindControlNode(seg.occurrenceIndex)}
                 onKeyDown={(e) => {
                   if (e.defaultPrevented || isInsideSchemaOverlay(e.target, e.currentTarget)) return
                   const skipSubmit = e.target instanceof HTMLButtonElement && e.target.classList.contains('cwd-picker-trigger')
@@ -271,7 +246,6 @@ export function TemplateSlotComposer({
             return (
               <span
                 key={`slot-${seg.occurrenceIndex}`} {...slotData} className="template-slot-enum"
-                ref={bindControlNode(seg.occurrenceIndex)}
                 onKeyDownCapture={(e) => {
                   if (isImeComposingEvent(e)) return
                   if (e.key === 'Escape' || !isOpen) handleCommonSlotKeyDown(e, seg.occurrenceIndex)
@@ -288,7 +262,7 @@ export function TemplateSlotComposer({
           }
 
           const sharedInputProps = {
-            ref: bindControlNode(seg.occurrenceIndex), value, placeholder: placeholderText, disabled,
+            value, placeholder: placeholderText, disabled,
             'aria-label': spec.name, 'aria-required': spec.required ? true : undefined, 'aria-invalid': isInvalid ? true : undefined,
             'data-slot-control': 'true', 'data-slot-name': spec.name, 'data-slot-occurrence': seg.occurrenceIndex, spellCheck: false,
             onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => handleSlotValueChange(spec.name, e.target.value),
@@ -308,35 +282,40 @@ export function TemplateSlotComposer({
             )
           }
 
+          const insertMultiline = (input: HTMLInputElement, inserted: string) => {
+            const start = input.selectionStart ?? value.length
+            const end = input.selectionEnd ?? start
+            pendingCaretRef.current = { occurrenceIndex: seg.occurrenceIndex, caret: start + inserted.length }
+            setPromotedMultiline(prev => prev.has(spec.name) ? prev : new Set(prev).add(spec.name))
+            handleSlotValueChange(spec.name, value.slice(0, start) + inserted + value.slice(end))
+          }
           return (
-            <Fragment key={`slot-${seg.occurrenceIndex}`}>
-              <span {...slotData} className={`template-slot-inline${stateClasses}${value === '' ? ' is-empty' : ''}`}>
-                <span className="template-slot-sizer" aria-hidden="true">{value || placeholderText}</span>
-                <input
-                  {...sharedInputProps} type="text" className="template-slot-input selectable"
-                  onPaste={(e) => {
-                    if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
-                      onPasteFiles?.(e)
-                      if (e.defaultPrevented) return
-                    }
-                    const pastedText = e.clipboardData?.getData('text/plain') || e.clipboardData?.getData('text') || ''
-                    if (pastedText.includes('\n') || pastedText.includes('\r')) {
-                      e.preventDefault()
-                      promoteSlotWithInsertion(e.currentTarget, spec.name, seg.occurrenceIndex, value, pastedText.replace(/\r\n?/g, '\n'))
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (isImeComposingEvent(e)) return
-                    if (e.key === 'Enter' && e.shiftKey && !e.altKey) {
-                      e.preventDefault(); e.stopPropagation()
-                      promoteSlotWithInsertion(e.currentTarget, spec.name, seg.occurrenceIndex, value, '\n')
-                      return
-                    }
-                    handleCommonSlotKeyDown(e, seg.occurrenceIndex)
-                  }}
-                />
-              </span>
-            </Fragment>
+            <span key={`slot-${seg.occurrenceIndex}`} {...slotData} className={`template-slot-inline${stateClasses}${value === '' ? ' is-empty' : ''}`}>
+              <span className="template-slot-sizer" aria-hidden="true">{value || placeholderText}</span>
+              <input
+                {...sharedInputProps} type="text" className="template-slot-input selectable"
+                onPaste={(e) => {
+                  if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                    onPasteFiles?.(e)
+                    if (e.defaultPrevented) return
+                  }
+                  const pastedText = e.clipboardData?.getData('text/plain') || e.clipboardData?.getData('text') || ''
+                  if (pastedText.includes('\n') || pastedText.includes('\r')) {
+                    e.preventDefault()
+                    insertMultiline(e.currentTarget, pastedText.replace(/\r\n?/g, '\n'))
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingEvent(e)) return
+                  if (e.key === 'Enter' && e.shiftKey && !e.altKey) {
+                    e.preventDefault(); e.stopPropagation()
+                    insertMultiline(e.currentTarget, '\n')
+                    return
+                  }
+                  handleCommonSlotKeyDown(e, seg.occurrenceIndex)
+                }}
+              />
+            </span>
           )
         })}
       </div>

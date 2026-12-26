@@ -6,7 +6,8 @@ import { describe, it } from 'vitest'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { fauxToolMsg, assertRejectsCode, useTempDir } from './helpers.js'
-import { openRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { writeProfile } from './helpers/store-fixture.js'
+import { openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
 interface RequestRecord { modelId: string; reasoning?: string }

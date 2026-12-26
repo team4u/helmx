@@ -4,11 +4,12 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { eventFrame } from './helpers/shell-api.js'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { actClick, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { isConfigOnlyPluginChange, patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
@@ -29,7 +30,7 @@ import {
 } from '../src/lib/session-docs.js'
 import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/lib/api.js'
 import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
-import { mountLiveStore } from './helpers/live-store-harness.js'
+import { withLiveStore, type mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
 import type { HelmxSnapshot } from '@helmx/protocol/browser'
 
@@ -45,10 +46,13 @@ describe('sse-resume', () => {
   })
   const snapFrame = (overrides: Record<string, unknown> = {}) => makeSnapshotFrame({ bootId: 'b1', seq: 1, ...(overrides as Partial<HelmxSnapshot>) })
   const resumedFrame = (payload: object) => `event: resumed\ndata: ${JSON.stringify(payload)}\n\n`
-  const eventFrame = (seq: number, event: { type: string } & Record<string, unknown>) => `event: ${event.type}\ndata: ${JSON.stringify({ seq, event })}\n\n`
   const gapFrame = () => eventFrame(99, { type: 'notification', level: 'info', title: 'gap' })
   const pluginSummary = (id: string, extra?: Record<string, unknown>) => ({ ...makePlugin({ id, name: id }), ...extra })
   const docErr = (message: string, status = 404) => jsonOk({ error: { message } }, status)
+  async function disconnect(stream: ControlledEventStream) {
+    stream.end()
+    await flushMacrotask(30)
+  }
   const actDo = async (fn: () => unknown) => { await act(async () => { await fn() }) }
   const slotUi = (pluginId: string, id = 'panel') => ({
     pluginId,
@@ -56,55 +60,52 @@ describe('sse-resume', () => {
     spec: { id, target: 'builtin:composer/status', client: { module: 'index.tsx', export: 'Panel' } },
   })
 
-  async function mountProvider(options?: {
+  type Options = {
     hash?: string; token?: string | null; children?: React.ReactNode
     onFetch?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined
-  }) {
+  }
+
+  async function withSseHarness(options: Options | undefined, run: (h: ReturnType<typeof harness>) => Promise<void>) {
     if (options?.token === null) localStorage.removeItem('helmx:token')
     else localStorage.setItem('helmx:token', options?.token ?? 't1')
     window.history.replaceState(null, '', options?.hash ?? '#/')
-    const observed = { authenticated: false, sseConnected: false, connectionError: null as string | null, conversations: 0 }
     const events = createQueuedEventStreams()
     const fetchedUrls: string[] = []
-    const restoreFetch = stubFetch(async (input, init) => {
-      const path = String(input)
-      fetchedUrls.push(path)
-      if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (path === '/api/events' || path.startsWith('/api/events?')) return events.respond(path, init?.signal)
-      return (await options?.onFetch?.(path, init)) ?? jsonOk([])
-    })
+    try {
+      await withFetchStub(async (input, init) => {
+        const path = String(input)
+        fetchedUrls.push(path)
+        if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+        const response = options?.onFetch?.(path, init)
+        if (response !== undefined) return response
+        if (path === '/api/events' || path.startsWith('/api/events?')) return events.respond(path, init?.signal)
+        return jsonOk([])
+      }, () => withLiveStore(mounted => run(harness(mounted, events, fetchedUrls)), { children: options?.children }))
+    } finally {
+      localStorage.removeItem('helmx:token')
+      clearWindowUiStateStorage()
+      window.history.replaceState(null, '', '#/')
+      resetPluginClientCache()
+    }
+  }
 
-    const mounted = await mountLiveStore({
-      children: options?.children,
-      onRender: (store) => {
-        observed.authenticated = store.authenticated
-        observed.sseConnected = store.sseConnected
-        observed.connectionError = store.connectionError
-        observed.conversations = store.conversations.length
-      },
-    })
-    const waitFor = (pred: (snapshot: typeof observed) => boolean, ms = 15_000) => waitForCondition(() => pred(observed), ms, 4)
+  function harness(mounted: Awaited<ReturnType<typeof mountLiveStore>>, events: ReturnType<typeof createQueuedEventStreams>, fetchedUrls: string[]) {
+    const waitFor = (pred: (store: ReturnType<typeof mounted.store>) => boolean, ms = 15_000) =>
+      waitForCondition(() => pred(mounted.store()), ms, 4)
+    // Queue the response before disconnecting so even an immediate retry gets the right stream.
+    async function reconnect(trigger: () => void | Promise<void>, expectedUrl?: string) {
+      const queued = events.queue()
+      await trigger()
+      const { url, stream } = await queued.connected()
+      if (expectedUrl !== undefined) assert.equal(url, expectedUrl)
+      return stream
+    }
     const openSnapshot = async (overrides: Record<string, unknown> = {}) => {
       const queued = events.queue(snapFrame(overrides))
       await waitFor((snapshot) => snapshot.sseConnected)
       return queued.stream!
     }
-    return {
-      observed, host: mounted.host, eventsUrls: events.urls, fetchedUrls,
-      queueStream: events.queue, openSnapshot, store: mounted.store,
-      waitFor,
-      close: async () => {
-        mounted.unmount(); restoreFetch(); localStorage.removeItem('helmx:token')
-        clearWindowUiStateStorage(); window.history.replaceState(null, '', '#/'); resetPluginClientCache()
-      },
-    }
-  }
-
-  type Harness = Awaited<ReturnType<typeof mountProvider>>
-
-  async function withSseHarness<T>(options: Parameters<typeof mountProvider>[0], fn: (h: Harness) => Promise<T>): Promise<T> {
-    const h = await mountProvider(options)
-    try { return await fn(h) } finally { await h.close() }
+    return { reconnect, host: mounted.host, eventsUrls: events.urls, fetchedUrls, queueStream: events.queue, openSnapshot, store: mounted.store, waitFor }
   }
 
   test('dismisses a prior workflow toast when settlement arrives while viewing that run', async () => {
@@ -138,13 +139,13 @@ describe('sse-resume', () => {
         stream.send(snapFrame({ seq: 3, more: true, conversations: [conv(1, 'First')] }))
         stream.send('event: snapshot.part\ndata: ' + JSON.stringify({ seq: 3, conversations: [conv(2, 'Second')] }) + '\n\n')
       })
-      assert.equal(h.observed.sseConnected, false)
-      assert.equal(h.observed.conversations, 0)
+      assert.equal(h.store().sseConnected, false)
+      assert.equal(h.store().conversations.length, 0)
       stream.send('event: snapshot.end\ndata: {"seq":3}\n\n')
       await h.waitFor((o) => o.sseConnected)
-      assert.equal(h.observed.conversations, 2)
+      assert.equal(h.store().conversations.length, 2)
       stream.send(eventFrame(4, { type: 'conversation.upsert', conversation: conv(3, 'Live') }))
-      await h.waitFor((o) => o.conversations === 3)
+      await h.waitFor((o) => o.conversations.length === 3)
     })
   })
 
@@ -163,17 +164,13 @@ describe('sse-resume', () => {
       await h.waitFor(() => ids().includes('before'))
       assert.equal(reads, 1)
 
-      const resume = h.queueStream()
-      first.end()
-      const { stream: second } = await resume.connected()
+      const second = await h.reconnect(first.end)
       second.send(resumedFrame({ bootId: 'b1', seq: 1, headSeq: 1 }))
       await h.waitFor((o) => o.sseConnected)
       assert.equal(reads, 1)
 
       skillId = 'lead'
-      const restart = h.queueStream()
-      second.end()
-      const { stream: third } = await restart.connected()
+      const third = await h.reconnect(second.end)
       third.send(snapFrame({ bootId: 'b2' }))
       await h.waitFor(() => h.store().kernelBootId === 'b2')
       assert.equal(reads, 2)
@@ -181,9 +178,7 @@ describe('sse-resume', () => {
       assert.deepEqual(ids(), ['lead'])
 
       skillId = 'replacement'
-      const recovery = h.queueStream()
-      third.send(gapFrame())
-      const { stream: fourth } = await recovery.connected()
+      const fourth = await h.reconnect(() => third.send(gapFrame()))
       fourth.send(snapFrame({ bootId: 'b2', seq: 99 }))
       await h.waitFor((o) => o.sseConnected && ids().includes('replacement'))
       assert.deepEqual(ids(), ['replacement'])
@@ -196,11 +191,10 @@ describe('sse-resume', () => {
       const first = await h.openSnapshot({ bootId: 'b1', seq: 3, conversations: [conv(1, 'Round 1')] })
       assert.equal(h.eventsUrls[0], '/api/events')
 
-      const q2 = h.queueStream()
-      first.end()
-      await h.waitFor((o) => !o.sseConnected)
-      const { url: u2, stream: s2 } = await q2.connected()
-      assert.equal(u2, '/api/events?afterSeq=3&bootId=b1')
+      const s2 = await h.reconnect(async () => {
+        first.end()
+        await h.waitFor(o => !o.sseConnected)
+      }, '/api/events?afterSeq=3&bootId=b1')
 
       // P1-1: resumed.conversationLives withheld until replay catches up to headSeq
       s2.send(resumedFrame({
@@ -210,21 +204,20 @@ describe('sse-resume', () => {
       s2.send(eventFrame(4, { type: 'conversation.upsert', conversation: conv(1, 'Round 1', { status: 'done', stateChangeSeq: 2 }) }))
       s2.send(eventFrame(5, { type: 'conversation.upsert', conversation: conv(5, '补发五') }))
       s2.send(eventFrame(6, { type: 'conversation.upsert', conversation: conv(6, '补发六') }))
-      await h.waitFor((o) => o.conversations === 3)
-      assert.equal(h.observed.sseConnected, false)
+      await h.waitFor((o) => o.conversations.length === 3)
+      assert.equal(h.store().sseConnected, false)
       assert.equal(h.store().conversationLives[1], undefined)
 
       s2.send(eventFrame(7, { type: 'conversation.upsert', conversation: conv(7, '补发七') }))
       s2.send(eventFrame(8, { type: 'conversation.upsert', conversation: conv(8, '补发八') }))
       await h.waitFor((o) => o.sseConnected)
-      assert.equal(h.observed.conversations, 5)
+      assert.equal(h.store().conversations.length, 5)
       assert.equal(h.store().conversationLives[1]?.text, 'round 2 streaming')
 
       s2.send(eventFrame(9, { type: 'conversation.upsert', conversation: conv(9, '实时九') }))
-      await h.waitFor((o) => o.conversations === 6)
+      await h.waitFor((o) => o.conversations.length === 6)
       assert.equal(h.fetchedUrls.some((u) => u.includes('/api/conversations/')), false)
-      s2.end()
-      await flushMacrotask(30)
+      await disconnect(s2)
     })
   })
 
@@ -255,47 +248,47 @@ describe('sse-resume', () => {
       await h.waitFor(() => !h.store().profiles.some((p) => p.id === 'researcher'))
 
       // replay plugin.changed invalidates revision
-      const q2 = h.queueStream()
-      first.end()
-      const { url: u2, stream: s2 } = await q2.connected()
-      assert.equal(u2, '/api/events?afterSeq=4&bootId=b1')
+      const s2 = await h.reconnect(first.end, '/api/events?afterSeq=4&bootId=b1')
       s2.send(resumedFrame({ bootId: 'b1', seq: 4, headSeq: 5 }))
       s2.send(eventFrame(5, { type: 'plugin.changed', plugin: pluginSummary('test:p'), ui: [] }))
       await h.waitFor(() => getPluginClientCacheRevision('test:p') !== rev1)
       await h.waitFor((o) => o.sseConnected, 3000)
 
       // logout -> re-auth clears resume credentials (must go full /api/events)
-      const q3 = h.queueStream()
-      window.dispatchEvent(new Event('helmx:unauthorized'))
-      await h.waitFor((o) => !o.authenticated)
-      await actDo(() => h.store().onAuthenticated('t2'))
-      const { url: u3, stream: s3 } = await q3.connected()
-      assert.equal(u3, '/api/events')
+      const s3 = await h.reconnect(async () => {
+        await actDo(() => window.dispatchEvent(new Event('helmx:unauthorized')))
+        await h.waitFor(o => !o.authenticated)
+        await actDo(() => h.store().onAuthenticated('t2'))
+      }, '/api/events')
       s3.send(snapFrame({ bootId: 'b1', seq: 5 }))
       await h.waitFor((o) => o.sseConnected)
-      s3.end()
-      await flushMacrotask(30)
+      await disconnect(s3)
     })
   })
 
-  const protocolFailureScenarios: Array<{ name: string; poison: (h: Harness) => Promise<void> }> = [
-    { name: 'handshake mismatch', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); const q = h.queueStream(); f.end(); const { url, stream } = await q.connected(); assert.equal(url, '/api/events?afterSeq=2&bootId=b1'); stream.send(resumedFrame({ bootId: 'b2', seq: 2, headSeq: 1 })) } },
-    { name: 'corrupted snapshot apply failure', async poison(h) { h.queueStream(snapFrame({ seq: 4, conversations: 'corrupted' })) } },
-    { name: 'invalid JSON delta frame', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send('event: notification\ndata: {"seq":3,"broken\n\n') } },
-    { name: 'null-payload snapshot first frame', async poison(h) { h.queueStream('event: snapshot\ndata: null\n\n'); await h.waitFor(() => h.eventsUrls.length >= 2) } },
-    { name: 'null-payload resumed control frame', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); const q = h.queueStream(); f.end(); const { url, stream } = await q.connected(); assert.equal(url, '/api/events?afterSeq=2&bootId=b1'); stream.send('event: resumed\ndata: null\n\n') } },
-    { name: 'delta frame missing event field', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send(`event: notification\ndata: ${JSON.stringify({ seq: 3 })}\n\n`) } },
-    { name: 'frame sequence gap', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send(eventFrame(4, { type: 'notification', level: 'info', title: 'skip 3' })) } },
-  ]
-
-  test.each(protocolFailureScenarios)('protocol-boundary failure invalidates credentials for full sync: $name', async ({ poison }) => {
+  test.each([
+    { name: 'handshake mismatch', phase: 'resume', frame: resumedFrame({ bootId: 'b2', seq: 2, headSeq: 1 }) },
+    { name: 'corrupted snapshot apply failure', phase: 'snapshot', frame: snapFrame({ seq: 4, conversations: 'corrupted' }) },
+    { name: 'invalid JSON delta frame', phase: 'live', frame: 'event: notification\ndata: {"seq":3,"broken\n\n' },
+    { name: 'null-payload snapshot first frame', phase: 'snapshot', frame: 'event: snapshot\ndata: null\n\n', waitForRetry: true },
+    { name: 'null-payload resumed control frame', phase: 'resume', frame: 'event: resumed\ndata: null\n\n' },
+    { name: 'delta frame missing event field', phase: 'live', frame: 'event: notification\ndata: {"seq":3}\n\n' },
+    { name: 'frame sequence gap', phase: 'live', frame: eventFrame(4, { type: 'notification', level: 'info', title: 'skip 3' }) },
+  ] as const)('protocol-boundary failure invalidates credentials for full sync: $name', async scenario => {
     await withSseHarness(undefined, async (h) => {
-      await poison(h)
+      if (scenario.phase === 'snapshot') {
+        h.queueStream(scenario.frame)
+        if ('waitForRetry' in scenario) await h.waitFor(() => h.eventsUrls.length >= 2)
+      } else {
+        const live = await h.openSnapshot({ seq: 2 })
+        const stream = scenario.phase === 'resume' ? await h.reconnect(live.end, '/api/events?afterSeq=2&bootId=b1') : live
+        stream.send(scenario.frame)
+      }
       await h.waitFor((o) => !o.sseConnected)
       const { url, stream } = await h.queueStream().connected()
       assert.equal(url, '/api/events')
       stream.send(snapFrame({ bootId: 'b2', seq: 5, conversations: [conv(1, '恢复')] }))
-      await h.waitFor((o) => o.sseConnected && o.conversations === 1)
+      await h.waitFor((o) => o.sseConnected && o.conversations.length === 1)
     })
   })
 
@@ -319,23 +312,16 @@ describe('sse-resume', () => {
         await h.waitFor(() => h.store().conversations[0]?.stateChangeSeq === 2)
 
         resetServerClock()
-        const q2 = h.queueStream()
-        first.end()
-        const { url: u2, stream: s2 } = await q2.connected()
-        assert.equal(u2, '/api/events?afterSeq=6&bootId=b1')
+        const s2 = await h.reconnect(first.end, '/api/events?afterSeq=6&bootId=b1')
         s2.send(resumedFrame({ bootId: 'b1', seq: 6, headSeq: 6, serverTime: Date.now() + 8_000, conversationLives: [{ conversationId: 1, text: '断线重连后最新', tools: [], updatedAt: 200, rev: 2 }] }))
         await h.waitFor((o) => o.sseConnected && h.store().conversationLives[1]?.text === '断线重连后最新')
         assert.ok(Math.abs(serverNow() - Date.now() - 8_000) < 1500)
 
         // baseRev mismatch forces full resync
-        const q3 = h.queueStream()
-        s2.send(`event: conversation.live.delta\ndata: ${JSON.stringify({ delta: { conversationId: 1, baseRev: 99, rev: 100, updatedAt: 210, text: [0, 'corrupt'] } })}\n\n`)
-        const { url: u3, stream: s3 } = await q3.connected()
-        assert.equal(u3, '/api/events')
+        const s3 = await h.reconnect(() => s2.send(`event: conversation.live.delta\ndata: ${JSON.stringify({ delta: { conversationId: 1, baseRev: 99, rev: 100, updatedAt: 210, text: [0, 'corrupt'] } })}\n\n`), '/api/events')
         s3.send(snapFrame({ seq: 7, conversations: [conv(1, '流式', { status: 'working' })], conversationLives: [{ conversationId: 1, text: 'recovered', tools: [], updatedAt: 250, rev: 10 }] }))
         await h.waitFor((o) => o.sseConnected && h.store().conversationLives[1]?.text === 'recovered')
-        s3.end()
-        await flushMacrotask(30)
+        await disconnect(s3)
       })
     } finally {
       resetServerClock()
@@ -385,9 +371,7 @@ describe('sse-resume', () => {
       await actDo(async () => { await h.store().ensurePluginDoc('keep:p', 'info'); await h.store().ensurePluginDoc('chg:p', 'info') })
 
       const reconnectSnap = async (prev: ControlledEventStream, bootId: string, plugins?: unknown[]) => {
-        const q = h.queueStream()
-        prev.send(gapFrame())
-        const { stream } = await q.connected()
+        const stream = await h.reconnect(() => prev.send(gapFrame()))
         stream.send(snapFrame({ bootId, conversations: [snapConv()], ...(plugins ? { plugins } : {}) }))
         return stream
       }
@@ -419,8 +403,7 @@ describe('sse-resume', () => {
       const s4 = await reconnectSnap(s3, 'b4')
       await h.waitFor(() => h.store().conversationDetails[1]?.entries.length === 2)
       assert.deepEqual([detailCalls, h.store().conversationDetails[1]?.entries[1]?.id], [3, 11])
-      s4.end()
-      await flushMacrotask(30)
+      await disconnect(s4)
     })
 
     // 2. Unseen deep-link preserved honestly on initial snapshot
@@ -524,18 +507,14 @@ describe('sse-resume', () => {
         })
 
         // 2. resume-replay config-only
-        const q2 = h.queueStream()
-        first.end()
-        const { stream: s2 } = await q2.connected()
+        const s2 = await h.reconnect(first.end)
         s2.send(resumedFrame({ bootId: 'b1', seq: 2, headSeq: 3 }))
         s2.send(eventFrame(3, { type: 'plugin.changed', plugin: active({ mode: 'resumed', limit: 99 }), ui: [uiContrib] }))
         await h.waitFor((o) => o.sseConnected && cfgText() === 'm=1;c=1;mode=resumed;lim=99;doc=ok')
         assert.ok(document.querySelector('style[data-helmx-plugin-css="cfg:p::index.tsx"]') === style0)
 
         // 3. snapshot config-only
-        const q3 = h.queueStream()
-        s2.send(gapFrame())
-        const { stream: s3 } = await q3.connected()
+        const s3 = await h.reconnect(() => s2.send(gapFrame()))
         s3.send(snapFrame({ bootId: 'b2', plugins: [active({ mode: 'snap', limit: 77 })], ui: [uiContrib], pluginDocs: [{ pluginId: 'cfg:p', name: 'status', value: { ready: true } }] }))
         await h.waitFor((o) => o.sseConnected && cfgText() === 'm=1;c=1;mode=snap;lim=77;doc=ok')
         assert.equal(mountCount, 1)
@@ -546,8 +525,7 @@ describe('sse-resume', () => {
         assert.equal(style0.isConnected, false)
         assert.equal(document.querySelector('style[data-helmx-plugin-css="cfg:p::index.tsx"]')?.getAttribute('data-helmx-plugin-css-hash'), 'hash-2')
         assert.equal(countUrls('/api/plugins/cfg%3Ap/client.mjs?module=index.tsx&hash=hash-2'), 1)
-        s3.end()
-        await flushMacrotask(30)
+        await disconnect(s3)
       })
     } finally {
       URL.createObjectURL = origCreate
@@ -645,8 +623,7 @@ describe('sse-resume', () => {
       const ref0 = h.store().plugins
       await actDo(() => h.store().syncPlugins(ref0))
       assert.equal(h.store().plugins, ref0)
-      first.end()
-      await flushMacrotask(30)
+      await disconnect(first)
     })
 
     // Part B: syncPlugins reconciles client cache, UI, pluginDocs, loadErrors, and sessionDocs
@@ -732,8 +709,7 @@ describe('sse-resume', () => {
           assert.equal(h.store().loadErrors[`doc:${id}/missing`], undefined)
           assert.ok(getSessionDocState({ pluginId: id, docName: 'runs', conversationId: 1 }).error !== undefined)
         }
-        first.end()
-        await flushMacrotask(30)
+        await disconnect(first)
       })
     } finally {
       for (const off of subs) off()
@@ -764,10 +740,8 @@ describe('sse-resume', () => {
         },
       }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
     }
-    const [k1, k2] = [1, 2].map((conversationId) => ({ pluginId: 're:p', docName: 'runs', conversationId })) as [
-      { pluginId: string; docName: string; conversationId: number },
-      { pluginId: string; docName: string; conversationId: number },
-    ]
+    const runs = (conversationId: number) => ({ pluginId: 're:p', docName: 'runs', conversationId })
+    const k1 = runs(1), k2 = runs(2)
     try {
       await withSseHarness({ token: null, onFetch: sessionDocStream }, async (h) => {
         const off1 = subscribeSessionDoc(k1, () => {})
@@ -790,9 +764,7 @@ describe('sse-resume', () => {
 
           first.send(eventFrame(4, { type: 'plugin.changed', plugin: disabledP, ui: [] }))
           await h.waitFor(() => getSessionDocState(k1).error?.includes('disabled') === true)
-          const q2 = h.queueStream()
-          first.end()
-          const { stream: s2 } = await q2.connected()
+          const s2 = await h.reconnect(first.end)
           s2.send(snapFrame({ bootId: 'boot-re-2', seq: 10, conversations: [conv(1, 'Alive')], plugins: [activeP] }))
           await h.waitFor((o) => o.sseConnected && getSessionDocState(k1).hasValue)
           assert.equal(getSessionDocState(k1).error, undefined)
@@ -830,7 +802,7 @@ describe('sse-resume', () => {
         },
       }, async (h) => {
         const first = await h.openSnapshot({ bootId: 'boot-del-1', conversations: cs })
-        await h.waitFor((o) => o.conversations === 4)
+        await h.waitFor((o) => o.conversations.length === 4)
         await actDo(() => {
           h.store().openRightConversation(4); h.store().openRightConversation(3)
           h.store().openRightWorkbench({ conversationId: 3, tab: 'artifacts' }); h.store().openRightConversation(2)
@@ -838,11 +810,9 @@ describe('sse-resume', () => {
         await h.waitFor(() => h.store().conversationDetails[1] !== undefined && h.store().conversationDetails[2] !== undefined)
         detailReq.length = 0; artReq.length = 0; histLog.length = 0
 
-        const q2 = h.queueStream()
-        first.end()
-        const { stream: s2 } = await q2.connected()
+        const s2 = await h.reconnect(first.end)
         s2.send(snapFrame({ bootId: 'boot-del-2', conversations: [cs[3]!] }))
-        await h.waitFor((o) => o.sseConnected && o.conversations === 1)
+        await h.waitFor((o) => o.sseConnected && o.conversations.length === 1)
         await flushMacrotask(25)
         assert.deepEqual(h.store().primaryTarget, { kind: 'agent', profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/p1' })
         assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
@@ -870,9 +840,7 @@ describe('sse-resume', () => {
         await h.waitFor((o) => !o.authenticated)
         assert.equal(localStorage.getItem('helmx:token'), null)
 
-        const q2 = h.queueStream()
-        await actDo(() => h.store().onAuthenticated('live-tok-2'))
-        const { stream: s2 } = await q2.connected()
+        const s2 = await h.reconnect(() => actDo(() => h.store().onAuthenticated('live-tok-2')))
         s2.send(snapFrame({ bootId: 'boot-401', seq: 2, conversations: [conv(1, 'AuthCheck')] }))
         await h.waitFor((o) => o.authenticated && o.sseConnected)
         await actDo(() => assert.rejects(() => loadPluginClientModule('p:auth', 'index.tsx', 'h1'), (err: unknown) => err instanceof PluginClientError && err.status === 401))
@@ -883,52 +851,43 @@ describe('sse-resume', () => {
 
       // P1-3: stale-epoch 401 after token refresh must NOT log out
       setStoredToken('tok-old')
+      let releaseSse: (() => void) | undefined
+      let interceptResume = false
       let releaseBlob: ((r: Response) => void) | undefined
       let releaseWs: ((r: Response) => void) | undefined
       await withSseHarness({
         token: 'tok-old',
         onFetch: (path, init) => {
+          if (interceptResume && path.startsWith('/api/events')) {
+            interceptResume = false
+            return new Promise<Response>(resolve => { releaseSse = () => resolve(new Response('unauthorized', { status: 401 })) })
+          }
           const auth = (init?.headers as Record<string, string> | undefined)?.['Authorization']
           if (path.startsWith('/api/artifacts/') && auth === 'Bearer tok-old') return new Promise<Response>((r) => { releaseBlob = r })
           if (path.includes('/files/content') && auth === 'Bearer tok-old') return new Promise<Response>((r) => { releaseWs = r })
           return path.endsWith('/api/ping') ? jsonOk({ ok: true }) : undefined
         },
       }, async (h) => {
-        const providerFetch = globalThis.fetch
         const first = await h.openSnapshot({ bootId: 'boot-refresh', conversations: [conv(1, 'Initial')] })
-        let releaseSse: (() => void) | undefined
-        let intercepted = false
-        const restoreIntercept = stubFetch((input, init) => {
-          if (!intercepted && String(input).startsWith('/api/events')) {
-            intercepted = true
-            return new Promise<Response>((resolve) => { releaseSse = () => resolve(new Response('unauthorized', { status: 401 })) })
-          }
-          return providerFetch(input, init)
-        })
-        try {
-          const pBlob = artifactsApi.fetchBlob('a1')
-          const pWs = conversationsApi.fetchWorkspaceFileBlob(1, 'README.md')
-          first.end()
-          await h.waitFor(() => releaseSse !== undefined && releaseBlob !== undefined && releaseWs !== undefined)
+        interceptResume = true
+        const pBlob = artifactsApi.fetchBlob('a1')
+        const pWs = conversationsApi.fetchWorkspaceFileBlob(1, 'README.md')
+        await actDo(first.end)
+        await h.waitFor(() => releaseSse !== undefined && releaseBlob !== undefined && releaseWs !== undefined)
 
-          setStoredToken('tok-fresh')
-          releaseBlob!(jsonOk({}, 401))
-          releaseWs!(jsonOk({}, 401))
-          await assert.rejects(() => pBlob)
-          await assert.rejects(() => pWs)
-          assert.equal(h.store().authenticated, true)
+        setStoredToken('tok-fresh')
+        releaseBlob!(jsonOk({}, 401))
+        releaseWs!(jsonOk({}, 401))
+        await assert.rejects(() => pBlob)
+        await assert.rejects(() => pWs)
+        assert.equal(h.store().authenticated, true)
 
-          const q2 = h.queueStream()
-          releaseSse!()
-          const { stream: s2 } = await q2.connected()
-          s2.send(snapFrame({ bootId: 'boot-refresh', seq: 2, conversations: [conv(1, 'StillLoggedIn')] }))
-          await h.waitFor((o) => o.sseConnected)
-          assert.equal(h.store().authenticated, true)
-          assert.equal((await coreRpc.request<{ ok: boolean }>('GET', '/api/ping')).ok, true)
-          s2.end()
-        } finally {
-          restoreIntercept()
-        }
+        const s2 = await h.reconnect(() => actDo(releaseSse!))
+        s2.send(snapFrame({ bootId: 'boot-refresh', seq: 2, conversations: [conv(1, 'StillLoggedIn')] }))
+        await h.waitFor((o) => o.sseConnected)
+        assert.equal(h.store().authenticated, true)
+        assert.equal((await coreRpc.request<{ ok: boolean }>('GET', '/api/ping')).ok, true)
+        s2.end()
       })
     } finally {
       setStoredToken(null)

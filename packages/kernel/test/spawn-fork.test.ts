@@ -8,35 +8,23 @@
  * - Post-rewind fork, `forkConversation` clean anchor & flattening, ownership conflict (409),
  *   and `forkedFrom` projection across SSE, cold restart, and multi-hop tombstoned artifact GC.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { startHub } from '@helmx/hub-http'
 import { createNodeDaemon } from '@helmx/node'
-import type { HelmxHostApi } from '@helmx/protocol'
+import type { AgentSpawnRequest, ConversationSummary, HelmxHostApi } from '@helmx/protocol'
 import { selectCleanForkAnchorEntryId } from '../src/runtime/spawn-fork.js'
-import { fauxToolMsg, assertRejectsCode } from './helpers.js'
-import { makeTestPlugin, rejectsCode } from './helpers/plugin-fixture.js'
+import { withResource, fauxToolMsg, assertRejectsCode, useTempDir } from './helpers.js'
+import { captureHostApi, makeTestPlugin } from './helpers/plugin-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { assertConvFields, installCleanModelEnv, recordUpserts } from './helpers/conv-fixture.js'
 import { assertNoDanglingToolCalls, createChildPicker, userMessageTexts } from './helpers/spawn-fixture.js'
 
-let savedHelmxModel: string | undefined
-let tmpRoot: string
-
-beforeAll(() => {
-  savedHelmxModel = process.env['HELMX_MODEL']
-  delete process.env['HELMX_MODEL']
-  tmpRoot = mkdtempSync(join(tmpdir(), 'helmx-spawn-fork-'))
-})
-
-afterAll(() => {
-  if (savedHelmxModel === undefined) delete process.env['HELMX_MODEL']
-  else process.env['HELMX_MODEL'] = savedHelmxModel
-  rmSync(tmpRoot, { recursive: true, force: true })
-})
+installCleanModelEnv()
 
 const reasoningModels = (...ids: string[]) => ({ models: ids.map((id) => ({ id, reasoning: true })) })
 const u = (content = 'start') => ({ role: 'user', content })
@@ -99,7 +87,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     }
 
     const { runtime: kernel, faux } = await openTestRuntimeCtx(t, {
-      dir: join(tmpRoot, 'mid-turn-parallel'),
+      dir: join(useTempDir(t, 'helmx-spawn-fork-'), 'mid-turn-parallel'),
       fauxOptions: reasoningModels('faux-1'),
     })
     faux.setResponses(Array.from({ length: 16 }, () => step))
@@ -122,7 +110,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
   })
 
   it('same-profile and cross-profile model / effort / cwd inheritance precedence and explicit overrides', async (t) => {
-    const dir = join(tmpRoot, 'inheritance-priority')
+    const dir = join(useTempDir(t, 'helmx-spawn-fork-'), 'inheritance-priority')
     const [profileDir, parentDir, explicitDir, crossDir] = ['profile-cwd', 'parent-cwd', 'explicit-cwd', 'cross-cwd'].map((d) => join(dir, d))
     for (const d of [profileDir!, parentDir!, explicitDir!, crossDir!]) mkdirSync(d, { recursive: true })
 
@@ -150,17 +138,12 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     ] as const
     for (const [req, exp] of cases) {
       await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, fork: true, ...req })
-      const child = pick()
-      assert.equal(child.profileId, exp.profileId)
-      assert.equal(child.cwd, exp.cwd)
-      assert.equal(child.model, exp.model)
-      assert.equal(child.thinkingLevel, exp.thinkingLevel)
-      if ('thinkingLevelOverride' in exp) assert.equal(child.thinkingLevelOverride, exp.thinkingLevelOverride)
+      assertConvFields(pick(), exp)
     }
   })
 
   it('per-model thinking defaults: explicit effort outranks them; fork model switches drop parent override', async (t) => {
-    const dir = join(tmpRoot, 'per-model-thinking')
+    const dir = join(useTempDir(t, 'helmx-spawn-fork-'), 'per-model-thinking')
     const parentDir = join(dir, 'parent-cwd')
     mkdirSync(parentDir, { recursive: true })
     const { runtime: kernel, faux } = await openTestRuntimeCtx(t, {
@@ -180,26 +163,21 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     assert.equal(kernel.conversations.getConversation(parent.id).thinkingLevelOverride, undefined)
     const pick = createChildPicker(kernel, parent.id)
 
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, agentType: 'custom-same', prompt: 'fresh', model: 'faux/faux-parent' })
-    let c = pick()
-    assert.deepEqual([c.model, c.thinkingLevel, c.thinkingLevelOverride], ['faux/faux-parent', 'medium', undefined])
-
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, agentType: 'custom-same', prompt: 'effort', model: 'faux/faux-parent', effort: 'minimal' })
-    c = pick()
-    assert.deepEqual([c.thinkingLevel, c.thinkingLevelOverride], ['minimal', 'minimal'])
-
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, fork: true, prompt: 'fork default' })
-    c = pick()
-    assert.deepEqual([c.model, c.thinkingLevel, c.thinkingLevelOverride], ['faux/faux-parent', 'medium', undefined])
+    const spawnAndCheck = async (request: Omit<AgentSpawnRequest, 'parentConversationId'>, expected: Partial<ConversationSummary>) => {
+      await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, ...request })
+      assertConvFields(pick(), expected)
+    }
+    const fresh = { agentType: 'custom-same', model: 'faux/faux-parent' }
+    const inherited = { model: fresh.model, thinkingLevel: 'medium', thinkingLevelOverride: undefined }
+    await spawnAndCheck({ ...fresh, prompt: 'fresh' }, inherited)
+    await spawnAndCheck({ ...fresh, prompt: 'effort', effort: 'minimal' }, { thinkingLevel: 'minimal', thinkingLevelOverride: 'minimal' })
+    await spawnAndCheck({ fork: true, prompt: 'fork default' }, inherited)
 
     await kernel.conversations.updateConversation(parent.id, { thinkingLevel: 'high' })
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, fork: true, prompt: 'fork same override' })
-    c = pick()
-    assert.deepEqual([c.model, c.thinkingLevel, c.thinkingLevelOverride], ['faux/faux-parent', 'high', 'high'])
-
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: parent.id, fork: true, prompt: 'fork switch model', model: 'faux/faux-other' })
-    c = pick()
-    assert.deepEqual([c.model, c.thinkingLevel, c.thinkingLevelOverride], ['faux/faux-other', 'high', undefined])
+    await spawnAndCheck({ fork: true, prompt: 'fork same override' }, { model: fresh.model, thinkingLevel: 'high', thinkingLevelOverride: 'high' })
+    await spawnAndCheck({ fork: true, prompt: 'fork switch model', model: 'faux/faux-other' }, {
+      model: 'faux/faux-other', thinkingLevel: 'high', thinkingLevelOverride: undefined,
+    })
   })
 
   it('structured output isolation, SecretStash zero-leakage, and pre-hook rejections', async (t) => {
@@ -255,7 +233,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     }
 
     const { runtime: kernel, dir, faux } = await openTestRuntimeCtx(t, {
-      dir: join(tmpRoot, 'isolation-and-rejects'),
+      dir: join(useTempDir(t, 'helmx-spawn-fork-'), 'isolation-and-rejects'),
       fauxOptions: reasoningModels('faux-1', 'faux-disabled'),
     })
     faux.setResponses(Array.from({ length: 24 }, () => step))
@@ -320,7 +298,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
   })
 
   it('nodeId inheritance precedence and resolveSpawnTarget({ fork: true }) with real online remote nodes', async (t) => {
-    const dir = join(tmpRoot, 'remote-node-priority')
+    const dir = join(useTempDir(t, 'helmx-spawn-fork-'), 'remote-node-priority')
     const [parentCwd, profileCwd, crossCwd, dParentDir, dProfileDir] = ['parent-cwd', 'profile-cwd', 'cross-cwd', 'daemon-parent', 'daemon-profile'].map((d) => join(dir, d))
     for (const d of [dir, parentCwd!, profileCwd!, crossCwd!, dParentDir!, dProfileDir!]) mkdirSync(d, { recursive: true })
 
@@ -342,8 +320,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       await hub.close().catch(() => {})
     })
 
-    let hostApi!: HelmxHostApi
-    await kernel.plugins.register({ id: 'test:remote-resolve-target', definePlugin(ctx) { hostApi = ctx.host } }, { enabled: true })
+    const hostApi = await captureHostApi(kernel.plugins, 'test:remote-resolve-target')
     await kernel.services.profiles.save({ id: 'same-remote', name: 'same', nodeId: 'node-profile', cwd: profileCwd })
     await kernel.services.profiles.save({ id: 'cross-remote', name: 'cross', nodeId: 'node-profile', cwd: crossCwd })
 
@@ -378,7 +355,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       if (lastUser.includes('verify post-rewind')) { forkedMsgs = ctx.messages; return fauxAssistantMessage('verify done') }
       throw new Error(`unexpected: ${lastUser}`)
     }
-    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: join(tmpRoot, 'rewind-then-fork'), fauxOptions: reasoningModels('faux-1') })
+    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: join(useTempDir(t, 'helmx-spawn-fork-'), 'rewind-then-fork'), fauxOptions: reasoningModels('faux-1') })
     faux.setResponses(Array.from({ length: 8 }, () => step))
 
     await submitAndWait(kernel.conversations, 1, 'turn 1 KEEP_ME_111')
@@ -394,7 +371,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
   })
 
   it('agent_spawn hook transform validation rejects invalid/retargeted transforms before model call', async (t) => {
-    const { runtime: kernel, dir, faux } = await openTestRuntimeCtx(t, { dir: join(tmpRoot, 'hook-transform-guard'), fauxOptions: reasoningModels('faux-1') })
+    const { runtime: kernel, dir, faux } = await openTestRuntimeCtx(t, { dir: join(useTempDir(t, 'helmx-spawn-fork-'), 'hook-transform-guard'), fauxOptions: reasoningModels('faux-1') })
     faux.setResponses([fauxAssistantMessage('seed')])
     await submitAndWait(kernel.conversations, 1, 'seed')
     const emptyConv = await kernel.conversations.createConversation({ cwd: dir })
@@ -463,7 +440,7 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
       throw new Error(`unexpected: ${JSON.stringify(msgs)}`)
     }
 
-    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: join(tmpRoot, 'conv-fork-clean-anchor'), fauxOptions: reasoningModels('faux-1') })
+    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: join(useTempDir(t, 'helmx-spawn-fork-'), 'conv-fork-clean-anchor'), fauxOptions: reasoningModels('faux-1') })
     faux.setResponses(Array.from({ length: 16 }, () => step))
     let captured: { defaultId: number; workerId: number } | undefined
     let pluginHost!: HelmxHostApi
@@ -516,7 +493,7 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
   })
 
   it('A1-Path 3: native spawn resume/reattach refuse human-owned child (409 ownership_conflict)', async (t) => {
-    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: mkdtempSync(join(tmpRoot, 'child-ownership-')) })
+    const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: useTempDir(t, 'helmx-spawn-child-ownership-') })
     await kernel.start()
     faux.setResponses([fauxAssistantMessage('initial'), fauxAssistantMessage('resumed')])
     assert.equal(await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'start' }), 'initial')
@@ -529,21 +506,14 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
     await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, requestId: 'r1', reattach: { conversationId: child.id }, prompt: 'reattach' }), 'ownership_conflict', 409)
   })
 
-  it('projects forkedFrom across peer fork, spawnAgent({ fork: true }), SSE, cold restart, and multi-hop artifact GC', async () => {
-    const dir = mkdtempSync(join(tmpRoot, 'fork-lineage-'))
+  it('projects forkedFrom across peer fork, spawnAgent({ fork: true }), SSE, cold restart, and multi-hop artifact GC', async (t) => {
+    const dir = useTempDir(t, 'helmx-spawn-fork-lineage-')
     let peerForkId = 0, peerEntryId: number | undefined, spawnForkId = 0, spawnEntryId: number | undefined
     let plainChildId = 0, hopBId = 0, hopCId = 0, rootArtId = '', rootArtPath = ''
 
-    const first = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (first) => {
       await first.start()
-      const upserts: Array<{ id: number; parentConversationId?: number; forkedFrom?: { conversationId: number; entryId?: number } }> = []
-      const unsub = first.events.subscribe((f) => {
-        if (f.event.type === 'conversation.upsert' && 'conversation' in f.event) {
-          const c = f.event.conversation
-          upserts.push({ id: c.id, parentConversationId: c.parentConversationId, forkedFrom: c.forkedFrom })
-        }
-      })
+      const { frames: upserts, stop: unsub } = recordUpserts(first)
 
       first.__faux.setResponses([fauxAssistantMessage('root 1'), fauxAssistantMessage('spawn fork'), fauxAssistantMessage('plain'), fauxAssistantMessage('hop B')])
       await submitAndWait(first.conversations, 1, 'seed root')
@@ -586,12 +556,9 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
       hopCId = hopC.id
       assert.equal(hopC.forkedFrom?.conversationId, hopB.id)
       unsub()
-    } finally {
-      await first.close()
-    }
+    })
 
-    const second = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (second) => {
       await second.start()
       assert.deepEqual(second.conversations.getConversation(peerForkId).forkedFrom, { conversationId: 1, entryId: peerEntryId })
       assert.equal(second.conversations.getConversation(peerForkId).parentConversationId, undefined)
@@ -608,8 +575,6 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
       assert.equal(new TextDecoder().decode((await second.conversations.readAuthorizedArtifact(hopCId, rootArtId)).bytes), 'multi-hop artifact payload')
       await second.conversations.deleteConversation(hopCId)
       assert.equal(existsSync(rootArtPath), false)
-    } finally {
-      await second.close()
-    }
+    })
   })
 })

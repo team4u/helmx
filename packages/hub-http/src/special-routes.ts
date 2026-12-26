@@ -14,6 +14,8 @@ import {
   s,
   type ConversationFileWatchFrame,
   type EnvExecStreamFrame,
+  type EnvExecRequest,
+  type NodeForwardInput,
   type SessionDocSubscription,
 } from '@helmx/protocol'
 import {
@@ -30,7 +32,6 @@ import {
   type PluginHost,
   type SecretStash,
   type SessionDocEventHub,
-  type SessionDocSnapshot,
 } from '@helmx/kernel'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
@@ -111,7 +112,7 @@ export async function postConversationArtifact(
     name = body.name; bytes = decodeBase64Strict(body.contentBase64); mimeType = body.mimeType
   } else {
     const headerName = ctx.request.headers.get('x-artifact-filename')
-    const rawName = headerName !== null ? (headerName.includes('%') ? decodeSegment(headerName) : headerName) : ctx.url.searchParams.get('name')
+    const rawName = headerName !== null ? decodeSegment(headerName) : ctx.url.searchParams.get('name')
     if (!rawName?.trim()) throw new ValidationError('missing filename (provide x-artifact-filename header or ?name= query parameter)')
     name = rawName
     mimeType = ctx.request.headers.get('x-artifact-mime-type')?.trim() || ctx.url.searchParams.get('mimeType')?.trim() || undefined
@@ -181,6 +182,13 @@ export async function getConversationFile(
   })
 }
 
+type SpecialBodies = { nodeForward: NodeForwardInput; envExec: EnvExecRequest }
+
+function validatedBody<K extends keyof SpecialBodies>(schema: K, body: unknown, label: string): SpecialBodies[K] {
+  assertBodySchema(REQUEST_SCHEMAS[schema], body, label)
+  return body as SpecialBodies[K]
+}
+
 export async function postNodeForward(
   ctx: RouteContext,
   kernel: { readonly nodeForward: Pick<NodeForwardService, 'start'> },
@@ -191,17 +199,10 @@ export async function postNodeForward(
   if (!isValidNodeId(nodeId)) {
     throw new ValidationError('nodeId must match /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ (starts with an alphanumeric character, may contain . _ -)')
   }
-  const body = await readOptionalJsonBody(ctx.request)
-  assertBodySchema(REQUEST_SCHEMAS.nodeForward, body, 'node forward body')
-  const { listenHost, listenPort, targetHost, targetPort } = body as {
-    listenHost: string; listenPort: number; targetHost?: string; targetPort: number
-  }
-  requireUtf16LengthAtMost('listenHost', listenHost, 255)
-  if (targetHost !== undefined) requireUtf16LengthAtMost('targetHost', targetHost, 255)
-  return jsonOk(redactor, await kernel.nodeForward.start(nodeId, {
-    listenHost, listenPort, targetPort,
-    ...(targetHost !== undefined ? { targetHost } : {}),
-  }), { status: 201 })
+  const input = validatedBody('nodeForward', await readOptionalJsonBody(ctx.request), 'node forward body')
+  requireUtf16LengthAtMost('listenHost', input.listenHost, 255)
+  if (input.targetHost !== undefined) requireUtf16LengthAtMost('targetHost', input.targetHost, 255)
+  return jsonOk(redactor, await kernel.nodeForward.start(nodeId, input), { status: 201 })
 }
 
 export function getNodeForwardEvents(
@@ -233,21 +234,11 @@ export async function handleEnvExecDomain(
 ): Promise<Response> {
   if (ctx.segments[1] !== 'exec' || ctx.method !== 'POST' || ctx.segments[2] !== undefined) return routeNotFound(redactor)
   await assertProcessRequestAuth(ctx, 'allow', { pluginId: 'core:env', actionId: 'exec', idempotent: false })
-  const body = await readJsonBody(ctx.request)
-  assertBodySchema(REQUEST_SCHEMAS.envExec, body, 'env exec body')
-  if (body.cwd !== undefined && !isAbsoluteTargetPath(body.cwd as string)) {
+  const req = validatedBody('envExec', await readJsonBody(ctx.request), 'env exec body')
+  if (req.cwd !== undefined && !isAbsoluteTargetPath(req.cwd)) {
     throw new ValidationError('cwd must be an absolute path (POSIX /..., Windows drive, or UNC; drive-relative and relative paths are rejected)')
   }
-  const req = {
-    command: body.command as string | string[],
-    ...(body.nodeId !== undefined ? { nodeId: body.nodeId as string } : {}),
-    ...(body.cwd !== undefined ? { cwd: body.cwd as string } : {}),
-    ...(body.conversationId !== undefined ? { conversationId: body.conversationId as number } : {}),
-    ...(body.env !== undefined ? { env: { ...(body.env as Record<string, string>) } } : {}),
-    ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs as number } : {}),
-    ...(body.stream !== undefined ? { stream: body.stream as boolean } : {}),
-  }
-  if (body.stream !== true) return jsonOk(redactor, await kernel.nodes.execEnv(req, undefined, ctx.request.signal))
+  if (req.stream !== true) return jsonOk(redactor, await kernel.nodes.execEnv(req, undefined, ctx.request.signal))
 
   const redact = (t: string) => (kernel.stash ? kernel.stash.redact(t) : t)
   const outR = createStreamingTextRedactor(kernel.stash)
@@ -283,15 +274,13 @@ const assertNotAborted = (ctx: RouteContext) => {
   if (ctx.request.signal.aborted) throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
 }
 
-const docSnapshot = (
-  port: { readonly seq: number },
-  plugins: Pick<PluginHost, 'getPublicSessionDoc'>,
-  pluginId: string,
-  name: string,
-  conversationId: number,
-): SessionDocSnapshot => {
+function docSnapshot(
+  { plugins, sessionDocEvents }: Pick<SessionDocRoutesTarget, 'plugins'> & { sessionDocEvents: { readonly seq: number } },
+  { pluginId, name, conversationId }: SessionDocSubscription,
+) {
+  // Reads may publish updates. Sample the watermark after reading the doc.
   const doc = plugins.getPublicSessionDoc(pluginId, name, conversationId, { snapshot: true })
-  return { seq: port.seq, doc }
+  return { seq: sessionDocEvents.seq, doc }
 }
 
 export async function handleSessionDocsDomain(ctx: RouteContext, kernel: SessionDocRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response> {
@@ -312,7 +301,7 @@ export async function handleSessionDocsDomain(ctx: RouteContext, kernel: Session
   assertNotAborted(ctx)
   return eventStreamResponse(
     (sink) => kernel.sessionDocEvents.openMultiplexStream(sink, subs, {
-      snapshot: (s) => docSnapshot(kernel.sessionDocEvents, kernel.plugins, s.pluginId, s.name, s.conversationId),
+      snapshot: (s) => docSnapshot(kernel, s),
     }),
     { request: ctx.request, ...ctx.sse },
   )
@@ -329,11 +318,9 @@ export function sessionDocEventsResponse(
   const conversationId = raw === null ? undefined : parseIdParam(raw, 'conversationId')
   if (conversationId === undefined) throw new ValidationError('sessionDoc subscription requires ?conversationId=<positive integer>')
   assertNotAborted(ctx)
+  const target = { pluginId, name, conversationId }
   return eventStreamResponse(
-    (sink) => kernel.sessionDocEvents.openStream(sink, {
-      snapshot: () => docSnapshot(kernel.sessionDocEvents, kernel.plugins, pluginId, name, conversationId),
-      target: { pluginId, name, conversationId },
-    }),
+    (sink) => kernel.sessionDocEvents.openStream(sink, { target, snapshot: () => docSnapshot(kernel, target) }),
     { request: ctx.request, ...ctx.sse },
   )
 }

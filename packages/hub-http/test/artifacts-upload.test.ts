@@ -16,43 +16,33 @@ import {
   MAX_ARTIFACT_BYTES,
   sanitizeUploadFilename,
   ensureDataDir,
-  ProcessTokenAuthority,
-  PluginHost,
-  type PluginHostBackend,
 } from '@helmx/kernel'
 import { copyFilePrivate } from '@helmx/env-io'
-import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
 import { createHubHandler } from '../src/index.js'
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore } from '@helmx/kernel/testing'
+import { HelmxError, type ApiErrorBody, type PublicArtifactMetadata, type ConversationSummary } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
-import { callHubHandler, createHttpTestKernel, isHelmxErr, makeSummary as summary } from './helpers/mock-kernel.js'
+import { callHubHandler, createHttpServices, createHttpTestKernel, hubRequest, isHelmxErr, makeSummary as summary } from './helpers/mock-kernel.js'
 
 const enc = new TextEncoder()
 let dataDir: string
 let artifacts: ArtifactService
-let stash: SecretStash
 let token: string
 let handler: ReturnType<typeof createHubHandler>
 const conversations = new Map<number, ConversationSummary>()
 
-const call = (method: string, path: string, opts?: { body?: BodyInit; headers?: Record<string, string> }) =>
-  callHubHandler(handler, method, path, { rawBody: opts?.body, headers: opts?.headers, token })
+const call = <T = PublicArtifactMetadata>(method: string, path: string, opts?: { body?: BodyInit; headers?: Record<string, string> }) =>
+  callHubHandler<T>(handler, method, path, { rawBody: opts?.body, headers: opts?.headers, token })
 
 beforeAll(async () => {
   dataDir = await makeTempDir('helmx-upload-test-')
-  stash = new SecretStash()
-  artifacts = new ArtifactService(dataDir, new InMemoryArtifactRepository(), stash)
+  const services = createHttpServices(dataDir)
+  artifacts = services.artifacts
+  services.stash.addRedaction('sk-super-secret-value')
   conversations.set(1, summary(1, 'person assist'))
   conversations.set(2, summary(2, 'work conversation'))
   handler = createHubHandler(createHttpTestKernel({
-    dataDir, auth: new AccountService(dataDir), processTokens: new ProcessTokenAuthority(dataDir),
-    profiles: new ProfileService(dataDir), skills: new SkillService(dataDir),
-    credentials: new CredentialService(dataDir), providers: new ProviderService(dataDir),
-    artifacts, stash,
-    plugins: new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: undefined as unknown as PluginHostBackend, docs: new MemoryDocStore() }),
+    ...services,
     conversations: {
       listConversations: () => [...conversations.values()],
       async getConversationDetail(id: number) {
@@ -62,7 +52,7 @@ beforeAll(async () => {
       },
     },
   }))
-  const res = await callHubHandler(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'test-password-123' } })
+  const res = await callHubHandler<{ token: string }>(handler, 'POST', '/api/auth/setup', { auth: false, body: { password: 'test-password-123' } })
   assert.equal(res.status, 200)
   token = res.body.token
 })
@@ -84,7 +74,6 @@ test('sanitizeUploadFilename & writeUploaded service layer: binary fidelity, red
   assert.deepEqual([...(await artifacts.readBuffer(bin.id))], [...bytes])
 
   // Text redaction & MIME inference/precedence
-  stash.addRedaction('sk-super-secret-value')
   const txt = await artifacts.writeUploaded(1, { name: 'notes.txt', bytes: enc.encode('api key is sk-super-secret-value here') })
   assert.equal(txt.mimeType, 'text/plain')
   const stored = await artifacts.readContent(txt.id)
@@ -139,14 +128,14 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
   const bytes = Uint8Array.from([10, 20, 30, 255, 0, 128])
   const binRes = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/octet-stream', 'x-artifact-filename': encodeURIComponent('screenshot final.png') },
-    body: bytes as unknown as BodyInit,
+    body: bytes,
   })
   assert.equal(binRes.status, 201)
   assert.deepEqual([binRes.body.kind, binRes.body.name, binRes.body.mimeType, binRes.body.size], ['upload', 'screenshot final.png', 'image/png', bytes.byteLength])
   assert.deepEqual([...(await artifacts.readBuffer(binRes.body.id))], [...bytes])
 
   const qRes = await call('POST', '/api/conversations/1/artifacts?name=hello.md&mimeType=text/markdown', {
-    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('hello') as unknown as BodyInit,
+    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('hello'),
   })
   assert.deepEqual([qRes.status, qRes.body.name, qRes.body.mimeType], [201, 'hello.md', 'text/markdown'])
 
@@ -164,15 +153,15 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
   assert.deepEqual([emptyRes.status, emptyRes.body.size], [201, 0])
 
   const txtRes = await call('POST', '/api/conversations/1/artifacts?name=env.txt', {
-    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('token=sk-super-secret-value end') as unknown as BodyInit,
+    headers: { 'content-type': 'application/octet-stream' }, body: enc.encode('token=sk-super-secret-value end'),
   })
   assert.equal(txtRes.status, 201)
   assert.ok(!(await artifacts.readContent(txtRes.body.id)).includes('sk-super-secret-value'))
-  assert.ok((await call('GET', '/api/conversations/1/artifacts')).body.some((m: any) => m.name === 'env.txt' && m.kind === 'upload'))
+  assert.ok((await call<PublicArtifactMetadata[]>('GET', '/api/conversations/1/artifacts')).body.some((m) => m.name === 'env.txt' && m.kind === 'upload'))
 
   // Cache-Control immutable on 200 (attachment & inline), omitted on 404
   for (const suffix of ['', '?inline=1']) {
-    const r = await handler(new Request(`http://127.0.0.1:3202/api/artifacts/${binRes.body.id}/content${suffix}`, { headers: { authorization: `Bearer ${token}` } }))
+    const r = await handler(hubRequest('GET', `/api/artifacts/${binRes.body.id}/content${suffix}`, { token }))
     assert.equal(r.status, 200)
     assert.equal(r.headers.get('cache-control'), 'private, max-age=31536000, immutable')
     assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [...bytes])
@@ -184,12 +173,12 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
 
 it.each([
   ['invalid base64', '/api/conversations/1/artifacts', { 'content-type': 'application/json' }, JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit, 400, 'validation_error'],
-  ['missing filename', '/api/conversations/1/artifacts', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 400, 'validation_error'],
-  ['over limit preflight', '/api/conversations/1/artifacts?name=big.bin', { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) }, new Uint8Array(1024) as unknown as BodyInit, 413, 'artifact_too_large'],
-  ['missing conversation', '/api/conversations/999/artifacts?name=x.bin', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 404, 'not_found'],
-  ['invalid filename ../', '/api/conversations/1/artifacts?name=../evil', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]) as unknown as BodyInit, 400, 'validation_error'],
+  ['missing filename', '/api/conversations/1/artifacts', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]), 400, 'validation_error'],
+  ['over limit preflight', '/api/conversations/1/artifacts?name=big.bin', { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) }, new Uint8Array(1024), 413, 'artifact_too_large'],
+  ['missing conversation', '/api/conversations/999/artifacts?name=x.bin', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]), 404, 'not_found'],
+  ['invalid filename ../', '/api/conversations/1/artifacts?name=../evil', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]), 400, 'validation_error'],
 ] as const)('HTTP artifact upload error (%s) returns %d %s', async (_label, path, headers, body, status, code) => {
-  const res = await call('POST', path, { headers: { ...headers }, body })
+  const res = await call<ApiErrorBody>('POST', path, { headers: { ...headers }, body })
   assert.equal(res.status, status)
   assert.equal(res.body.error.code, code)
 })
