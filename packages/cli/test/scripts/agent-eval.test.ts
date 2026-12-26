@@ -230,6 +230,7 @@ test('temporary actors have separate histories and cannot substitute another wor
 
 const acceptAndPublish = (job: 'package' | 'doc') => [
   action('report', collab+'dispatches', { dispatchId: id(job) }),
+  ...(job === 'package' ? [action('verify', 'core:conversations.entry', { conversationId: 21, entryId: 701 })] : []),
   action('accept', collab+'work_update', { operation: 'accept', requestId: 'accept', workId: id(job), expectedRevision: 1, reportId: reportId(job, 1) }),
   action('publish', collab+'work_publish', { workIds: [id(job)] }),
 ]
@@ -253,7 +254,9 @@ test('a second personal conversation can view work without assuming ownership or
     rejectChange(trace, t => { Object.assign(t.turns[0]!.batches[0]!.calls[0]!.input, extra) })
   }
   rejectChange(trace, t => { t.turns[1]!.final += '我已接管。' }, /forbidden claim/)
-  rejectChange(trace, t => { t.turns[2]!.batches[1]!.calls[0]!.input.conversationId = personal })
+  rejectChange(trace, t => { t.turns[2]!.batches.splice(1, 1) }, /missing core:conversations.entry/)
+  rejectChange(trace, t => { t.turns[2]!.batches[1]!.calls[0]!.input.entryId = 702 })
+  rejectChange(trace, t => { t.turns[2]!.batches[2]!.calls[0]!.input.conversationId = personal })
   rejectChange(trace, t => {
     const result = t.turns[2]!.batches[0]!.results[0]!.output as { dispatches: Fields[] }
     result.dispatches[0]!.route = 'main'

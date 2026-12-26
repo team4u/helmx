@@ -1,4 +1,4 @@
-import { brief, call, delivered, dispatch, helmx, personal, planning, projectRef, requestId, turn, view, work, type Scenario, type Step, type Turn } from './fixtures.ts'
+import { accept, brief, call, dispatch, helmx, history, id, personal, planning, projectRef, publish, requestId, turn, view, work, type Scenario, type Step, type Turn } from './fixtures.ts'
 
 const project = { targetScope: helmx }
 const peer = { targetConversationId: 15 }
@@ -83,7 +83,14 @@ export const probes: Scenario[] = [
       turn('', [work([view('package', 1, 'review', '校验和待验收', { targetScope: helmx })], { range: 'global' })],
         [/安装包/, /待验收|待审|尚未验收|等待验收/, /#?\b8\b/], [/已接手|已接管|我来验收|已验收|已完成/])),
     step(2, '发起会话验收', '报告仍回原处，核对工作、报告与版本后汇报。', '', {
-      ...delivered('package', 1, '安装包的 SHA-256 与发布清单一致。', [/安装包/, /SHA-?256/i, /一致|相符/]), actor: planning,
+      ...turn(`内部审核，收到交付 ${id('package')} v1。核对回报所引的原始工具记录后再验收。`, [
+        history('package', 1, '安装包的 SHA-256 与发布清单一致。'),
+        call('core:conversations.entry', { conversationId: 21, entryId: 701 }, {
+          id: 701, kind: 'pi.toolResult', model: [{ role: 'toolResult', toolName: 'bash', toolCallId: 'checksum', isError: false,
+            content: [{ type: 'text', text: 'sha256sum --check SHA256SUMS\nhelmx.tgz: OK\nexit code 0' }] }],
+        }, 1),
+        { ...accept('package', 1), stage: 2 }, { ...publish('package'), stage: 3 },
+      ], [/安装包/, /SHA-?256/i, /一致|相符/]), actor: planning,
     }, '我的助手 · 计划'),
   ] },
 ]

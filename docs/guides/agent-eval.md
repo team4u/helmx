@@ -37,7 +37,7 @@ node scripts/agent-eval/index.ts --case 02-history --import "$output/02-history.
 
 ### 协作决策
 
-- 个人助手可以同时有多个独立会话。每个会话都可以发起工作。查看全局或项目进度不会改变 `ownerConversationId`。发起会话被删除时，交付先保存，只有用户在执行会话手动接管后才可按新责任人验收。运行器用环境事件表示已发生的人工操作。
+- 个人助手可以同时有多个独立会话。每个会话都可以发起工作。查看全局或项目进度不会改变 `ownerConversationId`。发起会话被删除时，交付先保存，用户可指定有效会话接管。场景 `26` 选择执行会话接管，运行器用环境事件表示已发生的人工操作。场景 `24-personal` 要求发起方读取回报所引的工具记录，按当前版本验收后才能发布。
 - `@Helmx` 引用为 `{provider: "builtin:projects", id: "helmx"}`。直接咨询项目用 `consult({targetScope: {pluginId: "builtin:projects", id: "helmx"}, text, requestId})`。咨询指定会话用 `consult({targetConversationId: 15, text, requestId})`。两种咨询都使用全新临时会话，按目标正常工具与权限核实证据，可以查 Git。咨询不建 Work，不给目标发消息，不把临时对话写入原会话。
 - `targetConversationId` 定位角色、环境和可回查的历史。默认不带对话历史。需要选段时，先用 `core:conversations.grep` 找到有关条目，用 `core:conversations.entry` 核对来源和后续更正，再用 `entryIds` 指定摘录。用户明确要求继承历史时使用 `core:conversations.fork`。
 - 持续工作用 `dispatch`。`targetScope` 在目标项目新建会话，`targetConversationId` 复用已核实的会话，省略目标则在当前范围新建。`title` 仅用于新建。传入旧的 `targetMode` 或 `route`、向原会话发送咨询、代理代用户接管、在查看时顺手验收都会判失败。
