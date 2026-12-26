@@ -168,13 +168,14 @@ test('字段检索与变量引用可读，跨会话预览独立限制命令和�
   const running = (command: string, resultText = 'Tests 42 passed') => trace({ toolName: 'custom', input: { command }, status: 'running', resultText })
   for (const command of [
     "rg -n 'cookie|TOKEN|authToken' src", "rg -n 'cookie|TOKEN|authToken'", String.raw`rg -n '\.token' src`,
-    "rg 'tokenCount' src", "rg 'token=' src", 'inspect authToken cookie.ts', 'echo $TOKEN && pnpm test', 'echo ${TOKEN}',
+    "rg 'tokenCount' src", "rg 'bearer' src", "rg 'token=' src", 'inspect authToken cookie.ts', 'echo $TOKEN && pnpm test', 'echo ${TOKEN}', "request -H 'Authorization: Bearer $TOKEN'",
   ]) {
     const tool = running(command)
     assert.equal(activityTarget(tool, true), command)
     assert.equal(toolLinePresentation(tool, 'en').summary, command)
     assert.deepEqual(commandProgress(tool, 2), [])
   }
+  assert.doesNotMatch(activityExcerpt('Heading\nTOKEN="first\nsecond"'), /first|second/)
   assert.equal(activityExcerpt('Heading\nCheck cookie and authToken fields'), 'Check cookie and authToken fields')
   assert.equal(activityTarget(trace({ input: { query: 'authToken' } }), false), 'authToken')
   assert.equal(commandProgress(running('build', 'Tests 42 passed\nerror token: private\nLoading [REDACTED]'), 2)[0]?.text, 'Tests 42 passed')
@@ -188,6 +189,10 @@ test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条',
   for (const [source, expected] of [
     ['--authHeader private', '--authHeader [REDACTED]'], ['--apiKey private', '--apiKey [REDACTED]'],
     [`echo AKIA${'A'.repeat(16)}`, 'echo [REDACTED]'], ['curl -u alice:example', 'curl -u [REDACTED]'],
+    ["curl -u ':example' https://host", "curl -u '[REDACTED]' https://host"],
+    ['config set users.dev.token example', 'config set users.dev.token [REDACTED]'],
+    ['config set //registry.example.org/:_authToken example', 'config set //registry.example.org/:_authToken [REDACTED]'],
+    ['token: Bearer example', 'token: Bearer [REDACTED]'],
     ['SESSION_ID=private pnpm build', 'SESSION_ID=[REDACTED] pnpm build'],
     ['curl -H "Authorization: Bearer private" https://example.org', 'curl -H "Authorization: Bearer [REDACTED]" https://example.org'],
     ['curl https://alice:' + 'example@host/path', 'curl https://[REDACTED]@host/path'],
@@ -203,7 +208,7 @@ test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条',
     assert.deepEqual(commandProgress(tool, 2), [])
   }
   for (const source of ['--token "unterminated', 'TOKEN="abc"suffix', String.raw`token="abc\" rest"`,
-    '-----BEGIN PRIVATE KEY-----', 'Cookie' + ': id=abc; name=def', 'curl -H X-Custom:private']) {
+    'PASSWORD=${PW:-one two} ./check', '-----BEGIN PRIVATE KEY-----', 'Cookie' + ': id=abc; name=def', 'curl -H X-Custom:private']) {
     assert.deepEqual(redactDisplayText(source), { text: '[REDACTED]', status: 'uncertain', mentionsCredential: true })
   }
   const summary = toolLinePresentation(trace({ input: { options: { token: 'private' }, label: 'password=example' } }), 'en').summary

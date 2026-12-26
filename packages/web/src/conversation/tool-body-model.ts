@@ -190,11 +190,13 @@ export function parseAskUserToolMeta(meta: unknown): AskUserToolMeta | undefined
     ? rec!['items'].reduce<AskUserToolMetaItem[]>((acc, raw) => {
         const r = asRecord(raw)
         const id = strField(r, 'id'), question = strField(r, 'question'), answer = strField(r, 'answer')
-        if (id !== undefined && question !== undefined && answer !== undefined) acc.push({ id, question, answer })
+        if (id !== undefined && question !== undefined && answer !== undefined) acc.push({
+          id, question: redactDisplayText(question).text, answer: redactDisplayText(answer).text,
+        })
         return acc
       }, [])
     : []
-  return { title, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
+  return { title: redactDisplayText(title).text, questionCount, outcome: outcome as AskUserToolOutcome, ...(items.length > 0 ? { items } : {}) }
 }
 
 export function formatAskUserInlineSummary(meta: AskUserToolMeta | undefined, fallback: string): string {

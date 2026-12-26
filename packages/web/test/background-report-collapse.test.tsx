@@ -628,7 +628,7 @@ test('远端审批移出最后一个步骤时保留已打开的详情，标题�
     const entries: ConversationEntry[] = [jobs[0]!, { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse',
       content: [{ type: 'toolCall', name: 'proposal', id: 'a', arguments: {} }] }] }]
     if (choice) entries.push({ id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'proposal', toolCallId: 'a',
-      content: 'ok', details: { name: 'Token refresh', choice } }] })
+      content: 'ok', details: { name: 'Token refresh --token example-value', choice } }] })
     return <ConversationTimeline conversation={choice ? conversation : { ...conversation, status: 'working' }}
       live={choice ? undefined : makeLive([])} detailEntries={entries} onRequestEdit={() => {}} />
   }
@@ -644,7 +644,8 @@ test('远端审批移出最后一个步骤时保留已打开的详情，标题�
         assert.ok(!host.querySelector('[data-process-toggle]'))
         const row = mustQuery(host, '[data-outline-card-id]')
         assert.equal(row.querySelector('.helmx-timeline-row-title')?.textContent, choice)
-        assert.doesNotMatch(row.textContent ?? '', /Token refresh/)
+        assert.match(row.textContent ?? '', /Token refresh --token \[REDACTED\]/)
+        assert.doesNotMatch(row.textContent ?? '', /example-value/)
       })
     }
   } finally { resetPluginClientCache() }

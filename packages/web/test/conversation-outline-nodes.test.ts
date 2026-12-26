@@ -106,6 +106,17 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
   const card = cNodes[1] as OutlineCardNode
   assert.deepEqual([card.entryId, card.cardId, card.label, card.status, card.parentHumanKey], ['2', 'tool:call-1', 'example：调研 outline 模块现状', 'done', cNodes[0]!.key])
 
+  const details = { title: 'Configure', questionCount: 1, outcome: 'answered', items: [{ id: 'a', question: 'Value?', answer: 'password=' + 'example-value' }] }
+  const ask = buildConversationOutline(buildTimelineItems([
+    hEntry(1, 'Configure'), tCall(2, 'ask', 'ask_user', {}),
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ask', toolName: 'ask_user', content: [], details }] },
+  ]), undefined, enT).find(node => node.kind === 'card')
+  assert.ok(ask?.kind === 'card')
+  for (const text of [ask.label, ask.searchText]) {
+    assert.match(text, /password=\[REDACTED\]/)
+    assert.doesNotMatch(text, /example-value/)
+  }
+
   // 普通工具、thinking、foldable tool.view 不进大纲
   const foldableViews: QualifiedToolView[] = [...TOOL_VIEWS, { pluginId: 'builtin:steps', spec: { id: 'steps', toolNames: ['update_steps'], replaceRow: true, foldable: true } }]
   const foldNodes = buildConversationOutline(buildTimelineItems([

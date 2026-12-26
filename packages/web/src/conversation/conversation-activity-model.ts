@@ -21,15 +21,19 @@ export function hasToolTiming(tool: ToolTrace) {
 }
 
 // A banner can appear outside the active conversation. Never serialize arbitrary arguments or tool results here.
-export function publicLine(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const line = redactDisplayText(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd()).text
+function clipLine(line: string) {
   return line.length > 512 ? `${line.slice(0, 511)}…` : line
 }
 
+export function publicLine(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return clipLine(redactDisplayText(value.trimStart().split(/[\r\n]/, 1)[0]!.trimEnd()).text)
+}
+
 export function activityExcerpt(text: string | undefined): string {
-  const last = text?.trimEnd().split(/\r?\n/).at(-1)
-  return publicLine(last).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
+  if (!text) return ''
+  const last = redactDisplayText(text).text.trimEnd().split(/[\r\n]/).at(-1)!
+  return clipLine(last.trimStart()).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
 }
 
 export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {
@@ -58,9 +62,10 @@ export function activityModel(tool: ToolTrace) {
   if (!tool.toolView?.spec.showModel) return undefined
   // A resolved model without an effort must not inherit the requested tier's effort.
   const source = tool.presentationMeta?.model !== undefined ? tool.presentationMeta : toolArguments(tool)
-  if (typeof source?.model !== 'string' || redactDisplayText(source.model).status !== 'clean') return undefined
-  const model = publicLine(source.model)
-  if (!model) return undefined
+  if (typeof source?.model !== 'string') return undefined
+  const { text, status } = redactDisplayText(source.model)
+  const model = clipLine(text.trim().split(/[\r\n]/, 1)[0]!)
+  if (!model || status !== 'clean') return undefined
   return { model, thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === source?.effort) }
 }
 
