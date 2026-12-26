@@ -772,10 +772,11 @@ test('map merges local and delegated work by ID, keeping pending review visible 
   })
 })
 
-test('a new project owner sees the original request and follows only the exact current child ask', async () => {
+test('a standalone owner sees the original project request and follows only the exact current child ask', async () => {
   const routed = { ...task, sourceConversationId: 3, ownerConversationId: 1, title: '接手测试', phase: 'waiting',
     ask: { conversationId: 22, askId: 'current' } }
   const h = fixture([], [routed])
+  h.publishDoc('groups', { ...directory, byConversation: { 2: 'alpha', 3: 'alpha' } }, scope.pluginId)
   h.setConversationSummary(makeConversation(22, { parentConversationId: 2 }))
   const ask = makeAsk({ conversationId: 22, kind: 'question', inputSchema: {}, id: 'current', title: 'Use the simulator?' })
   const other = makeAsk({ conversationId: 22, kind: 'question', inputSchema: {}, id: 'other', title: 'Other question?' })
