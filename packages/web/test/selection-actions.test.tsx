@@ -7,6 +7,7 @@ import { useComposerAttachments } from '../src/conversation/use-composer-attachm
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import { getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { Composer } from '../src/conversation/Composer.js'
 import { ConversationSelection, ConversationSelectionBar } from '../src/conversation/ConversationSelection.js'
 import { TimelineFixture } from './helpers/timeline-fixture.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -326,6 +327,27 @@ test('a long selection opens the real editor once and retries a failed first sen
     assert.equal(getStandbyDraft(key), prior)
     assert.deepEqual(standbyDirtyDraftKeys(), [key])
     assert.equal(h.store.getPrimaryTarget(), before)
+  })
+})
+
+test('a suspended discussion survives switching the source composer to a slash command', async t => {
+  const viewport = createViewport()
+  t.onTestFinished(viewport.restore)
+  viewport.set(420)
+  const h = fixture()
+  await h.withMount(<MobilePreviewProvider>
+    <Composer conversation={conversation} prefill={null} isSplit={false} staged />
+    <MobilePreviewBar />
+  </MobilePreviewProvider>, async ({ container }) => {
+    const source = mustQuery<HTMLTextAreaElement>(container, 'textarea.composer-textarea')
+    await actType(source, 'Plan')
+    await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
+    await actType(textarea(), 'Independent edits')
+    await actClick(mustQuery(dialog(), '[aria-label="挂起预览"],[aria-label="Suspend preview"]'))
+    await actType(source, '/new')
+    await actClick(mustQuery(container, '[data-resume-preview]'))
+    assert.equal(textarea().value, 'Independent edits')
+    await close()
   })
 })
 

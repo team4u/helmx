@@ -95,11 +95,17 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
   const outline = useConversationPaneOutline(conversationId, view, hasEarlierHistory, conversation?.status)
   const actions = useConversationPaneActions(conversationId, conversation)
   const ready = detail !== undefined
+  const positioned = useRef<string | null>(null)
   const [entryError, setEntryError] = useState<'missing' | 'unavailable'>()
   useEffect(() => {
     if (!initialEntryId || !ready || !externalStore) return
+    const anchor = `${conversationId}:${initialEntryId}`
+    if (positioned.current === anchor) return
     setEntryError(undefined)
-    const move = () => outline.onSelectTarget({ entryId: String(initialEntryId) })
+    const move = () => {
+      positioned.current = anchor
+      outline.onSelectTarget({ entryId: String(initialEntryId) })
+    }
     if (externalStore.getConversationDetail(conversationId)?.entries.some(e => e.id === initialEntryId)) return move()
     const controller = new AbortController()
     void loadConversationAroundEntry(conversationId, initialEntryId, { signal: controller.signal }).then(result => {

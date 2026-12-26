@@ -40,14 +40,17 @@ export function FilePreviewBody({
   const isPdf = mime === 'application/pdf'
   const showCodeView = isCodePreviewActive({ mime, isTextLike, textState, markdown, view, text })
 
+  const positioned = useRef<string | null>(null)
   const textReady = text !== null
   useEffect(() => {
     if (!textReady || !active || !showCodeView || highlightLines === undefined || codeWrapRef.current === null) return
+    const anchor = `${name}:${highlightLines.start}:${highlightLines.end ?? ''}`
+    if (positioned.current === anchor) return
     const target =
       codeWrapRef.current.querySelector<HTMLElement>(`[data-line="${highlightLines.start}"]`) ??
       codeWrapRef.current.querySelector<HTMLElement>('[data-highlighted="true"]')
-    target?.scrollIntoView?.({ block: 'center' })
-  }, [textReady, active, showCodeView, highlightLines?.start, highlightLines?.end, view])
+    if (target) { positioned.current = anchor; target.scrollIntoView?.({ block: 'center' }) }
+  }, [name, textReady, active, showCodeView, highlightLines?.start, highlightLines?.end, view])
 
   if (isImage) return <ImagePreviewStage controls={imageControls} src={blobUrl} alt={name} allowUpscale={mime === 'image/svg+xml'} />
   // eslint-disable-next-line jsx-a11y/media-has-caption

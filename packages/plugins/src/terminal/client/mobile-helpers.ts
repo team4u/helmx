@@ -600,7 +600,12 @@ export function shouldAutoFocusTerminalCanvas(input: AutoFocusTerminalGuardInput
   if (!input.active || input.isMobile || !input.autoFocusOnActivate || input.blocked) return false
   if (typeof document === 'undefined' || document.visibilityState === 'hidden' || !input.container?.isConnected) return false
   if (typeof document.querySelectorAll === 'function') {
-    for (const d of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) if (!d.contains(input.container)) return false
+    for (const dialog of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+      if (dialog.contains(input.container)) continue
+      let node: Element | null = dialog
+      while (node && !node.hasAttribute('hidden') && getComputedStyle(node).display !== 'none') node = node.parentElement
+      if (!node) return false
+    }
   }
   const active = document.activeElement
   if (!active || input.container.contains(active)) return true

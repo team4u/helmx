@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
-import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, flushMacrotask, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
 import { trackObjectUrls } from './helpers/preview.js'
 import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
@@ -63,6 +63,12 @@ describe('conversation-right-stage-desktop', () => {
     await actClick(q('.skill-preview-modal [aria-label="Exit fullscreen"]'))
     assert.ok(q('.helmx-right-pane:not([hidden])', host!) === rightPane && splitRatio() === '0.62')
 
+    const reader = q('.skill-preview-modal')!
+    await doAndSettle(() => mockViewportWidth(false))
+    assert.ok(reader.isConnected && !reader.closest('[aria-hidden="true"]') && !q('.right-stage-overlay-dialog'))
+    await navHash('#/c/1?right=wb/artifacts')
+    await waitForCondition(() => !!q('.right-stage-overlay-dialog'))
+    await doAndSettle(() => mockViewportWidth(true))
     await navHash('#/c/999?right=c/111')
     await waitForCondition(() => q('.helmx-right-pane .right-stage-conv-frame .pane-topbar', host!) !== null)
     // One new-topic entry per main stage: the workspace tab bar `+` (the sidebar keeps the role
@@ -327,10 +333,17 @@ describe('conversation-right-stage-desktop', () => {
       await actClick(q('.right-stage-overlay-dialog .right-stage-back-btn, .right-stage-overlay-dialog .right-stage-collapse-btn'))
       await waitForCondition(() => !q('.right-stage-overlay-dialog'))
 
+      mockMatchMedia(query => query.includes('max-width'))
       const attachment = q<HTMLButtonElement>('.msg-attachments-wrap .attachment-chip', host!)!
       await act(async () => attachment.focus())
       await actClick(attachment)
       await waitForCondition(() => q('[role="dialog"].preview-modal .preview-sequence')?.textContent?.includes('1/2') === true)
+      await actClick(q('.preview-modal [aria-label="Suspend preview"]'))
+      const resume = q('[data-resume-preview]')!
+      assert.ok(resume && !window.location.hash.includes('modal='))
+      assert.equal((await actKey(resume, 'ArrowRight')).defaultPrevented, false)
+      assert.ok(!window.location.hash.includes('modal='))
+      await actClick(resume)
       const moved = await actKey(q('.preview-modal .preview-modal-body')!, 'ArrowRight')
       assert.equal(moved.defaultPrevented, true)
       assert.match(window.location.hash, /art-e2e-2/)

@@ -1,5 +1,6 @@
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { isDuplicateOfPrimaryTarget, rightStageFrameKey } from '../lib/right-stage-model.js'
+import { isInlineRightStageViewport } from '../lib/types.js'
 import type { OmniboxIntent } from '../omnibox/types.js'
 import { resolveWorkspaceTabTarget, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
@@ -9,7 +10,9 @@ export function activateTaskTab(store: HelmxExternalStore, key: string, panel: '
     actions.activateRightTab(key)
   } else {
     actions.activateWorkspaceTab(key)
-    if (store.getNavSlice().rightMaximized) actions.setRightMaximized(false)
+    if (store.getWorkspaceTabs().strip.activeKey !== key) return
+    if (!isInlineRightStageViewport() && store.getRightOpen()) actions.collapseRightStage()
+    else if (store.getNavSlice().rightMaximized) actions.setRightMaximized(false)
   }
   actions.setFocusedPanel(panel)
 }

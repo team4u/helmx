@@ -5,7 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
-import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
+import { ModalDialog, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
@@ -842,10 +842,45 @@ test('artifact links in one answer share its document sequence without duplicate
   })
 })
 
+test('a suspended reader resumes at the user’s scroll offset without repeating its initial line jump', async t => {
+  const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+  t.onTestFinished(mockMatchMedia(query => query.includes('max-width')).restore)
+  const original = HTMLElement.prototype.scrollIntoView
+  let jumps = 0
+  HTMLElement.prototype.scrollIntoView = function () { if (this.dataset.line === '3') jumps++ }
+  t.onTestFinished(() => { HTMLElement.prototype.scrollIntoView = original })
+  await withObjectUrlShim(() => withPreviewFetch(async () => new Response('line\n'.repeat(100), { headers: { 'content-type': 'text/plain' } }), () => withMountedRoot(
+    <HostStoreProviders value={store}>
+      <MobilePreviewProvider>
+        <MobilePreviewBar />
+        <WorkspaceFilePreviewModal conversationId={8} path="lines.txt" startLine={3} onClose={() => {}} inline />
+      </MobilePreviewProvider>
+    </HostStoreProviders>, async () => {
+      await waitForCondition(() => jumps > 0)
+      const body = document.querySelector<HTMLElement>('.preview-modal-body')!
+      body.scrollTop = 321
+      await actEvent(body, new Event('scroll'))
+      await clickAndFlush(document.querySelector('[aria-label="Suspend preview"]'))
+      await clickAndFlush(document.querySelector('[data-resume-preview]'))
+      assert.equal(jumps, 1)
+      assert.equal(body.scrollTop, 321)
+    },
+  )))
+})
+
 test('HTML previews lose script authorization on suspension and cancel pending assets on page hide', async t => {
   const store = makeTestStore({ conversations: [conv(8, '/repo')] })
   t.onTestFinished(mockMatchMedia(query => query.includes('max-width')).restore)
   const assets: AbortSignal[] = []
+  function PreviewWithCover() {
+    const [open, setOpen] = React.useState(false)
+    return <MobilePreviewProvider>
+      <MobilePreviewBar />
+      <WorkspaceFilePreviewModal conversationId={8} path="page.html" onClose={() => {}} inline />
+      <button type="button" onClick={() => setOpen(true)}>Cover reader</button>
+      <ModalDialog open={open} title="Help" size="fullscreen" onClose={() => setOpen(false)} inline>Help</ModalDialog>
+    </MobilePreviewProvider>
+  }
   await withObjectUrlShim(() => withPreviewFetch(async (input, init) => {
     const path = new URL(String(input), 'http://test').searchParams.get('path')!
     const asset = path.endsWith('image.png')
@@ -859,13 +894,15 @@ test('HTML previews lose script authorization on suspension and cancel pending a
     } })
   }, () => withMountedRoot(
     <HostStoreProviders value={store}>
-      <MobilePreviewProvider>
-        <MobilePreviewBar />
-        <WorkspaceFilePreviewModal conversationId={8} path="page.html" onClose={() => {}} inline />
-      </MobilePreviewProvider>
+      <PreviewWithCover />
     </HostStoreProviders>, async () => {
       const run = () => document.querySelector<HTMLButtonElement>('button[aria-label="Run JavaScript"]')
       await waitForCondition(() => !!run() && !run()?.disabled)
+      await actClick(run())
+      assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
+      await actClick(buttonByText(document.body, 'Cover reader'))
+      assert.ok(!document.querySelector('button[aria-label="Stop JavaScript"]'))
+      await actClick(document.querySelector('.helmx-modal-fullscreen button[aria-label="Close"]'))
       await actClick(run())
       assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
       await actClick(document.querySelector('[aria-label="Suspend preview"]'))

@@ -98,6 +98,18 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     resetHappyDom()
   })
 
+  test('only visible dialogs prevent a newly active desktop terminal from taking focus', () => {
+    const container = document.createElement('div')
+    const overlay = document.createElement('div')
+    overlay.appendChild(document.createElement('div')).setAttribute('role', 'dialog')
+    document.body.append(container, overlay)
+    const ready = () => mh.shouldAutoFocusTerminalCanvas({ active: true, isMobile: false, autoFocusOnActivate: true, blocked: false, container })
+    assert.ok(!ready())
+    overlay.style.display = 'none'
+    assert.ok(ready())
+    container.remove(); overlay.remove()
+  })
+
   test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', () => {
     ensureHappyDom({ react: React })
     const ta = Object.assign(document.createElement('textarea'), { className: 'xterm-helper-textarea' })

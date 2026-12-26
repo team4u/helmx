@@ -6,7 +6,7 @@ import {
   Badge, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
   DropdownMenuItem, DropdownMenuSeparator,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
-  useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
+  useHasOpenOverlay, useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
@@ -562,7 +562,14 @@ export function RightStageShell({
   // Collapse is not close: frames (and their unsaved drafts) stay mounted in ONE persistent DOM
   // host that only moves between the inline pane and the overlay dialog, so collapsing, reopening
   // or crossing the inline/overlay breakpoint never remounts an editor.
-  const overlayOpen = !inline && isVisibleStage
+  // A newly narrow workbench must not cover an existing reader or take its focus.
+  const hasOverlay = useHasOpenOverlay()
+  const [wasInline, setWasInline] = useState(inline)
+  const [deferred, setDeferred] = useState(false)
+  if (wasInline !== inline) setWasInline(inline)
+  const deferOverlay = !inline && isVisibleStage && hasOverlay && (wasInline || deferred)
+  if (deferred !== deferOverlay) setDeferred(deferOverlay)
+  const overlayOpen = !inline && isVisibleStage && !deferOverlay
   const stagePointerDowns = useRef(new WeakSet<Event>())
   // Editors are portals. Native capture follows the stage DOM even when React ancestry changes.
   useIsomorphicLayoutEffect(() => {

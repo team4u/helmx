@@ -433,9 +433,8 @@ export const Composer = memo(function Composer({
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <span className="composer-send-controls" onMouseDown={(e) => { if (composerCollapsed) e.preventDefault() }}>
-              {!isCommand && !sendState.sending && sendState.editingEntryId === null && !sendState.templateSession && (
-                <ConversationSelection conversationId={conversation.id} isSplit={isSplit} text={sendState.text} draftGroups={sendState.draftGroups} />
-              )}
+              <ConversationSelection conversationId={conversation.id} isSplit={isSplit} draftGroups={sendState.draftGroups}
+                text={isCommand || sendState.sending || sendState.editingEntryId !== null || sendState.templateSession ? '' : sendState.text} />
               <ComposerSendControls
                 working={working}
                 modelSendBlocker={modelSendBlocker}

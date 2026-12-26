@@ -1,5 +1,6 @@
 import './helpers/register-happy-dom.js'
 import { afterEach, expect, test } from 'vitest'
+import { createViewport } from './helpers/shell-viewport.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { activateTaskTab, locateActivity } from '../src/shell/task-locations.js'
 import { disposeTestStores, makeTestStore } from './helpers/store.js'
@@ -51,4 +52,17 @@ test('prefer the current split to a standalone conversation unless the user sele
   expect(store.getNavSlice().rightMaximized).toBe(false)
   expect(store.getState().workspaceTabs.strip.activeKey).toBe('c/2')
   expect(store.getNavSlice().focusedPanel).toBe('primary')
+})
+
+test('selecting the current main tab from mobile activity reveals it without closing the workbench', t => {
+  const viewport = createViewport()
+  t.onTestFinished(viewport.restore)
+  viewport.set(390)
+  const store = makeTestStore({ conversations: [makeConversation(1), makeConversation(2)] })
+  store.actions.openTarget('conversation:1')
+  store.actions.openRightConversation(2)
+  locateActivity(store, { type: 'navigate', target: { kind: 'conversation', conversationId: 1 } })
+  expect(store.getRightOpen()).toBe(false)
+  expect(store.getRightStage().activeKey).toBe('c:2')
+  expect(store.getFocusedPanel()).toBe('primary')
 })

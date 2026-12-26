@@ -193,11 +193,12 @@ export function PreviewShell({
     <PreviewSequence index={reader.index} count={reader.count} move={reader.move} />
   )
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.shiftKey) return
+    if (!active || event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.shiftKey) return
     const target = event.target
     if (!(target instanceof HTMLElement)) return
     const dialog = target.closest('.preview-modal')
-    if (modal && dialog === target.closest('[role="dialog"]') && dialog && isModModifier(event) && event.key.toLowerCase() === 'g') {
+    if (modal && (!dialog || dialog !== target.closest('[role="dialog"]'))) return
+    if (modal && dialog && isModModifier(event) && event.key.toLowerCase() === 'g') {
       const trigger = dialog.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
       if (trigger) { event.preventDefault(); trigger.click() }
       return

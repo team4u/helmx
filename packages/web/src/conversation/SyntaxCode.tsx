@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { HLJSApi } from 'highlight.js'
 import {
   getLoadedExtendedHighlightJs, loadExtendedHighlightJs, resolveHighlightLanguage, splitHighlightedHtmlLines,
@@ -19,7 +19,6 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
   const [highlighter, setHighlighter] = useState<HLJSApi | null>(() => getLoadedExtendedHighlightJs())
   const [error, setError] = useState(false)
   const { t } = useWebLocale()
-  const startLineRef = useRef<HTMLDivElement | null>(null)
   const resolvedLanguage = resolveHighlightLanguage(language)
   const diffMode = isDiffLanguage(resolvedLanguage)
   const lineMode = showLineNumbers === true || highlightLines !== undefined
@@ -46,10 +45,6 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
     const htmlLines = html !== null ? splitHighlightedHtmlLines(html, code.endsWith('\n')) : null
     return textLines.map((text, idx) => ({ text, html: htmlLines?.[idx] ?? null, diffKind: diffMode ? classifyDiffLine(text) : null }))
   }, [lineMode, diffMode, code, html])
-
-  useEffect(() => {
-    if (highlightLines !== undefined) startLineRef.current?.scrollIntoView?.({ block: 'center' })
-  }, [highlightLines?.start, highlightLines?.end])
 
   const errEl = error ? <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span> : null
 
@@ -91,7 +86,6 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
           return (
             <div
               key={lineNum}
-              ref={lineNum === rangeStart ? startLineRef : undefined}
               data-line={lineNum}
               data-highlighted={isHighlighted ? 'true' : undefined}
               data-diff-kind={line.diffKind ?? undefined}

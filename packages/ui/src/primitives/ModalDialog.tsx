@@ -1,6 +1,7 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useModalSheet, useNavigationSheet, useSheetBackdrop } from './mobile-sheet-layout.js'
+import { FloatingPortalContainerContext } from './floating-portal-container.js'
 import { KeepAliveBoundary } from './KeepAliveBoundary.js'
 import { Button, IconButton } from './Button.js'
 import { useUiTranslator } from '../ui-locale-context.js'
@@ -135,6 +136,7 @@ function OpenModal(props: ModalDialogProps) {
   const target = useContext(PreviewTarget)
   // An enclosing modal would make the resume control unreachable.
   const parentLayer = useContext(OverlayLayerContext)
+  const portalContainer = useContext(FloatingPortalContainerContext)
   const [resumeTitle, setResumeTitle] = useState(typeof title === 'string' ? title : props['aria-label'])
   const [suspended, setSuspended] = useOpenState({ open: props.suspended, onOpenChange: props.onSuspendedChange })
   const [expanded, setExpanded] = useOpenState({ open: props.fullscreen, onOpenChange: props.onFullscreenChange })
@@ -192,7 +194,7 @@ function OpenModal(props: ModalDialogProps) {
               title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
               description={hasRenderable(description) ? <DialogDescription className="helmx-modal-desc">{description}</DialogDescription> : undefined}
               close={<>
-                {props.mobilePreview && target && !parentLayer && <SuspendButton onClick={suspend} disabled={closeDisabled} />}
+                {props.mobilePreview && target && !parentLayer && !portalContainer && <SuspendButton onClick={suspend} disabled={closeDisabled} />}
                 {props.allowFullscreen && size !== 'fullscreen' && <IconButton size="sm" icon={fullscreen ? 'minimize-2' : 'maximize-2'}
                   label={t(fullscreen ? uiCopy.exitFullscreen : uiCopy.enterFullscreen)} aria-pressed={fullscreen}
                   disabled={closeDisabled} onMouseDown={event => event.preventDefault()} onClick={() => setExpanded(!expanded)} />}

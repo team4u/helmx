@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
-import { useVisibleSubscription } from '@helmx/ui'
+import { useIsomorphicLayoutEffect, useTopOverlayContent, useVisibleSubscription } from '@helmx/ui'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -44,6 +44,12 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean)
   const [path, setPath] = useState('')
   const [result, setResult] = useState<PageState>()
   const [approved, setApproved] = useState<HtmlPage>()
+  const overlay = useTopOverlayContent()
+  const body = preview.modalBodyRef
+  useIsomorphicLayoutEffect(() => {
+    // A modal can cover a reader without unmounting it. Resuming never implies script consent.
+    if (approved && overlay && !overlay.contains(body.current)) setApproved(undefined)
+  }, [approved, overlay, body])
   const [width, setWidth] = useState(0)
   const [revision, setRevision] = useState(0)
   const [previous, setPrevious] = useState(input)

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { PaneShortcutContext, PluginClientContext, type ConversationDraftProps } from '@helmx/plugin-client'
 import { ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
+import { useHelmxExternalStore } from '../lib/store-context.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 import { clearStandbyDraft, getStandbyDraft, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft, useStandbyDraft } from './conversation-stores.js'
 import { ConversationPane } from './ConversationPane.js'
@@ -9,6 +10,15 @@ import { ConversationDirtySinkContext } from './conversation-window-model.js'
 /** A pane inside a plugin owns its composer, shortcuts and header independently of the enclosing pane. */
 export function EmbeddedConversation({ conversationId, entryId, staged }: { conversationId: number; entryId?: number; staged: boolean }) {
   const id = useId()
+  const store = useHelmxExternalStore()
+  // Activity disconnects subscriptions on suspension, but the reader still needs its loaded history.
+  const retained = useRef<{ id: number; release: () => void } | null>(null)
+  useLayoutEffect(() => {
+    if (!store || retained.current?.id === conversationId) return
+    retained.current?.release()
+    retained.current = { id: conversationId, release: store.retainConversationDetail(conversationId) }
+  }, [store, conversationId])
+  useKeepAliveCleanup(() => { retained.current?.release(); retained.current = null })
   return <PluginClientContext.Provider value={null}>
     <UiScopeContext.Provider value={undefined}>
       <UiStateScopeContext.Provider value={null}>
