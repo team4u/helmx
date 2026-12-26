@@ -38,6 +38,7 @@ import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import { ConversationSelection } from './ConversationSelection.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
@@ -433,6 +434,9 @@ export const Composer = memo(function Composer({
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <span className="composer-send-controls" onMouseDown={(e) => { if (collapsedRef.current) e.preventDefault() }}>
+              {!isCommand && !sendState.sending && sendState.editingEntryId === null && !sendState.templateSession && (
+                <ConversationSelection conversationId={conversation.id} isSplit={isSplit} text={sendState.text} />
+              )}
               <ComposerSendControls
                 working={working}
                 modelSendBlocker={modelSendBlocker}

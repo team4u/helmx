@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { CONVERSATION_SELECTION_SLOT, type ConversationSelectionSlotProps } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
@@ -37,8 +38,8 @@ function SelectionHost({ source, bar }: { source: Source; bar?: Bar }) {
   const current = source.text ? source : selected
   if (!current) return null
   return <>
-    <PluginSlot ownerPluginId="builtin:conversation" name="builtin:conversation/selection" className="conversation-header-slot" inline
-      conversationId={current.conversationId} slotProps={{ ...current, mobile, dismiss, registerActions }} />
+    <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
+      conversationId={current.conversationId} slotProps={{ ...current, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
     {bar ? <SelectionAskBar open={!!source.text} selectionText={source.text} anchorRect={bar.anchorRect}
       placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
       showActionLabels actions={actions.map(action => ({ ...action, onSelect: () => {

@@ -1,15 +1,9 @@
+import type { ConversationSelectionSlotProps as SelectionProps } from '@helmx/protocol/browser'
 import { useLayoutEffect, useState } from 'react'
 import { useConversationLink, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
 import { Button, Callout, Field, ModalDialog, Stack, Textarea } from '@helmx/ui'
 import { extractBtwConversationId } from './models.ts'
 import { BTW_ACTION_ASK } from './types.ts'
-
-type SelectionProps = {
-  conversationId: number
-  text: string
-  dismiss: () => void
-  registerActions: (actions: readonly { id: string; label: string; icon: string; onSelect: () => void }[]) => () => void
-}
 
 export function BtwSelectionActions({ conversationId, text, dismiss, registerActions }: SelectionProps) {
   const zh = usePluginLocale() === 'zh-CN'
@@ -23,7 +17,7 @@ export function BtwSelectionActions({ conversationId, text, dismiss, registerAct
 }
 
 function QuestionDialog({ conversationId, text, dismiss, label, close }:
-  Omit<SelectionProps, 'registerActions'> & { label: string; close: () => void }) {
+  Pick<SelectionProps, 'conversationId' | 'text' | 'dismiss'> & { label: string; close: () => void }) {
   const zh = usePluginLocale() === 'zh-CN'
   // Quoted mentions must not silently select a different BTW profile.
   const [question, setQuestion] = useState(() => text.startsWith('@') ? `> ${text}` : text)

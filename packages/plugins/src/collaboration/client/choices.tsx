@@ -23,10 +23,10 @@ export function ArtifactChoices({ conversationId, value, onChoose, disabled }: {
     const name = artifact.name.replace(/[\[\]\\\n\r]/g, ' ').trim() || artifact.id
     const link = `[${name}](artifact:${artifact.id})`
     const note = t(`Use ${link}`, `采用${link}`)
-    const previous = inserted && value.endsWith(inserted) ? value.slice(0, -inserted.length) : value
-    const addition = `${previous.trim() ? '\n\n' : ''}${note}`
-    setInserted(addition)
-    onChoose(previous + addition, artifact.conversationId === conversationId ? entryId : undefined)
+    const index = inserted ? value.lastIndexOf(inserted) : -1
+    const next = index < 0 ? [value, note].filter(Boolean).join('\n\n') : value.slice(0, index) + note + value.slice(index + inserted.length)
+    setInserted(note)
+    onChoose(next, artifact.conversationId === conversationId ? entryId : undefined)
   }
   return <Stack gap="xs" className="collab-choices">
     <Stack direction="horizontal" align="center" gap="xs">
@@ -40,7 +40,7 @@ export function ArtifactChoices({ conversationId, value, onChoose, disabled }: {
     <div className="collab-choice-grid">
       {items.map(item => {
         const { artifact } = item
-        const selected = value.includes(`(artifact:${artifact.id})`)
+        const selected = inserted.includes(`(artifact:${artifact.id})`) && value.includes(inserted)
         const image = /^image\/(?:png|jpeg|webp|gif|avif)$/i.test(artifact.mimeType) && artifact.size <= 8 * 1024 * 1024
         const label = t(`Choose ${artifact.name}`, `采用「${artifact.name}」`)
         return <SelectCard key={artifact.id} title={<span className="line-clamp-2" title={artifact.name}>{artifact.name}</span>}

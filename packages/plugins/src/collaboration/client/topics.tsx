@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
 import { PluginQueryState, useConversations, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, HelmxIcon, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -11,17 +11,6 @@ import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import './topics.css'
 
-type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
-type Props = {
-  conversation: ConversationSummary
-  isSplit: boolean
-  mobile: boolean
-  mode: 'map' | 'inline' | 'header'
-  onBack: () => void
-  entryIds?: readonly number[]
-  callIds?: readonly string[]
-  registerAnchors?: (anchors: Anchors) => () => void
-}
 type Context = Props & { revision: QueryRevision; members?: Membership }
 
 function MapSurface({ mobile, onBack, children }: Props & { children: ReactNode }) {

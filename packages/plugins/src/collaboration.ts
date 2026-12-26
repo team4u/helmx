@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  CONVERSATION_HEADER_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
+  CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
 import { registerCompanionSkill } from './companion-skill.js'
@@ -80,6 +80,8 @@ export function createCollaborationPlugin(): PluginDefinition {
       registerDiscussion(ctx)
       registerGuidance(ctx, work)
 
+      ctx.ui.slot({ id: 'threads', target: CONVERSATION_THREADS_SLOT, scope: { topLevelOnly: true }, client: { module: 'topics.tsx', export: 'TopicView' } })
+      ctx.ui.slot({ id: 'selection', target: CONVERSATION_SELECTION_SLOT, order: 20, scope: { topLevelOnly: true }, client: { module: 'selection.tsx', export: 'SelectionActions' } })
       ctx.ui.slot({ id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 20, client: { module: 'tracking.tsx', export: 'TrackingHeader' } })
       ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: TRACKING_DOC, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })

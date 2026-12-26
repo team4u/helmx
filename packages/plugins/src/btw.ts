@@ -6,7 +6,7 @@
 import {
   pickDefinedFields,
   s,
-  COMPOSER_DOCK_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_SELECTION_SLOT,
   type PluginActionCliSpec, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
@@ -163,7 +163,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
 
       if (hasClientAssets) {
         ctx.ui.slot({ id: BTW_SLOT_ID, target: COMPOSER_DOCK_SLOT, order: 25, scope: BTW_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'BtwDockTray' } })
-        ctx.ui.slot({ id: 'btw-selection', target: 'builtin:conversation/selection', order: 10, scope: BTW_ELIGIBLE_SCOPE, client: { module: 'selection.tsx', export: 'BtwSelectionActions' } })
+        ctx.ui.slot({ id: 'btw-selection', target: CONVERSATION_SELECTION_SLOT, order: 10, scope: BTW_ELIGIBLE_SCOPE, client: { module: 'selection.tsx', export: 'BtwSelectionActions' } })
         ctx.ui.timelineRenderer({ id: BTW_JOIN_RENDERER_ID, title: BTW_JOIN_RENDERER_TITLE, kinds: ['helmx.input'], matchMeta: { renderer: BTW_JOIN_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BtwJoinReportCard' } })
       }
     },

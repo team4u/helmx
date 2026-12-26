@@ -1,19 +1,10 @@
+import type { ConversationSelectionSlotProps as SelectionProps } from '@helmx/protocol/browser'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { formatErrorMessage, isPosInt, usePluginAction, usePluginContext } from '@helmx/plugin-client'
 import { Button, Callout, Field, Input, ModalDialog, Stack, Textarea } from '@helmx/ui'
 import type { DiscussionDestination } from '../discussion.ts'
 import type { DispatchIdentity } from '../dispatch-actions.ts'
 import { useComparison, useConversationLink, useEnvironmentCheck, useText } from './model.ts'
-
-type SelectionProps = {
-  conversationId: number
-  text: string
-  entryId?: number
-  mobile: boolean
-  isSplit: boolean
-  dismiss: () => void
-  registerActions: (actions: readonly { id: string; label: string; icon: string; onSelect: () => void }[]) => () => void
-}
 
 type Mode = 'discuss' | 'dispatch'
 

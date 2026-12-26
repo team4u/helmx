@@ -3,6 +3,7 @@ import type { ConversationDetail, ConversationEntry, ConversationSummary } from 
 import { asRecord, isPosInt, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
 import { ActionCard, Button, Callout, Checkbox, ConfirmDialog, Dialog, DialogTitle, Field, MobileSheet, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
 import { useConversationLink, useText } from './model.ts'
+import { ArtifactChoices } from './choices.tsx'
 import { topicKey, type DiscussionTopic, type Inbound } from './topic-model.ts'
 
 type Props = {
@@ -164,6 +165,7 @@ function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, re
         else update(next)
       }} />
     </Field>}
+    <ArtifactChoices conversationId={id} value={value.text} disabled={busy} onChoose={(text, entryId) => update({ text, entryId })} />
     <Field label={t('Only this text will be returned. The full discussion stays here.', '只带回这一段，完整讨论留在原处')}>
       <Textarea rows={6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
     </Field>
