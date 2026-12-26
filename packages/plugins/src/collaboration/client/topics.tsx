@@ -1,0 +1,152 @@
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { PluginQueryState, useConversations, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
+import { Button, EmptyState, HelmxIcon, LoadingState } from '@helmx/ui'
+import type { CollaborationRevision } from '../../collaboration.ts'
+import type { ScopeDirectory } from '../discussion.ts'
+import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
+import { useText } from './model.ts'
+import { branches, matchesAnchor, topicKey, type Branch, type Directory, type DiscussionTopic, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { BranchCard } from './topic-card.tsx'
+import { BringBack } from './bring-back.tsx'
+import './topics.css'
+
+type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
+type Props = {
+  conversation: ConversationSummary
+  isSplit: boolean
+  mobile: boolean
+  mode: 'map' | 'inline' | 'header'
+  onBack: () => void
+  entryIds?: readonly number[]
+  callIds?: readonly string[]
+  registerAnchors?: (anchors: Anchors) => () => void
+}
+type Context = Props & { revision: QueryRevision; members?: Membership }
+
+function MapSurface({ mobile, onBack, children }: Props & { children: ReactNode }) {
+  const t = useText()
+  return <div className="collab-map" data-mobile={mobile || undefined} tabIndex={0} role="region" aria-label={t('Topic map', '工作脉络')}>
+    <div className="collab-map-content">{children}
+      <Button size="sm" icon="arrow-left" onClick={onBack}>{t('Back to conversation', '返回对话')}</Button>
+    </div>
+  </div>
+}
+
+export function TopicView(props: Props) {
+  const host = usePluginClientHost()
+  const authenticated = useSyncExternalStore(host.subscribeAuthenticated, host.getAuthenticated, host.getAuthenticated)
+  const changes = usePluginDocState<CollaborationRevision>('revision')
+  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
+  const { conversation, mode } = props
+  const t = useText()
+  useConversations()
+  const current = host.getConversationSummary(conversation.id)
+  const unavailable = !authenticated || current?.id !== conversation.id || current.parentConversationId !== undefined
+  const issue = changes.status !== 'ready' ? changes : binding.status !== 'ready' ? binding : undefined
+  let body: ReactNode
+  if (unavailable) body = mode === 'map' && <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
+  else if (issue || !changes.data) body = issue && (mode === 'map' || (mode === 'inline' && !props.entryIds && issue.error))
+    ? <PluginQueryState query={issue} /> : null
+  else {
+    const context = { ...props, conversation: current, revision: changes.data }
+    body = binding.data ? <Scoped key={current.id} {...context} binding={binding.data} /> : <Topics key={current.id} {...context} />
+  }
+  return mode === 'map' ? <MapSurface {...props}>{body}</MapSurface> : body
+}
+
+function Scoped({ binding, ...props }: Context & { binding: ScopeDirectory }) {
+  const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
+  const scopeId = directory.data?.byConversation[props.conversation.id]
+  const revision = useMemo(() => ({ ...props.revision, directoryRevision: directory.data?.revision,
+    generation: JSON.stringify([props.revision.generation, binding.pluginId, binding.doc, scopeId]),
+  }), [props.revision, binding.pluginId, binding.doc, scopeId, directory.data?.revision])
+  if (directory.status !== 'ready' || !directory.data) return props.mode === 'map' || (props.mode === 'inline' && !props.entryIds && directory.error)
+    ? <PluginQueryState query={directory} /> : null
+  return <Topics {...props} members={{ pluginId: binding.pluginId, directory: directory.data }} revision={revision} />
+}
+
+function HeaderAnchors({ items, register }: { items: Branch[]; register: Props['registerAnchors'] }) {
+  const entryIds = new Set<number>(), callIds = new Set<string>()
+  for (const { relation } of items) {
+    if ('sourceCallId' in relation && relation.sourceCallId) callIds.add(relation.sourceCallId)
+    if (relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
+  }
+  const key = entryIds.size || callIds.size ? JSON.stringify({ entryIds: [...entryIds].sort((a, b) => a - b), callIds: [...callIds].sort() }) : ''
+  useEffect(() => {
+    if (register && key) return register(JSON.parse(key))
+  }, [register, key])
+  return null
+}
+
+const limit = 100
+function Topics(props: Context) {
+  const { conversation, revision, mode, mobile, members, entryIds, callIds } = props
+  const { id } = conversation
+  const t = useText()
+  const host = usePluginClientHost()
+  const query = useSharedQuery<{ topics: DiscussionTopic[] }>('topics', { conversationId: id }, revision)
+  const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
+  const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
+  const include = (row: Relation) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
+  const related = query.data?.topics.filter(row => row.sourceConversationId === id ? include(row) : !anchored) ?? []
+  const topics = branches(related, id, members, host.getConversationSummary)
+  const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
+    && (mode === 'map' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
+  const cards = [...topics.filter(b => !b.incoming), ...outgoing]
+  if (anchored) return <Cards {...props} items={cards} />
+  const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
+  const bring = !group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)} mode={mode}
+    onBack={props.onBack} group={group?.label} ready={query.ready} refresh={query.retry} />
+  if (mode === 'header') return <>
+    <HeaderAnchors register={props.registerAnchors} items={cards} />
+    {bring}
+  </>
+  return <>
+    {query.error && <PluginQueryState query={query} />}
+    {requests.error && <PluginQueryState query={requests} />}
+    {mode === 'map' && (!query.data && !query.error || !requests.data && !requests.error) && <LoadingState label={t('Loading…', '加载中…')} />}
+    {mode === 'map' ? <MapBranches {...props} topics={topics} complete={!!query.data && !!requests.data} outgoing={outgoing} />
+      : <Cards {...props} items={cards} />}
+    {bring}
+  </>
+}
+
+function MapBranches({ topics, outgoing, complete, ...props }: Context & { topics: Branch[]; complete: boolean; outgoing: Branch[] }) {
+  const { conversation, revision, members } = props
+  const t = useText()
+  const host = usePluginClientHost()
+  const query = useSharedQuery<Requests>('dispatches', { targetConversationId: conversation.id, limit }, revision)
+  const incoming = branches(query.data?.dispatches.filter(d => d.targetConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
+  const items = [...topics, ...outgoing, ...incoming]
+  const returned = topics.filter(b => 'conclusion' in b.relation && b.relation.conclusion).length
+  const requests = outgoing.length + incoming.length
+  return <>
+    <div className="collab-root">
+      <span><HelmxIcon name="git-branch" size={15} /> {t('Current conversation', '当前会话')} · <span className="mono">#{conversation.id}</span></span>
+      <h2>{conversation.title || `#${conversation.id}`}</h2>
+      {complete && query.data && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Requests: ${requests}`,
+        `${topics.length} 个关联话题 · 已带回 ${returned} 条结论 · ${requests} 条委托`)}</div>}
+    </div>
+    {query.error && <PluginQueryState query={query} />}
+    {items.length ? <Cards {...props} items={items} /> : complete && query.data ? <EmptyState compact title={t('No related topics or requests', '暂无关联话题或委托')} />
+      : complete && !query.error && !query.data && <LoadingState label={t('Loading…', '加载中…')} />}
+  </>
+}
+
+function Cards({ items, mode, conversation, onBack, revision }: Context & { items: Branch[] }) {
+  if (!items.length) return null
+  const map = mode === 'map'
+  const columns = Math.min(items.length, 3)
+  return <div className={map ? 'collab-tree' : 'collab-inline'} data-columns={columns}>
+    {map && <svg className="collab-links" viewBox="0 0 900 82" preserveAspectRatio="none" aria-hidden="true">
+      {Array.from({ length: columns }, (_, i) => {
+        const x = (i + 0.5) * 900 / columns
+        return <path key={i} d={`M450 10C450 53 ${x} 25 ${x} 82`} vectorEffect="non-scaling-stroke" />
+      })}
+      <circle cx="450" cy="9" r="5" />
+    </svg>}
+    {items.map(branch => <BranchCard key={'dispatchId' in branch.relation ? branch.relation.dispatchId : topicKey(branch.relation)}
+      {...branch} map={map} conversation={conversation} onBack={onBack} revision={revision} />)}
+  </div>
+}
