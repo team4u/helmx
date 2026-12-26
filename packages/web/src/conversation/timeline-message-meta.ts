@@ -2,23 +2,33 @@
 import type { ModelDisplayResolver } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
-import { assistantModelFullLabel, assistantModelShortLabel, type AssistantTurn, type TimelineItem } from './timeline-model.js'
+import {
+  assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel, sameAssistantModelIdentity,
+  type AssistantModelBoundaryInfo, type AssistantTurn, type TimelineItem,
+} from './timeline-model.js'
 
-/**
- * Turns that keep a resident model tag: the first turn with a known model since the start or the last divider.
- * Later switches are already announced by `AssistantModelBoundary`, and same-model turns would only repeat it;
- * the full model of every turn stays available in the footer meta popover.
- */
-export function selectModelTagTurnKeys(items: ReadonlyArray<TimelineItem>): ReadonlySet<string> {
-  const out = new Set<string>()
-  let seenKnownModel = false
+/** Only the first known model needs a footer tag. A change between two known models gets a separator. */
+export function timelineModelLabels(items: readonly TimelineItem[], display?: ModelDisplayResolver) {
+  const tags = new Set<string>()
+  const boundaries = new Map<string, AssistantModelBoundaryInfo>()
+  let first = true
+  let previous: AssistantTurn['model']
   for (const item of items) {
-    if (item.kind === 'divider') { seenKnownModel = false; continue }
-    if (item.kind !== 'assistant' || item.model === undefined) continue
-    if (!seenKnownModel) out.add(item.key)
-    seenKnownModel = true
+    if (item.kind === 'divider') {
+      first = true
+      previous = undefined
+    }
+    if (item.kind !== 'assistant') continue
+    const { model } = item
+    if (model && first) {
+      tags.add(item.key)
+      first = false
+    } else if (previous && model && !sameAssistantModelIdentity(previous, model)) {
+      boundaries.set(item.key, { model, label: assistantModelBoundaryLabel(model, previous, display) })
+    }
+    previous = model
   }
-  return out
+  return { tags, boundaries }
 }
 
 /** Long-press / context menu only starts on explicitly marked message chrome; prose, cards and controls keep native behaviour. */

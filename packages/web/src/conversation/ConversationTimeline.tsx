@@ -1,7 +1,7 @@
 import { isQuiet } from '../lib/quiet-turn.js'
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useSelectionAsk } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
@@ -19,10 +19,8 @@ import { isEntryInInheritedForkContext, parsePositiveEntryId } from './fork-cont
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
-import { selectModelTagTurnKeys } from './timeline-message-meta.js'
 import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
 import {
-  buildAssistantModelBoundaries,
   collectToolCallsByName,
   lastEditableHumanInput,
   type EditRequestTarget,
@@ -106,10 +104,6 @@ export function ConversationTimeline({
   const toolCalls = useMemo(() => collectToolCallsByName(items), [items])
   const [toolCallsStore] = useState(() => createTimelineToolCallsStore(toolCalls))
   useIsomorphicLayoutEffect(() => { toolCallsStore.update(toolCalls) }, [toolCallsStore, toolCalls])
-
-  const displayModel = useModelDisplay()
-  const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items, displayModel), [items, displayModel])
-  const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
 
   const renderedTailFingerprint = useMemo(() => {
     const last = items.at(-1)
@@ -280,7 +274,7 @@ export function ConversationTimeline({
           {renderRelated?.(item)}
       </div>
     )
-    const modelBoundary = modelBoundaries.get(item.key)
+    const modelBoundary = view.modelLabels.boundaries.get(item.key)
     return (
       <div
         key={item.key === view.initialLiveTurn ? 'initial-live' : item.key}
@@ -296,7 +290,7 @@ export function ConversationTimeline({
           activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
-          modelTagVisible={modelTagTurnKeys.has(item.key)}
+          modelTagVisible={view.modelLabels.tags.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           onInspectTool={scroll.pauseFollowingForInspection}
           onForkFromHere={entryActions.forkFromHere}

@@ -1,12 +1,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { timelineModelLabels } from '../src/conversation/timeline-message-meta.js'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, ExternalTurnTrace, HostModelEntry, ModelTierCatalogEntry } from '@helmx/protocol'
 import {
-  buildAssistantModelBoundaries,
   projectTimeline,
   buildSettledTimelinePrefix,
   buildTimelineItems,
@@ -342,7 +342,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     const settledAsst = makeAsst(104, content, { responseId: 'ext-steer-1', taskId: 77, timestamp: T0 + 1_000, durationMs: 7_000 })
     const settledItems = buildTimelineItems([u1, steer, settledAsst], { externalTraces: { settled: [settledTrace] } })
     assert.deepEqual(itemOrder(settledItems), itemOrder(liveItems))
-    assert.deepEqual([(settledItems[1] as AssistantTurn).durationMs, (settledItems[3] as AssistantTurn).toolDurationMs, buildAssistantModelBoundaries(settledItems).size], [undefined, 1_800, 0])
+    assert.deepEqual([(settledItems[1] as AssistantTurn).durationMs, (settledItems[3] as AssistantTurn).toolDurationMs, timelineModelLabels(settledItems).boundaries.size], [undefined, 1_800, 0])
     assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, settledAsst, makeHuman(105, 'Next'), makeAsst(106, [{ type: 'text', text: 'Next reply' }], { timestamp: T0 + 20_000 })], { externalTraces: { settled: [settledTrace] } }).slice(0, 4)), itemOrder(settledItems))
 
     // 2. afterContentIndex=0 cases: with pre-tools, with 0 tools (no phantom bubble), just-steered empty, pre+post tools split by timestamp
