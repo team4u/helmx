@@ -18,7 +18,7 @@ describe('timeline-outline-calibration', () => {
     const host = await timeline.mount(buildTimeline(mode === 'initial' ? highlight() : { entries }))
     const scroller = host.querySelector<HTMLElement>('.timeline-scroll')!
     const writes: number[] = []
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => writes.at(-1) ?? 0, set: top => writes.push(top) })
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => writes.at(-1) ?? 0, set: (top: number) => { writes.push(top) } })
     const setPosition = (getTop: () => number) => {
       const selector = mode === 'outline' ? '[data-entry-id="2"] h2' : mode === 'center' ? '[data-entry-id="1"]' : '[data-entry-id="2"]'
       host.querySelector<HTMLElement>(selector)!.getBoundingClientRect = () => makeRect({ top: getTop() - scroller.scrollTop, height: mode === 'center' ? 40 : 0 })

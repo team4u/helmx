@@ -25,7 +25,7 @@ import {
 } from '../src/acp/cursor.js'
 import { AcpProcessPool } from '../src/acp/pool.js'
 import type { AcpAgentConfig, AcpModelOption, AcpStatusDoc } from '../src/acp/contracts.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 import {
   FAKE_ACP_CLI_PATH,
   assistantTextOf,
@@ -125,7 +125,7 @@ describe('ACP cursor steered turn context (<steered_turn_context>)', () => {
 
 describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
   async function makePool(mode?: string, cancelDrainMs = 300, waitOnCancel = false) {
-    const tmp = useTempDir({ onTestFinished }, 'acp-pool-steer-')
+    const tmp = createTempDir({ onTestFinished }, 'acp-pool-steer-')
     const stateFile = join(tmp, 'state.json')
     const pipes = createRealPipeProcessFactory()
     const agent: AcpAgentConfig = {

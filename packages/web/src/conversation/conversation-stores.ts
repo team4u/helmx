@@ -3,7 +3,7 @@
  * store, composer controller, session draft/history persistence, and slash prefs.
  * Pure .ts module (hooks + pure functions + TS types; Fast Refresh & SSR safe).
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   isPlainObject,
