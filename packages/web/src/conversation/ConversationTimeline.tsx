@@ -1,6 +1,6 @@
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationForkSource, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect, useModelDisplay } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
@@ -10,6 +10,8 @@ import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForCon
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
+import { ConversationSelectionBar } from './ConversationSelection.js'
+import { extractMessageSelection } from './selection-source.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
 import { canCollapseForkContext, defaultForkContextCollapsed, isEntryInInheritedForkContext, parsePositiveEntryId, partitionForkTimelineItems } from './fork-context-model.js'
@@ -191,6 +193,13 @@ export function ConversationTimeline({
     },
   })
 
+  const selection = useSelectionAsk({
+    containerRef: scroll.scrollRef,
+    enabled: readingActive,
+    extract: (container, selected, range) => extractMessageSelection(container, selected, range, detailEntries),
+  })
+  useIsomorphicLayoutEffect(() => selection.clear(), [conversation.id, selection.clear])
+
   const paneId = useContext(PaneShortcutContext)
   useEffect(() => {
     const onShortcut = (ev: Event) => {
@@ -336,6 +345,7 @@ export function ConversationTimeline({
         data-entry-id={anchorId}
         data-entry-ids={item.turnKey || item.entryIds.length > 1 ? item.entryIds.join(',') : undefined}
         data-turn-key={item.key}
+        data-turn-live={item.live || undefined}
         data-turn-tail-id={item.entryIds.at(-1)}
         data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
       >
@@ -363,7 +373,7 @@ export function ConversationTimeline({
   return (
     <div ref={rootRef} className="timeline-container">
       <TimelineBeforeCommitSnapshot conversationId={conversation.id} detailEntries={detailEntries} onBeforeEntriesCommit={scroll.captureBeforeEntriesCommit} />
-      <div ref={scroll.scrollRef} className="timeline-scroll" aria-busy={loading || restoring} data-restoring-position={restoring || undefined} tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
+      <div ref={scroll.scrollRef} {...selection.containerProps} className="timeline-scroll" aria-busy={loading || restoring} data-restoring-position={restoring || undefined} tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
         {showTopLoadOlder || historyError || loading || showEmptyState || startersVisible ? (
           <div className="timeline-center-slot">
             {showTopLoadOlder ? <Button variant="ghost" size="sm" pending={scroll.loadingOlder} className="timeline-load-older-btn" onClick={scroll.loadEarlierEntries}>{t(scroll.loadingOlder ? 'conv.timeline.loadingHistory' : 'conv.timeline.loadEarlier')}</Button> : null}
@@ -400,6 +410,9 @@ export function ConversationTimeline({
         </TimelineToolCallsContext.Provider>
         <div ref={scroll.bottomRef} className="timeline-scroll-anchor" />
       </div>
+      {readingActive && <ConversationSelectionBar conversationId={conversation.id} text={selection.text}
+        entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
+        anchorRect={selection.anchorRect} placement={selection.placement} clear={selection.clear} />}
       {restoring ? <LoadingState label={t('conv.timeline.loadingHistory')} iconSize={14} className="timeline-loading-state timeline-restore-indicator" /> : null}
       {!restoring && scroll.showScrollBottom ? (
         <button
