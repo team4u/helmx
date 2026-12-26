@@ -1,5 +1,7 @@
 import type * as React from 'react'
 import { useEffect, useMemo, useState } from 'react'
+import { PluginSlot } from '@helmx/plugin-client'
+import { SKILL_CATALOG_SLOT, type SkillCatalogSlotProps, type SkillCenterScope } from '@helmx/protocol/browser'
 import { Button, LoadingState, Select } from '@helmx/ui'
 import { StatusCallout, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { useCenterFilters } from '../centers/center-hooks.js'
@@ -10,29 +12,27 @@ import { useCenterDialogNavigation, useCenterTarget } from '../ui/use-center-dia
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDialog } from './SkillDetailDialog.js'
 import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel } from './skill-center-model.js'
-import type { SkillKitsTransport } from './skill-kits-api.js'
-import { readScopedSkillFile } from './skill-scope-api.js'
+import { readScopedSkillFile, skillScopeTarget } from './skill-scope-api.js'
 import { HUB_SKILL_NODE_ID, buildSkillNodeOptions, parseSkillCenterNodeId, skillCenterTarget } from './skill-scope-model.js'
-import { useScopedSkillCatalog, useSkillKits } from './use-scoped-skills.js'
+import { useScopedSkillCatalog, useSkillFiles } from './use-scoped-skills.js'
 
-export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean; kitsTransport?: SkillKitsTransport }
+export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
-
-export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTransport }: SkillCenterProps): React.JSX.Element {
-  const hubSkills = useSkills() ?? []
+export function SkillCenter({ isSplit = false, inlineDialog = false }: SkillCenterProps): React.JSX.Element {
+  const hubSkills = useSkills()
   const nodes = useNodes()
   const { refreshAssets } = useStoreActions()
   const { t } = useWebLocale()
   const [reloadSeq, setReloadSeq] = useState(0)
-  const [kitsReloadSeq, setKitsReloadSeq] = useState(0)
 
   const scopeTarget = useCenterTarget('skills', isSplit)
   const { nodeId, shouldNormalize } = useMemo(() => parseSkillCenterNodeId(scopeTarget?.nodeId), [scopeTarget])
   const scope = useMemo(() => (nodeId === undefined ? undefined : { nodeId }), [nodeId])
 
   const scopedCatalog = useScopedSkillCatalog(scope, t, reloadSeq)
-  const skillKits = useSkillKits(scope, t, reloadSeq + kitsReloadSeq, kitsTransport)
   const skills = useMemo(() => (scope === undefined ? hubSkills : (scopedCatalog.catalog?.skills ?? [])), [scope, hubSkills, scopedCatalog.catalog])
+  const centerScope = useMemo<SkillCenterScope>(() => ({ target: scope ? skillScopeTarget(scope) : {}, isSplit }), [scope, isSplit])
+  const { registerFiles, files } = useSkillFiles()
   const counts = useMemo(() => buildSkillCategoryCounts(skills), [skills])
   const filters = useCenterFilters(isSplit, 'skills', 'category-tab', counts, (key) => skillCategoryTabLabel(key, t))
   const filteredSkills = useMemo(() => filterSkills(skills, filters), [skills, filters.query, filters.categoryTab])
@@ -75,7 +75,7 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
         <ToolbarAction icon="refresh-cw" onClick={() => { setReloadSeq((s) => s + 1); if (scope === undefined) void refreshAssets?.() }}
           title={t(scope === undefined ? 'skills.center.refreshTitle' : 'skills.scope.reloadTitle')} label={t('common.refresh')} />
       }
-      banner={hasScopeDiag || skillKits.error !== null ? (
+      banner={
         <>
           {hasScopeDiag && (
             <div className="skill-scope-diagnostics flex-col gap-2 shrink-0">
@@ -91,24 +91,19 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
               {scopeLoading && scopeLoadError === null && <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />}
             </div>
           )}
-          {skillKits.error !== null && (
-            <div className="skill-kits-diagnostics flex-col gap-2 shrink-0">
-              <StatusCallout tone="warn" role="status" action={<Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((s) => s + 1)}>{t('common.retry')}</Button>}>
-                {t('skills.kit.loadFailed', { error: skillKits.error })}
-              </StatusCallout>
-            </div>
-          )}
+          <PluginSlot ownerPluginId="builtin:skill" name={SKILL_CATALOG_SLOT}
+            slotProps={{ mode: 'center', scope: centerScope, skills, revision: scopedCatalog.revision, registerFiles } satisfies SkillCatalogSlotProps} />
         </>
-      ) : undefined}
+      }
       overlays={
         <SkillDetailDialog
           skill={nav.selectedItem} {...nav.dialog} isSplit={isSplit}
-          onOpenOwner={nav.navigate} kitStatus={nav.selectedItem ? skillKits.kitsBySkillId.get(nav.selectedItem.id) : undefined}
+          onOpenOwner={nav.navigate} centerScope={centerScope} filePresentation={nav.selectedItem ? files.get(nav.selectedItem.id) : undefined}
           inline={inlineDialog} readSkill={drawerReader} nodeScope={scope}
         />
       }
       items={filteredSkills} getItemKey={(s) => s.id}
-      renderItem={(s) => <SkillCard skill={s} kitStatus={skillKits.kitsBySkillId.get(s.id)} {...nav.card(s)} />}
+      renderItem={(s) => <SkillCard skill={s} centerScope={centerScope} filePresentation={files.get(s.id)} {...nav.card(s)} />}
     />
   )
 }

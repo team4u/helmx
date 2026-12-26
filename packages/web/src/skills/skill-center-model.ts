@@ -1,19 +1,11 @@
-import { isBuiltinNamespace, isCoreNamespace, isReservedPluginNamespace, isValidCoreOwnerId, type SkillScopeTarget, type SkillSummary } from '@helmx/protocol/browser'
-import type { BadgeTone } from '@helmx/ui'
+import { isBuiltinNamespace, isCoreNamespace, isReservedPluginNamespace, isValidCoreOwnerId, type SkillSummary } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
-import type { SkillKitAssetStatus, SkillKitStatus, SkillKitStatusSummary } from './skill-kits-api.js'
-import { SKILL_KIT_MANIFEST_PATH, summarizeSkillReferences, type SkillReferenceSummary } from './skill-reader-model.js'
 import { isNodeSourceSkill } from './skill-scope-model.js'
 
-export { SKILL_KIT_MANIFEST_PATH, summarizeSkillReferences }
-export type { SkillKitAssetStatus, SkillKitStatus, SkillKitStatusSummary, SkillReferenceSummary }
-
-export const DEFAULT_KIT_SYNC_PROFILE_ID = 'assistant'
 export type SkillCategoryTab = 'all' | 'core' | 'builtin' | 'plugins' | 'agents' | 'node' | 'workspace'
-export interface SkillKitBadgeDescriptor { label: string; tone: BadgeTone; icon: 'boxes' | 'alert-triangle'; title: string; needsSync: boolean }
 
 export const isSkillAgents = (skill: SkillSummary): boolean => skill.source === 'agents'
 const isDiscoverySkill = (skill: SkillSummary): boolean => isNodeSourceSkill(skill) || isSkillAgents(skill)
@@ -70,44 +62,4 @@ export function resolveSkillOwnerTarget(managedByPlugin: string | undefined): Ex
   return { kind: 'plugins', pluginId: owner }
 }
 
-export function indexSkillKitsBySkillId(kits: readonly SkillKitStatusSummary[] | null | undefined): ReadonlyMap<string, SkillKitStatusSummary> {
-  const map = new Map<string, SkillKitStatusSummary>()
-  if (Array.isArray(kits)) for (const kit of kits) if (kit.skillId !== '') map.set(kit.skillId, kit)
-  return map
-}
-
-export const isSkillKitPendingSync = (kitStatus: SkillKitStatusSummary | undefined): boolean =>
-  kitStatus !== undefined && (kitStatus.status === 'uninstalled' || kitStatus.status === 'outdated')
-
-export function formatSkillKitAssetSummary(kitStatus: SkillKitStatusSummary, t: WebMessageTranslator): string {
-  const parts: string[] = []
-  if (kitStatus.profiles.length > 0) parts.push(t('skills.kit.assetProfiles', { count: kitStatus.profiles.length }))
-  if (kitStatus.templates.length > 0) parts.push(t('skills.kit.assetTemplates', { count: kitStatus.templates.length }))
-  if (kitStatus.plugins.length > 0) parts.push(t('skills.kit.assetPlugins', { count: kitStatus.plugins.length }))
-  return parts.join(' · ')
-}
-
-export function getSkillKitBadge(hasKitManifest: boolean, kitStatus: SkillKitStatusSummary | undefined, t: WebMessageTranslator): SkillKitBadgeDescriptor | null {
-  if (kitStatus !== undefined) {
-    if (kitStatus.status === 'invalid_manifest') {
-      return {
-        label: t('skills.kit.badgeInvalid'), tone: 'warn', icon: 'alert-triangle', needsSync: false,
-        title: kitStatus.error ? t('skills.kit.invalidManifestDetail', { error: kitStatus.error }) : t('skills.kit.badgeInvalidTitle'),
-      }
-    }
-    const assetSummary = formatSkillKitAssetSummary(kitStatus, t)
-    const pending = isSkillKitPendingSync(kitStatus)
-    const baseTitle = t(kitStatus.status === 'uninstalled' ? 'skills.kit.statusUninstalledTitle' : kitStatus.status === 'outdated' ? 'skills.kit.statusOutdatedTitle' : 'skills.kit.statusUpToDateTitle')
-    return {
-      label: t(pending ? 'skills.kit.badgePendingSync' : 'skills.kit.badge'),
-      tone: pending ? 'accent' : 'neutral', icon: 'boxes', needsSync: pending,
-      title: assetSummary !== '' ? `${baseTitle} (${assetSummary})` : baseTitle,
-    }
-  }
-  return hasKitManifest ? { label: t('skills.kit.badge'), tone: 'neutral', icon: 'boxes', title: t('skills.kit.badgeTitle'), needsSync: false } : null
-}
-
-export const buildSkillKitSyncDraft = (skillId: string, t: WebMessageTranslator, scope: SkillScopeTarget): string =>
-  t('skills.kit.syncDraftPrompt', { id: skillId, scope: JSON.stringify(scope) })
-export const resolveSkillKitSyncTarget = (): Extract<ResolvedTarget, { kind: 'agent' }> => ({ kind: 'agent', profileId: DEFAULT_KIT_SYNC_PROFILE_ID })
 export const skillsApi = { read: (id: string, path?: string) => assetsApi.readSkill(id, path) }

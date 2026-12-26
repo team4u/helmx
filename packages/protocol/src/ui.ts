@@ -1,5 +1,5 @@
 /** Frontend UI extension contracts, surface registry (`UI_SURFACES`), and shared SDK export lists (browser-safe). */
-import type { ModelCatalog, ModelCatalogEntry, Profile } from './assets.js'
+import type { ModelCatalog, ModelCatalogEntry, Profile, SkillScopeTarget, SkillSummary } from './assets.js'
 import type { ContextReference } from './context-reference.js'
 import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, ConversationSummary, ToolResultTruncation, WhenBusy } from './conversation.js'
 import type { NotificationEvent } from './events.js'
@@ -217,6 +217,9 @@ export interface PluginSlotContributionSpec extends UiSpecBase, SurfaceFields<'p
 export const PROFILE_DETAIL_SECTION_SLOT = 'builtin:profile/detail-section' as const
 export const MODEL_PROVIDER_DETAIL_SECTION_SLOT = 'builtin:model/provider-detail-section' as const
 export const NODE_DETAIL_SECTION_SLOT = 'builtin:node/detail-section' as const
+export const SKILL_CATALOG_SLOT = 'builtin:skill/catalog' as const
+export const SKILL_BADGE_SLOT = 'builtin:skill/badge' as const
+export const SKILL_DETAIL_SECTION_SLOT = 'builtin:skill/detail-section' as const
 export const COMPOSER_STATUS_SLOT = 'builtin:composer/status' as const
 export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
@@ -229,6 +232,7 @@ export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
+  SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT,
   COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
 ] as const
@@ -253,6 +257,9 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail dialog extension section'),
   hostSlot(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model', 'provider-detail-section', 'ModelProviderDetailSlotProps', 'none', 'Model provider detail dialog extension section'),
   hostSlot(NODE_DETAIL_SECTION_SLOT, 'builtin:node', 'detail-section', 'NodeDetailSlotProps', 'none', 'Existing node detail dialog extension section'),
+  hostSlot(SKILL_CATALOG_SLOT, 'builtin:skill', 'catalog', 'SkillCatalogSlotProps', 'none', 'Skill catalog diagnostics and file group registration for the center and preview'),
+  hostSlot(SKILL_BADGE_SLOT, 'builtin:skill', 'badge', 'SkillBadgeSlotProps', 'none', 'Read-only badges on skill cards and detail titles'),
+  hostSlot(SKILL_DETAIL_SECTION_SLOT, 'builtin:skill', 'detail-section', 'SkillDetailSlotProps', 'none', 'Skill detail information and actions'),
   hostSlot(COMPOSER_STATUS_SLOT, 'builtin:composer', 'status', 'ComposerStatusSlotProps', 'optional', 'Read-only telemetry row below composer (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_TOOLBAR_SLOT, 'builtin:composer', 'toolbar', 'ComposerToolbarSlotProps', 'optional', 'Compact interactive input controls inside composer toolbar (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_MENU_SLOT, 'builtin:composer', 'menu', 'ComposerMenuSlotProps', 'optional', 'Action and mode items inside the composer unified + dropdown menu (persisted conversation or standby draft)'),
@@ -280,6 +287,42 @@ export interface NodeDetailSlotProps {
   isLocal: boolean
   isOnline: boolean
   isNew: boolean
+}
+
+/** Shared by all slots in one center. Identity changes when the catalog scope changes. */
+export interface SkillCenterScope {
+  readonly target: SkillScopeTarget
+  readonly isSplit: boolean
+}
+
+export interface SkillFilePresentation {
+  group: string
+  groupIcon: string
+  order: number
+  icon?: string
+}
+
+/** Files described by a contribution are counted separately from ordinary references. */
+export type SkillFilePresentations = ReadonlyMap<string, ReadonlyMap<string, SkillFilePresentation>>
+
+export type SkillCatalogSlotProps = {
+  skills: readonly SkillSummary[]
+  /** Register by skill ID and relative path from a layout effect and return the disposer. */
+  registerFiles: (files: SkillFilePresentations) => () => void
+} & (
+  | { mode: 'center'; scope: SkillCenterScope; revision: string }
+  | { mode: 'preview' }
+)
+
+export interface SkillBadgeSlotProps {
+  scope: SkillCenterScope
+  skill: SkillSummary
+  placement: 'card' | 'detail'
+}
+
+export interface SkillDetailSlotProps {
+  scope: SkillCenterScope
+  skill: SkillSummary
 }
 
 export interface ProfileDetailSlotProps {

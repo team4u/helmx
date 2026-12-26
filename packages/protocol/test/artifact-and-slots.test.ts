@@ -16,6 +16,9 @@ import {
   OVERVIEW_CARD_META_SLOT,
   PREVIEW_TOOLBAR_SLOT,
   PROFILE_DETAIL_SECTION_SLOT,
+  SKILL_BADGE_SLOT,
+  SKILL_CATALOG_SLOT,
+  SKILL_DETAIL_SECTION_SLOT,
   isArtifactKind,
   type ArtifactKind,
   type ArtifactMetadata,
@@ -50,10 +53,14 @@ test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionS
   )
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
+    SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
     COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT,
     CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 12)
+  assert.deepEqual(HOST_SLOT_CATALOG.filter(slot => slot.ownerPluginId === 'builtin:skill').map(slot => [slot.target, slot.propsType]), [
+    ['builtin:skill/catalog', 'SkillCatalogSlotProps'], ['builtin:skill/badge', 'SkillBadgeSlotProps'],
+    ['builtin:skill/detail-section', 'SkillDetailSlotProps'],
+  ])
   const header = HOST_SLOT_CATALOG.find(entry => entry.target === CONVERSATION_HEADER_SLOT)
   assert.deepEqual([header?.conversationContext, header?.propsType], ['required', 'ConversationHeaderSlotProps'])
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)

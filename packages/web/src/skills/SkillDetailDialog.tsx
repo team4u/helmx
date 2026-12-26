@@ -1,87 +1,57 @@
 import type * as React from 'react'
-import type { SkillSummary } from '@helmx/protocol/browser'
-import { Badge, Button, ModalDialog, HelmxIcon, MonoId, Stack } from '@helmx/ui'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
-import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../conversation/conversation-stores.js'
+import { PluginSlot } from '@helmx/plugin-client'
+import {
+  SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT, type SkillBadgeSlotProps, type SkillCenterScope,
+  type SkillDetailSlotProps, type SkillFilePresentation, type SkillSummary,
+} from '@helmx/protocol/browser'
+import { ModalDialog, MonoId } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import {
-  buildSkillKitSyncDraft, formatSkillKitAssetSummary, getSkillKitBadge, isSkillKitPendingSync,
-  resolveSkillKitSyncTarget, summarizeSkillReferences, type SkillKitStatusSummary,
-} from './skill-center-model.js'
-import { skillScopeTarget } from './skill-scope-api.js'
 import type { SkillScope } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 
 export interface SkillDetailDialogProps {
   skill: SkillSummary | null; open: boolean; onClose: () => void; isSplit?: boolean
   onOpenOwner?: (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => void
-  kitStatus?: SkillKitStatusSummary; onSyncKit?: (skill: SkillSummary) => void
+  centerScope?: SkillCenterScope; filePresentation?: ReadonlyMap<string, SkillFilePresentation>
   inline?: boolean; initialContent?: string
   readSkill?: (id: string, path?: string) => Promise<{ text: string }>; nodeScope?: SkillScope
 }
 
 export function SkillDetailDialog({
-  skill, open, onClose, isSplit = false, onOpenOwner, kitStatus, onSyncKit,
+  skill, open, onClose, isSplit = false, onOpenOwner, centerScope, filePresentation,
   inline = false, initialContent, readSkill, nodeScope,
 }: SkillDetailDialogProps): React.JSX.Element {
   const { t } = useWebLocale()
   const actions = useOptionalStoreActions()
-  const refSummary = skill ? summarizeSkillReferences(skill.references) : null
-  const kitBadge = skill && refSummary ? getSkillKitBadge(refSummary.hasKit, kitStatus, t) : null
-  const kitAssetSummary = kitStatus && kitStatus.status !== 'invalid_manifest' ? formatSkillKitAssetSummary(kitStatus, t) : ''
-
   const handleOpenOwner = onOpenOwner !== undefined || actions !== null
     ? (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => (onOpenOwner ? onOpenOwner(target) : actions?.openTarget(target, isSplit ? { split: true } : undefined))
     : undefined
-
-  const handleSyncKit = (targetSkill: SkillSummary): void => {
-    if (onSyncKit) { onSyncKit(targetSkill); return }
-    const target = resolveSkillKitSyncTarget()
-    const draftKey = standbyDraftKey({ panel: 'primary', profileId: target.profileId })
-    const current = getStandbyDraft(draftKey)
-    if (!current.sending && current.conversationId === undefined) {
-      updateStandbyDraft(draftKey, { text: buildSkillKitSyncDraft(targetSkill.id, t, nodeScope === undefined ? { nodeId: 'local' } : skillScopeTarget(nodeScope)), templateSession: undefined })
-    }
-    openStandbyWithFocus({ panel: 'primary', profileId: target.profileId }, () => actions?.openTarget(target))
-  }
 
   return (
     <ModalDialog size="lg" allowFullscreen
       open={open} inline={inline} closeWatcher={false} onClose={onClose} className="skill-detail-dialog" bodyClassName="skill-detail-dialog-body"
       title={skill?.name || skill?.id || t('skills.drawer.detailsFallback')}
-      titleExtra={skill || kitBadge ? (
+      titleExtra={skill ? (
         <>
           <SkillSourceBadgeView skill={skill} />
-          {kitBadge && <Badge tone={kitBadge.tone} icon={kitBadge.icon} title={kitBadge.title} data-kit-status={kitStatus?.status ?? 'manifest'}>{kitBadge.label}</Badge>}
+          {centerScope && <PluginSlot ownerPluginId="builtin:skill" name={SKILL_BADGE_SLOT} inline
+            slotProps={{ scope: centerScope, skill, placement: 'detail' } satisfies SkillBadgeSlotProps} />}
         </>
       ) : undefined}
       meta={skill ? <MonoId value={skill.id} /> : undefined}
       headerDetails={
         <>
           <SkillProvenance skill={skill} scope={nodeScope} onOpenOwner={handleOpenOwner} lineClassName="text-subtle" />
-          {kitStatus?.status === 'invalid_manifest' && (
-            <div className="skill-dialog-kit-warning break-word" role="alert">
-              <HelmxIcon name="alert-triangle" size={12} />
-              <span>{kitStatus.error ? t('skills.kit.invalidManifestDetail', { error: kitStatus.error }) : t('skills.kit.badgeInvalidTitle')}</span>
-            </div>
-          )}
-          {skill !== null && isSkillKitPendingSync(kitStatus) && (
-            <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-dialog-kit-bar">
-              {kitAssetSummary !== '' && <span className="text-subtle">{kitAssetSummary}</span>}
-              <Button variant="secondary" size="xs" icon="bot" className="skill-dialog-kit-sync-btn"
-                title={t('skills.kit.syncWithAssistantTitle', { id: skill.id })} onClick={() => handleSyncKit(skill)}>
-                {t('skills.kit.syncWithAssistant')}
-              </Button>
-            </Stack>
-          )}
+          {skill && centerScope && <PluginSlot ownerPluginId="builtin:skill" name={SKILL_DETAIL_SECTION_SLOT}
+            slotProps={{ scope: centerScope, skill } satisfies SkillDetailSlotProps} />}
         </>
       }
       aria-label={skill ? t('skills.drawer.detailsTitle', { name: skill.name || skill.id }) : t('skills.drawer.detailsFallback')}
       closeLabel={t('common.close')}
     >
-      <SkillReaderView skill={skill} open={open} inline={inline} initialContent={initialContent} nodeScope={nodeScope} readSkill={readSkill} />
+      <SkillReaderView skill={skill} open={open} inline={inline} initialContent={initialContent} nodeScope={nodeScope} readSkill={readSkill} filePresentation={filePresentation} />
     </ModalDialog>
   )
 }

@@ -1,0 +1,4 @@
+.skill-dialog-kit-bar { margin-top: 2px; }
+.skill-dialog-kit-warning { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--warn); }
+.skill-kits-diagnostics { padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.skill-kits-diagnostics .callout { flex-wrap: wrap; gap: 8px; }
