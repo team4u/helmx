@@ -25,7 +25,7 @@ import {
 import { handleAgentCall } from './agent-execute.js'
 import type {
   JournalScope, JournalWriteInput, RunWorkflowOptions, WorkerActionCallPayload, WorkerMessage,
-  WorkerSleepCallPayload, WorkerWorkflowCallPayload, WorkflowHost, WorkflowJournalEntry, WorkflowMeta, WorkflowRunResult,
+  WorkerSleepCallPayload, WorkerWorkflowCallPayload, WorkflowHost, WorkflowMeta, WorkflowRunResult,
 } from './types.js'
 import { WORKER_SOURCE } from './worker-source.js'
 
@@ -57,22 +57,9 @@ export interface CompletedChild {
   model?: string; isolation?: 'worktree'; resumeRef?: string; replayed?: true
 }
 
-type ActionJournalPayload =
-  | Omit<Extract<JournalWriteInput, { type: 'action' }>, 'scopePath' | 'scopeCallIndex'>
-  | Omit<Extract<JournalWriteInput, { type: 'action_started' }>, 'scopePath' | 'scopeCallIndex'>
-
-type TaskOutcome<TExtra = undefined> = { ok: true; result: unknown; extra?: TExtra } | { ok: false; error: string }
-
-interface JournaledActionSpec<TExtra = undefined> {
-  callId: number; index: number; scope: JournalScope; key: string; node: WorkflowNodeState
-  kindLabel: 'action' | 'node script'
-  abortOnPostStartCancel?: boolean; redactJournalResult?: boolean; clampDuration?: boolean
-  replayIdempotent: (entry: Extract<WorkflowJournalEntry, { type: 'action' }>) => boolean
-  replayResponse: (result: unknown) => unknown
-  prepare?: () => Promise<{ ok: true; effectiveIdempotent: boolean } | { ok: false }>
-  execute: () => Promise<TaskOutcome<TExtra>>
-  onSuccess: (result: unknown, extra: TExtra | undefined) => void
-  onFailure: (error: string) => void
+interface CallSlot {
+  index: number
+  node: WorkflowNodeState
 }
 
 export class WorkflowRunState {
@@ -98,7 +85,6 @@ export class WorkflowRunState {
   private readonly executionAbort = new AbortController()
   private readonly nodeSizes = new Map<number, number>()
   private retainedNodeBytes = 0
-  private requestBytes = 0
   private responseBytes = 0
   private actionResultBytes = 0
   private progressBytes = 0
@@ -235,9 +221,6 @@ export class WorkflowRunState {
     }
   }
 
-  private recordAction = (scope: JournalScope, entry: ActionJournalPayload): Promise<void> | void =>
-    this.appendJournal?.({ ...entry, ...scope })
-
   respond(callId: number, ok: boolean, value?: unknown, error?: string, fatal?: boolean): void {
     this.openLaunches.delete(callId)
     const boundNodeIndex = this.nodeIndexByCallId.get(callId)
@@ -274,20 +257,23 @@ export class WorkflowRunState {
     this.respond(callId, false, undefined, isOpt ? error.message : errorMessageOf(error), !isOpt)
   }
 
-  private allocateActionSlot(
+  allocateSlot(
     callId: number,
-    kind: 'action' | 'sleep' | 'script',
+    kind: 'action' | 'sleep' | 'script' | 'agent',
     label: string,
     phase: { ambientPhaseIndex?: number; ambientPhaseTitle?: string },
     openName = label,
     extra?: Partial<WorkflowNodeState>,
-  ): { index: number; node: WorkflowNodeState } | undefined {
-    if (this.actionCount >= this.actionCap) {
-      this.respondError(callId, `Workflow exceeded its cap of ${this.actionCap} actions.`, true)
+  ): CallSlot | undefined {
+    const agent = kind === 'agent'
+    const cap = agent ? this.agentCap : this.actionCap
+    if ((agent ? this.agentCount : this.actionCount) >= cap) {
+      this.respondError(callId, `Workflow exceeded its cap of ${cap} ${agent ? 'agents' : 'actions'}.`, true)
       return undefined
     }
     const index = this.nextCallIndex()
-    this.actionCount++
+    if (agent) this.agentCount++
+    else this.actionCount++
     this.openLaunches.set(callId, openName)
     this.nodeIndexByCallId.set(callId, index)
     const node: WorkflowNodeState = omitUndefined({
@@ -299,18 +285,39 @@ export class WorkflowRunState {
   }
 
   /** Unified replay + permit + WAL `action_started`/`action` pipeline for `action()` and nested node scripts. */
-  private async runJournaledAction<TExtra = undefined>(spec: JournaledActionSpec<TExtra>): Promise<void> {
-    const { callId, index, scope, key, node, kindLabel } = spec
+  private async runJournaledAction(
+    callId: number,
+    { index, node }: CallSlot,
+    scope: JournalScope,
+    key: string,
+    options: { idempotent?: boolean; withMeta?: boolean; prepare?: () => Promise<boolean | undefined> },
+    execute: () => Promise<Pick<WorkflowNodeState, 'output' | 'streamOutput' | 'nodeId' | 'effectiveCwd'>>,
+  ): Promise<void> {
     if (this.workerStopped) return
+    const { prepare, withMeta } = options
+    const coordinate = { index, key, ...scope }
+    const script = node.kind === 'script'
+    const kindLabel = script ? 'node script' : 'action'
+    const success = (result: unknown) => this.respond(callId, true,
+      script ? { kind: 'node', result } : withMeta ? { ok: true, output: result ?? null } : result ?? null)
+    const fail = (error: string, overBudget = false) => {
+      node.status = 'failed'
+      node.error = error
+      this.emitNode(index, node)
+      if (overBudget) this.finish({ status: 'failed', error })
+      else if (withMeta) this.respond(callId, true, { ok: false, output: null, error })
+      else this.respondError(callId, error)
+    }
+    const uncertain = (error: unknown) => this.respondError(callId, `workflow_action_uncertain: ${errorMessageOf(error)}`, true)
     const replayed = this.replay.match(scope, key, 'action')
     if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
     if (replayed.hit && replayed.entry?.type === 'action') {
       const entry = replayed.entry
       if (this.shouldPersistReplay()) {
         try {
-          await this.recordAction(scope, {
-            type: 'action', index, key, ok: true, result: redactPlainValue(entry.result, this.redactText),
-            ...(spec.replayIdempotent(entry) ? { idempotent: true } : {}),
+          await this.appendJournal?.({
+            type: 'action', ...coordinate, ok: true, result: redactPlainValue(entry.result, this.redactText),
+            ...((options.idempotent ?? entry.idempotent === true) ? { idempotent: true } : {}),
           })
         } catch (error) {
           if (error instanceof WorkflowBudgetError) { this.fail(error); return }
@@ -324,62 +331,68 @@ export class WorkflowRunState {
       Object.assign(node, omitUndefined({ status: 'done' as const, cached: true as const, startedAt: at, settledAt: at, durationMs: 0, output: entry.result }))
       this.emitNode(index, node)
       this.replay.consumeAction(entry)
-      this.respond(callId, true, spec.replayResponse(entry.result))
-      return
+      return success(entry.result)
     }
 
     if (!(await this.acquireAgentPermit(callId, false)).ok) return
     try {
-      const prep = spec.prepare ? await spec.prepare() : { ok: true as const, effectiveIdempotent: spec.replayIdempotent({} as Extract<WorkflowJournalEntry, { type: 'action' }>) }
-      if (!prep.ok) return
-      const idempotentTag = prep.effectiveIdempotent ? ({ idempotent: true } as const) : {}
+      let idempotent = options.idempotent
+      if (prepare) {
+        try {
+          const prepared = await prepare()
+          idempotent ??= prepared
+        } catch (error) {
+          if (this.aborted || this.workerStopped) return this.respondAborted(callId)
+          const message = this.redactText(errorMessageOf(error))
+          try { await this.appendJournal?.({ type: 'action', ...coordinate, ok: false, idempotent: true, error: message }) }
+          catch (writeError) { return uncertain(writeError) }
+          node.startedAt = node.settledAt = Date.now()
+          node.durationMs = 0
+          return fail(message)
+        }
+        if (this.aborted || this.workerStopped) return this.respondAborted(callId)
+      }
+      const idempotentTag = idempotent ? ({ idempotent: true } as const) : {}
       const startedAt = Date.now()
-      try { await this.recordAction(scope, { type: 'action_started', index, key, ...idempotentTag }) }
+      try { await this.appendJournal?.({ type: 'action_started', ...coordinate, ...idempotentTag }) }
       catch (error) {
         if (error instanceof WorkflowBudgetError) this.fail(error)
-        else this.respondError(callId, `workflow_action_uncertain: ${errorMessageOf(error)}`, true)
+        else uncertain(error)
         return
       }
-      if (this.aborted || this.workerStopped) { if (spec.abortOnPostStartCancel) this.respondAborted(callId); return }
+      if (this.aborted || this.workerStopped) { if (script) this.respondAborted(callId); return }
 
       node.status = 'running'; node.startedAt = startedAt
       this.emitNode(index, node)
       if (this.workerStopped) return
 
       const task = (async () => {
-        let outcome: TaskOutcome<TExtra>
+        let terminal: { ok: true; result: unknown } | { ok: false; error: string }
+        let update: Awaited<ReturnType<typeof execute>> | undefined
         let overBudget = false
-        let journalResult: unknown
         try {
-          outcome = await spec.execute()
-          if (outcome.ok) {
-            const json = encodeBoundedJson(outcome.result, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
-            this.actionResultBytes += json === undefined ? 0 : Buffer.byteLength(json)
-            if (this.actionResultBytes > MAX_WORKER_TRANSFER_BYTES) throw new WorkflowBudgetError('cumulative action and node script result budget exhausted')
-            journalResult = spec.redactJournalResult ? redactPlainValue(outcome.result, this.redactText) : outcome.result
-            if (spec.redactJournalResult) encodeBoundedJson(journalResult, MAX_WORKER_MESSAGE_BYTES, `redacted ${kindLabel} result`)
-          }
+          update = await execute()
+          const json = encodeBoundedJson(update.output, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
+          this.actionResultBytes += json === undefined ? 0 : Buffer.byteLength(json)
+          if (this.actionResultBytes > MAX_WORKER_TRANSFER_BYTES) throw new WorkflowBudgetError('cumulative action and node script result budget exhausted')
+          const result = script ? update.output : redactPlainValue(update.output, this.redactText)
+          if (!script) encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, `redacted ${kindLabel} result`)
+          terminal = { ok: true, result }
         } catch (error) {
           overBudget = error instanceof WorkflowBudgetError
-          outcome = { ok: false, error: this.redactText(errorMessageOf(error).slice(0, 8192)) }
-        }
-        finally { this.openLaunches.delete(callId) }
-        if (this.settled || ((this.isSuspended() || this.aborted) && !outcome.ok)) return
+          terminal = { ok: false, error: this.redactText(errorMessageOf(error).slice(0, 8192)) }
+        } finally { this.openLaunches.delete(callId) }
+        if (this.settled || ((this.isSuspended() || this.aborted) && !terminal.ok)) return
 
         const finishedAt = Date.now()
-        const writeTerminal = Promise.resolve().then(() => this.recordAction(
-          scope,
-          outcome.ok
-            ? { type: 'action', index, key, ok: true, result: journalResult, ...idempotentTag }
-            : { type: 'action', index, key, ok: false, error: outcome.error, ...idempotentTag },
-        ))
+        const writeTerminal = Promise.resolve().then(() => this.appendJournal?.({ type: 'action', ...coordinate, ...terminal, ...idempotentTag }))
         this.inflightActionWrites.add(writeTerminal)
         try { await writeTerminal }
         catch (error) {
           const msg = errorMessageOf(error)
           this.respondError(
             callId,
-            outcome.ok
+            terminal.ok
               ? `workflow_action_uncertain: ${kindLabel} executed but its outcome could not be journaled (${msg}). The side effect may have happened; do not re-run blindly.`
               : `workflow_action_uncertain: ${kindLabel} failed and the failure could not be journaled (${msg}).`,
             true,
@@ -388,13 +401,12 @@ export class WorkflowRunState {
         } finally { this.inflightActionWrites.delete(writeTerminal) }
 
         node.settledAt = finishedAt
-        node.durationMs = spec.clampDuration ? Math.max(0, finishedAt - startedAt) : finishedAt - startedAt
-        if (outcome.ok) { node.status = 'done'; spec.onSuccess(outcome.result, outcome.extra) }
-        else {
-          node.status = 'failed'; node.error = outcome.error; this.emitNode(index, node)
-          if (overBudget) this.finish({ status: 'failed', error: outcome.error })
-          else spec.onFailure(outcome.error)
-        }
+        node.durationMs = script ? Math.max(0, finishedAt - startedAt) : finishedAt - startedAt
+        if (!terminal.ok) return fail(terminal.error, overBudget)
+        node.status = 'done'
+        Object.assign(node, update)
+        this.emitNode(index, node)
+        success(update?.output)
       })()
 
       this.inflightActions.add(task)
@@ -407,52 +419,20 @@ export class WorkflowRunState {
     try { opts = validateActionCallOptions(payload.actionId, payload.input, payload.opts) }
     catch (error) { this.respondOptionError(callId, error); return }
     const scope = readCallScope(payload)
-    const slot = this.allocateActionSlot(callId, 'action', opts.label ?? opts.actionId, payload, opts.actionId)
+    const slot = this.allocateSlot(callId, 'action', opts.label ?? opts.actionId, payload, opts.actionId)
     if (slot === undefined) return
-    const { index, node } = slot
-    const withMeta = payload.withMeta === true
     const key = actionJournalKey(opts.actionId, opts.input)
-    const actionCtx = omitUndefined({ index, signal: this.executionAbort.signal })
-
-    await this.runJournaledAction({
-      callId, index, scope, key, node, kindLabel: 'action', redactJournalResult: true,
-      replayIdempotent: (entry) => opts.idempotent ?? entry.idempotent === true,
-      replayResponse: (result) => (withMeta ? { ok: true, output: result ?? null } : (result ?? null)),
-      prepare: async () => {
-        let prepared: { idempotent?: boolean } | undefined
-        if (this.host.prepareAction !== undefined) {
-          try { prepared = await this.host.prepareAction(opts.actionId, opts.input, actionCtx) }
-          catch (error) {
-            if (this.aborted || this.workerStopped) { this.respondAborted(callId); return { ok: false } }
-            const errMsg = this.redactText(errorMessageOf(error))
-            try { await this.recordAction(scope, { type: 'action', index, key, ok: false, idempotent: true, error: errMsg }) }
-            catch (jErr) { this.respondError(callId, `workflow_action_uncertain: ${errorMessageOf(jErr)}`, true); return { ok: false } }
-            const at = Date.now()
-            Object.assign(node, { status: 'failed' as const, startedAt: at, settledAt: at, durationMs: 0, error: errMsg })
-            this.emitNode(index, node)
-            if (withMeta) this.respond(callId, true, { ok: false, output: null, error: errMsg })
-            else this.respondError(callId, errMsg, false)
-            return { ok: false }
-          }
-        }
-        if (this.aborted || this.workerStopped) { this.respondAborted(callId); return { ok: false } }
-        return { ok: true, effectiveIdempotent: opts.idempotent ?? prepared?.idempotent === true }
-      },
-      execute: async () => {
-        const invoked = await this.host.invokeAction(opts.actionId, opts.input, actionCtx)
-        encodeBoundedJson(invoked.result, MAX_WORKER_MESSAGE_BYTES, 'action result')
-        assertBoundarySafe(invoked.result, `action('${opts.actionId}') result`, false)
-        return { ok: true, result: invoked.result }
-      },
-      onSuccess: (result) => {
-        node.output = result
-        this.emitNode(index, node)
-        this.respond(callId, true, withMeta ? { ok: true, output: result ?? null } : (result ?? null))
-      },
-      onFailure: (error) => {
-        if (withMeta) this.respond(callId, true, { ok: false, output: null, error })
-        else this.respondError(callId, error, false)
-      },
+    const context = { index: slot.index, signal: this.executionAbort.signal }
+    const prepare = async () => {
+      if (!this.host.prepareAction) return undefined
+      return (await this.host.prepareAction(opts.actionId, opts.input, context))?.idempotent === true
+    }
+    const options = { prepare, idempotent: opts.idempotent, withMeta: payload.withMeta === true }
+    await this.runJournaledAction(callId, slot, scope, key, options, async () => {
+      const { result } = await this.host.invokeAction(opts.actionId, opts.input, context)
+      encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'action result')
+      assertBoundarySafe(result, `action('${opts.actionId}') result`, false)
+      return { output: result }
     })
   }
 
@@ -462,7 +442,7 @@ export class WorkflowRunState {
     catch (error) { this.respondOptionError(callId, error); return }
     const scope = readCallScope(payload)
     const defaultLabel = opts.ms < 1_000 ? `sleep ${opts.ms}ms` : opts.ms % 1_000 === 0 ? `sleep ${opts.ms / 1_000}s` : `sleep ${(opts.ms / 1_000).toFixed(1)}s`
-    const slot = this.allocateActionSlot(callId, 'sleep', opts.label ?? defaultLabel, payload)
+    const slot = this.allocateSlot(callId, 'sleep', opts.label ?? defaultLabel, payload)
     if (slot === undefined) return
     const { index, node } = slot
     const key = sleepJournalKey(opts.ms)
@@ -520,38 +500,29 @@ export class WorkflowRunState {
     if (runNodeScript === undefined) { this.respondError(callId, 'This workflow host cannot execute target-native node scripts.'); return }
     const scope = readCallScope({ scopePath: payload.scopePath ?? 'root', scopeCallIndex: payload.scopeCallIndex ?? 0 })
     const label = callOpts.label ?? childMeta.name
-    const slot = this.allocateActionSlot(callId, 'script', label, payload, label, omitUndefined({ nodeId: callOpts.nodeId, effectiveCwd: callOpts.cwd }))
+    const slot = this.allocateSlot(callId, 'script', label, payload, label, { nodeId: callOpts.nodeId, effectiveCwd: callOpts.cwd })
     if (slot === undefined) return
     const { index, node } = slot
-    const effectiveIdempotent = callOpts.idempotent ?? childMeta.idempotent ?? false
-    const key = nodeScriptJournalKey({ name: childMeta.name, script: scriptSource, args: effectiveArgs, nodeId: callOpts.nodeId, cwd: callOpts.cwd })
+    const idempotent = callOpts.idempotent ?? childMeta.idempotent ?? false
+    const request = { name: childMeta.name, script: scriptSource, args: effectiveArgs, nodeId: callOpts.nodeId, cwd: callOpts.cwd }
+    const key = nodeScriptJournalKey(request)
 
-    await this.runJournaledAction<{ output?: string; nodeId?: string; effectiveCwd?: string }>({
-      callId, index, scope, key, node, kindLabel: 'node script', abortOnPostStartCancel: true, clampDuration: true,
-      replayIdempotent: () => effectiveIdempotent,
-      replayResponse: (result) => ({ kind: 'node', result }),
-      execute: async () => {
-        const res = await runNodeScript(omitUndefined({
-          name: childMeta.name, script: scriptSource, args: effectiveArgs,
-          nodeId: callOpts.nodeId, cwd: callOpts.cwd, timeoutMs: callOpts.timeoutMs ?? childMeta.timeoutMs, signal: this.executionAbort.signal,
-          onOutput: (snapshot: string) => { if (!this.settled && !this.aborted) { node.streamOutput = this.redactText(snapshot); this.emitNode(index, node) } },
-        }))
-        encodeBoundedJson(res, MAX_WORKER_MESSAGE_BYTES, 'node script result')
-        assertBoundarySafe(res.result, `workflow('${childMeta.name}') result`, true)
-        return {
-          ok: true, result: redactPlainValue(res.result, this.redactText),
-          extra: omitUndefined({ output: res.output !== undefined ? this.redactText(res.output) : undefined, nodeId: res.nodeId, effectiveCwd: res.effectiveCwd }),
-        }
-      },
-      onSuccess: (result, extra) => {
-        if (extra?.nodeId !== undefined) node.nodeId = extra.nodeId
-        if (extra?.effectiveCwd !== undefined) node.effectiveCwd = extra.effectiveCwd
-        if (extra?.output !== undefined) node.streamOutput = extra.output
-        if (result !== undefined) node.output = result
-        this.emitNode(index, node)
-        this.respond(callId, true, { kind: 'node', result })
-      },
-      onFailure: (error) => this.respondError(callId, error),
+    await this.runJournaledAction(callId, slot, scope, key, { idempotent }, async () => {
+      const res = await runNodeScript(omitUndefined({
+        ...request, timeoutMs: callOpts.timeoutMs ?? childMeta.timeoutMs, signal: this.executionAbort.signal,
+        onOutput: (snapshot: string) => {
+          if (this.settled || this.aborted) return
+          node.streamOutput = this.redactText(snapshot)
+          this.emitNode(index, node)
+        },
+      }))
+      encodeBoundedJson(res, MAX_WORKER_MESSAGE_BYTES, 'node script result')
+      assertBoundarySafe(res.result, `workflow('${childMeta.name}') result`, true)
+      return omitUndefined({
+        output: redactPlainValue(res.result, this.redactText),
+        streamOutput: res.output !== undefined ? this.redactText(res.output) : undefined,
+        nodeId: res.nodeId, effectiveCwd: res.effectiveCwd,
+      })
     })
   }
 

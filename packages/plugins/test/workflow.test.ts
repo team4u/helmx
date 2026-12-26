@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { HelmxError, type EnvExecResponse } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
-import { makeFakeWorkflowHost as makeFakeHost, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
   inactiveWorkflowArgumentPaths, mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
@@ -14,12 +14,26 @@ import {
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 
-const META = (n: string) => `export const meta = { name: "${n}", description: "test" }\n`
+import { META, makeFakeHost, makeLedger } from './helpers/workflow-dsl-harness.js'
+
 const jEntry = (seq: number, rest: JournalWriteInput): WorkflowJournalEntry => ({ v: 1, seq, ...rest }) as WorkflowJournalEntry
 
 function makeCountingActionHost() {
   const host = makeFakeHost({ actionHandler: () => ({ n: host.actionCalls }) })
   return host
+}
+
+function concurrentHost(delay: number) {
+  let running = 0, peak = 0
+  async function task<T>(value: T) {
+    running++
+    peak = Math.max(peak, running)
+    await new Promise(resolve => setTimeout(resolve, delay))
+    running--
+    return value
+  }
+  const host = makeFakeHost({ agentResult: (prompt) => task(`ok:${prompt}`), actionHandler: () => task({ ok: true }) })
+  return { host, peak: () => peak }
 }
 
 function actionEntries(index: number, key: string, outcome: { result: unknown } | { error: string }, idempotent = false) {
@@ -148,10 +162,25 @@ describe('meta.inputSchema 默认值补全与预设参数合并', () => {
 // --- Abort / Infinite Loop / Suspend / Fatal Culprit Isolation ---
 
 describe('workflow abort', () => {
+  function blockingAgent() {
+    const entered = deferred<void>(), release = deferred<void>()
+    const host = makeFakeHost({
+      actionHandler: async () => ({ ok: true }),
+      agentResult: async (prompt) => {
+        entered.resolve()
+        await release.promise
+        return `ok:${prompt}`
+      },
+    })
+    return { host, entered: entered.promise, release: release.resolve }
+  }
+
   it('terminates async infinite loop and sync spin loop without hanging or leaking workers', async () => {
     const ac1 = new AbortController(), entered = deferred<void>()
-    const h1 = makeFakeHost(), real = h1.spawnAgent.bind(h1)
-    h1.spawnAgent = async (req) => { entered.resolve(); return real(req) }
+    const h1 = makeFakeHost({ agentResult: (prompt) => {
+      entered.resolve()
+      return `ok:${prompt}`
+    } })
     const p1 = runWorkflow({ script: `${META('spin')}while (true) { await agent("x") }`, host: h1, signal: ac1.signal, agentCap: 10 })
     await entered.promise; ac1.abort()
     const r1 = await p1
@@ -176,28 +205,24 @@ describe('workflow abort', () => {
     assert.ok(typeof nAct.settledAt === 'number' && (nAct.durationMs ?? -1) >= 0)
 
     // 2) suspended keeps running
-    const ac2 = new AbortController(), agEntered = deferred<void>(), agRelease = deferred<void>()
-    const hSus = makeFakeHost(), realSus = hSus.spawnAgent.bind(hSus)
-    hSus.spawnAgent = async (req) => { agEntered.resolve(); await agRelease.promise; return realSus(req) }
+    const ac2 = new AbortController(), suspended = blockingAgent()
     try {
-      const pSus = runWorkflow({ script: `${META('suspend-keep')}return await agent("hang")`, host: hSus, signal: ac2.signal, isSuspended: () => true })
-      await agEntered.promise; ac2.abort()
+      const pSus = runWorkflow({ script: `${META('suspend-keep')}return await agent("hang")`, host: suspended.host, signal: ac2.signal, isSuspended: () => true })
+      await suspended.entered; ac2.abort()
       const rSus = await pSus
       assert.deepEqual([rSus.status, rSus.nodes.length, rSus.nodes[0]!.status, rSus.nodes[0]!.settledAt], ['killed', 1, 'running', undefined])
-    } finally { agRelease.resolve() }
+    } finally { suspended.release() }
 
     // 3) parallel fatal culprit isolation
-    const sibEntered = deferred<void>(), sibRelease = deferred<void>()
-    const hPar = makeFakeHost({ actionHandler: async () => ({ ok: true }) }), realPar = hPar.spawnAgent.bind(hPar)
-    hPar.spawnAgent = async (req) => { sibEntered.resolve(); await sibRelease.promise; return realPar(req) }
+    const sibling = blockingAgent()
     let rPar
     try {
       rPar = await runWorkflow({
         script: `${META('parallel-fatal')}return await parallel([() => agent("slow sibling"), () => action("p.write", {})])`,
-        host: hPar,
-        journal: { append: async (e) => { if (e.type === 'action_started') { await sibEntered.promise; throw new Error('disk full') } } },
+        host: sibling.host,
+        journal: { append: async (e) => { if (e.type === 'action_started') { await sibling.entered; throw new Error('disk full') } } },
       })
-    } finally { sibRelease.resolve() }
+    } finally { sibling.release() }
     assert.equal(rPar.status, 'failed')
     const failedAct = rPar.nodes.find((n) => n.kind === 'action')!, abortedSib = rPar.nodes.find((n) => n.kind === 'agent')!
     assert.ok(failedAct.status === 'failed' && typeof failedAct.settledAt === 'number' && (failedAct.error ?? '').includes('workflow_action_uncertain'))
@@ -210,14 +235,12 @@ describe('workflow abort', () => {
 describe('workflow orchestration', { concurrent: true }, () => {
   it('pipeline has no per-stage barrier; parallel collapses failures to null', async () => {
     const events: string[] = [], fastDone = deferred<void>()
-    const host = makeFakeHost({ agentResult: (p) => p }), real = host.spawnAgent.bind(host)
-    host.spawnAgent = async (req) => {
-      if (req.prompt.includes('slow')) await fastDone.promise
-      events.push(`spawn:${req.prompt}`)
-      const res = await real(req)
-      if (req.prompt === 'fast:s1') fastDone.resolve()
-      return res
-    }
+    const host = makeFakeHost({ agentResult: async (prompt) => {
+      if (prompt.includes('slow')) await fastDone.promise
+      events.push(`spawn:${prompt}`)
+      if (prompt === 'fast:s1') fastDone.resolve()
+      return prompt
+    } })
     const pipe = await runWorkflow({
       script: `${META('pipe')}return await pipeline(["fast", "slow", "fast2"], i => agent(i + ":s1"), async (prev) => prev + ":s2")`,
       host, concurrency: 4,
@@ -233,11 +256,9 @@ describe('workflow orchestration', { concurrent: true }, () => {
   })
 
   it('enforces concurrency limit, fatal agentCap, and rejects non-positive/non-integer service caps', async (t) => {
-    let running = 0, peak = 0
-    const host = makeFakeHost(), real = host.spawnAgent.bind(host)
-    host.spawnAgent = async (req) => { running++; peak = Math.max(peak, running); await new Promise((r) => setTimeout(r, 20)); running--; return real(req) }
+    const { host, peak } = concurrentHost(20)
     const conc = await runWorkflow({ script: `${META('conc')}return (await parallel([1,2,3,4,5,6,7,8].map(i => () => agent("p" + i)))).length`, host, concurrency: 2 })
-    assert.ok(conc.status === 'completed' && peak <= 2)
+    assert.ok(conc.status === 'completed' && peak() <= 2)
 
     const cap = await runWorkflow({ script: `${META('cap')}return await parallel([1,2,3].map(i => () => agent("c" + i)))`, host: makeFakeHost(), agentCap: 2 })
     assert.ok(cap.status === 'failed' && cap.error!.includes('cap'))
@@ -280,17 +301,15 @@ describe('workflow agent schema, gate & replay', { concurrent: true }, () => {
   })
 
   it('agent journal replays prefix, breaks on prompt/schema mismatch, and rejects inconsistent resumed mark', async () => {
-    const entries: WorkflowJournalEntry[] = []
-    await runWorkflow({
-      script: `${META('j1')}return [await agent("one"), await agent("two")]`, host: makeFakeHost(),
-      journal: { append: (e) => { if (e.type === 'agent') entries.push(jEntry(entries.length, e)) } },
-    })
-    assert.equal(entries.length, 2)
+    const ledger = makeLedger()
+    const { entries } = ledger
+    await runWorkflow({ script: `${META('j1')}return [await agent("one"), await agent("two")]`, host: makeFakeHost(), journal: ledger })
+    assert.deepEqual(entries.map((e) => e.type), ['agent', 'agent'])
 
     const runWithSpawns = async (script: string, jEntries: WorkflowJournalEntry[], agentResult?: () => string) => {
       const host = makeFakeHost({ agentResult })
       const res = await runWorkflow({ script, host, journal: { entries: jEntries, append: () => {} } })
-      return { res, spawns: host.calls.filter((call) => call.startsWith('agent:')).length }
+      return { res, spawns: host.spawns.length }
     }
 
     const hit = await runWithSpawns(`${META('j1')}return [await agent("one"), await agent("two")]`, [...entries])
@@ -320,10 +339,11 @@ describe('workflow action primitive', { concurrent: true }, () => {
   it('replays completed actions, distinguishes idempotent vs non-idempotent mismatch, and guards suffixes', async () => {
     // 1) side-effect replay
     const h1 = makeCountingActionHost()
-    const appends: JournalWriteInput[] = []
-    const r1 = await runWorkflow({ script: `${META('a1')}return await action("p.echo", { x: 1 })`, host: h1, journal: { append: (e) => { appends.push(e) } } })
+    const script = `${META('a1')}return await action("p.echo", { x: 1 })`
+    const ledger = makeLedger()
+    const r1 = await runWorkflow({ script, host: h1, journal: ledger })
     assert.deepEqual([r1.status, h1.actionCalls], ['completed', 1])
-    const r2 = await runWorkflow({ script: `${META('a1')}return await action("p.echo", { x: 1 })`, host: h1, journal: { entries: appends.map((e, i) => jEntry(i, e)), append: () => {} } })
+    const r2 = await runWorkflow({ script, host: h1, journal: { entries: ledger.entries, append: () => {} } })
     assert.deepEqual([r2.status, h1.actionCalls, r2.value], ['completed', 1, { n: 1 }])
 
     // 2) changed input: idempotent runs live, non-idempotent fails uncertain
@@ -426,25 +446,25 @@ describe('workflow action primitive', { concurrent: true }, () => {
     assert.deepEqual([pFail.status, pFail.value], ['completed', [null]])
 
     // shared index space & concurrency semaphore
-    let inFlight = 0, maxInFlight = 0
-    const semHost = makeFakeHost({ spawnDelayMs: 40, actionHandler: async () => { inFlight++; maxInFlight = Math.max(maxInFlight, inFlight); await new Promise((r) => setTimeout(r, 40)); inFlight--; return { ok: true } } })
-    const realSpawn = semHost.spawnAgent.bind(semHost)
-    semHost.spawnAgent = async (req) => { inFlight++; maxInFlight = Math.max(maxInFlight, inFlight); try { return await realSpawn(req) } finally { inFlight-- } }
+    const { host: semHost, peak } = concurrentHost(40)
     const semRes = await runWorkflow({
       script: `${META('mixed')}const a=agent("1"), b=action("p.e",{}), c=agent("2"), d=action("p.e2",{}); return [await a, await b, await c, await d]`,
       host: semHost, concurrency: 2, journal: { append: () => {} },
     })
-    assert.ok(semRes.status === 'completed' && maxInFlight === 2)
+    assert.ok(semRes.status === 'completed' && peak() === 2)
     assert.deepEqual(semRes.nodes.map((n) => n.id), ['agent-0', 'action-1', 'agent-2', 'action-3'])
 
     // aborted workflow skips queued actions/agents
-    let qAct = 0, qAg = 0
     const ac = new AbortController()
-    const qHost = makeFakeHost({ actionHandler: async (id) => { qAct++; if (id === 'p.slow') { ac.abort(); await new Promise((r) => setTimeout(r, 50)) } return { ok: true } } })
-    const rSpawn = qHost.spawnAgent.bind(qHost)
-    qHost.spawnAgent = async (req) => { qAg++; return rSpawn(req) }
+    const qHost = makeFakeHost({ actionHandler: async (id) => {
+      if (id === 'p.slow') {
+        ac.abort()
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      return { ok: true }
+    } })
     const qRes = await runWorkflow({ script: `${META('aq')}const a=action("p.slow",{}),b=action("p.q",{}),c=agent("q"); return [await a,await b,await c]`, host: qHost, concurrency: 1, signal: ac.signal })
-    assert.deepEqual([qRes.status, qAct, qAg], ['killed', 1, 0])
+    assert.deepEqual([qRes.status, qHost.actionCalls, qHost.spawns.length], ['killed', 1, 0])
 
     // prepareAction pre-flight rejection
     let prepCalls = 0
@@ -462,10 +482,10 @@ describe('workflow action primitive', { concurrent: true }, () => {
     // opts validation & idempotent replay semantics
     const optHost = makeFakeHost({ prepareAction: async (actionId) => ({ pluginId: 'p', actionId, idempotent: true }) })
     const optsScript = `${META('opts')}phase("init-phase")\nreturn await action("p.echo", { k: "v" }, { label: "custom-label", phase: "override-phase", idempotent: true })`
-    const optEntries: WorkflowJournalEntry[] = []
-    const optOk = await runWorkflow({ script: optsScript, host: optHost, journal: { append: (e) => { optEntries.push(jEntry(optEntries.length, e)) } } })
+    const optLedger = makeLedger()
+    const optOk = await runWorkflow({ script: optsScript, host: optHost, journal: optLedger })
     assert.deepEqual([optOk.status, optOk.nodes.find((n) => n.kind === 'action')?.label, optOk.nodes.find((n) => n.kind === 'action')?.phaseTitle], ['completed', 'custom-label', 'override-phase'])
-    const optReplay = await runWorkflow({ script: optsScript, host: optHost, journal: { entries: optEntries, append: () => {} } })
+    const optReplay = await runWorkflow({ script: optsScript, host: optHost, journal: { entries: optLedger.entries, append: () => {} } })
     assert.deepEqual([optReplay.status, optHost.actionCalls, optReplay.replayedCount], ['completed', 1, 1])
 
     const badKey = await runWorkflow({ script: `${META('bk')}await action("p.echo", {}, { unknownKey: true })\nreturn 1`, host: optHost })

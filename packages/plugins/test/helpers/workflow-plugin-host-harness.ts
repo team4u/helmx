@@ -17,7 +17,6 @@ import {
 } from '@helmx/protocol'
 import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createWorkflowPlugin } from '../../src/workflow.js'
-import type { WorkflowHost } from '../../src/workflow/dsl/index.js'
 import {
   createMemoryKvStore,
   WorkflowService,
@@ -144,44 +143,6 @@ export function makeWorkflowServiceHost(
     emitEvent() {},
     async runGate() { return { ok: true, output: '' } },
     ...rest,
-  }
-}
-
-export interface FakeWorkflowHostOptions {
-  agentResult?: (prompt: string) => string
-  actionHandler?: (actionId: string, input: unknown) => unknown
-  prepareAction?: WorkflowHost['prepareAction']
-  spawnDelayMs?: number
-  runGate?: WorkflowHost['runGate']
-}
-
-export interface FakeWorkflowHostExtras {
-  calls: string[]
-  actionCalls: number
-}
-
-export function makeFakeWorkflowHost(
-  options: FakeWorkflowHostOptions = {},
-): WorkflowHost & FakeWorkflowHostExtras {
-  const extras: FakeWorkflowHostExtras = { calls: [], actionCalls: 0 }
-  return {
-    calls: extras.calls,
-    get actionCalls(): number { return extras.actionCalls },
-    async spawnAgent(request) {
-      extras.calls.push(`agent:${request.index}:${request.prompt}`)
-      if (options.spawnDelayMs) await new Promise((r) => setTimeout(r, options.spawnDelayMs))
-      return { ok: true, text: options.agentResult ? options.agentResult(request.prompt) : `ok:${request.prompt}` }
-    },
-    abortAgent() {},
-    async invokeAction(actionId, input) {
-      extras.actionCalls++
-      extras.calls.push(`action:${actionId}:${JSON.stringify(input)}`)
-      const result = options.actionHandler ? await options.actionHandler(actionId, input) : { echoed: input }
-      return { pluginId: 'p', actionId, result }
-    },
-    ...(options.prepareAction !== undefined ? { prepareAction: options.prepareAction } : {}),
-    ...(options.runGate !== undefined ? { runGate: options.runGate } : {}),
-    loadWorkflow() { return { ok: false, message: 'no nested workflows in fake host' } },
   }
 }
 

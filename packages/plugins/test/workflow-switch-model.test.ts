@@ -156,10 +156,13 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
       syncNodeModel: (id, nodeId, spec) => svc.syncNodeModel(id, nodeId, spec),
       restartActiveSubagent: (id, opts) => svc.restartActiveSubagent(id, opts),
     })
-    const switched = await switchWorkflowModel(ports,
+    const switching = switchWorkflowModel(ports,
       { runId, model: 'anthropic/claude-opus-4-5', effort: 'high', restart: true, prompt: 'continue with opus' },
       { conversationId: 1 },
     )
+    await assertRejectsCode(() => switchWorkflowModel(ports, { runId, model: 'openai/gpt-5', restart: true }, { conversationId: 1 }),
+      'switch_model_restart_in_progress', 409)
+    const switched = await switching
     assert.deepEqual([switched.runId, switched.appliedMode, switched.attempt, switched.model, switched.effort], [runId, 'restarted', 2, 'anthropic/claude-opus-4-5', 'high'])
 
     await settling.promise
