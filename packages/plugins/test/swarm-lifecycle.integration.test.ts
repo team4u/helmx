@@ -509,13 +509,18 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         beta: doneSteps('beta finished work', 'beta done'),
       })
 
-      const dispAlpha = await env.dispatchWorker({ groupId, name: 'alpha', prompt: 'Do alpha work' }, coord.id)
+      const dispatchAlpha = () => execDerivedTool<{ workerConversationId: number }>(kernel, 'swarm_dispatch_worker',
+        { groupId, name: 'alpha', prompt: 'Do alpha work', model: 'faux/faux-1', effort: 'low' },
+        { conversationId: coord.id, callId: 'dispatch-alpha' })
+      const dispAlpha = (await dispatchAlpha()).structuredOutput
       const dispBeta = await env.dispatchWorker({ groupId, name: 'beta', prompt: 'Do beta work' }, coord.id)
       await waitSwarmIdle(kernel, dispAlpha.workerConversationId, dispBeta.workerConversationId, coord.id)
 
+      await env.invoke('switch_worker_model', { groupId, name: 'alpha', model: 'faux/faux-2', effort: 'high' }, coord.id)
       const liveStatus = await env.boardStatus(groupId, coord.id)
       const liveAlpha = liveStatus.members.find((m) => m.name === 'alpha')!
       const liveBeta = liveStatus.members.find((m) => m.name === 'beta')!
+      assert.deepEqual([liveAlpha.model, liveAlpha.thinkingLevel], ['faux/faux-2', 'high'])
       assert.ok(typeof liveAlpha.runDurationMs === 'number' && liveAlpha.runDurationMs >= 0 && (liveAlpha.turnCount ?? 0) >= 1)
       assert.ok(typeof liveBeta.runDurationMs === 'number' && (liveBeta.turnCount ?? 0) >= 1)
 
@@ -526,6 +531,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await env.archiveWorker({ groupId, name: 'alpha' }, coord.id)
       const afterArchive = await readMeta()
       assert.deepEqual([afterArchive.archivedMemberCount, afterArchive.members.map((m) => m.name)], [1, ['beta']])
+      const { presentationMeta } = await dispatchAlpha()
+      assert.deepEqual([presentationMeta.workerConversationId, presentationMeta.model, presentationMeta.effort], [dispAlpha.workerConversationId, 'faux/faux-1', 'low'])
       const metaAlpha = (await env.boardStatus(groupId)).members.find((m) => m.name === 'alpha')!
       assert.deepEqual({ lifecycle: metaAlpha.lifecycle, runDurationMs: metaAlpha.runDurationMs, turnCount: metaAlpha.turnCount }, { lifecycle: 'archived', runDurationMs: liveAlpha.runDurationMs, turnCount: liveAlpha.turnCount })
 
@@ -544,6 +551,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(typeof hist.group.closedAt, 'number')
       for (const [name, live] of [['alpha', liveAlpha], ['beta', liveBeta]] as const) {
         const m = hist.members.find((x) => x.name === name)!
+        assert.deepEqual([m.model, m.thinkingLevel], [live.model, live.thinkingLevel])
         assert.deepEqual({ liveState: m.liveState, runDurationMs: m.runDurationMs, turnCount: m.turnCount }, { liveState: 'missing', runDurationMs: live.runDurationMs, turnCount: live.turnCount })
       }
     })
