@@ -1,7 +1,6 @@
 import { Suspense, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { isElementVisibleInDocument, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { isDocumentModal } from '../lib/preview-model.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {

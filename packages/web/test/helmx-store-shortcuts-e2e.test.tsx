@@ -11,7 +11,7 @@ import {
 import {
   createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, planCommand, withShortcutListener,
 } from './helpers/shortcuts-harness.js'
-import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
+import { isElementVisibleInDocument } from '@helmx/ui'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 
 const { App } = await import('../src/App.js')

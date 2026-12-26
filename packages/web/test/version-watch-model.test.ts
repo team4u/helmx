@@ -7,7 +7,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
+import { isElementVisibleInDocument } from '@helmx/ui'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   applyProbeResult,

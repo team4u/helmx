@@ -1,6 +1,6 @@
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-import { isElementVisibleInDocument } from './dom-visibility.js'
+import { isElementVisibleInDocument } from '@helmx/ui'
 import type { FocusedPanel } from './types.js'
 
 export { PaneShortcutContext } from '@helmx/plugin-client'

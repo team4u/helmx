@@ -12,7 +12,7 @@ import {
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import { Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
+import { isElementVisibleInDocument, Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -23,7 +23,6 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,

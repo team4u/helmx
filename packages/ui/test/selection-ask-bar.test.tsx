@@ -5,13 +5,39 @@ import { act, useRef, type ReactNode } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
-import { ModalDialog, ScreenHostContext, SelectionAskBar, useSelectionAsk } from '../src/index.js'
+import { hasBlockingOverlayAbove, isVisibleForInteraction, ModalDialog, ScreenHostContext, SelectionAskBar, useSelectionAsk } from '../src/index.js'
 import { actClick, actEvent, actKey, makeRect, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const EMOJI_RE = /\p{Extended_Pictographic}/u
 const SEL_BAR = '[data-helmx-selection-bar="true"]'
 const noop = () => {}
 afterEach(() => resetHappyDom())
+
+test('shortcut visibility excludes hidden ancestors and ignores the owning dialog and inline lists', () => {
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  const trigger = document.createElement('button')
+  dialog.append(trigger)
+  assert.equal(isVisibleForInteraction(trigger), false)
+  document.body.append(dialog)
+  assert.equal(isVisibleForInteraction(trigger), true)
+  for (const attr of ['hidden', 'inert', 'aria-hidden']) {
+    dialog.setAttribute(attr, 'true')
+    assert.equal(isVisibleForInteraction(trigger), false)
+    dialog.removeAttribute(attr)
+  }
+  const pane = document.createElement('div')
+  pane.className = 'helmx-pane'
+  const list = document.createElement('div')
+  list.setAttribute('role', 'listbox')
+  pane.append(list)
+  document.body.append(pane)
+  assert.equal(hasBlockingOverlayAbove(trigger), false)
+  pane.setAttribute('data-radix-popper-content-wrapper', '')
+  assert.equal(hasBlockingOverlayAbove(trigger), true)
+  list.style.visibility = 'hidden'
+  assert.equal(hasBlockingOverlayAbove(trigger), false)
+})
 
 function selectRange(start: Node, end: Node, offset: number, rects: DOMRect[], bounds = rects[0]!) {
   const range = document.createRange()

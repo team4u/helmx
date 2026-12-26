@@ -1,8 +1,7 @@
 /** Central standby-stage profile selector. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, HelmxIcon, useScreenTabHost } from '@helmx/ui'
+import { isElementVisibleInDocument, Button, HelmxIcon, useScreenTabHost } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'

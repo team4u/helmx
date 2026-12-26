@@ -1,11 +1,10 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  FloatingLayerRegistryContext, FloatingPortalContainerContext, KeepAliveBoundary, ScreenTopbarNavigationContext,
+  isElementVisibleInDocument, FloatingLayerRegistryContext, FloatingPortalContainerContext, KeepAliveBoundary, ScreenTopbarNavigationContext,
   ScreenTopbarTrailingContext, useIsomorphicLayoutEffect, useScreenTopbarNavigation, useScreenTopbarTrailing,
   type FloatingLayerRegistry, type ScreenTopbarNavigationState,
 } from '@helmx/ui'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { PreviewModeContext } from '../lib/preview-model.js'
 import type { FocusedPanel } from '../lib/types.js'

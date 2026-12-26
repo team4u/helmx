@@ -6,6 +6,7 @@ import { uiCopy } from '../ui-copy.js'
 import { resolveLocalizedText, useUiLocale, type HelmxLocale } from '../ui-locale-context.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
+import { hasBlockingOverlayAbove, isVisibleForInteraction } from './dom-visibility.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 import { useArrowItemNavigation } from './roving-nav.js'
 import { useWindowControlsBottom } from './window-viewport.js'
@@ -53,41 +54,7 @@ export interface SelectionAskBarProps {
 }
 
 const VIEWPORT_MARGIN = 8
-const BLOCKING_OVERLAY_SELECTOR =
-  '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover, [data-md-find-bar="true"]'
-const OVERLAY_POPUP_SELECTOR =
-  '.helmx-popover-content, .helmx-select-popover, .helmx-dropdown-content, .composer-popover, [role="dialog"]:not(.right-stage-overlay-dialog), [data-radix-popper-content-wrapper]'
-
 const preventDefaultEvent = (e: { preventDefault: () => void }) => e.preventDefault()
-
-function isVisibleElement(el: Element | null): boolean {
-  if (!el || !el.isConnected) return false
-  const win = el.ownerDocument?.defaultView
-  for (let cur: Element | null = el; cur !== null; cur = cur.parentElement) {
-    if ((cur as HTMLElement).hidden || cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('inert') || (cur as HTMLElement).style?.display === 'none') {
-      return false
-    }
-    if (win) {
-      try {
-        const s = win.getComputedStyle(cur)
-        if (s.display === 'none' || s.visibility === 'hidden') return false
-      } catch { /* ignore */ }
-    }
-  }
-  return true
-}
-
-function hasBlockingOverlayAbove(barEl: HTMLElement): boolean {
-  const owningDialog = barEl.closest('[role="dialog"]')
-  for (const overlay of barEl.ownerDocument.querySelectorAll(BLOCKING_OVERLAY_SELECTOR)) {
-    if (overlay === owningDialog || !isVisibleElement(overlay)) continue
-    if (overlay.getAttribute('role') === 'listbox' && overlay.closest('.helmx-workbench-view, .helmx-pane') !== null && overlay.closest(OVERLAY_POPUP_SELECTOR) === null) {
-      continue
-    }
-    return true
-  }
-  return false
-}
 
 function isEventInForeignPanel(barEl: HTMLElement, event: KeyboardEvent): boolean {
   const ownPanel = barEl.closest('[data-helmx-panel]')
@@ -150,8 +117,8 @@ export function SelectionAskBar({
     if (!visible || !effectiveActive || onDismiss === undefined || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
       const barEl = barRef.current
-      if (event.defaultPrevented || isImeComposingEvent(event) || event.key !== 'Escape' || !barEl || !isVisibleElement(barEl)) return
-      if (hasBlockingOverlayAbove(barEl) || isEventInForeignPanel(barEl, event)) return
+      if (event.defaultPrevented || isImeComposingEvent(event) || event.key !== 'Escape' || !barEl || !isVisibleForInteraction(barEl)) return
+      if (hasBlockingOverlayAbove(barEl, '[data-md-find-bar="true"]') || isEventInForeignPanel(barEl, event)) return
       event.preventDefault()
       event.stopPropagation()
       onDismiss()

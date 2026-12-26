@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Button,
+  isElementVisibleInDocument, Button,
   EmptyState,
   HelmxIcon,
   OutlineTreeRow,
@@ -15,7 +15,6 @@ import {
 } from '@helmx/ui'
 import { usePanelShortcut, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   formatDurationMs,

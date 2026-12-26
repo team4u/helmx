@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ActionCard, Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect, useTopOverlayContent } from '@helmx/ui'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { isElementVisibleInDocument, ActionCard, Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect, useTopOverlayContent } from '@helmx/ui'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
 import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'

@@ -1,43 +1,13 @@
 /**
  * Keyboard shortcut helpers and scope guards for `builtin:notes` (`NotesLibraryScreen`).
  */
-import { isImeComposingEvent } from '@helmx/ui'
+import { hasBlockingOverlayAbove, isImeComposingEvent, isVisibleForInteraction } from '@helmx/ui'
 
 type EscapeKey = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat' | 'keyCode'>
 
-const BLOCKING_OVERLAY_SELECTOR = '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover'
-const OVERLAY_POPUP_SELECTOR = '.helmx-popover-content, .helmx-select-popover, .helmx-dropdown-content, .composer-popover, [role="dialog"]:not(.right-stage-overlay-dialog), [data-radix-popper-content-wrapper]'
-const INFLOW_STAGE_SELECTOR = '.helmx-workbench-view, .helmx-pane'
-
-export function isVisibleElement(el: Element | null): boolean {
-  if (!el || !el.isConnected) return false
-  const win = el.ownerDocument?.defaultView
-  for (let cur: Element | null = el; cur !== null; cur = cur.parentElement) {
-    if ((cur as HTMLElement).hidden || cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('inert') || (cur as HTMLElement).style?.display === 'none') {
-      return false
-    }
-    if (win) {
-      try {
-        const computed = win.getComputedStyle(cur)
-        if (computed.display === 'none' || computed.visibility === 'hidden') return false
-      } catch {}
-    }
-  }
-  return true
-}
-
 export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boolean {
-  if (!workspaceEl || !isVisibleElement(workspaceEl)) return false
-
+  if (!workspaceEl || !isVisibleForInteraction(workspaceEl) || hasBlockingOverlayAbove(workspaceEl)) return false
   const doc = workspaceEl.ownerDocument
-  const owningDialog = workspaceEl.closest('[role="dialog"]')
-  for (const overlay of doc.querySelectorAll(BLOCKING_OVERLAY_SELECTOR)) {
-    if (owningDialog && overlay === owningDialog) continue
-    if (!isVisibleElement(overlay)) continue
-    if (overlay.getAttribute('role') === 'listbox' && overlay.closest(INFLOW_STAGE_SELECTOR) && !overlay.closest(OVERLAY_POPUP_SELECTOR)) continue
-    return false
-  }
-
   const ownPanel = workspaceEl.closest('[data-helmx-panel]')
   if (workspaceEl.closest('.helmx-panes.has-right:not(.is-right-maximized)') && ownPanel?.getAttribute('data-helmx-panel-focused') !== 'true') {
     return false

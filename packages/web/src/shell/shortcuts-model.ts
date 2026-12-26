@@ -15,7 +15,7 @@ import {
 import type { HelmxShortcutEventDetail } from '@helmx/plugin-client'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { createWebTranslator, type WebMessageKey, type WebMessageTranslator } from '../i18n/catalog.js'
-import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from '@helmx/ui'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget, RightStageFrame } from '../lib/types.js'

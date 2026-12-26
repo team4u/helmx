@@ -1,10 +1,9 @@
 import {
-  beginHorizontalSwipe, endHorizontalSwipe,
+  hasVisibleOverlayElement, isElementVisibleInDocument, beginHorizontalSwipe, endHorizontalSwipe,
   hasActiveHorizontalSwipeSelection, isHorizontalSwipeExcludedTarget,
   HORIZONTAL_SWIPE_THRESHOLD_PX, type HorizontalSwipeSession, type HorizontalSwipeDirection,
   type HorizontalSwipeComputedStyleLike, type MoveHorizontalSwipeInput, type EndHorizontalSwipeInput,
 } from '@helmx/ui'
-import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 
 export { HORIZONTAL_SWIPE_EDGE_GUARD_PX as SWIPE_EDGE_GUARD_PX } from '@helmx/ui'
 const actionFor = (direction: HorizontalSwipeDirection | null) =>

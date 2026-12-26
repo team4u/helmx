@@ -1,6 +1,6 @@
 /** Mobile soft-keyboard & visualViewport synchronization hook for ComposerInputShell. */
 import { useEffect, type RefObject } from 'react'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { isElementVisibleInDocument } from '@helmx/ui'
 
 const COMPOSER_POPOVER_SELECTOR = '.composer-history-popover, .composer-model-popover, .composer-popover, [data-composer-keyboard-scope="true"]'
 const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'])

@@ -18,6 +18,7 @@ import {
 import { createPortal } from 'react-dom'
 import {
   Button,
+  isElementVisibleInDocument,
   HelmxIcon,
   LoadingState,
   MobilePreviewBar,
@@ -34,7 +35,6 @@ import { RightStageShell, type RightStageShellProps, type RightStageTargetRender
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { standbyDraftKey } from './conversation/conversation-stores.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
-import { isElementVisibleInDocument } from './lib/dom-visibility.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
 import {

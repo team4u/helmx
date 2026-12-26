@@ -5,13 +5,12 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
 import {
   Badge, CompletionPopoverShell, EmptyState, IconButton, Kbd, LoadingState, PopoverHeader, PopoverItem,
-  isImeComposingEvent, resolveLocalizedText, useListKeyboardNav, useScreenTabHost,
+  isImeComposingEvent, isVisibleForInteraction, resolveLocalizedText, useListKeyboardNav, useScreenTabHost,
   type CompletionPopoverMeasurable, type CompletionPopoverRectLike,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { NOTES_EDITOR_COPY } from './copy.ts'
 import type { MarkdownHeadingItem } from './toc.ts'
-import { isVisibleElement } from './shortcuts.ts'
 
 export interface NoteLinkCompleterItem {
   vault: string
@@ -103,7 +102,7 @@ export function NoteLinkCompleter({
   useEffect(() => {
     if (!effectiveOpen || searchable || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (isImeComposingEvent(event) || !isVisibleElement(rootRef.current)) return
+      if (isImeComposingEvent(event) || !isVisibleForInteraction(rootRef.current)) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); latestRef.current.onClose()
         return

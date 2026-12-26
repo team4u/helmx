@@ -6,11 +6,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import {
   Button, EmptyState, HelmxIcon, OutlineTreeRow, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
   SearchBox, findOutlineReadingIndex, formatShortcutDisplay, getOutlineHeadingParents, getOutlineReadingLine, listenForOutlineScrollInput,
-  resolveLocalizedText, useListKeyboardNav, useOutlineTree, useScreenTabHost,
+  isVisibleForInteraction, resolveLocalizedText, useListKeyboardNav, useOutlineTree, useScreenTabHost,
 } from '@helmx/ui'
 import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { isVisibleElement } from './shortcuts.ts'
 import { slugifyHeadingText, type MarkdownHeadingItem } from './toc.ts'
 
 export interface NoteOutlinePopoverProps {
@@ -164,7 +163,7 @@ export function NoteOutlinePopover({
     'toggle-outline',
     () => {
       const triggerEl = triggerRef.current
-      if (!enableShortcut || !hostActive || headings.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl)) {
+      if (!enableShortcut || !hostActive || headings.length < minHeadings || triggerEl === null || !isVisibleForInteraction(triggerEl)) {
         return false
       }
       changeOpen(!open)
