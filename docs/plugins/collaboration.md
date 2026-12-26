@@ -8,9 +8,32 @@
 
 首次从首页发送消息会创建普通会话。也可以从右上角菜单改用已有的独立会话，随时更换或解除关联。指定助手不会改变原会话的角色、工作目录和历史。首页和该会话共用输入草稿。
 
-首页的「只看变化」查看全局，在项目会话里打开则聚焦当前项目。独立会话只显示自身及执行后代。标为已读可以确认未读完成和当前运行进展，待答请求仍要回到会话处理。同一轮执行的进展按设备记录，重复调用工具不会增加计数。
+首页的「只看变化」查看全局。项目会话聚焦当前项目，独立会话显示自身、执行后代和直接关联的工作。按钮数字始终是当前范围内尚未查看的变化总数。问号表示有待答请求。打开面板不会代答或标为已读。标为已读只确认已查看的执行进展和未读完成。
 
-「只看变化」的数字是当前范围内的变化总数。有问题或审批时，数字旁会出现问号。打开面板会先展开一条待答请求，显示来源和可预览的选项。每条请求都有独立入口，点击「去回答」或「去确认」会定位到原会话中的对应请求。打开面板不会代答或标为已读。
+### 在主会话处理多件事
+
+例如，告诉助手「帮我核对账单，再给爸妈安排一趟苏州一日游，先别订票」。两件事可以各自推进。接着说「行程少走路」，助手应先找到原行程，再把要求补到同一件工作里。如果有两个可能的行程，先选定要改的那一个。已验收的工作保留历史，再遇到类似问题时可以在原会话创建新工作。
+
+- **答复**。输入框上方优先处理本会话请求。如果执行方或已关联的子会话在等你，展开下游提示就能填写原表单。仍可切换话题。「只看变化」也可打开关联请求。另一台设备已处理或原请求已失效时，以原会话的最新状态为准。
+- **跟进**。打开「脉络」看当前工作、独立讨论和已带回的结论。点工作可预览会话并留言。点「工作详情」查看原要求、修订、执行方、负责人、回报和证据。从会话菜单进入「工作记录」可以搜索、翻页和查看历史。
+- **改动与停止**。「追加要求」沿用原工作并更新版本。「暂停」先检查并停止可精确归属的执行，保留已有成果和等待条件。「恢复」复核原节点和目录。「取消工作」还会撤回排队的要求并停止后续唤醒。混合输入无法安全中止时，工作显示待核实。项目委托记录里的「结束委托」只停止跟进和撤回未执行的输入，正在运行的回合会继续。
+- **验收**。回报先进入待验收。负责人逐份核对当前版本、验收条件和证据，可退回原会话补充验证，或对指定回报点「验收通过」。晚到的旧版报告保留在历史里。原发起会话被删除后，可在执行会话明确接管无人负责的直接委托。
+
+### 工作如何持续推进
+
+会话保存对话，工作记录跨回合的承诺。一件工作可以暂时没有执行，也可以有多次执行。当前回合就能回答的问题无需登记工作。需要跨回合跟进时，`work_create` 在当前会话登记，`dispatch` 把工作交给独立会话。两者共用同一账本，`workId` 等于 `dispatchId`。`parentWorkId` 记录上下游关系。`work` 从记录、执行、原始请求和回执生成视图，`dispatches` 提供历史明细。自动跟进和手动跟进仍按会话保存。
+
+`work` 默认返回相关的未关闭工作。`range` 可选 `related`、`project` 或 `global`，支持 `workId`、`q`、`phase`、`includeClosed`、`offset` 和 `limit`。`unavailable` 列出无法核验的来源。查询结果中的 `next` 用来区分执行方、负责人、用户、外部事件或无需继续处理。工作动态靠近当前输入提供，历史证据回原会话核对。
+
+| 要做的事 | 调用与约束 |
+| --- | --- |
+| 修订、暂停、恢复、取消、接管 | `work_update` 带 `workId`、`expectedRevision`、`requestId` 和 `operation`。操作分别是 `amend`、`pause`、`resume`、`cancel`、`takeover`。修订必填 `text`。暂停和取消沿工作关联检查子工作、工作流、子代理和协作组。 |
+| 等待条件 | `work_wait` 带工作标识、版本、请求号和 `wait`。可等待 `at` 指定时刻、`online` 节点上线、`work` 全部依赖验收、`ask` 原请求结算、`message` 用户输入、`attachment` 用户附件，或 `trigger` 对应的 cron 或 webhook 投递。`check` 到点只提醒核查一次。所有时间使用 Unix 毫秒，`timeoutAt` 可选。 |
+| 交付和验收 | `report` 带 `revision` 和结果或阻塞说明。`evidence` 可引用已核实的消息、产物和运行。`work_update` 的 `accept` 必须给出当前 `reportId`。未送达、相关执行未结束或结果未知时不能验收。 |
+| 控制打扰 | 内部回报可以静默唤醒负责人。忙碌期间积压的交付可合并处理。`work_publish` 仅让当前关联审核回合的最终答复可见。静默成功保留可回查的历史，不产生完成提醒。失败、待答和混入用户输入的回合照常处理。 |
+| 外部操作 | 接入[外部操作协议](work-effects.md)的渠道按具体目标和参数发起审批。缺少回执时保留未知状态，用原审批编号核对。未接入的渠道及普通脚本仍遵循各自的授权和防重机制。 |
+
+重启后系统按每次投递标识核对凭据，恢复尚未满足的等待。依赖取消或消失会触发一次重新核查。执行结束后，若没有报告、下游运行、审批或等待条件，系统给执行方一次补交机会。仍然缺少交付就记录阻塞。自动修订或等待重复且没有新进展时，需要核对证据或取得新的用户决定。
 
 ## 选择下一步
 
@@ -91,7 +114,7 @@
 
 助手发出的委托在执行过程中占一行，目标接收后就显示派工成功。打开详情可查看原委托和当前进度，并进入目标会话。
 
-收到的「工作委托」和「工作回报」各占一行，显示来源会话和简短的委托内容。阻塞和自动待答通知分别标为「阻塞回报」和「待答回报」。每条回报都保留送达时的内容，后续结果不会覆盖早先的回报。
+「工作委托」和可见的「工作回报」各占一行，显示来源会话和简短的委托内容。静默审核期间可从工作记录查看原回报。每条回报都保留送达时的内容，后续结果不会覆盖早先的回报。
 
 点击整行查看和复制完整内容。详情里可以打开来源会话。委托或回报带有已核验的条目位置时，点「查看原文」可定位到对应消息。跳转时先关闭详情，可以对照时在旁边打开。核验失败时，可在详情里查看原因并重试。
 
@@ -135,8 +158,12 @@ helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 
 helmx collaboration dispatch --source-conversation-id 12 --target-conversation-id 18 --text '核对设计与实现，回报差异' --request-id review-1 --json
 helmx collaboration dispatches --source-conversation-id 12 --json
 helmx collaboration dispatches --input '{"scope":{"pluginId":"builtin:projects","id":"release"},"orderBy":"resultAt","limit":3}' --json
-helmx collaboration report --conversation-id 18 --dispatch-id "$DISPATCH_ID" --kind result --summary '已核对，差异见原文' --request-id result-1 --json
-helmx collaboration close_dispatch --dispatch-id "$PENDING_ID" --json
+helmx collaboration work --conversation-id 12 --range related --json
+helmx collaboration work_create --conversation-id 12 --title '验证移动端' --text '在指定节点上线后复测' --request-id mobile-1 --json
+helmx collaboration work_wait --conversation-id 12 --work-id "$LOCAL_WORK_ID" --expected-revision 1 --wait '{"kind":"online","nodeId":"android"}' --request-id wait-1 --json
+helmx collaboration report --conversation-id 18 --dispatch-id "$DISPATCH_ID" --revision 1 --kind result --summary '已核对，差异见原文' --request-id result-1 --json
+helmx collaboration work_update --conversation-id 12 --work-id "$DISPATCH_ID" --expected-revision 1 --operation accept --report-id "$REPORT_ID" --request-id accept-1 --json
+helmx collaboration close_dispatch --conversation-id 12 --dispatch-id "$PENDING_ID" --expected-revision 1 --json
 ```
 
 `track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。

@@ -36,7 +36,7 @@ flowchart LR
 | 分组 | 插件 ID | 名称 | 核心职责与关键能力 | 深度文档 |
 | :--- | :--- | :--- | :--- | :--- |
 | 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型/跨角色交接（含独立 `/handoff`）；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
-| 协作与编排 | `builtin:collaboration` | 会话协作 | 独立讨论、跟进、跨会话委托和回报、活动与成果查询 | [collaboration](collaboration.md) |
+| 协作与编排 | `builtin:collaboration` | 会话协作 | 独立讨论、跟进、跨会话工作、等待恢复、原地答复、交付验收与外部操作回执 | [collaboration](collaboration.md) |
 | 协作与编排 | `builtin:projects` | 项目 | 项目首页和可选主会话、会话对照、资料与成果、共享记忆、主会话回报路由 | [projects](projects.md) |
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
@@ -137,7 +137,7 @@ sequenceDiagram
 | 能力切片 | 端口成员 | 核心约束与 501 / 权限语义 |
 | :--- | :--- | :--- |
 | 外部事件 `HelmxHostTriggerApi` | `dispatchTrigger(envelope)` | 经统一防逃逸包裹投递；无显式目标会话时选最新无父链 `human` 归属 assistant 会话 |
-| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
+| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
 | 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
@@ -152,7 +152,7 @@ sequenceDiagram
    - **常规 `ctx.host` 会话端口（内置与外部插件一致）**：
      - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 未传 `ownedBy` 时默认继承源会话 `ownedBy` 且保持同级（`parentConversationId: undefined`），同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
      - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放；其中 `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填非空 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'` 且仅支持 `'followUp' | 'steer'`，禁止附件挂载或历史截断）。
-   - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
+   - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
    - 外部聊天终端（微信、飞书、Telegram、Discord 等）通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`，用于代表真实人类向对话投递消息。
    - 句柄面向 `ownedBy === 'human'` 会话（入口与提交前 `commitGuard` 复核，操作 `'helmx'` 会话报 `409 ownership_conflict`）；`submitInput` 由宿主盖章写入 `origin: 'human'` 与不可伪造的 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（任何 `onInput` 钩子不得篡改 `input.channel`，违规报 `500 invalid_hook_result`）；启用即授权、停用或重载立即吊销（`409 plugin_context_expired`）。
