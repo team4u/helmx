@@ -3,19 +3,15 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import type { Profile, SkillSummary } from '@helmx/protocol'
 import React, { act } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { EMOJI_RE, mountWithTestStore, renderHtml } from './helpers/center-harness.js'
 import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import { summarizeSingleLine } from '../src/lib/format.js'
 import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
-import { actClick, actKey, actType, ensureHappyDom, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
 import { jsonResponse } from './helpers/fixtures.js'
-import { makeTestStore } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
-
 ensureHappyDom()
 const e = React.createElement
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 const searchSkills: SkillSummary[] = [
   { id: 'alpha', name: '阿尔法', description: 'first skill', references: [] },
@@ -27,8 +23,10 @@ const searchSkills: SkillSummary[] = [
 ]
 const allowlistProfile: Profile = { id: 'helper', name: '助手', tags: [], skills: [] }
 
+const drawer = (profile: Profile, open = true, onClose: () => void = () => {}) =>
+  e(ProfileDetailDialog, { profile, isNew: false, open, inline: true, onClose })
 const renderSkillsDrawerHtml = (profile: Profile, skills: SkillSummary[]) =>
-  renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore({ profiles: [profile], models: [], skills }) }, e(ProfileDetailDialog, { profile, isNew: false, open: true, inline: true, onClose: () => {} })))
+  renderHtml(drawer(profile), { profiles: [profile], models: [], skills })
 
 const countCheckboxes = (html: string) => html.split('role="checkbox"').length - 1
 const listCheckboxes = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.profile-skills-scroll [role="checkbox"]')]
@@ -47,10 +45,10 @@ function findCheckbox(host: HTMLElement, skillId: string): HTMLElement {
 async function mountSkillsDrawer(t: Pick<TestContext, 'onTestFinished'>, skills: SkillSummary[], onClose: () => void) {
   const detail: Profile = { ...allowlistProfile, name: '助手详情' }
   const restoreFetch = stubFetch(async (input) => (String(input) === '/api/profiles/helper' ? jsonResponse(detail) : jsonResponse({}, 404)))
-  const store = makeTestStore({ profiles: [allowlistProfile], models: [], skills })
-  const tree = (open: boolean) => e(HostStoreProviders, { value: store }, e(ProfileDetailDialog, { profile: allowlistProfile, isNew: false, open, inline: true, onClose }))
-  const mounted = await mountDomRoot(tree(true))
-  t.onTestFinished(() => { mounted.unmount(); restoreFetch() })
+  t.onTestFinished(restoreFetch)
+  const tree = (open: boolean) => drawer(allowlistProfile, open, onClose)
+  const mounted = await mountWithTestStore(tree(true), { profiles: [allowlistProfile], models: [], skills })
+  t.onTestFinished(mounted.unmount)
   await waitForCondition(() => mounted.host.querySelector('.helmx-modal-title')?.textContent === detail.name)
   const searchInput = mounted.host.querySelector<HTMLInputElement>('.search-box input')!
   const content = mounted.host.querySelector<HTMLElement>('.helmx-modal')!
@@ -60,10 +58,12 @@ async function mountSkillsDrawer(t: Pick<TestContext, 'onTestFinished'>, skills:
 
 test('buildProfileSavePayload tri-state & summarizeSingleLine', () => {
   assert.equal('skills' in buildProfileSavePayload({ id: 'p', skills: undefined, source: { id: 'p', tags: [] }, isNew: false }), false)
-  assert.deepEqual(buildProfileSavePayload({ id: 'p', skills: [], source: { id: 'p', tags: [], skills: [] }, isNew: false }).skills, [])
-  assert.deepEqual(buildProfileSavePayload({ id: 'p', skills: ['review', 'ghost-skill'], source: { id: 'p', tags: [], skills: ['review', 'ghost-skill'] }, isNew: false }).skills, ['review', 'ghost-skill'])
-  assert.deepEqual(buildProfileSavePayload({ id: 'p', name: '改名', skills: [], source: { id: 'p', tags: [], skills: [] }, isNew: false }).skills, [])
-  assert.deepEqual(buildProfileSavePayload({ id: 'p', name: '改名', skills: ['review', 'ghost-skill'], source: { id: 'p', tags: [], skills: ['review', 'ghost-skill'] }, isNew: false }).skills, ['review', 'ghost-skill'])
+  for (const skills of [[], ['review', 'ghost-skill']]) {
+    const source = { id: 'p', tags: [], skills: [...skills] }
+    for (const change of [{}, { name: '改名' }]) {
+      assert.deepEqual(buildProfileSavePayload({ id: 'p', skills: [...skills], source, isNew: false, ...change }).skills, skills)
+    }
+  }
 
   const exact = 'a'.repeat(120)
   for (const [inp, out] of [[undefined, ''], ['   \n\t  ', ''], ['审查当前改动。', '审查当前改动。'], ['第一行\n  第二行\t\t第三行', '第一行 第二行 第三行'], [exact, exact], [`${exact}x`, `${'a'.repeat(119)}…`]] as const) {

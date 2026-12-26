@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { useAsyncOps } from '../centers/center-hooks.js'
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import { useAsyncOps, usePendingActions } from '../centers/center-hooks.js'
 import { errorText } from '../lib/error-text.js'
 
 export interface ResourceEditorLoad<TItem, TDraft> {
@@ -29,135 +30,97 @@ export type ResourceEditor<TDraft> = ReturnType<typeof useResourceEditor<unknown
 
 export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem, TDraft>) {
   const { item, isNew, open, scopeKey } = spec
-  const specRef = useRef(spec)
-  specRef.current = spec
-  const ops = useAsyncOps<'load' | 'mutation'>()
-  const [{ draft, baseline }, setForm] = useState(() => {
-    const initial = spec.toDraft(item)
-    return { draft: initial, baseline: initial }
-  })
-  const draftRef = useRef(draft)
-  draftRef.current = draft
-  const inFlightRef = useRef(false)
-  const [pending, setPending] = useState<'save' | 'delete' | null>(null)
+  const scope = JSON.stringify([open, isNew, scopeKey])
+  const { pending, run, isBusy } = usePendingActions<'save' | 'delete'>(scope)
+  const reads = useAsyncOps(scope)
+  const currentSpec = useStableCallback(() => spec)
+  const initialForm = () => {
+    const draft = spec.toDraft(item)
+    return { scope, item, draft, baseline: draft }
+  }
+  const [form, setForm] = useState(initialForm)
+  const { draft, baseline } = form
   const [error, setError] = useState<string | null>(null)
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
-  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<'delete' | 'discard' | null>(null)
 
-  // Re-scope on open / item / create-mode change, dropping late in-flight responses.
-  useEffect(() => {
-    ops.invalidate()
-    inFlightRef.current = false
+  // Re-scope before committing the new dialog so the previous draft is never displayed for another item.
+  if (scope !== form.scope) {
+    setForm(initialForm())
     setError(null)
-    setPending(null)
-    setShowDeleteConfirm(false)
-    setShowDiscardConfirm(false)
-    if (!open) return
-    const { toDraft, item: target, load } = specRef.current
-    const initial = toDraft(target)
-    setForm({ draft: initial, baseline: initial })
-    if (load === undefined || isNew || target === null) return
-    const current = ops.begin('load')
+    setConfirm(null)
+  } else if (spec.refresh && open && !isNew && item !== null && item !== form.item) {
+    // Same-item authoritative refresh: fold refreshed fields while preserving active edits & in-flight work.
+    const refreshed = spec.toDraft(item)
+    setForm({ scope, item, draft: spec.refresh(draft, baseline, refreshed), baseline: refreshed })
+  }
+
+  useEffect(() => {
+    const { load, item: target } = currentSpec()
+    if (!open || !load || isNew || target === null) return
+    const current = reads.begin('default')
     void load.fetch(target).then(
       (detail) => {
         if (!current()) return
-        const loaded = specRef.current.toDraft(detail)
-        setForm(({ draft }) => ({ draft: load.merge(draft, initial, loaded), baseline: loaded }))
+        const loaded = currentSpec().toDraft(detail)
+        setForm((prev) => prev.scope !== scope ? prev : {
+          ...prev, draft: load.merge(prev.draft, baseline, loaded), baseline: loaded,
+        })
       },
       (err: unknown) => { if (current()) setError(errorText(err)) },
     )
-  }, [open, isNew, scopeKey, ops])
-
-  // Same-item authoritative refresh: fold refreshed fields while preserving active edits & in-flight work.
-  const seenScopeKeyRef = useRef(scopeKey)
-  const seenItemRef = useRef(item)
-  useEffect(() => {
-    const scopeChanged = seenScopeKeyRef.current !== scopeKey
-    seenScopeKeyRef.current = scopeKey
-    const previous = seenItemRef.current
-    seenItemRef.current = item
-    const refresh = specRef.current.refresh
-    if (scopeChanged || item === previous || refresh === undefined || !open || isNew || item === null) return
-    const refreshed = specRef.current.toDraft(item)
-    setForm(({ draft, baseline }) => ({ draft: refresh(draft, baseline, refreshed), baseline: refreshed }))
-  }, [open, isNew, item, scopeKey])
+  }, [scope, currentSpec, reads])
 
   const setDraft: Dispatch<SetStateAction<TDraft>> = useCallback((update) => {
     setForm((form) => ({ ...form, draft: typeof update === 'function' ? (update as (draft: TDraft) => TDraft)(form.draft) : update }))
   }, [])
   const patch = useCallback((partial: Partial<TDraft>) => setDraft((prev) => ({ ...prev, ...partial })), [setDraft])
 
-  const startMutation = useCallback((kind: 'save' | 'delete') => {
-    const current = ops.begin('mutation')
-    inFlightRef.current = true
-    setError(null)
-    setPending(kind)
-    return {
-      current,
-      finish() {
+  const mutate = useStableCallback(async (kind: 'save' | 'delete') => {
+    if (isBusy()) return
+    const { settle } = spec
+    if (kind === 'save') {
+      const issue = spec.validate(draft)
+      if (issue !== null) { setError(issue); return }
+    }
+    await run('form', kind, async (current) => {
+      try {
+        if (kind === 'delete') {
+          if (isNew || item === null || !spec.remove) return
+          setError(null)
+          await spec.remove(item)
+          if (current()) spec.onDeleted?.(item)
+          return
+        }
+        setError(null)
+        const saved = await spec.save(draft, item)
         if (!current()) return
-        inFlightRef.current = false
-        setPending(null)
-      },
-    }
-  }, [ops])
-
-  const save = useCallback(async (): Promise<void> => {
-    if (inFlightRef.current) return
-    const spec = specRef.current
-    const submitted = draftRef.current
-    const issue = spec.validate(submitted)
-    if (issue !== null) { setError(issue); return }
-    const op = startMutation('save')
-    let saved: TItem
-    try {
-      saved = await spec.save(submitted, spec.item)
-    } catch (err) {
-      if (op.current()) setError(errorText(err))
-      return
-    } finally {
-      op.finish()
-    }
-    if (!op.current()) return
-    const settle = spec.settle
-    setForm(({ draft }) => ({
-      baseline: settle ? settle(submitted, saved, submitted) : submitted,
-      draft: settle ? settle(submitted, saved, draft) : draft,
-    }))
-    spec.onSaved?.(saved)
-  }, [startMutation])
-
-  const confirmDelete = useCallback(async (): Promise<void> => {
-    const { item, isNew, remove, onDeleted } = specRef.current
-    if (inFlightRef.current || remove === undefined || isNew || item === null) return
-    const op = startMutation('delete')
-    try {
-      await remove(item)
-      if (!op.current()) return
-      setShowDeleteConfirm(false)
-      onDeleted?.(item)
-    } catch (err) {
-      if (!op.current()) return
-      setShowDeleteConfirm(false)
-      setError(errorText(err))
-    } finally {
-      op.finish()
-    }
-  }, [startMutation])
+        setForm((prev) => ({
+          ...prev,
+          baseline: settle ? settle(draft, saved, draft) : draft,
+          draft: settle ? settle(draft, saved, prev.draft) : prev.draft,
+        }))
+        spec.onSaved?.(saved)
+      } catch (err) {
+        if (current()) setError(errorText(err))
+      } finally {
+        if (current() && kind === 'delete') setConfirm(null)
+      }
+    })
+  })
 
   const isDirty = spec.isDirty(draft, baseline, isNew)
   return {
-    draft, setDraft, patch, isDirty, saving: pending === 'save', deleting: pending === 'delete', busy: pending !== null, error,
+    draft, setDraft, patch, isDirty, saving: pending.get('form') === 'save', deleting: pending.get('form') === 'delete', busy: pending.size > 0, error,
     canDelete: spec.remove !== undefined && !isNew && item !== null,
-    showDeleteConfirm,
-    requestDelete: () => setShowDeleteConfirm(true),
-    cancelDelete: () => setShowDeleteConfirm(false),
-    confirmDelete,
-    showDiscardConfirm,
-    requestClose: () => (isDirty ? setShowDiscardConfirm(true) : spec.onClose()),
-    discard: () => { setShowDiscardConfirm(false); spec.onClose() },
-    cancelDiscard: () => setShowDiscardConfirm(false),
-    save,
+    showDeleteConfirm: confirm === 'delete',
+    requestDelete: () => setConfirm('delete'),
+    cancelDelete: () => setConfirm(null),
+    confirmDelete: () => mutate('delete'),
+    showDiscardConfirm: confirm === 'discard',
+    requestClose: () => (isDirty ? setConfirm('discard') : spec.onClose()),
+    discard: () => { setConfirm(null); spec.onClose() },
+    cancelDiscard: () => setConfirm(null),
+    save: () => mutate('save'),
   }
 }
 

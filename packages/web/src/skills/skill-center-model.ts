@@ -45,18 +45,16 @@ function skillCountCategory(s: SkillSummary): Exclude<SkillCategoryTab, 'all'> {
 
 export function buildSkillCategoryCounts(skills: SkillSummary[]): Record<SkillCategoryTab, number> {
   const list = Array.isArray(skills) ? skills : []
-  const counts: Record<SkillCategoryTab, number> = { all: list.length, core: 0, builtin: 0, workspace: 0, plugins: 0, agents: 0, node: 0 }
+  const counts: Record<SkillCategoryTab, number> = { all: list.length, core: 0, builtin: 0, plugins: 0, agents: 0, node: 0, workspace: 0 }
   for (const s of list) counts[skillCountCategory(s)] += 1
   return counts
 }
 
 export function getSkillSourceBadge(skill: SkillSummary, t: WebMessageTranslator): { label: string; variant: 'core' | 'builtin' | 'workspace' | 'plugin' | 'agents' | 'node' } {
-  if (isNodeSourceSkill(skill)) return { label: t('skills.category.node'), variant: 'node' }
-  if (isSkillAgents(skill)) return { label: t('skills.category.shared'), variant: 'agents' }
-  if (isSkillCore(skill)) return { label: t('skills.category.core'), variant: 'core' }
-  if (isSkillBuiltin(skill)) return { label: t('common.builtIn'), variant: 'builtin' }
-  if (isSkillPlugin(skill)) return { label: skill.managedByPlugin ?? t('skills.category.plugins'), variant: 'plugin' }
-  return { label: t('skills.category.workspace'), variant: 'workspace' }
+  const category = skillCountCategory(skill)
+  return category === 'plugins'
+    ? { label: skill.managedByPlugin ?? t('skills.category.plugins'), variant: 'plugin' }
+    : { label: skillCategoryTabLabel(category, t), variant: category }
 }
 
 const TAB_LABEL_KEYS: Record<SkillCategoryTab, WebMessageKey> = {

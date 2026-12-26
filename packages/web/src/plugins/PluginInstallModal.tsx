@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import type { PluginDoctorReport } from '@helmx/protocol/browser'
 import { Button, Field, ModalDialog, Stack, Switch } from '@helmx/ui'
 import { StatusCallout } from '../centers/CenterPrimitives.js'
-import { useOptionalWebLocale } from '../centers/center-hooks.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pluginsApi } from '../lib/api.js'
 import { extractDoctorReport, isInstallSourceSubmittable, pluginPackageErrorText } from './plugin-package-model.js'
 import { PluginDoctorChecks, PluginSourceInput } from './PluginDoctorChecks.js'
@@ -13,7 +13,7 @@ export interface PluginInstallModalProps {
 }
 
 export function PluginInstallModal({ open, onClose, onInstalled, inline = false }: PluginInstallModalProps): React.JSX.Element {
-  const { t } = useOptionalWebLocale()
+  const { t } = useWebLocale()
   const [source, setSource] = useState('')
   const [enableAfterInstall, setEnableAfterInstall] = useState(false)
   const [installing, setInstalling] = useState(false)

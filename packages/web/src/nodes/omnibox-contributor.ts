@@ -40,10 +40,10 @@ export const nodesOmniboxModule = defineOmniboxContributor({
       target: { kind: 'nodes', nodeId: 'new' },
     }, asContext),
   ]),
-  describeActiveSurface: (ctx) =>
+  describeActiveSurface: (ctx, pages = buildNodesPageItems(ctx)) =>
     omniboxSurfaceSpec(ctx, 'nodes', {
       label: ctx.t('shell.center.nodes'), icon: 'network',
-      emptyStateItems: buildNodesPageItems(ctx)
+      emptyStateItems: pages
         .filter((i) => i.id.startsWith('node:'))
         .sort((a, b) => (a.statusBadge?.tone === 'ok' ? 0 : 1) - (b.statusBadge?.tone === 'ok' ? 0 : 1))
         .slice(0, 6),

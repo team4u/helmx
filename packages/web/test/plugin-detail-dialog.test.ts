@@ -15,10 +15,9 @@ import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './help
 ensureHappyDom()
 const e = React.createElement
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
-const { withTestStore } = await import('./helpers/center-harness.js')
+const { assertHas: assertMatches, EMOJI_RE, withTestStore } = await import('./helpers/center-harness.js')
 const { PluginDetailDialog, PluginConfigForm } = await import('../src/plugins/PluginDetailDialog.js')
 
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 afterEach(resetHappyDom)
 
 const makePlugin = (partial: Partial<PluginSummary> = {}): PluginSummary =>
@@ -30,7 +29,6 @@ const drawerEl = (props: DrawerProps = {}): React.ReactElement =>
 const renderDrawerHtml = (props: DrawerProps = {}, store?: ReturnType<typeof makeTestStore>): string =>
   renderToString(store ? e(HostStoreProviders, { value: store }, drawerEl(props)) : drawerEl(props))
 const renderFormHtml = (props: ComponentProps<typeof PluginConfigForm>): string => renderToString(e(PluginConfigForm, props))
-const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
 const configSchema = (properties: Record<string, unknown>, required: string[] = []): PluginConfigResponse['schema'] =>
   ({ type: 'object', properties, required, additionalProperties: false })
 const emptyConfig = async (): Promise<PluginConfigResponse> => ({ values: {}, schema: configSchema({}) })
@@ -452,7 +450,15 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
 })
 
 test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），按激活态即时门控、随激活注册刷新且经中心 navigate 跳转', async () => {
-  const rpcCalls: Array<{ action: string; params: unknown }> = []
+  const linkSelector = '.plugin-dialog-provider-link'
+  const expectProvider = async (host: HTMLElement, zh = false) => {
+    await waitForCondition(() => host.querySelector(linkSelector) !== null)
+    const link = buttonByText(host, zh ? '模型中心：Magpie' : 'Models: Magpie')
+    assert.equal(link.title, zh ? '在模型中心打开供应商 Magpie（magpie）' : 'Open provider Magpie (magpie) in the Models center')
+    return link
+  }
+  const providers = [{ id: 'magpie', name: 'Magpie' }]
+  let manifestCalls = 0
   const gateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
   const disabledGateway = makePlugin({ ...gateway, enabled: false })
   const plain = makePlugin()
@@ -460,10 +466,10 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
   const rawOpened: unknown[] = []
   await withApiStubs({
     rpcCall: (async (action: string, params?: unknown) => {
-      rpcCalls.push({ action, params })
+      manifestCalls += 1
       if (action === 'plugins.manifest') {
         const id = (params as { id?: string })?.id
-        return manifestOf(id ?? '', id === gateway.id ? [{ id: 'magpie', name: 'Magpie' }] : [])
+        return manifestOf(id ?? '', id === gateway.id ? providers : [])
       }
       throw new Error(`Unexpected rpc: ${action}`)
     }) as typeof coreRpc.call,
@@ -475,9 +481,7 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     stubStoreActions(store, { openTarget: (target) => { rawOpened.push(target) } })
     const navigableDrawer = (plugin: PluginSummary) => drawerEl({ plugin, navigate: (target: ResolvedTarget) => { navigated.push(target) } })
     await withStoreRoot(store, navigableDrawer(gateway), async ({ container, rerender }) => {
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
-      const link = buttonByText(container, 'Models: Magpie')
-      assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+      const link = await expectProvider(container)
       assert.ok(container.querySelectorAll('.plugin-dialog-provider-link').length === 1)
       assert.ok(container.querySelector('.plugin-dialog-status-wrap .plugin-dialog-provider-link') !== null)
       assert.doesNotMatch(container.textContent ?? '', /Extension settings panels/)
@@ -485,44 +489,39 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
       assert.deepEqual<unknown>(navigated, [{ kind: 'models', providerId: 'magpie' }])
       assert.deepEqual<unknown>(rawOpened, [])
 
-      const manifestCount = () => rpcCalls.filter((c) => c.action === 'plugins.manifest').length
       // Disabling while the drawer is open (SSE summary flip) drops the link at once via the live gate; the manifest is
       // re-read for the new active state in the background and must not resurrect the link while the plugin is disabled...
       await rerender(navigableDrawer(disabledGateway))
       await waitForCondition(() => (container.textContent ?? '').includes('Disabled'))
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
-      await waitForCondition(() => manifestCount() === 2)
+      assert.ok(container.querySelector(linkSelector) === null)
+      await waitForCondition(() => manifestCalls === 2)
       await flushMicrotasks()
       await act(async () => {})
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
+      assert.ok(container.querySelector(linkSelector) === null)
       // ...and re-enabling in the same drawer re-reads the projection and restores the entry.
       await rerender(navigableDrawer(gateway))
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
-      assert.equal(manifestCount(), 3)
-      assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+      await expectProvider(container)
+      assert.equal(manifestCalls, 3)
     })
 
     // Without a center navigate the link falls back to the raw openTarget.
     const fallbackStore = makeTestStore({ locale: 'en', plugins: [gateway] })
     stubStoreActions(fallbackStore, { openTarget: (target) => { rawOpened.push(target) } })
     await withStoreRoot(fallbackStore, drawerEl({ plugin: gateway }), async ({ container }) => {
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
-      await actClick(buttonByText(container, 'Models: Magpie'))
+      await actClick(await expectProvider(container))
       assert.deepEqual(rawOpened, [{ kind: 'models', providerId: 'magpie' }])
     })
 
     const zhStore = makeTestStore({ locale: 'zh-CN', plugins: [gateway] })
     await withStoreRoot(zhStore, drawerEl({ plugin: gateway }), async ({ container }) => {
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
-      const link = buttonByText(container, '模型中心：Magpie')
-      assert.equal(link.getAttribute('title'), '在模型中心打开供应商 Magpie（magpie）')
+      await expectProvider(container, true)
       assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
     })
 
     // A plugin without a declared provider keeps a clean status row (no dead link).
     await withStoreRoot(makeTestStore({ locale: 'en', plugins: [plain] }), drawerEl({ plugin: plain }), async ({ container }) => {
       await waitForCondition(() => (container.textContent ?? '').includes('Permissions & runtime exposure'))
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
+      assert.ok(container.querySelector(linkSelector) === null)
     })
   })
 
@@ -530,36 +529,37 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
   // Enabling in the same drawer re-reads the manifest and the entry appears without close/reopen; a late response
   // from the disabled period must not clobber the refreshed projection.
   const staleGate = deferred<void>()
-  let manifestCalls = 0
+  manifestCalls = 0
   await withApiStubs({
     rpcCall: (async (action: string, params?: unknown) => {
       if (action !== 'plugins.manifest') throw new Error(`Unexpected rpc: ${action}`)
       const id = (params as { id?: string })?.id ?? ''
       manifestCalls += 1
       if (manifestCalls === 1) { await staleGate.promise; return manifestOf(id, []) }
-      return manifestOf(id, [{ id: 'magpie', name: 'Magpie' }])
+      return manifestOf(id, providers)
     }) as typeof coreRpc.call,
     getConfig: emptyConfig,
   }, async () => {
     const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
     await withStoreRoot(store, drawerEl({ plugin: disabledGateway }), async ({ container, rerender }) => {
       await waitForCondition(() => manifestCalls === 1)
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
+      assert.ok(container.querySelector(linkSelector) === null)
       await rerender(drawerEl({ plugin: gateway }))
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
+      await waitForCondition(() => container.querySelector(linkSelector) !== null)
       assert.equal(manifestCalls, 2)
       staleGate.resolve()
       await flushMicrotasks()
       await act(async () => {})
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') !== null)
+      assert.ok(container.querySelector(linkSelector) !== null)
       assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
       // Disabling again hides it immediately (live gate) and re-enabling re-reads the projection once more.
-      await rerender(drawerEl({ plugin: disabledGateway }))
-      await waitForCondition(() => manifestCalls === 3)
-      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
-      await rerender(drawerEl({ plugin: gateway }))
-      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
-      assert.equal(manifestCalls, 4)
+      for (const [next, count] of [[disabledGateway, 3], [gateway, 4]] as const) {
+        await rerender(drawerEl({ plugin: next }))
+        if (next.enabled) await expectProvider(container)
+        else await waitForCondition(() => manifestCalls === count)
+        assert.equal(manifestCalls, count)
+        assert.equal(container.querySelector(linkSelector) !== null, next.enabled)
+      }
     })
   })
 })

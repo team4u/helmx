@@ -22,7 +22,6 @@ import { isSkillVisible } from '../src/shell/conversation-status-model.js'
 import { buildSkillFileList, isSkillMarkdownFile, skillFileBasename, skillFileLanguage } from '../src/skills/skill-reader-model.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { fetchScopedSkillCatalog, parseSkillCatalogResult, parseSkillReadResult, readScopedSkillFile } from '../src/skills/skill-scope-api.js'
 import {
   HUB_SKILL_NODE_ID, buildSkillNodeOptions, conversationSkillScope,
@@ -31,17 +30,15 @@ import {
 
 // Dynamically loaded after ensureHappyDom() because Radix Select/HelmxIcon read window/document on import.
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { clickCategoryTab, fillToolbarSearch, withTestStore } = await import('./helpers/center-harness.js')
+const { assertHas, EMOJI_RE, renderHtml, traceCenterNavigation, clickCategoryTab, fillToolbarSearch, withTestStore } = await import('./helpers/center-harness.js')
 const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillDetailDialog } = await import('../src/skills/SkillDetailDialog.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
 
 const enT = createWebTranslator('en')
 const e = React.createElement
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 const makeSkill = (partial: Partial<SkillSummary> & { id: string }): SkillSummary => baseMakeSkill({ description: '测试技能描述', ...partial })
-const assertHas = (text: string, fragments: readonly string[]) => { for (const f of fragments) assert.ok(text.includes(f), `missing: ${f}`) }
 const assertNoEmoji = (text: string) => assert.doesNotMatch(text, EMOJI_RE)
 
 const renderDrawerHtml = (props: Record<string, unknown>) =>
@@ -419,16 +416,16 @@ async function withSkillCenter(store: HelmxExternalStore, fn: (host: HTMLElement
 }
 
 test('SkillCenter: SSR (en/empty/zh-CN) and interactive filtering/search/selection', async () => {
-  const enHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
+  const enHtml = renderHtml(e(SkillCenter, { inlineDialog: true }), { skills: mockSkills, primaryTarget: { kind: 'skills' } }, true)
   assertHas(enHtml, ['pane-topbar', 'Skills Center', 'screen-toolbar-bar', 'screen-toolbar', 'helmx-tab-count', 'Search skill name, ID, description or reference files', 'tabs-pill', 'All', 'Built-in', 'Shared', 'Workspace', 'Plugins', 'helmx-card-grid', 'Helmx 命令行操作手册', '工程代码审查规范'])
   assert.ok(!enHtml.includes('screen-subtitle') && !enHtml.includes('btn-primary'))
   assertNoEmoji(enHtml)
 
-  const emptyHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: [], primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
+  const emptyHtml = renderHtml(e(SkillCenter, { inlineDialog: true }), { skills: [], primaryTarget: { kind: 'skills' } }, true)
   assert.ok(emptyHtml.includes('empty-state-prominent') && emptyHtml.includes('No matching skills'))
   assertNoEmoji(emptyHtml)
 
-  const zhHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ locale: 'zh-CN', skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
+  const zhHtml = renderHtml(e(SkillCenter, { inlineDialog: true }), { locale: 'zh-CN', skills: mockSkills, primaryTarget: { kind: 'skills' } }, true)
   assertHas(zhHtml, ['技能中心', '刷新技能清单', '搜索技能名称、ID、描述或参考文件…', 'aria-label="技能分类筛选"', '全部', '内置', '插件', '共享', '工作区'])
   assert.ok(!zhHtml.includes('暂无描述') && !zhHtml.includes('Skills Center'))
   assertNoEmoji(zhHtml)
@@ -569,50 +566,33 @@ test('SkillDetailDialog & SkillCenter: bidirectional owner navigation in primary
     },
   )
 
-  const spyOpenTarget = (store: HelmxExternalStore) => {
-    const calls: Array<{ target: unknown; opts: unknown }> = []
-    const real = store.actions.openTarget
-    stubStoreActions(store, { openTarget: (target, opts) => { calls.push({ target, opts }); real(target, opts) } })
-    return { calls, real }
-  }
-  const assertSplitHash = (store: HelmxExternalStore, expectedRight: unknown) => {
-    const loc = store.getNavSlice()
-    assert.deepEqual([loc.primaryTarget, loc.rightTarget], [primary, expectedRight])
-    const parsed = parseLocationHash(formatLocationHash({ primaryTarget: loc.primaryTarget, rightFrame: loc.rightTarget, activeModal: null }))
-    assert.deepEqual([parsed.primaryTarget, parsed.rightFrame], [primary, expectedRight])
-  }
-
   await withFetchStub(
     async (input) => (String(input).startsWith('/api/skills/') ? jsonOk({ text: '# Skill Body' }) : jsonOk({ error: { code: 'not_found', message: `unexpected ${String(input)}` } }, 404)),
     async () => {
       const store = makeTestStore({ skills: [coreSkill, pluginSkill], primaryTarget: primary, rightTarget: { kind: 'skills', skillId: 'helmx-cli' } })
-      const { calls, real } = spyOpenTarget(store)
+      const { open, expectTarget } = traceCenterNavigation(store, primary)
       await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { isSplit: true, inlineDialog: true })), async ({ host, rerender }) => {
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect core capability'))
-        assert.deepEqual(calls.at(-1), { target: coreTarget, opts: { split: true } })
-        assertSplitHash(store, coreTarget)
+        expectTarget(coreTarget)
 
-        await act(async () => real({ kind: 'skills', skillId: 'workflow-guide' }, { split: true }))
+        await act(async () => open({ kind: 'skills', skillId: 'workflow-guide' }, { split: true }))
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect plugin'))
-        assert.deepEqual(calls.at(-1), { target: pluginTarget, opts: { split: true } })
-        assertSplitHash(store, pluginTarget)
+        expectTarget(pluginTarget)
 
         const standaloneStore = makeTestStore({ primaryTarget: primary, rightTarget: { kind: 'skills', skillId: 'helmx-cli' } })
-        const standaloneSpy = spyOpenTarget(standaloneStore)
+        const standaloneSpy = traceCenterNavigation(standaloneStore, primary)
         await rerender(e(HostStoreProviders, { value: standaloneStore }, e(SkillDetailDialog, { skill: coreSkill, open: true, isSplit: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} })))
         await actClick(buttonByText(host, 'Inspect core capability'))
-        assert.deepEqual(standaloneSpy.calls.at(-1), { target: coreTarget, opts: { split: true } })
-        assertSplitHash(standaloneStore, coreTarget)
+        standaloneSpy.expectTarget(coreTarget)
 
         const primaryStore = makeTestStore({ skills: [coreSkill, pluginSkill], primaryTarget: { kind: 'skills', skillId: 'workflow-guide' }, rightTarget: null })
-        const primarySpy = spyOpenTarget(primaryStore)
+        const primarySpy = traceCenterNavigation(primaryStore)
         await rerender(e(HostStoreProviders, { value: primaryStore }, e(SkillCenter, { inlineDialog: true })))
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect plugin'))
-        assert.deepEqual(primarySpy.calls.at(-1), { target: pluginTarget, opts: undefined })
-        assert.deepEqual([primaryStore.getNavSlice().primaryTarget, primaryStore.getNavSlice().rightTarget], [pluginTarget, null])
+        primarySpy.expectTarget(pluginTarget)
       })
     },
   )

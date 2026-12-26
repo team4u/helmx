@@ -1,12 +1,16 @@
 import './register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { renderToStaticMarkup, renderToString } from 'react-dom/server'
+import { formatLocationHash, parseLocationHash } from '../../src/lib/url-hash-model.js'
+import type { ResolvedTarget } from '../../src/lib/types.js'
 import * as React from 'react'
-import { act } from 'react'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
-import { mustQuery, typeIntoControl } from './dom-harness.js'
-import { mountStoreRoot } from './host-store.js'
-import { makeTestStore, type TestStoreOverrides } from './store.js'
+import { actClick, actType, mustQuery } from './dom-harness.js'
+import { HostStoreProviders, mountStoreRoot } from './host-store.js'
+import { stubStoreActions, makeTestStore, type TestStoreOverrides } from './store.js'
 
 export interface MountedCenterHandle {
+  readonly host: HTMLDivElement
   readonly container: HTMLDivElement
   readonly store: HelmxExternalStore
   rerender: (element: React.ReactElement) => Promise<void>
@@ -21,9 +25,7 @@ export async function mountWithTestStore(
   try {
     const mounted = await mountStoreRoot(store, element)
     return {
-      container: mounted.container,
-      store,
-      rerender: mounted.rerender,
+      ...mounted, store,
       unmount: async () => {
         try { mounted.unmount() } finally { store.dispose() }
       },
@@ -40,11 +42,7 @@ export async function withTestStore<T>(
   run: (mounted: MountedCenterHandle) => T | Promise<T>,
 ): Promise<T> {
   const mounted = await mountWithTestStore(element, overrides)
-  try {
-    return await run(mounted)
-  } finally {
-    await mounted.unmount()
-  }
+  try { return await run(mounted) } finally { await mounted.unmount() }
 }
 
 export async function clickCategoryTab(container: ParentNode, labelMatch: string | RegExp): Promise<HTMLElement> {
@@ -53,12 +51,45 @@ export async function clickCategoryTab(container: ParentNode, labelMatch: string
     return typeof labelMatch === 'string' ? text.includes(labelMatch) : labelMatch.test(text)
   })
   if (tab === undefined) throw new Error(`Category tab matching ${String(labelMatch)} not found`)
-  await act(async () => { tab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+  await actClick(tab)
   return tab
 }
 
 export async function fillToolbarSearch(container: ParentNode, value: string): Promise<HTMLInputElement> {
   const input = mustQuery<HTMLInputElement>(container, '.search-box-toolbar input, .search-box input')
-  await act(async () => { typeIntoControl(input, value) })
+  await actType(input, value)
   return input
+}
+
+export const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
+
+export function assertHas(text: string, patterns: readonly (string | RegExp)[]) {
+  for (const pattern of patterns) {
+    if (typeof pattern === 'string') assert.ok(text.includes(pattern), `missing: ${pattern}`)
+    else assert.match(text, pattern)
+  }
+}
+
+export function renderHtml(element: React.ReactElement, overrides?: TestStoreOverrides, asString = false) {
+  const store = makeTestStore(overrides)
+  try {
+    const render = asString ? renderToString : renderToStaticMarkup
+    return render(React.createElement(HostStoreProviders, { value: store }, element))
+  } finally { store.dispose() }
+}
+
+export function traceCenterNavigation(store: HelmxExternalStore, primary?: ResolvedTarget) {
+  const calls: Array<{ target: unknown; opts: unknown }> = []
+  const open = store.actions.openTarget
+  stubStoreActions(store, { openTarget: (target, opts) => { calls.push({ target, opts }); open(target, opts) } })
+  return {
+    open,
+    expectTarget(target: ResolvedTarget) {
+      assert.deepEqual(calls.at(-1), { target, opts: primary ? { split: true } : undefined })
+      const { primaryTarget, rightTarget } = store.getNavSlice()
+      assert.deepEqual([primaryTarget, rightTarget], [primary ?? target, primary ? target : null])
+      const location = { primaryTarget, rightFrame: rightTarget, activeModal: null }
+      assert.deepEqual(parseLocationHash(formatLocationHash(location)), location)
+    },
+  }
 }

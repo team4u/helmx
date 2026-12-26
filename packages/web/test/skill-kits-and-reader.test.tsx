@@ -5,11 +5,12 @@ import * as React from 'react'
 import type { Profile, SkillSummary } from '@helmx/protocol/browser'
 import {
   actClick, actKey, actType, ensureHappyDom, flushMacrotask, flushMicrotasks,
-  mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot,
+  resetHappyDom, waitForCondition,
 } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makePlugin, makeSkill as makeBaseSkill } from './helpers/fixtures.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import type { MountedCenterHandle } from './helpers/center-harness.js'
+import { type TestStoreOverrides } from './helpers/store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
@@ -25,7 +26,7 @@ import { fetchSkillKits, parseSkillKitsResponse, type SkillKitStatusSummary, typ
 
 ensureHappyDom()
 
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountWithTestStore, EMOJI_RE } = await import('./helpers/center-harness.js')
 const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
 const { SkillDetailDialog } = await import('../src/skills/SkillDetailDialog.js')
@@ -35,8 +36,7 @@ const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.
 const e = React.createElement
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
-const mountedRoots: MountedDomRoot[] = []
+const mountedRoots: MountedCenterHandle[] = []
 
 const makeSkill = (partial: Partial<SkillSummary> & { id: string }): SkillSummary =>
   makeBaseSkill({ name: partial.name ?? partial.id, description: 'Skill description', references: [], ...partial })
@@ -61,15 +61,14 @@ const skillKitsPlugin = (enabled = true) =>
   makePlugin({ id: 'builtin:skill-kits', name: 'Skill Kits', version: '0.1.0', enabled, status: enabled ? 'active' : 'disabled' })
 
 async function mountWithStore(element: React.ReactElement, overrides: TestStoreOverrides = {}) {
-  const store = makeTestStore({ locale: 'en', assetsLoaded: true, sseConnected: true, profiles: [makeAssistantProfile()], plugins: [skillKitsPlugin()], ...overrides })
-  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, element))
+  const mounted = await mountWithTestStore(element, { locale: 'en', assetsLoaded: true, sseConnected: true, profiles: [makeAssistantProfile()], plugins: [skillKitsPlugin()], ...overrides })
   mountedRoots.push(mounted)
   await flushMicrotasks()
-  return { store, ...mounted }
+  return mounted
 }
 
-const cleanupMounts = () => {
-  for (const root of mountedRoots.splice(0)) root.unmount()
+const cleanupMounts = async () => {
+  for (const root of mountedRoots.splice(0)) await root.unmount()
   resetStandbyDrafts()
   resetHappyDom()
 }

@@ -1,14 +1,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, afterEach } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { formatModelDisplay, PROFILE_DETAIL_SECTION_SLOT, type Profile, type SkillSummary } from '@helmx/protocol'
 import type { ConversationSummary, NodeInfo, PluginUiContribution } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
-import { mountWithTestStore, withTestStore } from './helpers/center-harness.js'
+import { assertHas as assertMatches, EMOJI_RE, renderHtml, withTestStore } from './helpers/center-harness.js'
 import {
   buildProfileCategoryCounts, filterProfiles, formatProfileLocation,
   isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
@@ -20,16 +19,14 @@ import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
 import { TemplateDetailDialog } from '../src/profiles/TemplateDetailDialog.js'
 import { buildTemplateSavePayload, filterTemplates, templateIdValid, validateTemplateForm } from '../src/profiles/template-form-model.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
-import { makeTestStore } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 
 ensureHappyDom()
+afterEach(() => localStorage.clear())
 
 const e = React.createElement
 const enT = createWebTranslator('en')
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 const mockProfiles: [Profile, Profile, Profile, Profile, Profile] = [
   { id: 'superagent', name: 'SuperAgent 中枢', description: '系统全局总控与中枢协调路由', model: 'claude-3-7-sonnet', defaultModel: 'claude-3-7-sonnet', managedByPlugin: 'builtin:superagent', tags: ['superagent', 'router'], system: '你作为超级代理中枢执行总控编排', skills: ['search', 'bash'] },
@@ -51,9 +48,6 @@ const mockSkills: SkillSummary[] = [
   { id: 'bash', name: 'Bash 命令执行', description: '节点环境命令驱动', references: [] },
 ]
 
-const renderHtml = (element: React.ReactElement, storeOpts?: Parameters<typeof makeTestStore>[0]) =>
-  renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore(storeOpts) }, element))
-
 const renderCardHtml = (el: React.ReactElement, uiContributions: PluginUiContribution[] = []) =>
   renderHtml(el, { uiContributions })
 
@@ -66,13 +60,6 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): Con
     model: 'deepseek-r1', thinkingLevel: '', status: 'done', stateChangeSeq: 1, completionSeq: 1,
     createdAt: 1000 + id * 10, updatedAt: 1000 + id * 10, ...overrides,
   })
-
-const assertMatches = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
-  for (const p of patterns) {
-    if (typeof p === 'string') assert.ok(text.includes(p), `missing: ${p}`)
-    else assert.match(text, p)
-  }
-}
 
 // 1. Pure model unit tests
 
@@ -173,47 +160,38 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
 
   let selectCalls = 0
   const remoteProfile: Profile = { id: 'remote-dev', name: '远程研发助手', description: '在 GPU 节点运行', nodeId: 'gpu-node-1', cwd: '/data/workspace/helmx', skills: ['helmx-cli'] }
-  const mounted = await mountWithTestStore(
+  await withTestStore(
     e(ProfileCard, { profile: remoteProfile, defaultModelInfo: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high' }, onSelect: () => { selectCalls++ } }),
-  )
-  try {
-    const { container: host, store } = mounted
-    const modelLabel = host.querySelector('.profile-card-pills .profile-card-pill-label')
-    assert.equal(modelLabel?.textContent, 'claude-3-7-sonnet')
-    assert.equal(host.querySelector('.profile-card-pills .profile-card-pill-suffix')?.textContent, '· high')
-    assert.equal(modelLabel?.closest('.badge')?.getAttribute('title'), 'Inherits global default model: anthropic/claude-3-7-sonnet (thinking level: high)')
-    assertMatches(host.textContent ?? '', ['Global default', 'gpu-node-1 · /data/workspace/helmx'])
-    assert.equal(host.querySelectorAll('[style]').length, 0)
-    assert.doesNotMatch(host.innerHTML, EMOJI_RE)
+    {}, async ({ host, store, rerender }) => {
+      const modelLabel = host.querySelector('.profile-card-pills .profile-card-pill-label')
+      assert.equal(modelLabel?.textContent, 'claude-3-7-sonnet')
+      assert.equal(host.querySelector('.profile-card-pills .profile-card-pill-suffix')?.textContent, '· high')
+      assert.equal(modelLabel?.closest('.badge')?.getAttribute('title'), 'Inherits global default model: anthropic/claude-3-7-sonnet (thinking level: high)')
+      assertMatches(host.textContent ?? '', ['Global default', 'gpu-node-1 · /data/workspace/helmx'])
+      assert.equal(host.querySelectorAll('[style]').length, 0)
+      assert.doesNotMatch(host.innerHTML, EMOJI_RE)
 
-    await actClick(buttonByText(host, 'Conversation')!)
-    assert.equal(selectCalls, 0)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'remote-dev' })
+      await actClick(buttonByText(host, 'Conversation')!)
+      assert.equal(selectCalls, 0)
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'remote-dev' })
 
-    await mounted.rerender(e(ProfileCard, { profile: mockProfiles[0], onSelect: () => {} }))
-    assertMatches(host.textContent ?? '', ['2 skills', 'System'])
-    await act(async () => { store.setLocale('zh-CN') })
-    assertMatches(host.textContent ?? '', ['2 个技能', '系统'])
-    assert.doesNotMatch(host.textContent ?? '', /System/)
-    await act(async () => { store.setLocale('en') })
-    assertMatches(host.textContent ?? '', ['2 skills', 'System'])
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    await mounted.unmount()
-  }
+      await rerender(e(ProfileCard, { profile: mockProfiles[0], onSelect: () => {} }))
+      assertMatches(host.textContent ?? '', ['2 skills', 'System'])
+      await act(async () => { store.setLocale('zh-CN') })
+      assertMatches(host.textContent ?? '', ['2 个技能', '系统'])
+      assert.doesNotMatch(host.textContent ?? '', /System/)
+      await act(async () => { store.setLocale('en') })
+      assertMatches(host.textContent ?? '', ['2 skills', 'System'])
+    })
 
-  const gated = await mountWithTestStore(
+  await withTestStore(
     e(ProfileCard, { profile: { id: 'herdr-worker', name: 'Herdr Worker', managedByPlugin: 'builtin:herdr' }, onSelect: () => {} }),
     { locale: 'en', plugins: [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })] },
-  )
-  try {
-    const chatButton = buttonByText(gated.container, 'Conversation')!
-    assert.equal(chatButton.disabled, true)
-    assert.equal(chatButton.getAttribute('title'), 'The owning managed plugin is disabled; cannot start a new conversation')
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    await gated.unmount()
-  }
+    async ({ container }) => {
+      const chatButton = buttonByText(container, 'Conversation')!
+      assert.equal(chatButton.disabled, true)
+      assert.equal(chatButton.getAttribute('title'), 'The owning managed plugin is disabled; cannot start a new conversation')
+    })
 })
 
 // 3. ProfileDetailDialog, ProfileCenter & TemplateDetailDialog SSR tests
@@ -371,22 +349,20 @@ test('ProfileDetailDialog: per-model thinking default, SSE refresh preservation,
 test('ProfileDetailDialog: zh-CN switch, override chain, settings search, and duplicate ID guard', async () => {
   localStorage.clear()
 
-  const mounted = await mountWithTestStore(drawerEl({}), {
+  await withTestStore(drawerEl({}), {
     locale: 'en', profiles: [...mockProfiles, { id: 'existing-id', name: 'Existing' }],
     models: mockModels, skills: mockSkills,
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-offline', kind: 'byom', online: false }],
     modelDefaults: { defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'medium' },
     primaryTarget: { kind: 'profiles', profileId: 'code-reviewer' },
-  })
-  const { container: host, store } = mounted
-  try {
+  }, async ({ host, store, rerender }) => {
     await act(async () => { store.setLocale('zh-CN') })
     assertMatches(host.textContent ?? '', ['继承调用方节点（默认本机）'])
     assert.doesNotMatch(host.textContent ?? '', EMOJI_RE)
 
     // Direction 9: override chain, relative cwd & offline node hints, toggleable settings search, duplicate ID guard
     await act(async () => { store.setLocale('en') })
-    await mounted.rerender(drawerEl({ profile: { id: 'assistant', name: 'Assistant', nodeId: 'gpu-offline', cwd: 'relative/path' }, isNew: false }))
+    await rerender(drawerEl({ profile: { id: 'assistant', name: 'Assistant', nodeId: 'gpu-offline', cwd: 'relative/path' }, isNew: false }))
     assertMatches(host.textContent ?? '', ['Effective model & override chain', 'openai/gpt-4o', 'Relative path detected', 'Node "gpu-offline" is currently offline'])
 
     assert.ok(host.querySelector('.center-dialog-search') === null)
@@ -394,12 +370,9 @@ test('ProfileDetailDialog: zh-CN switch, override chain, settings search, and du
     await actType(host.querySelector<HTMLInputElement>('.center-dialog-search .search-box input')!, 'guardrail')
     assert.ok(host.querySelector('#profile-form-restrict-cwd') !== null && (host.textContent ?? '').includes('Advanced workspace guardrails'))
 
-    await mounted.rerender(drawerEl({ profile: null, isNew: true }))
+    await rerender(drawerEl({ profile: null, isNew: true }))
     await actType(host.querySelector<HTMLInputElement>('#profile-form-id')!, 'existing-id')
     assert.match(host.textContent ?? '', /already exists/)
     assert.equal(buttonByText(host, 'Save profile')!.disabled, true)
-  } finally {
-    localStorage.clear()
-    await mounted.unmount()
-  }
+  })
 })

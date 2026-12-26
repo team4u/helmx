@@ -78,10 +78,8 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const feedbackActionRef = useRef<HTMLButtonElement | null>(null)
   const activityActionRef = useRef<HTMLButtonElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
-  const historyIdxRef = useRef(-1)
-  const draftBeforeHistoryRef = useRef('')
+  const recall = useRef<{ index: number; draft: string } | null>(null)
   const attachInputRef = useCallback((el: HTMLInputElement | null) => { inputRef.current = el; setInputEl(el) }, [])
-  const attachModalRef = useCallback((el: HTMLDivElement | null) => { setModalEl(el) }, [])
 
   useEffect(() => { inputEl?.focus() }, [inputEl])
   useEffect(() => {
@@ -110,7 +108,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   )
 
   const isLocalOnlyScope = effectiveScope === 'tabs' || effectiveScope === 'activity'
-  const remoteQuery = parsed.exactConversationId !== null ? '' : parsed.searchText
+  const { remoteQuery } = search
   const isSearchPending = !isLocalOnlyScope && remoteQuery !== '' && (search.isComposing || search.searching || !search.settledForCurrentSearch)
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
   const isActivityDesktopSession = openedForActivity && !isNarrowOmniboxViewport()
@@ -171,12 +169,12 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   }, [previewCmd])
 
   const handleQueryChange = useCallback((next: string) => {
-    historyIdxRef.current = -1; setExpanded(false); setRename(null); setQuery(next); resetSelection()
+    recall.current = null; setExpanded(false); setRename(null); setQuery(next); resetSelection()
   }, [setQuery, resetSelection])
 
   const stripPrefixAndFocus = useCallback((stripPrefix: boolean) => {
     setExpanded(false); setRename(null)
-    if (stripPrefix && parsed.prefixMode !== null) { historyIdxRef.current = -1; setQuery(stripOmniboxPrefix(search.query)) }
+    if (stripPrefix && parsed.prefixMode !== null) { recall.current = null; setQuery(stripOmniboxPrefix(search.query)) }
     resetSelection()
     inputRef.current?.focus()
   }, [parsed.prefixMode, resetSelection, search.query, setQuery])
@@ -260,15 +258,14 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
       const history = getOmniboxQueryHistory()
       if (!history.length) return
       e.preventDefault()
-      if (e.key === 'ArrowUp') {
-        if (historyIdxRef.current === -1) { draftBeforeHistoryRef.current = search.query; historyIdxRef.current = 0 }
-        else historyIdxRef.current = Math.min(history.length - 1, historyIdxRef.current + 1)
-        setExpanded(false); setQuery(history[historyIdxRef.current]!); resetSelection()
-      } else if (historyIdxRef.current !== -1) {
-        const nextQuery = historyIdxRef.current === 0 ? draftBeforeHistoryRef.current : history[historyIdxRef.current - 1]!
-        historyIdxRef.current -= 1
-        setExpanded(false); setQuery(nextQuery); resetSelection()
-      }
+      const previous = recall.current
+      if (!previous && e.key === 'ArrowDown') return
+      const draft = previous?.draft ?? search.query
+      const index = Math.min(history.length - 1, (previous?.index ?? -1) + (e.key === 'ArrowUp' ? 1 : -1))
+      recall.current = index < 0 ? null : { index, draft }
+      setExpanded(false)
+      setQuery(history[index] ?? draft)
+      resetSelection()
       return
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); moveSelection(e.key === 'ArrowDown' ? 1 : -1) }
@@ -338,7 +335,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
         <DialogPortal>
           <DialogOverlay className="helmx-modal-backdrop palette-backdrop">
             <DialogContent
-              ref={attachModalRef}
+              ref={setModalEl}
               className={`helmx-modal palette-modal${showItemPreview ? ' has-item-preview' : ''}`}
               aria-label={t('modals.palette.dialogTitle')}
               onKeyDown={onKeyDown}

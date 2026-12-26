@@ -16,7 +16,7 @@ function buildSyntheticCatalogFromModels(models: ReadonlyArray<ModelDescriptor>)
 
 function buildModelsPageItems({ providers, credentials, models, t }: OmniboxDomainBuildContext): OmniboxItem[] {
   const crumb = t('shell.center.models')
-  const merged = buildMergedProviders(buildDefaultProviders(t), [...credentials], [...providers], [...models], buildSyntheticCatalogFromModels(models), t)
+  const merged = buildMergedProviders(buildDefaultProviders(t), credentials, providers, models, buildSyntheticCatalogFromModels(models), t)
   return [
     omniboxPageItem({
       id: 'builtin:open-provider-auth', surface: 'models', title: t('modals.palette.cmd.openModels'), icon: 'key', emptyStateVisible: true,
@@ -65,9 +65,8 @@ export const modelsOmniboxModule = defineOmniboxContributor({
       target: { kind: 'models', providerId: 'new' },
     }, asContext),
   ]),
-  describeActiveSurface: (ctx) => {
+  describeActiveSurface: (ctx, pages = buildModelsPageItems(ctx)) => {
     if (ctx.activeSurface.kind !== 'models') return null
-    const pages = buildModelsPageItems(ctx)
     const providerItems = pages.filter((i) => i.id.startsWith('provider:'))
     const configured = providerItems.filter((i) => i.statusBadge !== undefined)
     const isDefaults = ctx.activeSurface.params?.tab === 'defaults'

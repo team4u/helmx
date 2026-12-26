@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   isPluginSummaryActive, resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
-import { useIsomorphicLayoutEffect } from '@helmx/ui'
-import { notify, useAsyncOps } from '../../centers/center-hooks.js'
+import { useResourceRead } from '../../ui/use-resource-read.js'
+import { notify, useAsyncOps, usePendingActions } from '../../centers/center-hooks.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { ApiClientError, coreRpc, pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
+import { ApiClientError, coreRpc, pluginsApi } from '../../lib/api.js'
 import { errorText } from '../../lib/error-text.js'
 import type { HelmxStoreActions } from '../../lib/helmx-store.js'
 import { extractPluginUsages, type PluginUsageItem } from '../plugin-card-model.js'
@@ -17,29 +17,8 @@ type PluginDialogAction = 'toggle' | 'update' | 'remove'
 export interface PluginInUseConfirm { plugin: PluginSummary; usages: PluginUsageItem[] }
 
 export function usePluginConfigLoader(open: boolean, pluginId: string | undefined) {
-  const [state, setState] = useState<{ config: (PluginConfigResponse & { pluginId: string }) | null; loading: boolean; error: string | null }>({
-    config: null, loading: false, error: null,
-  })
-  const ops = useAsyncOps<'load'>()
-
-  const reload = useCallback(async (id: string) => {
-    const isCurrent = ops.begin('load')
-    setState((p) => ({ ...p, loading: true, error: null }))
-    try {
-      const result = await pluginsApi.getConfig(id)
-      if (isCurrent()) setState({ config: { ...result, pluginId: id }, loading: false, error: null })
-    } catch (err) {
-      if (isCurrent()) setState((prev) => ({ config: prev.config?.pluginId === id ? prev.config : null, loading: false, error: errorText(err) }))
-    }
-  }, [ops])
-
-  useEffect(() => {
-    ops.invalidate('load')
-    if (open && pluginId) { setState({ config: null, loading: true, error: null }); void reload(pluginId) }
-    else setState({ config: null, loading: false, error: null })
-  }, [open, pluginId, reload, ops])
-
-  return { ...state, reload }
+  const load = useCallback(() => pluginsApi.getConfig(pluginId!), [pluginId])
+  return useResourceRead(open && pluginId ? pluginId : null, load, { keepOnError: true, initialLoading: false })
 }
 
 interface DialogActionsState {
@@ -58,35 +37,16 @@ export interface PluginDialogActionsOptions {
   onPackageChanged?: () => void; onRemoved?: () => void
 }
 
-/** The ref blocks same-tick repeats. The snapshot drives rendering through selection changes. */
-export function usePendingPluginActions<K extends string>(isMounted: () => boolean) {
-  const running = useRef(new Map<string, K>())
-  const [pending, setPending] = useState<ReadonlyMap<string, K>>(() => new Map())
-  const run = async (id: string, action: K, task: () => Promise<unknown>) => {
-    if (running.current.has(id)) return
-    running.current.set(id, action)
-    setPending(new Map(running.current))
-    try {
-      await task()
-    } finally {
-      running.current.delete(id)
-      if (isMounted()) setPending(new Map(running.current))
-    }
-  }
-  return { pending, run, isBusy: () => running.current.size > 0 }
-}
-
 export function usePluginDialogActions({
   open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved,
 }: PluginDialogActionsOptions) {
   const [state, setState] = useState<DialogActionsState>(INITIAL_ACTIONS)
-  const ops = useAsyncOps<'action'>()
-  const { pending: pendingActions, run } = usePendingPluginActions<PluginDialogAction>(ops.isMounted)
+  const ops = useAsyncOps<'action'>(open ? plugin?.id : undefined)
+  const { pending: pendingActions, run } = usePendingActions<PluginDialogAction>()
   const pendingAction = plugin ? pendingActions.get(plugin.id) : undefined
   const actionBusy = pendingAction !== undefined || toggling || externalUpdating
   const patch = (p: Partial<DialogActionsState>) => setState((prev) => ({ ...prev, ...p }))
 
-  useIsomorphicLayoutEffect(() => () => ops.invalidate('action'), [open, plugin?.id, ops])
   useEffect(() => { setState(INITIAL_ACTIONS) }, [open, plugin?.id])
 
   const { actionError } = state
@@ -193,9 +153,8 @@ export function usePluginDiagnostics(
   { actions, locale, t, onPackageChanged }: { actions: HelmxStoreActions | null; locale: HelmxLocale; t: WebMessageTranslator; onPackageChanged?: () => void },
 ) {
   const [diag, setDiag] = useState<PluginDiagnosticsState>(INITIAL_DIAGNOSTICS)
-  const ops = useAsyncOps<'manifest' | 'test' | 'reload'>()
+  const ops = useAsyncOps<'manifest' | 'test' | 'reload'>(open ? plugin?.id : undefined)
   const pluginId = plugin?.id
-  useIsomorphicLayoutEffect(() => () => ops.invalidate(), [open, pluginId, ops])
   // The kernel manifest projects current registrations (actions / routes / providers / client modules) only while the
   // plugin is active, so it is re-read whenever the live active state flips: a plugin that was disabled when the
   // drawer opened shows its providers right after being enabled in the same drawer, and an in-flight response from

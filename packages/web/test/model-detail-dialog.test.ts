@@ -2,23 +2,21 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { act, createElement as e } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText } from './helpers/dom-harness.js'
 import { withApiStubs, jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, stubStoreActions } from './helpers/fixtures.js'
-import { withTestStore } from './helpers/center-harness.js'
+import { assertHas, renderHtml, withTestStore } from './helpers/center-harness.js'
 import { assetsApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { type TestStoreOverrides } from './helpers/store.js'
 import type { ProviderItem, ProviderModelItem } from '../src/models/model-center-model.js'
 import { ModelDetailDialog, type ModelDetailDialogProps as DrawerProps } from '../src/models/ModelDetailDialog.js'
 
 const drawerEl = (props: Partial<DrawerProps> & { provider: ProviderItem | null }) =>
   e(ModelDetailDialog, { open: true, inline: true, onClose: () => {}, ...props })
 const renderDrawerHtml = (props: Partial<DrawerProps> & { provider: ProviderItem | null }, storeOpts?: TestStoreOverrides) =>
-  renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore(storeOpts) }, drawerEl(props)))
+  renderHtml(drawerEl(props), storeOpts)
 
 const makeProvider = (overrides: Partial<ProviderItem> = {}): ProviderItem => ({
   id: 'openai', name: 'OpenAI', type: 'commercial', configured: true, modelsCount: 1,
@@ -39,9 +37,6 @@ const chipCheckedMap = (container: HTMLElement): Map<string, boolean> => {
     map.set(title.match(/\((.+)\)/)?.[1] ?? title, chip.getAttribute('aria-checked') === 'true')
   }
   return map
-}
-const assertHas = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
-  for (const p of patterns) typeof p === 'string' ? assert.ok(text.includes(p), `missing: ${p}`) : assert.match(text, p)
 }
 const withDrawer = (
   props: Parameters<typeof drawerEl>[0],

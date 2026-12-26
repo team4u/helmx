@@ -1,13 +1,12 @@
 import type * as React from 'react'
-import { useCallback, useMemo } from 'react'
-import { parsePromptTemplate, type PromptTemplate } from '@helmx/protocol/browser'
-import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState, useModelDisplay } from '@helmx/ui'
+import { useMemo } from 'react'
+import { parsePromptTemplate } from '@helmx/protocol/browser'
+import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, useModelDisplay } from '@helmx/ui'
 import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, useCenterFilters, useCenterSearch } from '../centers/center-hooks.js'
 import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
-import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
@@ -15,10 +14,9 @@ import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDialog } from './ProfileDetailDialog.js'
 import { TemplateDetailDialog } from './TemplateDetailDialog.js'
-import { buildProfileCategoryCounts, filterProfiles, type Profile, type ProfileCategoryTab } from './profile-center-model.js'
+import { buildProfileCategoryCounts, filterProfiles } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
-const PROFILE_TABS = centerTabs<ProfileCategoryTab>(['all', 'system', 'custom'])
 
 export interface ProfileCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
@@ -43,14 +41,10 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
   const isTemplatesTab = centerTab === 'templates'
 
   const categoryCounts = useMemo(() => buildProfileCategoryCounts(profiles), [profiles])
-  const getCategoryLabel = useCallback((k: ProfileCategoryTab) => t(k === 'all' ? 'common.all' : k === 'system' ? 'common.builtIn' : 'profiles.tab.custom'), [t])
-  const filters = useCenterFilters({
-    isSplit, queryKey: 'profiles-query', tabKey: 'profiles-category-tab', defaultTab: 'all',
-    ...PROFILE_TABS, counts: categoryCounts, getLabel: getCategoryLabel,
-  })
-  const [templateQuery, setTemplateQuery] = usePersistedState<string>('profiles-template-query', '', {
-    tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery,
-  })
+  const filters = useCenterFilters(isSplit, 'profiles', 'category-tab', categoryCounts,
+    (key) => t(key === 'all' ? 'common.all' : key === 'system' ? 'common.builtIn' : 'profiles.tab.custom'))
+  const templateSearch = useCenterSearch('profiles-template', isSplit)
+  const { searchValue: templateQuery } = templateSearch
 
   const effectiveDefaultModelInfo = useMemo(
     () => modelDefaults.defaultModel === undefined && modelDefaults.defaultThinkingLevel === undefined ? null
@@ -58,13 +52,17 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
     [modelDefaults.defaultModel, modelDefaults.defaultThinkingLevel],
   )
   const filteredProfiles = useMemo(() => filterProfiles(profiles, {
-    query: filters.query, categoryTab: filters.activeTab, displayModel, defaultModel: modelDefaults.defaultModel,
-  }), [profiles, filters.query, filters.activeTab, displayModel, modelDefaults.defaultModel])
+    ...filters, displayModel, defaultModel: modelDefaults.defaultModel,
+  }), [profiles, filters.query, filters.categoryTab, displayModel, modelDefaults.defaultModel])
   const filteredTemplates = useMemo(() => filterTemplates(templates, templateQuery, displayModel), [templates, templateQuery, displayModel])
-  const notifyAndRefresh = (title: string) => {
-    void refreshAssets()
-    notify(pushNotice, 'success', title)
-  }
+  const editorEvents = (navigation: Pick<typeof nav, 'close' | 'select'>, message: 'profiles.notice.deleted' | 'profiles.templates.notice.deleted') => ({
+    onSaved: ({ id }: { id: string }) => { void refreshAssets?.(); navigation.select(id) },
+    onDeleted: (id: string) => {
+      void refreshAssets()
+      notify(pushNotice, 'success', t(message, { id }))
+      navigation.close()
+    },
+  })
 
   const templatesBody = isTemplatesTab ? (
     filteredTemplates.length > 0 ? (
@@ -84,7 +82,7 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
                   {parsed.hasSlots && <Badge tone="neutral">{t('profiles.templates.slotsBadge', { count: parsed.slots.length })}</Badge>}
                 </span>
               ) : undefined}
-              selected={templateNav.selectedId === tpl.id} onSelect={() => templateNav.select(tpl.id)}
+              {...templateNav.card(tpl)}
             />
           )
         })}
@@ -95,7 +93,7 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
         title={t(templateQuery ? 'profiles.templates.emptySearchTitle' : 'profiles.templates.emptyTitle')}
         hint={t(templateQuery ? 'profiles.templates.emptySearchHint' : 'profiles.templates.emptyHint')}
         action={templateQuery
-          ? <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>{t('common.resetFilters')}</Button>
+          ? <Button size="sm" icon="rotate-ccw" onClick={() => templateSearch.onSearchChange('')}>{t('common.resetFilters')}</Button>
           : <Button variant="primary" size="sm" icon="plus" disabled={templatesAtLimit(templates)} onClick={templateNav.openCreate}>{t('profiles.templates.newTemplate')}</Button>}
       />
     )
@@ -118,25 +116,23 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
       actions={isTemplatesTab
         ? <ToolbarAction variant="primary" icon="plus" disabled={templatesAtLimit(templates)} onClick={templateNav.openCreate} label={t('profiles.templates.newTemplate')} />
         : <ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} label={t('profiles.center.newProfile')} />}
-      {...(isTemplatesTab ? { searchValue: templateQuery, onSearchChange: setTemplateQuery } : filters.resourceProps)}
+      {...(isTemplatesTab ? templateSearch : filters.resourceProps)}
       searchPlaceholder={t(isTemplatesTab ? 'profiles.templates.searchPlaceholder' : 'profiles.center.searchPlaceholder')}
       searchAriaLabel={t(isTemplatesTab ? 'profiles.templates.searchLabel' : 'profiles.center.searchLabel')}
       clearSearchLabel={t('common.clearSearch')}
       customBody={templatesBody} items={filteredProfiles} getItemKey={(p) => p.id}
-      renderItem={(p) => <ProfileCard profile={p} selected={nav.selectedId === p.id} defaultModelInfo={effectiveDefaultModelInfo} onSelect={() => nav.select(p.id)} />}
+      renderItem={(p) => <ProfileCard profile={p} defaultModelInfo={effectiveDefaultModelInfo} {...nav.card(p)} />}
       emptyTitle={t('profiles.center.emptyTitle')} emptyHint={t('profiles.center.emptyHint')}
       resetFiltersLabel={t('common.resetFilters')}
       overlays={
         <>
           <ProfileDetailDialog
             profile={nav.selectedItem} isNew={nav.isCreating} open={!isTemplatesTab && nav.isDialogOpen} onClose={nav.close} inline={inlineDialog}
-            onSaved={(saved: Profile) => { void refreshAssets?.(); nav.select(saved.id) }}
-            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.notice.deleted', { id })); nav.close() }}
+            {...editorEvents(nav, 'profiles.notice.deleted')}
           />
           <TemplateDetailDialog
             template={templateNav.selectedItem} isNew={templateNav.isCreating} open={isTemplatesTab && templateNav.isDialogOpen} onClose={templateNav.close} inline={inlineDialog}
-            onSaved={(saved: PromptTemplate) => { void refreshAssets?.(); templateNav.select(saved.id) }}
-            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.templates.notice.deleted', { id })); templateNav.close() }}
+            {...editorEvents(templateNav, 'profiles.templates.notice.deleted')}
           />
         </>
       }

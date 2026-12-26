@@ -2,12 +2,11 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
-import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { buildNodeConnectGuide, type HubAccessInfo } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { withTestStore } from './helpers/center-harness.js'
+import { assertHas, EMOJI_RE, renderHtml, withTestStore } from './helpers/center-harness.js'
 import {
   buildNodeCategoryCounts, canRetryNodeAutoUpgrade, describeNodeAutoUpgrade, describeNodeAutoUpgradeBadge,
   filterNodes, formatNodePlatformArch, getNodeDisplayName, isNodeLocal, isNodeOnline, type NodeInfo,
@@ -18,13 +17,10 @@ import { NodeCenter } from '../src/nodes/NodeCenter.js'
 import { resolveHubEndpointOptions, validateNodeIdInput } from '../src/modals/nodes-modal-model.js'
 import { nodesApi } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
 
 ensureHappyDom()
 
 const e = React.createElement
-const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 
@@ -61,15 +57,8 @@ const mockNodes = (): Array<NodeInfo & { kind: 'local' | 'byom'; online: boolean
   },
 ]
 
-const renderHtml = (el: React.ReactElement, storeOpts?: TestStoreOverrides, asString = false) => {
-  const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, el)
-  return asString ? renderToString(tree) : renderToStaticMarkup(tree)
-}
 const drawerEl = (props: Partial<ComponentProps<typeof NodeDetailDialog>>) => e(NodeDetailDialog, { node: null, open: true, inline: true, onClose: () => {}, ...props })
 const buttonMatching = (root: ParentNode, re: RegExp, sel = 'button') => [...root.querySelectorAll<HTMLButtonElement>(sel)].find((b) => re.test(b.textContent ?? ''))
-const assertHas = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
-  for (const p of patterns) typeof p === 'string' ? assert.ok(text.includes(p), `missing: ${p}`) : assert.match(text, p)
-}
 test('node-center-model, Hub endpoints, ID validation, and autoUpgrade projections', () => {
   for (const [node, online] of [
     [{ id: 'a', online: true }, true], [{ id: 'b', status: 'online' }, true], [{ id: 'c', connected: true }, true],
@@ -309,23 +298,26 @@ test('NodeDetailDialog: Hub address chips, custom URL/ID validation, tools filte
       await actType(container.querySelector<HTMLInputElement>('input[aria-label="Filter registered tools…"]')!, 'node_tool_7')
       assert.ok(container.textContent?.includes('node_tool_7') && !container.textContent?.includes('node_tool_0'))
 
-      assertHas(container.textContent ?? '', ['listening on 0.0.0.0:3202', 'helmx-node service install --hub http://192.168.1.10:3202 --token <TOKEN>', 'helmx-node start -d --hub http://192.168.1.10:3202 --token <TOKEN>'])
+      const checkGuide = (url: string, ...messages: string[]) => assertHas(container.textContent ?? '', [
+        `helmx-node service install --hub ${url} --token <TOKEN>`, `helmx-node start -d --hub ${url} --token <TOKEN>`, ...messages,
+      ])
+      checkGuide('http://192.168.1.10:3202', 'listening on 0.0.0.0:3202')
       assert.ok(!container.textContent?.includes('172.17.0.1:3202') && !container.textContent?.includes('127.0.0.1:3202') && !EMOJI_RE.test(container.textContent ?? ''))
 
       await actClick(chip('dev-box.local:3202'))
-      assertHas(container.textContent ?? '', ['helmx-node service install --hub http://dev-box.local:3202 --token <TOKEN>', 'helmx-node start -d --hub http://dev-box.local:3202 --token <TOKEN>'])
+      checkGuide('http://dev-box.local:3202')
 
       await actClick(buttonMatching(container, /More \(\d+\)/, '[role="group"] button')!)
       assertHas(container.textContent ?? '', ['172.17.0.1:3202', '127.0.0.1:3202'])
       await actClick(chip('127.0.0.1:3202'))
-      assertHas(container.textContent ?? '', ['helmx-node service install --hub http://127.0.0.1:3202 --token <TOKEN>', 'helmx-node start -d --hub http://127.0.0.1:3202 --token <TOKEN>', 'Loopback address is selected'])
+      checkGuide('http://127.0.0.1:3202', 'Loopback address is selected')
 
       await actClick(chip('Custom'))
       const customInput = container.querySelector<HTMLInputElement>('input[aria-label="Custom Hub URL"]')!
       await actType(customInput, 'ftp://invalid-hub')
       assert.ok(/must be a valid http:\/\/ or https:\/\/ URL/.test(container.textContent ?? '') && issueCalls === 0)
       await actType(customInput, 'https://hub.example.com')
-      assertHas(container.textContent ?? '', ['helmx-node service install --hub https://hub.example.com --token <TOKEN>', 'helmx-node start -d --hub https://hub.example.com --token <TOKEN>'])
+      checkGuide('https://hub.example.com')
       assert.equal(container.textContent?.includes('Loopback address is selected'), false)
 
       await rerender(renderAcc(LOOPBACK_HUB))
@@ -373,6 +365,10 @@ test('NodeDetailDialog: Hub address chips, custom URL/ID validation, tools filte
         await actClick(findRetry()!)
         assert.equal(refreshCount, 1)
 
+        const confirmDelete = async () => {
+          await actClick(buttonMatching(container, /^Delete node$/)!)
+          await actClick(container.querySelector<HTMLButtonElement>('[role="alertdialog"] button.btn-danger')!)
+        }
         const deleteBtn = buttonMatching(container, /^Delete node$/)!
         assert.ok(deleteBtn.classList.contains('btn-danger') && deleteBtn.classList.contains('btn-sm') && !deleteBtn.classList.contains('text-err'))
         await actClick(deleteBtn)
@@ -382,13 +378,11 @@ test('NodeDetailDialog: Hub address chips, custom URL/ID validation, tools filte
         assert.ok(container.querySelector('[role="alertdialog"]') === null && removedCalls.length === 0)
 
         nodesApi.remove = async () => { throw new Error('delete permission denied') }
-        await actClick(buttonMatching(container, /^Delete node$/)!)
-        await actClick(container.querySelector<HTMLButtonElement>('[role="alertdialog"] button.btn-danger')!)
+        await confirmDelete()
         assert.ok(closeCount === 0 && container.querySelector('.callout.callout-error')?.textContent?.includes('delete permission denied'))
 
         nodesApi.remove = async (id) => { removedCalls.push(id); return { ok: true } }
-        await actClick(buttonMatching(container, /^Delete node$/)!)
-        await actClick(container.querySelector<HTMLButtonElement>('[role="alertdialog"] button.btn-danger')!)
+        await confirmDelete()
         assert.deepEqual([removedCalls, closeCount, refreshCount], [[failedNode.id], 1, 2])
       })
     },

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, buttonByText, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
 import { HelmxExternalStoreContext, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 
 import type { ResolvedTarget } from '../src/lib/types.js'
@@ -11,6 +11,13 @@ import {
   useCenterDialogNavigation, useCenterTarget,
   type CenterDialogNavigation, type CenterTargetKind, type UseCenterDialogNavigationOptions,
 } from '../src/ui/use-center-dialog-navigation.js'
+
+import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
+import { ModelCenter } from '../src/models/ModelCenter.js'
+import { NodeCenter } from '../src/nodes/NodeCenter.js'
+import { PluginCenter } from '../src/plugins/PluginCenter.js'
+import { SkillCenter } from '../src/skills/SkillCenter.js'
+import { withTestStore, clickCategoryTab, fillToolbarSearch } from './helpers/center-harness.js'
 
 interface Item { id: string }
 const ITEMS: Item[] = [{ id: 'a' }, { id: 'b' }]
@@ -94,4 +101,28 @@ test('useCenterDialogNavigation: split pane targets rightTarget with split: true
 
   const plain = await mountNodes(t, {}, { primaryTarget: { kind: 'nodes', nodeId: 'new' } })
   assert.deepEqual([plain.nav().isCreating, plain.nav().isDialogOpen], [false, false])
+})
+
+test.each([
+  ['profiles', ProfileCenter, 'Custom'],
+  ['models', ModelCenter, 'Configured'],
+  ['nodes', NodeCenter, 'Remote'],
+  ['plugins', PluginCenter, 'Disabled'],
+  ['skills', SkillCenter, 'Workspace'],
+] as const)('%s keeps filter and search separate per pane and resets both from the empty state', async (kind, Center, tab) => {
+  const page = (split: boolean) => <Center isSplit={split} inlineDialog />
+  await withTestStore(page(false), { primaryTarget: { kind } }, async ({ host, rerender }) => {
+    const check = (label: string, query: string) => {
+      assert.ok(host.querySelector('.tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes(label), label)
+      assert.equal(host.querySelector<HTMLInputElement>('.search-box-toolbar input')?.value, query)
+    }
+    await clickCategoryTab(host, tab)
+    await fillToolbarSearch(host, 'no-match-721')
+    await rerender(page(true))
+    check('All', '')
+    await rerender(page(false))
+    check(tab, 'no-match-721')
+    await actClick(buttonByText(host, kind === 'plugins' ? 'Reset search' : 'Reset filters'))
+    check('All', '')
+  })
 })

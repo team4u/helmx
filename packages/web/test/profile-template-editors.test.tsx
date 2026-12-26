@@ -12,9 +12,10 @@ import { TemplateDetailDialog } from '../src/profiles/TemplateDetailDialog.js'
 import { assetsApi } from '../src/lib/api.js'
 import {
   actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks,
-  mountDomRoot, resetHappyDom, typeIntoControl, waitForCondition, withMountedRoot,
+  resetHappyDom, typeIntoControl, waitForCondition, withMountedRoot,
 } from './helpers/dom-harness.js'
-import { withFetchStub } from './helpers/fetch-stub.js'
+import { withTestStore } from './helpers/center-harness.js'
+import { withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, jsonResponse } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -30,17 +31,31 @@ function pastePlainText(target: HTMLElement, text: string): void {
   target.dispatchEvent(ev)
 }
 
-async function withStubbedSaveTemplate<T>(
-  impl: (id: string, body: Record<string, unknown>) => Promise<PromptTemplate>,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const orig = assetsApi.saveTemplate
-  assetsApi.saveTemplate = impl as unknown as typeof assetsApi.saveTemplate
-  try { return await fn() } finally { assetsApi.saveTemplate = orig }
-}
+const templateDrawerEl = (template: PromptTemplate) =>
+  e(TemplateDetailDialog, { template, isNew: false, open: true, inline: true, onClose: () => {} })
 
-const templateDrawerEl = (store: ReturnType<typeof makeTestStore>, template: PromptTemplate) =>
-  e(HostStoreProviders, { value: store }, e(TemplateDetailDialog, { template, isNew: false, open: true, inline: true, onClose: () => {} }))
+async function withTemplate(template: PromptTemplate, run: (editor: {
+  host: HTMLElement
+  saved: Record<string, unknown>[]
+  deferSave: () => ReturnType<typeof deferred<PromptTemplate>>
+  refresh: (changes: Partial<PromptTemplate>) => Promise<void>
+}) => Promise<void>) {
+  const saved: Record<string, unknown>[] = []
+  let gate: ReturnType<typeof deferred<PromptTemplate>> | undefined
+  await withApiStubs(assetsApi, {
+    saveTemplate: async (id, body) => {
+      saved.push(body)
+      const pending = gate
+      gate = undefined
+      return pending ? pending.promise : { id, ...body }
+    },
+  }, () => withTestStore(templateDrawerEl(template), { locale: 'en', models: [] }, async ({ container: host, rerender }) => {
+    await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
+    await run({ host, saved, deferSave: () => (gate = deferred<PromptTemplate>()),
+      refresh: (changes) => rerender(templateDrawerEl({ ...template, ...changes })),
+    })
+  }))
+}
 
 afterEach(() => { resetHappyDom() })
 
@@ -112,8 +127,8 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       { key: 's-invalid', label: '', prompt: '请生成今日工作日报' },
       { key: 's-valid', label: 'Review', prompt: 'Inspect {{dir@directory}}' },
     ]
-    function Harness({ disabled = false }: { disabled?: boolean }) {
-      const [starters, setStarters] = React.useState(initialStarters)
+    function Harness({ disabled = false, initial = initialStarters }: { disabled?: boolean; initial?: typeof initialStarters }) {
+      const [starters, setStarters] = React.useState(initial)
       const store = React.useMemo(() => makeTestStore({ locale: 'en', models: [] }), [])
       return e(HostStoreProviders, { value: store }, e(ProfileStartersCard, { starters, disabled, onStartersChange: setStarters, onAdd: () => {} }))
     }
@@ -156,12 +171,11 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assert.ok(secondItem.querySelector('.profile-starter-prompt.is-disabled') !== null && insertVarBtn.disabled === true)
     })
 
-    function AutoSendHarness() {
-      const [starters, setStarters] = React.useState([{ key: 's1', label: 'Daily Digest', prompt: 'Summarize today' }, { key: 's2', label: 'Slotted', prompt: 'Check {{topic}}' }])
-      const store = React.useMemo(() => makeTestStore({ locale: 'en', models: [] }), [])
-      return e(HostStoreProviders, { value: store }, e(ProfileStartersCard, { starters, disabled: false, onStartersChange: setStarters, onAdd: () => {} }))
-    }
-    await withMountedRoot(e(AutoSendHarness), async ({ host }) => {
+    const initial = [
+      { key: 's1', label: 'Daily Digest', prompt: 'Summarize today' },
+      { key: 's2', label: 'Slotted', prompt: 'Check {{topic}}' },
+    ]
+    await withMountedRoot(e(Harness, { initial }), async ({ host }) => {
       const toggles = [...host.querySelectorAll<HTMLButtonElement>('.profile-starter-toggle')]
       await actClick(toggles[0]); await actClick(toggles[1])
       const items = [...host.querySelectorAll<HTMLElement>('.profile-starter-item')]
@@ -176,130 +190,94 @@ describe('Profile & Template MarkdownEditor integrations', () => {
   })
 
   test('TemplateDetailDialog: slot quick-pick, XML preservation, Ctrl+Enter save, and autoSend gating', async () => {
-    const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
-    const saveGate = deferred<PromptTemplate>()
     const tpl: PromptTemplate = { id: 'xml-template', label: 'XML Slot Template', prompt: '<task>\nInspect {{dir@directory}} and {{risk?}}\n</task>' }
 
-    await withStubbedSaveTemplate(
-      (id, body) => { savedCalls.push({ id, body }); return saveGate.promise },
-      async () => {
-        const store = makeTestStore({ locale: 'en', models: [] })
-        await withMountedRoot(templateDrawerEl(store, tpl), async ({ host }) => {
-          await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
-          const pm = host.querySelector<HTMLElement>('#template-form-prompt.helmx-md-prosemirror')!
-          assert.equal(pm.getAttribute('aria-label'), 'Prompt template')
-          const hint = host.querySelector('.profile-starters-syntax-hint')?.textContent ?? ''
-          assert.ok(hint.includes('{{') && hint.includes('Insert variable') && (pm.textContent ?? '').includes('<task>'))
-          assert.deepEqual([...host.querySelectorAll('.helmx-md-slot-pill')].map((el) => el.textContent), ['{{dir@directory}}', '{{risk?}}'])
+    await withTemplate(tpl, async ({ host, saved, deferSave }) => {
+      const saveGate = deferSave()
+      const pm = host.querySelector<HTMLElement>('#template-form-prompt.helmx-md-prosemirror')!
+      assert.equal(pm.getAttribute('aria-label'), 'Prompt template')
+      const hint = host.querySelector('.profile-starters-syntax-hint')?.textContent ?? ''
+      assert.ok(hint.includes('{{') && hint.includes('Insert variable') && (pm.textContent ?? '').includes('<task>'))
+      assert.deepEqual([...host.querySelectorAll('.helmx-md-slot-pill')].map((el) => el.textContent), ['{{dir@directory}}', '{{risk?}}'])
 
-          act(() => { pm.focus(); pastePlainText(pm, ' {{') })
-          await waitForCondition(() => host.querySelector('.helmx-md-quickpick') !== null)
-          await actKey(pm, 'Enter')
-          await waitForCondition(() => host.querySelector('.helmx-md-quickpick') === null && host.querySelectorAll('.helmx-md-slot-pill').length === 3)
+      act(() => { pm.focus(); pastePlainText(pm, ' {{') })
+      await waitForCondition(() => host.querySelector('.helmx-md-quickpick') !== null)
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => host.querySelector('.helmx-md-quickpick') === null && host.querySelectorAll('.helmx-md-slot-pill').length === 3)
 
-          await actKey(pm, 'Enter', { ctrlKey: true })
-          assert.equal(savedCalls.length, 1)
-          const submitted = String(savedCalls[0]!.body['prompt'])
-          assert.ok(submitted.includes('<task>') && submitted.includes('</task>') && submitted.includes('{{input}}') && !submitted.includes('\\<'))
-          assert.ok(host.querySelector('.helmx-md-root--field.is-disabled') !== null)
+      await actKey(pm, 'Enter', { ctrlKey: true })
+      assert.equal(saved.length, 1)
+      const submitted = String(saved[0]!['prompt'])
+      assert.ok(submitted.includes('<task>') && submitted.includes('</task>') && submitted.includes('{{input}}') && !submitted.includes('\\<'))
+      assert.ok(host.querySelector('.helmx-md-root--field.is-disabled') !== null)
 
-          await act(async () => { saveGate.resolve({ ...tpl, prompt: submitted }); await Promise.resolve() })
-          await waitForCondition(() => host.querySelector('.helmx-md-root--field.is-disabled') === null)
-        })
-      },
-    )
+      await act(async () => { saveGate.resolve({ ...tpl, prompt: submitted }); await Promise.resolve() })
+      await waitForCondition(() => host.querySelector('.helmx-md-root--field.is-disabled') === null)
+    })
 
-    const autoCalls: Array<{ id: string; body: Record<string, unknown> }> = []
-    await withStubbedSaveTemplate(
-      async (id, body) => { autoCalls.push({ id, body }); return { id, ...(body as Omit<PromptTemplate, 'id'>) } },
-      async () => {
-        const store = makeTestStore({ locale: 'en', models: [] })
-        await withMountedRoot(templateDrawerEl(store, { id: 'quick-summary', label: 'Quick Summary', prompt: 'Summarize the current conversation.' }), async ({ host }) => {
-          await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
-          const cb = host.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
-          assert.deepEqual([cb.disabled, cb.getAttribute('aria-checked')], [false, 'false'])
-          await actClick(cb)
-          assert.equal(cb.getAttribute('aria-checked'), 'true')
-          const saveBtn = buttonByText(host, /^Save template$/)
-          await actClick(saveBtn)
-          await waitForCondition(() => autoCalls.length === 1)
-          assert.equal(autoCalls[0]!.body['autoSend'], true)
+    const quick = { id: 'quick-summary', label: 'Quick Summary', prompt: 'Summarize the current conversation.' }
+    await withTemplate(quick, async ({ host, saved }) => {
+      const cb = host.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+      assert.deepEqual([cb.disabled, cb.getAttribute('aria-checked')], [false, 'false'])
+      await actClick(cb)
+      assert.equal(cb.getAttribute('aria-checked'), 'true')
+      const saveBtn = buttonByText(host, /^Save template$/)
+      await actClick(saveBtn)
+      await waitForCondition(() => saved.length === 1)
+      assert.equal(saved[0]!['autoSend'], true)
 
-          await actClick(buttonByText(host, /^Source$/))
-          await actType(host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea'), 'Summarize {{topic}}')
-          assert.deepEqual([cb.disabled, cb.getAttribute('aria-checked')], [true, 'false'])
-          await actClick(saveBtn)
-          await waitForCondition(() => autoCalls.length === 2)
-          assert.equal('autoSend' in autoCalls[1]!.body, false)
-        })
-      },
-    )
+      await actClick(buttonByText(host, /^Source$/))
+      await actType(host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea'), 'Summarize {{topic}}')
+      assert.deepEqual([cb.disabled, cb.getAttribute('aria-checked')], [true, 'false'])
+      await actClick(saveBtn)
+      await waitForCondition(() => saved.length === 2)
+      assert.equal('autoSend' in saved[1]!, false)
+    })
   })
 
   test('TemplateDetailDialog: same-ID refresh folds into open draft and survives mid-flight save', async () => {
-    const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
-    let gate: ReturnType<typeof deferred<PromptTemplate>> | null = null
-    let deferNext = false
     const tpl: PromptTemplate = { id: 'sync-template', label: 'Sync', prompt: 'old prompt', autoSend: true }
 
-    await withStubbedSaveTemplate(
-      (id, body) => {
-        savedCalls.push({ id, body })
-        const saved: PromptTemplate = { id, ...(body as Omit<PromptTemplate, 'id'>) }
-        if (!deferNext) return Promise.resolve(saved)
-        gate = deferred<PromptTemplate>()
-        return gate.promise
-      },
-      async () => {
-        const store = makeTestStore({ locale: 'en', models: [] })
-        const mounted = await mountDomRoot(templateDrawerEl(store, tpl))
-        const { host } = mounted
-        try {
-          await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
-          const promptText = () => host.querySelector('#template-form-prompt')?.textContent ?? undefined
-          const autoSend = () => host.querySelector<HTMLButtonElement>('button[role="checkbox"]')
-          const editorDisabled = () => host.querySelector('.helmx-md-root--field.is-disabled') !== null
-          assert.deepEqual([promptText(), autoSend()?.getAttribute('aria-checked')], ['old prompt', 'true'])
+    await withTemplate(tpl, async ({ host, saved, deferSave, refresh }) => {
+      const promptText = () => host.querySelector('#template-form-prompt')?.textContent ?? undefined
+      const autoSend = () => host.querySelector<HTMLButtonElement>('button[role="checkbox"]')
+      const editorDisabled = () => host.querySelector('.helmx-md-root--field.is-disabled') !== null
+      assert.deepEqual([promptText(), autoSend()?.getAttribute('aria-checked')], ['old prompt', 'true'])
 
-          await mounted.rerender(templateDrawerEl(store, { ...tpl, prompt: 'new prompt', autoSend: false }))
-          await waitForCondition(() => promptText() === 'new prompt')
-          assert.equal(autoSend()?.getAttribute('aria-checked'), 'false')
-          await actClick(buttonByText(host, /^Save template$/))
-          await waitForCondition(() => savedCalls.length === 1)
-          assert.deepEqual([savedCalls[0]!.body['prompt'], 'autoSend' in savedCalls[0]!.body], ['new prompt', false])
+      await refresh({ prompt: 'new prompt', autoSend: false })
+      await waitForCondition(() => promptText() === 'new prompt')
+      assert.equal(autoSend()?.getAttribute('aria-checked'), 'false')
+      await actClick(buttonByText(host, /^Save template$/))
+      await waitForCondition(() => saved.length === 1)
+      assert.deepEqual([saved[0]!['prompt'], 'autoSend' in saved[0]!], ['new prompt', false])
 
-          await actType(host.querySelector<HTMLInputElement>('#template-form-label'), 'Edited title')
-          await mounted.rerender(templateDrawerEl(store, { ...tpl, label: 'Sync', prompt: 'third prompt', autoSend: false }))
-          await waitForCondition(() => promptText() === 'third prompt')
-          assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
+      await actType(host.querySelector<HTMLInputElement>('#template-form-label'), 'Edited title')
+      await refresh({ label: 'Sync', prompt: 'third prompt', autoSend: false })
+      await waitForCondition(() => promptText() === 'third prompt')
+      assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
 
-          deferNext = true
-          await actClick(buttonByText(host, /^Save template$/))
-          assert.equal(editorDisabled(), true)
-          await mounted.rerender(templateDrawerEl(store, { ...tpl, label: 'Sync', prompt: 'fourth prompt', autoSend: true }))
-          assert.ok(editorDisabled() && host.querySelector('[role="alert"]') === null)
-          assert.deepEqual([host.querySelector<HTMLInputElement>('#template-form-label')?.value, promptText(), autoSend()?.getAttribute('aria-checked')], ['Edited title', 'fourth prompt', 'true'])
+      const gate = deferSave()
+      await actClick(buttonByText(host, /^Save template$/))
+      assert.equal(editorDisabled(), true)
+      await refresh({ label: 'Sync', prompt: 'fourth prompt', autoSend: true })
+      assert.ok(editorDisabled() && host.querySelector('[role="alert"]') === null)
+      assert.deepEqual([host.querySelector<HTMLInputElement>('#template-form-label')?.value, promptText(), autoSend()?.getAttribute('aria-checked')], ['Edited title', 'fourth prompt', 'true'])
 
-          await act(async () => { gate!.resolve({ id: tpl.id, label: 'Edited title', prompt: 'third prompt' }); await Promise.resolve() })
-          await waitForCondition(() => !editorDisabled())
-          assert.deepEqual([savedCalls.length, savedCalls[1]!.body['prompt'], savedCalls[1]!.body['label'], promptText(), autoSend()?.getAttribute('aria-checked')], [2, 'third prompt', 'Edited title', 'fourth prompt', 'true'])
+      await act(async () => { gate.resolve({ id: tpl.id, label: 'Edited title', prompt: 'third prompt' }); await Promise.resolve() })
+      await waitForCondition(() => !editorDisabled())
+      assert.deepEqual([saved.length, saved[1]!['prompt'], saved[1]!['label'], promptText(), autoSend()?.getAttribute('aria-checked')], [2, 'third prompt', 'Edited title', 'fourth prompt', 'true'])
 
-          await actClick(buttonByText(host, /^Cancel$/))
-          assert.ok(host.querySelector('[role="alertdialog"]') !== null)
-          await actClick(buttonByText(host, /^Keep editing$/))
-          assert.ok(host.querySelector('[role="alertdialog"]') === null && promptText() === 'fourth prompt')
+      await actClick(buttonByText(host, /^Cancel$/))
+      assert.ok(host.querySelector('[role="alertdialog"]') !== null)
+      await actClick(buttonByText(host, /^Keep editing$/))
+      assert.ok(host.querySelector('[role="alertdialog"]') === null && promptText() === 'fourth prompt')
 
-          deferNext = false
-          await actClick(buttonByText(host, /^Save template$/))
-          await flushMicrotasks()
-          await waitForCondition(() => savedCalls.length === 3)
-          assert.deepEqual(savedCalls[2]!.body, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })
-          await actClick(buttonByText(host, /^Cancel$/))
-          assert.ok(host.querySelector('[role="alertdialog"]') === null)
-        } finally {
-          mounted.unmount()
-        }
-      },
-    )
+      await actClick(buttonByText(host, /^Save template$/))
+      await flushMicrotasks()
+      await waitForCondition(() => saved.length === 3)
+      assert.deepEqual(saved[2]!, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })
+      await actClick(buttonByText(host, /^Cancel$/))
+      assert.ok(host.querySelector('[role="alertdialog"]') === null)
+    })
   })
 })

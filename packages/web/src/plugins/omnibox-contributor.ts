@@ -180,14 +180,13 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
   ]
 }
 
-function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): OmniboxActiveSurfaceSpec | null {
+function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext, all = buildPluginsPageItems(ctx)): OmniboxActiveSurfaceSpec | null {
   const { activeSurface, groupedUi, plugins, locale, t } = ctx
   if (activeSurface.kind === 'screen') {
     const { pluginId, screenId } = activeSurface
     const screen = groupedUi.screens.find((e) => e.pluginId === pluginId && e.spec.id === screenId)
     const plugin = pluginId !== undefined ? plugins.find((p) => p.id === pluginId) : undefined
     const label = (screen ? resolveLocalizedText(screen.spec.label, locale).trim() : '') || (plugin ? resolveLocalizedText(plugin.name, locale).trim() : '') || screenId || pluginId || t('shell.center.plugins')
-    const all = buildPluginsPageItems(ctx)
     const emptyStateItems = [
       ...all.filter((i) => i.id.startsWith(`view:${pluginId}/`) && i.id !== `view:${pluginId}/${screenId}`),
       ...all.filter((i) => i.id.startsWith(`settings-panel:${pluginId}/`)),
@@ -196,7 +195,6 @@ function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): Omnibox
     return omniboxSurfaceSpec(ctx, 'screen', { label, icon: screen?.spec.icon ?? plugin?.icon ?? 'panel-right', sectionOrder: SCREEN_SECTION_ORDER, ...(emptyStateItems.length > 0 ? { emptyStateItems } : {}) })
   }
   if (activeSurface.kind !== 'plugins') return null
-  const all = buildPluginsPageItems(ctx)
   if (activeSurface.pluginId !== undefined) {
     const pid = activeSurface.pluginId
     const plugin = plugins.find((p) => p.id === pid)
