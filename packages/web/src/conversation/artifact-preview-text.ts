@@ -7,6 +7,15 @@ const TEXT_BASENAME_RE = /^(?:Dockerfile(?:\.[^/\\]+)?|Makefile(?:\.[^/\\]+)?|GN
 export const isMarkdown = (name: string | undefined, mime: string): boolean =>
   mime.toLowerCase().startsWith('text/markdown') || (name !== undefined && /\.(?:md|markdown|mdx)$/i.test(name))
 
+export function htmlPreviewType(name: string | undefined, mime: string): 'html' | 'zip' | undefined {
+  const type = mime.split(';', 1)[0]!.trim().toLowerCase()
+  if (type === 'text/html') return 'html'
+  if (type === 'application/zip' || type === 'application/x-zip-compressed') return 'zip'
+  if (type && type !== 'application/octet-stream' && type !== 'text/plain') return
+  if (/\.html?$/i.test(name ?? '')) return 'html'
+  if (/\.zip$/i.test(name ?? '')) return 'zip'
+}
+
 export const looksLikeText = (mime: string): boolean => TEXT_MIME_RE.test(mime)
 
 export function shouldDecodeText(meta: { name?: string } | undefined, mime: string): boolean {

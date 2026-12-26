@@ -277,7 +277,7 @@ const execRes = await action(
 
 通过 `helmx plugins config builtin:workflow` 可查看或调整：
 
-- `maxConcurrentAgents`：整数 `1 .. 128`，默认 `Math.max(2, Math.min(32, cpuCount * 2))`（全局调度信号量）。
+- `maxConcurrentAgents`：整数 `1 .. 128`，默认 `Math.max(2, Math.min(32, cpuCount * 2))`（每次运行独立计数，供子代理与动作调用共享）。
 - `maxSubagentDepth`：整数 `1 .. 5`，默认 `1`（父代理与工作流最大派生深度）。
 - `autoRecoverOnRestart`：布尔值，默认 `true`；也可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 在重启时关闭自动续跑。
 

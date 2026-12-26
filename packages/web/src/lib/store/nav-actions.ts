@@ -67,6 +67,7 @@ interface NavigationCommands {
   pinRightTab(key: string): void
   reorderRightTab(fromKey: string, toIndex: number): void
   closeRightTab(key: string, opts?: { force?: boolean }): void
+  closeRightTabs(keys: readonly string[]): void
   closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
   closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
   promoteRightTargetToPrimary(key?: string): void
@@ -252,6 +253,7 @@ export function createStoreNavActions(
     reorderRightTab: (fromKey, toIndex) => commitRightStageInPlace((s) => reorderRightStageTab(s, fromKey, toIndex)),
     // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
     closeRightTab: (key, opts) => tabs.close('split', [key], opts),
+    closeRightTabs: (keys) => tabs.close('split', keys),
     closeOtherRightTabs: (key, opts) => tabs.closeRelative('split', key, 'others', opts),
     closeRightTabsToRight: (key, opts) => tabs.closeRelative('split', key, 'right', opts),
 

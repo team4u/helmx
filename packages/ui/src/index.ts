@@ -81,6 +81,7 @@ export { PointDropdownMenu, type PointDropdownMenuProps } from './primitives/Poi
 export * from './primitives/context-menu-model.js'
 export * from './primitives/AlertDialog.js'
 
+export { HtmlSandbox, type HtmlSandboxProps } from './primitives/HtmlSandbox.js'
 export { KeepAliveBoundary, type KeepAliveBoundaryProps } from './primitives/KeepAliveBoundary.js'
 export { useVisibleSubscription } from './use-visible-subscription.js'
 export { useKeepAliveBoundary, useKeepAliveCleanup, type KeepAliveBoundaryHandle } from './primitives/keep-alive-context.js'

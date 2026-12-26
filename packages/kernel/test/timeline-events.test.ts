@@ -12,12 +12,12 @@ import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { GenerationTask, defineExtension, hook } from '@earendil-works/pi-durable'
-import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxResumedFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import type { TrackerEvents } from '../src/runtime/conversations.js'
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
-import { emptySnapshot } from './helpers/event-stream-sink.js'
+import { emptySnapshot, RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 import { summaryOf } from '../src/runtime/store.js'
 import { withResource, fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { openTrackerHarness, harnessOf, trackerOf } from './helpers/conv-fixture.js'
@@ -75,6 +75,24 @@ describe('toConversationEntry & deriveConversationLive', () => {
 
     const empty = deriveConversationLive(1, undefined, 1)
     assert.ok(empty.text === '' && empty.tools.length === 0)
+  })
+
+  it('bounds running output across top-level and nested slots after redaction, without carrying it to other states', () => {
+    const slot = { callId: 'c', name: 'stream', status: 'running' }
+    const secret = 'sensitive-at-the-cut'
+    const output = `${'a'.repeat(4096)}${secret}${'z'.repeat(4085)}\n`
+    const live = deriveConversationLive(1, {
+      tools: [{ ...slot, output }, { ...slot, callId: 'done', status: 'done', output: 'stale' }],
+      nestedTools: [{ ...slot, callId: 'c/1', output: '\n'.repeat(10000) + 'end\n' }],
+    }, 1, undefined, undefined, undefined, (text) => text.replaceAll(secret, '[REDACTED]'))
+    assert.equal(live.tools[0]?.result, `[REDACTED]${'z'.repeat(4085)}\n`)
+    assert.equal(live.tools[1]?.result, undefined)
+    assert.equal(live.tools[2]?.result, '\n'.repeat(63) + 'end\n')
+    const parallel = deriveConversationLive(2, { tools: Array.from({ length: 16 }, (_, i) => ({
+      ...slot, callId: `c${i}`, output: '多'.repeat(2000) + 'end\n',
+    })) }, 2)
+    assert.ok(parallel.tools.every(({ result }) => typeof result === 'string' && !result.includes('�') && result.endsWith('end\n')))
+    assert.ok(parallel.tools.reduce((sum, { result }) => sum + Buffer.byteLength(String(result)), 0) <= 32 * 1024)
   })
 })
 
@@ -297,17 +315,52 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.ok(kinds.includes('helmx.input') && kinds.some((k) => k.startsWith('pi.')) && lives.length >= 1)
   })
 
-  it('publishes tool arguments in the live frame and recovers them with a one-entry observer window', async (t) => {
+  it('streams distinct progress lines from a real bash command before its result commits', async (t) => {
+    const kernel = await openTestRuntime(t)
+    const command = `node -e "let i = 0; const timer = setInterval(() => { if (++i > 6) clearInterval(timer); else console.log((i <= 3 ? '' : 'x'.repeat(2048)) + 'Checked ' + i + ' of 6 views') }, 400)"`
+    kernel.__faux.setResponses([fauxToolMsg('bash', { command }), fauxAssistantMessage('Done')])
+    const progress: string[] = []
+    let committed = false
+    t.onTestFinished(kernel.events.subscribe(({ event }) => {
+      if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'pi.tool-result') committed = true
+    }))
+    t.onTestFinished(kernel.events.subscribeTransientLive(({ live }) => {
+      const tool = live.tools.find((slot) => slot.toolName === 'bash' && slot.status === 'running')
+      if (!committed && typeof tool?.result === 'string') progress.push(tool.result)
+    }))
+    const sink = new RecordingEventSink()
+    const stream = kernel.events.openStream(sink)
+    t.onTestFinished(() => stream.close())
+    assert.ok(startStream(stream, sink))
+    await submitAndWait(kernel.conversations, 1, 'Report progress')
+    assert.ok(committed)
+    assert.ok(progress.some((text) => text.length < 100), 'short lines should be visible before larger chunks')
+    assert.ok(progress.some((text) => text.length > 2048))
+    assert.ok(progress.every((text) => Buffer.byteLength(text) <= 4096 && /Checked \d of 6 views\n$/.test(text)))
+    assert.ok(sink.frames.some(({ name, data }) => name === 'conversation.live.delta' &&
+      (data as { delta: { tools?: ConversationLive['tools'] } }).delta.tools?.some((tool) => tool.result === progress.at(-1))))
+    assert.ok(!kernel.events.currentSnapshot().conversationLives?.some((live) => live.tools.length))
+  })
+
+  it('recovers arguments and redacted streaming tails across resume and a one-entry observer window', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-live-tool-arguments-' })
     const release = deferred<void>()
-    const running = deferred<void>()
+    const next = deferred<void>()
+    const secret = 'partial-credential'
+    t.onTestFinished(kernel.stash.addRedaction(secret))
     await kernel.plugins.register({
       id: 'test:live-arguments', name: 'Live arguments',
       definePlugin(ctx) {
         ctx.tool({
           name: 'hold_for_preview', description: 'Wait for the test to inspect the live frame',
           inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-          execute: async () => { running.resolve(); await release.promise; return { output: 'ready' } },
+          execute: async (_, call) => {
+            call.onUpdate?.({ output: 'starting\npartial-' })
+            await next.promise
+            call.onUpdate?.({ output: [{ type: 'text', text: 'credential' }, { type: 'text', text: '\n' }] })
+            await release.promise
+            return { output: 'ready' }
+          },
         })
       },
     })
@@ -321,10 +374,18 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     const findTool = (live: ConversationLive | undefined) => live?.tools.find((tool) => tool.toolName === 'hold_for_preview' && tool.status === 'running')
     try {
       await kernel.conversations.submitInput(1, 'Inspect configuration')
-      await running.promise
-      await waitFor(() => snapshots.some(findTool))
-      const frameWithTool = snapshots.find(findTool)
-      assert.deepEqual(findTool(frameWithTool)?.input, { path })
+      await waitFor(() => snapshots.some((live) => findTool(live)?.result === 'starting\n'))
+      next.resolve()
+      const result = 'starting\n[REDACTED]\n'
+      await waitFor(() => findTool(snapshots.at(-1))?.result === result)
+      assert.ok(!JSON.stringify(snapshots).includes('partial-'))
+      assert.deepEqual(findTool(snapshots.at(-1))?.input, { path })
+      const sink = new RecordingEventSink()
+      const stream = kernel.events.openStream(sink, { bootId: kernel.events.bootId, afterSeq: kernel.events.seq })
+      assert.ok(startStream(stream, sink))
+      stream.close()
+      const resumed = sink.find('resumed')?.data as HelmxResumedFrame
+      assert.equal(findTool(resumed.conversationLives?.find((live) => live.conversationId === 1))?.result, result)
 
       const harness = harnessOf(kernel)
       const tracker = trackerOf(kernel)
@@ -332,11 +393,63 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       await conversation.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'Move the tool-calling entry outside the observer window' } } }, BACKGROUND_CONTEXT)
       tracker.stopObserving(1)
       await tracker.observe(1)
-      assert.deepEqual(findTool(kernel.events.currentSnapshot().conversationLives?.find((live) => live.conversationId === 1))?.input, { path })
+      const recovered = findTool(tracker.listLiveViews().find((live) => live.conversationId === 1))
+      assert.deepEqual(recovered?.input, { path })
+      assert.equal(recovered?.result, result)
+      assert.deepEqual(findTool(kernel.events.currentSnapshot().conversationLives?.find((live) => live.conversationId === 1)), recovered)
     } finally {
+      next.resolve()
       release.resolve()
     }
     await kernel.conversations.waitForIdle(1)
+  })
+
+  it('keeps a fresh tail after a giant update and isolates reused call IDs across aborts and conversations', async (t) => {
+    const kernel = await openTestRuntime(t)
+    const other = await kernel.conversations.createConversation({ title: 'Other tool' })
+    const frames: ConversationLive[] = []
+    let attempt = 0
+    t.onTestFinished(kernel.events.subscribeTransientLive(({ live }) => frames.push(live)))
+    await kernel.plugins.register({
+      id: 'test:live-output', name: 'Live output',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'emit_progress', description: 'Write a burst and wait for cancellation',
+          inputSchema: { type: 'object' },
+          execute: async (_, call) => {
+            const run = ++attempt
+            call.onUpdate?.({ output: 'x'.repeat(1024 * 1024) + '\n' })
+            for (let i = 0; i < 1000; i++) call.onUpdate?.({ output: `run ${run} step ${i} in ${call.conversationId}\n` })
+            await new Promise<void>((resolve) => call.signal?.addEventListener('abort', () => resolve(), { once: true }))
+            call.onUpdate?.({ output: 'late' })
+            return { output: 'cancelled' }
+          },
+        })
+      },
+    })
+    const latest = (id: number) => frames.findLast((live) => live.conversationId === id)?.tools[0]?.result
+    const start = async (id: number) => {
+      const run = attempt + 1
+      kernel.__faux.setResponses([fauxToolMsg('emit_progress', {}, { id: 'shared-id' })])
+      await kernel.conversations.submitInput(id, 'Generate output')
+      await waitFor(() => String(latest(id)).endsWith(`run ${run} step 999 in ${id}\n`), 5000)
+    }
+    const abort = async (id: number) => {
+      await kernel.conversations.abortConversation(id)
+      await kernel.conversations.waitForIdle(id)
+      assert.equal(latest(id), undefined)
+      assert.ok(!kernel.events.currentSnapshot().conversationLives?.some((live) => live.conversationId === id && live.tools.length))
+    }
+    await start(1)
+    await start(other.id)
+    await abort(1)
+    assert.ok(String(latest(other.id)).endsWith(`step 999 in ${other.id}\n`))
+    await abort(other.id)
+    await start(1)
+    await abort(1)
+    assert.ok(frames.length < 50, 'burst updates must coalesce')
+    assert.ok(frames.every((live) => live.tools.every(({ result }) => result === undefined ||
+      (typeof result === 'string' && !result.includes('late') && Buffer.byteLength(result) <= 4096))))
   })
 
   it('live throttling merges snapshots within window and stops emitting after terminal state', async (t) => {

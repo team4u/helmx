@@ -36,7 +36,7 @@ test('validate_spec 注册公开只读 CLI 与独立可停用的两种 Markdown 
   assert.deepEqual(manifest.cli?.command, ['openui', 'validate'])
   for (const [id, languages] of [
     ['builtin:openui', ['ui']],
-    ['builtin:visual', ['visual', 'svg']],
+    ['builtin:visual', ['visual', 'svg', 'html-preview']],
   ] as const) {
     const contribution = app.kernel.plugins.listUi().find(u => u.pluginId === id && u.surface === 'markdown.codeBlock')
     assert.deepEqual((contribution?.spec as { languages?: string[] }).languages, languages)

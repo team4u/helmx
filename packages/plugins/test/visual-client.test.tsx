@@ -1,5 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
@@ -11,7 +12,7 @@ import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { buttonByText, ensureHappyDom, resetHappyDom, withMockClipboard } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
 import { UiStateProvider, UiStateScope, UiStateStore } from '@helmx/ui'
-import { VisualCodeBlock, VisualWorkbenchPanel } from '../src/visual/client/index.tsx'
+import { CardAnswer, VisualCodeBlock, VisualWorkbenchPanel } from '../src/visual/client/index.tsx'
 import { themeCss } from '../src/visual/client/document.ts'
 import { newPin, parsePins, type Pin } from '../src/visual/client/pins.ts'
 
@@ -52,7 +53,7 @@ function mount(t: TestContext, detached = false) {
   const sends: unknown[] = []
   const ctx = createProxyMock<ClientContext>({
     conversationId: 12, submitInput: async (text, options) => { sends.push({ text, ...options }) },
-    pluginId, locale: 'en', theme: 'dark', openWorkbench: (tab, params) => { opens.push({ tab, params }) },
+    pluginId, locale: 'en', theme: 'dark', notify: vi.fn(), openWorkbench: (tab, params) => { opens.push({ tab, params }) },
   } satisfies Partial<ClientContext>)
   const store = new UiStateStore({ localStorage: null, sessionStorage: null, autoBindUnload: false })
   const render = (children: React.ReactNode) => React.act(async () => {
@@ -265,4 +266,119 @@ test('layout feedback uses only the current reading and original source, with ex
   await React.act(async () => fail())
   assert.match(document.body.textContent!, /Preview unavailable/)
   assert.doesNotMatch(document.body.textContent!, /Measuring|280 × 330/)
+})
+
+const demo = { language: 'html-preview', code: '<html><head><title>Count</title></head><body><button>0</button><script>let n = 0</script></body></html>' }
+
+test('HTML preview requires a complete explicit fence or a verified receipt and stays inert in read-only views', async t => {
+  const { render, container, openMenu } = mount(t)
+  await render(<VisualCodeBlock {...demo} streaming />)
+  assert.match(container.textContent!, /Generating HTML demo…Count/)
+  assert.ok(!container.querySelector('button, iframe, script, pre'))
+  for (const props of [{ interrupted: true }, { code: demo.code.slice(0, -7) }]) {
+    await render(<VisualCodeBlock {...demo} {...props} />)
+    assert.ok(container.querySelector('[role="alert"]') && !container.querySelector('iframe, script, pre, .visual-demo'))
+  }
+  await render(<VisualCodeBlock {...demo} language="html" />)
+  assert.equal(container.querySelector('code')?.textContent, demo.code)
+  const inputSha256 = createHash('sha256').update(JSON.stringify({ code: demo.code, language: demo.language })).digest('hex')
+  const call = { callId: '1', conversationId: 12, toolName: 'present_visual', status: 'done',
+    presentationMeta: { accepted: true, inputSha256, language: demo.language } } as const
+  await render(<CardAnswer {...call} input={{ ...demo, code: demo.code + ' ' }} />)
+  assert.match(container.textContent!, /Card unavailable/)
+  await render(<CardAnswer {...call} input={demo} />)
+  assert.match(container.textContent!, /Static preview/)
+  assert.ok(buttonByText(container, 'Run').disabled)
+  await render(<VisualCodeBlock {...demo} conversationId={12} readOnlyPreview />)
+  assert.doesNotMatch(container.textContent!, /Run|Stop/)
+  const items = await openMenu()
+  assert.deepEqual(items.map(item => item.textContent), ['Enlarge', 'View source', 'Copy source'])
+  await React.act(async () => items[0]!.click())
+  const dialog = document.querySelector('[role="dialog"]')
+  assert.ok(dialog && dialog.querySelector('.visual-demo'))
+  assert.match(dialog.textContent!, /Static preview/)
+  assert.doesNotMatch(dialog.textContent!, /Run|Stop/)
+  assert.ok(!document.querySelector('[aria-label="Reload"], script'))
+})
+
+test('HTML demo starts static, reloads the current mode and loses execution on stop, offscreen or source replacement', async t => {
+  const { render, container, sends } = mount(t, true)
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  const visible = (isIntersecting: boolean) => React.act(async () => intersect([{ isIntersecting }]))
+  const click = (name: string) => React.act(async () => buttonByText(container, name).click())
+  await render(<VisualCodeBlock {...demo} />)
+  assert.ok(!container.querySelector('iframe'))
+  await visible(true)
+  assert.ok(container.querySelector('iframe') && !container.querySelector('script'))
+  assert.match(container.textContent!, /Static preview/)
+  await click('Run')
+  assert.match(container.textContent!, /Running offline/)
+  const running = container.querySelector('iframe')
+  const reload = container.querySelector<HTMLButtonElement>('[aria-label="Reload"]')
+  assert.ok(running && reload)
+  await React.act(async () => reload.click())
+  assert.ok(container.querySelector('iframe') && container.querySelector('iframe') !== running)
+  await click('Stop')
+  assert.match(container.textContent!, /Static preview/)
+  await click('Run')
+  await visible(false)
+  assert.ok(!container.querySelector('iframe'))
+  await visible(true)
+  assert.match(container.textContent!, /Static preview/)
+  await click('Run')
+  await React.act(async () => { window.dispatchEvent(new Event('pagehide')) })
+  assert.ok(!container.querySelector('iframe'))
+  await React.act(async () => { window.dispatchEvent(new Event('pageshow')) })
+  await visible(true)
+  assert.match(container.textContent!, /Static preview/)
+  await click('Run')
+  await render(<VisualCodeBlock {...demo} readOnlyPreview />)
+  await visible(true)
+  assert.doesNotMatch(container.textContent!, /Run|Stop/)
+  await render(<VisualCodeBlock {...demo} />)
+  await visible(true)
+  assert.match(container.textContent!, /Static preview/)
+  await click('Run')
+  await render(<VisualCodeBlock {...demo} code={demo.code.replace('Count', 'Other')} />)
+  await visible(true)
+  assert.match(container.textContent!, /Static preview/)
+  assert.deepEqual(sends, [])
+})
+
+test('HTML demo menu preserves the original file for copying, download and scoped workbench pins', async t => {
+  const { render, container, store, opens, openMenu } = mount(t)
+  const select = async (label: string) => {
+    const item = (await openMenu()).find(item => item.textContent === label)
+    assert.ok(item)
+    await React.act(async () => item.click())
+  }
+  await render(<VisualCodeBlock {...demo} conversationId={12} />)
+  await withMockClipboard(async ({ copied }) => {
+    await select('Copy source')
+    assert.deepEqual(copied, [demo.code])
+  })
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:demo')
+  let fileName: string | undefined
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    fileName = this.download
+  })
+  t.onTestFinished(() => { create.mockRestore(); click.mockRestore() })
+  await select('Download HTML source')
+  assert.equal(fileName, 'demo.html')
+  const file = create.mock.calls[0]?.[0]
+  assert.ok(file instanceof Blob && await file.text() === demo.code)
+  await select('Pin to workbench')
+  const [entry] = store.get<Pin[]>(addr, [])
+  assert.ok(entry && entry.title === 'Count' && entry.language === demo.language && entry.code === demo.code)
+  assert.deepEqual(opens, [{ tab: 'visual-cards', params: { entryId: entry.id } }])
+  await render(<VisualWorkbenchPanel conversation={makeConversationSummary({ id: 12 })} />)
+  assert.match(container.textContent!, /Static preview/)
+  await select('View source')
+  assert.equal(document.querySelector('[role="dialog"] code')?.textContent, demo.code)
+  assert.ok(!document.querySelector('script'))
 })

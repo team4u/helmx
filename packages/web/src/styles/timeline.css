@@ -96,6 +96,29 @@
 .conv-activity-line .conv-activity-label, .conv-activity-line .conv-activity-text { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .conv-activity-line .conv-activity-label:has(+ .conv-activity-text) { flex-shrink: 0; max-width: 60%; }
 .conv-activity-line .conv-activity-error { color: var(--err); opacity: 1; }
+.conv-activity-feed {
+  position: relative; display: block; min-width: 0; max-width: 100%; overflow: clip;
+  line-height: var(--control-h-xs); color: var(--fg-muted); font-size: var(--control-font-sm);
+}
+.conv-activity-item {
+  display: flex; position: absolute; inset: 0 0 auto; height: 1lh; align-items: center; min-width: 0;
+}
+.conv-activity-item .conv-activity-line { flex: 1; }
+.conv-activity-item .conv-activity-label:has(+ .conv-activity-text) { max-width: 36%; }
+.conv-activity-item .conv-activity-text { flex: 1; }
+.conv-activity-item .helmx-timeline-row-icon { opacity: 1; }
+.conv-activity-item :is([data-running], [data-activity='thinking']) { color: var(--fg); }
+.conv-activity-item [data-running] .helmx-timeline-row-icon { color: var(--accent); }
+.conv-activity-item [data-activity='output'] { padding-inline-start: 18px; font-family: var(--font-mono); font-size: var(--control-font-xs); }
+.conv-activity-item svg { flex: none; }
+.conv-activity-item [data-activity='tool'] .conv-activity-text { color: inherit; }
+.conv-activity-elapsed, .conv-activity-count { flex: none; font-size: var(--control-font-xs); color: var(--fg-muted); }
+.msg-ai-process > .helmx-timeline-row-container .helmx-timeline-row-content > .helmx-timeline-row-summary { font: var(--control-font-sm)/1.5 var(--font-sans); }
+@media (prefers-reduced-motion: no-preference) {
+  .conv-activity-item { transition: transform 160ms ease-out; }
+  .conv-activity-item > .conv-activity-line { animation: activity-arrive 160ms ease-out; }
+}
+@keyframes activity-arrive { from { transform: translateY(55%); opacity: 0; } }
 .msg-live-waiting .msg-live-indicator { padding-block: 4px; }
 .msg-live-meta { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .msg-live-label, .msg-live-elapsed { font-size: 12px; color: var(--fg-muted); }

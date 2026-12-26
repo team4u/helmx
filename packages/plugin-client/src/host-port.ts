@@ -146,6 +146,8 @@ export interface PluginClientNavigationPort {
 export interface ConversationActivityLineProps {
   conversationId: number
   status: 'working' | 'blocked'
+  /** One current activity by default. Taller surfaces can follow recent calls and live output. */
+  maxLines?: 1 | 2 | 3 | 4
   className?: string
 }
 

@@ -3,11 +3,13 @@ import {
   Badge, Button, HelmxIcon, IconButton, LoadingState,
   resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
-import { isRecord, useSharedNowMs } from '@helmx/plugin-client'
+import { isRecord } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
+import { hasToolTiming } from './conversation-activity-model.js'
+import { ToolElapsed } from './ToolElapsed.js'
+import { formatDurationMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useProcessDisclosure } from './use-process-disclosure.js'
@@ -36,16 +38,9 @@ import {
   type ToolCollectionSummary,
 } from './tool-execution-model.js'
 
-function RunningElapsed({ startedAt }: { startedAt: number }): ReactNode {
-  const nowMs = useSharedNowMs(true)
-  return nowMs === undefined ? null : <span className="tabular-nums">{formatStopwatchMs(Math.max(0, nowMs - startedAt))}</span>
-}
-
 function renderToolElapsed(tool: ToolTrace): ReactNode {
-  if (tool.status !== 'running' || tool.isError) return formatDurationMs(tool.durationMs) || undefined
-  const startedAt = tool.startedAt
-  return startedAt !== undefined && Number.isFinite(startedAt) && startedAt > 0
-    ? <RunningElapsed startedAt={startedAt} /> : undefined
+  if (!hasToolTiming(tool)) return undefined
+  return <ToolElapsed tool={tool} />
 }
 
 function renderDiffStatsBadge(added: number | undefined, removed: number | undefined, title: string): ReactNode {
@@ -311,7 +306,7 @@ export const ToolBatchGroup = memo(function ToolBatchGroup({
   )
   const hasActive = runningCount > 0
   // 批次分组不向上报失败：不因失败自动展开，人工收起跨结算/再次活动保持，状态灯只在全部结算成功时给出 done，部分失败仅保留中性 n/total 进度。
-  const { open, toggle, setOpen } = useProcessDisclosure(hasActive)
+  const [open, setOpen] = useState(false)
 
   useEffect(() => {
     const el = rootRef.current
@@ -337,7 +332,7 @@ export const ToolBatchGroup = memo(function ToolBatchGroup({
         icon={hasActive ? 'loader' : batch.icon}
         spinning={hasActive}
         summary={summary.targetsPreview || undefined}
-        disclosure={{ open, controls: bodyId, label: t('conv.exec.batchToggle', { title }), onToggle: toggle }}
+        disclosure={{ open, controls: bodyId, label: t('conv.exec.batchToggle', { title }), onToggle: () => setOpen(!open) }}
         tooltip={buildCollectionTimingTooltip(summary, t)}
         status={hasActive ? undefined : <Badge tone={allSettledDone ? 'ok' : 'neutral'} mono>{`${settledDone}/${tools.length}`}</Badge>}
         statusLight={hasActive || allSettledDone ? <StatusLight tone={hasActive ? 'working' : 'done'} label={lightLabel} /> : undefined}

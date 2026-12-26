@@ -9,3 +9,7 @@
   margin: 0; max-height: 65dvh; padding: var(--space-3); overflow: auto; white-space: pre-wrap;
   overflow-wrap: anywhere; background: var(--bg-subtle); font: var(--reading-code-font-size)/1.6 var(--font-mono);
 }
+.visual-demo { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.visual-demo-viewport { height: clamp(240px, 48dvh, 480px); overflow: auto; }
+.visual-demo-expanded { display: flex; flex-direction: column; flex: 1; min-height: 0; border: 0; border-radius: 0; }
+.visual-demo-expanded > .visual-demo-viewport { flex: 1; min-height: 0; }

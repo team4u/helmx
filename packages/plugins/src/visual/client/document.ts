@@ -1,4 +1,5 @@
 import type { CardMeasurement } from '@helmx/plugin-client'
+import type { HtmlDemo } from '../html-preview.js'
 import type { CleanCard } from '../sanitize.js'
 
 // Each new document gets a private port. No global listener in the host, no content or executable input on the wire.
@@ -95,13 +96,15 @@ export function cardDocument(card: CleanCard, theme: string, mode: 'inline' | 'e
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${base}${fit}${mode === 'export' ? 'body{background:var(--bg)}' : ''}</style>${inline ? `<script>${measure}</script>` : ''}</head><body>${card.markup}</body></html>`
 }
 
-export function downloadCard(card: CleanCard, theme: 'light' | 'dark'): void {
+export function downloadCard(card: CleanCard | HtmlDemo, theme: 'light' | 'dark'): void {
   const svg = card.language === 'svg'
-  const content = cardDocument(card, themeCss(theme), 'export')
-  const url = URL.createObjectURL(new Blob([content], { type: `${svg ? 'image/svg+xml' : 'text/html'};charset=utf-8` }))
+  const content = card.language === 'html-preview' ? card.code : cardDocument(card, themeCss(theme), 'export')
+  // Even if a browser ignores the download attribute, don't serve a scriptable document from a host-origin blob URL.
+  const type = card.language === 'html-preview' ? 'application/octet-stream' : `${svg ? 'image/svg+xml' : 'text/html'};charset=utf-8`
+  const url = URL.createObjectURL(new Blob([content], { type }))
   try {
     const a = document.createElement('a')
-    a.download = svg ? 'visual.svg' : 'visual.html'
+    a.download = svg ? 'visual.svg' : card.language === 'html-preview' ? 'demo.html' : 'visual.html'
     a.href = url
     a.click()
   } finally { setTimeout(() => URL.revokeObjectURL(url), 10_000) }

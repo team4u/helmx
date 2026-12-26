@@ -853,7 +853,7 @@ export const UI_SHARED_EXPORTS = [
   'MonoId', 'SearchBox', 'EmptyState', 'LoadingState',
   'Screen', 'useScreenSidebarHosted', 'useScreenTabHost', 'ScreenSection', 'ScreenToolbar', 'PaneToolbar',
   'SelectionAskBar', 'useSelectionAsk', 'MasterDetail', 'BatchBar', 'DataTable', 'KvGrid', 'DockTray', 'DockTrayRow',
-  'ZoomPanStage', 'DiffView', 'buildTextDiffHunks', 'computeWordDiffSegments', 'decorateDiffHunks',
+  'HtmlSandbox', 'ZoomPanStage', 'DiffView', 'buildTextDiffHunks', 'computeWordDiffSegments', 'decorateDiffHunks',
   'CopyButton', 'copyToClipboard', 'HelmxIcon',
   'formatTime', 'formatCompactTimestamp', 'formatDurationMs', 'formatStopwatchMs', 'formatOffsetMs', 'resolveConversationTiming', 'formatBytes',
   'normalizeProjectPathKey', 'formatProjectPathLabel', 'formatShortcutDisplay',

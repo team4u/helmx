@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'vitest'
 import { cardDocument, cardHeight } from '../src/visual/client/document.js'
+import { inspectHtmlPreview } from '../src/visual/html-preview.js'
 import { limits, VisualError } from '../src/visual/policy.js'
 import { validateVisual } from '../src/visual/validate.js'
 import { MAX_SOURCE, validateCard, type Format } from '../src/visual/sanitize.js'
@@ -22,19 +23,40 @@ function rejected(code: string, language: Format = 'visual') {
   return error
 }
 
-test('all complete examples validate and remain safe on a second parse', () => {
+test('all examples validate and static cards remain safe on a second parse', () => {
   for (const path of ['../src/visual/skill/SKILL.md', '../../../docs/plugins/visual.md']) {
     const markdown = readFileSync(new URL(path, import.meta.url), 'utf8')
     const found = new Set<string>()
-    for (const [, language, code] of markdown.matchAll(/^```(svg|visual)\r?\n([\s\S]*?)^```/gm)) {
+    for (const [, language, code] of markdown.matchAll(/^```(svg|visual|html-preview)\r?\n([\s\S]*?)^```/gm)) {
+      if (language === 'html-preview') {
+        const demo = inspectHtmlPreview(code!)
+        assert.ok(!(demo instanceof VisualError) && demo.title && demo.code === code)
+        found.add(language)
+        continue
+      }
       if (language !== 'visual' && language !== 'svg') assert.fail()
       found.add(language)
       const card = clean(code!, language)
       assert.ok(card.title)
       assert.deepEqual(clean(card.markup, language), card)
     }
-    assert.deepEqual(found, new Set(['visual', 'svg']))
+    assert.deepEqual(found, new Set(['visual', 'svg', 'html-preview']))
   }
+})
+
+test('HTML demos require a complete bounded document and preserve inline JS only in the explicit format', () => {
+  const demo = '<!doctype html><html><head><title>A &amp; B</title></head><body><script>const x = "</html>"</script>Demo</body></html>'
+  const code = demo.padEnd(MAX_SOURCE)
+  assert.deepEqual(inspectHtmlPreview(code), { language: 'html-preview', title: 'A & B', code })
+  rejected(demo)
+  rejected(demo, 'svg')
+  for (const bad of [' ', '<p>fragment</p>', '<html></html>', '<html><body><!--empty--></body></html>',
+    demo.slice(0, -7), '<html><body><script>const x = "</html>"', demo + '```']) {
+    const result = inspectHtmlPreview(bad)
+    assert.ok(result instanceof VisualError && result.issue === 'syntax')
+  }
+  const oversized = inspectHtmlPreview(code.replace('Demo', '演示'))
+  assert.ok(oversized instanceof VisualError && oversized.issue === 'size' && oversized.hint.includes('Artifact'))
 })
 
 test('parser rebuilds text, attributes, responsive layout and SVG paints without interpreting entities as markup', () => {

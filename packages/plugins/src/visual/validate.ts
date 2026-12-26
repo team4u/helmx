@@ -1,6 +1,7 @@
 import { functions, presentation, properties, units } from './css.js'
 import type { LayoutWarning } from './layout.js'
-import { limits, VisualError } from './policy.js'
+import { inspectHtmlPreview } from './html-preview.js'
+import { limits, VisualError, type PresentationSource } from './policy.js'
 import { referenceRules, svgTags } from './references.js'
 import { common, geometry, htmlAttrs, htmlTags, inspectCard, resourceAttrs, svgAttrs, type CardSource } from './sanitize.js'
 
@@ -36,13 +37,20 @@ export function visualReference() {
   ].join('\n')
 }
 
+function errorIssue({ code, message, line, column, hint }: VisualError): VisualIssue {
+  return { code, message, severity: 'error', line, column, suggestion: hint }
+}
+
+export function validatePresentation({ language, code }: PresentationSource) {
+  if (language !== 'html-preview') return validateVisual({ language, code })
+  const card = inspectHtmlPreview(code)
+  return card instanceof VisualError ? { ok: false, issues: [errorIssue(card)] } : { ok: true, issues: [] }
+}
+
 /** Share the rendering decision without returning executable markup or echoing the source. */
 export function validateVisual(source: CardSource) {
   const { card, stats, layout } = inspectCard(source)
   const issues: VisualIssue[] = [...layout.warnings]
-  if (card instanceof VisualError) {
-    const { code, message, line, column, hint } = card
-    issues.push({ code, message, severity: 'error', line, column, suggestion: hint })
-  }
+  if (card instanceof VisualError) issues.push(errorIssue(card))
   return { ok: !issues.some(issue => issue.severity === 'error'), issues, stats, limits: { ...limits }, capabilities: capabilities() }
 }

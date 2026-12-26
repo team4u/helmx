@@ -76,7 +76,9 @@ function requireEntryId(entryId: number): number {
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
+  // If the browser opens the URL despite the download attribute, keep active documents off the host origin.
+  const active = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml)(?:\s*;|$)/i.test(blob.type)
+  const url = URL.createObjectURL(active ? blob.slice(0, blob.size, 'application/octet-stream') : blob)
   try {
     const a = document.createElement('a')
     a.href = url
@@ -177,12 +179,13 @@ export const conversationsApi = {
   async fetchWorkspaceFile(
     conversationId: number,
     path: string,
-    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal },
+    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal; expectedResolvedPath?: string },
   ): Promise<WorkspaceFileFetchResult> {
     const inline = opts?.inline !== false
+    const guard = opts?.expectedResolvedPath === undefined ? '' : `&expectedResolvedPath=${encodeURIComponent(opts.expectedResolvedPath)}`
     const res = await coreRpc.requestRaw(
       'GET',
-      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${guard}`,
       omitUndefined({ headers: opts?.scope === 'node' ? { 'X-Helmx-File-Scope': 'node' } : undefined, signal: opts?.signal }),
     )
     const insideRaw = res.headers.get('x-helmx-inside-cwd')
