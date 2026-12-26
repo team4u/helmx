@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
@@ -19,13 +19,7 @@ export interface UseUnreadSyncOptions {
   activeModal: ActiveModal
 }
 
-export interface UseUnreadSyncResult {
-  unreadClearInFlight: MutableRefObject<Set<number>>
-  unreadClearedSeq: MutableRefObject<Map<number, number>>
-  visibleConversationIds: () => number[]
-  clearVisibleConversationUnread: (id: number, candidate?: ConversationSummary) => void
-  resetUnreadSync: () => void
-}
+export type UseUnreadSyncResult = ReturnType<typeof useUnreadSync>
 
 export function useUnreadSync({
   store,
@@ -34,7 +28,7 @@ export function useUnreadSync({
   rightOpen,
   rightStage,
   activeModal,
-}: UseUnreadSyncOptions): UseUnreadSyncResult {
+}: UseUnreadSyncOptions) {
   const paneIds = useHelmxSelector((s) => s.visiblePaneConversationIds)
   const readingTarget = useHelmxSelector((s) => s.readingPaneTarget)
   const unreadClearInFlight = useRef(new Set<number>())

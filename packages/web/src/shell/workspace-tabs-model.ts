@@ -23,7 +23,7 @@ import {
   type TabStripItem,
   type TabStripState,
 } from '@helmx/ui'
-import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import {
   activateRightStageTab,
@@ -43,7 +43,7 @@ import { agentSlot, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
-  CENTER_TARGETS,
+  CENTER_META, CENTER_TARGETS,
   isPrototypeParamKey,
   isSameResolvedTarget,
   parseScreenTargetQuery,
@@ -81,13 +81,6 @@ type ScreenEntries = ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 type SidebarEntries = ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
 
 const VALID_SETTINGS_CENTERS: ReadonlySet<string> = new Set<string>(CENTER_TARGETS)
-const CENTER_TAB_META: Record<CenterTargetKind, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
-  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
-  models: { icon: 'key', labelKey: 'shell.center.models' },
-  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
-  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
-  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
-}
 const DEFAULT_ASSISTANT_LABEL: LocalizedText = { en: 'Personal Assistant', 'zh-CN': '个人助理' }
 const EMPTY_STRIP: TabStripState = { tabs: [], activeKey: '', mru: [] }
 const STATIC_GROUP_RANK: Record<string, number> = { conversations: 0, views: 2, settings: 3 }
@@ -604,7 +597,7 @@ export function buildWorkspaceTabItem(
     }
   }
   if (key.startsWith('settings:')) {
-    const meta = CENTER_TAB_META[key.slice(9) as CenterTargetKind]
+    const meta = CENTER_META[key.slice(9) as CenterTargetKind]
     const label = catalog.t(meta?.labelKey ?? 'shell.center.profiles')
     return { key, label, icon: meta?.icon ?? 'settings', title: label }
   }

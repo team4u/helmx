@@ -27,14 +27,9 @@ export interface UseCollapsibleGroupsOptions {
   tier?: UiStateTier
 }
 
-export interface UseCollapsibleGroupsResult {
-  activeCollapsedKeys: ReadonlySet<string>
-  toggleGroupCollapsed: (groupKey: string) => void
-  searchActive: boolean
-  normalizedQuery: string
-}
+export type UseCollapsibleGroupsResult = ReturnType<typeof useCollapsibleGroups>
 
-export function useCollapsibleGroups(query: string, options?: UseCollapsibleGroupsOptions): UseCollapsibleGroupsResult {
+export function useCollapsibleGroups(query: string, options?: UseCollapsibleGroupsOptions) {
   const persistKey = options?.persistKey
   const shouldPersist = Boolean(persistKey)
   const [localKeys, setLocalKeys] = useState<string[]>(EMPTY_ARR)

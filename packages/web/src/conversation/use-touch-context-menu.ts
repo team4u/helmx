@@ -36,17 +36,9 @@ export interface TouchContextMenuOptions {
   onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void
 }
 
-export interface TouchContextMenuBinding {
-  pointerProps: {
-    onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
-    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
-    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void
-    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void
-  }
-  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void
-}
+export type TouchContextMenuBinding = ReturnType<typeof useTouchContextMenu>
 
-export function useTouchContextMenu({ enabled, isMenuOpen, onContextMenu }: TouchContextMenuOptions): TouchContextMenuBinding {
+export function useTouchContextMenu({ enabled, isMenuOpen, onContextMenu }: TouchContextMenuOptions) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const startRef = useRef<{ pointerId: number; x: number; y: number; target: Element } | null>(null)
   const claimRef = useRef<ClaimedTouch | null>(null)

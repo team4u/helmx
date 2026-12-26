@@ -18,17 +18,7 @@ export const OMNIBOX_DOMAIN_MODULES: ReadonlyArray<OmniboxDomainModule> = [
   skillsOmniboxModule, nodesOmniboxModule, pluginsOmniboxModule, shellOmniboxModule,
 ]
 
-export interface CollectedOmniboxDomainCatalog {
-  activeSurfaceSpec: OmniboxActiveSurfaceSpec
-  openTabItems: OmniboxItem[]
-  closedTabItems: OmniboxItem[]
-  tabGroups: OmniboxTabGroupBucket[]
-  contextItems: OmniboxItem[]
-  recentConversationItems: OmniboxItem[]
-  pageItems: OmniboxItem[]
-  commandItems: OmniboxItem[]
-  conversationItems: OmniboxItem[]
-}
+export type CollectedOmniboxDomainCatalog = ReturnType<typeof collectOmniboxDomainCatalog>
 
 export function isDirectWorkspaceTabItem(item: OmniboxItem): boolean {
   if (item.intent.type !== 'navigate') return false
@@ -89,7 +79,7 @@ function annotateOpenWorkspaceTabBadge(
 export function collectOmniboxDomainCatalog(
   ctx: OmniboxDomainBuildContext,
   modules: ReadonlyArray<OmniboxDomainModule> = OMNIBOX_DOMAIN_MODULES,
-): CollectedOmniboxDomainCatalog {
+) {
   const openTabItems: OmniboxItem[] = []
   const closedTabItems: OmniboxItem[] = []
   const tabGroups: OmniboxTabGroupBucket[] = []

@@ -123,7 +123,14 @@ export function groupUiContributions(contributions: PluginUiContribution[]): Gro
   return grouped
 }
 
-export const CENTER_TARGETS = ['profiles', 'models', 'skills', 'nodes', 'plugins'] as const
+export const CENTER_META = {
+  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
+  models: { icon: 'key', labelKey: 'shell.center.models' },
+  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
+  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
+  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
+} as const
+export const CENTER_TARGETS = Object.keys(CENTER_META) as readonly (keyof typeof CENTER_META)[]
 
 export function resolveTargetString(rawTarget: string, conversations: ReadonlyArray<ConversationSummary>): ResolvedTarget | null {
   const target = rawTarget.trim()

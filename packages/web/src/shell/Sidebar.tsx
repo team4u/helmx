@@ -46,7 +46,7 @@ import {
   useStoreActions,
   useUiPreferences,
 } from '../lib/store-context.js'
-import { CENTER_TARGETS, isSameResolvedTarget, resolveTargetString, spaceForTarget, type ResolvedTarget, type SidebarSpace } from '../lib/types.js'
+import { CENTER_META, CENTER_TARGETS, isSameResolvedTarget, resolveTargetString, spaceForTarget, type ResolvedTarget, type SidebarSpace } from '../lib/types.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries, type CanonicalSidebarScreenEntry } from './rail-views-preference.js'
@@ -85,14 +85,6 @@ import {
 import { useGlobalAttention, useViewsSpaceAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
-
-const CENTER_META = {
-  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
-  models: { icon: 'key', labelKey: 'shell.center.models' },
-  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
-  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
-  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
-} as const
 
 const SPACE_META = {
   conversations: { icon: 'message-square', labelKey: 'shell.space.conversations', headerKey: 'shell.sidebar.spaceHeaderConversations' },

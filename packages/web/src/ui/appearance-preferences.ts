@@ -51,15 +51,9 @@ export function applyDocumentAppearance(
   doc.documentElement.dataset.fontSize = prefs.fontSize
 }
 
-export interface UseAppearancePreferencesResult {
-  readonly preferences: AppearancePreferences
-  readonly isDefault: boolean
-  readonly setDensity: (density: UiDensity) => void
-  readonly setFontSize: (fontSize: ReadingFontSize) => void
-  readonly resetAppearance: () => void
-}
+export type UseAppearancePreferencesResult = Readonly<ReturnType<typeof useAppearancePreferences>>
 
-export function useAppearancePreferences(): UseAppearancePreferencesResult {
+export function useAppearancePreferences() {
   const [preferences, setPreferences, clearPreferences] = usePersistedState<AppearancePreferences>(
     APPEARANCE_STATE_KEY, DEFAULT_APPEARANCE_PREFERENCES,
     { owner: APPEARANCE_STATE_OWNER, tier: 'local', parse: parseAppearancePreferences },
@@ -80,16 +74,9 @@ export function useAppearancePreferences(): UseAppearancePreferencesResult {
   return { preferences, isDefault: isDefaultAppearancePreferences(preferences), setDensity, setFontSize, resetAppearance }
 }
 
-export interface OptionalHostPreferences {
-  readonly themePreference: ThemePreference
-  readonly setThemePreference: (pref: ThemePreference) => void
-  readonly localePreference: LocalePreference
-  readonly setLocalePreference: (pref: LocalePreference) => void
-  readonly quietNotifyEnabled: boolean
-  readonly setQuietNotify: (on: boolean) => Promise<void>
-}
+export type OptionalHostPreferences = Readonly<NonNullable<ReturnType<typeof useOptionalHostPreferences>>>
 
-export function useOptionalHostPreferences(): OptionalHostPreferences | null {
+export function useOptionalHostPreferences() {
   const prefs = useOptionalThemePreferencesState()
   const actions = useOptionalStoreActions()
   if (prefs === undefined || actions === null) return null
