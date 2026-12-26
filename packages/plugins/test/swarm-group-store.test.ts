@@ -100,10 +100,13 @@ test('deletion releases protection only after archival commits and retains histo
   const dir = useTempDir(t, 'swarm-delete-')
   const group = makeGroup({ members: [makeMember(), makeMember({ name: 'old', conversationId: 12, lifecycle: 'archived' })] })
   writeGroupFixture(dir, group)
-  const live = new Set([1, 11, 12]), releases: number[] = []
+  const live = new Set([1, 11, 12]), releases: string[] = []
   const { runtime } = makeMockCollabRuntime(t, dir, {
     readConv: id => live.has(id) ? makeMockConvSummary(id, dir) : undefined,
-    host: { manageConversation: () => () => releases.push(readStoredGroup(dir, group.id).headSeq) },
+    host: {
+      manageConversation: () => () => releases.push(`conversation:${readStoredGroup(dir, group.id).headSeq}`),
+      invokeAction: async (_plugin: string, action: string) => { releases.push(`${action}:${readStoredGroup(dir, group.id).headSeq}`) },
+    },
   })
   await runtime.loadAllFromDisk()
   live.delete(1)
@@ -114,7 +117,7 @@ test('deletion releases protection only after archival commits and retains histo
   withSwarmDb(dir, db => db.exec('DROP TRIGGER fail_archive'))
   assert.deepEqual(releases, [])
   await runtime.onConversationDeleted(11)
-  assert.deepEqual(releases, [1])
+  assert.deepEqual(releases, ['conversation:1', 'release_worktree_hold:1'])
   assert.equal(runtime.getGroup(group.id)?.archivedMemberCount, 2)
   live.delete(12)
   await Promise.all([runtime.onConversationDeleted(12), runtime.onConversationDeleted(12)])
