@@ -60,12 +60,6 @@
   flex-shrink: 0;
 }
 
-@container (max-width: 450px) {
-  .helmx-timeline-row[data-stacked] .helmx-timeline-row-secondary:has(> .wf-trace-id) {
-    display: none;
-  }
-}
-
 .wf-node-worktree {
   display: inline-flex;
   align-items: center;

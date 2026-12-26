@@ -31,7 +31,7 @@ export interface SwitchModelRunPorts {
   restartActiveSubagent(runId: string, options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult>
 }
 
-export const switchModelPresentationMetaSchema = s.object({
+const switchModelFields = s.object({
   runId: s.string(),
   nodeId: s.string(),
   conversationId: s.number(),
@@ -50,7 +50,10 @@ export const SWITCH_MODEL_INPUT_SCHEMA = s.object({
   prompt: s.optional(s.string({ minLength: 1, description: 'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)' })),
 })
 
-export const SWITCH_MODEL_OUTPUT_SCHEMA = s.extend(switchModelPresentationMetaSchema, { switched: s.literal(true) })
+export const SWITCH_MODEL_OUTPUT_SCHEMA = s.extend(switchModelFields, { switched: s.literal(true) })
+export const switchModelPresentationMetaSchema = s.extend(switchModelFields, {
+  summary: s.object({ en: s.string({ minLength: 1, maxLength: 64 }), 'zh-CN': s.string({ minLength: 1, maxLength: 64 }) }),
+})
 
 export interface SwitchModelActionInput extends Infer<typeof SWITCH_MODEL_INPUT_SCHEMA> {}
 export interface SwitchModelActionOutput extends Infer<typeof SWITCH_MODEL_OUTPUT_SCHEMA> {}

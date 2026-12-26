@@ -38,7 +38,7 @@ import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotificatio
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
-import type { ActiveRun, DslWorkflowRunHeader, WorkflowServiceHost } from './types.js'
+import type { ActiveRun, BackgroundReportInfo, DslWorkflowRunHeader, WorkflowServiceHost } from './types.js'
 
 export type { WorkflowServiceHost } from './types.js'
 
@@ -304,7 +304,7 @@ export function createWorkflowEngineHost(deps: {
   projection: RunsProjection
   deliverBackgroundReport: (
     run: WorkflowRunSummary,
-    info: { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo },
+    info: BackgroundReportInfo,
   ) => Promise<void>
 }): WorkflowServiceHost {
   const { host, projection } = deps

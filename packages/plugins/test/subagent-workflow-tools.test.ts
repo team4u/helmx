@@ -711,6 +711,15 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
       childHold.resolve()
       await waitFor(async () => (await kernel.conversations.getLastAssistantText(1)) === '已收到后台汇总并继续处理', { timeoutMs: 10_000, intervalMs: 20 })
       await kernel.conversations.waitForIdle(1)
+
+      const switched = await runTurn(kernel, faux, [
+        fauxToolMsg('workflow_switch_model', { runId: bgSubRunId, model: 'faux/faux-1' }), fauxAssistantMessage('已切换'),
+      ], '更新下轮模型')
+      const meta = toolResultDetails(switched, 'workflow_switch_model')
+      assert.equal(meta['appliedMode'], 'idle')
+      assert.equal(meta['model'], 'faux/faux-1')
+      assert.deepEqual(meta['summary'], { en: `#${meta['conversationId']} · Next turn`, 'zh-CN': `#${meta['conversationId']} · 下轮生效` })
+      assert.doesNotMatch(toolResultText(switched, 'workflow_switch_model'), /Next turn|下轮生效/)
     } finally {
       childHold.resolve()
       wfHold.resolve()

@@ -16,6 +16,14 @@ import type {
 import type { WorkflowRunSummary } from '../../contracts.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
+export interface BackgroundReportInfo {
+  parentConversationId: number
+  agentType?: string
+  execution?: AgentExecutionInfo
+  settledModel?: { model: string; thinkingLevel?: string }
+  nodeCount?: number
+}
+
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
 export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation'> {
   abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }): Promise<void>
@@ -50,7 +58,7 @@ export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | '
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
   onBackgroundAgentSettled?(
     summary: WorkflowRunSummary,
-    info: { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo },
+    info: BackgroundReportInfo,
   ): Promise<void> | void
   runGate?(
     command: string,
@@ -93,6 +101,7 @@ export interface SubagentRunHeader extends RunHeaderBase {
   conversationId: number
   agentType?: string
   execution?: AgentExecutionInfo
+  settledModel?: BackgroundReportInfo['settledModel']
   modelSpec?: Pick<PersistedSubagentSpec, 'model' | 'effort'>
 }
 
@@ -101,6 +110,7 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId'
 > {
   kind: 'workflow'
+  settledNodeCount?: number
   journalPath: string
   scriptPath?: string
 }

@@ -91,14 +91,15 @@ export const COPY = {
   reportKvName: L('Task', '任务'),
   reportKvDeliveredAt: L('Delivered', '送达时间'),
   reportKvKind: L('Type', '类型'),
+  reportCopy: L('Copy original', '复制原文'),
   reportResultSection: L('Result', '返回结果'),
   reportNoResult: L('No result payload.', '无返回内容。'),
   reportOtherTasks: L('Other running tasks', '其余运行中任务'),
-  steerCardTitle: L('Parent Steer', '父会话插话引导'),
+  steerCardTitle: L('Guidance', '纠偏'),
   steerInvalidTitle: L('Invalid Parent Steer', '无效父会话插话'),
   steerInvalidPreview: L('Unrecognized steer payload', '无法解析插话载荷'),
   steerInvalidCallout: L('The steer metadata is incomplete or corrupted. Raw message content is shown below.', '父会话插话元数据缺失或损坏，以下保留原始消息内容。'),
-  steerKvParent: L('From session', '来源会话'),
+  steerCopy: L('Copy guidance', '复制纠偏内容'),
   steerKvDeliveredAt: L('Sent', '发送时间'),
   steerGuidanceSection: L('Guidance', '纠偏内容'),
   workbenchTitle: L('Workflows & Subagents', '工作流与子代理'),
@@ -294,6 +295,9 @@ export const toolNodeProgressLabel = (done: number, total: number, l: HelmxLocal
   loc(l, `${done}/${total} completed`, `${done}/${total} 已完成`)
 
 export const traceOpenChildLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open subagent conversation #${id}`, `打开子会话 #${id}`)
+export const reportNodeCount = (count: number, l: HelmxLocale = D) => loc(l, `${count} ${count === 1 ? 'node' : 'nodes'}`, `${count} 个节点`)
+export const steerSource = (id: number, l: HelmxLocale = D) => loc(l, `From #${id}`, `来自 #${id}`)
+export const traceOpenSourceLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open source conversation #${id}`, `打开来源会话 #${id}`)
 export const traceOpenParentLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open parent conversation #${id}`, `打开父会话 #${id}`)
 export const traceOpenWorkbenchRunLabel = (runId: string, l: HelmxLocale = D) => loc(l, `Inspect ${runId} in Tasks`, `在任务面板查看 ${runId}`)
 export const reportToggleLabel = (title: string, open: boolean, l: HelmxLocale = D) => (open ? loc(l, `Collapse ${title}`, `收起 ${title}`) : loc(l, `Expand ${title}`, `展开 ${title}`))

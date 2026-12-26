@@ -17,7 +17,7 @@ interface ToolDetailNavigationProps {
   onClose: () => void
 }
 
-function ToolDetailNavigation({ childId, runId, useTasks, onClose }: ToolDetailNavigationProps): ReactNode {
+export function ToolDetailNavigation({ childId, runId, useTasks, onClose }: ToolDetailNavigationProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   return (
     <>

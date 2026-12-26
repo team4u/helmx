@@ -511,6 +511,8 @@ export class RunCoordinatorCore {
       const hostClosing = this.isHostClosing()
       const outcome = settle(hostClosing)
       suspending = outcome.kind === 'suspended'
+      // Compact checkpoints can retain only a prefix of the graph.
+      if (!suspending && header.kind === 'workflow' && header.notifyParentOnSettle) header.settledNodeCount = run.progress.nodeCount
       this.applyOutcome(header, detail, outcome)
       if (!suspending && hostClosing && header.status !== 'completed' && run.childConversations.size > 0) {
         header.phase = 'cleanup_pending'
@@ -613,6 +615,8 @@ export class RunCoordinatorCore {
     await onBackgroundAgentSettled(getSummary(), compactObj({
       parentConversationId: conversationId,
       agentType: subagent?.agentType,
+      settledModel: subagent?.settledModel,
+      nodeCount: header.kind === 'workflow' ? header.settledNodeCount : undefined,
       execution: subagent !== undefined ? subagentExecutionOf(subagent, detail) : undefined,
     }))
     repo.confirmParentNotification(header.id, getSettledHeader)

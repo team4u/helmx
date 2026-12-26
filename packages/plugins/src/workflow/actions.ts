@@ -376,7 +376,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
     presentationMetaSchema: switchModelPresentationMetaSchema,
     projectPresentationMeta: (_i, r) => {
-      return compactObj({ runId: r.runId, nodeId: r.nodeId, conversationId: r.conversationId, model: r.model, appliedMode: r.appliedMode, effort: r.effort, attempt: r.attempt })
+      const { runId, nodeId, conversationId, model, appliedMode, effort, attempt } = r
+      const [en, zh] = { live: ['Live switch', '热切换'], restarted: ['Restarted', '原地重启'], idle: ['Next turn', '下轮生效'] }[appliedMode]
+      const summary = { en: `#${conversationId} · ${en}`, 'zh-CN': `#${conversationId} · ${zh}` }
+      return compactObj({ runId, nodeId, conversationId, model, appliedMode, effort, attempt, summary })
     },
     async handler(input, context) {
       return switchWorkflowModel(

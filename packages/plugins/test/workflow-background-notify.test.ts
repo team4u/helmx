@@ -44,13 +44,38 @@ describe('后台 workflow run 通知与恢复', () => {
       assert.equal(host.settledCalls.length, Number(delivered))
       assert.equal(typeof readHeader(kv, id).notifiedAt, delivered ? 'number' : 'undefined')
       if (!delivered) return
-      const { summary, parentConversationId, agentType, execution } = host.settledCalls[0]!
+      const { summary, parentConversationId, agentType, execution, nodeCount } = host.settledCalls[0]!
+      assert.equal(nodeCount, 1)
       assert.deepEqual([summary.id, summary.kind, summary.status, parentConversationId, agentType, execution],
         [id, 'workflow', 'completed', 1, undefined, undefined])
     }
     checkDelivery(notify && !fail)
     await service.close()
     await checkOnRestart({ dataDir, host, kv }, () => checkDelivery(notify), fail ? 2 : 1)
+  })
+
+  it('补发时沿用结算模型，忽略后续空闲切模和子会话的新配置', async (t) => {
+    const dataDir = createTempDir(t, 'wf-bgnotify-model-')
+    const kv = createMemoryKvStore<RunHeader>()
+    const host = makeHost(1)
+    const lookup = host.getConversation
+    let model = 'test/settled'
+    host.getConversation = id => ({ ...lookup(id), model, thinkingLevel: 'high' })
+    host.spawnAgent = async request => {
+      request.onResolved?.({ conversationId: 2 })
+      return 'done'
+    }
+    const service = new WorkflowService({ dataDir, host, kv })
+    try {
+      const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'task', model: 'tier/requested' })
+      await service.wait(run.id)
+      assert.equal(host.settledCalls.length, 0)
+      model = 'test/next'
+      await service.syncNodeModel(run.id, 'subagent-0', { model })
+    } finally { await service.close() }
+    await checkOnRestart({ dataDir, host, kv }, () => {
+      assert.deepEqual(host.settledCalls.map(call => call.settledModel), [{ model: 'test/settled', thinkingLevel: 'high' }])
+    })
   })
 
   it('父通知只确认已保存的检查点，inspect 保留完整节点形状', async (t) => {
@@ -222,14 +247,21 @@ it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 ste
   for (const kind of kinds) {
     for (const status of statuses) {
       const runId = `wf_matrix_${kind}_${status}`
+      const subagent = kind === 'subagent'
+      const nodes = Array.from({ length: subagent ? 1 : 2 }, (_, i) => ({
+        id: `n${i}`, kind: 'agent', status: 'done' as const, model: 'tier/requested', prompt: 'private prompt', output: 'private result', durationMs: 700,
+      }))
       await reporter.deliver({
-        id: runId, name: 'matrix', conversationId: 1, kind, status, createdAt: 1, updatedAt: 2,
+        id: runId, name: 'matrix', conversationId: 1, kind, status, createdAt: 1, settledAt: 1001, updatedAt: 9999, nodes,
         ...(status === 'completed' ? { result: { done: true } } : { error: status === 'failed' ? 'boom' : 'aborted by operator' }),
-      }, { parentConversationId: 1, ...(kind === 'subagent' ? { agentType: 'worker' } : {}) })
+      }, { parentConversationId: 1, ...(subagent ? { agentType: 'worker', settledModel: { model: 'openai/gpt-5', thinkingLevel: 'high' } } : {}) })
       const call = submits.at(-1)!
       const report = JSON.parse(call.text.slice(call.text.indexOf('\n') + 1)) as { runId: string; name: string; status: string }
       assert.deepEqual({ runId: report.runId, name: report.name, status: report.status }, { runId, name: 'matrix', status })
-      assert.deepEqual(call.opts.meta['report'], report)
+      assert.deepEqual(call.opts.meta['report'], {
+        ...report, ...(subagent ? { durationMs: 700, model: 'openai/gpt-5', thinkingLevel: 'high' } : { durationMs: 1000, nodeCount: 2 }),
+      })
+      assert.doesNotMatch(call.text, /model|thinkingLevel|durationMs|nodeCount|private|tier\//)
       assert.equal(call.conversationId, 1)
       assert.equal('origin' in call.opts, false)
       assert.equal(call.opts.whenBusy, 'steer')
@@ -240,6 +272,16 @@ it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 ste
     }
   }
   assert.equal(submits.length, 6)
+
+  const execution = { nodeId: 'remote', executionId: 'ext-1' }
+  await reporter.deliver({
+    id: 'wf_ext', name: 'external', kind: 'subagent', status: 'completed', createdAt: 1, updatedAt: 100,
+    nodes: [{ id: 'n', kind: 'agent', status: 'done', ...execution, agentType: 'acp:worker', model: 'tier/requested', prompt: 'private prompt' }],
+  }, { parentConversationId: 1, execution })
+  assert.deepEqual(submits.at(-1)!.opts.meta['report'], {
+    runId: 'wf_ext', name: 'external', status: 'completed', otherRunningTasks: [], execution, agentType: 'acp:worker',
+  })
+  assert.doesNotMatch(submits.at(-1)!.text, /acp:worker|tier\/requested|private prompt/)
 
   for (const [idx, c] of [
     { parent: { id: 1, status: 'working', runtimeModelOverride: true }, expected: 'followUp' },

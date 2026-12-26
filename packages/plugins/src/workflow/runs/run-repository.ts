@@ -338,6 +338,12 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (!isFiniteNum(r['updatedAt'])) fail('updatedAt invalid')
   if (!validSnapshot(r)) fail('invalid progress snapshot coordinates')
   if (r['settledAt'] !== undefined && (!isFiniteNum(r['settledAt']) || (r['settledAt'] as number) < 0)) fail('settledAt invalid')
+  if (r['settledNodeCount'] !== undefined && (!Number.isSafeInteger(r['settledNodeCount']) || (r['settledNodeCount'] as number) < 0)) fail('settledNodeCount invalid')
+  const settled = r['settledModel']
+  if (settled !== undefined) {
+    if (!isPlainObject(settled) || typeof settled['model'] !== 'string' || !settled['model'].trim() || settled['model'].length > 200) fail('settledModel invalid')
+    else if (settled['thinkingLevel'] !== undefined && (typeof settled['thinkingLevel'] !== 'string' || settled['thinkingLevel'].length > 32)) fail('settledModel.thinkingLevel invalid')
+  }
   if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') fail('errorCode invalid')
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
   if (r['nonResumableCode'] !== undefined && !isWorkflowNonResumableCode(r['nonResumableCode'])) fail('nonResumableCode invalid')
