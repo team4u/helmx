@@ -379,6 +379,9 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
     const res = await (route.handler(new Request(`http://hub/api/plugins/${encodeURIComponent(TRIGGERS_PLUGIN_ID)}/routes/webhook/${suffix}`, { method: 'POST', headers: clean, body: 'probe' })) as Promise<Response>)
     return { status: res.status, body: await res.json() }
   }
+  // Crossing a second changes a +301s rejection into a valid +300s request.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => { vi.useRealTimers() })
   const nowTs = String(Math.floor(Date.now() / 1000))
   const wrongSig = `sha256=${'0'.repeat(64)}`
   const base401 = await sendRaw('known')
@@ -390,7 +393,10 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
     ['x-helmx-timestamp', [undefined, '', 'not-a-num', '-1', '01234', String(Number(nowTs) - 301), String(Number(nowTs) + 301)]],
     ['x-helmx-delivery-id', [undefined, '', 'has space', 'bad/slash', 'x'.repeat(129)]],
   ] as const) {
-    for (const value of invalid) assert.deepEqual(await sendRaw('known', { ...headers, [field]: value }), base401, `${field}=${value}`)
+    for (const value of invalid) {
+      assert.deepEqual(await sendRaw('known', { ...headers, [field]: value }), base401, `${field}=${value}`)
+      assert.equal(secretGets, 0, `${field}=${value}`)
+    }
   }
   assert.deepEqual(await probe('ghost-endpoint', 'd-g'), base401)
   assert.deepEqual(await probe('bad.id!', 'd-i'), base401)
@@ -405,7 +411,6 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
   const leaked = 'sk-<secret>&token'
   const relRed = h2.stash.addRedaction(leaked)
   let host2: PluginHost | undefined
-  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
   try {
     await wh(h2, 'webhook_create', { id: 'hook-a', secret, description: `desc ${leaked} ok` })
     await wh(h2, 'webhook_create', { id: 'hook-b', secret })
@@ -456,7 +461,6 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
     await host2.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook-a', secret, mode: 'dedicated', description: 'recreated' })
     await deliver(host2, 'hook-a', 'recreated', ts2, 7)
   } finally {
-    vi.useRealTimers()
     relRed()
     await host2?.dispose()
   }
