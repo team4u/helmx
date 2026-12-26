@@ -239,8 +239,8 @@ test('重试时复用正文和思考的序号，同一次重试的不同帧不�
   const content = [...partial, { type: 'text' as const, text: ' success' }]
   const retry = projectTimeline(prefix, { live: { conversationId: 1, updatedAt: 2, text: '', tools: [], generation: { taskId: 3, attempt: 2, message: { content } } } })
   const settled = buildSettledTimelinePrefix([...entries, assistantEntry(3, content)])
-  assert.deepEqual(settled.tail?.segments.map(s => s.key), ['text:0', 'failure:2:0', 'think:0', 'text:1', 'text:2'])
   const keys = (items: typeof retry) => items.flatMap(item => item.kind === 'assistant' ? item.segments.map(s => s.key) : [])
+  assert.deepEqual(keys(retry), ['text:0', 'failure:2:0', 'think:0', 'text:1'])
   assert.deepEqual(keys(retry), keys(projectTimeline(settled)))
   assert.ok(retry[0]?.kind === 'assistant' && retry[0].retryDurationMs === 12 && !retry[0].interrupted)
   assert.ok(snapshot[0]?.kind === 'assistant' && snapshot[0].interrupted)

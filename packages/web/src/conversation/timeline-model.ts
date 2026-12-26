@@ -70,7 +70,6 @@ export interface ThinkingTrace {
   key: string
   text: string
   active?: boolean
-  live?: 'generation' | 'flat'
   responseDurationMs?: number
 }
 export type FoldableStep = { kind: 'thinking'; thinking: ThinkingTrace } | { kind: 'tool'; tool: ToolTrace }
@@ -581,9 +580,12 @@ export function unionDurationMs(intervals: ReadonlyArray<readonly [number, numbe
 // ============================================================================
 // Stable record identity
 // ============================================================================
+type RawThinking = { kind: 'thinking'; text: string; live?: 'generation' | 'flat'; responseDurationMs?: number }
 type RawSegment = (
-  | Extract<AssistantSegment, { kind: 'text' | 'tool' | 'failure' }>
-  | ({ kind: 'thinking' } & ThinkingTrace)
+  | RawThinking
+  | { kind: 'text'; text: string; interim?: true }
+  | { kind: 'tool'; tool: ToolTrace }
+  | TurnFailureSegment
 ) & { failedAttempt?: true }
 
 // History IDs differ from live frame IDs. Text and thinking retain their ordinal within the turn.
@@ -593,9 +595,10 @@ function normalizeSegments(raw: readonly RawSegment[], live: boolean): Assistant
   for (const segment of raw) {
     if (segment.kind === 'thinking') {
       const key = `think:${thinkingIndex++}`
-      const thinking: ThinkingTrace = { key, text: segment.text, active: live && segment.live === 'generation' }
+      // Flat snapshots have no content cursor. Only the last thought can still be active.
+      const active = live && (segment.live === 'generation' || (segment.live === 'flat' && segment === raw.at(-1) && !out.some(isPendingTool)))
+      const thinking: ThinkingTrace = { key, text: segment.text, active }
       if (segment.responseDurationMs !== undefined) thinking.responseDurationMs = segment.responseDurationMs
-      if (segment.live) thinking.live = segment.live
       out.push({ kind: 'thinking', key, thinking })
     } else if (segment.kind === 'tool') {
       const tool = segment.tool
@@ -608,9 +611,6 @@ function normalizeSegments(raw: readonly RawSegment[], live: boolean): Assistant
       else out.push({ kind: 'text', key: `text:${textIndex++}`, text: segment.text, ...(segment.interim ? { interim: true } : {}) })
     }
   }
-  // Flat snapshots lack a content cursor. Only a trailing thought with no pending tool is live.
-  const tail = out.at(-1)
-  if (live && tail?.kind === 'thinking' && tail.thinking.live === 'flat') tail.thinking.active = !out.some(isPendingTool)
   return out
 }
 
@@ -618,14 +618,12 @@ function normalizeSegments(raw: readonly RawSegment[], live: boolean): Assistant
 // Timeline Normalization (Prefix / Tail / Steered Anchors)
 // ============================================================================
 interface FailedAttemptTiming { readonly durationMs?: number }
-type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly key: string; readonly item: SteeredTimelineItem }
+type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly item: SteeredTimelineItem }
 interface TurnAcc {
   entryIds: number[]
   segments: TurnRawItem[]
   toolsByCallId: Map<string, ToolTrace[]>
   lookupToolView?: ToolViewLookup
-  textCount: number
-  thinkingCount: number
   frame?: { index?: TailIndex; matched: Set<string> }
   // Unknown entries suppress the label but keep the first model as the split boundary.
   model?: { reference?: AssistantModelIdentity; display?: AssistantModelIdentity }
@@ -641,7 +639,7 @@ interface TurnAcc {
 }
 
 const newTurn = (lookupToolView?: ToolViewLookup): TurnAcc => ({
-  lookupToolView, textCount: 0, thinkingCount: 0,
+  lookupToolView,
   entryIds: [],
   segments: [],
   toolsByCallId: new Map(),
@@ -725,7 +723,7 @@ function claimTool(acc: TurnAcc, update: ToolUpdate): ToolTrace | undefined {
     if (update.inputEntryId !== undefined) tool.inputEntryId = update.inputEntryId
     if (update.inputTruncated) tool.inputTruncated = true
     calls?.push(tool)
-    acc.segments.push({ kind: 'tool', key, tool })
+    acc.segments.push({ kind: 'tool', tool })
     return tool
   }
   // A stale stream cannot reopen a completed row. Missing arguments may still arrive late.
@@ -734,7 +732,7 @@ function claimTool(acc: TurnAcc, update: ToolUpdate): ToolTrace | undefined {
   if (position === undefined) return previous
   const tool = { ...previous }
   calls[slot] = tool
-  acc.segments[position] = { kind: 'tool', key, tool }
+  acc.segments[position] = { kind: 'tool', tool }
   return tool
 }
 
@@ -857,12 +855,7 @@ function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): vo
 function pruneFailedAttemptSegments(acc: TurnAcc): void {
   if (acc.pendingFailedAttempt) {
     supersedeFailed(acc)
-    acc.segments = acc.segments.filter(segment => {
-      if (segment.kind === 'steered-input' || !segment.failedAttempt) return true
-      if (segment.kind === 'text') acc.textCount--
-      if (segment.kind === 'thinking') acc.thinkingCount--
-      return false
-    })
+    acc.segments = acc.segments.filter(segment => segment.kind === 'steered-input' || !segment.failedAttempt)
   }
   if (!acc.hasNonFailedAssistant) acc.model = undefined
 }
@@ -928,20 +921,20 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
   const persisted = acc.frame?.index
   const steps = trace?.toolSteps ?? []
   const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers,
-    step => appendExternalToolStep(acc, step), item => acc.segments.push({ kind: 'steered-input', key: item.key, item })) : undefined
+    step => appendExternalToolStep(acc, step), item => acc.segments.push({ kind: 'steered-input', item })) : undefined
   const last = content.at(-1)
   const interim = entry
     ? source.stopReason === 'toolUse' || (isStringRecord(last) && (last.type === 'toolCall' || last.type === 'tool_use'))
     : content.some(part => isStringRecord(part) && part.type === 'toolCall')
   const addText = (text: string) => {
-    const segment: RawSegment = { kind: 'text', key: `text:${acc.textCount++}`, text }
+    const segment: RawSegment = { kind: 'text', text }
     if (failed) segment.failedAttempt = true
     if (interim) segment.interim = true
     acc.segments.push(segment)
   }
-  let firstThinking: ThinkingTrace | undefined
-  const addThinking = (text: string, active?: ThinkingTrace['live']) => {
-    const segment: RawSegment = { kind: 'thinking', key: `think:${acc.thinkingCount++}`, text }
+  let firstThinking: RawThinking | undefined
+  const addThinking = (text: string, active?: RawThinking['live']) => {
+    const segment: RawSegment = { kind: 'thinking', text }
     if (failed) segment.failedAttempt = true
     if (active) segment.live = active
     firstThinking ??= segment

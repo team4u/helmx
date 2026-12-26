@@ -70,6 +70,9 @@ describe('timeline-containment', () => {
       estimateContainmentBucket(card),
     ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'xs'])
 
+    const calls = Array.from({ length: 120 }, (_, i) => ({ kind: 'tool' as const, key: `call:${i}`, tool: tool(`call:${i}`) }))
+    assert.equal(estimateContainmentBucket(turn(9, '过程说明'.repeat(2000), calls)), 'sm')
+    assert.equal(estimateContainmentBucket(turn(10, '', [...calls, { kind: 'text', key: 'reply', text: '回答'.repeat(2000) }])), 'lg')
     assert.deepEqual((['xs', 'sm', 'md', 'lg'] as const).map(containmentClassName), ['tl-cv-xs', 'tl-cv-sm', 'tl-cv-md', 'tl-cv-lg'])
     assert.equal(resolveContainmentClass(turn(1, '正'), { releasedEntryIds: noRelease }, false), '')
     assert.match(resolveContainmentClass(turn(1, '正'), { releasedEntryIds: noRelease }, true), /^tl-cv-/)

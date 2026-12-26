@@ -187,7 +187,9 @@ export function ConversationTimeline({
     if (editingEntryId !== null && editingEntryId > 0) ids.add(String(editingEntryId))
     return ids
   }, [highlightedEntry, conversation.id, scroll.localHighlightEntryId, scroll.restoringEntryId, outlineScrollRequest, editingEntryId])
-  const cvExclusions = useMemo<ContainmentExclusions>(() => ({ releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine }), [releasedEntryIds, lastAssistantKey, scroll.charsPerLine])
+  const cvExclusions: ContainmentExclusions = {
+    releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine, presentationFor: view.presentationFor,
+  }
 
   const handleToggleForkContext = useCallback(() => {
     const scroller = scroll.scrollRef.current

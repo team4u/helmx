@@ -1,4 +1,5 @@
 /** Timeline render-containment & viewport reading-anchor pure-function layer (zero React/DOM deps). */
+import { presentAssistantTurn } from './tool-execution-model.js'
 import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
 
 export type ContainmentBucket = 'xs' | 'sm' | 'md' | 'lg'
@@ -16,6 +17,7 @@ const TURN_CHROME_PX = 48
 const ATTACHMENT_PX = 34
 
 export interface ContainmentEstimateOptions {
+  presentationFor?: typeof presentAssistantTurn
   containerWidthPx?: number
   charsPerLine?: number
 }
@@ -42,8 +44,10 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
     const attachmentHeight = fileCount * ATTACHMENT_PX + imageCount * (imageCount === 1 ? 240 : 140)
     return bucketByHeight(lines * LINE_HEIGHT_PX + attachmentHeight + HUMAN_CHROME_PX)
   }
-  let chars = 0, rows = 0
-  for (const seg of item.segments) {
+  // Offscreen history reserves one disclosure for the entire process, regardless of its length.
+  const { visibleBlocks, processBlocks } = (options?.presentationFor ?? presentAssistantTurn)(item)
+  let chars = 0, rows = processBlocks.length ? 1 : 0
+  for (const seg of visibleBlocks) {
     if (seg.kind === 'text') chars += seg.text.length
     else rows += 1
   }
@@ -54,11 +58,9 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
 export const timelineAnchorId = (item: TimelineItem): string =>
   item.kind === 'assistant' && item.turnKey ? item.key : String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
 
-export interface ContainmentExclusions {
+export interface ContainmentExclusions extends ContainmentEstimateOptions {
   releasedEntryIds: ReadonlySet<string>
   latestAssistantKey?: string
-  containerWidthPx?: number
-  charsPerLine?: number
 }
 
 export function matchesElementEntryId(el: HTMLElement, targetId: string): boolean {

@@ -19,11 +19,11 @@ const processEntry = ({ id, stopReason = 'stop', ...message }: {
   id: number; content: unknown[]; durationMs?: number; timestamp?: number; stopReason?: string; errorMessage?: string; provider?: string; model?: string
 }): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason, ...message }] })
 
-const resultEntry = (id: number, callId: string, { createdAt, content = 'ok', ...timing }: {
-  durationMs?: number; createdAt?: number; timestamp?: number; content?: unknown
+const resultEntry = (id: number, callId: string, { createdAt, toolName = 'bash', content = 'ok', ...timing }: {
+  durationMs?: number; createdAt?: number; timestamp?: number; toolName?: string; content?: unknown
 } = {}): ConversationEntry => ({
   id, kind: 'pi.tool-result', ...(createdAt !== undefined ? { createdAt } : {}),
-  model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content, isError: false, ...timing }],
+  model: [{ role: 'toolResult', toolCallId: callId, toolName, content, isError: false, ...timing }],
 })
 
 const bash = (id = 'c1', args: Record<string, unknown> = {}) => ({ type: 'toolCall', id, name: 'bash', arguments: args })
@@ -153,10 +153,11 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
   // toolView splits tool out, thinking retains attribution once
   const tvTurn = buildTimelineItems([
     processEntry({ id: 1, timestamp: t0, durationMs: 1500, content: [{ type: 'thinking', thinking: '派发' }, { type: 'toolCall', id: 'c1', name: 'special', arguments: {} }] }),
-    resultEntry(2, 'c1', { durationMs: 300 }),
+    resultEntry(2, 'c1', { toolName: 'special', durationMs: 300 }),
   ], { toolViews: [{ pluginId: 'builtin:test', spec: { id: 'special-view', toolNames: ['special'] } }] })[0] as AssistantTurn
-  const tvGroup = presentAssistantTurn(tvTurn)
-  assert.deepEqual([tvGroup.steps.length, (tvGroup.steps[0] as { thinking: { responseDurationMs?: number } }).thinking.responseDurationMs, tvTurn.segments.some((s) => s.kind === 'tool')], [1, 1500, true])
+  const { steps: tvSteps, visibleBlocks } = presentAssistantTurn(tvTurn)
+  assert.ok(tvSteps.length === 1 && tvSteps[0]?.kind === 'thinking' && tvSteps[0].thinking.responseDurationMs === 1500)
+  assert.ok(visibleBlocks.length === 1 && visibleBlocks[0]?.kind === 'tool' && visibleBlocks[0].tool.durationMs === 300)
 
   // Invalid / missing / negative durations
   for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY, undefined]) {

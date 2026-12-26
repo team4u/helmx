@@ -4,7 +4,7 @@ import { buildTimelineItems, type AssistantTurn } from '../../web/src/conversati
 import { withStack } from './helpers/acp-hub-stack.js'
 import { waitForConvIdle } from './helpers/acp-test-harness.js'
 
-test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read -> text] renders native StepGroup + TraceRow in buildTimelineItems', () =>
+test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read -> text] keeps source order in buildTimelineItems', () =>
   withStack('helmx-acp-t15-', async ({ kernel, save, getTurns }) => {
     await save({ id: 'interleaved', env: { FAKE_ACP_INTERLEAVED_TIMELINE: '1' } })
     const conv = await kernel.conversations.createConversation({ title: 'interleaved-timeline', model: 'acp/interleaved/fake-model-1' })
@@ -30,11 +30,11 @@ test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read 
     )
 
     const turn = buildTimelineItems(detail.entries, { externalTraces: { settled: getTurns(conv.id)!.turns } }).find((i): i is AssistantTurn => i.kind === 'assistant')!
-    assert.equal(turn.segments.length, 4)
-    const [s0, s1, s2, s3] = turn.segments as [typeof turn.segments[0], typeof turn.segments[0], typeof turn.segments[0], typeof turn.segments[0]]
-    assert.ok(s0.kind === 'step-group' && s0.steps.length === 2 && s0.steps[0]!.kind === 'thinking' && s0.steps[0]!.thinking.text === 'Checking git status...')
-    assert.ok(s0.kind === 'step-group' && s0.steps[1]!.kind === 'tool' && s0.steps[1]!.tool.toolName === 'bash' && s0.steps[1]!.tool.resultText === 'M src/app.ts\n')
-    assert.ok(s1.kind === 'text' && s1.text === 'Now reading the modified file.')
-    assert.ok(s2.kind === 'step-group' && s2.steps.length === 1 && s2.steps[0]!.kind === 'tool' && s2.steps[0]!.tool.toolName === 'read' && s2.steps[0]!.tool.resultText === 'export const app = 1\n')
-    assert.ok(s3.kind === 'text' && s3.text === 'All done.')
+    assert.deepEqual(turn.segments.map(s => s.kind), ['thinking', 'tool', 'text', 'tool', 'text'])
+    const [thought, command, note, read, answer] = turn.segments
+    assert.ok(thought?.kind === 'thinking' && thought.thinking.text === 'Checking git status...')
+    assert.ok(command?.kind === 'tool' && command.tool.toolName === 'bash' && command.tool.resultText === 'M src/app.ts\n')
+    assert.ok(note?.kind === 'text' && note.text === 'Now reading the modified file.')
+    assert.ok(read?.kind === 'tool' && read.tool.toolName === 'read' && read.tool.resultText === 'export const app = 1\n')
+    assert.ok(answer?.kind === 'text' && answer.text === 'All done.')
   }))
