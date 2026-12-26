@@ -36,7 +36,7 @@ function setup() {
       invokePluginAction: async (plugin, action, input, id) => {
         assert.equal(plugin, pluginId)
         calls.push([action, input, id])
-        if (action === 'dispatches') return { total: 0, dispatches: [] }
+        if (action === 'work') return { total: 0, items: [], unavailable: [] }
         return input
       },
       ...actions,
@@ -50,7 +50,7 @@ const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[
 async function openMenu(root: ParentNode) {
   const trigger = mustQuery<HTMLButtonElement>(root, '.pane-more-menu button')
   await act(async () => { trigger.focus(); trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await waitForCondition(() => !!menuItem('Request history'))
+  await waitForCondition(() => !!menuItem('Work history'))
 }
 
 test('the top-level menu subscribes only while open, targets its own pane and removes both contributions on disable', async () => {
@@ -70,7 +70,7 @@ test('the top-level menu subscribes only while open, targets its own pane and re
     assert.deepEqual(h.calls, ['open', 'resolved', 'open', null].map(tracking => ['track', { conversationId: 2, tracking }, 2]))
     await h.disable()
     assert.equal(h.listeners.size, 0)
-    assert.ok(!menuItem('Request history') && !menuItem('Mark resolved') && menuItem('New topic (/new)'))
+    assert.ok(!menuItem('Work history') && !menuItem('Mark resolved') && menuItem('New topic (/new)'))
   })
 })
 
@@ -79,12 +79,11 @@ test('history opens after menu dismissal for ordinary conversations and closes o
   await withStoreRoot(h.store, <ConversationPane conversationId={2}/>, async ({ host }) => {
     await openMenu(host)
     assert.deepEqual(h.calls, [])
-    await actClick(menuItem('Request history'))
+    await actClick(menuItem('Work history'))
     assert.ok(!document.querySelector('[role="menu"]'))
-    assert.match(mustQuery(document.body, '[role="dialog"]').textContent!, /Received.*No requests.*Sent.*No requests/)
+    assert.match(mustQuery(document.body, '[role="dialog"]').textContent!, /No work found/)
     assert.deepEqual(h.calls, [
-      ['dispatches', { targetConversationId: 2, limit: 10, offset: 0 }, 2],
-      ['dispatches', { sourceConversationId: 2, limit: 10, offset: 0 }, 2],
+      ['work', { conversationId: 2, includeClosed: true, limit: 10, offset: 0 }, 2],
     ])
     await h.disable()
     assert.ok(!document.querySelector('[role="dialog"]'))

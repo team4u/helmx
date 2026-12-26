@@ -1,0 +1,97 @@
+import { useRef, useState } from 'react'
+import { truncateText, usePluginAction } from '@helmx/plugin-client'
+import { Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Field, IconButton, ModalDialog, Stack, Textarea } from '@helmx/ui'
+import type { WorkView } from '../work-view.ts'
+import { useText } from './model.ts'
+import type { Request } from './topic-model.ts'
+import { workMeta, type Report } from './work-model.ts'
+
+type Operation = 'amend' | 'pause' | 'resume' | 'cancel' | 'accept' | 'takeover'
+type Props = {
+  item: WorkView | Request; conversationId: number; ready: boolean; refresh: () => void
+  report?: Report
+}
+
+export function WorkActions({ item, conversationId, ready, refresh, report }: Props) {
+  const t = useText()
+  const [selected, setSelected] = useState<{ operation: Operation; key: string }>()
+  const [text, setText] = useState('')
+  const request = useRef<{ body: string; id: string } | undefined>(undefined)
+  const action = usePluginAction<WorkView>({ notifyError: true, onSuccess() { setSelected(undefined); refresh() } })
+  const { revision: expectedRevision, phase, ownerConversationId: owner } = item
+  const workId = 'workId' in item ? item.workId : item.dispatchId
+  const responsible = owner === conversationId
+  const worker = conversationId === item.targetConversationId
+  const review = phase === 'review' && report?.kind === 'result' && !!report.reportId && report.delivery !== 'pending'
+    && report.revision === expectedRevision && report.dispatchId === workId
+    && (!('workId' in item) || (item.reportId === report.reportId && item.delivery !== 'pending' && !item.runIds?.length))
+  const closed = phase === 'completed' || phase === 'cancelled' || (!phase && 'status' in item && (item.status === 'closed' || item.status === 'failed'))
+  const operations: Operation[] = []
+  if (!closed && (responsible || worker)) {
+    if (responsible && review) operations.push('accept')
+    if (phase === 'paused') operations.push('resume')
+    else {
+      if (phase !== 'uncertain') operations.push('amend')
+      operations.push('pause')
+    }
+    if (worker && !owner && !item.local) operations.push('takeover')
+    if (responsible) operations.push('cancel')
+  }
+  const labels = {
+    amend: t('Add requirements', '追加要求'), pause: t('Pause', '暂停'), resume: t('Resume', '恢复'),
+    cancel: t('Cancel work', '取消工作'), accept: t('Accept delivery', '验收通过'), takeover: t('Take ownership', '接管工作'),
+  }
+  // A confirmation or draft belongs to the version the reader actually saw.
+  const key = JSON.stringify([conversationId, workId, expectedRevision, owner, phase, report?.reportId])
+  const operation = selected?.operation
+  const current = ready && selected?.key === key && operation && operations.includes(operation)
+  const choose = (operation: Operation) => { setText(''); action.clearError(); setSelected({ operation, key }) }
+  const submit = () => {
+    if (!current || action.pending || !operation || (operation === 'amend' && !text.trim())) return
+    const input = { conversationId, workId, expectedRevision, operation,
+      ...(operation === 'amend' && { text: text.trim() }), ...(operation === 'accept' && { reportId: report!.reportId }) }
+    const body = JSON.stringify(input)
+    if (body !== request.current?.body) request.current = { body, id: `work-${crypto.getRandomValues(new Uint32Array(4)).join('-')}` }
+    void action.run('work_update', { ...input, requestId: request.current.id }, { conversationId })
+  }
+  const description = {
+    pause: t('Pause this work. Check its status before assuming execution has stopped.', '暂停这项工作。请核实执行状态后再判断是否已停止。'),
+    resume: t('Continue this work with its existing requirements.', '按已有要求继续这项工作。'),
+    takeover: t(`Conversation #${conversationId} will be responsible for review and cancellation.`, `由会话 #${conversationId} 接管验收和取消工作。`),
+    cancel: t('End this work and keep its history. This cannot be undone.', '结束这项工作并保留记录。此操作不可撤销。'),
+    accept: t('Accept this report and complete the work?', '确认这份回报满足当前要求并完成工作？'),
+  }
+  if (!operations.length && !selected) return null
+  const name = truncateText('title' in item ? item.title : item.text, 96)
+  const close = () => setSelected(undefined)
+  const inline = operations[0] === 'accept'
+  return <>
+    {inline && <Button size="sm" disabled={!ready || action.pending} onClick={() => choose('accept')}>{labels.accept}</Button>}
+    {!!operations.length && <DropdownMenu>
+      <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Work actions', '工作操作')}
+        pending={action.pending} disabled={!ready} /></DropdownMenuTrigger>
+      <DropdownMenuContent portalled align="end">
+        {operations.slice(inline ? 1 : 0).map(op => <DropdownMenuItem key={op} danger={op === 'cancel'} onSelect={() => choose(op)}>{labels[op]}</DropdownMenuItem>)}
+      </DropdownMenuContent>
+    </DropdownMenu>}
+    {operation === 'amend' ? <ModalDialog open size="sm" title={labels.amend} initialFocus="first-field" onClose={close} closeDisabled={action.pending}
+      onSubmit={submit} footer={<>
+        <Button size="sm" variant="ghost" disabled={action.pending} onClick={close}>{t('Cancel', '返回')}</Button>
+        <Button size="sm" variant="primary" pending={action.pending} disabled={!current || !text.trim()} onClick={submit}>{labels.amend}</Button>
+      </>}>
+      <Stack gap="md">
+        <div>{name} · {workMeta(item, t)}</div>
+        <Field label={t('What should change or be checked again?', '要补充、更正或重新验证什么？')}>
+          <Textarea rows={4} value={text} maxLength={32000} disabled={action.pending} onChange={e => setText(e.target.value)} />
+        </Field>
+        {!current && ready && <Callout tone="warn">{t('Work changed. Review the new version before resubmitting.', '工作已变化，请核对新版后重新提交。')}</Callout>}
+        {action.error && <Callout tone="err">{action.error}</Callout>}
+      </Stack>
+    </ModalDialog> : operation && current && <ConfirmDialog open title={labels[operation]} confirmText={labels[operation]} danger={operation === 'cancel'}
+      description={description[operation]} onOpenChange={open => { if (!open) close() }} onConfirm={submit}>
+      <Stack gap="sm"><div>{name} · {workMeta(item, t)}</div>
+        {operation === 'accept' && <div>{truncateText(report!.summary, 320)}</div>}
+      </Stack>
+    </ConfirmDialog>}
+  </>
+}

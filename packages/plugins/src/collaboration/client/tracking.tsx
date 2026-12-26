@@ -16,7 +16,7 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
     : status === 'loading' ? t('Loading follow-up…', '正在加载跟进状态…')
     : data === 'open' ? t('Mark resolved', '标记已解决') : data === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进')
   const clear = t('Stop following', '取消跟进')
-  const requests = t('Request history', '委托记录')
+  const requests = t('Work history', '工作记录')
   const active = menuOpen || pending || history
   useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {

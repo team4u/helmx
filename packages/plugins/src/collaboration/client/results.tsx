@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { PluginQueryState, PluginSlot, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
-import type { DispatchList } from '../dispatch-actions.ts'
+import type { DispatchList } from '../work-view.ts'
+import { Changes, Evidence } from './work-detail.tsx'
+import { workMeta } from './work-model.ts'
+import { requestStatus } from './topic-model.ts'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, usePeerSummary, useText } from './model.ts'
 
@@ -85,7 +88,7 @@ function ResultRow({ task, select }: { task: Request; select: (selection: Select
   const report = task.reports.at(-1)!
   return <ListRow title={summary?.title || `#${targetConversationId}`}
     meta={<span className="truncate">{report.summary}</span>}
-    description={<span className="tabular-nums">{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</span>}
+    description={<span className="tabular-nums">{t(`Rev ${report.revision}`, `第 ${report.revision} 版`)} · {formatTime(report.createdAt)} · {deliveryLabel(report, t)}</span>}
     onSelect={() => select({ dispatchId, targetConversationId })} />
 }
 
@@ -115,7 +118,7 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
       {selected && <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => setView('all')}>
         {t('Back to results', '返回回报列表')}</Button>}
       <PluginQueryState query={query} />
-      {task && <ResultDetail key={task.dispatchId} task={task} jump={jump} />}
+      {task && <ResultDetail key={task.dispatchId} task={task} jump={jump} close={close} />}
       {data && selected && !task && <EmptyState compact title={t('Result unavailable', '回报已不可用')} />}
       {data && !selected && data.dispatches.every(visible) && <>
         <ResultRows data={data} select={setView} />
@@ -125,14 +128,14 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
   </ModalDialog>
 }
 
-function ResultDetail({ task, jump }: { task: Request; jump: Props['jump'] }) {
+function ResultDetail({ task, jump, close }: { task: Request; jump: Props['jump']; close: () => void }) {
   const t = useText()
   const id = task.targetConversationId
   const summary = usePeerSummary(id)
   if (!summary || summary.parentConversationId !== undefined) return <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
   const report = task.reports.at(-1)!
   return <>
-    <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
+    <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{requestStatus(task, undefined, t).label} · {workMeta(task, t)} · {formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
     {report.error && <Callout tone="warn">{report.error}</Callout>}
     <ToolDetailText text={report.summary} />
     <Stack direction="horizontal" wrap gap="sm">
@@ -142,6 +145,8 @@ function ResultDetail({ task, jump }: { task: Request; jump: Props['jump'] }) {
         worktreeId: task.worktreeId, targetConversationId: id, reportedAt: report.createdAt, jump,
       }} />}
     </Stack>
+    <Evidence report={report} jump={jump} close={close} />
+    <Changes task={task} />
     <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>
   </>
 }

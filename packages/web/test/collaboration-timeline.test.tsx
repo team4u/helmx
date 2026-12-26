@@ -22,9 +22,9 @@ beforeEach(() => resetHappyDom())
 const props = { conversationId: 1, callId: 't1', status: 'done' as const, onClose() {} }
 const identity = { sourceConversationId: 1, targetConversationId: 2, dispatchId: '1'.repeat(32) }
 const request = { ...identity, renderer: 'collaboration:dispatch' }
-const blocker = { ...identity, recipientConversationId: 1, kind: 'blocked', reportId: 'b'.repeat(32), delivery: 'delivered', summary: 'Missing test device', entryId: 17 }
+const blocker = { ...identity, revision: 1, recipientConversationId: 1, kind: 'blocked', reportId: 'b'.repeat(32), delivery: 'delivered', summary: 'Missing test device', entryId: 17 }
 const result = { ...blocker, kind: 'result', reportId: 'a'.repeat(32), entryId: 26, summary: 'Passed on tablet' }
-const dispatch = { ...identity, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true; scope?: { pluginId: string; id: string } })[] }
+const dispatch = { ...identity, revision: 1, ownerConversationId: 1, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true; scope?: { pluginId: string; id: string } })[] }
 const second = { ...dispatch, submissionId: 23, dispatchId: '2'.repeat(32), text: 'Verify billing' }
 const input = (meta: typeof request & { scope?: { pluginId: string; id: string } }, id = 1) => ({ id, kind: 'helmx.input', data: { id: `collaboration:dispatch:${meta.dispatchId}`, origin: 'agent', meta } })
 
@@ -619,5 +619,39 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
     assert.match(container.textContent!, /已保存.*Passed on tablet/)
     assert.doesNotMatch(container.textContent!, /Tablet offline|查看会话/)
     assert.equal(h.logs.actions.length, 2)
+  })
+})
+
+test('work commands and wake messages resolve local work by ID, ignoring untrusted result text and other conversations', async () => {
+  const work = { workId: identity.dispatchId, revision: 2, sourceConversationId: 1, targetConversationId: 1, ownerConversationId: 1,
+    local: true, title: '本地核对', phase: 'review', next: 'owner', summary: '复核通过', reportId: result.reportId }
+  const task = { ...work, dispatchId: work.workId, text: '对照设备', status: 'result', reports: [{ ...result, targetConversationId: 1,
+    revision: 2, evidence: [{ conversationId: 3, entryId: 78 }] }] }
+  const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN', conversations: [makeConversation(1), makeConversation(3)],
+    docs: { revision: { generation: 'one', revision: 1, recent: [] } },
+    onAction: (_, action, args) => {
+      if (action === 'work') {
+        assert.equal(args.workId, work.workId)
+        return { total: 1, items: [work], unavailable: [] }
+      }
+      assert.equal(action, 'dispatches')
+      return { dispatches: [task], total: 1 }
+    } })
+  const row = { ...props, toolName: 'run_action', input: { actionId: 'builtin:collaboration.work_create', input: {} },
+    result: JSON.stringify({ workId: work.workId, title: 'Wrong work' }) }
+  await h.withMount(<Detail {...row} />, async ({ container, rerender }) => {
+    assert.match(container.textContent!, /本地核对.*待验收.*第 2 版.*验收通过.*对照设备/)
+    assert.doesNotMatch(container.textContent!, /Wrong work/)
+    await rerender(<Detail {...row} conversationId={3} />)
+    assert.doesNotMatch(container.textContent!, /对照设备|验收通过/)
+    const entry = { id: 42, kind: 'helmx.input', data: { id: `work:${'a'.repeat(32)}`, origin: 'agent',
+      meta: { renderer: 'collaboration:work', workId: work.workId, revision: 2, reason: 'review' } } }
+    await rerender(<Message entry={entry} conversationId={1} />)
+    const detail = await openMessage(container)
+    assert.match(detail.textContent!, /本地核对.*验收通过/)
+    await actClick(buttonByText(detail, /证据 #3/))
+    assert.deepEqual(h.logs.splitScreens, ['conversation:3?entry=78'])
+    assert.equal(document.querySelectorAll('[role="dialog"]').length, 0)
+    assert.deepEqual(h.logs.submissions, [])
   })
 })

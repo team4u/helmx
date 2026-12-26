@@ -1,3 +1,4 @@
+import { currentReport } from './work-model.ts'
 import type { ConversationAttention } from '@helmx/plugin-client'
 import { attentionTarget, monitorsRequest, topicKey, type Branch, type Request } from './topic-model.ts'
 
@@ -6,7 +7,7 @@ const recentResults = 3
 const priority = { question: 0, blocked: 1, working: 2, other: 3, result: 4 }
 
 export function branchKey({ relation }: Branch) {
-  return 'dispatchId' in relation ? relation.dispatchId : topicKey(relation)
+  return 'dispatchId' in relation ? relation.dispatchId : 'workId' in relation ? relation.workId : topicKey(relation)
 }
 
 function activity({ peer }: Branch, facts?: ConversationAttention, task?: Request) {
@@ -17,24 +18,24 @@ function activity({ peer }: Branch, facts?: ConversationAttention, task?: Reques
 }
 
 function classify(branch: Branch, attention: Attention) {
-  const { relation, peer, incoming } = branch
+  const { relation, peer, incoming, work } = branch
   const task = 'dispatchId' in relation ? relation : undefined
-  const report = task?.reports.at(-1)
-  const result = !('dispatchId' in relation) ? relation.conclusion
-    : relation.status === 'result' && report?.kind === 'result' ? report : undefined
-  // A later turn can keep a result visible, but cannot change the status of an old request.
-  const outgoing = !incoming && (!task || task.scope || task.independent)
-  const active = outgoing && (!task || monitorsRequest(task, peer))
-  const candidate = outgoing && result && (!task || report?.delivery === 'delivered')
+  const report = task && currentReport(task, work)
+  const result = work?.phase === 'completed' ? { createdAt: report?.createdAt ?? work.updatedAt }
+    : 'conclusion' in relation ? relation.conclusion : undefined
+  // Only completed work can be folded. A delivery awaiting review still needs attention.
+  const outgoing = !incoming && (!work || task?.scope || task?.independent)
+  const active = outgoing && (!work || (task && monitorsRequest(task, peer)))
+  const candidate = outgoing && result && (!work || report?.delivery === 'delivered')
   const facts = active || candidate ? attention?.get(peer.id) : undefined
   const signal = active || candidate ? activity(branch, facts, active ? task : undefined) : undefined
   const inactive = candidate && signal === undefined && !peer.unread
   const quiet = inactive && facts && !facts.hasUnread && !facts.following
   const unknown = inactive && !facts
   const live = active ? signal : undefined
-  const blocked = task?.status === 'failed' || (task?.status === 'blocked' && !report?.automaticAsk)
-  const waiting = task && !result && task.status !== 'closed'
-  const rank = live === priority.question ? priority.question : blocked ? priority.blocked
+  const blocked = work?.phase === 'uncertain' || work?.phase === 'blocked' || task?.status === 'failed' || (task?.status === 'blocked' && !report?.automaticAsk)
+  const waiting = work && !result && work.phase !== 'cancelled'
+  const rank = work?.ask || live === priority.question ? priority.question : blocked ? priority.blocked
     : live ?? (waiting ? priority.working : result ? priority.result : priority.other)
   return { branch, key: branchKey(branch), rank, time: result?.createdAt ?? 0, quiet, unknown }
 }

@@ -1,6 +1,7 @@
 import type { ConversationAttention } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { DispatchList } from '../dispatch-actions.ts'
+import type { DispatchList, WorkView } from '../work-view.ts'
+import { currentReport, matchesWork, phaseStatus } from './work-model.ts'
 import type { useText } from './model.ts'
 
 import type { DiscussionTopic } from '../topics.ts'
@@ -14,15 +15,17 @@ export type Directory = {
   byConversation: Record<string, string>
 }
 export type Membership = { pluginId: string; directory: Directory }
-export type Branch<T extends Relation = Relation> = { relation: T; peer: ConversationSummary; incoming: boolean }
+type MapRelation = Relation | WorkView
+export type Branch<T extends MapRelation = MapRelation> = { relation: T; peer: ConversationSummary; incoming: boolean; work?: WorkView }
 export type Inbound = Branch<DiscussionTopic>
 
 export function branches<T extends Relation>(rows: readonly T[], id: number, members: Membership | undefined, get: (id: number) => ConversationSummary | undefined): Branch<T>[] {
   const result: Branch<T>[] = []
   for (const relation of rows) {
     const { sourceConversationId: source, targetConversationId: target, scope } = relation
-    if (source === target || (source !== id && target !== id)) continue
-    const incoming = id === target
+    const local = 'dispatchId' in relation && relation.local
+    if ((source === target && !local) || (source !== id && target !== id)) continue
+    const incoming = !local && id === target
     const peerId = incoming ? source : target
     const peer = get(peerId)
     if (peer?.id !== peerId || peer.parentConversationId !== undefined) continue
@@ -33,6 +36,31 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
       if (groups?.[source] !== scope?.id || groups?.[target] !== scope?.id) continue
     }
     result.push({ relation, peer, incoming })
+  }
+  return result
+}
+
+/** The current project owner can differ from the original sender. Never substitute a new source. */
+export function workBranches(items: WorkView[], outgoing: Branch<Request>[], current: ConversationSummary, members: Membership | undefined,
+  get: (id: number) => ConversationSummary | undefined) {
+  const details = new Map(outgoing.map(b => [b.relation.dispatchId, b]))
+  const result: Branch[] = []
+  for (const work of items) {
+    const { sourceConversationId: source, targetConversationId: target, scope, ownerConversationId: owner } = work
+    if (current.id !== source && current.id !== target && current.id !== owner) continue
+    if (scope && (scope.pluginId !== members?.pluginId || !members.directory.groups.some(g => g.id === scope.id)
+      || members.directory.byConversation[current.id] !== scope.id || members.directory.byConversation[target] !== scope.id)) continue
+    const detail = details.get(work.workId)
+    if (detail && matchesWork(detail.relation, work)) {
+      result.push({ ...detail, work })
+      continue
+    }
+    const incoming = !work.local && current.id === target
+    const peerId = incoming ? source : target
+    const inScope = !scope || members?.directory.byConversation[peerId] === scope.id
+    const peer = inScope ? get(peerId) : undefined
+    if (peer?.id === peerId && peer.parentConversationId === undefined) result.push({ relation: work, work, incoming, peer })
+    else result.push({ relation: work, work, incoming, peer: current })
   }
   return result
 }
@@ -74,9 +102,10 @@ export function conversationStatus(peer: ConversationSummary, t: Text): Status {
 }
 
 export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
+  if (task.phase && !['active', 'waiting', 'blocked'].includes(task.phase)) return false
   return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
     && !!task.submissionId && worker.runSubmissionId === task.submissionId
-    && (task.status === 'pending' || (task.status === 'blocked' && task.reports.at(-1)?.automaticAsk === true))
+    && (task.status === 'pending' || (task.status === 'blocked' && currentReport(task)?.automaticAsk === true))
 }
 
 /** Older background children may ask again while a newer dispatch is running. */
@@ -88,16 +117,18 @@ export function attentionTarget(facts: ConversationAttention, worker: Conversati
 }
 
 export function requestStatus(task: Request, worker: ConversationSummary | undefined, t: Text): Status {
+  if (task.phase && task.phase !== 'active') return phaseStatus(task.phase, t)
   switch (task.status) {
     case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
     case 'sending': return { label: t('Sending', '投递中'), tone: 'accent' }
     case 'failed': return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
     case 'closed': return { label: t('Closed', '已结束'), tone: 'neutral' }
-    case 'result': return { label: t('Reported', '已回报'), tone: 'ok' }
+    case 'result': return phaseStatus(task.phase ?? 'review', t)
     case 'blocked':
-      if (!task.reports.at(-1)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
+      if (!currentReport(task)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
       break
   }
   if (worker && monitorsRequest(task, worker) && (worker.pendingAskCount || worker.status === 'working' || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)
+  if (task.phase && !task.turnEnded) return phaseStatus(task.phase, t)
   return { label: task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'), tone: 'neutral' }
 }

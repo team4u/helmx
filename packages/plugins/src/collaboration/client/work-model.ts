@@ -1,0 +1,39 @@
+import type { WorkPhase, WorkView } from '../work-view.ts'
+import type { Request } from './topic-model.ts'
+import type { useText } from './model.ts'
+
+export type WorkPage = { items: WorkView[]; total: number; unavailable: string[] }
+export type Report = Request['reports'][number]
+type Text = ReturnType<typeof useText>
+
+export function phaseStatus(phase: WorkPhase, t: Text) {
+  return ({
+    active: { label: t('In progress', '进行中'), tone: 'accent' },
+    waiting: { label: t('Waiting', '等待中'), tone: 'neutral' },
+    blocked: { label: t('Blocked', '遇到阻塞'), tone: 'warn' },
+    review: { label: t('Awaiting review', '待验收'), tone: 'warn' },
+    paused: { label: t('Paused', '已暂停'), tone: 'neutral' },
+    completed: { label: t('Completed', '已完成'), tone: 'ok' },
+    cancelled: { label: t('Cancelled', '已取消'), tone: 'neutral' },
+    uncertain: { label: t('Needs verification', '待核实'), tone: 'warn' },
+  } as const)[phase]
+}
+
+export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next'] }, t: Text) {
+  const { revision, ownerConversationId: owner, targetConversationId: worker, next } = work
+  const who = next && {
+    user: t('Your turn', '等你处理'), event: t('Waiting for event', '等待外部条件'), none: '',
+    worker: t(`With worker #${worker}`, `执行方 #${worker} 处理`), owner: t('Owner to act', '等负责人处理'),
+  }[next]
+  return [t(`Rev ${revision}`, `第 ${revision} 版`), owner ? t(`Owner #${owner}`, `负责人 #${owner}`) : t('No owner', '暂无负责人'), who].filter(Boolean).join(' · ')
+}
+
+export function matchesWork(task: Request, work: WorkView) {
+  return task.dispatchId === work.workId && task.sourceConversationId === work.sourceConversationId
+    && task.targetConversationId === work.targetConversationId && task.revision === work.revision
+    && task.scope?.pluginId === work.scope?.pluginId && task.scope?.id === work.scope?.id
+}
+
+export function currentReport(task: Request, work?: WorkView) {
+  return task.reports.findLast(r => r.revision === task.revision && (!work?.reportId || r.reportId === work.reportId))
+}

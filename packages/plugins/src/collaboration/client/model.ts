@@ -22,7 +22,7 @@ export function reportSummary(report: DispatchList['dispatches'][number]['report
   return t(`Conversation #${id} requested a response.`, `会话 #${id} 发起了答复请求。`)
 }
 
-export function deliveryLabel(report: ReportOutput, t: ReturnType<typeof useText>) {
+export function deliveryLabel(report: Pick<ReportOutput, 'delivery' | 'recipientConversationId'>, t: ReturnType<typeof useText>) {
   if (report.delivery === 'pending') return t('Report delivery pending', '回报待投递')
   if (report.delivery === 'stored') return t('Report saved', '回报已保存')
   const id = report.recipientConversationId
