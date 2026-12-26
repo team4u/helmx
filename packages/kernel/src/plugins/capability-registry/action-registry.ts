@@ -4,14 +4,14 @@ import {
   HelmxError,
   stripBuiltinNamespace,
   type ActionManifest,
-  type PluginActionContext,
-  type PluginActionVisibility,
-  type PluginToolTextBlock,
+  type PluginActionSpec,
+  type PluginActionToolSpec,
 } from '@helmx/protocol';
 import { assertSchemaCompilable } from '../schema.js';
 import { jsonClone } from '../shared.js';
 import {
-  assertNoIntraPluginActionConflicts,
+  assertCliAvailable,
+  assertToolAvailable,
   clonePromptAndScope,
   parseExposeAsToolSpec,
   resolveActionCliCommand,
@@ -19,6 +19,7 @@ import {
   validateActionCliConfig,
   validateActionVisibilityAndMeta,
   validateCoreNamespaceAction,
+  type RegisteredManifest,
   type RegistrableActionSpec,
 } from '../action-validation.js';
 
@@ -43,15 +44,11 @@ export interface ActionDelegate {
   readonly actionId: string;
 }
 
-export interface ActionEntry extends Omit<ActionManifest, 'toolName'> {
-  visibility: PluginActionVisibility;
-  exposeAsTool: boolean;
-  toolDescription?: string;
-  toolReplay?: 'safe' | 'unsafe';
-  formatOutput?: (input: never, output: never) => string | PluginToolTextBlock[];
-  projectPresentationMeta?: (input: never, output: never) => Record<string, unknown> | undefined;
-  toolAlias: string;
-  handler?: (input: never, context: PluginActionContext) => unknown;
+export interface ActionEntry {
+  manifest: RegisteredManifest;
+  tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
+  projectPresentationMeta?: PluginActionSpec<unknown, unknown>['projectPresentationMeta'];
+  handler?: PluginActionSpec<unknown, unknown>['handler'];
   delegate?: ActionDelegate;
 }
 
@@ -59,7 +56,7 @@ const EMPTY_ENTRIES: ReadonlyMap<never, never> = new Map<never, never>();
 
 export class PluginEntryRegistry<E> {
   private readonly byPlugin = new Map<string, Map<string, E>>();
-  entry(pluginId: string, key: string): E | undefined { return this.byPlugin.get(pluginId)?.get(key); }
+  get(pluginId: string, key: string): E | undefined { return this.byPlugin.get(pluginId)?.get(key); }
   entriesOf(pluginId: string): ReadonlyMap<string, E> { return this.byPlugin.get(pluginId) ?? EMPTY_ENTRIES; }
   pluginIds(): Iterable<string> { return this.byPlugin.keys(); }
   protected setEntry(pluginId: string, key: string, value: E): void {
@@ -67,7 +64,6 @@ export class PluginEntryRegistry<E> {
     if (!m) { m = new Map(); this.byPlugin.set(pluginId, m); }
     m.set(key, value);
   }
-  clear(pluginId: string): void { this.byPlugin.get(pluginId)?.clear(); }
   removePlugin(pluginId: string): void { this.byPlugin.delete(pluginId); }
 }
 
@@ -96,43 +92,44 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     validateActionBasics(pluginId, spec, delegate);
     validateActionCliConfig(pluginId, spec);
     const tool = parseExposeAsToolSpec(pluginId, spec);
-    const { visibility, prompt } = validateActionVisibilityAndMeta(pluginId, spec, tool.enabled);
-    validateCoreNamespaceAction(pluginId, spec, visibility, tool.enabled);
-    if (this.entry(pluginId, spec.id) !== undefined) {
+    const { visibility, prompt } = validateActionVisibilityAndMeta(pluginId, spec, tool !== undefined);
+    validateCoreNamespaceAction(pluginId, spec, visibility, tool !== undefined);
+    if (this.get(pluginId, spec.id) !== undefined) {
       throw new HelmxError('duplicate_action', `Plugin ${pluginId} declared duplicate action ${spec.id}`, 409);
     }
-    const toolName = tool.explicitToolName ?? actionToolAlias(pluginId, spec.id);
+    const toolName = tool && (tool.name ?? actionToolAlias(pluginId, spec.id));
     const cliCommand = resolveActionCliCommand(pluginId, spec.id, visibility, spec.cli);
-    assertNoIntraPluginActionConflicts({
-      pluginId, actionId: spec.id, exposeAsToolEnabled: tool.enabled, resolvedToolName: toolName, cliCommand,
-      existingTools: siblingTools, existingActions: this.entriesOf(pluginId),
-    });
+    if (toolName !== undefined) this.assertToolAvailable(pluginId, toolName, siblingTools, spec.id);
+    if (cliCommand) assertCliAvailable(pluginId, spec.id, cliCommand, this.entriesOf(pluginId).values());
     assertSchemaCompilable(spec.inputSchema);
     assertSchemaCompilable(spec.outputSchema);
     if (spec.presentationMetaSchema !== undefined) assertSchemaCompilable(spec.presentationMetaSchema);
-
+    // Only the manifest crosses the catalog boundary. Handlers and presentation callbacks stay private.
     this.setEntry(pluginId, spec.id, {
-      pluginId, id: spec.id, description: spec.description,
-      inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
-      visibility, cli: spec.cli !== undefined ? jsonClone(spec.cli) : undefined,
-      exposeAsTool: tool.enabled, toolAlias: toolName,
-      ...pickDefinedFields(tool, 'toolDescription', 'toolReplay', 'formatOutput'),
-      ...pickDefinedFields(spec, 'presentationMetaSchema', 'projectPresentationMeta', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
-      ...prompt,
-      ...(spec.handler !== undefined
-        ? { handler: spec.handler }
-        : { delegate: delegate as ActionDelegate }),
+      manifest: {
+        pluginId, id: spec.id, description: spec.description,
+        inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
+        visibility, exposeAsTool: !!tool,
+        ...(toolName !== undefined ? { toolName } : {}),
+        ...pickDefinedFields(spec, 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
+        ...prompt,
+        ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
+      },
+      tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
+      projectPresentationMeta: spec.projectPresentationMeta,
+      ...(spec.handler !== undefined ? { handler: spec.handler } : { delegate }),
     });
   }
 
-  get(pluginId: string, actionId: string): ActionEntry | undefined { return this.entry(pluginId, actionId); }
-  getActionIds(pluginId: string): string[] { return [...this.entriesOf(pluginId).keys()]; }
-  toolAliases(pluginId: string): string[] {
-    return [...this.entriesOf(pluginId).values()].filter((a) => a.exposeAsTool).map((a) => a.toolAlias);
+  exposedTool(pluginId: string, name: string): ActionEntry | undefined {
+    for (const entry of this.entriesOf(pluginId).values()) if (entry.manifest.toolName === name) return entry;
+    return undefined;
   }
-  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility } | undefined {
-    const entry = this.entry(pluginId, actionId);
-    return entry ? { idempotent: entry.idempotent === true, readOnly: entry.readOnly === true, visibility: entry.visibility } : undefined;
+
+  assertToolAvailable(pluginId: string, name: string, tools: ReadonlyMap<string, unknown>, actionId?: string): void {
+    const alias = this.exposedTool(pluginId, name);
+    const owner = tools.has(name) ? { pluginId } : alias && { pluginId, actionId: alias.manifest.id };
+    assertToolAvailable(pluginId, name, actionId, owner);
   }
 
   listManifests(activePluginIds: Iterable<string>): ActionManifest[] {
@@ -141,40 +138,23 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     for (const pluginId of active) {
       for (const e of this.entriesOf(pluginId).values()) {
         if (e.delegate !== undefined && !active.has(e.delegate.pluginId)) continue;
-        const m: ActionManifest = {
-          pluginId: e.pluginId, id: e.id, description: e.description,
-          inputSchema: e.inputSchema, outputSchema: e.outputSchema,
-          visibility: e.visibility, exposeAsTool: e.exposeAsTool,
-          ...(e.exposeAsTool ? { toolName: e.toolAlias } : {}),
-          ...pickDefinedFields(e, 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly'),
-          ...clonePromptAndScope(e),
-        };
-        if (e.cli) m.cli = e.cli;
-        out.push(m);
+        out.push({ ...e.manifest, ...clonePromptAndScope(e.manifest) });
       }
     }
     return out;
   }
 
   assertInvocableBy(entry: ActionEntry, caller: ActionCallerIdentity): void {
-    const { visibility } = entry;
+    const { visibility, pluginId, id: actionId } = entry.manifest;
     if (visibility === 'public') return;
     const isPluginHop = caller.surface === 'plugin' || caller.surface === 'delegate';
-    if (visibility === 'ui') {
-      if (caller.surface === 'http' || isPluginHop) return;
-      throw new HelmxError(
-        'action_visibility_forbidden',
-        `Action ${entry.pluginId}.${entry.id} has visibility 'ui' and cannot be invoked from ${caller.surface}`,
-        403,
-        { pluginId: entry.pluginId, actionId: entry.id, visibility, surface: caller.surface },
-      );
-    }
-    if (isPluginHop && typeof caller.callerPluginId === 'string' && caller.callerPluginId.trim().length > 0) return;
-    throw new HelmxError(
-      'action_visibility_forbidden',
-      `Action ${entry.pluginId}.${entry.id} has visibility 'internal' and can only be invoked via ctx.host.invokeAction by a plugin (or a delegating core action)`,
-      403,
-      { pluginId: entry.pluginId, actionId: entry.id, visibility, surface: caller.surface },
-    );
+    const allowed = visibility === 'ui'
+      ? caller.surface === 'http' || isPluginHop
+      : isPluginHop && typeof caller.callerPluginId === 'string' && caller.callerPluginId.trim().length > 0;
+    if (allowed) return;
+    const reason = visibility === 'ui' ? `cannot be invoked from ${caller.surface}`
+      : 'can only be invoked via ctx.host.invokeAction by a plugin (or a delegating core action)';
+    throw new HelmxError('action_visibility_forbidden', `Action ${pluginId}.${actionId} has visibility '${visibility}' and ${reason}`, 403,
+      { pluginId, actionId, visibility, surface: caller.surface });
   }
 }

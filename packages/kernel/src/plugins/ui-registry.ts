@@ -180,8 +180,7 @@ export class UiRegistry {
   }
 
   listUi(activePluginIds?: Iterable<string>): PluginUiContribution[] {
-    const lists = activePluginIds ? [...activePluginIds].map((id) => this.ui.get(id)).filter((l): l is PluginUiContribution[] => Boolean(l)) : [...this.ui.values()];
-    return lists.flatMap((list) => list.map((u) => ({ ...u, spec: structuredClone(u.spec) })));
+    return [...(activePluginIds ?? this.ui.keys())].flatMap(id => this.getUiByPlugin(id));
   }
 
   getUiByPlugin(pluginId: string): PluginUiContribution[] {
@@ -211,7 +210,7 @@ export class UiRegistry {
     if (modules.length === 0) { this.clientHashes.delete(pluginId); return; }
     const entries = this.getPluginAssets?.(pluginId)?.clientEntries ?? [];
     const compiled = await Promise.all(modules.map(async (module) => {
-      const bundle = await this.compileModuleChecked(pluginId, module, options, 'defining-or-idle', true);
+      const bundle = await this.loadModule(pluginId, module, options, true);
       for (const ref of entries) {
         if (ref.module === module && !bundle.exports.includes(ref.export)) {
           throw new HelmxError('invalid_client_export', `Plugin ${pluginId} module ${module} does not export "${ref.export}"`, 422, { pluginId, module, export: ref.export });
@@ -221,15 +220,6 @@ export class UiRegistry {
     }));
     if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
     this.clientHashes.set(pluginId, new Map(compiled));
-  }
-
-  private assertClientPhase(pluginId: string, moduleRef: string, options: ClientLifecycleLookup, allowed: 'idle-only' | 'defining-or-idle') {
-    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-    const info = options.getPluginLifecycle(pluginId);
-    if (!info || !((info.enabled && info.phase === 'idle') || (allowed === 'defining-or-idle' && info.phase === 'defining'))) {
-      throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} is not enabled; client module unavailable`, 409, { pluginId, module: moduleRef });
-    }
-    return info;
   }
 
   private getOrVerifyPrebuiltEntry(pluginId: string, epoch: number | undefined, prebuiltClientDir: string, moduleRef: string) {
@@ -247,45 +237,6 @@ export class UiRegistry {
       state.verifiedEntries.set(moduleRef, verified);
     }
     return { state, verified };
-  }
-
-  private async compileModuleChecked(
-    pluginId: string,
-    moduleRef: string,
-    options: ClientLifecycleLookup,
-    allowed: 'idle-only' | 'defining-or-idle',
-    metadataOnly = false,
-  ): Promise<PluginClientBundle> {
-    assertModuleRefShape(pluginId, moduleRef);
-    const info = this.assertClientPhase(pluginId, moduleRef, options, allowed);
-    if (info.prebuiltClientDir !== undefined) {
-      const { state, verified } = this.getOrVerifyPrebuiltEntry(pluginId, info.epoch, info.prebuiltClientDir, moduleRef);
-      if (metadataOnly) return { code: '', contentHash: verified.entry.contentHash, exports: [...verified.entry.exports] };
-      const cacheKey = `${moduleRef}\0`;
-      let bundle = state.bundles.get(cacheKey);
-      if (!bundle) state.bundles.set(cacheKey, (bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, undefined, pluginId)));
-      return bundle;
-    }
-    if (!info.clientRoot) throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} did not declare clientRoot`, 404, { pluginId });
-    if (!this.buildProvider) {
-      throw new HelmxError('unsupported_client_build', `Host has not wired plugin build port (PluginHostOptions.buildProvider): cannot serve client module ${moduleRef} for plugin ${pluginId}`, 501, { pluginId, module: moduleRef });
-    }
-    const result = await this.buildProvider.compileClientModule({
-      pluginId,
-      clientRoot: info.clientRoot,
-      moduleRef,
-      cacheDir: options.dataDir,
-      npmRoots: clientNpmRootsOf(info.npmDependencies),
-    });
-    const cur = options.getPluginLifecycle(pluginId);
-    const curOk = cur !== undefined && ((cur.enabled && cur.phase === 'idle') || (allowed === 'defining-or-idle' && cur.phase === 'defining'));
-    if (options.isDisposed() || !curOk || cur.identity !== info.identity || cur.epoch !== info.epoch) {
-      throw new HelmxError('plugin_client_unavailable', `plugin ${pluginId} was deactivated or entered a new enable cycle before client module compilation completed; discarding artifact`, 409, { pluginId, module: moduleRef });
-    }
-    if (typeof result.contentHash !== 'string' || !result.contentHash) {
-      throw new HelmxError('client_compile_failed', `plugin ${pluginId} client module ${moduleRef} produced invalid empty contentHash`, 500, { pluginId, module: moduleRef });
-    }
-    return result;
   }
 
   private assertHashMatches(pluginId: string, moduleRef: string, actualHash: string, requestedHash: string | undefined, chunk: string | undefined): void {
@@ -308,25 +259,58 @@ export class UiRegistry {
         pluginId, chunk: String(options.chunk),
       });
     }
-    const info = this.assertClientPhase(pluginId, moduleRef, options, 'idle-only');
+    return this.loadModule(pluginId, moduleRef, options, false);
+  }
+
+  private async loadModule(pluginId: string, moduleRef: string, options: ClientModuleOptions, precompile: boolean): Promise<PluginClientBundle> {
+    if (precompile) assertModuleRefShape(pluginId, moduleRef);
+    if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
+    const current = () => {
+      const info = options.getPluginLifecycle(pluginId);
+      return info && ((info.enabled && info.phase === 'idle') || (precompile && info.phase === 'defining')) ? info : undefined;
+    };
+    const info = current();
+    if (!info) throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} is not enabled; client module unavailable`, 409, { pluginId, module: moduleRef });
+    const checkHash = (hash: string) => {
+      // Precompilation publishes all module hashes atomically after validating exports.
+      if (precompile) return;
+      const hashes = this.clientHashes.get(pluginId);
+      if (hashes?.has(moduleRef)) hashes.set(moduleRef, hash);
+      this.assertHashMatches(pluginId, moduleRef, hash, options.hash, options.chunk);
+    };
     if (info.prebuiltClientDir !== undefined) {
       const { state, verified } = this.getOrVerifyPrebuiltEntry(pluginId, info.epoch, info.prebuiltClientDir, moduleRef);
-      if (this.clientHashes.get(pluginId)?.has(moduleRef)) this.clientHashes.get(pluginId)!.set(moduleRef, verified.entry.contentHash);
-      this.assertHashMatches(pluginId, moduleRef, verified.entry.contentHash, options.hash, options.chunk);
+      checkHash(verified.entry.contentHash);
       if (options.chunk !== undefined && !verified.chunkPaths.has(options.chunk)) {
         throw new HelmxError('client_chunk_not_found', `plugin ${pluginId} module ${moduleRef} did not generate chunk: ${options.chunk}`, 404, {
           pluginId, prebuiltDir: info.prebuiltClientDir, module: moduleRef, chunk: options.chunk,
         });
       }
-      if (options.metadataOnly) return { code: '', contentHash: verified.entry.contentHash, exports: options.chunk !== undefined ? [] : [...verified.entry.exports] };
+      if (precompile || options.metadataOnly) return { code: '', contentHash: verified.entry.contentHash, exports: options.chunk !== undefined ? [] : [...verified.entry.exports] };
       const cacheKey = `${moduleRef}\0${options.chunk ?? ''}`;
       let bundle = state.bundles.get(cacheKey);
       if (!bundle) state.bundles.set(cacheKey, (bundle = materializePrebuiltBundle(info.prebuiltClientDir, moduleRef, verified, options.chunk, pluginId)));
       return bundle;
     }
-    const result = await this.compileModuleChecked(pluginId, moduleRef, options, 'idle-only');
-    if (this.clientHashes.get(pluginId)?.has(moduleRef)) this.clientHashes.get(pluginId)!.set(moduleRef, result.contentHash);
-    this.assertHashMatches(pluginId, moduleRef, result.contentHash, options.hash, options.chunk);
+    if (!info.clientRoot) throw new HelmxError('plugin_client_unavailable', `Plugin ${pluginId} did not declare clientRoot`, 404, { pluginId });
+    if (!this.buildProvider) {
+      throw new HelmxError('unsupported_client_build', `Host has not wired plugin build port (PluginHostOptions.buildProvider): cannot serve client module ${moduleRef} for plugin ${pluginId}`, 501, { pluginId, module: moduleRef });
+    }
+    const result = await this.buildProvider.compileClientModule({
+      pluginId,
+      clientRoot: info.clientRoot,
+      moduleRef,
+      cacheDir: options.dataDir,
+      npmRoots: clientNpmRootsOf(info.npmDependencies),
+    });
+    const cur = current();
+    if (options.isDisposed() || !cur || cur.identity !== info.identity || cur.epoch !== info.epoch) {
+      throw new HelmxError('plugin_client_unavailable', `plugin ${pluginId} was deactivated or entered a new enable cycle before client module compilation completed; discarding artifact`, 409, { pluginId, module: moduleRef });
+    }
+    if (typeof result.contentHash !== 'string' || !result.contentHash) {
+      throw new HelmxError('client_compile_failed', `plugin ${pluginId} client module ${moduleRef} produced invalid empty contentHash`, 500, { pluginId, module: moduleRef });
+    }
+    checkHash(result.contentHash);
     if (options.chunk !== undefined) {
       const chunkData = result.chunks?.[options.chunk];
       if (!chunkData) {
@@ -347,8 +331,7 @@ export class UiRegistry {
   }
 
   removePlugin(pluginId: string): void {
+    this.clear(pluginId);
     this.ui.delete(pluginId);
-    this.clientHashes.delete(pluginId);
-    this.prebuiltCache.delete(pluginId);
   }
 }

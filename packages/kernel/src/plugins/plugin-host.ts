@@ -57,7 +57,7 @@ import {
 import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import { PluginChannelRegistry, type ConsumedChannelTicket, type PluginChannelConfig } from './channel-registry.js';
 import { PluginDocRegistry } from './doc-registry.js';
-import { HOOK_ALLOWED_ACTIONS, HookPipeline } from './hooks.js';
+import { HOOK_ALLOWED_ACTIONS, HookPipeline, type RegisteredHook } from './hooks.js';
 import { PluginKvRegistry } from './kv-registry.js';
 import { createPluginContext } from './plugin-context.js';
 import { createPluginDoctorHost } from './plugin-doctor-host.js';
@@ -65,12 +65,9 @@ import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from '.
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
-  assertContextUsable,
-  isCurrentContext,
   assertDefinition,
-  assertNoLiveTasks,
+  assertPluginIdle,
   assertProviderAvailable,
-  assertProvidersIdle,
   buildPluginConfigCatalogEntry,
   buildPluginManifestProjection,
   buildPublicConfig,
@@ -78,22 +75,19 @@ import {
   getActiveEnabledPluginIds,
   isPluginStateActive,
   registerFailedPlaceholder,
-  removePluginRegistries,
   requirePlugin,
   resolveEffectiveConfig,
   rollbackIsolatedPlugin,
-  runDisableTransaction,
+  deactivatePlugin,
   runEnableTransaction,
   runRegisterTransaction,
   runServiceBarrier,
-  runUnregisterTransaction,
   stopEnabledPluginServices,
   summaryWithManagedPackage,
-  teardownPluginState,
   type PluginHostRegistries,
   type PluginLifecycleContext,
 } from './plugin-lifecycle.js';
-import { PluginTaskTracker } from './tracking.js';
+import { holdTask, PluginTaskTracker } from './tracking.js';
 import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.js';
 import { UiRegistry } from './ui-registry.js';
 
@@ -167,10 +161,7 @@ export class PluginHost {
     }
     const seq = ++this.registerSeq;
     const isolate = options.isolateFailure === true && !isBuiltinNamespace(definition.id);
-    await this.gate.enqueue(definition.id, async () => {
-      this.assertNotDisposed();
-      await runRegisterTransaction(definition, options, seq, isolate, this.lifecycleContext());
-    });
+    return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, options, seq, isolate, ctx));
   }
 
   registerCoreAction<TIn, TOut>(ownerId: string, spec: RegistrableActionSpec<TIn, TOut>, options?: { delegate?: ActionDelegate }): void {
@@ -190,28 +181,24 @@ export class PluginHost {
     registerFailedPlaceholder(spec, this.lifecycleContext());
   }
 
-  async unregister(pluginId: string, options: { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
+  private async enqueue(pluginId: string, operation: (ctx: PluginLifecycleContext) => Promise<void>): Promise<void> {
     this.assertNotDisposed();
-    await this.gate.enqueue(pluginId, async () => {
+    await this.gate.enqueue(pluginId, () => {
       this.assertNotDisposed();
-      await runUnregisterTransaction(pluginId, options, this.lifecycleContext());
+      return operation(this.lifecycleContext());
     });
   }
 
-  async enable(pluginId: string): Promise<void> {
-    this.assertNotDisposed();
-    await this.gate.enqueue(pluginId, async () => {
-      this.assertNotDisposed();
-      await runEnableTransaction(pluginId, this.lifecycleContext());
-    });
+  unregister(pluginId: string, options: { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
+    return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'unregister', options, ctx));
   }
 
-  async disable(pluginId: string, options: { force?: boolean } = {}): Promise<void> {
-    this.assertNotDisposed();
-    await this.gate.enqueue(pluginId, async () => {
-      this.assertNotDisposed();
-      await runDisableTransaction(pluginId, options, this.lifecycleContext());
-    });
+  enable(pluginId: string): Promise<void> {
+    return this.enqueue(pluginId, ctx => runEnableTransaction(pluginId, ctx));
+  }
+
+  disable(pluginId: string, options: { force?: boolean } = {}): Promise<void> {
+    return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'disable', options, ctx));
   }
 
   prepare(): Promise<void> { return this.runBarrier('prepare'); }
@@ -404,8 +391,7 @@ export class PluginHost {
       notifyPluginChanged: (pluginId) => this.notifyPluginChanged(pluginId),
       assertPluginUpdateIdle: (pluginId) => {
         const state = requirePlugin(this.plugins, pluginId);
-        assertNoLiveTasks(pluginId, state, this.tracker);
-        assertProvidersIdle(pluginId, state, this.options.providers);
+        assertPluginIdle(state, this.tracker, this.options.providers);
       },
       purgePluginPersistentData: async (pluginId) => {
         await Promise.all([this.docRegistry.purgePlugin(pluginId), this.kvRegistry.purgePlugin(pluginId)]);
@@ -485,25 +471,28 @@ export class PluginHost {
     if (checks.length) return () => { for (const check of checks) check(); };
   }
 
-  private activeHookParticipants(name: HookName) {
-    const pipeline = this.pipelines.get(name);
+  private async withHooks<K extends HookName, T>(
+    name: K,
+    run: (pipeline: HookPipeline<K>, snapshot: ReadonlySet<RegisteredHook<K>>) => Promise<T>,
+  ): Promise<T> {
+    this.assertNotDisposed();
+    const pipeline = this.pipelines.get(name) as HookPipeline<K> | undefined;
     if (!pipeline) throw new HelmxError('unknown_hook', `Unknown hook mount point: ${name}`, 400, { hook: name });
-    return {
-      pipeline,
-      participants: pipeline.entries().filter((h) => { const s = this.plugins.get(h.pluginId); return s !== undefined && isPluginStateActive(s); }),
-    };
+    // Pin hook identities and their owners before awaiting even a lazy payload.
+    const participants = pipeline.entries().filter(({ pluginId }) => {
+      const state = this.plugins.get(pluginId);
+      return state && isPluginStateActive(state);
+    });
+    const releases = participants.map(h => holdTask(this.tracker, h.pluginId, `hook:${name}`));
+    try { return await run(pipeline, new Set(participants)); }
+    finally { for (const release of releases) release(); }
   }
 
-  async runHook<K extends HookName>(name: K, payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>)): Promise<HookResult<HookPayloadMap[K]>> {
-    this.assertNotDisposed();
-    const { pipeline, participants } = this.activeHookParticipants(name);
-    if (participants.length === 0) { if (typeof payload === 'function') await payload(); return { action: 'continue' }; }
-    const snapshot = new Set(participants);
-    const label = `hook:${name}`;
-    for (const h of participants) this.tracker.begin(h.pluginId, label);
-    try {
+  runHook<K extends HookName>(name: K, payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>)): Promise<HookResult<HookPayloadMap[K]>> {
+    return this.withHooks<K, HookResult<HookPayloadMap[K]>>(name, async (pipeline, snapshot) => {
       const resolvedPayload = typeof payload === 'function' ? await payload() : payload;
-      const r = await pipeline.run(resolvedPayload, (h) => snapshot.has(h));
+      if (!snapshot.size) return { action: 'continue' };
+      const r = await pipeline.run(resolvedPayload, h => snapshot.has(h));
       if (r.isolatedErrors?.length) {
         const redact = this.options.redactText ?? ((t: string) => t);
         for (const { pluginId, error } of r.isolatedErrors) {
@@ -513,27 +502,16 @@ export class PluginHost {
       if (r.shortCircuit) {
         return r.shortCircuit.action === 'handled' ? { action: 'handled', result: r.shortCircuit.result } : { action: 'block', reason: r.shortCircuit.reason };
       }
-      return { action: 'transform', value: r.finalPayload } as HookResult<HookPayloadMap[K]>;
-    } finally {
-      for (const h of participants) this.tracker.end(h.pluginId, label);
-    }
+      return { action: 'transform', value: r.finalPayload };
+    });
   }
 
-  async runHookAround(
+  runHookAround(
     name: 'agent_spawn',
     payload: HookPayloadMap['agent_spawn'],
     defaultRun: (finalPayload: HookPayloadMap['agent_spawn']) => Promise<unknown>,
   ): Promise<unknown> {
-    this.assertNotDisposed();
-    const { pipeline, participants } = this.activeHookParticipants(name);
-    const snapshot = new Set(participants);
-    const label = `hook:${name}`;
-    for (const h of participants) this.tracker.begin(h.pluginId, label);
-    try {
-      return await (pipeline as unknown as HookPipeline<'agent_spawn'>).runAround(payload, defaultRun, (h: { pluginId: string }) => snapshot.has(h as never));
-    } finally {
-      for (const h of participants) this.tracker.end(h.pluginId, label);
-    }
+    return this.withHooks(name, (pipeline, snapshot) => pipeline.runAround(payload, defaultRun, h => snapshot.has(h)));
   }
 
   static parseQualifiedActionId(qualified: string): { pluginId: string; actionId: string } { return parseQualifiedActionId(qualified); }
@@ -547,12 +525,12 @@ export class PluginHost {
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
-      assertConversationActionGuard: (input: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean; surface: 'run_action' | 'plugin' }) =>
+      assertConversationActionGuard: (input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]) =>
         this.assertConversationActionGuard(input),
     };
   }
 
-  assertConversationActionGuard(input: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean; surface: 'run_action' | 'plugin' }): void {
+  assertConversationActionGuard(input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]): void {
     for (const p of this.consumeCapability<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
       if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
     }
@@ -641,7 +619,7 @@ export class PluginHost {
     await this.gate.drain();
     const statesSnapshot = [...this.plugins.values()];
     try {
-      await disposePlugins(this.plugins, (s) => teardownPluginState(s, { stopServices: true }, this.lifecycleContext()), this.tracker, (id) => removePluginRegistries(id, this.registries()));
+      await disposePlugins(this.lifecycleContext());
     } finally {
       this.servicesPrepared = false;
       this.servicesStarted = false;
@@ -699,19 +677,26 @@ export class PluginHost {
   }
 
   private createContext(state: PluginState, epoch: number) {
+    const pluginId = state.definition.id;
+    const caller = { surface: 'plugin', callerPluginId: pluginId } as const;
+    const sameEpoch = () => this.plugins.get(pluginId) === state && state.epoch === epoch;
+    const isCurrent = () => !this.disposed && sameEpoch() && state.phase !== 'deactivating' && !state.servicesStopped && (state.phase === 'defining' || state.enabled);
     return createPluginContext({
       ...this.registries(), state, epoch, kvRegistry: this.kvRegistry,
       configStore: this.configStore, getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
       hostDeps: {
-        acceptsEvents: () => !this.disposed && isCurrentContext(state, epoch, this.plugins.get(state.definition.id)),
-        backend: this.options.host, tracker: this.tracker, options: this.options, plugins: this.plugins,
+        isCurrent,
+        inStopWindow: () => state.stopWindow && sameEpoch(),
+        assertContextUsable: what => {
+          this.assertNotDisposed();
+          if (!isCurrent()) throw new HelmxError('plugin_context_expired', `Plugin ${pluginId} ${what} has expired (plugin disabled or cycled)`, 409);
+        },
+        backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
-        invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, { surface: 'plugin', callerPluginId: state.definition.id }),
-        prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, { surface: 'plugin', callerPluginId: state.definition.id }),
-        assertContextUsable: (s, ep, what) => assertContextUsable(s, ep, what, this.plugins.get(s.definition.id), this.disposed),
+        invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
+        prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),
       },
       assertNotDisposed: () => this.assertNotDisposed(),
-      isRegisteredState: (s) => this.plugins.get(s.definition.id) === s,
     });
   }
 

@@ -9,7 +9,7 @@ import { setupAuthedHandler } from './helpers/http-api.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
 import type { PluginDefinition } from '@helmx/protocol'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
-import { deferred, sleep, useTempDir } from './helpers.js'
+import { createBarrier, useTempDir } from './helpers.js'
 import {
   changedPayloadsOf,
   fullPlugin,
@@ -20,10 +20,8 @@ import {
 } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
-
-function brokenEmitBackend(events?: string[]) {
-  const backend = makeHostApi(events)
+function brokenEmitBackend(events?: string[], payloads?: Array<{ type: string; payload: unknown }>) {
+  const backend = makeHostApi(events, payloads)
   const origEmit = backend.emitEvent
   let broken = false
   backend.emitEvent = (type: string, payload: unknown) => {
@@ -33,39 +31,56 @@ function brokenEmitBackend(events?: string[]) {
   return { backend, breakEmit: () => { broken = true } }
 }
 
-test('disable rejects 409 plugin_has_live_tasks for in-flight actions, hooks, spawn tasks, and custom tasks', async (t) => {
-  const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-' })
-  const actionGate = deferred<void>()
-  const hookGate = deferred<void>()
-
-  await host.register(makeTestPlugin('p:busy', (ctx) => {
-    ctx.action({ id: 'slow', description: 'slow', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: async () => { await actionGate.promise; return { done: true } } })
+test('live task labels block disable, forced disable and removal until their owners settle', async t => {
+  const { host } = await openTestPluginHost(t)
+  let gate: ReturnType<typeof createBarrier>
+  const assertBusy = async (id: string, ...activeTasks: string[]) => {
+    assert.equal(host.activeTaskCount(id), activeTasks.length)
+    for (const pending of [() => host.disable(id), () => host.disable(id, { force: true }), () => host.unregister(id, { force: true })]) {
+      const err = await rejectsCode(pending, 'plugin_has_live_tasks', 409)
+      assert.deepEqual(err.details, { pluginId: id, activeTasks })
+    }
+  }
+  await host.register(makeTestPlugin('p:busy', ctx => {
+    ctx.action({
+      id: 'slow', description: 'slow', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+      exposeAsTool: { name: 'slow_tool' }, handler: async () => { await gate.wait(); return { done: true } },
+    })
   }))
-  const runningAction = host.invokeAction('p:busy', 'slow', {})
-  await sleep(15)
-  await rejectsCode(() => host.disable('p:busy'), 'plugin_has_live_tasks', 409)
-  actionGate.resolve()
-  assert.deepEqual(await runningAction, { done: true })
+  for (const [run, labels] of [
+    [() => host.invokeAction('p:busy', 'slow', {}), ['action:p:busy.slow']],
+    [() => host.executeTool('slow_tool', {}, { conversationId: 1 }), ['tool:slow_tool', 'action:p:busy.slow']],
+  ] as const) {
+    gate = createBarrier(t)
+    const pending = run()
+    await gate.entered
+    await assertBusy('p:busy', ...labels)
+    gate.release()
+    assert.deepEqual(await pending, { done: true })
+  }
   await host.disable('p:busy')
   assert.equal(host.get('p:busy')!.enabled, false)
 
   await host.register(makeTestPlugin('p:spawner'))
   host.beginSpawnTask('p:spawner', 'spawn-1')
-  await rejectsCode(() => host.disable('p:spawner'), 'plugin_has_live_tasks', 409)
+  await assertBusy('p:spawner', 'spawn:spawn-1')
   host.endSpawnTask('p:spawner', 'spawn-1')
-  const task = host.withTask('p:spawner', 'custom', async () => { await sleep(20); return 1 })
-  await rejectsCode(() => host.disable('p:spawner'), 'plugin_has_live_tasks', 409)
+  const custom = createBarrier(t)
+  const task = host.withTask('p:spawner', 'custom', async () => { await custom.wait(); return 1 })
+  await assertBusy('p:spawner', 'custom')
+  custom.release()
   assert.equal(await task, 1)
   await host.disable('p:spawner')
 
-  await host.register(makeTestPlugin('p:hooky', (ctx) => {
-    ctx.hook.onInput(async () => { await hookGate.promise; return { action: 'continue' } })
+  const hook = createBarrier(t)
+  await host.register(makeTestPlugin('p:hooky', ctx => {
+    ctx.hook.onInput(async () => { await hook.wait(); return { action: 'continue' } })
   }))
-  const runningHook = host.runHook('input', makeInput())
-  await sleep(15)
-  await rejectsCode(() => host.disable('p:hooky'), 'plugin_has_live_tasks', 409)
-  hookGate.resolve()
-  await runningHook
+  const running = host.runHook('input', makeInput())
+  await hook.entered
+  await assertBusy('p:hooky', 'hook:input')
+  hook.release()
+  await running
   await host.disable('p:hooky')
 })
 
@@ -164,40 +179,38 @@ test('disable->enable rebuilds cycle keeping durable docs, expires old ctx/doc h
 
 test('async teardown/definePlugin windows gate actions/hooks/listings; same-plugin enable/disable serialize', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-' })
-  const stopGate = deferred<void>()
-  let stopStarted = false
+  const stopGate = createBarrier(t)
   let hookRan = false
   await host.register(makeTestPlugin('p:race', (ctx) => {
-    ctx.service({ id: 'svc', start: () => {}, stop: () => { stopStarted = true; return stopGate.promise } })
+    ctx.service({ id: 'svc', start: () => {}, stop: stopGate.wait })
     ctx.action({ id: 'ping', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) })
     ctx.hook.onInput(() => { hookRan = true; return { action: 'continue' } })
   }))
   assert.equal(host.listActions().filter((a) => a.pluginId === 'p:race').length, 1)
 
   const disabling = host.disable('p:race')
-  await tick()
-  assert.equal(stopStarted, true)
+  await stopGate.entered
   assert.equal(host.get('p:race')?.enabled, true)
   assert.deepEqual(host.listActions().filter((a) => a.pluginId === 'p:race'), [])
   await rejectsCode(() => host.invokeAction('p:race', 'ping', {}), 'plugin_disabled')
   await rejectsCode(() => host.executeTool('nope', {}, { conversationId: 1 }), 'unknown_tool')
   assert.equal((await host.runHook('input', makeInput())).action, 'continue')
   assert.equal(hookRan, false)
-  stopGate.resolve()
+  stopGate.release()
   await disabling
   assert.equal(host.get('p:race')!.enabled, false)
 
   // Suspended definePlugin skips hooks until complete
-  const defineGate = deferred<void>()
+  const defineGate = createBarrier(t)
   let defHookRan = false
   const reg = host.register(makeTestPlugin('p:defining', async (ctx) => {
     ctx.hook.onInput(() => { defHookRan = true; return { action: 'continue' } })
-    await defineGate.promise
+    await defineGate.wait()
   }))
-  await tick()
+  await defineGate.entered
   assert.equal((await host.runHook('input', makeInput())).action, 'continue')
   assert.equal(defHookRan, false)
-  defineGate.resolve()
+  defineGate.release()
   await reg
   assert.equal((await host.runHook('input', makeInput())).action, 'transform')
   assert.equal(defHookRan, true)
@@ -214,92 +227,83 @@ test('async teardown/definePlugin windows gate actions/hooks/listings; same-plug
   assert.equal(host.get('p:serial')!.enabled, false)
 })
 
-test('disable/unregister stop failures deactivate/remove cleanly, emit plugin.changed(ui:[]), and preserve dual diagnostics', async (t) => {
-  const { host, events, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-' })
-  await host.register(fullPlugin('p:dfail', () => { throw new Error('svc blast') }))
-  assert.equal(host.listUi().length, 2)
-  assert.equal(host.listTools().length, 2)
-  assert.ok(events.includes('manage:p:dfail:7'))
+for (const [operation, id, message, dual] of [
+  ['disable', 'p:dfail', 'svc blast', false],
+  ['unregister', 'p:ufail', 'svc crash', false],
+  ['disable', 'p:double', 'stop diagnose', true],
+  ['unregister', 'p:double-remove', 'stop diagnose', true],
+] as const) {
+  test(`${operation} ${id} removes all contributions and preserves stop and event diagnostics`, async t => {
+    const events: string[] = []
+    const eventPayloads: Array<{ type: string; payload: unknown }> = []
+    const { backend, breakEmit } = brokenEmitBackend(events, eventPayloads)
+    const { host } = await openTestPluginHost(t, { host: backend })
+    await host.register(fullPlugin(id, () => { throw new Error(message) }))
+    assert.equal(host.listUi().length, 2)
+    assert.equal(host.listTools().length, 2)
+    assert.ok(events.includes(`manage:${id}:7`))
+    const changed = () => changedPayloadsOf(eventPayloads)
+    const before = changed().length
+    if (dual) breakEmit()
+    const err = await rejectsCode(host[operation](id), 'plugin_service_stop_failed', 500)
+    assert.deepEqual(err.details, {
+      pluginId: id, stopErrors: [{ serviceId: 'svc', error: { name: 'Error', message } }],
+      ...(dual ? { eventError: { name: 'Error', message: 'event pipeline crash' } } : {}),
+    })
+    assert.doesNotThrow(() => JSON.stringify(err.details))
+    assert.equal(changed().length, before + (dual ? 0 : 1))
+    if (!dual) {
+      const { plugin, ui } = changed().at(-1)!
+      assert.deepEqual([plugin.id, plugin.enabled, ui], [id, false, []])
+    }
+    assert.deepEqual(host.listUi(), [])
+    assert.deepEqual(host.listTools(), [])
+    assert.ok(events.includes(`release:${id}:7`))
+    await rejectsCode(host.executeTool('direct_tool', {}, { conversationId: 1 }), 'unknown_tool')
+    if (operation === 'disable') {
+      const sum = host.get(id)!
+      assert.deepEqual([sum.enabled, sum.actions, sum.tools, sum.hooks], [false, [], [], []])
+      await rejectsCode(host.invokeAction(id, 'act', {}), 'plugin_disabled')
+      await host.disable(id) // idempotent once disabled
+      if (dual) return
+      const beforeUnreg = changed().length
+      await host.unregister(id)
+      assert.equal(changed().length, beforeUnreg + 1)
+    }
+    assert.equal(host.get(id), undefined)
+  })
+}
 
-  const beforeDisable = changedPayloadsOf(eventPayloads).length
-  const errD = await rejectsCode(host.disable('p:dfail'), 'plugin_service_stop_failed')
-  const detailsD = errD.details as { pluginId: string; stopErrors: Array<{ serviceId: string; error: { message: string } }> }
-  assert.equal(detailsD.pluginId, 'p:dfail')
-  assert.deepEqual(detailsD.stopErrors.map((e) => [e.serviceId, e.error.message]), [['svc', 'svc blast']])
-  assert.doesNotThrow(() => JSON.stringify(errD.details))
-
-  const changedD = changedPayloadsOf(eventPayloads)
-  assert.equal(changedD.length, beforeDisable + 1)
-  assert.deepEqual([changedD.at(-1)!.plugin.id, changedD.at(-1)!.plugin.enabled, changedD.at(-1)!.ui], ['p:dfail', false, []])
-  assert.deepEqual(host.listUi(), [])
-  assert.deepEqual(host.listTools(), [])
-  const sum = host.get('p:dfail')!
-  assert.deepEqual([sum.enabled, sum.actions, sum.tools, sum.hooks], [false, [], [], []])
-  await rejectsCode(() => host.invokeAction('p:dfail', 'act', {}), 'plugin_disabled')
-  await rejectsCode(() => host.executeTool('direct_tool', {}, { conversationId: 1 }), 'unknown_tool')
-  assert.ok(events.includes('release:p:dfail:7'))
-  await host.disable('p:dfail') // idempotent once disabled
-
-  const beforeUnreg = changedPayloadsOf(eventPayloads).length
-  await host.unregister('p:dfail')
-  assert.equal(changedPayloadsOf(eventPayloads).length, beforeUnreg + 1)
-  assert.equal(host.get('p:dfail'), undefined)
-
-  // Unregister stop failure removes entry and still emits plugin.changed
-  await host.register(fullPlugin('p:ufail', () => { throw new Error('svc crash') }))
-  const beforeU = changedPayloadsOf(eventPayloads).length
-  const errU = await rejectsCode(host.unregister('p:ufail'), 'plugin_service_stop_failed')
-  assert.deepEqual((errU.details as { stopErrors: Array<{ serviceId: string; error: { message: string } }> }).stopErrors.map((e) => [e.serviceId, e.error.message]), [['svc', 'svc crash']])
-  assert.equal(changedPayloadsOf(eventPayloads).length, beforeU + 1)
-  assert.equal(host.get('p:ufail'), undefined)
-  assert.ok(events.includes('release:p:ufail:7'))
-
-  // Dual failure (stop + emitEvent): preserves stopErrors + adds eventError
-  const { backend, breakEmit } = brokenEmitBackend()
-  const { host: dblHost } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-', host: backend })
-  await dblHost.register(fullPlugin('p:double', () => { throw new Error('stop diagnose') }))
-  breakEmit()
-  const errDbl = await rejectsCode(dblHost.disable('p:double'), 'plugin_service_stop_failed')
-  const dblDetails = errDbl.details as { stopErrors?: Array<{ serviceId: string; error: { name: string; message: string } }>; eventError?: { name: string; message: string } }
-  assert.deepEqual(dblDetails.stopErrors?.find((e) => e.serviceId === 'svc')?.error, { name: 'Error', message: 'stop diagnose' })
-  assert.deepEqual(dblDetails.eventError, { name: 'Error', message: 'event pipeline crash' })
-  assert.doesNotThrow(() => JSON.stringify(dblDetails))
-  assert.equal(dblHost.get('p:double')!.enabled, false)
-})
-
-test('real HTTP bridge: stop failure redacts secrets & serializes diagnostics (single and dual failure)', async (t) => {
-  const secretValue = 'sk-stopfail-supersecret'
-  const stash = new SecretStash()
-  stash.addRedaction(secretValue)
-  const { host: httpHost, dataDir, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugins-http-' })
-  await httpHost.register(fullPlugin('p:http', () => { throw new Error(`stop failed contains secret ${secretValue}`) }))
-  const { handler, headers } = await setupAuthedHandler(dataDir, httpHost, 'pw-stopfail-test', 500, stash)
-
-  const before = changedPayloadsOf(eventPayloads).length
-  const res = await handler(new Request('http://127.0.0.1:3202/api/plugins/p:http/disable', { method: 'POST', headers }))
-  assert.equal(res.status, 500)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  const body = (await res.json()) as { error: { code: string; details: { pluginId: string; stopErrors: Array<{ serviceId: string; error: { name: string; message: string } }> } } }
-  assert.equal(body.error.code, 'plugin_service_stop_failed')
-  assert.equal(body.error.details.pluginId, 'p:http')
-  assert.deepEqual(body.error.details.stopErrors.map((e) => [e.serviceId, e.error.name, e.error.message]), [['svc', 'Error', 'stop failed contains secret [REDACTED]']])
-  assert.equal(httpHost.get('p:http')!.enabled, false)
-  assert.equal(changedPayloadsOf(eventPayloads).length, before + 1)
-  assert.deepEqual(changedPayloadsOf(eventPayloads).at(-1)!.ui, [])
-
-  const { backend, breakEmit } = brokenEmitBackend()
-  const { host: dblHost, dataDir: dblDir } = await openTestPluginHost(t, { prefix: 'helmx-plugins-http2-', host: backend })
-  await dblHost.register(fullPlugin('p:dbl', () => { throw new Error('stop double failed diagnose') }))
-  breakEmit()
-  const { handler: h2, headers: hdr2 } = await setupAuthedHandler(dblDir, dblHost, 'pw-dbl-test', 500)
-  const res2 = await h2(new Request('http://127.0.0.1:3202/api/plugins/p:dbl/disable', { method: 'POST', headers: hdr2 }))
-  assert.equal(res2.status, 500)
-  const b2 = (await res2.json()) as { error: { code: string; details: { stopErrors: Array<{ serviceId: string; error: { message: string } }>; eventError: { name: string; message: string } } } }
-  assert.equal(b2.error.code, 'plugin_service_stop_failed')
-  assert.deepEqual(b2.error.details.stopErrors.map((e) => [e.serviceId, e.error.message]), [['svc', 'stop double failed diagnose']])
-  assert.deepEqual(b2.error.details.eventError, { name: 'Error', message: 'event pipeline crash' })
-  assert.equal(dblHost.get('p:dbl')!.enabled, false)
-})
+for (const [id, password, dual, expected] of [
+  ['p:http', 'pw-stopfail-test', false, 'stop failed contains secret [REDACTED]'],
+  ['p:dbl', 'pw-dbl-test', true, 'stop double failed diagnose'],
+] as const) {
+  test(`real HTTP bridge serializes stop failure diagnostics for ${id}`, async t => {
+    const secret = 'sk-stopfail-supersecret'
+    const stash = new SecretStash()
+    stash.addRedaction(secret)
+    const { backend, breakEmit } = brokenEmitBackend()
+    const { host, dataDir, eventPayloads } = await openTestPluginHost(t, dual ? { host: backend } : {})
+    await host.register(fullPlugin(id, () => { throw new Error(dual ? 'stop double failed diagnose' : `stop failed contains secret ${secret}`) }))
+    if (dual) breakEmit()
+    const { handler, headers } = await setupAuthedHandler(dataDir, host, password, 500, dual ? undefined : stash)
+    const before = changedPayloadsOf(eventPayloads).length
+    const res = await handler(new Request(`http://127.0.0.1:3202/api/plugins/${id}/disable`, { method: 'POST', headers }))
+    assert.equal(res.status, 500)
+    assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
+    const { error } = await res.json()
+    assert.equal(error.code, 'plugin_service_stop_failed')
+    assert.deepEqual(error.details, {
+      pluginId: id, stopErrors: [{ serviceId: 'svc', error: { name: 'Error', message: expected } }],
+      ...(dual ? { eventError: { name: 'Error', message: 'event pipeline crash' } } : {}),
+    })
+    assert.equal(host.get(id)!.enabled, false)
+    if (!dual) {
+      assert.equal(changedPayloadsOf(eventPayloads).length, before + 1)
+      assert.deepEqual(changedPayloadsOf(eventPayloads).at(-1)!.ui, [])
+    }
+  })
+}
 
 test('plugin.changed emits on state transitions with per-plugin UI and never on failed lookups', async (t) => {
   const { host, events, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-' })

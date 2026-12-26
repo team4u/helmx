@@ -23,7 +23,7 @@ export const HOOK_ALLOWED_ACTIONS: Record<HookName, ReadonlySet<string>> = {
   turn_settled: new Set(['continue', 'transform', 'handled']),
 };
 
-interface RegisteredHook<K extends HookName = HookName> {
+export interface RegisteredHook<K extends HookName = HookName> {
   pluginId: string;
   priority: number;
   seq: number;

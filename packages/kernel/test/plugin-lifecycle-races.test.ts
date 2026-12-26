@@ -1,4 +1,5 @@
 /** Deterministic plugin lifecycle race tests: enable persistence window, getEnabled errors, in-lock config RMW, TOCTOU disable/unregister gates, startup barrier, and hook activation gates. */
+import { action } from './plugin-specs.js'
 import { rejectsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
@@ -212,34 +213,72 @@ test('concurrent host.setConfig writes serialize without clobbering, materializi
   })
 })
 
-test('disable gate TOCTOU catches live task mid-inUse; plugin_in_use keeps plugin serving and ignores skipInUse', async (t) => {
-  const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-races-' })
-  let releaseInUse!: () => void
-  let inUsePending = true
-  const actionGate = deferred<void>()
-  await host.register(makeTestPlugin('p:toctou', (ctx) => {
-    ctx.service({
-      id: 'svc',
-      start() {},
-      stop() {},
-      inUse: () => (!inUsePending ? [] : new Promise<void>((r) => { releaseInUse = () => { inUsePending = false; r() } }).then(() => [])),
-    })
-    ctx.action({ id: 'hang', description: 'hang', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, handler: () => actionGate.promise.then(() => ({ ok: true })) })
-  }), { enabled: true })
+for (const [operation, id, serviceId, actionId, result] of [
+  ['disable', 'p:toctou', 'svc', 'hang', { ok: true }],
+  ['unregister', 'p:race-unreg', 'async-in-use', 'hold', {}],
+] as const) {
+  test(`${operation} rechecks live tasks after inUse and leaves the plugin serving`, async t => {
+    const { host } = await openTestPluginHost(t)
+    const probe = createBarrier(t), action = createBarrier(t)
+    await host.register(makeTestPlugin(id, ctx => {
+      ctx.service({ id: serviceId, start() {}, stop() {}, inUse: async () => { await probe.wait(); return [] } })
+      ctx.action({
+        id: actionId, description: actionId, inputSchema: { type: 'object', additionalProperties: false },
+        outputSchema: { type: 'object', additionalProperties: false, ...('ok' in result ? { properties: { ok: { type: 'boolean' } }, required: ['ok'] } : {}) },
+        handler: async () => { await action.wait(); return result },
+      })
+    }))
+    const pending = host[operation](id)
+    await probe.entered
+    const invoking = host.invokeAction(id, actionId, {})
+    await action.entered
+    assert.equal(host.activeTaskCount(id), 1)
+    probe.release()
+    const error = await rejectsCode(pending, 'plugin_has_live_tasks', 409)
+    assert.deepEqual(error.details, { pluginId: id, activeTasks: [`action:${id}.${actionId}`] })
+    assert.equal(host.get(id)?.enabled, true)
+    action.release()
+    assert.deepEqual(await invoking, result)
+    assert.equal(host.activeTaskCount(id), 0)
+    await host[operation](id)
+    assert.equal(host.get(id)?.enabled, operation === 'disable' ? false : undefined)
+  })
+}
 
-  const disabling = host.disable('p:toctou')
-  await tick()
-  const invoking = host.invokeAction('p:toctou', 'hang', {})
-  await tick()
-  assert.ok(host.activeTaskCount('p:toctou') >= 1)
-  releaseInUse()
-  await rejectsCode(() => disabling, 'plugin_has_live_tasks', 409)
-  assert.equal(host.get('p:toctou')?.enabled, true)
-  actionGate.resolve()
-  await invoking
-  await host.disable('p:toctou')
-  assert.equal(host.get('p:toctou')?.enabled, false)
+for (const operation of ['disable', 'unregister'] as const) {
+  test(`${operation} closes admission before a microtask queued by the final idle check`, async t => {
+    const { host } = await openTestPluginHost(t)
+    const id = 'p:admission'
+    const stopped = createBarrier(t)
+    const attempted = deferred<unknown>()
+    let checks = 0, calls = 0
+    await host.register(makeTestPlugin(id, ctx => {
+      ctx.action(action('late', { handler() { calls++; return {} } }))
+      ctx.service({
+        id: 'svc', start() {}, stop: stopped.wait,
+        liveTasks() {
+          if (++checks === 2) queueMicrotask(() => host.invokeAction(id, 'late', {}).then(attempted.resolve, attempted.resolve))
+          return []
+        },
+      })
+    }))
+    const closing = host[operation](id, { force: true })
+    await stopped.entered
+    try {
+      assert.equal(checks, 2)
+      const refusal = await attempted.promise
+      assert.ok(refusal instanceof HelmxError)
+      assert.deepEqual([refusal.code, refusal.status, refusal.details], ['plugin_disabled', 409, { pluginId: id, phase: 'deactivating' }])
+      assert.equal(calls, 0)
+    } finally {
+      stopped.release()
+      await closing
+    }
+  })
+}
 
+test('plugin_in_use keeps plugin serving and ignores skipInUse on disable', async t => {
+  const { host } = await openTestPluginHost(t)
   // plugin_in_use rejection keeps serving; skipInUse does not bypass disable
   await host.register(makeTestPlugin('p:inuse', (ctx) => {
     ctx.service({ id: 'svc', start() {}, stop() {}, inUse: () => [{ kind: 'job', id: 'j1', label: 'busy' }] })
@@ -381,7 +420,7 @@ test('hook gate: failed-while-enabled skips hooks, in-flight hooks keep live-tas
   }
 })
 
-test('unregister rejects plugin_in_use, catches TOCTOU live tasks, never forces liveTasks, and rollbackIsolatedPlugin flips phase synchronously', async (t) => {
+test('unregister rejects plugin_in_use, never forces liveTasks, and rollbackIsolatedPlugin flips phase synchronously', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-races-unreg-' })
   const hookGate = createBarrier()
   await host.register(makeTestPlugin('p:managed', (ctx) => {
@@ -393,20 +432,6 @@ test('unregister rejects plugin_in_use, catches TOCTOU live tasks, never forces 
 
   await rejectsCode(() => host.unregister('p:managed'), 'plugin_in_use', 409)
   assert.ok(host.get('p:managed'))
-
-  const probeGate = createBarrier()
-  const actionGate = deferred<void>()
-  await host.register(makeTestPlugin('p:race-unreg', (ctx) => {
-    ctx.action({ id: 'hold', description: 'hold', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', additionalProperties: false }, handler: async () => { await actionGate.promise; return {} } })
-    ctx.service({ id: 'async-in-use', inUse: async () => { await probeGate.wait(); return [] }, start() {}, stop() {} })
-  }))
-  const unregPromise = host.unregister('p:race-unreg')
-  await probeGate.entered
-  const midAction = host.invokeAction('p:race-unreg', 'hold', {})
-  probeGate.release()
-  await rejectsCode(() => unregPromise, 'plugin_has_live_tasks', 409)
-  assert.ok(host.get('p:race-unreg'))
-  actionGate.resolve(); await midAction
 
   const inflightHook = host.runHook('input', inputPayload('unreg-live'))
   await hookGate.entered

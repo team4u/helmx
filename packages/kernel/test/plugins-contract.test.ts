@@ -5,9 +5,10 @@
 import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
-import type { CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, makeConversation, openTestPluginHost } from './helpers/plugin-fixture.js'
+import { HelmxError, type ConversationScope, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
+import { createBarrier, type CleanupRegistrar } from './helpers.js'
+import { action } from './plugin-specs.js'
+import { captureHostApi, makeTestPlugin, makeConversation, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 async function openContractHost(t: CleanupRegistrar) {
   const conversations = new Map<number, ConversationSummary>([
@@ -49,22 +50,15 @@ async function openContractHost(t: CleanupRegistrar) {
 
 const scopedToolName = (pluginId: string) => `scoped_tool_${pluginId.replaceAll(/[^A-Za-z0-9]/g, '_')}`
 
-function scopedPlugin(id: string, scope: { tool?: unknown; action?: unknown }): PluginDefinition {
-  return {
-    id,
-    definePlugin: (ctx) => {
-      ctx.tool({
-        name: scopedToolName(id), description: 'x', inputSchema: { type: 'object' },
-        ...(scope.tool !== undefined ? { scope: scope.tool as never } : {}),
-        execute: () => ({ ok: true }),
-      })
-      ctx.action({
-        id: 'scoped_action', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
-        ...(scope.action !== undefined ? { scope: scope.action as never } : {}),
-        handler: () => ({ ok: true }),
-      })
-    },
-  }
+function registerScoped(ctx: Parameters<PluginDefinition['definePlugin']>[0], name: string, scope: { tool?: ConversationScope; action?: ConversationScope }) {
+  const schema = { type: 'object' }
+  const ok = () => ({ ok: true })
+  ctx.tool({ name, description: 'x', inputSchema: schema, scope: scope.tool, execute: ok })
+  ctx.action(action('scoped_action', { description: 'x', inputSchema: schema, outputSchema: schema, scope: scope.action, handler: ok }))
+}
+
+function scopedPlugin(id: string, scope: Parameters<typeof registerScoped>[2]) {
+  return makeTestPlugin(id, ctx => registerScoped(ctx, scopedToolName(id), scope))
 }
 
 // --- 1. ConversationScope registration & UI matchMeta ---
@@ -80,9 +74,9 @@ test('scope & timeline matchMeta registration boundaries validate strictly and r
     { topLevelOnly: 'true' }, { topLevelOnly: 1 },
   ]
   for (const [i, scope] of badScopes.entries()) {
-    await rejectsCode(() => host.register(scopedPlugin(`p:bad-${i}`, { tool: scope })), 'invalid_plugin_scope', 400)
+    await rejectsCode(() => host.register(scopedPlugin(`p:bad-${i}`, { tool: scope as ConversationScope })), 'invalid_plugin_scope', 400)
   }
-  await rejectsCode(() => host.register(scopedPlugin('p:bad-act', { action: { tags: [new Date()] } })), 'invalid_plugin_scope')
+  await rejectsCode(() => host.register(scopedPlugin('p:bad-act', { action: { tags: [new Date() as never] } })), 'invalid_plugin_scope')
   await rejectsCode(() => host.register({ id: 'p:ui-scope', definePlugin: (ctx) => { ctx.ui.screen({ id: 's', label: 'x', scope: { bogus: [1] } as never }) } }), 'invalid_plugin_scope')
   for (const [i, matchMeta] of [{ renderer: '' }, { renderer: 1 }, { renderer: 'ok', extra: 1 }, 'nope', {}].entries()) {
     await rejectsCode(
@@ -107,37 +101,34 @@ test('scope & timeline matchMeta registration boundaries validate strictly and r
 test('scope enforcement: ownedBy/topLevelOnly, modelProviders, profileIds/tags, empty arrays, live lookup, and exposeAsTool', async (t) => {
   const { host, conversations } = await openContractHost(t)
 
+  async function checkScope(id: string, cid: number, allowed: boolean, name = scopedToolName(id)) {
+    assert.equal(host.listTools(conversations.get(cid)!).some(t => t.name === name), allowed)
+    for (const call of [() => host.executeTool(name, {}, { conversationId: cid }), () => host.invokeAction(id, 'scoped_action', {}, { conversationId: cid })]) {
+      if (allowed) assert.deepEqual(await call(), { ok: true })
+      else await rejectsCode(call, 'conversation_scope_violation', 403)
+    }
+  }
+
   // ownedBy + topLevelOnly
   const hrScope = { topLevelOnly: true, ownedBy: 'human' as const }
-  await host.register(makeTestPlugin('p:human-root', (ctx) => {
-    ctx.tool({ name: 'scoped_tool_human_root', description: 'x', inputSchema: { type: 'object' }, scope: hrScope, execute: () => ({ ok: true }) })
-    ctx.action({ id: 'scoped_action', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: hrScope, handler: () => ({ ok: true }) })
+  const rootTool = 'scoped_tool_human_root'
+  await host.register(makeTestPlugin('p:human-root', ctx => {
+    registerScoped(ctx, rootTool, { tool: hrScope, action: hrScope })
     ctx.ui.workbenchPanel({ id: 'panel', label: 'Panel', scope: hrScope })
   }))
   conversations.set(11, makeConversation(11, { profileId: 'worker', parentConversationId: 1, ownedBy: 'human' }))
   conversations.set(12, makeConversation(12, { profileId: 'assistant', ownedBy: 'helmx' }))
-
-  assert.ok(host.listTools(conversations.get(1)!).some((x) => x.name === 'scoped_tool_human_root'))
-  await host.executeTool('scoped_tool_human_root', {}, { conversationId: 1 })
-  await host.invokeAction('p:human-root', 'scoped_action', {}, { conversationId: 1 })
-  for (const cid of [11, 12]) {
-    assert.equal(host.listTools(conversations.get(cid)!).some((x) => x.name === 'scoped_tool_human_root'), false)
-    await rejectsCode(() => host.executeTool('scoped_tool_human_root', {}, { conversationId: cid }), 'conversation_scope_violation', 403)
-    await rejectsCode(() => host.invokeAction('p:human-root', 'scoped_action', {}, { conversationId: cid }), 'conversation_scope_violation', 403)
-  }
+  for (const [cid, allowed] of [[1, true], [11, false], [12, false]] as const) await checkScope('p:human-root', cid, allowed, rootTool)
   assert.deepEqual(host.listActions().find((a) => a.pluginId === 'p:human-root')?.scope, hrScope)
   assert.deepEqual((host.listUi().find((u) => u.pluginId === 'p:human-root')?.spec as { scope?: unknown }).scope, hrScope)
 
   // modelProviders tracks live model switches
   const mpScope = { modelProviders: ['example'] }
   await host.register(scopedPlugin('p:mp', { tool: mpScope, action: mpScope }))
-  conversations.get(1)!.model = 'example/group/nested-model'
-  assert.ok(host.listTools(conversations.get(1)!).some((x) => x.name === scopedToolName('p:mp')))
-  await host.executeTool(scopedToolName('p:mp'), {}, { conversationId: 1 })
-  conversations.get(1)!.model = 'another/model'
-  assert.ok(!host.listTools(conversations.get(1)!).some((x) => x.name === scopedToolName('p:mp')))
-  await rejectsCode(() => host.executeTool(scopedToolName('p:mp'), {}, { conversationId: 1 }), 'conversation_scope_violation', 403)
-  await rejectsCode(() => host.invokeAction('p:mp', 'scoped_action', {}, { conversationId: 1 }), 'conversation_scope_violation', 403)
+  for (const [model, allowed] of [['example/group/nested-model', true], ['another/model', false]] as const) {
+    conversations.get(1)!.model = model
+    await checkScope('p:mp', 1, allowed)
+  }
 
   // profileIds / tags / exposeAsTool / empty array / undefined / no-conversationId / live delete 404
   const { host: h2, conversations: c2 } = await openContractHost(t)
@@ -256,17 +247,20 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
 
   // onEvent(workflow.settled): dispatch, live-task disable block, auto-unsubscribe
   const settledRuns: string[] = []
+  const listenerGate = createBarrier(t)
   await host.register(makeTestPlugin('p:wf', (ctx) => {
     void ctx.host.onEvent('workflow.settled', async (raw) => {
-      await new Promise((r) => setTimeout(r, 10))
-      settledRuns.push((raw as { id: string }).id)
+      const { id } = raw as { id: string }
+      if (id === 'wf_b') await listenerGate.wait()
+      settledRuns.push(id)
     })
   }))
   for (const l of workflowListeners) await l({ id: 'wf_a' })
   assert.deepEqual(settledRuns, ['wf_a'])
   const firing = Promise.all([...workflowListeners].map((l) => l({ id: 'wf_b' })))
-  await new Promise((r) => setTimeout(r, 3))
-  await rejectsCode(() => host.disable('p:wf'), 'plugin_has_live_tasks')
+  await listenerGate.entered
+  await rejectsCode(host.disable('p:wf'), 'plugin_has_live_tasks', 409)
+  listenerGate.release()
   await firing
   assert.deepEqual(settledRuns, ['wf_a', 'wf_b'])
   const queued = [...workflowListeners]
@@ -276,8 +270,7 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
   assert.deepEqual(settledRuns, ['wf_a', 'wf_b'])
 
   // Stale epoch rejects lifecycle acquisitions
-  let stolenHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
-  await host.register({ id: 'p:seq', definePlugin: (ctx) => { stolenHost = ctx.host } })
+  const stolenHost = await captureHostApi(host, 'p:seq')
   await host.disable('p:seq')
   throwsCode(() => stolenHost.manageConversation(1), 'plugin_context_expired')
   throwsCode(() => stolenHost.onEvent('workflow.settled', () => {}), 'plugin_context_expired')
@@ -288,8 +281,7 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
     ctx.host.markConversationOwnership(5, 'helmx')
     void ctx.host.createAsk({ conversationId: 1, title: 'confirm', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
   }))
-  let extHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
-  await host.register({ id: 'ext:fwd', definePlugin: (ctx) => { extHost = ctx.host } })
+  const extHost = await captureHostApi(host, 'ext:fwd')
   extHost.markConversationOwnership(5, 'human')
   await extHost.updateConversation(1, { title: 'ext-renamed' })
   assert.deepEqual(updatedCalls, [{ id: 1, patch: { title: 'renamed' } }, { id: 1, patch: { title: 'ext-renamed' } }])
@@ -300,9 +292,9 @@ test('an event queued behind another listener cannot enter a disposed plugin hos
   const { host, workflowListeners } = await openContractHost(t)
   const received: unknown[] = []
   await host.register(makeTestPlugin('p:subscriber', (ctx) => {
-  const doc = ctx.doc('index', {}, { durable: false })
-  ctx.host.onEvent('conversation.deleted', () => { received.push(doc.get()) })
-}))
+    const doc = ctx.doc('index', {}, { durable: false })
+    ctx.host.onEvent('conversation.deleted', () => { received.push(doc.get()) })
+  }))
   const snapshot = [...workflowListeners]
   assert.equal(snapshot.length, 1)
   const closing = host.dispose()

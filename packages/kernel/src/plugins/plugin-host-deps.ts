@@ -4,7 +4,7 @@
 import { HelmxError, type PluginDefinition } from '@helmx/protocol';
 import type { PluginState } from './types.js';
 
-const PLUGIN_DEPENDENCY_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
+export const PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
 
 export function isPluginStateActive(state: PluginState): boolean {
   return state.enabled && state.phase === 'idle' && state.lastError === undefined;
@@ -13,7 +13,7 @@ export function isPluginStateActive(state: PluginState): boolean {
 export function normalizeDependencies(definition: PluginDefinition): string[] {
   const deps = definition.dependencies;
   if (deps === undefined) return [];
-  if (!Array.isArray(deps) || deps.some((d) => typeof d !== 'string' || !PLUGIN_DEPENDENCY_ID_PATTERN.test(d))) {
+  if (!Array.isArray(deps) || deps.some((d) => typeof d !== 'string' || !PLUGIN_ID_PATTERN.test(d))) {
     throw new HelmxError(
       'invalid_plugin_definition',
       `Plugin ${definition.id} dependencies must be an array of plugin IDs (letters, digits, :, _, - only; version specifiers not supported)`,
@@ -59,12 +59,12 @@ export function topoSortByDependencies<T>(
   idOf: (item: T) => string,
   dependenciesOf: (item: T) => readonly string[],
 ): T[] {
-  const inSet = new Set(items.map(idOf));
+  const byId = new Map(items.map(item => [idOf(item), item]));
   const depsOf = new Map<string, Set<string>>();
   const dependentsOf = new Map<string, string[]>();
   for (const item of items) {
     const id = idOf(item);
-    const deps = new Set(dependenciesOf(item).filter((d) => inSet.has(d) && d !== id));
+    const deps = new Set(dependenciesOf(item).filter((d) => byId.has(d) && d !== id));
     depsOf.set(id, deps);
     for (const dep of deps) {
       const list = dependentsOf.get(dep) ?? [];
@@ -84,7 +84,7 @@ export function topoSortByDependencies<T>(
       deps.delete(id);
       if (deps.size === 0 && !queued.has(depId)) {
         queued.add(depId);
-        pending.push(items.find((i) => idOf(i) === depId)!);
+        pending.push(byId.get(depId)!);
       }
     }
   }
@@ -139,22 +139,19 @@ export function collectDependents(plugins: ReadonlyMap<string, PluginState>, plu
   return out;
 }
 
+export function dependencyUsages(plugins: ReadonlyMap<string, PluginState>, pluginId: string) {
+  return collectDependents(plugins, pluginId).map(({ definition, enabled }) => ({
+    kind: 'plugin_dependency', id: definition.id,
+    label: `Plugin ${definition.id} depends on ${pluginId} (${enabled ? 'enabled' : 'enabling'})`,
+  }));
+}
+
 export function assertNoEnabledDependents(plugins: ReadonlyMap<string, PluginState>, pluginId: string): void {
-  const dependents = collectDependents(plugins, pluginId);
-  if (dependents.length === 0) return;
-  throw new HelmxError(
-    'plugin_in_use',
-    `Plugin ${pluginId} is required by ${dependents.length} plugin(s) (${dependents.map((s) => s.definition.id).join(', ')}); disable or remove dependents first`,
-    409,
-    {
-      pluginId,
-      usages: dependents.map((s) => ({
-        kind: 'plugin_dependency',
-        id: s.definition.id,
-        label: `Plugin ${s.definition.id} depends on ${pluginId} (${s.enabled ? 'enabled' : 'enabling'})`,
-      })),
-    },
-  );
+  const usages = dependencyUsages(plugins, pluginId);
+  if (!usages.length) return;
+  throw new HelmxError('plugin_in_use',
+    `Plugin ${pluginId} is required by ${usages.length} plugin(s) (${usages.map(u => u.id).join(', ')}); disable or remove dependents first`,
+    409, { pluginId, usages });
 }
 
 export function markDependentsBroken(plugins: ReadonlyMap<string, PluginState>, pluginId: string, emitChanged: (dep: PluginState) => void): void {

@@ -12,6 +12,7 @@ import {
   type UiSurfaceMethodName,
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
+import { PLUGIN_ID_PATTERN } from './plugin-host-deps.js';
 import type { HookPipeline } from './hooks.js';
 import type { PluginKvRegistry } from './kv-registry.js';
 import { assertValidId, trackHostRelease } from './shared.js';
@@ -28,10 +29,8 @@ interface CreatePluginContextOptions extends PluginHostRegistries {
   hostDeps: HostApiDependencies;
   getActivePluginIds: () => ReadonlySet<string>;
   assertNotDisposed: () => void;
-  isRegisteredState: (state: PluginState) => boolean;
 }
 
-const PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
 const SERVICE_FN_FIELDS: ReadonlyArray<readonly [keyof PluginServiceSpec, string]> = [
   ['liveTasks', 'a function returning a string array'],
   ['prepare', 'a function'],
@@ -55,11 +54,10 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
   const {
     state, epoch, pipelines, capabilityRegistry, capabilityServiceRegistry,
     uiRegistry, docRegistry, kvRegistry, channelRegistry, configStore,
-    hostDeps, getActivePluginIds, assertNotDisposed, isRegisteredState,
+    hostDeps, getActivePluginIds, assertNotDisposed,
   } = options;
-  const { assertContextUsable } = hostDeps;
+  const { assertContextUsable, inStopWindow } = hostDeps;
   const pluginId = state.definition.id;
-  const inStopWindow = () => state.stopWindow && isRegisteredState(state) && state.epoch === epoch;
 
   const assertOpen = (what: string) => {
     assertNotDisposed();
@@ -67,11 +65,11 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       throw new HelmxError('plugin_context_closed', `Plugin ${pluginId} definePlugin context has closed (disabled or entered a new enablement cycle); cannot ${what}`, 409);
     }
   };
-  const assertHandleUsable = (what: string) => { if (!inStopWindow()) assertContextUsable(state, epoch, what); };
+  const assertHandleUsable = (what: string) => { if (!inStopWindow()) assertContextUsable(what); };
   const assertConfigUsable = () => {
     if (inStopWindow()) return;
     assertNotDisposed();
-    if (!isRegisteredState(state) || epoch !== state.epoch || state.phase === 'deactivating' || state.servicesStopped === true || !(state.phase === 'defining' || state.enabled)) {
+    if (!hostDeps.isCurrent()) {
       throw new HelmxError('plugin_context_closed', `Plugin ${pluginId} context has closed (disabled or entered a new enablement cycle); cannot read config`, 409);
     }
   };
@@ -114,15 +112,15 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     sessionDoc: (name, initial, opts) => { assertOpen(`declare sessionDoc ${name}`); return docRegistry.registerSessionDoc(pluginId, name, initial, opts, () => assertHandleUsable(`doc ${name} handle`)); },
     kv: <T = unknown>(namespace: string) => { assertHandleUsable(`kv ${namespace} handle`); return kvRegistry.createHandle<T>(pluginId, namespace, () => assertHandleUsable(`kv ${namespace} handle`)); },
     provide: <T,>(capabilityId: string, impl: T): (() => void) => {
-      assertContextUsable(state, epoch, `provide ${capabilityId}`);
+      assertContextUsable(`provide ${capabilityId}`);
       const removeEntry = capabilityServiceRegistry.provide(pluginId, capabilityId, impl);
       const release = trackRelease(() => { if (removeEntry() && state.enabled) capabilityServiceRegistry.notifyChanged([capabilityId]); });
       if (isPluginStateActive(state)) capabilityServiceRegistry.notifyChanged([capabilityId]);
       return release;
     },
-    consume: <T,>(capabilityId: string) => { assertContextUsable(state, epoch, `consume ${capabilityId}`); return capabilityServiceRegistry.consume<T>(capabilityId, getActivePluginIds()); },
+    consume: <T,>(capabilityId: string) => { assertContextUsable(`consume ${capabilityId}`); return capabilityServiceRegistry.consume<T>(capabilityId, getActivePluginIds()); },
     onCapabilityChanged: (capabilityId: string, listener: () => void): (() => void) => {
-      assertContextUsable(state, epoch, `onCapabilityChanged ${capabilityId}`);
+      assertContextUsable(`onCapabilityChanged ${capabilityId}`);
       return trackRelease(capabilityServiceRegistry.onCapabilityChanged(capabilityId, listener));
     },
     service: (spec: PluginServiceSpec) => {
@@ -153,8 +151,8 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       assertOpen('declare humanChannel');
       if (state.humanChannel !== null) throw new HelmxError('duplicate_human_channel', `Plugin ${pluginId} declared duplicate humanChannel`, 409, { pluginId });
       state.humanChannel = normalizeHumanChannelSpec(pluginId, spec);
-      return createHumanChannelHandle(state, epoch, hostDeps);
+      return createHumanChannelHandle(pluginId, hostDeps);
     },
-    host: wrapHostApi(state, epoch, hostDeps),
+    host: wrapHostApi(state, hostDeps),
   };
 }

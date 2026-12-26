@@ -38,7 +38,7 @@ import {
 } from '../shared/process-token-authority.js';
 import { parseQualifiedActionId } from './capability-registry/action-registry.js';
 import { trackHostRelease } from './shared.js';
-import type { PluginTaskTracker } from './tracking.js';
+import { holdTask, type PluginTaskTracker } from './tracking.js';
 import {
   STOP_WINDOW_HOST_CALLS,
   type PluginHostBackend,
@@ -48,17 +48,17 @@ import {
 } from './types.js';
 
 export interface HostApiDependencies {
-  acceptsEvents(): boolean;
+  isCurrent(): boolean;
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
   options: Pick<PluginHostOptions, 'redactText' | 'sessionDocs'>;
-  plugins: Map<string, PluginState>;
+  inStopWindow(): boolean;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
   prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean };
-  assertContextUsable(state: PluginState, epoch: number, what: string): void;
+  assertContextUsable(what: string): void;
 }
 
 function watchLifetime(state: PluginState, parent?: AbortSignal) {
@@ -76,7 +76,6 @@ function watchLifetime(state: PluginState, parent?: AbortSignal) {
 
 function createControlledExecutionEnv(
   state: PluginState,
-  epoch: number,
   env: ExecutionEnv,
   deps: Pick<HostApiDependencies, 'assertContextUsable' | 'tracker'>,
 ): ExecutionEnv {
@@ -87,12 +86,12 @@ function createControlledExecutionEnv(
       if (typeof value !== 'function') return value;
       if (prop === 'watch') {
         const watch: ExecutionEnv['watch'] = async (targets, listener, context) => {
-          deps.assertContextUsable(state, epoch, 'host.executionEnv.watch');
+          deps.assertContextUsable('host.executionEnv.watch');
           const { signal, forget } = watchLifetime(state, context.abortSignal);
           try {
             const opened = await deps.tracker.withTask(pluginId, 'host.executionEnv.watch', () => target.watch(targets, event => {
               if (signal.aborted) return;
-              deps.assertContextUsable(state, epoch, 'host.executionEnv.watch.onChange');
+              deps.assertContextUsable('host.executionEnv.watch.onChange');
               if (event.kind === 'failed') forget();
               listener(event);
             }, withAbortSignal(signal, context)));
@@ -105,7 +104,7 @@ function createControlledExecutionEnv(
       }
       const name = String(prop);
       const wrapped = (...args: unknown[]): unknown => {
-        deps.assertContextUsable(state, epoch, `host.executionEnv.${name}`);
+        deps.assertContextUsable(`host.executionEnv.${name}`);
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         return result instanceof Promise ? deps.tracker.withTask(pluginId, `host.executionEnv.${name}`, () => result) : result;
       };
@@ -123,64 +122,50 @@ const SCOPED_FS_PASSTHROUGH = [
 
 function createControlledScopedNodeFs(
   state: PluginState,
-  epoch: number,
   fs: ScopedNodeFs,
   deps: Pick<HostApiDependencies, 'assertContextUsable' | 'tracker'>,
 ): ScopedNodeFs {
   const pluginId = state.definition.id;
   const run = <T>(name: string, op: () => Promise<T>): Promise<T> => {
-    deps.assertContextUsable(state, epoch, `host.scopedFs.${name}`);
+    deps.assertContextUsable(`host.scopedFs.${name}`);
     return deps.tracker.withTask(pluginId, `host.scopedFs.${name}`, op);
   };
-  const out: Record<string, unknown> = {
+  const callbacks: Omit<ScopedNodeFs, typeof SCOPED_FS_PASSTHROUGH[number]> = {
     nodeId: fs.nodeId,
     rootPath: fs.rootPath,
-    watch: (...[target, onChange, signal]: Parameters<ScopedNodeFs['watch']>) => run('watch', async () => {
+    watch: (target, onChange, signal) => run('watch', async () => {
       const { signal: combined, forget } = watchLifetime(state, signal);
       try {
         const watcher = await fs.watch(target, (event) => {
           if (combined.aborted) return;
           if (event.kind === 'failed') forget();
-          deps.assertContextUsable(state, epoch, 'host.scopedFs.watch.onChange');
+          deps.assertContextUsable('host.scopedFs.watch.onChange');
           onChange(event);
         }, combined);
         return { get mode() { return watcher.mode; }, stop() { forget(); return watcher.stop(); } };
       } catch (error) { forget(); throw error; }
     }),
     // Explicit callback security wrappers: re-verify plugin epoch inside user callbacks.
-    updateTextCas: (relPath: string, updater: Parameters<ScopedNodeFs['updateTextCas']>[1], opts?: Parameters<ScopedNodeFs['updateTextCas']>[2]) =>
-      run('updateTextCas', () =>
-        fs.updateTextCas(
-          relPath,
-          (snapshot) => {
-            deps.assertContextUsable(state, epoch, 'host.scopedFs.updateTextCas.updater');
-            return updater(snapshot);
-          },
-          opts,
-        ),
-      ),
-    editText: (relPath: string, edits: Parameters<ScopedNodeFs['editText']>[1], opts?: Parameters<ScopedNodeFs['editText']>[2]) =>
-      run('editText', () =>
-        fs.editText(
-          relPath,
-          edits,
-          opts?.transformContent !== undefined
-            ? {
-                ...opts,
-                transformContent: (content) => {
-                  deps.assertContextUsable(state, epoch, 'host.scopedFs.editText.transformContent');
-                  return opts.transformContent!(content);
-                },
-              }
-            : opts,
-        ),
-      ),
+    updateTextCas: (path, updater, opts) => run('updateTextCas', () =>
+      fs.updateTextCas(path, snapshot => {
+        deps.assertContextUsable('host.scopedFs.updateTextCas.updater');
+        return updater(snapshot);
+      }, opts)),
+    editText: (path, edits, opts) => run('editText', () => fs.editText(path, edits,
+      opts?.transformContent === undefined ? opts : {
+        ...opts,
+        transformContent: content => {
+          deps.assertContextUsable('host.scopedFs.editText.transformContent');
+          return opts.transformContent!(content);
+        },
+      })),
   };
+  const out = callbacks as ScopedNodeFs;
   for (const name of SCOPED_FS_PASSTHROUGH) {
     const fn = fs[name] as (...args: unknown[]) => Promise<unknown>;
-    out[name] = (...args: unknown[]) => run(name, () => fn.apply(fs, args));
+    Object.assign(out, { [name]: (...args: unknown[]) => run(name, () => fn.apply(fs, args)) });
   }
-  return out as unknown as ScopedNodeFs;
+  return out;
 }
 
 export type NormalizedAgentReportOptions = Readonly<HelmxAgentReportOptions & { whenBusy: WhenBusy }>;
@@ -333,8 +318,9 @@ const BACKEND_PORTS = {
 } as const;
 
 type PortDetails = (...args: unknown[]) => Record<string, unknown>;
+type OptionalPort = [label: string, details?: PortDetails];
 const convDetails: PortDetails = (id) => ({ conversationId: id });
-const OPTIONAL_BACKEND_PORTS: Record<PluginHostOptionalFunctionPort, [label: string, details?: PortDetails]> = {
+const OPTIONAL_BACKEND_PORTS: Record<PluginHostOptionalFunctionPort, OptionalPort> = {
   listModels: ['model catalog reading'],
   submitInputGuarded: ['guarded input submission', convDetails],
   searchConversations: ['conversation search'],
@@ -349,20 +335,13 @@ const OPTIONAL_BACKEND_PORTS: Record<PluginHostOptionalFunctionPort, [label: str
   readArtifact: ['artifact reading', (conversationId, artifactId) => ({ conversationId, artifactId })],
 };
 
-export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDependencies): HelmxHostApi {
+export function wrapHostApi(state: PluginState, deps: HostApiDependencies): HelmxHostApi {
   const pluginId = state.definition.id;
   const backend = deps.backend;
 
   const guard = (what: string): void => {
-    if (
-      state.stopWindow &&
-      STOP_WINDOW_HOST_CALLS.has(what) &&
-      deps.plugins.get(pluginId) === state &&
-      state.epoch === epoch
-    ) {
-      return;
-    }
-    deps.assertContextUsable(state, epoch, what);
+    if (deps.inStopWindow() && STOP_WINDOW_HOST_CALLS.has(what)) return;
+    deps.assertContextUsable(what);
   };
 
   const tracked = <T>(what: string, op: () => Promise<T>): Promise<T> => {
@@ -385,13 +364,7 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
     attachCleanup: (resource: T, onSettled: () => void) => void;
   }): Promise<T> => {
     guard(opts.guardWhat);
-    deps.tracker.begin(pluginId, opts.taskWhat);
-    let ended = false;
-    const end = (): void => {
-      if (ended) return;
-      ended = true;
-      deps.tracker.end(pluginId, opts.taskWhat);
-    };
+    const end = holdTask(deps.tracker, pluginId, opts.taskWhat);
     try {
       const resource = await opts.open();
       const release = (): void => { opts.release(resource); };
@@ -416,53 +389,43 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
   function forward<T extends object, K extends keyof T & string>(
     getPort: () => T | undefined,
     prefix: string,
-    members: { [P in K]: T[P] extends (...args: never[]) => Promise<unknown> ? 'async' : 'sync' },
+    members: { [P in K]: undefined extends T[P] ? OptionalPort : T[P] extends (...args: never[]) => Promise<unknown> ? 'async' : 'sync' },
     label = prefix,
     details?: PortDetails,
-  ): Pick<T, K> {
+  ): Required<Pick<T, K>> {
     const wrapped: Record<string, unknown> = {};
     for (const key of Object.keys(members) as K[]) {
       const what = `${prefix}.${key}`;
+      const mode = members[key];
+      const optional = Array.isArray(mode);
+      const [feature, info] = optional ? mode : [label, details];
       const invoke = (args: unknown[]) => {
         const port = getPort();
-        if (port === undefined) {
-          throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
+        const method = port?.[key];
+        if (port === undefined || (optional && method === undefined)) {
+          throw new HelmxError('not_supported', `Current host has not wired ${feature} (${what})`, 501, info?.(...args));
         }
-        return Reflect.apply(port[key] as (...a: unknown[]) => unknown, port, args);
+        const call = () => Reflect.apply(method as (...a: unknown[]) => unknown, port, args);
+        // Individual optional ports report missing wiring synchronously, before task admission.
+        return optional ? deps.tracker.withTask(pluginId, what, () => Promise.resolve(call())) : call();
       };
-      wrapped[key] = members[key] === 'sync'
-        ? (...args: unknown[]) => { guard(what); return invoke(args); }
-        : (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)));
+      wrapped[key] = mode === 'async'
+        ? (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)))
+        : (...args: unknown[]) => { guard(what); return invoke(args); };
     }
-    return wrapped as Pick<T, K>;
+    return wrapped as Required<Pick<T, K>>;
   }
 
-  const api = forward(() => backend, 'host', BACKEND_PORTS);
-  const optional: Record<string, unknown> = {};
-  // Individual optional ports report missing wiring synchronously, before task admission.
-  for (const name of Object.keys(OPTIONAL_BACKEND_PORTS) as PluginHostOptionalFunctionPort[]) {
-    const [label, details] = OPTIONAL_BACKEND_PORTS[name];
-    const what = `host.${name}`;
-    optional[name] = (...args: unknown[]) => {
-      guard(what);
-      const port = backend[name];
-      if (port === undefined) {
-        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
-      }
-      return deps.tracker.withTask(pluginId, what, () => Promise.resolve(Reflect.apply(port, backend, args)));
-    };
-  }
-
+  const api = forward(() => backend, 'host', { ...BACKEND_PORTS, ...OPTIONAL_BACKEND_PORTS });
   // Explicit security / lifecycle / callback / custom-501 wrappers.
-  Object.assign(api, optional);
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
-  return Object.assign(api as typeof api & Pick<HelmxHostApi, PluginHostOptionalFunctionPort | 'isClosing'>, {
+  return Object.assign(api as typeof api & Pick<HelmxHostApi, 'isClosing'>, {
     onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
       return acquire(`host.onEvent:${type}`)(() => {
         let subscribed = true;
         const unsubscribe = backend.onEvent(type, (payload: unknown) => {
           // Dispatch snapshots listeners before awaiting each one. Teardown can win between callbacks.
-          if (!subscribed || !deps.acceptsEvents()) return;
+          if (!subscribed || !deps.isCurrent()) return;
           return deps.tracker.withTask(pluginId, `event:${type}`, async () => { await listener(payload); });
         });
         return () => { subscribed = false; unsubscribe(); };
@@ -608,7 +571,7 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
 
     executionEnv: (nodeId: string, cwd: string) => {
       guard('host.executionEnv');
-      return createControlledExecutionEnv(state, epoch, backend.executionEnv(nodeId, cwd), deps);
+      return createControlledExecutionEnv(state, backend.executionEnv(nodeId, cwd), deps);
     },
     withFileLock: <T,>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
       guard('host.withFileLock');
@@ -640,7 +603,7 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
       if (port === undefined) {
         throw new HelmxError('not_supported', 'Current host has not wired scoped cross-node filesystem (host.scopedFs)', 501, { nodeId: target.nodeId });
       }
-      return createControlledScopedNodeFs(state, epoch, port(target), deps);
+      return createControlledScopedNodeFs(state, port(target), deps);
     },
     readOnlyGitHistory: forward(() => backend.readOnlyGitHistory, 'host.readOnlyGitHistory', {
       detectRepo: 'async',

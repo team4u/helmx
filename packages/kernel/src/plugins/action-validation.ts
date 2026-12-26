@@ -13,16 +13,17 @@ import {
   stripBuiltinNamespace,
   validateActionCliExtensions,
   type CompiledSchemaValidator,
+  type ActionManifest,
   type ConversationScope,
   type PluginActionSpec,
   type PluginActionVisibility,
   type PluginPromptFields,
-  type PluginToolTextBlock,
+  type PluginActionToolSpec,
 } from '@helmx/protocol';
 import { assertConversationScope, assertValidId } from './shared.js';
 
 export const PROVIDER_SAFE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-export const KERNEL_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(KERNEL_TOOL_NAMES);
+const KERNEL_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(KERNEL_TOOL_NAMES);
 const CORE_CLI_COMMAND_PATH_SET: ReadonlySet<string> = new Set<string>(CORE_CLI_COMMAND_PATHS);
 const corePaths = new Map<string, string[][]>();
 for (const path of CORE_CLI_COMMAND_PATHS) {
@@ -34,7 +35,7 @@ for (const path of CORE_CLI_COMMAND_PATHS) {
 }
 
 const CLI_COMMAND_VALIDATOR = compileValidator<readonly string[]>(ACTION_SPEC_SCHEMAS.cliCommand);
-const EXPOSE_AS_TOOL_VALIDATOR = compileValidator<{ name?: string; description?: string; replay?: 'safe' | 'unsafe'; formatOutput?: unknown }>(ACTION_SPEC_SCHEMAS.exposeAsToolObject);
+const EXPOSE_AS_TOOL_VALIDATOR = compileValidator<PluginActionToolSpec>(ACTION_SPEC_SCHEMAS.exposeAsToolObject);
 const VISIBILITY_VALIDATOR = compileValidator<PluginActionVisibility>(ACTION_SPEC_SCHEMAS.visibility);
 
 function failSpec(message: string, details?: Record<string, unknown>): never {
@@ -44,14 +45,6 @@ function failSpec(message: string, details?: Record<string, unknown>): never {
 function parseActionShape<T>(validator: CompiledSchemaValidator<T>, value: unknown, label: string, requirePlainObj = false): T {
   if (requirePlainObj && !isPlainObject(value)) failSpec(`${label} must be a plain object`);
   return validator.parse(value, label, 'invalid_action_spec', 400);
-}
-
-export interface NormalizedExposeAsTool {
-  readonly enabled: boolean;
-  readonly explicitToolName?: string;
-  readonly toolDescription?: string;
-  readonly toolReplay?: 'safe' | 'unsafe';
-  readonly formatOutput?: (input: never, output: never) => string | PluginToolTextBlock[];
 }
 
 export type RegistrableActionSpec<TIn = unknown, TOut = unknown> =
@@ -69,7 +62,7 @@ export function resolveActionCliCommand(
     : (cli?.command ?? [stripBuiltinNamespace(pluginId), actionId]);
 }
 
-export function cliPathsConflict(a: readonly string[], b: readonly string[]): boolean {
+function cliPathsConflict(a: readonly string[], b: readonly string[]): boolean {
   const minLen = Math.min(a.length, b.length);
   if (minLen === 0) return false;
   for (let i = 0; i < minLen; i += 1) if (a[i] !== b[i]) return false;
@@ -147,9 +140,9 @@ export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: Regis
   });
 }
 
-export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): NormalizedExposeAsTool {
-  if (!spec.exposeAsTool) return { enabled: false };
-  if (spec.exposeAsTool === true) return { enabled: true };
+export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): PluginActionToolSpec | undefined {
+  if (!spec.exposeAsTool) return undefined;
+  if (spec.exposeAsTool === true) return {};
   const prefix = `Plugin ${pluginId} action ${spec.id} exposeAsTool`;
   const toolCfg = parseActionShape(EXPOSE_AS_TOOL_VALIDATOR, spec.exposeAsTool, prefix, true);
   if (toolCfg.name !== undefined) {
@@ -157,13 +150,7 @@ export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: Registr
     if (!PROVIDER_SAFE_TOOL_NAME.test(toolCfg.name)) failSpec(`${prefix}.name "${toolCfg.name}" must match ${PROVIDER_SAFE_TOOL_NAME.source} (provider function naming constraint)`);
   }
   if (toolCfg.formatOutput !== undefined && typeof toolCfg.formatOutput !== 'function') failSpec(`${prefix}.formatOutput must be a function`);
-  return {
-    enabled: true,
-    ...(toolCfg.name !== undefined ? { explicitToolName: toolCfg.name } : {}),
-    ...(toolCfg.description !== undefined ? { toolDescription: toolCfg.description } : {}),
-    ...(toolCfg.replay !== undefined ? { toolReplay: toolCfg.replay } : {}),
-    ...(toolCfg.formatOutput !== undefined ? { formatOutput: toolCfg.formatOutput as (input: never, output: never) => string | PluginToolTextBlock[] } : {}),
-  };
+  return toolCfg;
 }
 
 export function validateActionVisibilityAndMeta<TIn, TOut>(
@@ -220,55 +207,40 @@ export function validateCoreNamespaceAction<TIn, TOut>(
   }
 }
 
-export interface SiblingActionView {
-  readonly id: string;
-  readonly exposeAsTool: boolean;
-  readonly toolAlias: string;
-  readonly visibility: PluginActionVisibility;
-  readonly cli?: PluginActionSpec<unknown, unknown>['cli'];
+export type RegisteredManifest = ActionManifest & { visibility: PluginActionVisibility };
+type ToolOwner = { pluginId: string; actionId?: string };
+
+/** The same claims are checked against siblings at declaration and active owners at commit. */
+export function assertToolAvailable(pluginId: string, toolName: string, actionId?: string, owner?: ToolOwner): void {
+  const kernel = KERNEL_TOOL_NAME_SET.has(toolName);
+  if (!owner && !kernel) return;
+  const subject = actionId === undefined ? `tool "${toolName}"` : `action ${actionId} tool name "${toolName}"`;
+  const fail = (reason: string, details?: Record<string, string>): never => {
+    throw new HelmxError('duplicate_tool_name', `Plugin ${pluginId} ${reason}`, 409, {
+      pluginId, ...(actionId === undefined ? {} : { actionId }), toolName, ...details,
+    });
+  };
+  if (kernel) fail(`${subject} conflicts with built-in kernel tool "${toolName}"`, { owner: 'kernel' });
+  if (owner && owner.pluginId !== pluginId) fail(`${subject} conflicts with plugin ${owner.pluginId}`, { ownerPluginId: owner.pluginId });
+  if (owner?.actionId !== undefined) fail(`${subject} conflicts with exposeAsTool action ${pluginId}.${owner.actionId}`, { conflictingActionId: owner.actionId });
+  if (actionId === undefined) fail(`declared duplicate ${subject}`);
+  fail(`${subject} conflicts with existing tool "${toolName}"`);
 }
 
-export interface IntraPluginActionConflictInput {
-  readonly pluginId: string;
-  readonly actionId: string;
-  readonly exposeAsToolEnabled: boolean;
-  readonly resolvedToolName: string;
-  readonly cliCommand: readonly string[] | undefined;
-  readonly existingTools: ReadonlyMap<string, unknown>;
-  readonly existingActions: ReadonlyMap<string, SiblingActionView>;
-}
-
-export function assertNoIntraPluginActionConflicts(input: IntraPluginActionConflictInput): void {
-  const { pluginId, actionId, exposeAsToolEnabled, resolvedToolName, cliCommand, existingTools, existingActions } = input;
-  if (exposeAsToolEnabled) {
-    if (KERNEL_TOOL_NAME_SET.has(resolvedToolName)) {
-      throw new HelmxError('duplicate_tool_name', `Plugin ${pluginId} action ${actionId} tool name "${resolvedToolName}" conflicts with built-in kernel tool "${resolvedToolName}"`, 409, { pluginId, actionId, toolName: resolvedToolName, owner: 'kernel' });
-    }
-    if (existingTools.has(resolvedToolName)) {
-      throw new HelmxError('duplicate_tool_name', `Plugin ${pluginId} action ${actionId} tool name "${resolvedToolName}" conflicts with existing tool "${resolvedToolName}"`, 409, { pluginId, actionId, toolName: resolvedToolName });
-    }
-    for (const existing of existingActions.values()) {
-      if (existing.exposeAsTool && existing.toolAlias === resolvedToolName) {
-        throw new HelmxError('duplicate_tool_name', `Plugin ${pluginId} action ${actionId} tool name "${resolvedToolName}" conflicts with exposeAsTool action ${pluginId}.${existing.id}`, 409, { pluginId, actionId, toolName: resolvedToolName, conflictingActionId: existing.id });
-      }
-    }
+export function assertCliAvailable(pluginId: string, actionId: string, command: readonly string[], owners: Iterable<{ manifest: RegisteredManifest }>): void {
+  const fail = (description: string, conflict: readonly string[], details: Record<string, string>): never => {
+    throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${command.join(' ')}" conflicts with ${description}`, 409, {
+      pluginId, actionId, command: [...command], conflictingCommand: [...conflict], ...details,
+    });
+  };
+  for (const path of corePaths.get(command[0]!) ?? []) {
+    if (cliPathsConflict(path, command)) fail(`core CLI command "helmx ${path.join(' ')}"`, path, { owner: 'core' });
   }
-  if (!cliCommand) return;
-  assertNoCoreCliConflict(pluginId, actionId, cliCommand);
-  for (const existing of existingActions.values()) {
-    const existingCmd = resolveActionCliCommand(pluginId, existing.id, existing.visibility, existing.cli);
-    if (existingCmd && cliPathsConflict(existingCmd, cliCommand)) {
-      throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${cliCommand.join(' ')}" conflicts with action ${pluginId}.${existing.id} ("helmx ${existingCmd.join(' ')}")`, 409, {
-        pluginId, actionId, command: [...cliCommand], conflictingActionId: existing.id, conflictingCommand: [...existingCmd],
-      });
-    }
-  }
-}
-
-export function assertNoCoreCliConflict(pluginId: string, actionId: string, cliCommand: readonly string[]): void {
-  for (const corePath of corePaths.get(cliCommand[0]!) ?? []) {
-    if (cliPathsConflict(corePath, cliCommand)) {
-      throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${cliCommand.join(' ')}" conflicts with core CLI command "helmx ${corePath.join(' ')}"`, 409, { pluginId, actionId, command: [...cliCommand], conflictingCommand: [...corePath], owner: 'core' });
-    }
+  for (const { manifest: prev } of owners) {
+    const path = resolveActionCliCommand(prev.pluginId, prev.id, prev.visibility, prev.cli);
+    if (!path || !cliPathsConflict(path, command)) continue;
+    const local = prev.pluginId === pluginId;
+    const label = local ? `action ${pluginId}.${prev.id}` : `plugin ${prev.pluginId} action ${prev.id}`;
+    fail(`${label} ("helmx ${path.join(' ')}")`, path, { conflictingActionId: prev.id, ...(local ? {} : { ownerPluginId: prev.pluginId }) });
   }
 }

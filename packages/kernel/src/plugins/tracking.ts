@@ -5,6 +5,14 @@
  * preventing dangling handlers from referencing torn-down registries.
  */
 
+import { idempotentRelease } from './shared.js';
+
+/** Retain the release callback for resources whose lifetime outlasts the opening promise. */
+export function holdTask(tracker: PluginTaskTracker, pluginId: string, label: string): () => void {
+  tracker.begin(pluginId, label);
+  return idempotentRelease(() => tracker.end(pluginId, label));
+}
+
 export class PluginTaskTracker {
   /** `pluginId -> (label -> active count)` */
   private counts = new Map<string, Map<string, number>>();
@@ -39,11 +47,11 @@ export class PluginTaskTracker {
 
   /** Wraps an async operation as a tracked in-flight task. */
   async withTask<T>(pluginId: string, label: string, fn: () => Promise<T>): Promise<T> {
-    this.begin(pluginId, label);
+    const release = holdTask(this, pluginId, label);
     try {
       return await fn();
     } finally {
-      this.end(pluginId, label);
+      release();
     }
   }
 

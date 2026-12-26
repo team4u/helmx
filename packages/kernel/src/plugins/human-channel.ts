@@ -12,7 +12,6 @@ import {
   type AskSpec,
   type ConversationForkOptions,
   type ConversationInit,
-  type ConversationInputChannel,
   type ConversationOwnership,
   type ConversationSummary,
   type HumanChannelHandle,
@@ -22,7 +21,7 @@ import {
 } from '@helmx/protocol';
 import type { HostApiDependencies } from './host-api.js';
 import { jsonClone } from './shared.js';
-import type { PluginHostHumanChannelBackend, PluginState } from './types.js';
+import type { PluginHostHumanChannelBackend, PluginHostHumanChannelSubmitOptions } from './types.js';
 
 const CHANNEL_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_CHANNEL_META_STRING_LEN = 256;
@@ -165,16 +164,7 @@ export function normalizeHumanChannelSubmitOptions(
   conversationId: number,
   text: string,
   opts?: HumanChannelSubmitOptions,
-): {
-  whenBusy?: 'steer' | 'followUp' | 'reject';
-  whenPendingAsk?: 'supersede' | 'reject';
-  attachments?: string[];
-  requestId?: string;
-  model?: string;
-  thinkingLevel?: string;
-  meta?: Record<string, unknown>;
-  channel: ConversationInputChannel;
-} {
+): Omit<PluginHostHumanChannelSubmitOptions, 'assertBeforeCommit'> {
   assertPositiveConversationId(conversationId);
   assertVal(typeof text === 'string', 'channel.submitInput text must be a string');
   if (opts === undefined) return { channel: { pluginId } };
@@ -194,7 +184,7 @@ export function normalizeHumanChannelSubmitOptions(
   assertVal(opts.thinkingLevel === undefined || typeof opts.thinkingLevel === 'string', 'channel.submitInput thinkingLevel must be a string');
   assertVal(opts.meta === undefined || isPlainObject(opts.meta), 'channel.submitInput meta must be a plain object');
 
-  const channel: ConversationInputChannel = omitUndefined({
+  const channel = omitUndefined({
     pluginId,
     externalMessageId: assertOptionalBoundedChannelString(raw, 'externalMessageId'),
     externalThreadId: assertOptionalBoundedChannelString(raw, 'externalThreadId'),
@@ -213,15 +203,13 @@ export function normalizeHumanChannelSubmitOptions(
 }
 
 export function createHumanChannelHandle(
-  state: PluginState,
-  epoch: number,
+  pluginId: string,
   deps: Pick<HostApiDependencies, 'backend' | 'tracker' | 'assertContextUsable'>,
 ): HumanChannelHandle {
-  const pluginId = state.definition.id;
   const backend = deps.backend;
 
   const requireChannelBackend = (what: string, details?: Record<string, unknown>): PluginHostHumanChannelBackend => {
-    deps.assertContextUsable(state, epoch, what);
+    deps.assertContextUsable(what);
     if (!backend.humanChannel) {
       throw new HelmxError('not_supported', `Current host has not wired the Human Channel port (${what})`, 501, details);
     }
@@ -241,46 +229,46 @@ export function createHumanChannelHandle(
     }
   };
 
-  const commitGuard = (conversationId: number, what: string): (() => void) => () => {
-    deps.assertContextUsable(state, epoch, what);
-    assertHumanConversation(conversationId);
-  };
-
   const runTracked = <T>(
-    what: string,
-    conversationId: number | undefined,
-    op: (hc: PluginHostHumanChannelBackend) => Promise<T>,
+    method: keyof HumanChannelHandle,
+    conversationId: number,
+    op: (hc: PluginHostHumanChannelBackend, assertBeforeCommit: () => void) => Promise<T>,
   ): Promise<T> => {
-    const hc = requireChannelBackend(what, conversationId !== undefined ? { conversationId } : undefined);
-    if (conversationId !== undefined) assertHumanConversation(conversationId);
-    return deps.tracker.withTask(pluginId, what, () => op(hc));
+    const what = `channel.${method}`;
+    const hc = requireChannelBackend(what, { conversationId });
+    assertHumanConversation(conversationId);
+    const assertBeforeCommit = () => {
+      deps.assertContextUsable(what);
+      assertHumanConversation(conversationId);
+    };
+    return deps.tracker.withTask(pluginId, what, () => op(hc, assertBeforeCommit));
   };
 
   return {
     submitInput: async (conversationId, text, opts) => {
       const normalized = normalizeHumanChannelSubmitOptions(pluginId, conversationId, text, opts);
-      return runTracked('channel.submitInput', conversationId, (hc) =>
-        hc.submitInput(conversationId, text, { ...normalized, assertBeforeCommit: commitGuard(conversationId, 'channel.submitInput') }),
+      return runTracked('submitInput', conversationId, (hc, assertBeforeCommit) =>
+        hc.submitInput(conversationId, text, { ...normalized, assertBeforeCommit }),
       );
     },
 
     waitForInput: async (conversationId, submissionId, signal) => {
       assertPositiveConversationId(conversationId);
       assertVal(Number.isSafeInteger(submissionId) && submissionId > 0, 'channel.waitForInput submissionId must be a positive safe integer');
-      return runTracked('channel.waitForInput', conversationId, (hc) => hc.waitForInput(conversationId, submissionId, signal));
+      return runTracked('waitForInput', conversationId, (hc) => hc.waitForInput(conversationId, submissionId, signal));
     },
 
     withdrawQueuedInput: async (conversationId, opts) => {
       assertVal(isPlainObject(opts), 'channel.withdrawQueuedInput opts must be a plain object');
-      return runTracked('channel.withdrawQueuedInput', conversationId, (hc) =>
-        hc.withdrawQueuedInput(conversationId, { submissionId: opts.submissionId }, commitGuard(conversationId, 'channel.withdrawQueuedInput')),
+      return runTracked('withdrawQueuedInput', conversationId, (hc, assertBeforeCommit) =>
+        hc.withdrawQueuedInput(conversationId, { submissionId: opts.submissionId }, assertBeforeCommit),
       );
     },
 
-    continueConversation: (id) => runTracked('channel.continueConversation', id, (hc) => hc.continueConversation(id, commitGuard(id, 'channel.continueConversation'))),
-    abortConversation: (id) => runTracked('channel.abortConversation', id, (hc) => hc.abortConversation(id, commitGuard(id, 'channel.abortConversation'))),
-    resetConversation: (id, opts) => runTracked('channel.resetConversation', id, (hc) => hc.resetConversation(id, opts, commitGuard(id, 'channel.resetConversation'))),
-    compactConversation: (id, opts) => runTracked('channel.compactConversation', id, (hc) => hc.compactConversation(id, opts, commitGuard(id, 'channel.compactConversation'))),
+    continueConversation: (id) => runTracked('continueConversation', id, (hc, assertBeforeCommit) => hc.continueConversation(id, assertBeforeCommit)),
+    abortConversation: (id) => runTracked('abortConversation', id, (hc, assertBeforeCommit) => hc.abortConversation(id, assertBeforeCommit)),
+    resetConversation: (id, opts) => runTracked('resetConversation', id, (hc, assertBeforeCommit) => hc.resetConversation(id, opts, assertBeforeCommit)),
+    compactConversation: (id, opts) => runTracked('compactConversation', id, (hc, assertBeforeCommit) => hc.compactConversation(id, opts, assertBeforeCommit)),
 
     createConversation: async (init) => {
       assertVal(init === undefined || isPlainObject(init), 'channel.createConversation init must be a plain object');
@@ -290,7 +278,8 @@ export function createHumanChannelHandle(
         { field: 'ownedBy' },
       );
       const forcedInit: ConversationInit = { ...((init ?? {}) as Omit<ConversationInit, 'ownedBy'>), ownedBy: 'human' };
-      return runTracked('channel.createConversation', undefined, (hc) => hc.createConversation(forcedInit));
+      const hc = requireChannelBackend('channel.createConversation');
+      return deps.tracker.withTask(pluginId, 'channel.createConversation', () => hc.createConversation(forcedInit));
     },
 
     forkConversation: async (id, opts) => {
@@ -302,13 +291,13 @@ export function createHumanChannelHandle(
         title: opts?.title,
         ownedBy: 'human' as const,
       });
-      return runTracked('channel.forkConversation', id, (hc) => hc.forkConversation(id, forcedOpts));
+      return runTracked('forkConversation', id, (hc) => hc.forkConversation(id, forcedOpts));
     },
 
     updateConversation: async (conversationId, patch) => {
       assertVal(isPlainObject(patch), 'channel.updateConversation patch must be a plain object');
-      return runTracked('channel.updateConversation', conversationId, (hc) =>
-        hc.updateConversation(conversationId, patch, commitGuard(conversationId, 'channel.updateConversation')),
+      return runTracked('updateConversation', conversationId, (hc, assertBeforeCommit) =>
+        hc.updateConversation(conversationId, patch, assertBeforeCommit),
       );
     },
 
@@ -329,7 +318,7 @@ export function createHumanChannelHandle(
     answerAsk: async (conversationId, askId, response) => {
       assertPositiveConversationId(conversationId);
       assertVal(typeof askId === 'string' && askId.trim().length > 0, 'channel.answerAsk askId must be a non-empty string');
-      return runTracked('channel.answerAsk', conversationId, async (hc) => {
+      return runTracked('answerAsk', conversationId, async (hc, assertBeforeCommit) => {
         const ask = hc.getAsk(askId);
         if (!ask) throw new HelmxError('not_found', `AskDoc not found: ${askId}`, 404, { askId, conversationId });
         if (ask.conversationId !== conversationId && !isAuthorizedDescendantConversation(backend, conversationId, ask.conversationId)) {
@@ -340,7 +329,7 @@ export function createHumanChannelHandle(
             { askId, expectedConversationId: conversationId, actualConversationId: ask.conversationId },
           );
         }
-        commitGuard(conversationId, 'channel.answerAsk')();
+        assertBeforeCommit();
         await hc.answerAsk(askId, response);
       });
     },

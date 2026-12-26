@@ -4,9 +4,10 @@
 import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
+import { action } from './plugin-specs.js'
+import { HelmxError, type PluginActionVisibility } from '@helmx/protocol'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { actionToolAlias, CapabilityRegistry, type CapabilityExecutionOptions } from '../src/plugins/capability-registry.js'
+import { actionToolAlias, CapabilityRegistry, type ActionCallerIdentity, type CapabilityExecutionOptions } from '../src/plugins/capability-registry.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { assertUiCompleterActionBindings } from '../src/plugins/ui-validation.js'
 import { PluginTaskTracker } from '../src/plugins/tracking.js'
@@ -300,32 +301,52 @@ test('CapabilityRegistry: CRUD, scope, presentationMetaSchema, visibility matrix
 
   // 3. Visibility matrix & unforgeable callerPluginId/callId
   const capV = new CapabilityRegistry()
-  throwsCode(() => capV.registerAction('p1', { id: 'badV', description: 'b', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, visibility: 'secret' as never, handler: () => ({}) }), 'invalid_action_spec', 400)
-  for (const vis of ['ui', 'internal'] as const) {
-    for (const extra of [{ exposeAsTool: true }, { exposeToPrompt: true }, { cli: { command: ['p1', 'x'] } }]) {
-      throwsCode(() => capV.registerAction('p1', { id: `b_${vis}`, description: 'b', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, visibility: vis, ...extra, handler: () => ({}) }), 'invalid_action_spec')
+  const invalid = (id: string, extra: Parameters<typeof action>[1]) =>
+    throwsCode(() => capV.registerAction('p1', action(id, extra)), 'invalid_action_spec', 400)
+  invalid('badV', { visibility: 'secret' as never })
+  const calls: string[] = []
+  for (const visibility of ['public', 'ui', 'internal'] as const) {
+    if (visibility !== 'public') {
+      for (const extra of [{ exposeAsTool: true }, { exposeToPrompt: true }, { cli: { command: ['p1', 'x'] } }]) {
+        invalid(`b_${visibility}`, { visibility, ...extra })
+      }
     }
+    capV.registerAction('p1', action(`act_${visibility}`, {
+      description: visibility, visibility,
+      ...(visibility === 'public' ? { exposeAsTool: { name: 'pub_tool' } } : {}),
+      handler: (_i, ctx) => {
+        calls.push(visibility)
+        return { callerPluginId: ctx.callerPluginId ?? null, callId: ctx.callId ?? null }
+      },
+    }))
   }
-  for (const vis of ['public', 'ui', 'internal'] as const) {
-    capV.registerAction('p1', {
-      id: `act_${vis}`, description: vis, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, visibility: vis,
-      ...(vis === 'public' ? { exposeAsTool: { name: 'pub_tool' } } : {}),
-      handler: (_i, ctx) => ({ callerPluginId: ctx.callerPluginId ?? null, callId: ctx.callId ?? null }),
-    })
+  const callers: Array<[ActionCallerIdentity | undefined, PluginActionVisibility[]]> = [
+    [undefined, ['public', 'ui']],
+    [{ surface: 'http' }, ['public', 'ui']],
+    [{ surface: 'run_action' }, ['public']],
+    [{ surface: 'tool' }, ['public']],
+    [{ surface: 'plugin' }, ['public', 'ui']],
+    [{ surface: 'plugin', callerPluginId: '   ' }, ['public', 'ui']],
+    ...['trusted:caller', 'ui:peer', 'builtin:swarm'].map((callerPluginId): [ActionCallerIdentity, PluginActionVisibility[]] =>
+      [{ surface: 'plugin', callerPluginId }, ['public', 'ui', 'internal']]),
+    [{ surface: 'delegate', callerPluginId: 'core:demo' }, ['public', 'ui', 'internal']],
+  ]
+  for (const [caller, allowed] of callers) {
+    calls.length = 0
+    for (const visibility of ['public', 'ui', 'internal'] as const) {
+      const actionId = `act_${visibility}`
+      const input = { callerPluginId: 'spoof', ...(caller?.surface === 'tool' ? {} : { callId: 'spoof' }) }
+      const result = capV.invokeAction('p1', actionId, {}, input, opts(caller))
+      if (allowed.includes(visibility)) {
+        assert.deepEqual(await result, { callerPluginId: caller?.callerPluginId?.trim() || null, callId: null })
+      } else {
+        const err = await rejectsCode(result, 'action_visibility_forbidden', 403)
+        assert.deepEqual(err.details, { pluginId: 'p1', actionId, visibility, surface: caller?.surface ?? 'http' })
+      }
+    }
+    assert.deepEqual(calls, allowed)
   }
-  assert.deepEqual(await capV.invokeAction('p1', 'act_public', {}, { callerPluginId: 'spoof', callId: 'spoof' }, opts({ surface: 'http' })), { callerPluginId: null, callId: null })
-  assert.deepEqual(await capV.invokeAction('p1', 'act_public', {}, { callerPluginId: 'spoof', callId: 'spoof' }, opts({ surface: 'plugin', callerPluginId: 'trusted:caller' })), { callerPluginId: 'trusted:caller', callId: null })
   assert.deepEqual(await capV.executeTool('pub_tool', {}, { conversationId: 1, callId: 'real-call-42' }, opts()), { callerPluginId: null, callId: 'real-call-42' })
-
-  assert.deepEqual(await capV.invokeAction('p1', 'act_ui', {}, { callerPluginId: 'spoof' }, opts()), { callerPluginId: null, callId: null })
-  assert.deepEqual(await capV.invokeAction('p1', 'act_ui', {}, {}, opts({ surface: 'plugin', callerPluginId: 'ui:peer' })), { callerPluginId: 'ui:peer', callId: null })
-  for (const surface of ['run_action', 'tool'] as const) {
-    await rejectsCode(() => capV.invokeAction('p1', 'act_ui', {}, {}, opts({ surface })), 'action_visibility_forbidden', 403)
-  }
-  for (const badCaller of [undefined, { surface: 'http' as const }, { surface: 'run_action' as const }, { surface: 'tool' as const }, { surface: 'plugin' as const }, { surface: 'plugin' as const, callerPluginId: '   ' }]) {
-    await rejectsCode(() => capV.invokeAction('p1', 'act_internal', {}, { callerPluginId: 'spoof' }, opts(badCaller)), 'action_visibility_forbidden', 403)
-  }
-  assert.deepEqual(await capV.invokeAction('p1', 'act_internal', {}, { callerPluginId: 'spoof', callId: 'spoof' }, opts({ surface: 'plugin', callerPluginId: 'builtin:swarm' })), { callerPluginId: 'builtin:swarm', callId: null })
 
   // 4. exposeAsTool object form validation & projection
   const capE = new CapabilityRegistry()
