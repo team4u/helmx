@@ -9,6 +9,7 @@ export interface PreviewOpenIntent {
   mode?: RightStageTabMode
   source?: HTMLElement
   onPromote?: () => void
+  position?: PreviewPosition
 }
 
 export function previewIntent(event?: PreviewModifiers, defaultMode?: RightStageTabMode): PreviewOpenIntent {
@@ -54,6 +55,10 @@ export function previewKey(doc: DocumentModal): string {
     : JSON.stringify([doc.conversationId, doc.artifactId])
 }
 
+export function previewSurfaceKey(doc: DocumentModal, modal: boolean): string {
+  return `${modal ? 'modal' : 'surface'}:${previewKey(doc)}`
+}
+
 /** Transient view data only. Target identity and navigation remain in the URL store. */
 export class PreviewMemory {
   origin: HTMLElement | null = null
@@ -69,14 +74,17 @@ export class PreviewMemory {
     map.set(key, value)
   }
 
-  setGroup(key: string, siblings?: readonly string[]) {
+  prepare(doc: DocumentModal, request: FilePreviewRequest | ArtifactPreviewRequest) {
+    const key = previewSurfaceKey(doc, request.mode === undefined)
+    const siblings = 'siblings' in request ? request.siblings : undefined
     if (siblings && siblings.length > 1) this.remember(this.groups, key, siblings)
     else this.groups.delete(key)
+    if (request.position) this.remember(this.transfers, key, request.position)
+    else this.transfers.delete(key)
   }
   group(key: string) { return this.groups.get(key) }
   save(key: string, position: PreviewPosition) { this.remember(this.positions, key, position) }
   position(key: string) { return this.positions.get(key) }
-  transfer(key: string, position: PreviewPosition) { this.remember(this.transfers, key, position) }
   pending(key: string) { return this.transfers.get(key) }
   take(key: string) {
     const position = this.transfers.get(key)

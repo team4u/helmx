@@ -28,7 +28,9 @@ interface PageState {
 }
 
 export function useHtmlPreview(preview: PreviewControllerState, active: boolean) {
-  const { document: doc, state, html: type, name, text } = preview
+  const { document: doc, state, html: type, text } = preview
+  // ZIP entries own their paths. Late artifact metadata must not reopen the archive at index.html.
+  const name = type === 'zip' ? '' : preview.name
   const workspacePath = state.phase === 'loaded' && 'workspacePath' in state && state.insideCwd ? state.workspacePath : undefined
   const resolvedPath = 'resolvedPath' in preview ? preview.resolvedPath : undefined
   const conversationId = doc.conversationId

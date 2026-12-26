@@ -34,8 +34,11 @@ export function useVisibleSubscription({ active, subscribe, targetRef }: {
       if (observer || !targetRef.current) return
       const current = new IntersectionObserver(entries => {
         if (current !== observer || document.hidden) return
-        if (entries.at(-1)?.isIntersecting) start()
-        else stop()
+        // Even a brief exit must revoke the previous subscription before re-entry.
+        for (const entry of entries) {
+          if (entry.isIntersecting) start()
+          else stop()
+        }
       })
       observer = current
       observer.observe(targetRef.current)

@@ -2,8 +2,8 @@ import { useCallback, useRef, useState, type MouseEvent } from 'react'
 import { Button, Callout, CardSurface, IconButton, LoadingState, PaneToolbar, useVisibleSubscription } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
-import { isDocumentModal, previewIntent, previewKey, type PreviewPosition } from '../lib/preview-model.js'
-import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
+import { isDocumentModal, previewIntent } from '../lib/preview-model.js'
+import { useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
@@ -16,41 +16,39 @@ interface CardProps { items: HtmlArtifactItem[]; conversationId: number }
 
 export function HtmlArtifactCard({ items, conversationId }: CardProps) {
   const targetRef = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
+  // React can batch an exit and re-entry. Never reuse the previous script grant.
+  const generation = useRef(0)
+  const [instance, setInstance] = useState<number>()
   const [index, setIndex] = useState(0)
   const staged = useConversationVisibility()?.staged !== false
   const subscribe = useCallback((signal: AbortSignal) => {
-    setVisible(true)
-    signal.addEventListener('abort', () => setVisible(false), { once: true })
+    setInstance(++generation.current)
+    signal.addEventListener('abort', () => setInstance(undefined), { once: true })
   }, [])
   useVisibleSubscription({ active: staged, targetRef, subscribe })
   return <div ref={targetRef} className="html-artifact-slot">
-    {visible && staged && <VisibleCard items={items} index={index} conversationId={conversationId} move={delta => setIndex(index + delta)} />}
+    {instance !== undefined && staged && <VisibleCard key={instance} items={items} index={index} conversationId={conversationId} move={delta => setIndex(index + delta)} />}
   </div>
 }
 
 function VisibleCard({ items, index, conversationId, move }: CardProps & { index: number; move: (delta: number) => void }) {
   const { t } = useWebLocale()
   const { openArtifactPreview } = useStoreActions()
-  const memory = useHelmxExternalStore()?.previews
   const covered = useHelmxSelector(s => isDocumentModal(s.nav.activeModal))
   const { id: artifactId, label } = items[index]!
-  const preview = useArtifactPreview({ artifactId, conversationId })
+  const preview = useArtifactPreview({ artifactId, conversationId, active: !covered })
   const html = useHtmlPreview(preview, !covered)
   const title = label || preview.name
   const open = (event: MouseEvent<HTMLButtonElement>, pin = false) => {
     const intent = previewIntent(event, pin ? 'pinned' : undefined)
     if (html?.running) html.toggleRunning()
-    if (html && memory) {
-      const key = previewKey(preview.document)
-      const position: PreviewPosition = {
-        view: 'rich', archivePage: preview.html === 'zip' ? html.path : undefined,
+    openArtifactPreview({
+      ...intent, artifactId, conversationId, siblings: items.map(item => item.id),
+      position: {
+        view: 'rich', archivePage: preview.html === 'zip' ? html?.path : undefined,
         wrapped: false, top: 0, left: 0, scale: 1, offset: { x: 0, y: 0 },
-      }
-      if (intent.mode) memory.transfer(key, position)
-      else memory.save(key, position)
-    }
-    openArtifactPreview({ ...intent, artifactId, conversationId, siblings: items.map(item => item.id) })
+      },
+    })
   }
   const { state } = preview
   const error = state.phase === 'error' ? t('conv.artifact.loadFailed', { message: state.message })

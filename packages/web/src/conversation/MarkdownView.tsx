@@ -229,9 +229,13 @@ function htmlArtifactItems(node: ExtraProps['node']): HtmlArtifactItem[] | undef
     if (child.tagName === 'br') continue
     if (child.tagName !== 'a' || child.properties.title !== 'html-preview' || typeof child.properties.href !== 'string') return
     const id = parseArtifactUrl(child.properties.href)
-    if (!id || child.children.some(c => c.type !== 'text')) return
-    const first = child.children[0]
-    if (!items.has(id)) items.set(id, { id, label: first?.type === 'text' ? first.value.trim() : '' })
+    if (!id) return
+    let label = ''
+    for (const part of child.children) {
+      if (part.type !== 'text') return
+      label += part.value
+    }
+    if (!items.has(id)) items.set(id, { id, label: label.trim() })
   }
   if (items.size) return [...items.values()]
 }
@@ -669,7 +673,11 @@ export const MarkdownView = memo(function MarkdownView({
   const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
   const hasResolveImage = resolveImage !== undefined
   const hasBlockAccessory = blockAccessory !== undefined
-  const answer = answerBlock !== undefined
+  // Keep paragraph identity stable when sibling conversations change workspace link resolution.
+  const answerId = answerBlock === undefined ? undefined : conversationId
+  const paragraph = useMemo<Components>(() => answerId === undefined ? {} : {
+    p: props => <AnswerParagraph {...props} conversationId={answerId} />,
+  }, [answerId])
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   const components = useMemo<Components>(() => {
@@ -684,9 +692,7 @@ export const MarkdownView = memo(function MarkdownView({
 
     return {
       ...(hasBlockAccessory ? blockAccessoryComponents : {}),
-      ...(answer && conversationId !== undefined ? {
-        p: props => <AnswerParagraph {...props} conversationId={conversationId} />,
-      } : {}),
+      ...paragraph,
       pre: (props) => {
         const code = <MarkdownCodeBlockPre {...props} conversationId={conversationId} />
         return sourcePositions ? <div {...markdownSourceLineProps(props)}>{code}</div> : code
@@ -808,7 +814,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink, answer])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink, paragraph])
 
   const stream = useRef<{ text: string; blocks: StreamingBlock[] } | null>(null)
   const previous = stream.current
