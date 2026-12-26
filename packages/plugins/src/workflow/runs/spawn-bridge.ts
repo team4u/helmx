@@ -340,7 +340,13 @@ export function createWorkflowEngineHost(deps: {
     createConversation: host.createConversation !== undefined ? (init: Parameters<NonNullable<WorkflowServiceHost['createConversation']>>[0]) => host.createConversation!(init) : undefined,
     hasProfile: host.hasProfile !== undefined ? (id: string) => host.hasProfile!(id) : undefined,
     isProfileRestrictedToCwd: host.isProfileRestrictedToCwd !== undefined ? (id: string) => host.isProfileRestrictedToCwd!(id) : undefined,
-    abortConversationGuarded: async (id) => {
+    abortConversationGuarded: async (id, lateChild) => {
+      if (lateChild) {
+        // A stale callback cannot authorize a second abort against a newer turn.
+        const child = host.getConversation(id)
+        if (child.parentConversationId !== lateChild.parentConversationId || host.getConversationOwnership(id) !== 'helmx') return
+        return host.abortConversationGuarded(id, { expectedOwnership: 'helmx', expectedStateSeq: child.stateChangeSeq })
+      }
       try {
         await attemptGuardedAbort(id)
       } catch (error) {
@@ -394,10 +400,11 @@ export function abortChildConversation(
   host: WorkflowServiceHost,
   run: ActiveRun,
   conversationId: number,
+  lateChild?: { parentConversationId: number },
 ): Promise<void> {
   if (host.isHostClosing?.() === true) return Promise.resolve()
   const pending = host
-    .abortConversationGuarded(conversationId)
+    .abortConversationGuarded(conversationId, lateChild)
     .catch((error: unknown) => {
       process.stderr.write(`workflow ${run.runId}: guarded abort conversation ${conversationId} rejected: ${errorMessageOf(error)}\n`)
     })
@@ -436,6 +443,8 @@ export function buildEngineHost(
   }
 
   const conversationByAgent = new Map<string, number>()
+  type SpawnAttempt = { timeoutAbort?: Promise<void> }
+  const latestAttempt = new Map<string, SpawnAttempt>()
 
   const invokeSpawn = async (request: WorkflowSpawnRequest, isResume: boolean): Promise<WorkflowSpawnResult> => {
     if (core.isHostClosing()) {
@@ -452,6 +461,9 @@ export function buildEngineHost(
     let parentConversationId: number
     try {
       parentConversationId = await ensureParent()
+      // A late child may have started cleanup after the previous spawn returned.
+      const previousAbort = latestAttempt.get(request.agentId)?.timeoutAbort
+      if (previousAbort) await previousAbort
     } catch (error) {
       if (core.isHostClosing()) run.abort.abort()
       return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message}` : errorMessageOf(error) }
@@ -477,16 +489,18 @@ export function buildEngineHost(
 
     const timeoutMs = request.timeoutMs
     const timeout = timeoutMs === undefined ? undefined : new AbortController()
-    const timeoutAborts = new Set<Promise<void>>()
-    using attempt = watchTask({
-      timeoutMs,
-      onTimeout: () => {
-        if (!timeout || run.abort.signal.aborted) return
-        timeout.abort(new DOMException(`子代理回合超过 ${timeoutMs}ms 上限`, 'TimeoutError'))
-        const childId = executionInfo?.conversationId ?? conversationByAgent.get(request.agentId)
-        if (childId !== undefined) timeoutAborts.add(abortChildConversation(host, run, childId))
-      },
-    })
+    const owner: SpawnAttempt = {}
+    latestAttempt.set(request.agentId, owner)
+    const reclaimLateChild = (raw: unknown): void => {
+      // The executor may reject before reporting its child. A retry can already own
+      // the execution even before its own onResolved callback arrives.
+      if (!timeout?.signal.aborted || owner.timeoutAbort || latestAttempt.get(request.agentId) !== owner) return
+      if (core.closed || core.isRunSuspending(run) || core.resumingLocks.has(run.runId) || core.repo.getTakenOverBy(run.runId) !== undefined) return
+      if (!isPlainObject(raw)) return
+      const childId = raw['conversationId']
+      if (typeof childId !== 'number' || !Number.isSafeInteger(childId) || childId < 1 || run.childConversations.has(childId)) return
+      owner.timeoutAbort = abortChildConversation(host, run, childId, { parentConversationId })
+    }
     const timeoutMessage = (cause?: unknown): string =>
       `[agent_timeout] 子代理 ${request.label} 回合超过 ${timeoutMs}ms 上限；已请求取消` +
       (cause === undefined ? '' : `\n${redact(errorMessageOf(cause).slice(0, 8192))}`)
@@ -517,7 +531,7 @@ export function buildEngineHost(
       reattach: request.reattach,
       resume: resumeRef,
       onResolved: (raw: unknown) => {
-        if (attempt.disposed) return
+        if (attempt.disposed) return reclaimLateChild(raw)
         encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent execution info')
         const info = sanitizeAgentExecutionInfo(raw, { agentId: nativeAgentId })
         executionInfo = info
@@ -526,7 +540,7 @@ export function buildEngineHost(
           run.childConversations.add(info.conversationId)
           refreshResolvedModel()
           if (run.abort.signal.aborted && !core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
-          else if (timeout?.signal.aborted) timeoutAborts.add(abortChildConversation(host, run, info.conversationId))
+          else if (timeout?.signal.aborted) owner.timeoutAbort ??= abortChildConversation(host, run, info.conversationId)
           core.persistChildConversationFact(run, info.conversationId)
         }
         request.onResolved?.(info, resolvedModel, resolvedThinkingLevel)
@@ -546,11 +560,19 @@ export function buildEngineHost(
     const retainedSnapshot = (): Pick<WorkflowSpawnResult, 'executionInfo' | 'gate' | 'model' | 'thinkingLevel'> =>
       compactObj({ executionInfo, model: resolvedModel, thinkingLevel: resolvedThinkingLevel, gate: gateResult })
 
+    const attempt = watchTask({
+      timeoutMs,
+      onTimeout: () => {
+        if (!timeout || run.abort.signal.aborted) return
+        timeout.abort(new DOMException(`子代理回合超过 ${timeoutMs}ms 上限`, 'TimeoutError'))
+        const childId = executionInfo?.conversationId ?? conversationByAgent.get(request.agentId)
+        if (childId !== undefined) owner.timeoutAbort ??= abortChildConversation(host, run, childId)
+      },
+    })
     try {
       const raw = await host.spawnAgent(proto)
       refreshResolvedModel()
       if (timeout?.signal.aborted) {
-        if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(), timedOut: true, ...retainedSnapshot() }
       }
       const encoded = encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent result')
@@ -564,10 +586,13 @@ export function buildEngineHost(
       const retained = retainedSnapshot()
       if (core.isHostClosing()) run.abort.abort()
       if (timeout?.signal.aborted) {
-        if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(error), timedOut: true, ...retained }
       }
       return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message.slice(0, 8192)}` : errorMessageOf(error).slice(0, 8192), ...retained }
+    } finally {
+      // Close publication before waiting for the abort that must precede a retry.
+      attempt.dispose()
+      if (owner.timeoutAbort) await owner.timeoutAbort
     }
   }
 

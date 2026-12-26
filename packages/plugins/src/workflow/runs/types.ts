@@ -18,7 +18,7 @@ import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
 export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation'> {
-  abortConversationGuarded(id: number): Promise<void>
+  abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }): Promise<void>
   invokeAction(
     pluginId: string,
     actionId: string,
