@@ -1,6 +1,7 @@
 /**
  * Bilingual (`en` + `zh-CN`) display copy for `builtin:notes` (`NotesLibraryScreen` & editor).
  */
+import type { NoteTitleValidationError } from './note-title.ts'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/ui'
 
@@ -161,6 +162,13 @@ export const NOTES_EDITOR_COPY = {
   titleAlreadyExistsError: { en: 'A note with this title already exists in this folder', 'zh-CN': '当前目录已存在同名笔记' },
   uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
 } as const satisfies Record<string, LocalizedText>
+
+export const TITLE_ERR_COPY: Record<NoteTitleValidationError, LocalizedText> = {
+  empty: NOTES_EDITOR_COPY.titlePlaceholder,
+  illegal_chars: NOTES_EDITOR_COPY.titleIllegalCharsError,
+  reserved_dot: NOTES_EDITOR_COPY.titleReservedDotError,
+  too_long: NOTES_EDITOR_COPY.titleTooLongError,
+}
 
 const loc = (locale: HelmxLocale, en: string, zh: string): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))

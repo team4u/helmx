@@ -61,12 +61,14 @@ test('bundles NoteWysiwygEditor and renders its controls in English and Chinese'
     setG(CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!, HelmxPluginClient)
 
     const mod = (await import(pathToFileURL(entryPath).href)) as { NoteWysiwygEditor: React.ComponentType<Record<string, unknown>> }
-    const props = { notePath: 'topics/SSR.md', noteTitle: 'SSR Test', originalContent: 'Hello **world**.', draftContent: 'Hello **world**.', saving: false, isDirty: false, onDraftChange: () => {}, onSave: () => {} }
+    const note = { path: 'topics/SSR.md', title: 'SSR Test', content: 'Hello **world**.' }
+    const session = { note, path: note.path, key: note.path, vaultId: 'default', editing: true, draftContent: note.content }
+    const props = { note, session, store: { getResolveImageForNote: () => undefined }, editorRef: React.createRef(), isActiveTab: true }
     const htmlEn = ReactDOMServer.renderToString(React.createElement(mod.NoteWysiwygEditor, props))
     assert.ok(htmlEn.includes('SSR Test') && htmlEn.includes('Heading') && htmlEn.includes('Insert') && !htmlEn.includes('helmx-md-toolbar-mode') && !htmlEn.includes('notes-wysiwyg-footer') && !htmlEn.includes('<select') && !htmlEn.includes('type="search"'))
 
     const zhHost = { getLocale: () => 'zh-CN' as const, subscribePrefs: () => () => {} } as unknown as import('@helmx/plugin-client').PluginClientHostPort
-    const htmlZh = ReactDOMServer.renderToString(React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: zhHost }, React.createElement(mod.NoteWysiwygEditor, { ...props, isDirty: true })))
+    const htmlZh = ReactDOMServer.renderToString(React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: zhHost }, React.createElement(mod.NoteWysiwygEditor, { ...props, session: { ...session, draftContent: 'Changed' } })))
     assert.ok(htmlZh.includes('一级标题') && htmlZh.includes('插入') && !htmlZh.includes('源码') && !htmlZh.includes('<select'))
   } finally {
     for (const [k, prev] of saved) { if (prev === undefined) delete g[k]; else g[k] = prev }

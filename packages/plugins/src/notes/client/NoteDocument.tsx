@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Callout, EmptyState, IconButton, useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
-import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
-import { parseNoteLineAnchor, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
+import { Callout, EmptyState, IconButton, copyToClipboard, useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
+import { formatNavigationTargetHash, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { buildClientNoteDeepLinkTarget, parseNoteLineAnchor, resolveNoteLink, type NoteTabSession, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { DOCUMENT_HEADING_SELECTOR, resolveNoteDocumentTarget, SOURCE_BLOCK_SELECTOR } from './note-document-position.ts'
-import { NoteInternalLinkPreview, type NotePreviewRequest, type NotePreviewResources } from './NoteInternalLinkPreview.tsx'
+import { NoteInternalLinkPreview, type NotePreviewRequest } from './NoteInternalLinkPreview.tsx'
 import { recordNoteAnchorCaret } from './viewport-anchor.ts'
 import { NoteMarkdownView } from './NoteMarkdownView.tsx'
+import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
 import { NOTES_COPY } from './copy.ts'
 
 interface FoldRegion { key: string; control: HTMLElement; contents: HTMLElement[]; heading?: string }
@@ -52,22 +53,22 @@ function anchorElement(target: EventTarget | null): HTMLAnchorElement | null {
   return target instanceof Element ? target.closest('a:is([href], [data-helmx-link-target]):not([data-footnote-ref]):not([data-footnote-backref])') : null
 }
 
-export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, readNotePreview, previewResources, portalContainer }: {
+export function NoteDocument({ note, session, model, rootRef, portalContainer }: {
   note: NoteReadResult
-  vaultId: string
-  active: boolean
-  anchor?: string
-  revision?: string
-  anchorRequest?: number
+  session: NoteTabSession
+  model: NotesLibraryModel
   rootRef: RefObject<HTMLDivElement | null>
-  onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
-  resolveImage?: MarkdownViewProps['resolveImage']
-  onCopySection?: (anchor: string) => void
-  readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
-  previewResources?: NotePreviewResources
-  portalContainer?: HTMLElement | null
+  portalContainer: HTMLElement | null
 }): ReactNode {
+  const { store, ctx, hostTabActive: active, anchor, revision, anchorRequest } = model
+  const { vaultId, key } = session
   const t = usePluginTranslator()
+  const onCopySection = (section: string): void => {
+    const target = formatNavigationTargetHash(buildClientNoteDeepLinkTarget(session.path, vaultId, section))
+    if (!target) return
+    const url = new URL(target, window.location.href)
+    void copyToClipboard(url.href).then((ok) => ctx.notify(t(ok ? NOTES_COPY.copySectionLinkDone : NOTES_COPY.copyContentFailed), ok ? 'success' : 'error'))
+  }
   const [rendered, setRendered] = useState<HTMLDivElement | null>(null)
   const [regions, setRegions] = useState<FoldRegion[]>([])
   const [folded, setFolded] = usePersistedState<readonly string[]>('folded', EMPTY_FOLDS, {
@@ -140,7 +141,6 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   }, [active, note.path, clearPreviewTimer, closePreview])
 
   const previewTarget = (link: HTMLAnchorElement): NoteLinkTarget | null => {
-    if (!readNotePreview || !previewResources) return null
     const target = resolveNoteLink({ vaultId, relPath: note.path }, link.dataset['helmxLinkTarget'] ?? link.getAttribute('href') ?? '')
     return target && (target.vaultId !== vaultId || target.relPath !== note.path) ? target : null
   }
@@ -157,14 +157,14 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     touchLink.current = null
     if (touch && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       const target = previewTarget(link)
-      if (target && previewResources) {
+      if (target) {
         event.preventDefault()
         closePreview()
-        return previewResources.verify(target, (note) => setPreview({ link, target, mobile: true, note }), { source: link }).then(() => undefined)
+        return store.verifyNoteLink(target, (note) => setPreview({ link, target, mobile: true, note }), { source: link }).then(() => undefined)
       }
     }
     closePreview()
-    return onLinkClick(href, event)
+    return store.handleMarkdownLinkClick(key, href, event)
   }
   const returnToLink = (link: HTMLAnchorElement): void => {
     if (!link.isConnected || !link.getClientRects().length || link.closest('[inert], [aria-hidden="true"]')) return
@@ -190,7 +190,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
           previewFocusRef.current.focus({ preventScroll: true })
         }}>
         {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
-          <NoteMarkdownView text={note.content} sourcePositions blockAccessory={CONTROL_SLOT} onLinkClick={clickLink} resolveImage={resolveImage} />
+          <NoteMarkdownView text={note.content} sourcePositions blockAccessory={CONTROL_SLOT} onLinkClick={clickLink} resolveImage={store.getResolveImageForNote(key)} />
         )}
       </div>
       {regions.map((region, index) => {
@@ -202,7 +202,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
                 aria-expanded={!isFolded} onMouseDown={skipFoldPointer}
                 onClick={() => setFolded((prev) => prev.includes(region.key) ? prev.filter((key) => key !== region.key) : [...prev, region.key].slice(-200))} />
             ) : null}
-            {region.heading && onCopySection ? (
+            {region.heading ? (
               <IconButton size="xs" icon="link-2" label={t(NOTES_COPY.copySectionLink)} onMouseDown={skipFoldPointer}
                 onClick={() => { if (region.heading) onCopySection(region.heading) }} />
             ) : null}
@@ -210,9 +210,9 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
           region.control, String(index),
         )
       })}
-      {preview && readNotePreview && previewResources ? (
-        <NoteInternalLinkPreview request={preview} read={readNotePreview} onClose={closePreview}
-          resources={previewResources} focusRef={previewFocusRef} onReturnFocus={returnToLink}
+      {preview ? (
+        <NoteInternalLinkPreview request={preview} store={store} onClose={closePreview}
+          focusRef={previewFocusRef} onReturnFocus={returnToLink}
           onEnter={clearPreviewTimer} onLeave={scheduleClose} portalContainer={portalContainer ?? rootRef.current} />
       ) : null}
     </>
