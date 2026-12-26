@@ -1,6 +1,9 @@
 import {
   formatShortcutDisplay,
   isApplePlatform as isProtocolApplePlatform,
+  isOmniboxSurfaceKind,
+  matchesPluginCommandShortcut,
+  parsePluginCommandShortcut,
   resolveLocalizedText,
   type CommandSpec,
   type ComposerCompleterSpec,
@@ -86,23 +89,26 @@ export const hasDialogOpen = (): boolean => hasVisibleOverlay('[role="dialog"], 
 export const hasNonWorkbenchDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
 export const hasNonModelPickerDialogOpen = (allowRightStage = false): boolean =>
   hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
-export const hasNonProfilePickerDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
+export const hasNonProfilePickerDialogOpen = (allowRightStage = false): boolean =>
+  hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
 export const hasNonOutlinePopoverDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not([data-helmx-outline-popover="true"]):not(.right-stage-overlay-dialog)')
-export const hasBlockingActivityDialog = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
 export const hasNonPlusMenuOverlayOpen = (): boolean => hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')
 
-export function hasMultipleNewTopicProfiles(profiles: ReadonlyArray<Profile>, plugins: ReadonlyArray<PluginSummary> = []): boolean {
+export function resolveStandbyShortcut(
+  profileId: string, profiles: ReadonlyArray<Profile>, plugins: ReadonlyArray<PluginSummary>,
+): 'toggle-profile-picker' | 'focus-composer' | null {
   const enabled = collectEnabledPluginIds(plugins)
-  let n = 0
-  for (const p of profiles) if (isHumanSelectableProfile(p, enabled) && ++n >= 2) return true
-  return false
+  const current = profiles.find(profile => profile.id === profileId)
+  if (!current || !isHumanSelectableProfile(current, enabled)) return null
+  return profiles.some(profile => profile !== current && isHumanSelectableProfile(profile, enabled))
+    ? 'toggle-profile-picker' : 'focus-composer'
 }
 
 export const hasAnyOpenOverlay = (activeModal: ActiveModal, drawerOpen: boolean): boolean =>
   activeModal !== null || drawerOpen || hasVisibleOverlay(OVERLAY_SELECTOR)
 
 export const isInlineInputEscapeTarget = (t: EventTarget | null): boolean => isHtmlEl(t) && t.closest('.pane-topbar input') !== null
-export const isRightStageEditableTarget = (t: EventTarget | null): boolean => isEditableShortcutTarget(t) && isHtmlEl(t) && t.closest('[data-helmx-panel="split"], .helmx-right-pane') !== null
+export const isRightStageTarget = (t: EventTarget | null): boolean => isHtmlEl(t) && t.closest('[data-helmx-panel="split"], .helmx-right-pane') !== null
 
 const isEnabledCE = (el: Element | null): boolean => { const a = el?.getAttribute('contenteditable'); return a != null && a.trim().toLowerCase() !== 'false' }
 
@@ -250,6 +256,26 @@ type CatalogEntrySpec = readonly [id: string, keys: string, labelKey: WebMessage
 const buildItems = (specs: ReadonlyArray<CatalogEntrySpec>, t: WebMessageTranslator): ShortcutCatalogItem[] =>
   specs.map(([id, keys, labelKey, descKey]) => ({ id, keys, label: t(labelKey), ...(descKey ? { description: t(descKey) } : {}) }))
 
+function matchesCommandScreen(cmd: QualifiedUiSpec<CommandSpec>, target?: ResolvedTarget | RightStageFrame): boolean {
+  return target?.kind === 'screen' && target.pluginId === cmd.pluginId && cmd.spec.screenIds?.includes(target.screenId) === true
+}
+
+export function findPluginShortcut(
+  commands: ReadonlyArray<QualifiedUiSpec<CommandSpec>>,
+  event: ShortcutKeyEventShape,
+  activeTarget: ResolvedTarget,
+  inEditable: boolean,
+): QualifiedUiSpec<CommandSpec> | undefined {
+  return commands.find(cmd => {
+    const { shortcut, screenIds, surfaces } = cmd.spec
+    if (!shortcut || (screenIds?.length && !matchesCommandScreen(cmd, activeTarget))) return false
+    if (surfaces?.length && (!isOmniboxSurfaceKind(activeTarget.kind) || !surfaces.includes(activeTarget.kind))) return false
+    const parsed = parsePluginCommandShortcut(shortcut, { allowBareKey: Boolean(screenIds?.length) })
+    if (!parsed || !matchesPluginCommandShortcut(event, parsed)) return false
+    return !parsed.bare || (!inEditable && !hasVisibleOverlay(OVERLAY_SELECTOR))
+  })
+}
+
 export function buildShortcutCatalog(input: BuildShortcutCatalogInput): ShortcutCatalogSection[] {
   const { pluginCommands, activeTarget, locale } = input
   const t = input.t ?? createWebTranslator(locale)
@@ -286,7 +312,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     const desc = cmd.spec.description !== undefined ? resolveLocalizedText(cmd.spec.description, locale).trim() || undefined : undefined
     const item: ShortcutCatalogItem = { id: `plugin:${cmd.pluginId}/${cmd.spec.id}`, keys: formatShortcutDisplay(shortcut), label, ...(desc ? { description: desc } : {}) }
     if (cmd.spec.screenIds?.length) {
-      if (activeTarget?.kind === 'screen' && activeTarget.pluginId === cmd.pluginId && cmd.spec.screenIds.includes(activeTarget.screenId)) currentViewItems.push(item)
+      if (matchesCommandScreen(cmd, activeTarget)) currentViewItems.push(item)
       continue
     }
     const convOnly = Boolean(cmd.spec.surfaces?.length && cmd.spec.surfaces.every((s) => s === 'conversation' || s === 'agent'))

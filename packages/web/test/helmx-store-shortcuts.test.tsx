@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
@@ -320,6 +320,92 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
   })
 
+  test('Mod follows the platform while explicit Ctrl commands remain available on Apple', async t => {
+    await mountProvider('#/c/2')
+    const platform = vi.spyOn(navigator, 'platform', 'get')
+    t.onTestFinished(() => platform.mockRestore())
+    await withShortcutListener(fired => {
+      for (const [name, apple] of [['MacIntel', true], ['Linux x86_64', false]] as const) {
+        platform.mockReturnValue(name)
+        assert.equal(dispatchWindowKey({ key: 'i', ctrlKey: true }).defaultPrevented, !apple)
+        assert.equal(dispatchWindowKey({ key: 'i', metaKey: true }).defaultPrevented, apple)
+        assert.ok(!dispatchWindowKey({ key: 'i', metaKey: true, ctrlKey: true }).defaultPrevented)
+        assert.ok(dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented)
+      }
+      assert.deepEqual(fired.map(d => d.action), ['focus-composer', 'toggle-model-picker', 'focus-composer', 'toggle-model-picker'])
+    })
+  })
+
+  test('only a bubbling plain Escape clears a pending abort when the child prevents default', async () => {
+    await mountProvider('#/c/2')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
+    const stopped = document.querySelector<HTMLInputElement>('[data-testid="esc-consumer-input"]')!
+    input.focus()
+    assert.ok(dispatchWindowKey({ key: 'Escape' }, input).defaultPrevented)
+    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+
+    assert.ok(!dispatchWindowKey({ key: 'Escape' }, stopped).defaultPrevented)
+    assert.ok(!dispatchWindowKey({ key: 'Escape', isComposing: true }, input).defaultPrevented)
+    assert.ok(!dispatchWindowKey({ key: 'Escape', keyCode: 229 }).defaultPrevented)
+    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+
+    for (const chord of [modInit('b'), { key: 'l', ctrlKey: true }, { key: 'o', ctrlKey: true }]) {
+      assert.ok(dispatchWindowKey(chord, input).defaultPrevented)
+      assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+    }
+    input.addEventListener('keydown', e => e.preventDefault())
+    dispatchWindowKey(modInit('k'), input)
+    dispatchWindowKey({ key: 'Escape', shiftKey: true }, input)
+    assert.equal(capturedStore?.activeModal, null)
+    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+    dispatchWindowKey({ key: 'Escape' }, input)
+    assert.equal(capturedStore?.pendingEscAbortConversationId, null)
+    assert.deepEqual(harness.getAbortCalls(), [])
+  })
+
+  test('Escape restores the maximized pane before closing its preview, but a working primary takes priority over a background preview', async () => {
+    await mountProvider('#/c/2')
+    await act(async () => {
+      capturedStore?.openFilePreview({ mode: 'preview', conversationId: 2, path: 'notes.md' })
+      capturedStore?.setFocusedPanel('split')
+      capturedStore?.setRightMaximized(true)
+    })
+    const escape = () => dispatchWindowKey({ key: 'Escape' }).defaultPrevented
+    assert.ok(escape())
+    assert.equal(capturedStore?.rightMaximized, false)
+    assert.equal(capturedStore?.rightStage.previewKey, 'file:2:notes.md')
+    await act(async () => capturedStore?.setFocusedPanel('primary'))
+    assert.ok(escape())
+    assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+    assert.equal(capturedStore?.rightStage.previewKey, 'file:2:notes.md')
+    await act(async () => capturedStore?.setFocusedPanel('split'))
+    assert.ok(escape())
+    assert.equal(capturedStore?.rightStage.previewKey, undefined)
+    assert.equal(capturedStore?.pendingEscAbortConversationId, null)
+    assert.deepEqual(harness.getAbortCalls(), [])
+  })
+
+  test('Ctrl+Shift+L reserves the chord even on repeat or without a claim, and only a claim consumes the key', async () => {
+    await mountProvider('#/c/2', { ui: [
+      { pluginId: 'ext:tools', surface: 'commandPalette', spec: { id: 'other', title: 'Other', shortcut: 'Ctrl+Shift+L', target: 'command:other' } },
+    ] })
+    const key = { key: 'L', ctrlKey: true, shiftKey: true }
+    const input = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
+    dispatchWindowKey({ key: 'Escape' })
+    await withShortcutListener(async fired => {
+      assert.ok(!dispatchWindowKey({ ...key, repeat: true }, input).defaultPrevented)
+      assert.deepEqual(fired, [])
+      assert.ok(!dispatchWindowKey(key, input).defaultPrevented)
+      assert.deepEqual(fired, [{ action: 'toggle-next-turn-picker', panel: 'primary' }])
+      assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
+      await withShortcutListener(() => {
+        assert.ok(dispatchWindowKey(key, input).defaultPrevented)
+      }, { claim: d => d.action === 'toggle-next-turn-picker' })
+      assert.equal(fired.length, 2)
+      assert.equal(capturedStore?.pendingEscAbortConversationId, null)
+    })
+  })
+
   test('Mod+/, Mod+Shift+O, Alt+[/]/W/Shift+T, bare /, Mod+G, Alt+Shift+A, Escape stack, and scoped/actionId plugin commands', async () => {
     const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }]
     const conversations: ConversationSummary[] = [
@@ -489,6 +575,13 @@ describe('helmx-store-shortcuts', () => {
       await act(async () => capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
       assert.equal(dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented, true)
       assert.deepEqual(fired.at(-1), { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:notes', commandId: 'new-note' })
+      await withDom('<div role="menu"></div>', () => {
+        const before = fired.length
+        assert.ok(!dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented)
+        assert.equal(fired.length, before)
+        assert.ok(dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented)
+        assert.equal(fired.at(-1)?.commandId, 'toggle-mode')
+      })
       primaryInput.focus()
       n = fired.length
       assert.deepEqual([dispatchWindowKey({ key: 'n', code: 'KeyN' }, primaryInput).defaultPrevented, fired.length], [false, n])

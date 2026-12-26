@@ -6,11 +6,11 @@ import {
 } from '../src/lib/panel-focus.js'
 import type { ResolvedTarget, RightStageFrame } from '../src/lib/types.js'
 import {
-  buildShortcutCatalog, ESC_ABORT_WINDOW_MS, formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut,
-  hasAnyOpenOverlay, hasMultipleNewTopicProfiles, isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey,
+  buildShortcutCatalog, ESC_ABORT_WINDOW_MS, findPluginShortcut, formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut,
+  hasAnyOpenOverlay, isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey,
   isAltShiftReopenTabKey, isAltTabStepKey, isApplePlatform, isBareSlashSearchKey, isConversationAbortable,
   isEditableShortcutTarget, isFocusRegionCycleKey, isModModifier, isSemicolonShortcutKey, isSlashShortcutKey,
-  resolveAdjacentConversationId, resolveNewTopicTarget, resolveShortcutKeyLower, SIDEBAR_COLLAPSED_STORAGE_KEY,
+  resolveAdjacentConversationId, resolveNewTopicTarget, resolveShortcutKeyLower, resolveStandbyShortcut, SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../src/shell/shortcuts-model.js'
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary => ({
@@ -153,9 +153,27 @@ test('key matchers, platform modifiers, conversation navigation, and new-topic r
   assert.deepEqual(resolveNewTopicTarget({ ...catalog, profiles: [] }, 'coder'), { kind: 'profiles' })
 
   assert.ok(!isEditableShortcutTarget(null) && hasAnyOpenOverlay({ kind: 'command-palette' }, false) && hasAnyOpenOverlay(null, true) && !hasAnyOpenOverlay(null, false))
-  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }]), false)
-  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }]), true)
-  assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }, { id: 'managed', name: 'Managed', managedByPlugin: 'plugin:disabled' }], []), false)
+  assert.equal(resolveStandbyShortcut('assistant', profiles, plugins), 'toggle-profile-picker')
+  assert.equal(resolveStandbyShortcut('assistant', [profiles[0]!, profiles[2]!], plugins), 'focus-composer')
+  assert.equal(resolveStandbyShortcut('managed-disabled', profiles, plugins), null)
+  assert.equal(resolveStandbyShortcut('missing', profiles, plugins), null)
+})
+
+test('plugin shortcuts keep the first match within the active surface, plugin and screen', () => {
+  const target = { kind: 'screen', pluginId: 'notes', screenId: 'library' } as const
+  const spec = { id: 'new-note', title: 'New note', shortcut: 'N', screenIds: ['library'] }
+  const commands: Parameters<typeof findPluginShortcut>[0] = [
+    { pluginId: 'other', spec },
+    { pluginId: 'notes', spec: { ...spec, id: 'archive', screenIds: ['archive'] } },
+    { pluginId: 'notes', spec: { ...spec, id: 'conversation', surfaces: ['conversation'] } },
+    { pluginId: 'notes', spec },
+    { pluginId: 'notes', spec: { ...spec, id: 'later' } },
+  ]
+  const key = { key: 'n', code: 'KeyN' }
+  assert.equal(findPluginShortcut(commands, key, target, false), commands[3])
+  assert.equal(findPluginShortcut(commands, key, target, true), undefined)
+  assert.equal(findPluginShortcut(commands, { ...key, keyCode: 229 }, target, false), undefined)
+  assert.equal(findPluginShortcut(commands, key, { kind: 'overview' }, false), undefined)
 })
 
 test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and completer triggers', () => {
