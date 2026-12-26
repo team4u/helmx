@@ -106,6 +106,19 @@ describe('unread-visibility', () => {
   beforeAll(() => patchSseClientTimings({ idleTimeoutMs: 30_000, reconnectBaseMs: 15, reconnectCapMs: 60, reconnectJitterMs: 5 }))
   afterAll(() => resetSseClientTimings())
 
+  test('monitoring a topic map keeps replies unread until the timeline is visible', async () => {
+    await withHarness({ hash: '#/c/1?view=map' }, { hidden: false, focused: true }, async h => {
+      const s = h.pushSnapshot([makeConv(1, { stateChangeSeq: 1 })])
+      await h.waitFor(st => st.sseConnected)
+      s().send(upsertFrame(2, makeConv(1, { unread: true, stateChangeSeq: 2 })))
+      await h.waitFor(st => st.conversations[0]?.unread === true)
+      assert.deepEqual(h.patchCalls, [])
+      await h.open(1)
+      await h.waitFor(() => h.patchCalls.length === 1)
+      assert.deepEqual(h.patchCalls, [{ id: 1, body: { unread: false } }])
+    })
+  })
+
   test('visible conv auto-clears unread on snapshot/upsert and drawer open clears immediately', async () => {
     await withHarness({ hash: '#/c/1' }, { hidden: false, focused: true }, async (h) => {
       const s = h.pushSnapshot([makeConv(1, { unread: true, stateChangeSeq: 2 })])

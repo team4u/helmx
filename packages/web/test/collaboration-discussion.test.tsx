@@ -71,13 +71,13 @@ function fixture(canCompare = false, mode: 'scoped' | 'standalone' | 'disabled' 
 
 test('discussion suggestions stay inert until clicked and open an editable draft in the current project defaults', async () => {
   const h = fixture()
-  await h.withMount(<Row {...props} />, async ({ container }) => {
+  await h.withMount(<Row {...props} inputEntryId={41} />, async ({ container }) => {
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens, h.logs.submissions], [[], [], [], []])
     assert.match(container.textContent!, /Release/)
     assert.ok(container.querySelector('[aria-label="Release"][data-compact]'))
     assert.doesNotMatch(container.textContent!, /讨论建议|Which platforms/)
     await actClick(buttonByText(container, '开始讨论'))
-    assert.deepEqual(h.logs.actions.map(a => a.input), [chosen])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ ...chosen, sourceEntryId: 41 }])
     assert.deepEqual(h.opens, [{ profileId: 'design', options: {
       nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: topic.draft, references: [reference],
     } }])

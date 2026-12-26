@@ -5,21 +5,24 @@ import { ActionCard, Badge, Button, EmptyState, HelmxIcon, List, ListRow, ModalD
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './dispatch-query.ts'
+import { Editor } from './bring-back.tsx'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
 import { conversationStatus, requestStatus, type Branch } from './topic-model.ts'
 
-type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision }
+type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
 
-export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision }: Props) {
+export function BranchCard({ relation, peer, incoming, conversation, map, onBack, revision, mobile, ready, refresh }: Props) {
   const t = useText()
   const open = useConversationLink()
   const ctx = usePluginContext()
+  const [editing, setEditing] = useState(false)
   const [details, setDetails] = useState(false)
   const { sourceConversationId: source, targetConversationId: target } = relation
   const task = 'dispatchId' in relation ? relation : undefined
   const topic = 'dispatchId' in relation ? undefined : relation
   const conclusion = topic?.conclusion
+  const editable = topic && !incoming && conclusion ? { relation: topic, peer: conversation, incoming: true } : undefined
   const file = conclusion?.artifact
   const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
   const status = task ? requestStatus(task, incoming ? conversation : peer, t) : conversationStatus(peer, t)
@@ -50,6 +53,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   </>
   const actions = <>
     {map && relation.sourceEntryId && <Button size="xs" variant="inline" onClick={() => jump(`conversation:${source}?entry=${relation.sourceEntryId}`)}>{t('Original question', '原问题')}</Button>}
+    {editable && <Button size="xs" variant="inline" disabled={!ready} aria-haspopup="dialog" onClick={() => setEditing(true)}>{t('Revise', '修订')}</Button>}
     {file && <Button size="xs" icon="file" variant="inline" title={file.name} onClick={() => ctx.openArtifact(file.id, { conversationId: file.conversationId, mode: 'modal' })}>
       {truncateText(file.name, 28)}
     </Button>}
@@ -70,6 +74,8 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     </article> : <ActionCard className="collab-work" title={name} icon={icon}
       description={<><span className="collab-work-meta">{kind}{route}{badge}</span>{summary}</>}
       actions={<>{actions}<Button size="xs" variant="inline" onClick={() => jump(`conversation:${peer.id}`)}>{label}</Button></>} />}
+    {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile} mode={map ? 'map' : 'inline'}
+      ready={ready} refresh={refresh} onBack={onBack} choose={() => {}} close={() => setEditing(false)} />}
     {details && <ModalDialog open fullscreenOnMobile title={name} meta={route} onClose={() => setDetails(false)}>
       <Stack gap="md">
         {task && <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>}

@@ -3,10 +3,11 @@ import type { ConversationThreadsSlotProps as Props } from '@helmx/protocol/brow
 import { PluginQueryState, useConversations, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, HelmxIcon, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
+import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, topicKey, type Branch, type Directory, type DiscussionTopic, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branches, matchesAnchor, topicKey, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import './topics.css'
@@ -74,7 +75,7 @@ function Topics(props: Context) {
   const { id } = conversation
   const t = useText()
   const host = usePluginClientHost()
-  const query = useSharedQuery<{ topics: DiscussionTopic[] }>('topics', { conversationId: id }, revision)
+  const query = useSharedQuery<TopicList>('topics', { conversationId: id }, revision)
   const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
   const anchored = mode === 'inline' && (entryIds !== undefined || callIds !== undefined)
   const include = (row: Relation) => mode !== 'inline' || matchesAnchor(row, entryIds, callIds)
@@ -83,7 +84,8 @@ function Topics(props: Context) {
   const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
     && (mode === 'map' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
   const cards = [...topics.filter(b => !b.incoming), ...outgoing]
-  if (anchored) return <Cards {...props} items={cards} />
+  const editor = { ready: query.ready, refresh: query.retry }
+  if (anchored) return <Cards {...props} editor={editor} items={cards} />
   const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
   const bring = !group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)} mode={mode}
     onBack={props.onBack} group={group?.label} ready={query.ready} refresh={query.retry} />
@@ -95,13 +97,15 @@ function Topics(props: Context) {
     {query.error && <PluginQueryState query={query} />}
     {requests.error && <PluginQueryState query={requests} />}
     {mode === 'map' && (!query.data && !query.error || !requests.data && !requests.error) && <LoadingState label={t('Loading…', '加载中…')} />}
-    {mode === 'map' ? <MapBranches {...props} topics={topics} complete={!!query.data && !!requests.data} outgoing={outgoing} />
-      : <Cards {...props} items={cards} />}
+    {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} complete={!!query.data && !!requests.data} outgoing={outgoing} />
+      : <Cards {...props} editor={editor} items={cards} />}
     {bring}
   </>
 }
 
-function MapBranches({ topics, outgoing, complete, ...props }: Context & { topics: Branch[]; complete: boolean; outgoing: Branch[] }) {
+type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
+
+function MapBranches({ topics, outgoing, complete, ...props }: WithEditor & { topics: Branch[]; complete: boolean; outgoing: Branch[] }) {
   const { conversation, revision, members } = props
   const t = useText()
   const host = usePluginClientHost()
@@ -123,7 +127,7 @@ function MapBranches({ topics, outgoing, complete, ...props }: Context & { topic
   </>
 }
 
-function Cards({ items, mode, conversation, onBack, revision }: Context & { items: Branch[] }) {
+function Cards({ items, mode, conversation, onBack, revision, editor, mobile }: WithEditor & { items: Branch[] }) {
   if (!items.length) return null
   const map = mode === 'map'
   const columns = Math.min(items.length, 3)
@@ -136,6 +140,6 @@ function Cards({ items, mode, conversation, onBack, revision }: Context & { item
       <circle cx="450" cy="9" r="5" />
     </svg>}
     {items.map(branch => <BranchCard key={'dispatchId' in branch.relation ? branch.relation.dispatchId : topicKey(branch.relation)}
-      {...branch} map={map} conversation={conversation} onBack={onBack} revision={revision} />)}
+      {...branch} {...editor} mobile={mobile} map={map} conversation={conversation} onBack={onBack} revision={revision} />)}
   </div>
 }

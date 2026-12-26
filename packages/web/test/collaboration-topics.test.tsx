@@ -43,7 +43,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         const offset = Number(input.offset ?? 0)
         return { total: tasks.length, dispatches: tasks.slice(offset, offset + Number(input.limit)) }
       }
-      if (action === 'artifacts') return { total: 1, items: [{ artifact: { id: 'file1', name: 'Preview.html', conversationId: 2, mimeType: 'text/html' } }] }
+      if (action === 'artifacts') return { total: 1, items: [{ artifact: { id: 'file1', name: 'Preview.html', conversationId: 2, mimeType: 'text/html', size: 35 } }] }
       assert.equal(action, 'bring_back')
       if (state.fail) throw new Error('connection lost')
       const selected = state.topics.find(row => 'sourceConversationId' in row && row.sourceConversationId === input.sourceConversationId)
@@ -182,6 +182,49 @@ test('mobile keeps drafts per source and requires review before rebasing an edit
     await actClick(buttonByText(dialog(), '用当前草稿修订'))
     await actClick(buttonByText(dialog(), '保存修订'))
     assert.equal(h.logs.actions.findLast(a => a.actionId === 'bring_back')?.input.expectedCreatedAt, 107)
+  })
+})
+
+test('revise from the source with an explicit artifact, keeping the original decision opt-in separate', async () => {
+  const h = fixture([returned])
+  const detail = makeConversationDetail(2, { entries: [] })
+  h.port.getConversationDetail = () => detail
+  const preview: unknown[] = []
+  h.port.openArtifactPreview = (...args) => preview.push(args)
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
+    await actClick(buttonByText(container, '修订'))
+    assert.equal(text().value, returned.conclusion.text)
+    assert.equal(dialog().querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false')
+    await actClick(buttonByText(dialog(), /预览/))
+    assert.deepEqual(preview, [['file1', 2, undefined]])
+    await actClick(dialog().querySelector('[aria-label="采用「Preview.html」"]'))
+    assert.equal(text().value, returned.conclusion.text)
+    await actType(text(), 'New tablet layout')
+    await actClick(buttonByText(dialog(), '保存修订'))
+    const write = h.logs.actions.findLast(a => a.actionId === 'bring_back')!.input
+    assert.deepEqual(write, { requestId: write.requestId, conversationId: 2, sourceConversationId: 1, scope,
+      text: 'New tablet layout', artifact: { id: 'file1', conversationId: 2 }, expectedCreatedAt: 107, entryId: 72, remember: false })
+  })
+})
+
+test('do not prefill pre-reset or truncated replies, or silently drop a draft’s memory request', async () => {
+  const h = fixture([incoming])
+  const entries = [...h.port.getConversationDetail(1)!.entries,
+    { id: 8, kind: 'pi.reset' }, { id: 10, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Short…', truncated: true }] }] }]
+  const detail = makeConversationDetail(1, { entries })
+  h.port.getConversationDetail = () => detail
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
+    await actClick(buttonByText(container, '带回'))
+    assert.equal(text().value, '')
+    assert.match(dialog().textContent!, /部分回答被截断/)
+    await actType(text(), 'A new decision')
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    h.state.topics = [{ ...incoming, canRemember: false }]
+    await h.revise()
+    assert.ok(buttonByText(dialog(), '确认带回').disabled)
+    assert.match(dialog().textContent!, /项目记忆不可用/)
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    assert.ok(!buttonByText(dialog(), '确认带回').disabled)
   })
 })
 

@@ -141,7 +141,7 @@ export function collectViewedConversationIds(input: {
   activeModal?: ActiveModal
 }): Set<number> {
   const viewed = new Set<number>()
-  for (const target of [input.primaryTarget, input.rightTarget ?? null]) if (target?.kind === 'conversation') viewed.add(target.conversationId)
+  for (const target of [input.primaryTarget, input.rightTarget ?? null]) if (target?.kind === 'conversation' && target.view !== 'map') viewed.add(target.conversationId)
   const activeRight = input.rightStage ? activeRightStageFrame(input.rightStage) : undefined
   if (activeRight?.kind === 'conversation') viewed.add(activeRight.conversationId)
   const modalConvId = input.activeModal ? modalConversationId(input.activeModal) : undefined

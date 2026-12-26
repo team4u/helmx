@@ -617,6 +617,8 @@ export interface ToolViewDetail {
 export interface ToolViewProps {
   /** Forward to TimelineRow.detail or ActionCard.detail when replacing the host tool row. */
   detail?: ToolViewDetail
+  /** Durable assistant entry that emitted this call, when available. */
+  inputEntryId?: number
   callId: string
   toolName: string
   input?: unknown

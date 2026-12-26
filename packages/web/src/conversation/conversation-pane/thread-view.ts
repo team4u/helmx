@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationSummary, type ConversationThreadAnchors } from '@helmx/protocol/browser'
 import { useHelmxSelector, useStoreActions } from '../../lib/store-context.js'
 import { matchesUiScope } from '../../lib/types.js'
@@ -10,13 +10,16 @@ export function useThreadView(conversation: ConversationSummary | undefined, sta
   const { openTarget } = useStoreActions()
   const enabled = useHelmxSelector(s => !!conversation && staged && s.groupedUi.pluginSlots.some(({ spec }) =>
     spec.target === CONVERSATION_THREADS_SLOT && matchesUiScope(conversation, spec.scope)))
-  const view = useHelmxSelector(({ nav: { primaryTarget } }) => enabled && !isSplit && primaryTarget.kind === 'conversation' &&
+  const requested = useHelmxSelector(({ nav: { primaryTarget } }) => staged && !isSplit && primaryTarget.kind === 'conversation' &&
     primaryTarget.conversationId === conversation?.id ? primaryTarget.view ?? 'chat' : undefined)
+  const view = enabled ? requested : undefined
   const id = conversation?.id
   const select = useCallback((map: boolean) => {
     if (id !== undefined) openTarget({ kind: 'conversation', conversationId: id, ...(map && { view: 'map' as const }) }, { history: 'replace' })
   }, [id, openTarget])
   const onBack = useCallback(() => select(false), [select])
+  // Retiring the contribution must also restore the timeline’s read receipts and canonical URL.
+  useEffect(() => { if (!enabled && requested === 'map') onBack() }, [enabled, requested, onBack])
   const [sources, setSources] = useState(noAnchors)
   const registerAnchors = useCallback((anchors: ConversationThreadAnchors) => {
     setSources(list => [...list, anchors])
