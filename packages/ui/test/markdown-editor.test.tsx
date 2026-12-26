@@ -976,6 +976,50 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.ok(document.activeElement === replacement)
     }, '.helmx-md-source-textarea'))
 
+  test('a source edit before the active match does not redirect replacement to YAML', () => {
+    const initial = '---\ntitle: foo\n---\n\nhello foo'
+    return withStatefulEditor(initial, { defaultMode: 'source' }, async ({ host, ref, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      ta.setSelectionRange(initial.lastIndexOf('foo'), initial.length)
+      await actRender(() => { ref.current!.openFind({ replace: true }) })
+      const replacement = q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]')!
+      await actType(replacement, 'bar')
+      assert.equal(q(host, '.helmx-md-find-count')?.textContent, '2/2')
+      await actType(ta, initial.replace('hello', 'hell'))
+      await actKey(replacement, 'Enter')
+      assert.equal(getVal(), '---\ntitle: foo\n---\n\nhell bar')
+    }, '.helmx-md-source-textarea')
+  })
+
+  test('restoring a kept source search preserves the caret moved after the last search', async () => {
+    const ref = React.createRef<MarkdownEditorHandle>()
+    const view = (active: boolean) => <KeepAliveBoundary active={active}>
+      <MarkdownEditor ref={ref} variant="document" defaultMode="source" value="foo hello foo" onChange={() => {}} />
+    </KeepAliveBoundary>
+    await withMountedRoot(view(true), async ({ host, rerender }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      ta.setSelectionRange(0, 3)
+      await actRender(() => { ref.current!.openFind() })
+      assert.equal(q(host, '.helmx-md-find-count')?.textContent, '1/2')
+      ta.setSelectionRange(7, 7)
+      await rerender(view(false))
+      await rerender(view(true))
+      assert.deepEqual([ta.selectionStart, ta.selectionEnd], [7, 7])
+    })
+  })
+
+  test('reopening source find selects the entire new query after the controlled input updates', () =>
+    withStatefulEditor('foo hello foo', { defaultMode: 'source' }, async ({ host }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      for (const [start, end] of [[0, 3], [4, 9]] as const) {
+        ta.focus()
+        ta.setSelectionRange(start, end)
+        await actKey(ta, 'f', { ctrlKey: true })
+        const query = q<HTMLInputElement>(host, 'input[aria-label="Find text"]')!
+        assert.deepEqual([query.value, query.selectionStart, query.selectionEnd], [ta.value.slice(start, end), 0, end - start])
+      }
+    }, '.helmx-md-source-textarea'))
+
   test('a kept search restores its draft and decorations, disabling it releases Escape and clears highlights', async () => {
     const ref = React.createRef<MarkdownEditorHandle>()
     const keys: string[] = []

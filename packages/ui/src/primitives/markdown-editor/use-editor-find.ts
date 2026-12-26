@@ -29,7 +29,8 @@ export function useEditorFind({
   const [expanded, setExpanded] = useState(false)
   const [find, setFind] = useState<MarkdownFindQuery>({ query: '', matchCase: false })
   const [visualMatch, setVisualMatch] = useState(EMPTY_FIND_MATCH_STATE)
-  const [sourceTarget, setSourceTarget] = useState<{ anchor: number } | { index: number } | null>(null)
+  const [sourceIndex, setSourceIndex] = useState<number | null>(null)
+  const [selectionRequest, setSelectionRequest] = useState<{ anchor: number } | { index: number } | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
   const replaceInputRef = useRef<HTMLInputElement>(null)
   const pendingFocus = useRef<'find' | 'replace' | null>(null)
@@ -37,10 +38,11 @@ export function useEditorFind({
   const ranges = useMemo(() => open && source ? findLiteralRangesInText(value, find.query, find.matchCase) : [],
     [open, source, value, find])
   const activeIndex = useMemo(() => {
-    if (sourceTarget && 'anchor' in sourceTarget) return findClosestMatchIndex(ranges, sourceTarget.anchor)
-    if (sourceTarget && ranges[sourceTarget.index]) return sourceTarget.index
+    if (selectionRequest && 'anchor' in selectionRequest) return findClosestMatchIndex(ranges, selectionRequest.anchor)
+    const index = selectionRequest?.index ?? sourceIndex
+    if (index !== null && ranges[index]) return index
     return findClosestMatchIndex(ranges, selectionRef.current.start)
-  }, [ranges, sourceTarget, selectionRef])
+  }, [ranges, selectionRequest, sourceIndex, selectionRef])
 
   useIsomorphicLayoutEffect(() => {
     if (!enabled) setVisible(false)
@@ -48,7 +50,7 @@ export function useEditorFind({
       editorRef.current?.clearFind()
       setVisualMatch(EMPTY_FIND_MATCH_STATE)
     }
-    if (!source || !open) setSourceTarget(null)
+    if (!source || !open) setSourceIndex(null)
     if (!open) pendingFocus.current = null
   }, [enabled, source, open, editorRef])
 
@@ -61,22 +63,25 @@ export function useEditorFind({
   }
   useIsomorphicLayoutEffect(() => {
     if (pendingFocus.current) focus(pendingFocus.current)
-  }, [open, expanded])
+  }, [open, expanded, find])
 
   // React moves the caret when it commits a new textarea value. Select after that write,
   // and only on a find action so typing in the document keeps its own selection.
   useIsomorphicLayoutEffect(() => {
+    if (!selectionRequest) return
+    setSelectionRequest(null)
     const match = ranges[activeIndex]
-    if (!sourceTarget || !match) return
+    if (!match) return
+    setSourceIndex(activeIndex)
     selectionRef.current = { start: match.from, end: match.to }
     sourceRef.current?.setSelectionRange(match.from, match.to)
-  }, [sourceTarget])
+  }, [selectionRequest])
 
   function search(change: Partial<MarkdownFindQuery>) {
     const next = { ...find, ...change }
     setFind(next)
     if (source) {
-      setSourceTarget({ anchor: sourceRef.current?.selectionStart ?? selectionRef.current.start })
+      setSelectionRequest({ anchor: sourceRef.current?.selectionStart ?? selectionRef.current.start })
     } else if (next.query) {
       // A loading visual editor has no searchable body yet. Never search the raw YAML in its place.
       setVisualMatch(editorRef.current?.setFindQuery({ ...next, reveal: true }) ?? EMPTY_FIND_MATCH_STATE)
@@ -96,7 +101,7 @@ export function useEditorFind({
     setVisible(true)
     if (replace) setExpanded(true)
     search({ query })
-    focus(replace && query ? 'replace' : 'find')
+    pendingFocus.current = replace && query ? 'replace' : 'find'
     return true
   }
 
@@ -117,7 +122,7 @@ export function useEditorFind({
   function step(dir: 1 | -1) {
     if (source) {
       const matches = sourceRanges(readValue())
-      setSourceTarget({ index: stepMatchIndex(matches.length, activeIndex, dir) })
+      setSelectionRequest({ index: stepMatchIndex(matches.length, activeIndex, dir) })
     } else {
       const editor = editorRef.current
       if (editor) setVisualMatch(dir === 1 ? editor.findNextMatch() : editor.findPrevMatch())
@@ -147,7 +152,7 @@ export function useEditorFind({
       anchor = target.from + replacement.length
     }
     onChange(next)
-    setSourceTarget({ anchor })
+    setSelectionRequest({ anchor })
   }
 
   return {
