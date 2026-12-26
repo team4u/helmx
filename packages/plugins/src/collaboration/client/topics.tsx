@@ -7,10 +7,12 @@ import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branches, matchesAnchor, workBranches, type Request, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
 import { branchKey, orderBranches, type MapOrder } from './topic-order.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
+import { WorkWarning } from './work-detail.tsx'
+import type { WorkPage } from './work-model.ts'
 import './topics.css'
 
 type Context = Props & { revision: QueryRevision; members?: Membership }
@@ -61,7 +63,7 @@ function HeaderAnchors({ items, register }: { items: Branch[]; register: Props['
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
     if ('sourceCallId' in relation && relation.sourceCallId) callIds.add(relation.sourceCallId)
-    if (relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
+    if ('sourceEntryId' in relation && relation.sourceEntryId) entryIds.add(relation.sourceEntryId)
   }
   const key = entryIds.size || callIds.size ? JSON.stringify({ entryIds: [...entryIds].sort((a, b) => a - b), callIds: [...callIds].sort() }) : ''
   useEffect(() => {
@@ -84,7 +86,7 @@ function Topics(props: Context) {
   const outgoing = branches(requests.data?.dispatches.filter(d => d.sourceConversationId === id
     && (mode === 'map' || (d.placement === 'inline' && include(d)))) ?? [], id, members, host.getConversationSummary)
   const cards = [...topics.filter(b => !b.incoming), ...outgoing]
-  const editor = { ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
+  const editor = { workReady: requests.ready, refreshWork: requests.retry, ready: query.ready, monitorRequests: requests.ready && !!members, refresh: query.retry }
   if (anchored) return <Cards {...props} editor={editor} items={cards} />
   if (mode === 'header') {
     const group = members?.directory.groups.find(g => g.id === members.directory.byConversation[id])
@@ -102,41 +104,44 @@ function Topics(props: Context) {
   </>
 }
 
-type WithEditor = Context & { editor: { ready: boolean; monitorRequests: boolean; refresh: () => void } }
+type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => void; ready: boolean; monitorRequests: boolean; refresh: () => void } }
 
-type MapProps = WithEditor & { topics: Branch[]; outgoing: Branch[]; reads: ReturnType<typeof useSharedQuery>[] }
+type MapProps = WithEditor & { topics: Branch[]; outgoing: Branch<Request>[]; reads: ReturnType<typeof useSharedQuery>[] }
 
 function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
   const { conversation, revision, members } = props
   const t = useText()
   const host = usePluginClientHost()
-  const query = useSharedQuery<Requests>('dispatches', { targetConversationId: conversation.id, limit }, revision)
-  const incoming = branches(query.data?.dispatches.filter(d => d.targetConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
+  const query = useSharedQuery<WorkPage>('work', { conversationId: conversation.id, includeClosed: true, limit }, revision)
+  const work = workBranches(query.data?.items ?? [], outgoing, conversation, members, host.getConversationSummary)
   const attention = useConversationAttention()
   const [order, setOrder] = useState<MapOrder>()
   const queries = [...reads, query]
   const ready = queries.every(q => q.ready)
   const complete = queries.every(q => q.data)
   const failed = queries.some(q => q.error)
-  const items = [...topics, ...outgoing, ...incoming]
+  const items = [...topics, ...work]
   const view = order || ready ? orderBranches(items, attention, order) : undefined
   // A missing page during reconnect or retry is not evidence of a deleted relation.
   if (complete && view && (order || attention) && view.order !== order) setOrder(view.order)
   const toggle = complete && view?.toggle
   const hidden = view?.order.hidden.size ?? 0
   const returned = topics.filter(b => 'conclusion' in b.relation && b.relation.conclusion).length
-  const requests = outgoing.length + incoming.length
+  const requests = work.length
+  const unavailable = query.data?.unavailable.length
+  const editor = { ...props.editor, workReady: ready, monitorRequests: ready && !!members, refreshWork() { query.retry(); props.editor.refreshWork() } }
   return <>
     <div className="collab-root">
       <span><HelmxIcon name="git-branch" size={15} /> {t('Current conversation', '当前会话')} · <span className="mono">#{conversation.id}</span></span>
       <h2>{conversation.title || `#${conversation.id}`}</h2>
-      {complete && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Requests: ${requests}`,
-        `${topics.length} 个关联话题 · 已带回 ${returned} 条结论 · ${requests} 条委托`)}</div>}
+      {complete && !unavailable && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Work: ${requests}`,
+        `${topics.length} 个关联话题 · 已带回 ${returned} 条结论 · ${requests} 项工作`)}</div>}
     </div>
     {query.error && <PluginQueryState query={query} />}
     {!view && !failed && <LoadingState label={t('Loading…', '加载中…')} />}
-    {ready && !items.length && <EmptyState compact title={t('No related topics or requests', '暂无关联话题或委托')} />}
-    <Cards {...props} items={view?.items ?? (failed ? items : [])} />
+    {query.data && <WorkWarning unavailable={query.data.unavailable} />}
+    {ready && !unavailable && !items.length && <EmptyState compact title={t('No related topics or work', '暂无关联话题或工作')} />}
+    <Cards {...props} editor={editor} items={view?.items ?? (failed ? items : [])} />
     {toggle && <Button size="sm" variant="ghost" className="collab-history tabular-nums" icon={hidden ? 'chevron-down' : 'chevron-up'}
       aria-expanded={!hidden} onClick={() => setOrder(toggle())}>
       {hidden ? t(`Show earlier results · ${hidden}`, `展开较早的结果 · ${hidden}`) : t('Hide earlier results', '收起较早的结果')}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { formatErrorMessage, usePluginClientHost, usePluginContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { CollaborationRevision } from '../../collaboration.ts'
-import type { DispatchList } from '../dispatch-actions.ts'
+import type { WorkPage } from './work-model.ts'
+import type { DispatchList, WorkView } from '../work-view.ts'
 
 export type QueryRevision = CollaborationRevision & { directoryRevision?: number }
 type Snapshot = { ready?: boolean; data?: unknown; error?: string }
@@ -63,18 +64,23 @@ export function useSharedQuery<T>(action: string, input: object, revision: Query
     const load = async () => {
       const args = JSON.parse(body)
       const first = await callAction(action, args, { intent: 'query' })
-      if (action !== 'dispatches' || id) return first
-      // Both map and timeline need anchors beyond the first ledger page. Stop on supersession.
-      const { total, dispatches } = first as DispatchList
-      if (!dispatches.length || total <= dispatches.length) return first
-      const all = new Map(dispatches.map(row => [row.dispatchId, row]))
-      for (let offset = dispatches.length; offset < total && query.listeners.size && query.snapshot === pending;) {
-        const page = await callAction(action, { ...args, offset }, { intent: 'query' }) as DispatchList
-        if (!page.dispatches.length) break
-        for (const row of page.dispatches) all.set(row.dispatchId, row)
-        offset += page.dispatches.length
+      if (id || (action !== 'dispatches' && action !== 'work')) return first
+      // Anchors and map relations span pages. Discard overlaps and stop walking superseded reads.
+      type Row = DispatchList['dispatches'][number] | WorkView
+      const all = new Map<string, Row>()
+      const unavailable = new Set<string>()
+      const { total } = first as DispatchList | WorkPage
+      let page = first as DispatchList | WorkPage
+      let offset = 0
+      while (true) {
+        const rows = 'items' in page ? page.items : page.dispatches
+        if ('items' in page) for (const issue of page.unavailable) unavailable.add(issue)
+        for (const row of rows) all.set('workId' in row ? row.workId : row.dispatchId, row)
+        offset += rows.length
+        if (!rows.length || offset >= total || !query.listeners.size || query.snapshot !== pending) break
+        page = await callAction(action, { ...args, offset }, { intent: 'query' }) as DispatchList | WorkPage
       }
-      return { total, dispatches: [...all.values()] }
+      return action === 'work' ? { total, items: [...all.values()], unavailable: [...unavailable] } : { total, dispatches: [...all.values()] }
     }
     void load().then(
       data => finish({ ready: true, data }),

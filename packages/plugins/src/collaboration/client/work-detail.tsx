@@ -1,0 +1,99 @@
+import { PluginQueryState, PluginSlot, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
+import { Badge, Button, Callout, EmptyState, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
+import type { DispatchList, WorkView } from '../work-view.ts'
+import { deliveryLabel, reportSummary, useText } from './model.ts'
+import { requestStatus, type Request } from './topic-model.ts'
+import { currentReport, matchesWork, phaseStatus, workMeta, type Report } from './work-model.ts'
+import { WorkActions } from './work-actions.tsx'
+
+type Navigation = { jump: (route: string) => void; close: () => void }
+type DetailProps = Navigation & {
+  conversationId: number; ready: boolean; refresh: () => void; work?: WorkView; showEntry?: (id: number) => void
+}
+
+export function WorkWarning({ unavailable }: { unavailable: string[] }) {
+  const t = useText()
+  if (!unavailable.length) return null
+  return <Callout tone="warn">{t('Some work information is unavailable.', '部分工作信息暂不可用。')}
+    <ToolDetailText text={unavailable.join('\n')} />
+  </Callout>
+}
+
+export function Evidence({ report, jump, close }: Navigation & { report: Report }) {
+  const t = useText()
+  const ctx = usePluginContext()
+  if (!report.evidence?.length) return null
+  return <Stack gap="xs">
+    {report.evidence.map(({ conversationId: id, entryId, artifactId, runId }, i) => <Stack key={i} direction="horizontal" align="center" wrap gap="sm">
+      {entryId && <Button size="sm" variant="inline" onClick={() => jump(`conversation:${id}?entry=${entryId}`)}>
+        {t(`Evidence #${id} · Entry ${entryId}`, `证据 #${id} · 消息 ${entryId}`)}</Button>}
+      {artifactId && <Button size="sm" variant="inline" icon="file" title={artifactId} onClick={() => {
+        close(); ctx.openArtifact(artifactId, { conversationId: id, mode: 'modal' })
+      }}>{t(`Artifact #${id} · ${i + 1}`, `产物 #${id} · ${i + 1}`)}</Button>}
+      {runId && <><Button size="sm" variant="inline" onClick={() => jump(`conversation:${id}`)}>{t(`Run in #${id}`, `运行会话 #${id}`)}</Button>
+        <MonoId value={runId} /></>}
+    </Stack>)}
+  </Stack>
+}
+
+export function Changes({ task }: { task: Request }) {
+  const t = useText()
+  const decision = task.decision
+  return <>
+    {task.changes?.map((change, i) => <ScreenSection key={i} rule title={[
+      t(`Rev ${change.revision}`, `第 ${change.revision} 版`), change.actor && `#${change.actor}`, formatTime(change.createdAt),
+    ].filter(Boolean).join(' · ')}><ToolDetailText text={change.text} /></ScreenSection>)}
+    {decision && <ScreenSection rule title={t(`Accepted by #${decision.actor} · Rev ${decision.revision}`, `会话 #${decision.actor} 验收 · 第 ${decision.revision} 版`)}>
+      <div className="text-muted tabular-nums">{formatTime(decision.at)} · {t('Report', '回报')} <MonoId value={decision.reportId} display={decision.reportId.slice(0, 8)} /></div>
+      {decision.reason && <ToolDetailText text={decision.reason} />}
+    </ScreenSection>}
+  </>
+}
+
+export function WorkInfo({ task, work, receiptId, ...props }: Pick<DetailProps, 'work' | 'conversationId' | 'ready' | 'refresh'> & { task: Request; receiptId?: string }) {
+  const t = useText()
+  const report = currentReport(task, work)
+  const status = work ? phaseStatus(work.phase, t) : requestStatus(task, undefined, t)
+  return <Stack direction="horizontal" align="center" wrap gap="sm">
+    <Badge tone={status.tone}>{status.label}</Badge>
+    <span className="text-muted tabular-nums">{workMeta(work ?? task, t)}</span>
+    <WorkActions {...props} item={work ?? task} report={!receiptId || receiptId === report?.reportId ? report : undefined} />
+  </Stack>
+}
+
+export function WorkLookup({ revision, work, ...props }: DetailProps & { work: WorkView; revision: string | number }) {
+  const t = useText()
+  const query = usePluginQuery<DispatchList>('dispatches', { dispatchId: work.workId, limit: 1 }, { revision })
+  const task = query.data?.dispatches.find(row => matchesWork(row, work))
+  if (!task) return query.ready ? <EmptyState compact title={t('Work details unavailable', '工作详情不可用')} /> : <PluginQueryState query={query} />
+  return <WorkDetail {...props} task={task} work={work} ready={props.ready && query.ready} refresh={() => { query.retry(); props.refresh() }} />
+}
+
+export function WorkDetail({ task, work, showEntry, jump, close, ...props }: DetailProps & { task: Request }) {
+  const t = useText()
+  const target = task.targetConversationId
+  const report = currentReport(task, work)
+  return <>
+    <WorkInfo {...props} task={task} work={work} />
+    {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error &&
+      <div className="text-muted">{work.summary}</div>}
+    <ScreenSection title={task.local ? t('Local work', '本地工作') : t('Request', '委托内容')} rule
+      titleExtra={<MonoId value={task.dispatchId} display={task.dispatchId.slice(0, 8)} />}>
+      <ToolDetailText text={task.text} />
+      {task.error && <Callout tone="err">{task.error}</Callout>}
+      {task.parentWorkId && <div>{t('Parent work', '上级工作')} <MonoId value={task.parentWorkId} /></div>}
+      {work?.runIds?.map(id => <div key={id}>{t('Run', '运行')} <MonoId value={id} /></div>)}
+    </ScreenSection>
+    <Changes task={task} />
+    {[...task.reports].reverse().map(r => <ScreenSection key={r.reportId} rule title={[
+      r.revision === task.revision ? t(`Rev ${r.revision}`, `第 ${r.revision} 版`) : t(`Earlier rev ${r.revision}`, `旧版 · 第 ${r.revision} 版`),
+      r.kind === 'blocked' ? t('Blocker', '阻塞回报') : t('Result', '工作回报'), deliveryLabel(r, t), formatTime(r.createdAt),
+    ].join(' · ')} titleExtra={task.decision?.reportId === r.reportId ? <Badge tone="ok">{t('Accepted', '已验收')}</Badge> : undefined}>
+      <ToolDetailText text={reportSummary(r, t)} />
+      {r.error && <Callout tone="warn">{r.error}</Callout>}
+      {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
+      <Evidence report={r} jump={jump} close={close} />
+    </ScreenSection>)}
+    {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
+  </>
+}

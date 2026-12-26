@@ -40,8 +40,8 @@ function fixture() {
       const cursor = input.afterResult as { createdAt: number } | undefined
       const tasks = Array.from({ length: state.count }, (_, i) => ({
         dispatchId: i.toString(16).padStart(32, '0'), targetConversationId: 2, sourceConversationId: 1, scope,
-        status: 'result', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
-        reports: [{ kind: 'result', dispatchId: i.toString(16).padStart(32, '0'), summary: input.preview ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
+        status: 'result', revision: 1, ownerConversationId: 1, phase: 'review', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
+        reports: [{ kind: 'result', revision: 1, dispatchId: i.toString(16).padStart(32, '0'), summary: input.preview ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
           delivery: i === 0 ? state.delivery : 'stored', recipientConversationId: state.delivery === 'delivered' && !i ? 3 : undefined,
           error: !i && state.delivery === 'pending' ? 'Recipient busy' : undefined, entryId: !i ? 21 : undefined }],
       })).filter(task => (!input.dispatchId || task.dispatchId === input.dispatchId) && state.directory.byConversation[2] === scope.id
