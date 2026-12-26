@@ -36,7 +36,7 @@ type Page = 'older' | 'newer' | 'latest'
 interface Session {
   viewport: TimelineViewport
   previous?: TimelineSnapshot
-  link?: TimelineScrollInput['highlightedEntry']
+  link?: number
   locating?: 'link' | 'outline'
   tick?: number
   jump?: OutlineAnchor | number
@@ -68,7 +68,7 @@ export function useTimelineScroll({
   const loading = request?.session === session ? request.page : undefined
 
   const cancelJump = useStableCallback(() => {
-    if (typeof session.jump === 'number' && session.link) store?.navActions.cancelHighlightedEntry(session.link)
+    if (highlightedEntry && session.jump === highlightedEntry.entryId) store?.navActions.cancelHighlightedEntry(highlightedEntry)
     session.jump = undefined
   })
   const interrupt = useStableCallback(() => {
@@ -164,8 +164,8 @@ export function useTimelineScroll({
   useLayoutEffect(() => viewport.trackOutline(tracking ? publish : undefined), [viewport, tracking, publish])
 
   useLayoutEffect(() => {
-    if (session.link !== highlightedEntry) {
-      session.link = highlightedEntry
+    if (session.link !== highlightId) {
+      session.link = highlightId
       if (highlightId !== undefined || typeof session.jump === 'number') session.jump = highlightId
     }
     if (outlineScrollRequest && outlineScrollRequest.tick !== session.tick) {
@@ -191,7 +191,7 @@ export function useTimelineScroll({
     session.locating = outline ? 'outline' : 'link'
     viewport.locate(row, outline)
     setHighlight(outline)
-  }, [session, viewport, highlightedEntry, highlightId, linkedRow, outlineScrollRequest, visibleItems, detailsReady, status, reveal, cancelJump])
+  }, [session, viewport, highlightId, linkedRow, outlineScrollRequest, visibleItems, detailsReady, status, reveal, cancelJump])
 
   useEffect(() => {
     if (!highlight) return
