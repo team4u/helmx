@@ -42,7 +42,7 @@ describe('conversation-right-stage-desktop', () => {
     assert.ok(maxBtn.getAttribute('aria-pressed') === 'false' && maxBtn.classList.contains('btn-ghost') && q('.helmx-tab-strip-leading', rightPane) === null)
     await actClick(maxBtn); await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
     assert.ok(primaryPane.hasAttribute('inert') && maxBtn.getAttribute('aria-pressed') === 'true' && maxBtn.classList.contains('btn-primary'))
-    assert.equal(maxBtn.getAttribute('aria-label'), 'Restore split view')
+    assert.equal(maxBtn.getAttribute('aria-label'), 'Restore workbench width')
     assert.equal(q('.right-stage-exit-maximize-btn', rightPane), null)
     await actClick(maxBtn); await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
     assert.ok(maxBtn.getAttribute('aria-pressed') === 'false' && maxBtn.classList.contains('btn-ghost'))
@@ -478,23 +478,23 @@ describe('conversation-right-stage-desktop', () => {
 
     for (const key of ['wb:primary:artifacts', 'file:1:src/app.ts', 'artifact:art-ctx-1']) {
       const ctx = await openCtx(key)
-      assert.ok(!ctx.items.some((el) => el.textContent?.includes('Lock right panel')))
-      assert.ok(ctx.items.length > 0 && !ctx.items.some((el) => el.textContent?.trim() === 'Move to main'))
+      assert.ok(!ctx.items.some((el) => el.textContent?.includes('Lock workbench')))
+      assert.ok(ctx.items.length > 0 && !ctx.items.some((el) => el.textContent?.trim() === 'Move to main tabs'))
       await dismiss()
       assert.ok(ctx.tabItem.getAttribute('data-context-menu-open') === null && document.activeElement === ctx.trigger)
       const items = await openDots(key)
-      assert.ok(items.length > 0 && !items.some((el) => el.textContent?.trim() === 'Move to main'))
+      assert.ok(items.length > 0 && !items.some((el) => el.textContent?.trim() === 'Move to main tabs'))
       await dismiss()
     }
 
-    await actClick((await openDots('views:sample/board')).find((el) => el.textContent?.trim() === 'Move to main')!)
+    await actClick((await openDots('views:sample/board')).find((el) => el.textContent?.trim() === 'Move to main tabs')!)
     await waitForCondition(() => observed?.primary.kind === 'screen'); await flushMacrotask(0)
     assert.deepEqual([observed?.primary, observed?.rightStage.tabs], [{ kind: 'screen', pluginId: 'sample', screenId: 'board' }, []])
 
     await openConv(1); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 1)
     assert.equal(storeHandle!.rightStage.tabs.some((f) => f.kind === 'screen'), false)
 
-    await actClick((await openCtx('c:11')).items.find((el) => el.textContent?.trim() === 'Move to main')!)
+    await actClick((await openCtx('c:11')).items.find((el) => el.textContent?.trim() === 'Move to main tabs')!)
     await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
     assert.equal(storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 11), false)
 
@@ -506,10 +506,10 @@ describe('conversation-right-stage-desktop', () => {
       await waitForCondition(() => q('[role="menu"]', document.body) !== null)
       return menuItems()
     }
-    await actClick((await openMore()).find((item) => item.textContent?.includes('Lock right panel'))!); await waitForCondition(() => storeHandle!.rightLocked === true)
+    await actClick((await openMore()).find((item) => item.textContent?.includes('Lock workbench'))!); await waitForCondition(() => storeHandle!.rightLocked === true)
     await openConv(2); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
     assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:1:artifacts"]', host!)!.textContent?.includes('#1'))
-    assert.deepEqual((await openMore()).map((item) => item.textContent?.trim()), ['Unlock right panel'])
+    assert.deepEqual((await openMore()).map((item) => item.textContent?.trim()), ['Unlock workbench'])
     await dismiss()
     await actClick(q('.right-stage-lock-btn', host!)!); await waitForCondition(() => storeHandle!.rightLocked === false)
 

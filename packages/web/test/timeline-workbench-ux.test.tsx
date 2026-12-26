@@ -484,7 +484,7 @@ describe('timeline-workbench-ux', () => {
 
       const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-bar .right-stage-wb-picker-btn')!
       assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down') && pickerBtn.querySelector('svg.lucide-plus') !== null)
-      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to right panel')
+      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to workbench')
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), null)
       assert.ok(ui.host.querySelector('.right-stage-tab-bar [role="tab"] svg.lucide-paperclip') !== null)
 
@@ -574,12 +574,12 @@ describe('timeline-workbench-ux', () => {
       })
       await ui.render(storeZh, rightStage())
       await waitForCondition(() => ui.host.querySelector('[aria-label="工作台面板"]') !== null)
-      for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
+      for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起工作台"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')))
       for (const pat of [/正式产物/, /report.md/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
       await act(async () => { storeZh.setLocale('en') })
       await ui.render(storeZh, rightStage())
-      assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null && ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)
+      assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null && ui.host.querySelector('[aria-label="Collapse workbench"]') !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')))
       assert.match(ui.host.textContent ?? '', /Deliverable/)
     })
@@ -669,7 +669,7 @@ describe('timeline-workbench-ux', () => {
       await waitForCondition(() => (ui.host.textContent ?? '').includes('3 项待处理'))
 
       const items = await openPickerMenu(ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!)
-      assert.deepEqual(items.map((el) => el.textContent?.trim()), ['动态队列3', 'Artifacts', '后置面板', 'Tasks overview', 'Search & open in right panel…'])
+      assert.deepEqual(items.map((el) => el.textContent?.trim()), ['动态队列3', 'Artifacts', '后置面板', 'Tasks overview', 'Search & open in workbench…'])
       await closePickerMenu(items[0])
       assert.match(ui.host.textContent!, /3 项待处理/)
       assert.doesNotMatch(ui.host.textContent!, /其他档案/)
@@ -747,7 +747,7 @@ describe('timeline-workbench-ux', () => {
       await waitForCondition(() => ui.host.querySelector('.right-stage-wb-picker-btn')?.getAttribute('data-badge-tone') === 'warn')
       const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
       assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down'))
-      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to right panel')
+      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to workbench')
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'warn')
 
       // 标签条永不折叠为紧凑切换器（collapse="never"）：未打开的工作台面板经分屏打开器直达，图标与计数徽标保持

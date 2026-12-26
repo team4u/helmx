@@ -127,7 +127,7 @@ describe('omnibox-modal', () => {
   const workbench = { kind: 'workbench', conversationId: 1, tab: 'artifacts' } as const
   const topicRow = () => rowById('builtin:new-conversation')
 
-  test('primary conversation menu searches all conversations for comparison and respects current right panel availability', async t => {
+  test('primary conversation menu searches all conversations for comparison and respects current workbench availability', async t => {
     const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
     let wide = true
     const media = mockMatchMedia(q => wide && q.includes('min-width: 1024px'))
@@ -175,12 +175,12 @@ describe('omnibox-modal', () => {
     assert.ok(!store.getRightOpen())
   })
 
-  test('new topic exposes its split hint and menu and opens the active role in the right panel', async () => {
+  test('new topic exposes its split hint and menu and opens the active role in the workbench', async () => {
     const store = makeTestStore(topicOptions)
     await mountModal(store)
-    assert.ok(topicRow()?.title.includes('open in right panel'))
+    assert.ok(topicRow()?.title.includes('open in workbench'))
     await actPointerDown(topicRow()?.querySelector('.omnibox-row-more-btn'))
-    const split = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Open in right panel'))
+    const split = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Open in workbench'))
     await actClick(split)
     assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'assistant' })
     assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
@@ -484,7 +484,7 @@ describe('omnibox-modal', () => {
       const bc = document.querySelector<HTMLElement>('.omnibox-row-title-line .omnibox-breadcrumb')!
       assert.deepEqual([label.getAttribute('title'), bc.textContent, getComputedStyle(label).flexGrow, getComputedStyle(bc).flexGrow, getComputedStyle(bc).textOverflow], [longTitle, longBc.join(' / '), '0', '1', 'ellipsis'])
       await act(async () => { document.querySelector('.omnibox-row-more-btn')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-      const splitItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!
+      const splitItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in workbench'))!
       assert.ok(splitItem.querySelector('svg.lucide-columns-2') && !splitItem.querySelector('svg.lucide-circle'))
     } finally { style.remove() }
   })

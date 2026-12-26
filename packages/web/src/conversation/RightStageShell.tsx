@@ -34,15 +34,16 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
-import { ConversationPane } from './ConversationPane.js'
+import { ConversationEditor } from './ConversationEditor.js'
+import { EditorSlot } from '../shell/WorkspaceEditors.js'
+import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import {
-  ConversationDirtySinkContext, busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
+  busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
 import {
   buildRightStageTabStripItems, resolveRightFrameParentInfo,
   resolveRightStageAriaLabel, resolveRightWorkbenchPanelIcon,
 } from './right-stage-view-model.js'
-import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
@@ -224,17 +225,13 @@ function RightStageWorkbench({ conversationId, tab, params, visible, onDirtyChan
 function RightStageConversationFrameHost({ conversationId, isActive }: {
   conversationId: number; isActive: boolean
 }): ReactNode {
-  const { loadConversationDetail } = useStoreActions()
-  const dirtySink = useActivityFrameLifecycle({ panel: 'split', conversationId, visible: isActive, loadConversationDetail })
-  return (
-    <ConversationDirtySinkContext.Provider value={dirtySink}>
-      <RightStageFrameWrapper active={isActive} visible={isActive}>
-        <div className="right-stage-conv-frame">
-          <ConversationPane conversationId={conversationId} isSplit staged={isActive} />
-        </div>
-      </RightStageFrameWrapper>
-    </ConversationDirtySinkContext.Provider>
-  )
+  return <div className="right-stage-frame" data-right-frame-visible={isActive} hidden={!isActive} aria-hidden={!isActive || undefined}>
+    <div className="right-stage-conv-frame">
+      <EditorSlot name={`c:${conversationId}`} panel="split" active visible={isActive}>
+        <ConversationEditor panel="split" conversationId={conversationId} visible={isActive} />
+      </EditorSlot>
+    </div>
+  </div>
 }
 
 /**
@@ -253,6 +250,7 @@ function RightStageAuxiliaryFrameHost({
   onPinTab: () => void
   onCloseTab: (options?: { force?: boolean }) => void
 }): ReactNode {
+  const { screens } = useGroupedUi()
   const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', frameKey)
   const handleDirtyChange = useCallback((dirty: boolean) => onTabMetaChange({ dirty }), [onTabMetaChange])
 
@@ -264,6 +262,15 @@ function RightStageAuxiliaryFrameHost({
     if (nav?.rightOpen && nav.rightStage.activeKey === frameKey) setScreenParams(patch, { ...options, split: true })
   }, [frameKey, setScreenParams, store])
   const workbenchConversationId = frame.kind === 'workbench' ? (frame.conversationId ?? primaryConversationId) : undefined
+  if (frame.kind === 'screen') {
+    return <div className="right-stage-frame" data-right-frame-visible={isVisible} hidden={!isVisible} aria-hidden={!isVisible || undefined}>
+      <div className="right-stage-target-frame">
+        <EditorSlot name={targetToWorkspaceTabKey(frame, screens)} panel="split" active={isActive} visible={isVisible}>
+          {renderTargetPane(frame, { visible: isVisible, tabKey: frameKey, onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab })}
+        </EditorSlot>
+      </div>
+    </div>
+  }
   const body: ReactNode = frame.kind === 'workbench' ? (
     workbenchConversationId !== undefined ? <RightStageWorkbench key={`${workbenchConversationId}:${frame.tab}`}
       conversationId={workbenchConversationId} tab={frame.tab} params={frame.params} visible={isVisible}

@@ -292,7 +292,7 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
 
     await runAct(() => store.actions.openTarget({ kind: 'overview' }))
     const menuTrigger = cards[0]!.querySelector<HTMLButtonElement>('.overview-card-actions button[aria-haspopup="menu"]')!
-    const findOpenRight = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!
+    const findOpenRight = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in workbench'))!
     await openDropdownTrigger(menuTrigger)
     assert.ok(document.querySelectorAll('[role="separator"]').length > 0)
     await actClick(findOpenRight())

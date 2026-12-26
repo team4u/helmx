@@ -614,7 +614,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => store.actions.openTarget({ kind: 'profiles' }))
       await openPointerMenu(host.querySelector<HTMLButtonElement>('.workspace-tab-bar .helmx-tab-strip-menu-btn')!)
       const menuText = document.body.textContent ?? ''
-      assert.equal(menuText.includes('在右侧打开'), false)
+      assert.equal(menuText.includes('在工作台打开'), false)
       for (const lbl of ['固定标签页', '关闭其他标签页', '关闭右侧标签页', '全部关闭']) assert.ok(menuText.includes(lbl))
       await closeEscapeMenu()
 
@@ -654,7 +654,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
     await withTabBar(store, async ({ host, rerender }) => {
       const convMenuLabels = menuLabels(await openPointerMenu(host.querySelector('.helmx-tab-strip-menu-btn')!))
-      assert.equal(convMenuLabels.includes('Open in right panel'), false)
+      assert.equal(convMenuLabels.includes('Open in workbench'), false)
       assert.equal(convMenuLabels.includes('Pin tab'), false)
       await closeEscapeMenu()
 
@@ -669,7 +669,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const sLabels = menuLabels(standbyItems)
       assert.ok(sLabels.includes('Reopen closed tab'))
       assert.equal(sLabels.includes('Close'), false)
-      assert.equal(sLabels.includes('Open in right panel'), false)
+      assert.equal(sLabels.includes('Open in workbench'), false)
       await actClick(standbyItems.find((el) => el.textContent?.trim() === 'Reopen closed tab'))
       assert.deepEqual(store.getPrimaryTarget(), convT(1))
       assert.equal(host.querySelector<HTMLElement>('[data-tab-key="c/1"]')?.getAttribute('data-preview'), null)
@@ -677,7 +677,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
       await actDo(() => store.actions.openTarget(notes({ note: 'roadmap.md' }), { tabMode: 'preview' }))
       const notesLabels = menuLabels(await openPointerMenu(host.querySelector('.workspace-tab-bar .helmx-tab-strip-menu-btn')!))
-      assert.equal(notesLabels.includes('Open in right panel'), false)
+      assert.equal(notesLabels.includes('Open in workbench'), false)
       assert.ok(notesLabels.includes('Pin tab'))
       await closeEscapeMenu()
 
@@ -1155,7 +1155,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
   test('a standby move transfers its full draft and refuses to overwrite a destination draft', () => {
     const store = makeTestStore({ conversations: [makeConv(1)], profiles: DEFAULT_PROFILES })
-    const target = agentT('assistant')
+    const target = { kind: 'agent', profileId: 'assistant' } as const
     const primary = standbyDraftKey({ ...target, panel: 'primary' })
     const right = standbyDraftKey({ ...target, panel: 'split' })
     store.actions.openTarget(target, { tabMode: 'pinned' })
@@ -1226,7 +1226,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const rowMenuBtn = host.querySelector('button.sidebar-overview-open[title="Conv One"]')!.closest('.sidebar-overview-head')!.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
       const items = await openPointerMenu(rowMenuBtn)
       assert.equal(menuLabels(items).includes('Open in pinned tab'), false)
-      const splitItem = items.find((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent)?.trim() === 'Open in right panel')
+      const splitItem = items.find((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent)?.trim() === 'Open in workbench')
       assert.equal(splitItem?.querySelector('.helmx-kbd')?.textContent, 'Ctrl+Enter')
       await closeEscapeMenu()
 

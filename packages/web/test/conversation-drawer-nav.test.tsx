@@ -104,8 +104,8 @@ describe('conversation-right-stage-nav', () => {
     assert.ok(observed?.rightStage.activeKey === 'c:11' && readComposerText(await waitForComposerEditor(visibleConv())) === '保留草稿内容')
 
     await act(async () => { q('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
-    await waitForCondition(() => qa('[role="menuitem"]').some((item) => item.textContent?.trim() === 'Move to main'))
-    await clickMenuItem(qa('[role="menuitem"]').find((item) => item.textContent?.trim() === 'Move to main')!); await settle()
+    await waitForCondition(() => qa('[role="menuitem"]').some((item) => item.textContent?.trim() === 'Move to main tabs'))
+    await clickMenuItem(qa('[role="menuitem"]').find((item) => item.textContent?.trim() === 'Move to main tabs')!); await settle()
     assert.deepEqual([observed?.primary, observed?.rightStage.tabs], [{ kind: 'conversation', conversationId: 11 }, []])
     await doAndSettle(() => storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 }))
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', conversationId: 11, tab: 'plugin:sample/drawer-only' }])

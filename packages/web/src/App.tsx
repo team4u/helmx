@@ -82,7 +82,7 @@ import { useVersionWatcher } from './shell/use-version-watcher.js'
 import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
-import { WorkspacePanes, SplitGroupStage } from './shell/WorkspacePanes.js'
+import { WorkspaceEditors } from './shell/WorkspaceEditors.js'
 import { WorkspaceHeader } from './shell/WorkspaceHeader.js'
 import { AppearancePreferencesSync } from './ui/AppearancePreferencesSync.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
@@ -168,12 +168,11 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   const { panel, ...tabOptions } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
-    case 'group': return <SplitGroupStage />
     case 'assistant': return <AssistantHome {...splitProps} />
     case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (
-      <ScreenHost key={`${target.pluginId}/${target.screenId}`} pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
+      <ScreenHost pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
     ) : null
     case 'overview': return <ConversationOverview key={`${panel}-overview`} {...splitProps} />
     case 'plugins': return <PluginCenter key={`${panel}-plugins`} {...splitProps} />
@@ -432,7 +431,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const focusPrimary = useCallback(() => setFocusedPanel?.('primary'), [setFocusedPanel])
   const focusSplit = useCallback(() => setFocusedPanel?.('split'), [setFocusedPanel])
   const renderRightTargetPane = useCallback(
-    (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => (
+    (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => target.kind === 'screen' ? renderPaneTarget(target, { panel: 'split', ...options }) : (
       <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
         {renderPaneTarget(target, { panel: 'split', ...options })}
       </Suspense>
@@ -523,7 +522,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
 
   return (
     <ModalWindowProvider registry={modalWindowRegistry} hideFloatingWindows={focusMode} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
-      <WorkspacePanes>
+      <WorkspaceEditors>
       <div
         ref={assignShellRef}
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${hasDockedModal ? ' has-modal-dock' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
@@ -637,7 +636,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         )}
         {toastPortalHost ? createPortal(toast, toastPortalHost) : toast}
       </div>
-      </WorkspacePanes>
+      </WorkspaceEditors>
     </ModalWindowProvider>
   )
 }

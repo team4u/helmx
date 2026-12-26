@@ -81,7 +81,7 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     await rightClick(mustQuery(host, '.sidebar-overview-descendant'))
     assert.ok(!item('Request history') && !item('Link to project'))
     assert.equal(h.listeners.size, 0)
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in right panel' }))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' }))
     await actPointerDown(more(2))
     assert.deepEqual([...h.listeners.values()], [2])
     for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Request history', 'Set as main conversation']) assert.ok(item(label), label)

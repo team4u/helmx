@@ -385,7 +385,7 @@ describe('mobile-workspace-tabs', () => {
     await flushMacrotask(0)
     const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem')
     const labels = menuItems.map((el) => el.textContent?.trim())
-    assert.ok(!labels.includes('Move to right panel'))
+    assert.ok(!labels.includes('Move to workbench'))
     for (const label of ['Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 

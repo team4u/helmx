@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  KeepAliveBoundary, useIsomorphicLayoutEffect,
+  useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import {
   useAuthConnection, useGroupedUi, useHelmxExternalStore, usePlugins, useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { EditorSlot } from '../shell/WorkspaceEditors.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { ScreenHost } from './ScreenHost.js'
 import { useScreenTabBinding } from './use-screen-tab-binding.js'
@@ -149,7 +150,7 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
       data-screen-frame-visible={visible ? 'true' : 'false'}
       hidden={!visible}
     >
-      <KeepAliveBoundary active={visible}>
+      <EditorSlot name={entry.tabKey} panel="primary" active={visible} visible={visible}>
         <ScreenHost
           pluginId={entry.target.pluginId}
           screenId={entry.target.screenId}
@@ -161,7 +162,7 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
           onPinTab={handlePinTab}
           onCloseTab={handleCloseTab}
         />
-      </KeepAliveBoundary>
+      </EditorSlot>
     </div>
   )
 }

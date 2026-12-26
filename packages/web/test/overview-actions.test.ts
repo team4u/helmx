@@ -264,7 +264,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     const cards = [...container.querySelectorAll<HTMLElement>('.overview-card')]
     await openDropdownTrigger(cards[0]!.querySelector<HTMLButtonElement>(menuSel)!)
     const activeItems = dropdownMenuItems()
-    assert.ok(activeItems.length === 1 && activeItems[0]!.textContent?.includes('Open in right panel') && document.querySelectorAll('[role="separator"]').length === 0)
+    assert.ok(activeItems.length === 1 && activeItems[0]!.textContent?.includes('Open in workbench') && document.querySelectorAll('[role="separator"]').length === 0)
     await actClick(activeItems[0]!)
     assert.deepEqual(autoStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
 
@@ -312,7 +312,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   await withArchiveOverview(archTabStore, async ({ container }) => {
     assert.ok(!container.textContent?.includes('Archived') && container.querySelector('.overview-card-peek-btn') === null && container.querySelectorAll('.overview-card-actions button').length === 1)
     await openDropdownTrigger(container.querySelector<HTMLButtonElement>(menuSel)!)
-    await clickMenuItem([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!)
+    await clickMenuItem([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in workbench'))!)
     assert.equal(archTabStore.getPrimaryTarget().kind, 'overview')
     assert.deepEqual(archTabStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
 

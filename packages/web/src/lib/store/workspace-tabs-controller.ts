@@ -885,7 +885,7 @@ export class StoreWorkspaceTabsController {
 
   notifyDirtyRightFrameBlocked = (): void => {
     const t = createWebTranslator(this.store.getLocale())
-    this.store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.swapBlockedDirtyTitle'), body: t('shell.split.swapBlockedDirtyBody') })
+    this.store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.draftBlockedTitle'), body: t('shell.split.draftBlockedBody') })
   }
 
   activateTab = (key: string): void => {

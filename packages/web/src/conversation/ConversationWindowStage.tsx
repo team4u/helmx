@@ -1,26 +1,19 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KeepAliveBoundary } from '@helmx/ui'
-import { useConversations, useStoreActions } from '../lib/store-context.js'
+import { EditorSlot } from '../shell/WorkspaceEditors.js'
+import { useConversations } from '../lib/store-context.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
-import { ConversationPane } from './ConversationPane.js'
+import { ConversationEditor } from './ConversationEditor.js'
 import {
-  ConversationDirtySinkContext, DEFAULT_CONVERSATION_WINDOW_LIMIT,
+  DEFAULT_CONVERSATION_WINDOW_LIMIT,
   busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
-import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 
 export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number; assistantHome?: boolean }
 
 const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, assistantHome }: { conversationId: number; visible: boolean; assistantHome?: boolean }) {
-  const { loadConversationDetail } = useStoreActions()
-  const dirtySink = useActivityFrameLifecycle({ panel: 'primary', conversationId, visible, loadConversationDetail })
-  return (
-    <ConversationDirtySinkContext.Provider value={dirtySink}>
-      <KeepAliveBoundary active={visible}>
-        <ConversationPane assistantHome={assistantHome} conversationId={conversationId} staged={visible} />
-      </KeepAliveBoundary>
-    </ConversationDirtySinkContext.Provider>
-  )
+  return <EditorSlot name={`c:${conversationId}`} panel="primary" active visible={visible}>
+    <ConversationEditor panel="primary" conversationId={conversationId} visible={visible} assistantHome={assistantHome} />
+  </EditorSlot>
 })
 
 export function ConversationWindowStage({ activeConversationId, assistantHome, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {

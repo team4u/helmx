@@ -28,7 +28,7 @@ test('catalog completeness, zero cross-table collisions, and translator invarian
   assert.equal(entries.length, owners.size)
 
   const en = createWebTranslator('en'), zh = createWebTranslator('zh-CN')
-  assert.ok(en('ui.split.maximizeRight') === 'Expand right panel' && zh('ui.split.maximizeRight') === '最大化右侧面板' && createWebTranslator('en') === en)
+  assert.ok(en('ui.split.maximizeRight') === 'Expand workbench' && zh('ui.split.maximizeRight') === '最大化工作台' && createWebTranslator('en') === en)
   assert.equal(formatMessage('Conversation #{id} failed: {reason}', { id: 7, reason: 'gone' }), 'Conversation #7 failed: gone')
   assert.equal(formatMessage('Keep {unknown} verbatim', { known: 'x' }), 'Keep {unknown} verbatim')
   assert.equal(formatMessage('No params'), 'No params')
@@ -66,20 +66,20 @@ test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale'
       async ({ host }) => {
         const liveStatuses = () => Array.from(host.querySelectorAll('.msg-live-indicator'), (status) => status.textContent)
         const toggle = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!
-        assert.ok(toggle !== null && toggle.getAttribute('aria-label') === 'Expand right panel' && toggle.getAttribute('title') === null)
+        assert.ok(toggle !== null && toggle.getAttribute('aria-label') === 'Expand workbench' && toggle.getAttribute('title') === null)
         assert.deepEqual(liveStatuses(), ['Generating', 'Waiting for approval · 12s'])
         assert.equal(host.querySelector('.conv-activity-line')?.getAttribute('title'), 'Generating · Live text')
         await act(async () => { toggle.focus() })
-        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Expand right panel')
+        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Expand workbench')
 
         await act(async () => { store.setLocale('zh-CN') })
-        assert.ok(store.getPrefsSlice().locale === 'zh-CN' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === '最大化右侧面板')
-        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, '最大化右侧面板')
+        assert.ok(store.getPrefsSlice().locale === 'zh-CN' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === '最大化工作台')
+        assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, '最大化工作台')
         assert.deepEqual(liveStatuses(), ['生成中', '等待审批 · 12s'])
         assert.equal(host.querySelector('.conv-activity-line')?.getAttribute('title'), '生成中 · Live text')
 
         await act(async () => { store.setLocale('en') })
-        assert.ok(store.getPrefsSlice().locale === 'en' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === 'Expand right panel')
+        assert.ok(store.getPrefsSlice().locale === 'en' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === 'Expand workbench')
         assert.deepEqual(liveStatuses(), ['Generating', 'Waiting for approval · 12s'])
       },
     )

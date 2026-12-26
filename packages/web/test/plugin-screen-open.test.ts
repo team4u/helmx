@@ -42,7 +42,7 @@ test('PluginCard：enabled+Screen 通过主按钮和更多菜单打开页面且�
   const store = makeTestStore({ plugins: [APP_PLUGIN], uiContributions: SCREEN_UI })
   await withStoreRoot(store, e(PluginCard, { plugin: APP_PLUGIN, selected: false, onSelect: () => selections.push('card'), onToggle: () => {} }), async ({ host }) => {
     const openBtn = host.querySelector<HTMLButtonElement>('.plugin-card-open-btn')!
-    await openMenuAndClick(host.querySelector('.plugin-screen-more-btn'), 'Open in right panel')
+    await openMenuAndClick(host.querySelector('.plugin-screen-more-btn'), 'Open in workbench')
     assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'todo-app', screenId: 'main' })
     assert.deepEqual(selections, [])
 

@@ -295,7 +295,7 @@ test('resolveSidebarTargetPresence / getConversationPresence / activeConversatio
   const split = { ...single, rightTarget: chat(10) }
   const absent = { inPrimary: false, inSplit: false, active: false, splitSecondary: false, focused: false, paneTag: null }
   const main = { ...absent, inPrimary: true, paneTag: 'Main' }
-  const secondary = { ...absent, inSplit: true, paneTag: 'Split' }
+  const secondary = { ...absent, inSplit: true, paneTag: 'Workbench' }
   const focused = { active: true, focused: true }
   assert.deepEqual(getConversationPresence(single, 1), { ...absent, inPrimary: true, active: true })
   assert.deepEqual(getConversationPresence(single, 10), absent)
@@ -308,7 +308,7 @@ test('resolveSidebarTargetPresence / getConversationPresence / activeConversatio
     assert.deepEqual(getConversationPresence(location, 1), left)
     assert.deepEqual(getConversationPresence(location, 10), right)
     assert.deepEqual(getConversationPresence({ ...location, primaryTarget: chat(10) }, 10),
-      { ...main, ...focused, inSplit: true, paneTag: 'Main·Split' })
+      { ...main, ...focused, inSplit: true, paneTag: 'Main·Workbench' })
   }
   const agent = { kind: 'agent' as const, profileId: 'coder' }
   const mixed = { primaryTarget, rightTarget: agent, focusedPanel: 'split' as const }

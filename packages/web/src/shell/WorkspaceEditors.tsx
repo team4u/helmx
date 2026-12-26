@@ -19,6 +19,7 @@ interface Slot {
 
 interface Destination extends Slot {
   element: HTMLDivElement
+  token: object
   layers: FloatingLayerRegistry | null
   navigation: ScreenTopbarNavigationState
   trailing: ReactNode
@@ -28,27 +29,34 @@ const Slots = createContext<((slot: Destination) => () => void) | null>(null)
 
 /** A document or conversation has one editor even when both tab lists remember it. */
 export function WorkspaceEditors({ children }: { children: ReactNode }) {
-  const [slots, setSlots] = useState<Map<HTMLElement, Destination>>(() => new Map())
+  const [slots, setSlots] = useState<Map<HTMLElement, Destination & { id: number }>>(() => new Map())
+  const sequence = useRef(0)
   const attach = useCallback((slot: Destination) => {
-    setSlots(prev => new Map(prev).set(slot.element, slot))
+    const fresh = ++sequence.current
+    setSlots(prev => {
+      // Replacing a plugin document in place rekeys its tab but retains its editor.
+      const existing = [...prev.values()].find(entry => entry.name === slot.name)
+      const id = existing?.id ?? prev.get(slot.element)?.id ?? fresh
+      return new Map(prev).set(slot.element, { ...slot, id })
+    })
     return () => {
       // The destination may mount one layout pass later as its keep-alive list wakes.
       queueMicrotask(() => setSlots(prev => {
-        if (prev.get(slot.element) !== slot) return prev
+        if (prev.get(slot.element)?.token !== slot.token) return prev
         const next = new Map(prev)
         next.delete(slot.element)
         return next
       }))
     }
   }, [])
-  const destinations = new Map<string, Destination>()
+  const destinations = new Map<string, Destination & { id: number }>()
   for (const slot of slots.values()) {
     const prev = destinations.get(slot.name)
     if (!prev || slot.visible || (!prev.visible && slot.active)) destinations.set(slot.name, slot)
   }
   return <Slots.Provider value={attach}>
     {children}
-    {[...destinations].map(([name, slot]) => <Editor key={name} slot={slot} />)}
+    {[...destinations.values()].map(slot => <Editor key={slot.id} slot={slot} />)}
   </Slots.Provider>
 }
 
@@ -85,8 +93,8 @@ export function EditorSlot(props: Slot) {
   const navigation = useScreenTopbarNavigation()
   const trailing = useScreenTopbarTrailing()
   useIsomorphicLayoutEffect(() => {
-    if (attach && ref.current) return attach({ ...props, element: ref.current, layers, navigation, trailing })
+    if (attach && ref.current) return attach({ ...props, token: {}, element: ref.current, layers, navigation, trailing })
   }, [attach, props, layers, navigation, trailing])
   if (!attach || typeof document === 'undefined') return <KeepAliveBoundary active={props.active}>{props.children}</KeepAliveBoundary>
-  return <div ref={ref} className="workspace-editor-slot" />
+  return <div ref={ref} className="workspace-editor-slot" hidden={!props.visible} />
 }

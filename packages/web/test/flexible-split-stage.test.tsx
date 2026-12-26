@@ -78,9 +78,9 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
   const snapshot = loadWorkspaceScene(uiState)!
   assert.ok(snapshot?.rightLockKey === 'c/1')
   const boot = resolveBootSceneFromUrl(parseLocationHash('#/c/2?right=views%2Fbuiltin%3Aterminal%2Fworkspace'), snapshot, { inlineDesktop: true })
-  assert.ok(boot.rightLocked && boot.rightStage.tabs.length === 1)
+  assert.ok(boot.rightLockKey === 'c/1' && boot.rightStage.tabs.length === 1)
   const home = resolveHomeFrom(snapshot, store)
-  assert.ok(home !== null && home.rightLocked && home.rightStage.tabs.length === 1)
+  assert.ok(home !== null && home.rightLockKey === 'c/1' && home.rightStage.tabs.length === 1)
   store.actions.closeRightStage()
   assert.equal(store.getNavSlice().rightLocked, false)
   store.dispose()
@@ -117,14 +117,14 @@ test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-b
 
     await act(async () => { store.actions.closeRightStage(); store.actions.openTarget(TRIGGERS_TARGET) })
     await flushMicrotasks()
-    await openMenuAndClick(container.querySelector('[data-testid="sidebar-pinned-views-section"] .sidebar-more-btn'), '在右侧打开')
+    await openMenuAndClick(container.querySelector('[data-testid="sidebar-pinned-views-section"] .sidebar-more-btn'), '在工作台打开')
     assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
     await act(async () => { store.actions.closeRightStage(); store.actions.openTarget({ kind: 'profiles' }) })
     await flushMicrotasks()
     const settingsMenus = container.querySelectorAll<HTMLButtonElement>('.settings-nav .sidebar-more-btn')
     assert.equal(settingsMenus.length, 5)
-    await openMenuAndClick(settingsMenus[1], '在右侧打开')
+    await openMenuAndClick(settingsMenus[1], '在工作台打开')
     assert.deepEqual(store.getRightTarget(), { kind: 'models' })
   })
 })
@@ -142,7 +142,7 @@ test('WorkspaceTabBar SplitOpenMenu, RightStageShell Lock, Mod+J split-mode Omni
     assert.ok(store.getRightOpen())
     assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
-    await openMenuAndClick(container.querySelector('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Lock right panel')
+    await openMenuAndClick(container.querySelector('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Lock workbench')
     const lockBtn = container.querySelector<HTMLButtonElement>('.right-stage-lock-btn')!
     assert.ok(store.getNavSlice().rightLocked && lockBtn.getAttribute('aria-pressed') === 'true')
 
@@ -190,7 +190,7 @@ test('WorkspaceTabBar SplitOpenMenu, RightStageShell Lock, Mod+J split-mode Omni
     assert.ok(!s2.getRightOpen() && s2.getNavSlice().rightLocked)
     const snap = loadWorkspaceScene(uiState)!
     const homeOnDup = resolveHomeFrom(snap, s2)
-    assert.ok(homeOnDup !== null && homeOnDup.rightLocked && homeOnDup.rightCollapsed && homeOnDup.rightStage.tabs.length === 1)
+    assert.ok(homeOnDup !== null && homeOnDup.rightLockKey === 'c/1' && homeOnDup.rightCollapsed && homeOnDup.rightStage.tabs.length === 1)
 
     await act(async () => {
       s2.actions.openTarget({ kind: 'overview' }, { split: true })

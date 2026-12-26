@@ -27,11 +27,11 @@ test('moving a background tab to the workbench preserves the active conversation
     await withStoreRoot(store, <WorkspaceTabBar />, async ({ container }) => {
       const tab = mustQuery(container, '[role="tab"][data-tab-key="c/2"]')
       await actEvent(tab, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 15, clientY: 15 }))
-      await clickMenuItem(getByRole(document, 'menuitem', { name: 'Move to right panel' }))
+      await clickMenuItem(getByRole(document, 'menuitem', { name: 'Move to workbench' }))
       assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
       assert.deepEqual(store.getRightTarget(), conversation(2))
       assert.ok(!tab.isConnected)
-      await actClick(getByRole(container, 'button', { name: 'Collapse right panel' }))
+      await actClick(getByRole(container, 'button', { name: 'Collapse workbench' }))
       assert.equal(store.getRightOpen(), false)
       await actClick(mustQuery(container, '[data-testid="workspace-tab-split-expand-btn"]'))
       assert.deepEqual(store.getRightTarget(), conversation(2))

@@ -54,13 +54,13 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
 
         assert.equal((await rightClick(rootRow)).defaultPrevented, true)
         assert.ok(rootRow.getAttribute('data-context-menu-open') === 'true' && descRow.getAttribute('data-context-menu-open') === null)
-        for (const l of ['Open in right panel', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+        for (const l of ['Open in workbench', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
         await dismissMenu()
         assert.ok(rootRow.getAttribute('data-context-menu-open') === null && document.activeElement === rootBtn)
 
         assert.equal((await rightClick(descRow, { clientX: 96, clientY: 112 })).defaultPrevented, true)
-        assert.ok(descRow.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation'))
-        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in right panel' })); await flushMacrotask(0)
+        assert.ok(descRow.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive conversation'))
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' })); await flushMacrotask(0)
         assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
 
         await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks(); assert.equal(menuCount(), 1)
@@ -133,7 +133,7 @@ test('ConversationOverview card right-click & ConversationRowActionsMenu zero-ac
 
     assert.equal((await rightClick(humanCard, { clientX: 150, clientY: 120 })).defaultPrevented, true)
     assert.equal(humanCard.getAttribute('data-context-menu-open'), 'true')
-    for (const l of ['Open in right panel', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+    for (const l of ['Open in workbench', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
     await dismissMenu()
     assert.ok(humanCard.getAttribute('data-context-menu-open') === null && document.activeElement === humanOpen)
 
@@ -143,7 +143,7 @@ test('ConversationOverview card right-click & ConversationRowActionsMenu zero-ac
     assert.ok(stub.patches.length === 1 && stub.patches[0]?.id === 1 && stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
 
     await rightClick(helmxCard, { clientX: 300, clientY: 120 })
-    assert.ok(menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation') && menuLabels().includes('Delete conversation'))
+    assert.ok(menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive conversation') && menuLabels().includes('Delete conversation'))
     await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
     assert.ok(dialog && document.activeElement !== helmxCard.querySelector('.overview-card-open'))

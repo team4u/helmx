@@ -229,7 +229,7 @@ test('explicit profile selection from an embed transfers the scoped draft and ke
   assert.equal(getStandbyFocusRequest()?.profileId, 'coder')
 })
 
-test('an overlay project sends into the visible right panel after a deep link', async () => {
+test('an overlay project sends into the visible workbench after a deep link', async () => {
   const viewport = mockMatchMedia(query => /max-width/.test(query), { innerWidth: 375 })
   try {
     const { store, root } = await mountProject(true)

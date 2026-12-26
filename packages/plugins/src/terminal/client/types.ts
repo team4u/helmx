@@ -518,7 +518,7 @@ export const TERMINAL_COPY = {
   nextMatch: L('Next match', '下一处'),
   selectText: L('Select Text', '自由选区'),
   splitChanges: L('Diff Split', '分屏 Diff'),
-  openInRightSplit: L('Open in right panel', '在右侧分屏打开'),
+  openInRightSplit: L('Open in workbench', '在工作台打开'),
   restart: L('Restart', '重启'),
   rename: L('Rename', '重命名'),
   closeTerminal: L('Close Terminal', '关闭终端'),

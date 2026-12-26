@@ -1,9 +1,9 @@
 import { defineMessages } from '../messages.js'
 
 export const uiMessages = defineMessages({
-  'ui.split.maximizeRight': ['Expand right panel', '最大化右侧面板'],
-  'ui.split.restoreRight': ['Restore split view', '还原分栏宽度'],
-  'ui.split.restoreRightTitle': ['Restore split view (Esc)', '还原分栏宽度 (Esc)'],
+  'ui.split.maximizeRight': ['Expand workbench', '最大化工作台'],
+  'ui.split.restoreRight': ['Restore workbench width', '还原分栏宽度'],
+  'ui.split.restoreRightTitle': ['Restore workbench width (Esc)', '还原分栏宽度 (Esc)'],
   'ui.pluginUi.loading': ['Loading plugin component {pluginId}...', '正在加载插件组件 {pluginId}...'],
   'ui.pluginUi.loadFailedTitle': ['Failed to load plugin component ({pluginId})', '插件组件加载失败（{pluginId}）'],
   'ui.pluginUi.boundaryLabel': ['Plugin component', '插件组件'],

@@ -313,8 +313,8 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
   }
 
   const mainRow = { active: false, focused: false, split: true, ariaCurrent: null, tag: 'Main', tagTitle: 'Open in main view' }
-  const splitRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Split', tagTitle: 'Open in split view' }
-  const bothRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Split', tagTitle: 'Open in both main and split views' }
+  const splitRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Workbench', tagTitle: 'Open in workbench' }
+  const bothRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Workbench', tagTitle: 'Open in both main tabs and workbench' }
   const viewSplit = renderSidebar(sidebarStore({
     uiContributions: viewContribs,
     primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },

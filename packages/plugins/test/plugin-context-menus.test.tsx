@@ -172,7 +172,7 @@ describe('built-in plugin context menus', () => {
 
     await openContextMenu(fileRow, { clientX: 155, clientY: 132 })
     assert.equal(fileRow.getAttribute('data-context-menu-open'), 'true')
-    assert.deepEqual(menuLabels(), ['Open in right panel', 'Rename', 'Move to...', 'Delete'])
+    assert.deepEqual(menuLabels(), ['Open in workbench', 'Rename', 'Move to...', 'Delete'])
     await clickMenuItem('Delete')
     assert.deepEqual(events, ['rename-dir:projects/helmx', 'delete-note:projects/helmx/roadmap.md'])
     const alertDialog = assertDialogHasFocus('alertdialog')
@@ -183,7 +183,7 @@ describe('built-in plugin context menus', () => {
     await openContextMenu(fileBtn, { clientX: 0, clientY: 0, button: 0, shiftKey: true })
     const anchor = document.body.querySelector<HTMLElement>('.helmx-context-menu-anchor')!
     assert.deepEqual([anchor.style.getPropertyValue('--helmx-context-x'), anchor.style.getPropertyValue('--helmx-context-y')], ['32px', '148px'])
-    await clickMenuItem('Open in right panel')
+    await clickMenuItem('Open in workbench')
     assert.equal(events.at(-1), 'split:projects/helmx/roadmap.md')
     assert.ok(document.activeElement === fileBtn)
 
