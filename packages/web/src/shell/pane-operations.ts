@@ -16,21 +16,22 @@ export function changeMembers(
   const panes = [...group.panes]
   const index = removeId ? panes.findIndex((p) => p.id === removeId) : -1
   if (removeId && index < 0) return group
-  const keys = new Map(panes.map((p) => [paneObjectKey(p.target, screens), p.id]))
+  const positions = new Map(panes.map((pane, i) => [paneObjectKey(pane.target, screens), i]))
   const inserted: SplitPane[] = []
   let focus: string | undefined
   for (const target of additions) {
     const key = paneObjectKey(target, screens)
-    let id = keys.get(key)
-    if (id) {
-      const match = panes.findIndex((pane) => pane.id === id)
-      if (match >= 0) panes[match] = { id, target }
-    } else {
-      id = newPaneId()
-      keys.set(key, id)
-      inserted.push({ target, id })
+    const position = positions.get(key)
+    if (position === undefined) {
+      const id = newPaneId()
+      positions.set(key, panes.length + inserted.length)
+      inserted.push({ id, target })
+      focus ??= id
+    } else if (position < panes.length) {
+      const { id } = panes[position]!
+      panes[position] = { id, target }
+      focus ??= id
     }
-    focus ??= id
   }
   // Replacing with an existing pane is a request to locate it, never to discard its neighbour.
   if (index >= 0 && (inserted.length > 0 || !additions.length)) panes.splice(index, 1, ...inserted)

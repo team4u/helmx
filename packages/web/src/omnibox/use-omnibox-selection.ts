@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { scrollListItemIntoView } from '@helmx/ui'
 import { resolveSelectedIndex } from './ranker.js'
 import type { OmniboxScope } from './types.js'
@@ -11,26 +11,14 @@ export interface UseOmniboxSelectionOptions {
   pinSelection?: boolean
 }
 
-export interface OmniboxSelection {
-  selectedId: string | null
-  implicitAnchorId: string | null
-  selectedIdx: number
-  rowIndexById: Map<string, number>
-  listRef: RefObject<HTMLDivElement | null>
-  resetSelection: () => void
-  selectRowId: (rowId: string) => void
-  moveSelection: (delta: 1 | -1) => void
-  stepSelection: (delta: number) => void
-  jumpToBoundary: (edge: 'start' | 'end') => void
-  handleRowPointerHover: (rowId: string, clientX: number, clientY: number, isMove: boolean) => void
-}
+export type OmniboxSelection = ReturnType<typeof useOmniboxSelection>
 
 interface SelectionState { key: string; userSelectedId: string | null; implicitAnchorId: string | null }
 
 export function useOmniboxSelection(
   rows: ReadonlyArray<{ readonly id: string }>,
   options?: UseOmniboxSelectionOptions,
-): OmniboxSelection {
+) {
   const query = options?.query ?? ''
   const scope = options?.scope ?? 'all'
   const contextOnly = options?.contextOnly === true

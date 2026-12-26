@@ -15,10 +15,12 @@ import {
   type ResolvedTarget,
   type ToastNotice,
 } from '../lib/types.js'
-import type { OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
-import { collectEnabledPluginIds } from './conversation-status-model.js'
+import { clearConvError, markConvRead, markPluginRead, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
+import { collectEnabledPluginIds, conversationSubtreeIds } from './conversation-status-model.js'
 import {
+  findScreenItem,
   resolveScreenActivitySource,
+  screenMarkReadAction,
   type ScreenActivityDocRef,
 } from './screen-status-model.js'
 
@@ -65,12 +67,8 @@ export function collectNoticeDismissDocRefs(
     if (target === null || target.kind !== 'screen') continue
     if (!enabledPluginIds.has(target.pluginId)) continue
 
-    const screen = screens.find(
-      (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
-    )
-    if (screen === undefined) continue
-    const source = resolveScreenActivitySource(screen.spec)
-    if (source === null || source.markRead === undefined || source.itemParam === undefined) continue
+    const source = dismissSource(target, screens)
+    if (!source) continue
 
     const docKey = `${target.pluginId}/${source.doc}`
     if (seen.has(docKey)) continue
@@ -81,55 +79,23 @@ export function collectNoticeDismissDocRefs(
   return refs
 }
 
-function isInConversationSubtree(
-  candidateId: number,
-  ancestorId: number,
-  byId: ReadonlyMap<number, ConversationSummary>,
-): boolean {
-  let current: number | undefined = candidateId
-  const visited = new Set<number>()
-  while (current !== undefined && !visited.has(current)) {
-    if (current === ancestorId) return true
-    visited.add(current)
-    current = byId.get(current)?.parentConversationId
-  }
-  return false
-}
-
 function resolveConversationDismissAction(
   conversationId: number,
   conversations: ReadonlyArray<ConversationSummary>,
 ): OmniboxDismissIndicatorAction | null {
-  const byId = new Map<number, ConversationSummary>()
-  for (const conv of conversations) byId.set(conv.id, conv)
-  const targetConv = byId.get(conversationId)
-  if (targetConv === undefined) return null
+  const targetConv = conversations.find((c) => c.id === conversationId)
+  if (!targetConv) return null
+  const subtree = conversationSubtreeIds(conversations, [conversationId])
+  const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
+  if (erroredIds.length) return clearConvError(erroredIds)
+  return targetConv.status === 'done' && targetConv.unread === true ? markConvRead(conversationId) : null
+}
 
-  const erroredIds: number[] = []
-  for (const conv of conversations) {
-    if (conv.status === 'error' && isInConversationSubtree(conv.id, targetConv.id, byId)) {
-      erroredIds.push(conv.id)
-    }
-  }
-  if (erroredIds.length > 0) {
-    return {
-      kind: 'clear-conv-error',
-      conversationIds: erroredIds,
-      labelKey: 'shell.overview.dismissError',
-      footerKey: 'modals.omnibox.footerDismissError',
-    }
-  }
-
-  if (targetConv.status === 'done' && targetConv.unread === true) {
-    return {
-      kind: 'mark-conv-read',
-      conversationId: targetConv.id,
-      labelKey: 'shell.overview.markRead',
-      footerKey: 'modals.omnibox.footerMarkRead',
-    }
-  }
-
-  return null
+function dismissSource(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens: ToastDismissModelInput['screens']) {
+  const screen = screens.find((entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId)
+  const source = screen && resolveScreenActivitySource(screen.spec)
+  if (!source?.markRead || source.itemParam === undefined) return null
+  return { ...source, markRead: source.markRead, itemParam: source.itemParam }
 }
 
 function resolveScreenDismissAction(
@@ -139,51 +105,16 @@ function resolveScreenDismissAction(
   const enabledPluginIds = collectEnabledPluginIds(input.plugins)
   if (!enabledPluginIds.has(target.pluginId)) return null
 
-  const screen = input.screens.find(
-    (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
-  )
-  if (screen === undefined) return null
-
-  const source = resolveScreenActivitySource(screen.spec)
-  if (source === null || source.markRead === undefined || source.itemParam === undefined) return null
-
+  const source = dismissSource(target, input.screens)
+  if (!source) return null
   const targetItemId = target.params?.[source.itemParam]?.trim()
   if (targetItemId === undefined || targetItemId === '') return null
 
   const docKey = `${target.pluginId}/${source.doc}`
   if (!Object.hasOwn(input.pluginDocs, docKey)) return null
-  const rawDoc = input.pluginDocs[docKey]
-  if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) return null
-  const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
-  if (!Array.isArray(rawItems)) return null
-
-  const eligibleTones = source.markRead.tones ?? ['done']
-
-  for (const entry of rawItems) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const record = entry as Record<string, unknown>
-    const rawId = record['id']
-    const itemId =
-      typeof rawId === 'string' ? rawId.trim() : typeof rawId === 'number' ? String(rawId) : ''
-    if (itemId !== targetItemId) continue
-
-    const rawTone = record['statusTone']
-    if (rawTone !== 'done' && rawTone !== 'failed') return null
-    if (!eligibleTones.includes(rawTone)) return null
-
-    const isFailed = rawTone === 'failed'
-    return {
-      kind: 'mark-plugin-read',
-      pluginId: target.pluginId,
-      actionId: source.markRead.actionId,
-      itemIdParam: source.markRead.itemIdParam ?? 'id',
-      itemId,
-      labelKey: isFailed ? 'shell.overview.dismissError' : 'shell.overview.markRead',
-      footerKey: isFailed ? 'modals.omnibox.footerDismissError' : 'modals.omnibox.footerMarkRead',
-    }
-  }
-
-  return null
+  const tone = findScreenItem(input.pluginDocs[docKey], source.itemsField, targetItemId, true)?.['statusTone']
+  const markRead = screenMarkReadAction(source.markRead, tone)
+  return markRead ? markPluginRead(target.pluginId, targetItemId, markRead, tone === 'failed') : null
 }
 
 /**

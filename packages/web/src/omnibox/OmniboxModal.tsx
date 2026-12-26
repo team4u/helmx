@@ -7,7 +7,6 @@ import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { paneLabel } from '../shell/pane-actions.js'
-import { useAuthConnection, useCatalogActions, useGroupedUi, usePrimaryTarget, usePlugins } from '../lib/store-context.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey, isAltShiftActivityKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
@@ -17,13 +16,12 @@ import { OmniboxItemPreview } from './OmniboxItemPreview.js'
 import { OmniboxList } from './OmniboxList.js'
 import { getOmniboxQueryHistory } from './query-history.js'
 import { OMNIBOX_SCOPES, type DedicatedOmniboxScope, type OmniboxItem, type OmniboxScope } from './types.js'
-import { useOmniboxCatalog, useOmniboxContext } from './use-omnibox-catalog.js'
+import { useOmniboxCatalog } from './use-omnibox-catalog.js'
 import {
   OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT, OMNIBOX_DEFAULT_MESSAGES_THRESHOLD,
-  OMNIBOX_DEFAULT_PLUGIN_THRESHOLD, OMNIBOX_PRIMARY_PLUGIN_THRESHOLD, useOmniboxSearch,
+  OMNIBOX_DEFAULT_PLUGIN_THRESHOLD, OMNIBOX_PRIMARY_PLUGIN_THRESHOLD,
 } from './use-omnibox-search.js'
 import { useOmniboxSelection } from './use-omnibox-selection.js'
-import { resolveWorkspaceFileSearchProviders } from './workspace-files.js'
 
 type OmniboxVirtualRow =
   | { readonly kind: 'item'; readonly id: string; readonly item: OmniboxItem }
@@ -51,12 +49,6 @@ export interface OmniboxModalProps {
 
 export function OmniboxModal({ onClose, splitMode = false, initialScope, searchDebounceMs = 200, suggestNow }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
-  const { authenticated } = useAuthConnection()
-  const primaryTarget = usePrimaryTarget()
-  const context = useOmniboxContext()
-  const plugins = usePlugins()
-  const groupedUi = useGroupedUi()
-  const catalogActions = useCatalogActions(authenticated)
   const homeScope: OmniboxScope = initialScope ?? 'all'
   const openedForActivity = homeScope === 'activity'
 
@@ -102,27 +94,10 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); modalEl.style.removeProperty('--palette-vvh') }
   }, [modalEl])
 
-  const { activeConversation, activeConversationId, activeSurface } = context
-  const activeWorkspaceKey = activeConversation ? `${activeConversation.id}:${activeConversation.nodeId ?? ''}:${activeConversation.cwd}` : ''
-  const workspaceFileProviders = useMemo(
-    () => resolveWorkspaceFileSearchProviders({ composerCompleters: groupedUi.composerCompleters, plugins, actions: catalogActions, activeConversation }),
-    [groupedUi.composerCompleters, plugins, catalogActions, activeConversation],
-  )
-  const enabledPluginsKey = useMemo(() => plugins.filter((p) => p.enabled).map((p) => p.id).sort().join(','), [plugins])
-
-  const search = useOmniboxSearch({
-    inputEl, searchDebounceMs, locale, conversationId: activeConversationId, workspaceKey: activeWorkspaceKey,
-    workspaceFileProviders, authenticated, surface: activeSurface, contextOnly, expanded, enabledPluginsKey,
-    ...(suggestNow !== undefined ? { suggestNow } : {}),
-  })
-  const { setQuery } = search
-
-  const catalog = useOmniboxCatalog({
-    context, onClose, query: search.query, scope, contextOnly, expanded,
-    asyncMessages: search.messages, asyncPluginHits: search.pluginItems,
-    asyncWorkspaceFiles: search.workspaceFiles, asyncSuggestHits: search.suggestItems,
-  })
+  const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded })
+  const { setQuery } = catalog.search
   const {
+    search, primaryTarget,
     activeSurfaceSpec, parsed, effectiveScope, effectiveContextOnly, sections, rows, scopeCounts,
     scopedPluginCommands, previewCmd, setPreviewCmd, pendingConfirmAction, confirmActionPending,
     confirmPendingAction, cancelPendingAction, close, invokePluginCommand, executeItem: rawExecuteItem,
@@ -349,6 +324,14 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     ? (degradedMessages[0] ?? t('modals.omnibox.emptyContextHint', { label: activeSurfaceSpec.label }))
     : parsed.searchText === '' ? t('modals.palette.emptyHint') : (degradedMessages[0] ?? t('modals.palette.noResults'))
 
+  const itemActions = {
+    t, searchText: parsed.searchText, allowSplit: !catalog.groupActive,
+    onExecute: executeItem, onCloseTab: catalog.closeWorkspaceTabFromOmnibox,
+    onToggleArchive: catalog.toggleArchiveConversationFromOmnibox,
+    onDismissIndicator: catalog.dismissItemIndicatorFromOmnibox,
+    onCopyText: catalog.copyTextFromOmnibox,
+  }
+
   return (
     <>
       <Dialog open={pendingConfirmAction === null} onOpenChange={(open) => { if (!open && pendingConfirmAction === null) close() }}>
@@ -442,15 +425,12 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                   )}
 
                   <OmniboxList
-                    listboxId={listboxId} rows={rows} sections={sections} searchText={parsed.searchText}
+                    {...itemActions} listboxId={listboxId} rows={rows} sections={sections}
                     selectedIdx={selectedIdx} rename={rename} onRenameChange={draft => setRename(current => current && { ...current, draft })} rowIndexById={rowIndexById}
                     navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
-                    background={catalog.background} t={t} onExecute={executeItem} onPaneAction={catalog.runPaneAction} allowSplit={!catalog.groupActive}
-                    onCloseTab={catalog.closeWorkspaceTabFromOmnibox} onPreviewItem={handlePreviewItem}
+                    background={catalog.background} onPaneAction={catalog.runPaneAction}
+                    onPreviewItem={handlePreviewItem}
                     onStartRename={handleStartRename} onCommitRename={handleCommitRename} onCancelRename={handleCancelRename}
-                    onToggleArchive={(item) => { void catalog.toggleArchiveConversationFromOmnibox(item) }}
-                    onCopyText={catalog.copyTextFromOmnibox}
-                    onDismissIndicator={(item) => { void catalog.dismissItemIndicatorFromOmnibox(item) }}
                     onSectionAction={(id) => { if (id === 'mark-all-done-read') void catalog.markAllDoneActivityReadFromOmnibox() }}
                     onOpenDirectory={catalog.openDirectoryTarget} onHover={handleRowPointerHover}
                     onJumpScope={handleSelectScope} onEnableContextOnly={handleEnableContextOnly}
@@ -460,13 +440,9 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
                 {showItemPreview && (
                   <OmniboxItemPreview
-                    key={selectedRow.id} item={selectedRow} searchText={parsed.searchText} t={t} allowSplit={!catalog.groupActive}
+                    {...itemActions} key={selectedRow.id} item={selectedRow}
                     onClose={() => { setItemPreviewOpen(false); inputRef.current?.focus() }}
-                    onExecute={executeItem}
                     onStartRename={(item) => { if (!isActivityDesktopSession) setItemPreviewOpenState(false); handleStartRename(item) }}
-                    onToggleArchive={(item) => { void catalog.toggleArchiveConversationFromOmnibox(item) }}
-                    onCloseTab={catalog.closeWorkspaceTabFromOmnibox} onCopyText={catalog.copyTextFromOmnibox}
-                    onDismissIndicator={(item) => { void catalog.dismissItemIndicatorFromOmnibox(item) }}
                   />
                 )}
               </div>

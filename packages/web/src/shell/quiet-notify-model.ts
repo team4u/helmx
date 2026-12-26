@@ -1,5 +1,4 @@
 import {
-  WORKSPACE_TAB_STATUS_TONES,
   parseLocalizedText,
   resolveLocalizedText,
   type ConversationSummary,
@@ -8,12 +7,13 @@ import {
   type ScreenSpec,
   type WorkspaceTabStatusTone,
 } from '@helmx/protocol/browser'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { formatLocationHash } from '../lib/url-hash-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
-import { buildScreenActivityTargetParams, collectScreenActivityDocs, resolveScreenActivitySource } from './screen-status-model.js'
+import { buildScreenActivityTargetParams, collectScreenActivityDocs, resolveScreenActivitySource, screenItems, screenItemId, screenStatusTone } from './screen-status-model.js'
 
 export type BrowserNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported'
 export type ScreenItemQuietTone = 'blocked' | 'done' | 'failed'
@@ -69,7 +69,6 @@ export interface ScreenItemNotificationDraft {
 }
 
 const MAX_LISTED_CONVERSATIONS = 3
-const VALID_SCREEN_TONES: ReadonlySet<string> = new Set<string>(WORKSPACE_TAB_STATUS_TONES)
 const convLabel = (c: ConversationSummary): string => `#${c.id} ${c.title}`
 
 export function resolveNotificationRootId(byId: ReadonlyMap<number, ConversationSummary>, conversationId: number): number {
@@ -92,7 +91,7 @@ export function resolveActivitySnapshot(input: {
   background: ConversationBackgroundIndex
   pendingBadgeDocs?: ReadonlySet<string>
 }): ActivitySnapshot {
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const byId = conversationIndex(input.conversations)
   const trees = new Map<number, { rootId: number; activeConversationIds: Set<number>; blockedConversationIds: Set<number> }>()
   for (const c of input.conversations) {
     const active = c.status === 'working' || input.background.get(c.id)?.active === true
@@ -108,6 +107,13 @@ export function resolveActivitySnapshot(input: {
   return { trees, pendingBadgeDocs, badgeUnknown: pendingBadgeDocs.size > 0 }
 }
 
+function latestConversations(byId: ReadonlyMap<number, ConversationSummary>, ids: ReadonlySet<number>) {
+  return [...ids]
+    .map((id) => byId.get(id))
+    .filter((c): c is ConversationSummary => c !== undefined)
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+}
+
 export function composeTreeCompletionNotification(input: {
   rootId: number
   accumulatedConversationIds: ReadonlySet<number>
@@ -116,11 +122,8 @@ export function composeTreeCompletionNotification(input: {
   t: WebMessageTranslator
 }): QuietNotificationDraft | null {
   if (input.accumulatedConversationIds.size === 0) return null
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
-  const acc = [...input.accumulatedConversationIds]
-    .map((id) => byId.get(id))
-    .filter((c): c is ConversationSummary => c !== undefined)
-    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  const byId = conversationIndex(input.conversations)
+  const acc = latestConversations(byId, input.accumulatedConversationIds)
   const hasFailure = acc.some((c) => c.status === 'error')
   const title = input.t(hasFailure ? 'shell.quiet.endedTitle' : 'shell.quiet.completedTitle')
   const rootConv = byId.get(input.rootId) ?? (acc.length > 0 ? byId.get(resolveNotificationRootId(byId, acc[0]!.id)) : undefined)
@@ -141,11 +144,8 @@ export function composeTreeBlockedNotification(input: {
   conversations: ReadonlyArray<ConversationSummary>
   t: WebMessageTranslator
 }): QuietNotificationDraft | null {
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
-  const blocked = [...input.blockedConversationIds]
-    .map((id) => byId.get(id))
-    .filter((c): c is ConversationSummary => c !== undefined)
-    .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+  const byId = conversationIndex(input.conversations)
+  const blocked = latestConversations(byId, input.blockedConversationIds)
   if (blocked.length === 0) return null
   const hasFailure = [...(input.accumulatedConversationIds ?? [])].some((id) => byId.get(id)?.status === 'error')
   const rootIds: number[] = []
@@ -172,7 +172,7 @@ export const isScreenItemQuietTone = (tone: WorkspaceTabStatusTone | null | unde
   tone === 'blocked' || tone === 'done' || tone === 'failed'
 
 export const collectScreenItemStatusDocs = (screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>): ScreenItemQuietDocRef[] =>
-  collectScreenActivityDocs(screens, { quietNotifyOnly: true }).map(({ pluginId, doc }) => ({ pluginId, doc }))
+  collectScreenActivityDocs(screens, { quietNotifyOnly: true })
 
 export function resolveScreenItemActivitySnapshot(input: {
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
@@ -188,17 +188,12 @@ export function resolveScreenItemActivitySnapshot(input: {
     declaredDocKeys.add(docKey)
     if (!Object.hasOwn(input.pluginDocs, docKey)) continue
     loadedDocKeys.add(docKey)
-    const rawDoc = input.pluginDocs[docKey]
-    if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
-    const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
-    if (!Array.isArray(rawItems)) continue
-    for (const rawEntry of rawItems) {
+    for (const rawEntry of screenItems(input.pluginDocs[docKey], source.itemsField) ?? []) {
       if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
       const rec = rawEntry as Record<string, unknown>
-      const itemId = typeof rec['id'] === 'string' ? rec['id'] : typeof rec['id'] === 'number' ? String(rec['id']) : ''
+      const itemId = screenItemId(rec)
       if (!itemId) continue
-      const rawTone = rec['statusTone']
-      const statusTone: WorkspaceTabStatusTone | null = typeof rawTone === 'string' && VALID_SCREEN_TONES.has(rawTone) ? (rawTone as WorkspaceTabStatusTone) : null
+      const statusTone = screenStatusTone(rec['statusTone'])
       const rawTitle = rec['title']
       const itemTitle: LocalizedText | undefined =
         typeof rawTitle === 'string' ? rawTitle.trim() || undefined : parseLocalizedText(rawTitle) !== undefined ? (rawTitle as LocalizedText) : undefined

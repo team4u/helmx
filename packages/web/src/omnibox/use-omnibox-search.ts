@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { HelmxLocale, OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { coreRpc, omniboxApi } from '../lib/api.js'
@@ -135,33 +135,13 @@ export interface UseOmniboxSearchOptions {
   suggestNow?: () => number
 }
 
-export interface OmniboxSearchState {
-  query: string
-  setQuery: (next: string) => void
-  isComposing: boolean
-  composingRef: RefObject<boolean>
-  messages: OmniboxMessageHit[]
-  pluginItems: OmniboxPluginHit[]
-  workspaceFiles: OmniboxWorkspaceFileHit[]
-  messagesUnavailable: boolean
-  workspaceFilesUnavailable: boolean
-  failedPlugins: string[]
-  requestFailed: boolean
-  searching: boolean
-  settledQuery: string
-  settledContextOnly: boolean
-  settledForCurrentSearch: boolean
-  suggestItems: OmniboxPluginHit[]
-  suggestLoading: boolean
-  suggestFailed: boolean
-  suggestFailedPlugins: string[]
-}
+export type OmniboxSearchState = ReturnType<typeof useOmniboxSearch>
 
 export function useOmniboxSearch({
   inputEl, searchDebounceMs, locale, conversationId, workspaceKey = '',
   workspaceFileProviders = EMPTY_WORKSPACE_PROVIDERS, authenticated = true,
   surface, contextOnly, expanded = false, enabledPluginsKey = '', suggestNow = Date.now,
-}: UseOmniboxSearchOptions): OmniboxSearchState {
+}: UseOmniboxSearchOptions) {
   const [query, setQuery] = useState('')
   const [isComposing, setIsComposing] = useState(false)
   const [searchSnap, setSearchSnap] = useState<SearchSnapshot>(INITIAL_SEARCH)
@@ -359,16 +339,12 @@ export function useOmniboxSearch({
   const settledForCurrentSearch = currentMode && settled.query === remoteQuery && settled.expanded === expanded
   const eligibleSuggest = authenticated && isEmptyQuery && isSurfaceSuggestEligible(surface)
   const canShowSuggest = eligibleSuggest && suggestSnap.settledKey === suggestCacheKey
+  const { settled: _settled, ...results } = canShowSearch ? searchSnap : INITIAL_SEARCH
 
   return {
+    ...results,
     query, setQuery, isComposing, composingRef,
-    messages: canShowSearch ? searchSnap.messages : EMPTY_MESSAGES,
-    pluginItems: canShowSearch ? searchSnap.pluginItems : EMPTY_PLUGIN_HITS,
-    workspaceFiles: canShowSearch ? searchSnap.workspaceFiles : EMPTY_WORKSPACE_FILES,
-    messagesUnavailable: canShowSearch ? searchSnap.messagesUnavailable : false,
-    workspaceFilesUnavailable: canShowSearch ? searchSnap.workspaceFilesUnavailable : false,
-    failedPlugins: canShowSearch ? searchSnap.failedPlugins : EMPTY_STRINGS,
-    requestFailed: settledForCurrentSearch ? searchSnap.requestFailed : false,
+    requestFailed: settledForCurrentSearch && searchSnap.requestFailed,
     searching: searchSnap.searching,
     settledQuery: settled.query,
     settledContextOnly: settled.contextOnly,

@@ -134,7 +134,6 @@ export class HelmxExternalStore {
   private readonly artifactListenerCounts = new Map<number, number>()
   private readonly noticeTimers = new Map<string, NoticeTimerEntry>()
   private noticeSequence = 0
-  private authCheckEpoch = 0
   private authCheckController: AbortController | null = null
   private serverUiPreferences: UiPreferences
   private uiPrefsInFlight = false
@@ -149,8 +148,6 @@ export class HelmxExternalStore {
   private sidebarWorkingSetIds: readonly number[] = []
   private snapshotSourceState: HelmxZustandState | null = null
   private snapshotCache: HelmxStoreValue | null = null
-  private batchDepth = 0
-  private batchStartState: HelmxZustandState | null = null
   private pendingBatchState: HelmxZustandState | null = null
 
   readonly requestActions: StoreRequestActions
@@ -227,51 +224,44 @@ export class HelmxExternalStore {
   /** @internal */ hasDetailListeners = (id: number): boolean => (this.detailListenerCounts.get(id) ?? 0) > 0
   /** @internal */ hasArtifactListeners = (id: number): boolean => (this.artifactListenerCounts.get(id) ?? 0) > 0
   /** @internal */ getStateInternal = (): HelmxZustandState => this.pendingBatchState ?? this.zustand.getState()
-  /** @internal */ getState = (): HelmxZustandState => this.getStateInternal()
+  /** @internal */ getState = this.getStateInternal
   /** @internal */ ttInternal = (key: WebMessageKey, params?: Record<string, string | number>): string => createWebTranslator(this.getLocale())(key, params as never)
 
   /** @internal */
   commitInternal = (patch: Partial<HelmxZustandState> | null): void => {
     if (!patch) return
-    if (this.batchDepth > 0) { this.pendingBatchState = { ...this.getStateInternal(), ...patch }; return }
-    this.runInBatch(() => { this.pendingBatchState = { ...this.getStateInternal(), ...patch } })
+    if (this.pendingBatchState) this.pendingBatchState = { ...this.pendingBatchState, ...patch }
+    else this.runInBatch(() => this.commitInternal(patch))
   }
-  /** @internal */ commit = (patch: Partial<HelmxZustandState> | null): void => this.commitInternal(patch)
+  /** @internal */ commit = this.commitInternal
 
-  private flushBatch(): void {
-    const start = this.batchStartState
-    if (!start || !this.pendingBatchState) {
-      this.batchStartState = this.pendingBatchState = null
-      return
-    }
-    let finalState = this.pendingBatchState
-    this.batchDepth = 1
+  runInBatch = <T>(fn: () => T): T => {
+    if (this.pendingBatchState) return fn()
+    const start = this.zustand.getState()
+    this.pendingBatchState = start
+    try { return fn() }
+    finally { this.flushBatch(start) }
+  }
+
+  private flushBatch(start: HelmxZustandState): void {
+    let finalState: HelmxZustandState
     try {
-      if (this.pendingBatchState !== start) {
+      if (this.getStateInternal() !== start) {
         this.navActions.reconcileEscAbort()
-        this.workspaceTabs.reconcileFromStates(start, this.pendingBatchState)
+        this.workspaceTabs.reconcileFromStates(start, this.getStateInternal())
       }
       this.workspaceTabs.syncRememberedRightFrames(start)
       this.workspaceTabs.persistSceneAfterBatch(start)
-      finalState = this.pendingBatchState
+      finalState = this.getStateInternal()
     } finally {
-      this.batchDepth = 0
-      this.batchStartState = this.pendingBatchState = null
+      // A subscriber may synchronously start another batch during publication.
+      this.pendingBatchState = null
     }
     if (finalState !== start) {
       // A dormant full-store consumer must not pin an obsolete catalog after logout.
       this.snapshotSourceState = this.snapshotCache = null
       if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
-    }
-  }
-
-  runInBatch = <T>(fn: () => T): T => {
-    if (this.batchDepth === 0) this.pendingBatchState = this.batchStartState = this.zustand.getState()
-    this.batchDepth += 1
-    try { return fn() } finally {
-      this.batchDepth -= 1
-      if (this.batchDepth === 0) this.flushBatch()
     }
   }
 
@@ -474,29 +464,31 @@ export class HelmxExternalStore {
   setLocale = (next: HelmxLocale): void => this.setLocalePreference(next)
 
   setQuietNotify = async (on: boolean): Promise<void> => {
-    if (!on) { persistQuietNotify(false); this.patchPrefs({ quietNotifyEnabled: false }); return }
-    const perm = await requestBrowserNotificationPermission()
-    if (perm === 'unsupported' || perm !== 'granted') {
+    const perm = on ? await requestBrowserNotificationPermission() : undefined
+    if (on && perm !== 'granted') {
       const k = perm === 'unsupported' ? ['shell.notify.unsupportedTitle', 'shell.notify.unsupportedBody'] as const : ['shell.notify.permissionDeniedTitle', 'shell.notify.permissionDeniedBody'] as const
       this.pushNotice({ type: 'notification', level: 'warning', title: this.ttInternal(k[0]), body: this.ttInternal(k[1]) })
       return
     }
-    persistQuietNotify(true)
-    this.patchPrefs({ quietNotifyEnabled: true })
+    persistQuietNotify(on)
+    this.patchPrefs({ quietNotifyEnabled: on })
+  }
+
+  private commitUiPreferences(uiPreferences: UiPreferences): void {
+    saveCachedUiPreferences(this.uiState, uiPreferences)
+    this.patchPrefs({ uiPreferences })
   }
 
   applyServerUiPreferences = (next: UiPreferences): void => {
     const cloned = cloneUiPreferences(next)
     this.serverUiPreferences = cloned
     if (this.uiPrefsInFlight || this.uiPrefsPendingNext !== null) return
-    saveCachedUiPreferences(this.uiState, cloned)
-    this.patchPrefs({ uiPreferences: cloned })
+    this.commitUiPreferences(cloned)
   }
 
   updateSidebarViewsPreference = (nextSidebarViews: SidebarViewsPreference): void => {
     const nextPrefs = cloneUiPreferences({ sidebarViews: nextSidebarViews })
-    saveCachedUiPreferences(this.uiState, nextPrefs)
-    this.patchPrefs({ uiPreferences: nextPrefs })
+    this.commitUiPreferences(nextPrefs)
     this.uiPrefsPendingNext = nextPrefs
     if (!this.uiPrefsInFlight) void this.drainUiPreferencesQueue()
   }
@@ -515,13 +507,11 @@ export class HelmxExternalStore {
           const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', target))
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           this.serverUiPreferences = saved
-          if (this.uiPrefsPendingNext === null) { saveCachedUiPreferences(this.uiState, saved); this.patchPrefs({ uiPreferences: saved }) }
+          if (this.uiPrefsPendingNext === null) this.commitUiPreferences(saved)
         } catch (err) {
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           if (this.uiPrefsPendingNext === null) {
-            const rollback = cloneUiPreferences(this.serverUiPreferences)
-            saveCachedUiPreferences(this.uiState, rollback)
-            this.patchPrefs({ uiPreferences: rollback })
+            this.commitUiPreferences(cloneUiPreferences(this.serverUiPreferences))
             this.pushNotice({ type: 'notification', level: 'error', title: this.ttInternal('shell.sidebar.viewsManageSaveFailed'), body: errorText(err) })
           }
         }
@@ -580,22 +570,20 @@ export class HelmxExternalStore {
 
   // Auth & Logout
   private cancelInFlightAuthCheck(): void {
-    this.authCheckEpoch += 1
     this.authCheckController?.abort()
     this.authCheckController = null
   }
   checkAuth = async (): Promise<void> => {
     this.cancelInFlightAuthCheck()
-    const epoch = this.authCheckEpoch
     const controller = new AbortController()
     this.authCheckController = controller
     this.patchAuth({ authError: null })
     try {
       const status = await authApi.status({ signal: controller.signal })
-      if (epoch !== this.authCheckEpoch || controller.signal.aborted) return
+      if (controller.signal.aborted) return
       this.patchAuth({ authConfigured: status.configured, authenticated: status.authenticated, authReady: true })
     } catch (error) {
-      if (epoch !== this.authCheckEpoch || controller.signal.aborted) return
+      if (controller.signal.aborted) return
       this.patchAuth({ authReady: true, authError: this.ttInternal('shell.auth.kernelConnectFailed', { error: errorText(error) }) })
     } finally {
       if (this.authCheckController === controller) this.authCheckController = null

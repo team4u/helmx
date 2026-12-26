@@ -1,5 +1,6 @@
-import { useEffect, useMemo } from 'react'
-import { useAuthConnection, useGroupedUi, usePluginDocsSubset, useStoreActions } from '../lib/store-context.js'
+import { useMemo } from 'react'
+import { useActivityDocs } from './use-attention-indicator.js'
+import { useGroupedUi } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   collectSidebarBadgeDocs,
@@ -9,18 +10,11 @@ import {
 } from './sidebar-model.js'
 
 export function useSidebarBadges(items: ReadonlyArray<SidebarViewItem>): ReadonlyMap<string, ResolvedSidebarBadge> {
-  const { authenticated } = useAuthConnection()
   const { locale } = useWebLocale()
   const groupedUi = useGroupedUi()
-  const { ensurePluginDoc } = useStoreActions()
 
   const badgeDocs = useMemo(() => collectSidebarBadgeDocs(items, groupedUi.screens), [items, groupedUi.screens])
-  const badgeDocKeys = useMemo(() => badgeDocs.map((r) => `${r.pluginId}/${r.doc}`), [badgeDocs])
-  const pluginDocs = usePluginDocsSubset(badgeDocKeys)
-
-  useEffect(() => {
-    if (authenticated) for (const r of badgeDocs) void ensurePluginDoc(r.pluginId, r.doc)
-  }, [badgeDocs, authenticated, ensurePluginDoc])
+  const pluginDocs = useActivityDocs(badgeDocs)
 
   return useMemo(() => {
     const byCoord = new Map(groupedUi.screens.map((s) => [`${s.pluginId}/${s.spec.id}`, s] as const))

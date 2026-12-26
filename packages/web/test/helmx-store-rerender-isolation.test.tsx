@@ -50,6 +50,25 @@ const mountedCleanups: Array<() => Promise<void> | void> = []
 describe('helmx-store-rerender-isolation', () => {
   afterEach(async () => { while (mountedCleanups.length > 0) await mountedCleanups.pop()?.() })
 
+  test('nested writes publish once on throw and subscribers start an independent batch', () => {
+    const store = makeStore()
+    mountedCleanups.push(() => store.dispose())
+    const published: string[] = []
+    store.zustand.subscribe(({ auth }) => {
+      published.push(`${auth.kernelBootId}/${auth.sseConnected}`)
+      if (!auth.sseConnected) store.setSseConnected(true)
+    })
+    assert.throws(() => store.runInBatch(() => {
+      store.setKernelBootId('initial')
+      store.runInBatch(() => store.setKernelBootId('updated'))
+      assert.equal(store.getAuthSlice().kernelBootId, 'updated')
+      assert.deepEqual(published, [])
+      throw new Error('interrupted')
+    }), /interrupted/)
+    assert.deepEqual(published, ['updated/false', 'updated/true'])
+    assert.equal(store.getState(), store.zustand.getState())
+  })
+
   test('conversation.live 只更新同一会话的时间线，侧栏、静态面板与其他分屏不重渲染', async () => {
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
