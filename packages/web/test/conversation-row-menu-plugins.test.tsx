@@ -37,7 +37,7 @@ function SidebarRows() {
 }
 
 function setup(pending?: Promise<void>) {
-  const calls: unknown[] = [], targets: unknown[] = []
+  const calls: unknown[] = [], targets: unknown[] = [], refreshed: string[] = []
   const { listeners, update, actions } = trackingSession()
   let titleRenders = 0, navigations = 0
   seedPluginClientModule(projects, 'composer.tsx', projectClient)
@@ -53,6 +53,7 @@ function setup(pending?: Promise<void>) {
     pluginDocs: { [`${projects}/directory`]: directory, [`${collaboration}/revision`]: { revision: 1 } },
     actionOverrides: {
       ...actions,
+      retryPluginDoc: async (plugin, name) => refreshed.push(`${plugin}/${name}`),
       openTarget: (target, options) => { targets.push([target, options]) },
       invokePluginAction: async (plugin, action, input, id) => {
         calls.push([plugin, action, input, id])
@@ -65,7 +66,7 @@ function setup(pending?: Promise<void>) {
   const disable = (id: string) => act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== id),
     uiContributions: s.uiContributions.filter(c => c.pluginId !== id) })))
   const view = <ScreenSidebarSlotProvider closeMobileSidebar={() => { navigations++ }}><SidebarRows /></ScreenSidebarSlotProvider>
-  return { store, view, calls, targets, listeners, update, disable, titleRenders: () => titleRenders, navigations: () => navigations }
+  return { store, view, calls, targets, refreshed, listeners, update, disable, titleRenders: () => titleRenders, navigations: () => navigations }
 }
 const row = (id: number) => mustQuery<HTMLElement>(document.body, `.nav-item[data-conversation-id="${id}"]`)
 const more = (id: number) => mustQuery<HTMLButtonElement>(row(id), 'button[aria-haspopup="menu"]')
@@ -160,8 +161,18 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
     await withStoreRoot(h.store, h.view, async () => {
       await actPointerDown(more(3))
       await choose('Link to project')
-      await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
+      const alpha = () => buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha')
+      const review = () => mustQuery(document.body, '[role="alertdialog"]')
+      await actClick(alpha())
+      assert.deepEqual(h.calls, [])
+      assert.match(review().textContent ?? '', /entire history/)
+      await actClick(buttonByText(review(), 'Cancel'))
+      assert.equal(alpha().getAttribute('aria-pressed'), 'true')
+      assert.deepEqual(h.calls, [])
+      await actClick(alpha())
+      await actClick(buttonByText(review(), 'Link'))
       assert.deepEqual(h.calls, [[projects, 'attach', { projectId: 'a', conversationId: 3 }, 3]])
+      assert.deepEqual(h.refreshed, [`${projects}/directory`])
       assert.equal(h.navigations(), 0)
       await rightClick(row(2))
       await choose('View all conversations')
