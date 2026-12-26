@@ -6,6 +6,7 @@ import { DEFAULT_TMUX_HISTORY_LIMIT } from './contracts.js'
 import {
   HYDRATION_QUERY_FORMAT,
   LIST_SESSIONS_FORMAT,
+  type ListedTmuxSession,
   assertValidPaneTarget,
   assertValidSessionName,
   buildControlCapturePaneCommand,
@@ -137,7 +138,14 @@ function createAdapter(kind: TerminalBackendKind) {
       return [...base(ownerId), 'set-option', ...flag, '-t', assertValidPaneTarget(target), option, value]
     },
     buildListSessionsArgs: (ownerId: string) => [...base(ownerId), 'list-sessions', '-F', LIST_SESSIONS_FORMAT],
-    buildKillSessionArgs: (ownerId: string, name: string) => [...base(ownerId), 'kill-session', '-t', assertValidSessionName(name)],
+    buildKillSessionArgs(ownerId: string, session: string | ListedTmuxSession) {
+      // A tmux session ID survives renames and cannot select a replacement by name or prefix.
+      const args = [...base(ownerId), 'kill-session', '-t']
+      if (typeof session === 'string') return [...args, assertValidSessionName(session)]
+      if (windows) return [...args, assertValidSessionName(session.sessionName)]
+      if (!/^\$\d+$/.test(session.sessionId)) throw new HelmxError('validation_error', 'Invalid tmux session ID', 400)
+      return [...args, session.sessionId]
+    },
     buildClearHistoryArgs: (ownerId: string, name: string) => [...base(ownerId), 'clear-history', '-t', assertValidSessionName(name)],
     buildControlAttachArgs(ownerId: string, name: string, pauseAfterSec?: number) {
       const argv = [...base(ownerId), '-C', 'attach-session', '-t', assertValidSessionName(name)]

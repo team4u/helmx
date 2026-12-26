@@ -482,13 +482,46 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     })
   })
 
+  it.each(['intact', 'missing owner', 'missing terminal ID', 'truncated'])('closes psmux sessions with an empty pane title and %s listing', async scenario => {
+    const fields: Record<string, string> = { pane_id: '%1', pane_dead: '0', pane_current_command: 'pwsh.exe', pane_title: '' }
+    let truncated = scenario === 'truncated'
+    const { provider, psmux } = makeWinProvider({
+      onExec: (_node, command, args) => {
+        if (command !== WIN_PSMUX_EXE || !args.includes('list-sessions')) return
+        // psmux 3.4.0 drops trailing tabs when the final format fields are empty.
+        const format = args[args.indexOf('-F') + 1]!
+        const row = format.replace(/#\{([^}]+)\}/g, (_, key: string) => fields[key] ?? '').trimEnd()
+        return { stdout: (truncated ? row.slice(0, row.lastIndexOf('\t')) : row) + '\r\n', stderr: '', exitCode: 0 }
+      },
+    })
+    await withManager(provider, { ownerId: 'winemptytitle' }, async ({ manager, sessionsDoc }) => {
+      const { item } = await manager.create(winWork)
+      fields.session_name = scenario === 'missing terminal ID' ? 'renamed' : item.tmuxSessionName
+      fields['@helmx_owner'] = scenario === 'missing owner' ? '' : item.ownerId
+      fields['@helmx_term_id'] = scenario === 'missing terminal ID' ? '' : item.id
+      const closed = await manager.close({ id: item.id })
+      assert.equal(closed.tombstoned, scenario !== 'intact')
+      if (closed.tombstoned) {
+        await manager.reconcile(item.nodeId)
+        assert.equal(psmux('kill-session').length, 0)
+        assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+        truncated = false
+        fields['@helmx_owner'] = item.ownerId
+        fields['@helmx_term_id'] = item.id
+        await manager.reconcile(item.nodeId)
+      }
+      assert.deepEqual(psmux('kill-session').map(call => call.args.at(-1)), [fields.session_name])
+      assert.deepEqual(sessionsDoc.get().items, [])
+    })
+  })
+
   it('restarts Windows .cmd/.ps1 presets via respawn-pane -k and reconciles live sessions after Hub restart', async () => {
     const remoteAlive = new Map<string, { sessionName: string; ownerId: string; terminalId: string }>()
     const { provider, psmux, openCalls } = makeWinProvider({
       onExec: (_nid, cmd, args) => {
         if (cmd === WIN_PSMUX_EXE && args.includes('list-sessions')) {
           if (remoteAlive.size === 0) return { stdout: '', stderr: `no server running on ${WIN_DATA_DIR} (-L helmx-winrec01)`, exitCode: 1 }
-          return { stdout: [...remoteAlive.values()].map((s) => `${s.sessionName}\t%1\t${s.ownerId}\t${s.terminalId}\t0\t\tclaude.exe\tclaude`).join('\n') + '\n', stderr: '', exitCode: 0 }
+          return { stdout: [...remoteAlive.values()].map((s) => `${s.sessionName}\t$1\t${s.ownerId}\t${s.terminalId}\t0\t\tEND`).join('\n') + '\n', stderr: '', exitCode: 0 }
         }
         return undefined
       },
@@ -672,7 +705,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       onExec: async (_nid, cmd, args) => {
         if (cmd === WIN_PSMUX_EXE && args.includes('set-option')) await stamp.block()
         if ((cmd === WIN_PSMUX_EXE || cmd === UPGRADED2) && args.includes('list-sessions')) {
-          return { stdout: sDoc3.get().items.map((s) => `${s.tmuxSessionName}\t%1\t${s.ownerId}\t${s.id}\t0\t\tpwsh.exe\tpwsh`).join('\n') + '\n', stderr: '', exitCode: 0 }
+          return { stdout: sDoc3.get().items.map((s) => `${s.tmuxSessionName}\t$1\t${s.ownerId}\t${s.id}\t0\t\tEND`).join('\n') + '\n', stderr: '', exitCode: 0 }
         }
         return undefined
       },
