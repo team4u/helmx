@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
-import { Button, Card, TimelineRow, TimelineRowAction } from '@helmx/ui'
+import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
 import { useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
 import './discussion.css'
@@ -125,9 +125,9 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
   const label = t('Discussion suggestions', '讨论建议')
   const multiple = suggestions.length > 1
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
-  return <Card variant="subtle" className="collaboration-discussion" role="group" aria-label={label}>
+  return <div className="collaboration-discussion" data-multiple={multiple || undefined} role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
-    {suggestions.map((item, index) => <TopicRow key={index} item={item} showTarget={!!members} detail={multiple ? undefined : detail}
+    {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
       canResume={item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
       pending={action.pending} pendingKey={pendingIndex === String(index) ? pendingMode : undefined}
       open={resume => {
@@ -138,11 +138,11 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
         void action.run('suggest_discussion', { conversationId, suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
           .finally(() => { selected.current = undefined })
       }} />)}
-  </Card>
+  </div>
 }
 
-function TopicRow({ item, detail, showTarget, canResume, pending, pendingKey, open }: {
-  item: Topic; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
+function TopicRow({ item, multiple, detail, showTarget, canResume, pending, pendingKey, open }: {
+  item: Topic; multiple: boolean; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
 }) {
   const t = useText()
   const { title, description, targetConversationId } = item
@@ -151,22 +151,19 @@ function TopicRow({ item, detail, showTarget, canResume, pending, pendingKey, op
   const destination = targetConversationId !== undefined && (canResume
     ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`
     : t('Original conversation unavailable', '原会话不可用'))
-  const text = <>
-    <span className="collaboration-topic-title">{title}</span>
-    {description && <span className="collaboration-description line-clamp-2">{description}</span>}
-    {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
-  </>
-  return <div className="collaboration-topic" role="group" aria-label={title}>
-    {detail ? <button type="button" className="collaboration-topic-text" title={detail.label} aria-haspopup="dialog"
-      onClick={event => {
-        event.currentTarget.focus({ preventScroll: true })
-        detail.onOpen(event.currentTarget)
-      }}>{text}</button> : <div className="collaboration-topic-text">{text}</div>}
-    <div className="collaboration-topic-actions flex-row-sm flex-wrap">
-      <Button size="sm" variant={canResume ? 'ghost' : 'secondary'} disabled={pending} pending={pendingKey === 'new'}
-        onClick={() => open(false)}>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</Button>
-      {canResume && <Button size="sm" variant="secondary" disabled={pending} pending={pendingKey === 'resume'}
-        onClick={() => open(true)}>{t('Continue', '继续讨论')}</Button>}
-    </div>
-  </div>
+  return <ActionCard role="group" aria-label={title} title={title} detail={detail} icon={multiple ? undefined : 'message-square'}
+    description={(description || destination) && <>
+      {description && <span className="line-clamp-2">{description}</span>}
+      {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
+    </>}
+    actions={<>
+      <Button size="xs" variant={canResume ? 'ghost' : 'inline'} disabled={pending} pending={pendingKey === 'new'} onClick={() => open(false)}>
+        <span>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</span>
+        {!canResume && !pendingKey && <HelmxIcon name="arrow-right" size={13} />}
+      </Button>
+      {canResume && <Button size="xs" variant="inline" disabled={pending} pending={pendingKey === 'resume'} onClick={() => open(true)}>
+        <span>{t('Continue', '继续讨论')}</span>
+        {pendingKey !== 'resume' && <HelmxIcon name="arrow-right" size={13} />}
+      </Button>}
+    </>} />
 }

@@ -637,7 +637,7 @@ describe('mobile-bottom-nav', () => {
     const onDefault = () => window.location.hash === '#/a/coder'
     const standbyHash = (id: number) => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent(`/srv/review-${id}`))
     const toastMentioning = (cwd: string): HTMLElement | null =>
-      [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => (el.querySelector('.toast-body')?.textContent ?? '').includes(cwd)) ?? null
+      [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => el.textContent?.includes(cwd)) ?? null
     const openConversation = async (id: number) => {
       await actHashChange(`#/c/${id}`)
       await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
@@ -666,7 +666,7 @@ describe('mobile-bottom-nav', () => {
     await actClick(newBtn())
     await waitForCondition(() => onDefault() && toastMentioning('/srv/review-2') !== null)
     const latest = toastMentioning('/srv/review-2')!
-    assert.ok((latest.querySelector('.toast-title')?.textContent ?? '').includes('Unsent draft on the previous standby page') && (latest.querySelector('.toast-body')?.textContent ?? '').includes('coder still has an unsent draft on the standby page for gpu · /srv/review-2'))
+    assert.ok(latest.textContent?.includes('Unsent draft on the previous standby page') && latest.textContent.includes('coder still has an unsent draft on the standby page for gpu · /srv/review-2'))
     assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text, getStandbyDraft(defaultKey).text], ['draft A', 'draft B', '', 'draft D'])
     await actClick(latest.querySelector<HTMLElement>('.toast-custom-action-btn')!)
     await waitForCondition(() => standbyHash(2))

@@ -73,6 +73,7 @@ test('discussion suggestions stay inert until clicked and open an editable draft
   await h.withMount(<Row {...props} />, async ({ container }) => {
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens, h.logs.submissions], [[], [], [], []])
     assert.match(container.textContent!, /Release/)
+    assert.ok(container.querySelector('[aria-label="Release"][data-compact]'))
     assert.doesNotMatch(container.textContent!, /讨论建议|Which platforms/)
     await actClick(buttonByText(container, '开始讨论'))
     assert.deepEqual(h.logs.actions.map(a => a.input), [suggestion])
@@ -90,6 +91,7 @@ test('one detail trigger per card opens the host dialog from the topic or batch 
   const withTarget = { ...described, targetConversationId: 2 }
   const proposal = { ...props.presentationMeta, suggestions: [withTarget] }
   await h.withMount(<Row {...props} presentationMeta={proposal} detail={detail} />, async ({ container, rerender }) => {
+    assert.ok(!container.querySelector('[data-compact]'))
     const trigger = buttonByText(container, /Release/)
     assert.equal(trigger.title, detail.label)
     assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')

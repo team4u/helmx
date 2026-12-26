@@ -577,7 +577,7 @@ export interface ToolViewDetail {
 }
 
 export interface ToolViewProps {
-  /** Forward to TimelineRow.detail when replacing the host tool row. */
+  /** Forward to TimelineRow.detail or ActionCard.detail when replacing the host tool row. */
   detail?: ToolViewDetail
   callId: string
   toolName: string
@@ -802,7 +802,7 @@ export const UI_SHARED_EXPORTS = [
   'Button', 'IconButton', 'SplitButton', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',
   'TemplateSlotBuilderPopover', 'preloadMarkdownEditorRuntime', 'createMarkdownEditorLoader',
-  'Field', 'HelperText', 'ErrorText', 'Card', 'CardSurface', 'SelectCard', 'CardGrid',
+  'Field', 'HelperText', 'ErrorText', 'Card', 'CardSurface', 'ActionCard', 'SelectCard', 'CardGrid',
   'TriageCard', 'TriageCardGrid', 'TriageProjectPill', 'TRIAGE_CARD_SELECTOR', 'TRIAGE_CARD_TRIGGER_SELECTOR', 'TRIAGE_CARD_ACTION_SELECTOR',
   'List', 'ListRow',
   'OutlineTreeRow', 'getOutlineHeadingParents', 'useOutlineTree', 'findOutlineReadingIndex', 'getOutlineReadingLine', 'listenForOutlineScrollInput',
