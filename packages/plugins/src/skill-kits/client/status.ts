@@ -1,23 +1,24 @@
 import { isRecord } from '@helmx/plugin-client'
+import type { SkillKitStatusSummary as KitStatus } from '../contract.js'
+import { SKILL_KIT_ASSET_STATUSES, SKILL_KIT_PLUGIN_STATUSES, SKILL_KIT_STATUSES, SKILL_KIT_SOURCES, type SkillKitStatus } from '../status-values.js'
 import type { KitTranslator } from './copy.ts'
 
-export type SkillKitStatus = 'uninstalled' | 'outdated' | 'up_to_date' | 'invalid_manifest'
-export type SkillKitSource = 'data' | 'agents' | 'node'
-export interface SkillKitAssetStatus { id: string; status: string }
-export interface SkillKitStatusSummary {
-  skillId: string; source?: SkillKitSource; version?: string; status: SkillKitStatus; error?: string
+type SkillKitSource = (typeof SKILL_KIT_SOURCES)[number]
+interface SkillKitAssetStatus { id: string; status: string }
+export interface SkillKitStatusSummary extends Pick<KitStatus, 'skillId' | 'source' | 'version' | 'status' | 'error'> {
   profiles: SkillKitAssetStatus[]; templates: SkillKitAssetStatus[]; plugins: SkillKitAssetStatus[]
 }
 export interface SkillKitsResponse { kits: SkillKitStatusSummary[] }
 
-const STATUS_VALUES = new Set<SkillKitStatus>(['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'])
-const SOURCE_VALUES = new Set<SkillKitSource>(['data', 'agents', 'node'])
+const STATUS_VALUES = new Set(SKILL_KIT_STATUSES)
+const SOURCE_VALUES = new Set(SKILL_KIT_SOURCES)
 const kitsError = (t: KitTranslator, detail: string): Error => new Error(t('invalid', { detail }))
 
 function parseKitAssetList(raw: unknown, field: 'profiles' | 'templates' | 'plugins', index: number, t: KitTranslator): SkillKitAssetStatus[] {
   if (!Array.isArray(raw)) throw kitsError(t, t('assetsArrayRequired', { index, field }))
+  const statuses: readonly string[] = field === 'plugins' ? SKILL_KIT_PLUGIN_STATUSES : SKILL_KIT_ASSET_STATUSES
   return raw.map((item, assetIndex) => {
-    if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim() || typeof item.status !== 'string' || !item.status.trim()) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim() || typeof item.status !== 'string' || !statuses.includes(item.status)) {
       throw kitsError(t, t('assetEntryInvalid', { index, field, assetIndex }))
     }
     return { id: item.id, status: item.status }

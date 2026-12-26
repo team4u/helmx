@@ -5,7 +5,7 @@
 import { SKILL_BADGE_SLOT, SKILL_CATALOG_SLOT, SKILL_DETAIL_SECTION_SLOT, s, type PluginDefinition, type SkillScopeTarget } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import {
-  SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID, exportInput, recordInput, statusInput,
+  SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID, exportInput, recordInput, statusInput, statusOutput,
   type SkillKitExportInput, type SkillKitExportResult, type SkillKitRecordInput, type SkillKitRecordResult,
   type SkillKitsStatusResponse,
 } from './skill-kits/contract.js'
@@ -40,7 +40,7 @@ export function createSkillKitsPlugin(): PluginDefinition {
         id: 'status', idempotent: true, readOnly: true, exposeToPrompt: false,
         description: 'Scan visible skills for helmx/kit.json and return baseline diffs, plugin status, and three-way conflicts. Select conversationId or nodeId with optional cwd, or omit both for Hub skills.',
         inputSchema: statusInput,
-        outputSchema: s.object({ kits: s.array(s.anyObject()) }),
+        outputSchema: statusOutput,
         cli: { currentConversation: true },
         handler: (input, caller) => engine.listStatus(input, caller.conversationId),
       })

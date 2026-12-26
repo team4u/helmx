@@ -5,8 +5,13 @@ import {
   type Infer, type ProfileStarterPrompt, type PromptModelScope,
 } from '@helmx/protocol'
 
+import {
+  SKILL_KIT_ASSET_STATUSES, SKILL_KIT_PLUGIN_STATUSES, SKILL_KIT_STATUSES, SKILL_KIT_SOURCES,
+  type SkillKitStatus, type SkillKitAssetStatus, type SkillKitPluginStatus,
+} from './status-values.js'
+
+export { SKILL_KIT_MANIFEST_PATH, type SkillKitStatus, type SkillKitAssetStatus, type SkillKitPluginStatus } from './status-values.js'
 export const SKILL_KIT_SCHEMA_VERSION = 1 as const
-export const SKILL_KIT_MANIFEST_PATH = 'helmx/kit.json' as const
 export const SKILL_KIT_DIR_PREFIX = 'helmx/' as const
 export const SKILL_KIT_EXPORT_MAX_BYTES = 4 * 1024 * 1024
 export const SKILL_KIT_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
@@ -15,29 +20,6 @@ export type SkillKitPluginExportMode = (typeof SKILL_KIT_PLUGIN_MODES)[number]
 
 export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
-
-export const SKILL_KIT_STATUSES = ['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'] as const
-export type SkillKitStatus = (typeof SKILL_KIT_STATUSES)[number]
-
-export const SKILL_KIT_ASSET_STATUSES = [
-  'uninstalled',
-  'unmanaged_collision',
-  'deleted_locally',
-  'up_to_date',
-  'local_ahead',
-  'clean_update',
-  'conflict',
-  'owned_by_other_kit',
-] as const
-export type SkillKitAssetStatus = (typeof SKILL_KIT_ASSET_STATUSES)[number]
-
-export const SKILL_KIT_PLUGIN_STATUSES = [
-  'missing',
-  'source_changed',
-  'installed',
-  'remote_plugin_path_unsupported',
-] as const
-export type SkillKitPluginStatus = (typeof SKILL_KIT_PLUGIN_STATUSES)[number]
 
 export const SKILL_KIT_FORBIDDEN_PROFILE_FIELDS = ['nodeId', 'cwd', 'managedByPlugin', 'system'] as const
 
@@ -150,7 +132,7 @@ export interface SkillKitPluginStatusItem {
 
 export interface SkillKitStatusSummary {
   skillId: string
-  source?: 'data' | 'agents' | 'node'
+  source?: (typeof SKILL_KIT_SOURCES)[number]
   version?: string
   status: SkillKitStatus
   error?: string
@@ -183,6 +165,15 @@ const assets = {
   templates: s.optional(s.array(s.string({ pattern: TEMPLATE_ID_PATTERN }))),
 }
 export const statusInput = s.object(scope, scopeRules)
+const assetStatus = s.object({ id: nonEmptyString, status: s.enum(SKILL_KIT_ASSET_STATUSES) }, { additionalProperties: true })
+const pluginStatus = s.object({ id: nonEmptyString, status: s.enum(SKILL_KIT_PLUGIN_STATUSES), sourceKey: s.string() }, { additionalProperties: true })
+export const statusOutput = s.object({
+  kits: s.array(s.object({
+    skillId, source: s.optional(s.enum(SKILL_KIT_SOURCES)), version: s.optional(s.string()), status: s.enum(SKILL_KIT_STATUSES),
+    error: s.optional(s.string()), errorCode: s.optional(s.string()), syncedAt: s.optional(s.number()),
+    profiles: s.array(assetStatus), templates: s.array(assetStatus), plugins: s.array(pluginStatus),
+  })),
+})
 export const recordInput = s.object({
   id: skillId, ...scope, remove: s.optional(s.boolean()), ...assets,
   plugins: s.optional(s.array(nonEmptyString)),

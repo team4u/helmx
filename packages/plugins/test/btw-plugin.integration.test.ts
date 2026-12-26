@@ -287,6 +287,7 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   await assertRejectsCode(() => plugins.invokeAction('builtin:collaboration', 'dispatch', { sourceConversationId: conversationId, text: 'probe' }), 'btw_spawn_forbidden', 409)
   await assertRejectsCode(() => plugins.invokeAction('builtin:workflow', 'run_graph', { conversationId, script: 'return 1' }), 'btw_spawn_forbidden', 409)
   const actions = plugins.listActions(conversationId).map(a => `${a.pluginId}.${a.id}`)
+  for (const name of ['get', 'search']) assert.ok(actions.includes(`builtin:memory.${name}`))
   for (const name of ['list', 'catalog', 'read']) assert.ok(actions.includes(`core:skills.${name}`))
   for (const name of ['work', 'work_effects']) assert.ok(actions.includes(`builtin:collaboration.${name}`))
   for (const name of ['work_create', 'work_wait', 'work_publish', 'work_effect', 'work_update']) assert.ok(!actions.includes(`builtin:collaboration.${name}`))

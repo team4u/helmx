@@ -3,7 +3,8 @@ import type { BadgeTone } from '@helmx/ui'
 import type { SkillKitStatusSummary } from './status.ts'
 import type { KitTranslator } from './copy.ts'
 
-const MANIFEST = 'helmx/kit.json'
+import { SKILL_KIT_MANIFEST_PATH as MANIFEST } from '../status-values.js'
+
 const normalized = (path: string) => path.trim().replaceAll('\\', '/').replace(/^\.\//, '')
 export const hasManifest = (skill: SkillSummary) => skill.references.some(path => normalized(path) === MANIFEST)
 

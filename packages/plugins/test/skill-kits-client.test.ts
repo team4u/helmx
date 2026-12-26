@@ -32,6 +32,7 @@ test('status decoder validates the full response and keeps only display fields',
     [null, /builtin:skill-kits\.status/], [[], /builtin:skill-kits\.status/], [{}, /kits must be an array/],
     [{ kits: [{ ...emptyKit, skillId: '' }] }, /skillId/], [{ kits: [{ ...emptyKit, status: 'unknown' }] }, /status/],
     [{ kits: [{ ...emptyKit, source: 'weird' }] }, /source/], [{ kits: [{ ...emptyKit, profiles: 'bad' }] }, /profiles/],
+    [{ kits: [{ ...emptyKit, plugins: [{ id: 'plugin', status: 'clean_update' }] }] }, /plugins\[0\]/],
     [{ kits: [{ ...emptyKit, profiles: [{ id: '', status: 'ok' }] }] }, /profiles\[0\]/],
   ] as const) assert.throws(() => parseSkillKitsResponse(payload, enT), re)
   assert.throws(() => parseSkillKitsResponse({}, zhT), /builtin:skill-kits\.status 输出不合法/)
