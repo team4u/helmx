@@ -1,7 +1,7 @@
 /** markdown.codeBlock priority matcher (pure, zero React/DOM deps). */
 import type { MarkdownCodeBlockSpec, PluginUiContribution } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec } from '../lib/types.js'
-import { sortByPriorityDescStable } from './timeline-model.js'
+import { sortByPriorityDescStable } from './timeline-plugins.js'
 
 export function matchMarkdownCodeBlock(
   contributions: PluginUiContribution[],

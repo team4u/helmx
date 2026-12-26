@@ -1,13 +1,12 @@
 import { isQuiet } from '../lib/quiet-turn.js'
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useSelectionAsk } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-import { errorText } from '../lib/error-text.js'
-import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
+import { useConversationDetail, useHighlightedEntryForConversation, useLoadError } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import type { TimelineView } from './use-timeline-view.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
@@ -15,30 +14,25 @@ import { ConversationSelectionBar } from './ConversationSelection.js'
 import { extractMessageSelection } from './selection-source.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
-import { isEntryInInheritedForkContext, parsePositiveEntryId } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
-import { selectModelTagTurnKeys } from './timeline-message-meta.js'
-import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
-import {
-  buildAssistantModelBoundaries,
-  collectToolCallsByName,
-  lastEditableHumanInput,
-  type EditRequestTarget,
-  type TimelineItem,
-} from './timeline-model.js'
+import { timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
+import { resolveContainmentClass, supportsTimelineContainment, type ContainmentExclusions } from './timeline-containment-model.js'
+import { collectToolCallsByName } from './timeline-plugins.js'
+import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
+import type { TimelineItem } from './timeline-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {
   conversationId: number
   detailEntries: ReadonlyArray<ConversationEntry>
-  onBeforeEntriesCommit: (nextConversationId: number, nextEntries: ReadonlyArray<ConversationEntry>) => void
+  onBeforeEntriesCommit: (previousEntries: ReadonlyArray<ConversationEntry>) => void
 }
 class TimelineBeforeCommitSnapshot extends Component<BeforeCommitProps> {
   override getSnapshotBeforeUpdate(prev: BeforeCommitProps): null {
-    if (prev.conversationId !== this.props.conversationId || prev.detailEntries !== this.props.detailEntries) {
-      this.props.onBeforeEntriesCommit(this.props.conversationId, this.props.detailEntries)
+    if (prev.conversationId === this.props.conversationId && prev.detailEntries !== this.props.detailEntries) {
+      this.props.onBeforeEntriesCommit(prev.detailEntries)
     }
     return null
   }
@@ -81,24 +75,16 @@ export function ConversationTimeline({
   onRequestStarter,
   starters,
 }: ConversationTimelineProps) {
-  const store = useHelmxExternalStore()
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
   const conversationDetail = useConversationDetail(conversation.id)
   const historyError = useLoadError(`history:${conversation.id}`)
-  const { loadEarlierEntries: fetchEarlierEntries, loadConversationDetail, loadConversationAroundEntry, loadNewerEntries, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
-  const [jumpingLatest, setJumpingLatest] = useState(false)
-  const [loadingNewer, setLoadingNewer] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const forkBoundaryRef = useRef<HTMLDivElement | null>(null)
-  const pendingForkAnchorRef = useRef<{ conversationId: number; offsetTop: number } | null>(null)
-
   const {
-    items, visibleItems, tailTrimmed, forkPartition, isForkFolded, canCollapseFork, setForkCollapsed,
-    lastAssistantKey, lastHumanKey, latestProcessTurnKey, hasLiveTurn, queuedCount, activeFailure: activeFailureSegment,
+    items, tailTrimmed, forkPartition, isForkFolded, canCollapseFork,
+    lastAssistantKey, latestProcessTurnKey, hasLiveTurn, queuedCount, activeFailure: activeFailureSegment,
   } = view
-  const shownLive = tailTrimmed ? undefined : live
   const isWorking = !tailTrimmed && conversation.status === 'working'
   const isCompacting = !tailTrimmed && conversation.contextUsage?.compacting === true
   const hasForkBoundary = forkPartition.anchorEntryId !== undefined && forkPartition.inheritedItems.length > 0
@@ -107,52 +93,10 @@ export function ConversationTimeline({
   const [toolCallsStore] = useState(() => createTimelineToolCallsStore(toolCalls))
   useIsomorphicLayoutEffect(() => { toolCallsStore.update(toolCalls) }, [toolCallsStore, toolCalls])
 
-  const displayModel = useModelDisplay()
-  const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items, displayModel), [items, displayModel])
-  const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
-
-  const renderedTailFingerprint = useMemo(() => {
-    const last = items.at(-1)
-    return last?.kind === 'assistant'
-      ? last.segments.map((s) => (s.kind === 'thinking' ? `h:${s.key}:${s.thinking.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : s.kind === 'failure' ? `f:${s.key}:${s.attempts.length}` : `x:${s.text.length}`)).join(',')
-      : ''
-  }, [items])
-  const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${shownLive?.updatedAt ?? 0}:${shownLive?.thinking?.length ?? 0}:${shownLive?.text.length ?? 0}:${shownLive?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
   const detailsReady = conversationDetail !== undefined
-  const anchorSignature = useMemo(() => visibleItems.map(timelineAnchorId).join('\n'), [visibleItems])
-
-  useEffect(() => {
-    if (!isForkFolded || forkPartition.anchorEntryId === undefined) return
-    const hlHit = highlightedEntry?.conversationId === conversation.id && isEntryInInheritedForkContext(highlightedEntry.entryId, forkPartition.anchorEntryId)
-    const outHit = outlineScrollRequest != null && (isEntryInInheritedForkContext(parsePositiveEntryId(outlineScrollRequest.entryId), forkPartition.anchorEntryId) ||
-      forkPartition.inheritedItems.some(item => timelineAnchorId(item) === outlineScrollRequest.entryId))
-    if (hlHit || outHit) setForkCollapsed(false)
-  }, [isForkFolded, forkPartition, highlightedEntry, conversation.id, outlineScrollRequest, setForkCollapsed])
-
   const scroll = useTimelineScroll({
-    conversationId: conversation.id,
-    detailEntries,
-    visibleItems,
-    detailsReady,
-    isError: conversation.status === 'error',
-    contentFingerprint,
-    renderedTailFingerprint,
-    lastHumanKey,
-    anchorSignature,
-    highlightedEntry,
-    outlineScrollRequest,
-    outlineOpen,
-    onActiveOutlineChange,
-    fetchEarlierEntries, readingActive, tailTrimmed, latestEntryId: conversation.lastEntryId, sendingPending,
-    fetchAroundEntry: loadConversationAroundEntry,
-    latestResetEntryId: conversationDetail?.latestResetEntryId,
-    canSaveReadingPosition: () => store === null || store.getConversationDetail(conversation.id) !== undefined,
-    onRestoreLatest: () => { if (tailTrimmed) void loadConversationDetail(conversation.id, true, { silent: true, latest: true }) },
-    onRevealReadingEntry: (entryId) => {
-      if (!isForkFolded || !isEntryInInheritedForkContext(entryId, forkPartition.anchorEntryId)) return false
-      setForkCollapsed(false)
-      return true
-    },
+    conversation, detailEntries, view, live, detailsReady, latestResetEntryId: conversationDetail?.latestResetEntryId,
+    highlightedEntry, outlineScrollRequest, outlineOpen, onActiveOutlineChange, readingActive, sendingPending,
   })
 
   const selection = useSelectionAsk({
@@ -182,58 +126,21 @@ export function ConversationTimeline({
   const releasedEntryIds = useMemo(() => {
     const ids = new Set<string>()
     if (highlightedEntry?.conversationId === conversation.id && highlightedEntry.entryId) ids.add(String(highlightedEntry.entryId))
-    if (scroll.localHighlightEntryId) ids.add(scroll.localHighlightEntryId)
+    if (scroll.highlightEntryId) ids.add(scroll.highlightEntryId)
     if (scroll.restoringEntryId !== undefined) ids.add(String(scroll.restoringEntryId))
     if (outlineScrollRequest?.entryId) ids.add(outlineScrollRequest.entryId)
     if (editingEntryId !== null && editingEntryId > 0) ids.add(String(editingEntryId))
     return ids
-  }, [highlightedEntry, conversation.id, scroll.localHighlightEntryId, scroll.restoringEntryId, outlineScrollRequest, editingEntryId])
+  }, [highlightedEntry, conversation.id, scroll.highlightEntryId, scroll.restoringEntryId, outlineScrollRequest, editingEntryId])
   const cvExclusions: ContainmentExclusions = {
     releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine, presentationFor: view.presentationFor,
   }
-
-  const handleToggleForkContext = useCallback(() => {
-    const scroller = scroll.scrollRef.current
-    const boundary = forkBoundaryRef.current
-    if (scroller && boundary) pendingForkAnchorRef.current = { conversationId: conversation.id, offsetTop: boundary.getBoundingClientRect().top - scroller.getBoundingClientRect().top }
-    setForkCollapsed(!isForkFolded)
-  }, [conversation.id, isForkFolded, scroll.scrollRef, setForkCollapsed])
-
-  useIsomorphicLayoutEffect(() => {
-    const pending = pendingForkAnchorRef.current
-    pendingForkAnchorRef.current = null
-    if (!pending || pending.conversationId !== conversation.id) return
-    const scroller = scroll.scrollRef.current
-    const boundary = forkBoundaryRef.current
-    if (!scroller || !boundary) return
-    const delta = boundary.getBoundingClientRect().top - scroller.getBoundingClientRect().top - pending.offsetTop
-    if (Math.abs(delta) > 0.5) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
-  }, [conversation.id, isForkFolded, scroll.scrollRef])
 
   const latestRetryTarget = useMemo(
     () => (tailTrimmed ? undefined : lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined)),
     [tailTrimmed, detailEntries, forkPartition.anchorEntryId],
   )
   const regenerateLatestTurn = useCallback(() => (latestRetryTarget ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()), [entryActions.regenerateTurn, latestRetryTarget])
-
-  const jumpToLatest = useCallback((): void => {
-    if (jumpingLatest) return
-    setJumpingLatest(true)
-    scroll.scrollToBottomAndFollow()
-    void loadConversationDetail(conversation.id, true, { silent: true, latest: true }).then(
-      () => setJumpingLatest(false),
-      (err: unknown) => {
-        setJumpingLatest(false)
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: t('conv.timeline.jumpToLatest') }), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
-      },
-    )
-  }, [conversation.id, jumpingLatest, loadConversationDetail, pushNotice, scroll.scrollToBottomAndFollow, t])
-
-  const readNewer = async (): Promise<void> => {
-    if (loadingNewer) return
-    setLoadingNewer(true)
-    try { await loadNewerEntries(conversation.id) } finally { setLoadingNewer(false) }
-  }
 
   const loading = !detailsReady
   const restoring = scroll.restoringEntryId !== undefined && detailsReady
@@ -253,14 +160,11 @@ export function ConversationTimeline({
 
   const renderItem = (item: TimelineItem): ReactNode => {
     const anchorId = timelineAnchorId(item)
-    const ids = item.kind === 'assistant' ? item.entryIds
-      : item.kind === 'plugin-card' && item.entries && item.entries.length > 1 ? item.entries.map(entry => entry.id) : undefined
-    const matches = (target: string) => ids?.length ? ids.some(id => String(id) === target) : anchorId === target
-    const highlighted = (highlightedEntry?.conversationId === conversation.id && matches(String(highlightedEntry.entryId))) ||
-      (scroll.localHighlightEntryId !== null && matches(scroll.localHighlightEntryId))
+    const ids = timelineEntryIds(item)
+    const highlighted = anchorId === scroll.highlightEntryId
     const wrapper = {
-      tabIndex: -1, ref: scroll.highlightScrollRef, 'data-entry-id': anchorId,
-      'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || (ids && ids.length > 1) ? ids?.join(',') : undefined,
+      tabIndex: -1, 'data-entry-id': anchorId,
+      'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || ids.length > 1 ? ids.join(',') : undefined,
       className: [item.kind === 'human' && 'timeline-human-wrap', highlighted && 'entry-highlighted',
         resolveContainmentClass(item, cvExclusions, containmentEnabled)].filter(Boolean).join(' '),
     }
@@ -280,7 +184,7 @@ export function ConversationTimeline({
           {renderRelated?.(item)}
       </div>
     )
-    const modelBoundary = modelBoundaries.get(item.key)
+    const modelBoundary = view.modelLabels.boundaries.get(item.key)
     return (
       <div
         key={item.key === view.initialLiveTurn ? 'initial-live' : item.key}
@@ -296,8 +200,7 @@ export function ConversationTimeline({
           activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
-          isTrailingTurn={item === view.trailing}
-          modelTagVisible={modelTagTurnKeys.has(item.key)}
+          modelTagVisible={view.modelLabels.tags.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           onInspectTool={scroll.pauseFollowingForInspection}
           onForkFromHere={entryActions.forkFromHere}
@@ -316,7 +219,7 @@ export function ConversationTimeline({
       <div ref={scroll.scrollRef} {...selection.containerProps} className="timeline-scroll" aria-busy={loading || restoring} data-restoring-position={restoring || undefined} tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
         {showTopLoadOlder || historyError || loading || showEmptyState || startersVisible ? (
           <div className="timeline-center-slot">
-            {showTopLoadOlder ? <Button variant="ghost" size="sm" pending={scroll.loadingOlder} className="timeline-load-older-btn" onClick={scroll.loadEarlierEntries}>{t(scroll.loadingOlder ? 'conv.timeline.loadingHistory' : 'conv.timeline.loadEarlier')}</Button> : null}
+            {showTopLoadOlder ? <Button variant="ghost" size="sm" pending={scroll.loading === 'older'} className="timeline-load-older-btn" onClick={() => scroll.pageHistory('older')}>{t(scroll.loading === 'older' ? 'conv.timeline.loadingHistory' : 'conv.timeline.loadEarlier')}</Button> : null}
             {historyError ? <p className="callout callout-error" role="alert">{historyError}</p> : null}
             {loading ? <LoadingState label={t('conv.timeline.loadingConversation')} iconSize={14} className="timeline-loading-state" /> : null}
             {showEmptyState ? <div className="timeline-empty-state"><HelmxIcon name="message-square" size={22} /><span>{t('conv.timeline.empty')}</span></div> : null}
@@ -329,7 +232,7 @@ export function ConversationTimeline({
               {hasForkBoundary ? (
                 <>
                   {!isForkFolded ? forkPartition.inheritedItems.map(renderItem) : null}
-                  <ForkContextBoundary boundaryRef={forkBoundaryRef} inheritedCount={forkPartition.inheritedItems.length} hasOlderHistory={hasOlderCursor} collapsible={canCollapseFork} collapsed={isForkFolded} onToggle={handleToggleForkContext} />
+                  <ForkContextBoundary boundaryRef={scroll.forkBoundaryRef} inheritedCount={forkPartition.inheritedItems.length} hasOlderHistory={hasOlderCursor} collapsible={canCollapseFork} collapsed={isForkFolded} onToggle={scroll.toggleForkContext} />
                   {forkPartition.branchItems.map(renderItem)}
                 </>
               ) : items.map(renderItem)}
@@ -341,8 +244,8 @@ export function ConversationTimeline({
                     <HelmxIcon name="arrow-down" size={11} />
                     <span>{t('conv.timeline.newerNotLoaded')}</span>
                   </span>
-                  <Button variant="inline" size="xs" pending={loadingNewer} onClick={() => void readNewer()}>{t('conv.timeline.loadNewer')}</Button>
-                  <Button variant="inline" size="xs" pending={jumpingLatest} onClick={jumpToLatest}>{t('conv.timeline.jumpToLatest')}</Button>
+                  <Button variant="inline" size="xs" pending={scroll.loading === 'newer'} onClick={() => scroll.pageHistory('newer')}>{t('conv.timeline.loadNewer')}</Button>
+                  <Button variant="inline" size="xs" pending={scroll.loading === 'latest'} onClick={scroll.followLatest}>{t('conv.timeline.jumpToLatest')}</Button>
                 </div>
               ) : null}
               {activeFailureSegment === undefined ? errorNotice : null}
@@ -350,7 +253,7 @@ export function ConversationTimeline({
             </div>
           </TimelineDetailGroup>
         </TimelineToolCallsContext.Provider>
-        <div ref={scroll.bottomRef} className="timeline-scroll-anchor" />
+        <div className="timeline-scroll-anchor" />
       </div>
       {readingActive && <ConversationSelectionBar conversationId={conversation.id} text={selection.text}
         entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
@@ -362,7 +265,7 @@ export function ConversationTimeline({
           className={`timeline-scroll-bottom-btn${scroll.hasUnreadScrollUpdates ? ' has-unread' : ''}${hasScrollActivity ? ' timeline-scroll-bottom-btn--pill' : ''}`}
           aria-label={t(tailTrimmed ? 'conv.timeline.jumpToLatest' : 'conv.timeline.backToBottom')}
           title={t(tailTrimmed ? 'conv.timeline.jumpToLatest' : 'conv.timeline.backToBottom')}
-          onClick={tailTrimmed ? jumpToLatest : scroll.scrollToBottomAndFollow}
+          onClick={scroll.followLatest}
         >
           {hasScrollActivity ? <span className="timeline-scroll-bottom-dot" aria-hidden="true" /> : null}
           <HelmxIcon name="arrow-down" size={hasScrollActivity ? 14 : 16} />

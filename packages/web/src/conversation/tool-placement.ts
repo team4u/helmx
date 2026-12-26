@@ -1,13 +1,14 @@
-import { MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
+import { isPlainObject, MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
 import { isSensitiveToolInputKey, redactDisplayText } from './credential-patterns.js'
-import { actionToolInput, isPlainRecord, type ToolTrace } from './timeline-model.js'
+import { actionToolInput } from './timeline-plugins.js'
+import type { ToolTrace } from './timeline-model.js'
 
 export function toolRowView(tool: ToolTrace) {
   return tool.toolView?.spec.client ? tool.toolView : undefined
 }
 
 function own(source: unknown, key: string | undefined): unknown {
-  if (!key || isSensitiveToolInputKey(key) || !isPlainRecord(source) || !Object.hasOwn(source, key)) return
+  if (!key || isSensitiveToolInputKey(key) || !isPlainObject(source) || !Object.hasOwn(source, key)) return
   return source[key]
 }
 
@@ -45,13 +46,28 @@ export function toolLineFields(tool: ToolTrace) {
   return { summary, badge, outcome: outcome(tool) }
 }
 
+export const isToolFailed = (tool: ToolTrace): boolean => tool.isError || tool.status === 'error'
+
 /** Unsettled answer cards remain inspectable in the process with their own row client. */
 export function toolPlacement(tool: ToolTrace) {
   if (tool.toolName === 'ask_user' || outcome(tool)) return 'decision'
   const placement = tool.toolView?.spec.placement
-  if (!placement || placement === 'step' || placement === 'log') return 'step'
+  if (placement === 'log') return isToolFailed(tool) ? 'step' : 'log'
+  if (!placement || placement === 'step') return 'step'
   if (placement === 'record') return placement
   return tool.status === 'done' && !tool.isError ? placement : 'process'
 }
 
 export type ToolPlacement = ReturnType<typeof toolPlacement>
+
+export function isStepPlacement(placement: ToolPlacement): placement is 'step' | 'log' {
+  return placement === 'step' || placement === 'log'
+}
+
+export function isAnswerPlacement(placement: ToolPlacement) {
+  return placement === 'answer' || placement === 'after-answer'
+}
+
+export function replacesToolRow(placement: ToolPlacement, tool: ToolTrace) {
+  return isAnswerPlacement(placement) || placement === 'process' || tool.toolView?.spec.replaceRow === true
+}

@@ -2,7 +2,7 @@ import { createTemplateSession, MODEL_THINKING_LEVELS, type PublicArtifactMetada
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
-import { extractUserMessageText, type EditRequestTarget } from './timeline-model.js'
+import { extractUserMessageText, type EditRequestTarget } from './timeline-input.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
 

@@ -4,27 +4,22 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { MarkdownView } from './MarkdownView.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
-import { hasToolTiming } from './conversation-activity-model.js'
-import type { AssistantSegment, FoldableStep } from './timeline-model.js'
-import { toolLinePresentation } from './tool-execution-model.js'
+import { hasToolTiming, toolLinePresentation } from './tool-line.js'
+import { resolveTurnDetail, type AssistantTurnPresentation, type TurnBlock } from './turn-presentation.js'
 
-function stepKey(step: FoldableStep): string {
-  return step.kind === 'thinking' ? step.thinking.key : step.tool.key
-}
-
-export function TurnDetails({ steps, blocks, conversationId, renderNote, children }: {
-  steps: readonly FoldableStep[]
-  blocks?: readonly AssistantSegment[]
+export function TurnDetails({ presentation, conversationId, renderNote, children }: {
+  presentation: AssistantTurnPresentation
   conversationId: number
-  renderNote?: (note: Extract<AssistantSegment, { kind: 'text' }>) => ReactNode
+  renderNote: (note: Extract<TurnBlock, { kind: 'text' }>) => ReactNode
   children: (open: OpenTimelineDetail) => ReactNode
 }) {
   const { t, locale } = useWebLocale()
   return <TimelineDetailGroup.Source resolve={(key, close, navigate) => {
-    const index = steps.findIndex(step => stepKey(step) === key)
-    const record = steps[index] ?? blocks?.find(block => (block.kind === 'tool' ? block.tool.key : block.key) === key)
-    if (record?.kind === 'text' && renderNote) return { title: t('conv.exec.note'), children: renderNote(record) }
-    if (record?.kind !== 'thinking' && record?.kind !== 'tool') return
+    const detail = resolveTurnDetail(presentation, key)
+    if (!detail) return
+    const { record, index, steps } = detail
+    if (record.kind === 'text') return { title: t('conv.exec.note'), children: renderNote(record) }
+    if (record.kind === 'failure') return
     const line = record.kind === 'tool' ? toolLinePresentation(record.tool, locale) : undefined
     const running = record.kind === 'thinking' ? record.thinking.active === true : record.tool.status === 'running'
     const failed = line?.error === true
@@ -34,10 +29,10 @@ export function TurnDetails({ steps, blocks, conversationId, renderNote, childre
       title: line?.title ?? t(running ? 'status.thinking' : 'conv.thinking.label'),
       icon: icon && <HelmxIcon name={icon} size={14} className={failed ? 'trace-detail-icon-err' : running ? 'spin-slow' : undefined} aria-hidden="true" />,
       meta: failed || elapsed ? <span className="trace-detail-meta tabular-nums">{failed && <span className="helmx-sr-only">{t('status.failed')}</span>}{elapsed}</span> : undefined,
-      navigation: index >= 0 && steps.length > 1 ? {
+      navigation: steps && steps.length > 1 ? {
         index, count: steps.length,
         previousLabel: t('conv.exec.prevStep'), nextLabel: t('conv.exec.nextStep'),
-        onChange: next => navigate(stepKey(steps[next]!)),
+        onChange: next => navigate(steps[next]!.key),
       } : undefined,
       children: record.kind === 'thinking'
         ? <ThinkingBody key={key} text={record.thinking.text} conversationId={conversationId} active={running} />

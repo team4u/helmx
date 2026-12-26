@@ -72,7 +72,7 @@ import { isConversationTailTrimmed } from './entry-window-model.js'
 import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from './plugin-command-exec.js'
 import { presetOfTemplate } from './prompt-templates-model.js'
 import { withdrawForEdit } from './timeline-actions.js'
-import type { EditRequestTarget } from './timeline-model.js'
+import type { EditRequestTarget } from './timeline-input.js'
 
 export interface UploadFileTask {
   readonly independent?: true

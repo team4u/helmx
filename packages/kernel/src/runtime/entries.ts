@@ -159,18 +159,25 @@ export function observeLiveTools(
   if (!live?.tools?.length && !live?.nestedTools?.length) return live
   const now = observedAt ?? Date.now()
   const sameRound = previous?.run?.taskId === live.run?.taskId && previous?.run?.turns === live.run?.turns
-  // pi commits model-issued arguments with the assistant reply.
-  const inputs = new Map<string, { name: string; arguments?: unknown }>()
+  // The same model-issued ID can occur more than once. Consume native arguments in call
+  // order, then use pi's execution identity when a later frame contains only part of the round.
+  type Call = Pick<LiveToolShape, 'name' | 'arguments' | 'taskId'>
+  const inputs = new Map<string, Call[]>()
+  const remember = (id: string, call: Call) => {
+    const calls = inputs.get(id)
+    if (calls) calls.push(call)
+    else inputs.set(id, [call])
+  }
   if (assistant !== undefined) {
     for (const message of assistant.model ?? []) {
       if (!isPlainObject(message) || !Array.isArray(message['content'])) continue
       for (const block of message['content']) {
         if (!isPlainObject(block) || block['type'] !== 'toolCall' || typeof block['id'] !== 'string' || typeof block['name'] !== 'string') continue
-        inputs.set(block['id'], { name: block['name'], arguments: block['arguments'] })
+        remember(block.id, { name: block.name, arguments: block.arguments })
       }
     }
   } else if (sameRound) {
-    for (const slot of previous?.tools ?? []) inputs.set(slot.callId, slot)
+    for (const slot of previous?.tools ?? []) remember(slot.callId, slot)
   }
   // pi task IDs distinguish parallel and nested executions even if the model reuses a call ID.
   const running = new Map<number, LiveToolShape>()
@@ -188,9 +195,11 @@ export function observeLiveTools(
     return { ...slot, startedAt: continuous ? prior.startedAt ?? now : now }
   }
   const tools = live.tools?.map((slot) => {
-    const input = inputs.get(slot.callId)
-    return observe(slot.arguments === undefined && input?.name === slot.name && input.arguments !== undefined
-      ? { ...slot, arguments: input.arguments } : slot)
+    const calls = inputs.get(slot.callId)
+    const index = calls?.findIndex(call => call.name === slot.name &&
+      (call.taskId === undefined || slot.taskId === undefined || call.taskId === slot.taskId)) ?? -1
+    const input = calls && index >= 0 ? calls.splice(index, 1)[0]?.arguments : undefined
+    return observe(slot.arguments === undefined && input !== undefined ? { ...slot, arguments: input } : slot)
   })
   return { ...live, tools, nestedTools: live.nestedTools?.map(observe) }
 }

@@ -6,8 +6,8 @@ import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/s
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { activityExcerpt, hasToolTiming, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
-import { toolLinePresentation } from './tool-execution-model.js'
+import { activityExcerpt, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
+import { hasToolTiming, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
 export function ConversationActivityLine({ conversationId, status, className, maxLines }: ConversationActivityLineProps) {

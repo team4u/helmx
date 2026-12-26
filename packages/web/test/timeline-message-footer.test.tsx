@@ -14,7 +14,7 @@ import { deferred, makeAsk, makeConversation, makeTestStore, makeUserEntry } fro
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { timelineTree: tree } = await import('./helpers/timeline-tree.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
-const { selectModelTagTurnKeys } = await import('../src/conversation/timeline-message-meta.js')
+const { timelineModelLabels } = await import('../src/conversation/timeline-message-meta.js')
 const { buildTimelineItems } = await import('../src/conversation/timeline-model.js')
 
 afterEach(() => { vi.useRealTimers() })
@@ -53,7 +53,7 @@ const touchPress = async (target: Element) => { pressTimers(); await armLongPres
 const advanceLongPress = async () => { await advance(600); vi.useRealTimers(); await flushMicrotasks() }
 const expectMenuSoon = async () => { await findByRole(document.body, 'menu'); await flushMicrotasks() }
 
-test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
+test('timelineModelLabels：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
   const entries = [
     humanAt(1, 'q', T0), { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧格式' }] }] },
     humanAt(3, 'q', T0 + 1), aiEntry(4, 'A', { at: T0, model: 'm-a' }), aiEntry(5, 'B', { at: T0 + 1, model: 'm-a' }),
@@ -62,7 +62,7 @@ test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计�
   const items = buildTimelineItems(entries)
   const turns = items.filter((i) => i.kind === 'assistant')
   // 未知模型轮（旧格式）不占「已见过已知模型」的名额：A 仍算首个，分隔线后 C 重新计数。
-  assert.deepEqual([turns.length, turns[0]!.model, [...selectModelTagTurnKeys(items)]], [3, undefined, [turns[1]!.key, turns[2]!.key]])
+  assert.deepEqual([turns.length, turns[0]!.model, [...timelineModelLabels(items).tags]], [3, undefined, [turns[1]!.key, turns[2]!.key]])
 })
 
 test('已发送消息直接复制、分叉、编辑并重发，快捷菜单顺序一致并显示发送时间', async () => {

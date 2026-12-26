@@ -9,7 +9,7 @@ ensureHappyDom()
 
 const React = (await import('react')).default
 const { renderToString } = await import('react-dom/server')
-const { isAssistantTurnBusy } = await import('../src/conversation/timeline-model.js')
+const { presentAssistantTurn } = await import('../src/conversation/turn-presentation.js')
 type AssistantTurn = import('../src/conversation/timeline-model.js').AssistantTurn
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { timelineTree } = await import('./helpers/timeline-tree.js')
@@ -48,32 +48,32 @@ async function openProcess(host: HTMLElement) {
   }
 }
 
-test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active thinking、已结算派工', () => {
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', response: { state: 'streaming' }, key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
+test('回合忙碌状态：live、最新 working/blocked、running 工具、active thinking、已结算派工', () => {
+  assert.equal(presentAssistantTurn(makeTurn([{ kind: 'text', response: { state: 'streaming' }, key: 'txt:1', text: '输出…' }], { live: true })).busy, true)
   const textTurn = makeTurn([{ kind: 'text', response: { state: 'settled' }, key: 'txt:1', text: '已有输出' }])
-  assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
-  assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'blocked' }, { isLatestTurn: true }), true)
-  assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
+  assert.equal(presentAssistantTurn(textTurn, { working: true }).busy, true)
+  assert.equal(presentAssistantTurn(textTurn, { blocked: true }).busy, true)
+  assert.equal(presentAssistantTurn(textTurn, { working: false }).busy, false)
 
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'tool', key: 't:1', tool: { key: 't:1', toolName: 'bash', status: 'running', isError: false } }]), { id: 1, status: 'idle' }), true)
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'thinking', key: 'th:1', thinking: { key: 'th:1', text: '思考中', active: true } }], { key: 'turn:2', entryIds: [2] }), { id: 1, status: 'idle' }), true)
+  assert.equal(presentAssistantTurn(makeTurn([{ kind: 'tool', key: 't:1', tool: { key: 't:1', toolName: 'bash', status: 'running', isError: false } }])).busy, true)
+  assert.equal(presentAssistantTurn(makeTurn([{ kind: 'thinking', key: 'th:1', thinking: { key: 'th:1', text: '思考中', active: true } }], { key: 'turn:2', entryIds: [2] })).busy, true)
 
   const bgTurn = makeTurn([{ kind: 'tool', key: 't:wf', tool: { key: 't:wf', toolName: 'background_job', callId: 'call_bg_1', status: 'done', isError: false } }])
-  assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
+  assert.equal(presentAssistantTurn(bgTurn, { working: true }).busy, true)
 
   const subTurn = makeTurn([{ kind: 'tool', key: 't:sub', tool: { key: 't:sub', toolName: 'subagent', callId: 'call_sub_1', status: 'done', isError: false } }])
-  assert.equal(isAssistantTurnBusy(subTurn, { id: 1, status: 'idle' }), false)
+  assert.equal(presentAssistantTurn(subTurn).busy, false)
   for (const status of ['running', 'unknown'] as const) {
     assert.ok(subTurn.segments[0]!.kind === 'tool')
     subTurn.segments[0]!.tool.status = status
-    assert.equal(isAssistantTurnBusy(subTurn, { id: 1, status: 'idle' }), true)
+    assert.equal(presentAssistantTurn(subTurn).busy, true)
   }
 
   const sgTurn = makeTurn([
     { kind: 'tool', key: 't', tool: { key: 't', callId: 'call', toolName: 'custom_tool', status: 'done', isError: false } },
     { kind: 'tool', key: 'no-id', tool: { key: 'no-id', toolName: 'custom_tool', status: 'done', isError: false } },
   ], { key: 'g' })
-  assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }), false)
+  assert.equal(presentAssistantTurn(sgTurn).busy, false)
 })
 
 test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只取最终回复且无选项菜单', async () => {

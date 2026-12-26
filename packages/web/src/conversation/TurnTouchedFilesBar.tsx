@@ -11,10 +11,9 @@ import { useActiveModal, useGroupedUi, usePlugins, useStoreActions } from '../li
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
-import { summarizeTurnTouchedFiles } from './tool-execution-model.js'
 import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
-import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from './turn-touched-files.js'
+import { computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import {
   diffFilePosition, isSafeArrowPagingTarget, touchedFileKey,
   type TouchedViewerState,

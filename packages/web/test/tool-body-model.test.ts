@@ -2,15 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
   asRecord, bashBodyData, formatToolJson, headLines, inputKvEntries, isSyntheticBashEmptyExitText,
-  prettyToolInput, readBodyData, summarizeStepGroup, tailLines, toolRowStats, writeBodyData,
+  prettyToolInput, readBodyData, tailLines, toolRowStats, writeBodyData,
 } from '../src/conversation/tool-body-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { FoldableStep, ThinkingTrace, ToolTrace } from '../src/conversation/timeline-model.js'
+import { summarizeProcess, type ProcessStep } from '../src/conversation/turn-presentation.js'
+import type { ThinkingTrace, ToolTrace } from '../src/conversation/timeline-model.js'
 
 const enT = createWebTranslator('en')
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', toolName: 'bash', status: 'done', isError: false, ...overrides })
-const thinkingStep = (key: string, thinking: Partial<ThinkingTrace> = {}): FoldableStep => ({ kind: 'thinking', thinking: { key, text: '思路', ...thinking } })
-const toolStep = (overrides: Partial<ToolTrace> = {}): FoldableStep => ({ kind: 'tool', tool: trace(overrides) })
+const thinkingStep = (key: string, thinking: Partial<ThinkingTrace> = {}): ProcessStep => ({ kind: 'thinking', key, thinking: { key, text: '思路', ...thinking } })
+const toolStep = (overrides: Partial<ToolTrace> = {}): ProcessStep => ({ kind: 'tool', key: overrides.key ?? 't', placement: 'step', tool: trace(overrides) })
 
 test('完整 JSON 缩进时保留数字原文、重复键和转义，片段与大文本保持原样', () => {
   const original = String.raw`{"id":12345678901234567890,"a":[{},"\n{,}",true],"id":2}`
@@ -84,7 +85,7 @@ test('行切片、键值归一、prettyToolInput 与 write/read/bash 数据提�
   assert.equal(bashBodyData(trace({ status: 'error', isError: true, input: { command: 'echo err >&2; exit 7' }, resultText: 'err\n', presentationMeta: { ok: false, exitCode: 7, timedOut: false } })).output, 'err\n')
 })
 
-test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件接管、耗时隔离与并行墙钟并集）', () => {
+test('toolRowStats 与 summarizeProcess 统计口径（应用/待执行/插件接管、耗时隔离与并行墙钟并集）', () => {
   const validEditMeta = {
     path: '/abs/x.ts', nodeId: 'local', replaced: true,
     diff: {
@@ -106,8 +107,8 @@ test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件
   assert.equal(toolRowStats(trace({ toolName: 'subagent', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } }), enT), undefined)
   assert.equal(toolRowStats(trace({ toolName: 'bash', input: { command: 'ls' } }), enT), undefined)
 
-  // summarizeStepGroup
-  assert.deepEqual(summarizeStepGroup([
+  // summarizeProcess
+  assert.deepEqual(summarizeProcess([
     thinkingStep('th1'),
     toolStep({ key: 't1', toolName: 'read', status: 'done', durationMs: 120 }),
     toolStep({ key: 't2', toolName: 'bash', status: 'done', isError: true, durationMs: 380 }),
@@ -116,7 +117,7 @@ test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件
     toolStep({ key: 't5', toolName: 'bash', status: 'running' }),
   ]), { stepCount: 6, thinkingCount: 1, toolCount: 5, errorCount: 3, runningCount: 1, toolDurationMs: 1000 })
 
-  const noValid = summarizeStepGroup([
+  const noValid = summarizeProcess([
     thinkingStep('th1'),
     toolStep({ key: 't1', durationMs: 0 }), toolStep({ key: 't2', durationMs: -50 }),
     toolStep({ key: 't3', durationMs: Number.NaN }), toolStep({ key: 't4', durationMs: Number.POSITIVE_INFINITY }),
@@ -124,10 +125,10 @@ test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件
   ])
   assert.deepEqual(noValid, { stepCount: 6, thinkingCount: 1, toolCount: 5, errorCount: 0, runningCount: 0 })
   assert.ok(!('toolDurationMs' in noValid) && !('modelDurationMs' in noValid))
-  assert.equal(summarizeStepGroup([toolStep({ durationMs: 0 }), toolStep({ durationMs: Number.NaN }), toolStep({ durationMs: 250 }), toolStep({ durationMs: 150 })]).toolDurationMs, 400)
-  assert.deepEqual(summarizeStepGroup([]), { stepCount: 0, thinkingCount: 0, toolCount: 0, errorCount: 0, runningCount: 0 })
+  assert.equal(summarizeProcess([toolStep({ durationMs: 0 }), toolStep({ durationMs: Number.NaN }), toolStep({ durationMs: 250 }), toolStep({ durationMs: 150 })]).toolDurationMs, 400)
+  assert.deepEqual(summarizeProcess([]), { stepCount: 0, thinkingCount: 0, toolCount: 0, errorCount: 0, runningCount: 0 })
 
-  const timing = (model: (number | undefined)[], tools: number[]) => summarizeStepGroup([
+  const timing = (model: (number | undefined)[], tools: number[]) => summarizeProcess([
     ...model.map((responseDurationMs, i) => thinkingStep(`th${i + 1}`, responseDurationMs === undefined ? {} : { responseDurationMs })),
     ...tools.map(durationMs => toolStep({ durationMs })),
   ])
@@ -148,6 +149,6 @@ test('toolRowStats 与 summarizeStepGroup 统计口径（应用/待执行/插件
     [[['m1', 50_000, 3_000], ['m2', undefined, 2_000]], { toolDurationMs: 5_000 }],
   ] as const) {
     const steps = tools.map(([key, endedAt, durationMs]) => toolStep({ key, durationMs, ...(endedAt === undefined ? {} : { endedAt }) }))
-    assert.deepEqual(summarizeStepGroup(steps), { stepCount: steps.length, thinkingCount: 0, toolCount: steps.length, errorCount: 0, runningCount: 0, ...expected })
+    assert.deepEqual(summarizeProcess(steps), { stepCount: steps.length, thinkingCount: 0, toolCount: steps.length, errorCount: 0, runningCount: 0, ...expected })
   }
 })

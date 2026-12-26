@@ -27,7 +27,7 @@ import type { OutlineScrollRequest } from '../src/conversation/ConversationTimel
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ConversationVisibilityContext } from '../src/conversation/conversation-visibility-context.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
-import { countNewTimelineMessages } from '../src/conversation/timeline-unread-model.js'
+import { newTimelineMessages } from '../src/conversation/timeline-unread-model.js'
 import { StandardCodeBlock } from '../src/conversation/StandardCodeBlock.js'
 import { extractTableMetrics } from '../src/conversation/table-export-model.js'
 import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.js'
@@ -116,7 +116,7 @@ describe('reading-experience', () => {
       assistantEntry(2, '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'),
     ])
     const nextItems = buildTimelineItems([humanEntry(1, '请先解释微内核与插件边界，再给出迁移方案。'), assistantEntry(2, '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'), humanEntry(3, '追问细节'), assistantEntry(4, '补充说明')])
-    assert.equal(countNewTimelineMessages(items, nextItems), 2)
+    assert.equal(newTimelineMessages(items, nextItems).length, 2)
 
     const mkLines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
     assert.deepEqual([
@@ -164,11 +164,11 @@ describe('reading-experience', () => {
     const [steer] = buildTimelineItems([newInput])
     assert.ok(settled.kind === 'assistant' && question && steer)
     const split = { ...settled, key: `turn:${steer.key}` }
-    assert.equal(countNewTimelineMessages(prevItems, [question, settled, steer, split], prevEntries, [...prevEntries, newInput]), 1)
-    assert.equal(countNewTimelineMessages(prevItems, [question, steer, split], prevEntries, [...prevEntries, newInput]), 1)
-    assert.equal(countNewTimelineMessages(prevItems, [...buildTimelineItems(older), question, steer, split], prevEntries, [...older, ...prevEntries, newInput]), 1)
+    assert.equal(newTimelineMessages(prevItems, [question, settled, steer, split], prevEntries, [...prevEntries, newInput]).length, 1)
+    assert.equal(newTimelineMessages(prevItems, [question, steer, split], prevEntries, [...prevEntries, newInput]).length, 1)
+    assert.equal(newTimelineMessages(prevItems, [...buildTimelineItems(older), question, steer, split], prevEntries, [...older, ...prevEntries, newInput]).length, 1)
     const unsaved = { ...settled, entryIds: [], live: true }
-    assert.equal(countNewTimelineMessages([question, unsaved], [question, unsaved, steer, { ...split, entryIds: [], live: true, turnKey: unsaved.key }]), 1)
+    assert.equal(newTimelineMessages([question, unsaved], [question, unsaved, steer, { ...split, entryIds: [], live: true, turnKey: unsaved.key }]).length, 1)
   })
 
   test('ConversationTimeline: unread pill / error fallback / card reveal', async () => {

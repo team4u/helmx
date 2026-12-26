@@ -1,6 +1,6 @@
 /** Pure external turn trace discovery and defensive document parsers (zero React/DOM deps). */
 import {
-  omitUndefined,
+  isJsonObject, isPlainObject, omitUndefined,
   MODEL_TIER_PREFIX,
   type ConversationEntry,
   type ExternalTurnSteeredInput,
@@ -10,34 +10,32 @@ import {
   type ModelTierCatalogEntry,
   type ModelTurnTraceSource,
 } from '@helmx/protocol/browser'
-import { isPlainRecord, isStringRecord } from './timeline-model.js'
+import { isSafePositiveInt, nonEmptyString, nonNegativeFinite, readPositiveTs } from './timeline-entries.js'
 
 const EMPTY_TRACE_SOURCES: ReadonlyArray<ModelTurnTraceSource> = Object.freeze([])
-const nonEmptyTrimmed = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
-const positiveFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
-const nonNegativeFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+const nonEmptyTrimmed = (v: unknown) => nonEmptyString(v)?.trim()
 const nonNegativeSafeInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined)
 
 export function parseExternalTurnSteeredInput(raw: unknown): ExternalTurnSteeredInput | null {
-  if (!isStringRecord(raw)) return null
-  const entryId = positiveFinite(raw['entryId'])
+  if (!isJsonObject(raw)) return null
+  const entryId = raw['entryId']
   const afterContentIndex = nonNegativeSafeInt(raw['afterContentIndex'])
-  return entryId !== undefined && Number.isSafeInteger(entryId) && afterContentIndex !== undefined ? { entryId, afterContentIndex } : null
+  return isSafePositiveInt(entryId) && afterContentIndex !== undefined ? { entryId, afterContentIndex } : null
 }
 
 export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | null {
-  if (!isStringRecord(raw)) return null
+  if (!isJsonObject(raw)) return null
   const callId = nonEmptyTrimmed(raw['callId'])
   const toolName = nonEmptyTrimmed(raw['toolName'])
   const status = raw['status']
   if (callId === undefined || toolName === undefined || (status !== 'running' && status !== 'done' && status !== 'error')) return null
   const resultText = typeof raw['resultText'] === 'string' ? raw['resultText'] : undefined
   const isError = typeof raw['isError'] === 'boolean' ? raw['isError'] : undefined
-  const startedAt = positiveFinite(raw['startedAt'])
-  const endedAt = positiveFinite(raw['endedAt'])
+  const startedAt = readPositiveTs(raw['startedAt'])
+  const endedAt = readPositiveTs(raw['endedAt'])
   const durationMs = nonNegativeFinite(raw['durationMs'])
   const afterContentIndex = nonNegativeFinite(raw['afterContentIndex'])
-  const presentationMeta = isPlainRecord(raw['presentationMeta']) ? (raw['presentationMeta'] as Readonly<Record<string, unknown>>) : undefined
+  const presentationMeta = isPlainObject(raw['presentationMeta']) ? (raw['presentationMeta'] as Readonly<Record<string, unknown>>) : undefined
   return {
     callId,
     toolName,
@@ -48,7 +46,7 @@ export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | 
 }
 
 export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
-  if (!isStringRecord(raw)) return null
+  if (!isJsonObject(raw)) return null
   const turnId = nonEmptyTrimmed(raw['turnId'])
   if (turnId === undefined || !Array.isArray(raw['toolSteps'])) return null
   const toolSteps = raw['toolSteps'].map(parseExternalTurnToolStep).filter((s): s is ExternalTurnToolStep => s !== null)
@@ -57,7 +55,7 @@ export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
     : []
   const taskId = typeof raw['taskId'] === 'number' && Number.isFinite(raw['taskId']) ? raw['taskId'] : undefined
   const attempt = typeof raw['attempt'] === 'number' && Number.isFinite(raw['attempt']) ? raw['attempt'] : undefined
-  const assistantTimestamp = positiveFinite(raw['assistantTimestamp'])
+  const assistantTimestamp = readPositiveTs(raw['assistantTimestamp'])
   return {
     turnId,
     toolSteps,
@@ -67,12 +65,12 @@ export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
 }
 
 export function parseExternalTurnArchiveDoc(raw: unknown): ExternalTurnTrace[] {
-  if (!isStringRecord(raw) || !Array.isArray(raw['turns'])) return []
+  if (!isJsonObject(raw) || !Array.isArray(raw['turns'])) return []
   return raw['turns'].map(parseExternalTurnTrace).filter((t): t is ExternalTurnTrace => t !== null)
 }
 
 export function parseExternalTurnLiveDoc(raw: unknown): ExternalTurnTrace | null {
-  return isStringRecord(raw) && raw['activeTurn'] != null ? parseExternalTurnTrace(raw['activeTurn']) : null
+  return isJsonObject(raw) && raw['activeTurn'] != null ? parseExternalTurnTrace(raw['activeTurn']) : null
 }
 
 export interface ResolveConversationTurnTraceSourcesInput {
@@ -122,7 +120,7 @@ export function resolveConversationTurnTraceSources(input: ResolveConversationTu
   for (const entry of input.detailEntries) {
     if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) continue
     for (const msg of entry.model) {
-      if (!isStringRecord(msg)) continue
+      if (!isJsonObject(msg)) continue
       const provider = nonEmptyTrimmed(msg['provider'])
       if (provider === undefined) continue
       const model = nonEmptyTrimmed(msg['model'])

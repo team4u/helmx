@@ -1,10 +1,32 @@
 import { HelmxIcon } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { formatStopwatchMs } from '../lib/format.js'
+import { useSharedNowMs } from '@helmx/plugin-client'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
+import { conversationDurationNeedsLiveClock } from './conversation-duration-model.js'
+
+// Only clock readouts subscribe. A tick must not rerender the entire turn and its Markdown.
+function useTurnTiming(conversation?: ConversationSummary) {
+  const now = useSharedNowMs(!!conversation && conversationDurationNeedsLiveClock(conversation))
+  return conversation ? resolveConversationTiming(conversation, now) : undefined
+}
+
+export function TurnElapsed({ conversation }: { conversation: ConversationSummary }) {
+  const timing = useTurnTiming(conversation)
+  return formatStopwatchMs(timing?.currentRunMs)
+}
+
+export function TimedTurnIndicator({ status, conversation }: {
+  status: 'generating' | 'awaitingApproval'
+  conversation?: ConversationSummary
+}) {
+  const timing = useTurnTiming(conversation)
+  return <TurnLiveIndicator status={status} elapsedMs={status === 'awaitingApproval' ? timing?.waitingMs : timing?.currentRunMs} />
+}
 
 export function TurnLiveIndicator({ status, elapsedMs }: {
   status: 'generating' | 'awaitingApproval'
-  elapsedMs?: number | undefined
+  elapsedMs?: number
 }) {
   const { t } = useWebLocale()
   const awaitingApproval = status === 'awaitingApproval'

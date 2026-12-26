@@ -12,7 +12,7 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import { attachmentsOfEditTarget } from './composer-model.js'
 import { formatRecoverableDraftSummary, setRecoverableDraft, type RecoverableComposerDraft } from './conversation-stores.js'
 import { loadFullEditTarget } from './history-edit.js'
-import type { EditRequestTarget } from './timeline-model.js'
+import type { EditRequestTarget } from './timeline-input.js'
 
 export type TimelineEntryActions = ReturnType<typeof useTimelineEntryActions>
 

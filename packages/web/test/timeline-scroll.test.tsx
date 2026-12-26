@@ -5,8 +5,10 @@ import { act, createElement as e } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { useConversationDetail } from '../src/lib/store-context.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
+import { useTimelineView } from '../src/conversation/use-timeline-view.js'
 import { useTimelineScroll } from '../src/conversation/use-timeline-scroll.js'
-import { actClick, makeRect } from './helpers/dom-harness.js'
+import { withEntryWindow } from '../src/conversation/entry-window-model.js'
+import { actClick, makeRect, stubScrollIntoView } from './helpers/dom-harness.js'
 import { deferred, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -67,6 +69,104 @@ describe('timeline-scroll', () => {
     assert.equal(el.hasAttribute('data-following-bottom'), !interrupted)
   })
 
+  test('共享条目的插话分片只定位并高亮最终回答', async () => {
+    const calls = stubScrollIntoView()
+    const conv = makeConv(10)
+    const entries = [hEntry(1, '问题'), hEntry(2, '插话'), aEntry(3, '最后一段')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } },
+      highlightedEntry: { conversationId: 10, entryId: 3 } })
+    const chunk = (key: string, isFinalChunk: boolean) => ({ kind: 'assistant' as const, key, turnKey: 'turn:a', entryIds: [3], live: false, isFinalChunk,
+      segments: [{ kind: 'text' as const, key: 'text:0', response: { state: 'settled' as const }, text: isFinalChunk ? '最后一段' : '前段' }] })
+    const host = await mount(<HostStoreProviders value={store}>
+      <ConversationTimeline conversation={conv} detailEntries={entries} onRequestEdit={() => {}} timelineItems={[chunk('turn:a', false),
+        { kind: 'human', key: 'steer', entryId: 2, origin: 'human', text: '插话', fallback: false }, chunk('turn:b', true)]} />
+    </HostStoreProviders>)
+    assert.equal(calls.at(-1)?.dataset.entryId, 'turn:b')
+    assert.deepEqual([...host.querySelectorAll<HTMLElement>('.entry-highlighted')].map(row => row.dataset.entryId), ['turn:b'])
+  })
+
+  test('用户打断未加载的大纲跳转，后续同目标的新请求仍可定位', async () => {
+    const raf = installManualRaf()
+    const calls = stubScrollIntoView()
+    const entries = [hEntry(1, '问题')]
+    const request = { entryId: '2', headingIndex: 0, tick: 1 }
+    const scroll = await renderTimeline({ entries, outlineScrollRequest: request })
+    scroll.wheelTo(400)
+    const loaded = [...entries, aEntry(2, '# 目标')]
+    await rerenderTimeline({ entries: loaded, outlineScrollRequest: request })
+    raf.flush(8)
+    assert.equal(calls.length, 0)
+    assert.equal(scroll.top(), 400)
+    await rerenderTimeline({ entries: loaded, outlineScrollRequest: { ...request, tick: 2 } })
+    assert.deepEqual(calls.map(node => node.textContent), ['目标'])
+  })
+
+  test('定位继承上下文只展开一次，手动折回保留边界位置', async () => {
+    const raf = installManualRaf()
+    const calls = stubScrollIntoView()
+    const conv = makeConv(10, { ownedBy: 'helmx', forkedFrom: { conversationId: 1, entryId: 2 } })
+    const entries = [hEntry(1, '之前'), aEntry(2, '# 继承'), hEntry(3, '当前')]
+    const scroll = await renderTimeline({ conv, entries, outlineScrollRequest: { entryId: '2', headingIndex: 0, tick: 1 } })
+    assert.ok(calls.length === 1 && calls[0]!.textContent === '继承')
+    scroll.wheelTo(420)
+    const boundary = timeline.host.querySelector<HTMLElement>('.fork-context-boundary')!
+    boundary.getBoundingClientRect = () => makeRect({ top: (boundary.dataset.forkContextState === 'expanded' ? 500 : 200) - scroll.top() })
+    await actClick(boundary.querySelector('button.helmx-timeline-row-body'))
+    raf.flush(6)
+    assert.equal(boundary.dataset.forkContextState, 'collapsed')
+    assert.equal(scroll.top(), 120)
+    assert.equal(calls.length, 1)
+  })
+
+  test('切换会话后旧分页返回不清除当前会话的加载状态', async () => {
+    const first = makeConv(10), second = makeConv(11)
+    const entries = [hEntry(1, '问题')]
+    const detail = (conv: ConversationSummary) => ({ ...conv, entries, nextCursor: 'older' })
+    const store = makeTestStore({ conversations: [first, second], conversationDetails: { 10: detail(first), 11: detail(second) } })
+    const old = deferred<void>(), current = deferred<void>()
+    stubStoreActions(store, { loadEarlierEntries: id => id === 10 ? old.promise : current.promise })
+    const reader = (conv: ConversationSummary) => <ConversationTimeline conversation={conv} detailEntries={entries} onRequestEdit={() => {}} />
+    await withStoreRoot(store, reader(first), async ({ host, rerender }) => {
+      const button = () => host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!
+      const idleLabel = button().textContent
+      await actClick(button())
+      assert.notEqual(button().textContent, idleLabel)
+      await rerender(reader(second))
+      assert.equal(button().textContent, idleLabel)
+      await actClick(button())
+      await act(async () => old.resolve())
+      assert.notEqual(button().textContent, idleLabel)
+      await act(async () => current.resolve())
+      assert.equal(button().textContent, idleLabel)
+    })
+  })
+
+  test('补读到最新页不把已加载的历史计作新消息，继续阅读后才重新跟随', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10)
+    const entries = [hEntry(1, '历史'), aEntry(2, '答')]
+    const detail = withEntryWindow({ ...conv, entries }, { anchors: [], bytes: 10, newerTrimmed: true, overflow: false })
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: detail } })
+    stubStoreActions(store, { loadNewerEntries: async () => {
+      store.updateLive(s => ({ ...s, conversationDetails: { 10: { ...conv, entries: [...entries, hEntry(3, '新一页')] } } }))
+    } })
+    function Reader() {
+      const current = useConversationDetail(10)!
+      return <ConversationTimeline conversation={conv} detailEntries={current.entries} readingActive onRequestEdit={() => {}} />
+    }
+    const host = await mount(<HostStoreProviders value={store}><Reader /></HostStoreProviders>)
+    const scroll = setupClampedScroll(host.querySelector<HTMLElement>('.timeline-scroll')!)
+    exhaustInitial(raf)
+    scroll.wheelTo(480)
+    await actClick(host.querySelector('[data-timeline-newer-gap] button'))
+    assert.ok(!host.querySelector('[data-timeline-newer-gap]') && !host.querySelector('.has-unread'))
+    assert.equal(scroll.top(), 480)
+    act(() => { scroll.scroller.scrollTop = 1200 })
+    scroll.setHeight(2400)
+    innerRO().trigger()
+    assert.equal(scroll.top(), 1600)
+  })
+
   test('当前读者收到插话时保留位置，自己发送时恢复跟随', async () => {
     const raf = installManualRaf()
     const conv = makeConv(10, { status: 'working' })
@@ -115,10 +215,8 @@ describe('timeline-scroll', () => {
     store.uiState.set({ owner: 'host', key: 'reading-position', scopeKey: 'conv:10' }, { entryId: 2, offset: -16, savedAtEntryId: 2, chunk })
     let scroller: HTMLElement | null = null
     function CachedTimeline() {
-      const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
-        contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '1\n2', highlightedEntry: null,
-        fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
-      })
+      const view = useTimelineView([], conv, { tailTrimmed: true })
+      const scroll = useTimelineScroll({ conversation: conv, detailEntries: entries, view, detailsReady: true, readingActive: true })
       return e('div', { ref: (el: HTMLDivElement | null) => {
         scroll.scrollRef.current = el
         if (el && el !== scroller) {
@@ -143,15 +241,14 @@ describe('timeline-scroll', () => {
 
   test('过程从展开变为一行后重开仍停在建议卡片，后续布局变化只补偿卡片上方的位移', async () => {
     const raf = installManualRaf()
-    const store = makeTestStore()
+    const conversation = makeConv(10)
     const entries = [aEntry(2, 'answer'), aEntry(3, 'card')]
+    const store = makeTestStore({ conversations: [conversation], conversationDetails: { 10: { ...conversation, entries } } })
     let processHeight = 640, cardHeight = 600, width = 600
     let geometry: ReturnType<typeof setupClampedScroll>
     function ReadingTimeline() {
-      const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
-        contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '2', highlightedEntry: null,
-        fetchEarlierEntries: async () => {}, readingActive: true,
-      })
+      const view = useTimelineView([], conversation, { tailTrimmed: false })
+      const scroll = useTimelineScroll({ conversation, detailEntries: entries, view, detailsReady: true, readingActive: true })
       return <div ref={(el) => {
         scroll.scrollRef.current = el
         if (!el || geometry?.scroller === el) return

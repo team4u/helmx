@@ -1,14 +1,14 @@
 import { useCallback, useRef, useState, type TouchEvent, type UIEvent, type WheelEvent } from 'react'
 import { DISCLOSURE_SCROLLING_ATTR, useIsomorphicLayoutEffect } from '@helmx/ui'
-import type { FoldableStep } from './timeline-model.js'
+import type { ProcessRecord } from './turn-presentation.js'
 
 const BOTTOM_TOLERANCE = 8
 const distanceFromBottom = (element: HTMLElement) => element.scrollHeight - element.scrollTop - element.clientHeight
 
-export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
+export function useStepGroupScroll({ enabled, live, records, onInspect }: {
   enabled: boolean
   live: boolean
-  steps: readonly FoldableStep[]
+  records: readonly ProcessRecord[]
   onInspect: () => void
 }) {
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -16,7 +16,7 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
   const following = useRef(true)
   const lastTop = useRef(0)
   const touchY = useRef<number | undefined>(undefined)
-  const previousSteps = useRef(steps)
+  const previousRecords = useRef(records)
   const wasEnabled = useRef(false)
   const [showLatest, setShowLatest] = useState(false)
 
@@ -62,9 +62,9 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
   }
 
   useIsomorphicLayoutEffect(() => {
-    const previous = previousSteps.current
+    const previous = previousRecords.current
     const entering = enabled && !wasEnabled.current
-    previousSteps.current = steps
+    previousRecords.current = records
     wasEnabled.current = enabled
     const viewport = viewportRef.current
     if (!enabled || !viewport) return
@@ -74,15 +74,19 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
         viewport.scrollTop = lastTop.current
         lastTop.current = viewport.scrollTop
       }
-      const changed = previous.length !== steps.length || steps.some((step, index) => {
+      const changed = previous.length !== records.length || records.some((step, index) => {
         const old = previous[index]
-        return step.kind === 'thinking'
-          ? old?.kind !== 'thinking' || step.thinking.key !== old.thinking.key || step.thinking.text !== old.thinking.text
-          : old?.kind !== 'tool' || step.tool.key !== old.tool.key || step.tool.status !== old.tool.status || step.tool.resultText !== old.tool.resultText
+        if (!old || old.kind !== step.kind || old.key !== step.key) return true
+        switch (step.kind) {
+          case 'thinking': return old.kind !== 'thinking' || step.thinking.text !== old.thinking.text
+          case 'tool': return old.kind !== 'tool' || step.tool.status !== old.tool.status || step.tool.resultText !== old.tool.resultText
+          case 'text': return old.kind !== 'text' || step.text !== old.text
+          case 'failure': return old.kind !== 'failure' || step.attempts.length !== old.attempts.length
+        }
       })
       if (live && changed && distanceFromBottom(viewport) > BOTTOM_TOLERANCE) setShowLatest(true)
     }
-  }, [enabled, live, steps, scrollToEnd])
+  }, [enabled, live, records, scrollToEnd])
 
   useIsomorphicLayoutEffect(() => {
     const viewport = viewportRef.current
@@ -90,7 +94,7 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     if (!enabled || !viewport || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (live && following.current) scrollToEnd()
-      // Changes to prose, plugin rows and silence indicators can grow the list without a new tool event.
+      // Changes to prose and plugin rows can grow the list without a new tool event.
       setShowLatest(!following.current && distanceFromBottom(viewport) > BOTTOM_TOLERANCE)
     })
     observer.observe(viewport)

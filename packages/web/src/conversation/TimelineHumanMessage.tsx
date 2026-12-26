@@ -16,7 +16,8 @@ import { useOpenWorkspaceFile } from './preview-blob-hooks.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
-import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
+import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget } from './timeline-input.js'
+import type { HumanInputItem } from './timeline-model.js'
 
 function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
   const skills = useOptionalSkills()

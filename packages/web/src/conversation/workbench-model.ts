@@ -1,12 +1,13 @@
 /** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
-  DEFAULT_HELMX_LOCALE, isPlainObject, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
+  isJsonObject, DEFAULT_HELMX_LOCALE, isPlainObject, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
   type ArtifactKind, type PublicArtifactMetadata, type ConversationEntry, type ConversationSummary,
   type HelmxLocale, type PluginSummary, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
-import { filterRewoundEntries, isStringRecord, parseHelmxInputData } from './timeline-model.js'
+import { filterRewoundEntries } from './timeline-entries.js'
+import { parseHelmxInputData } from './timeline-input.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
@@ -40,11 +41,11 @@ const safeCount = (v: unknown): number | undefined => (typeof v === 'number' && 
 export function resolveWorkbenchPanelBadge(
   badge: WorkbenchPanelBadgeSpec | undefined, docValue: unknown, conversationId: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): { count: number; tone: WorkbenchBadgeTone; footerText?: string } {
-  if (badge === undefined || !isStringRecord(docValue)) return { count: 0, tone: 'neutral' }
+  if (badge === undefined || !isJsonObject(docValue)) return { count: 0, tone: 'neutral' }
   if (badge.byConversationField !== undefined && conversationId !== undefined) {
     const byConv = docValue[badge.byConversationField]
-    const entry = isStringRecord(byConv) ? byConv[String(conversationId)] : undefined
-    if (isStringRecord(entry)) {
+    const entry = isJsonObject(byConv) ? byConv[String(conversationId)] : undefined
+    if (isJsonObject(entry)) {
       const count = safeCount(entry['count'])
       if (count !== undefined) {
         const parsed = parseLocalizedText(entry['footerText'])
@@ -186,7 +187,7 @@ function collectArtifactIds(value: unknown, found: Set<string>, depth: number): 
     return
   }
   if (Array.isArray(value)) { for (const item of value) collectArtifactIds(item, found, depth + 1); return }
-  if (!isStringRecord(value)) return
+  if (!isJsonObject(value)) return
   for (const field of ARTIFACT_ID_KEY_FIELDS) {
     const raw = value[field]
     if (typeof raw === 'string' && raw.trim() !== '') found.add(raw.trim())

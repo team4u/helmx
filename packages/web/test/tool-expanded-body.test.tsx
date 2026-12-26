@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { act, createElement as e, memo, type ReactElement } from 'react'
 import type { ConversationEntry, ConversationLive, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
-import type { FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
+import type { StepFixture } from './helpers/timeline-fixture.js'
+import type { ToolTrace } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import {
   actClick,
@@ -32,7 +33,7 @@ const { StatusLight, TimelineRow, TimelineRowAction } = await import('@helmx/ui'
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
-const { TraceRow } = await import('../src/conversation/TimelineRows.js')
+const { TraceRowFixture: TraceRow } = await import('./helpers/timeline-fixture.js')
 const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
 const { AssistantFixture: AssistantTurnView } = await import('./helpers/timeline-fixture.js')
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
@@ -101,7 +102,7 @@ const store = makeTestStore({
 
 const bodyUi = (tool: Partial<ToolTrace>) => e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool: trace(tool), conversationId: 1 }))
 const rowUi = (tool: Partial<ToolTrace>) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool: trace(tool), conversationId: 1 }))
-const processUi = (steps: FoldableStep[], active = false) => e(HostStoreProviders, { value: store }, e(ProcessFixture, { steps, active, conversationId: 1 }))
+const processUi = (steps: StepFixture[], active = false) => e(HostStoreProviders, { value: store }, e(ProcessFixture, { steps, active, conversationId: 1 }))
 const findDetail = () => document.querySelector<HTMLElement>('.helmx-timeline-detail[role="dialog"]')
 const closeDetail = () => actClick(findDetail()?.querySelector('button[aria-label="Close"]'))
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't1', toolName: 'bash', status: 'done', isError: false, ...overrides })
@@ -563,7 +564,7 @@ test('先到的实时工具在历史补齐和结算后保留同一个详情，�
 })
 
 test('每次读取独立展示并可连续翻页，前插步骤和预览移出后选中同一个调用', async () => {
-  const read = (path: string): FoldableStep => ({ kind: 'tool', tool: trace({ key: path, toolName: 'read', input: { path }, resultText: `Contents of ${path}` }) })
+  const read = (path: string): StepFixture => ({ kind: 'tool', tool: trace({ key: path, toolName: 'read', input: { path }, resultText: `Contents of ${path}` }) })
   const steps = [read('a.ts'), read('b.ts')]
   await withMountedRoot(processUi(steps, true), async ({ host, rerender }) => {
     const preview = host.querySelectorAll('.conv-activity-feed button')
@@ -575,7 +576,7 @@ test('每次读取独立展示并可连续翻页，前插步骤和预览移出�
     expectText(dialog, /1\/2/, /Contents of a.ts/)
     await actKey(dialog, 'ArrowRight')
     expectText(dialog, /2\/2/, /Contents of b.ts/)
-    const more = Array.from({ length: 4 }, (_, i): FoldableStep => ({ kind: 'tool', tool: trace({ key: `later:${i}`, input: { command: `echo ${i}` } }) }))
+    const more = Array.from({ length: 4 }, (_, i): StepFixture => ({ kind: 'tool', tool: trace({ key: `later:${i}`, input: { command: `echo ${i}` } }) }))
     await rerender(processUi([read('before.ts'), ...steps, ...more], true))
     assert.ok(!preview[0]!.isConnected && findDetail() === dialog)
     expectText(dialog, /3\/7/, /Contents of b.ts/)
@@ -668,7 +669,7 @@ test('并行调用逆序完成时，动态行、展开记录和详情保持调�
 
 test('TurnProcess：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与同名工具逐条显示', async () => {
   // 1. Group never propagates failures upward: no red row, no failed-name summary, no "N failed" badge; only the failed child carries the left × and stays collapsed
-  const failSteps: FoldableStep[] = [
+  const failSteps: StepFixture[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: '先检查环境' } },
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'read', durationMs: 120, input: { path: '/a' } }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'bash', status: 'error', isError: true, durationMs: 1380, input: { command: 'pnpm test' }, resultText: 'exit 1' }) },
@@ -729,7 +730,7 @@ test('TurnProcess：失败折叠、tooltip 耗时拆分(i18n)、active 手动收
   }
 
   // 3. Active manual collapse sticky across new errors (failures never reopen or override the toggle) + settled total + single thinking delegation
-  const activeSteps: FoldableStep[] = [
+  const activeSteps: StepFixture[] = [
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'bash', status: 'error', isError: true, durationMs: 400 }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'running' }) },
   ]
@@ -745,7 +746,7 @@ test('TurnProcess：失败折叠、tooltip 耗时拆分(i18n)、active 手动收
     await rerender(processUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'error', isError: true, durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running' }) }], true))
     assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.conv-activity-count')?.textContent, btn.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', 'Calls · 3', false])
 
-    const settled: FoldableStep[] = [activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', durationMs: 100 }) }]
+    const settled: StepFixture[] = [activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', durationMs: 100 }) }]
     await rerender(processUi(settled))
     assert.deepEqual([...host.querySelectorAll('.conv-activity-feed .helmx-timeline-row-trailing')].map(el => el.textContent), ['400ms', '100ms'])
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
@@ -904,7 +905,7 @@ test('工具详情按需加载插件正文，连续切换、原始诊断和加�
     },
   }, 'detail-hash')
   const model = makeTestStore({ plugins: [makePlugin({ id: pluginId, clientHashes: { 'details.tsx': 'detail-hash' } })] })
-  const tool = (callId: string, exp: string): FoldableStep => ({ kind: 'tool', tool: trace({
+  const tool = (callId: string, exp: string): StepFixture => ({ kind: 'tool', tool: trace({
     key: callId, callId, toolName: 'demo_tool', status: 'error', isError: true,
     input: { nested: { password: 'private-text', data: callId } }, resultText: 'dispatch diagnostic',
     presentationMeta: { id: callId }, resultEntryId: 8, resultTruncation: { truncated: true }, artifactRef: 'art_1',

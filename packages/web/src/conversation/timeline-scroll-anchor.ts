@@ -10,6 +10,7 @@ export interface TimelineScrollAnchor {
   element: HTMLElement
   top: number
   bottom?: number
+  viewportTop: number
   entryId?: string
   turnTailId?: string
   answer?: { element: HTMLElement; position: AnswerPosition }
@@ -61,7 +62,7 @@ export function captureTimelineScrollAnchor(scroller: HTMLElement, mode: 'live' 
       if (offset + height > 0) { answer = candidate; break }
     }
   }
-  return { element: row, top, bottom, entryId, turnTailId, answer }
+  return { element: row, top, bottom, viewportTop: entry.viewportTop, entryId, turnTailId, answer }
 }
 
 export function resolveAnswerAnchor(row: HTMLElement, position: AnswerPosition, previous?: HTMLElement) {
@@ -92,6 +93,12 @@ export function readingOffset(viewportHeight: number, height: number, offset: nu
   return Math.min(viewportHeight - 1, Math.max(1 - height, adjusted))
 }
 
+// Both native scroll anchoring and the pane itself can move between measurements.
+export function alignViewportOffset(scroller: HTMLElement, edge: number, offset: number, tolerance = 1) {
+  const delta = edge - scroller.getBoundingClientRect().top - offset
+  if (Math.abs(delta) > tolerance) scroller.scrollTop += delta
+}
+
 export function restoreReflowAnchor(scroller: HTMLElement, anchor: ReturnType<typeof captureReflowAnchor>, widthChanged = true) {
   if (!anchor || !scroller.contains(anchor.element)) return
   // Height-only changes may be streaming appends. Never scale progress or undo a scroll in flight.
@@ -99,8 +106,7 @@ export function restoreReflowAnchor(scroller: HTMLElement, anchor: ReturnType<ty
   const rect = anchor.element.getBoundingClientRect()
   if (rect.height <= 0) return
   const offset = widthChanged ? readingOffset(scroller.clientHeight, rect.height, anchor.offset, anchor.height) : anchor.offset
-  const delta = rect.top - scroller.getBoundingClientRect().top - offset
-  if (Math.abs(delta) > 1) scroller.scrollTop += delta
+  alignViewportOffset(scroller, rect.top, offset)
 }
 
 export function restoreTimelineScrollAnchor(scroller: HTMLElement, anchor: TimelineScrollAnchor | undefined): void {
@@ -115,11 +121,7 @@ export function restoreTimelineScrollAnchor(scroller: HTMLElement, anchor: Timel
   if (anchor.answer && target.dataset.entryId === anchor.entryId) {
     const { position, element } = anchor.answer
     const answer = resolveAnswerAnchor(target, position, element)
-    if (answer) {
-      const delta = answer.rect.top - scroller.getBoundingClientRect().top - position.offset
-      if (Math.abs(delta) > 1) scroller.scrollTop += delta
-      return
-    }
+    if (answer) return alignViewportOffset(scroller, answer.rect.top, position.offset)
   }
   const rect = target.getBoundingClientRect()
   // Anchor by `bottom` only when remounted or head-prepended into the same turn (not SSE tail append).
@@ -128,6 +130,6 @@ export function restoreTimelineScrollAnchor(scroller: HTMLElement, anchor: Timel
     anchor.bottom !== undefined &&
     target.dataset.turnTailId === anchor.turnTailId &&
     (!wasConnected || (anchor.entryId !== undefined && target.dataset.entryId !== anchor.entryId))
-  const delta = headPrepended && anchor.bottom !== undefined ? rect.bottom - anchor.bottom : rect.top - anchor.top
-  if (Math.abs(delta) > 1) scroller.scrollTop += delta
+  if (headPrepended && anchor.bottom !== undefined) alignViewportOffset(scroller, rect.bottom, anchor.bottom - anchor.viewportTop)
+  else alignViewportOffset(scroller, rect.top, anchor.top - anchor.viewportTop)
 }

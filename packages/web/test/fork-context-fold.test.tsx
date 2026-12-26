@@ -7,7 +7,8 @@ import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import {
   canCollapseForkContext, defaultForkContextCollapsed, isEntryInInheritedForkContext, partitionForkTimelineItems,
 } from '../src/conversation/fork-context-model.js'
-import { lastEditableHumanInput, type TimelineItem } from '../src/conversation/timeline-model.js'
+import { lastEditableHumanInput } from '../src/conversation/timeline-input.js'
+import type { TimelineItem } from '../src/conversation/timeline-model.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { actClick, withMountedRoot } from './helpers/dom-harness.js'

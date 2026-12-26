@@ -24,13 +24,8 @@ import {
 } from './helpers/fixtures.js'
 import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
 import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/conversation-stores.js'
-import {
-  lastEditableHumanInput,
-  shouldClampSettledHumanText,
-  type AssistantTurn,
-  type EditRequestTarget,
-  type HumanInputItem,
-} from '../src/conversation/timeline-model.js'
+import { lastEditableHumanInput, shouldClampSettledHumanText, type EditRequestTarget } from '../src/conversation/timeline-input.js'
+import type { AssistantTurn, HumanInputItem } from '../src/conversation/timeline-model.js'
 
 const { mountStoreRoot } = await import('./helpers/host-store.js')
 const { conversationsApi } = await import('../src/lib/api.js')

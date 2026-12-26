@@ -1,7 +1,8 @@
 /** Pure turn-level touched-file aggregator (plain .ts, zero React/DOM deps). */
 import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { turnTools, type AssistantTurn } from './timeline-model.js'
+import { turnTools } from './timeline-tools.js'
+import type { AssistantTurn, ToolTrace } from './timeline-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
 import { isOutsideCwdPath, resolveWorkspaceFileRef, type WorkspaceConversationNode } from './workspace-file-url.js'
 
@@ -102,4 +103,34 @@ export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTo
   return Array.from(byKey.values(), file => ({
     ...file, displayPath: formatCompactFilePath(file.path), outsideCwd: isOutsideCwdPath(file.path), edits: file.edits,
   }))
+}
+
+export function appliedDiffTotals(tools: readonly ToolTrace[]) {
+  let totals: { diffAddedLines: number; diffRemovedLines: number } | undefined
+  for (const tool of tools) {
+    if (tool.toolName !== 'edit' || tool.status !== 'done' || tool.isError) continue
+    const checked = checkEditToolResult(tool.presentationMeta)
+    if (!checked.ok || !checked.value.replaced) continue
+    totals ??= { diffAddedLines: 0, diffRemovedLines: 0 }
+    totals.diffAddedLines += checked.value.diff.addedLines
+    totals.diffRemovedLines += checked.value.diff.removedLines
+  }
+  return totals
+}
+
+export interface TurnTouchedFilesAggregate {
+  readonly fileCount: number
+  readonly editCount: number
+  readonly writeCount: number
+  readonly totalAddedLines: number
+  readonly totalRemovedLines: number
+  readonly hasDiffStats: boolean
+}
+export function summarizeTurnTouchedFiles(files: ReadonlyArray<TurnTouchedFile>): TurnTouchedFilesAggregate {
+  let editCount = 0, writeCount = 0, totalAddedLines = 0, totalRemovedLines = 0, hasDiffStats = false
+  for (const f of files) {
+    if (f.kind === 'edit') editCount++; else writeCount++
+    if (f.addedLines !== undefined || f.removedLines !== undefined) { hasDiffStats = true; totalAddedLines += f.addedLines ?? 0; totalRemovedLines += f.removedLines ?? 0 }
+  }
+  return { fileCount: files.length, editCount, writeCount, totalAddedLines, totalRemovedLines, hasDiffStats }
 }
