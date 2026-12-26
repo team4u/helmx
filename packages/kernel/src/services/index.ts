@@ -1,5 +1,5 @@
 /**
- * @helmx/kernel service layer unified exports: durable storage helpers, secrets, skill kits,
+ * @helmx/kernel service layer unified exports: durable storage helpers, secrets,
  * and conversation artifacts. The `config.json` file mechanism (lock, atomic write,
  * write generations) lives in `@helmx/env-io` (`JsonConfigFile`) and reaches kernel consumers
  * through the `ConfigStorePort` / `ModelDefaultsStore` ports. Platform-owned catalogs (profiles,

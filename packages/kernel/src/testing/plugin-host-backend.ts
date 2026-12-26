@@ -2,7 +2,7 @@
  * Baseline test fixture for `PluginHostBackend`: `isClosing` -> false, `redact` -> identity,
  * `resolveTurnRequest` -> undefined, `skills.ensureSkill` records calls, all other wired ports
  * throw explicit `501 unsupported`. Unwired optional ports (`nodeIpc`, `openTunnel`, `openPipeProcess`,
- * `kitSync`) remain `undefined`.
+ * `assetSources`) remain `undefined`.
  */
 import { HelmxError, type PluginSkillAsset, type TargetPathRef } from '@helmx/protocol'
 import type { PluginHostBackend } from '../plugins/index.js'

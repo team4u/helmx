@@ -11,6 +11,7 @@ import {
   type JsonSchema,
   type MaybePromise,
   type PluginActionContext,
+  type PluginActionSpec,
   type PluginActionVisibility,
   type PluginManifestTool,
   type PluginRouteContext,
@@ -35,9 +36,7 @@ import {
   ActionRegistry,
   PluginEntryRegistry,
   type ActionCallerIdentity,
-  type ActionDelegate,
   type ActionEntry,
-  type RegistrableActionSpec,
 } from './capability-registry/action-registry.js';
 
 export { PROVIDER_SAFE_TOOL_NAME } from './action-validation.js';
@@ -45,9 +44,7 @@ export {
   actionToolAlias,
   parseQualifiedActionId,
   type ActionCallerIdentity,
-  type ActionDelegate,
   type ActionInvocationSurface,
-  type RegistrableActionSpec,
 } from './capability-registry/action-registry.js';
 
 export interface CapabilityDescriptor extends PluginManifestTool {
@@ -229,8 +226,8 @@ export class CapabilityRegistry {
   private readonly routes = new RouteRegistry();
   private cachedUnscopedTools?: { activeKey: string; list: CapabilityDescriptor[] };
 
-  registerAction<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>, delegate?: ActionDelegate): void {
-    this.actions.register(pluginId, spec, this.tools.entriesOf(pluginId), delegate);
+  registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
+    this.actions.register(pluginId, spec, this.tools.entriesOf(pluginId));
     this.cachedUnscopedTools = undefined;
   }
   registerTool<TIn>(pluginId: string, spec: PluginToolSpec<TIn>): void {
@@ -297,21 +294,11 @@ export class CapabilityRegistry {
     const label = toolName === undefined ? `Action ${pluginId}.${actionId}` : `Tool ${toolName}`;
     assertScopeAllows(pluginId, label, entry.manifest.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, toolName ?? actionId, entry.manifest.inputSchema, input);
-    if (entry.delegate !== undefined) {
-      options.assertActive(entry.delegate.pluginId);
-      if (this.actions.get(entry.delegate.pluginId, entry.delegate.actionId) === undefined) {
-        throw new HelmxError('unknown_action', `Plugin ${entry.delegate.pluginId} action ${entry.delegate.actionId} (delegate of ${pluginId}.${actionId}) is not declared`, 404, {
-          pluginId: entry.delegate.pluginId, actionId: entry.delegate.actionId,
-        });
-      }
-    }
     const flags = actionFlags(entry.manifest);
     // Read-only gate: a `query` intent may only reach actions the declaring side marked `readOnly: true`.
-    // Delegating entries carry catalog-only metadata and never run a handler, so only the *final* executed action
-    // (re-entered below through `invokeAction` with the same `intent`) is judged — never both.
     // Checked after visibility/scope/input so a forbidden caller never learns readOnly-ness of an action it cannot call;
     // checked before the conversation guard so the refusal is explicit and never masked by Plan Mode semantics.
-    if (caller.intent === 'query' && entry.delegate === undefined && !flags.readOnly) {
+    if (caller.intent === 'query' && !flags.readOnly) {
       throw new HelmxError(
         'action_not_read_only',
         `Action ${pluginId}.${actionId} is not declared readOnly: true and cannot be invoked with intent 'query'`,
@@ -337,26 +324,12 @@ export class CapabilityRegistry {
 
   private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution): Promise<unknown> {
     const { pluginId, id: actionId } = entry.manifest;
-    if (entry.delegate !== undefined) {
-      // Keep the caller's `intent` across the delegate hop so the *final* executed action is re-checked as readOnly;
-      // surface/callerPluginId are re-stamped as the delegating plugin (existing behaviour).
-      return this.invokeAction(entry.delegate.pluginId, entry.delegate.actionId, input, context, {
-        ...options,
-        caller: {
-          surface: 'delegate', callerPluginId: pluginId,
-          ...pickDefinedFields(caller, 'callerPrincipal', 'intent'),
-        },
-      });
-    }
-    if (entry.handler === undefined) {
-      throw new HelmxError('internal_error', `Action ${pluginId}.${actionId} has neither handler nor delegate`, 500, { pluginId, actionId });
-    }
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
     const effectiveContext: PluginActionContext = {
       ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
-      ...((caller.surface === 'plugin' || caller.surface === 'delegate') && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),
+      ...(caller.surface === 'plugin' && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),
       ...(caller.surface === 'tool' && nonBlank(context.callId) ? { callId: context.callId } : {}),
     };
     const handler = entry.handler;

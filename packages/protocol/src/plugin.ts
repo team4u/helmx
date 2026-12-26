@@ -13,6 +13,7 @@ import type {
   PluginProviderTurnTraceOptions,
   Profile,
   PromptTemplate,
+  SkillScopeTarget,
   SkillSummary,
 } from './assets.js'
 import type {
@@ -71,7 +72,6 @@ import type {
 } from './plugin-dto.js'
 import type { PluginManifestTool } from './plugin-manifest.js'
 import type { HelmxHostReadOnlyGitHistoryApi, ScopedFsTarget, ScopedNodeFs, TargetPathRef } from './scoped-fs.js'
-import type { KitSyncScope } from './skill-kits.js'
 import type { ClientComponentRef, PluginUiContribution, PluginUiRegistry } from './ui.js'
 
 export * from './plugin-dto.js'
@@ -580,16 +580,16 @@ export interface HelmxHostAssetApi {
   listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
   createArtifact(conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }): Promise<ArtifactMetadata>
   readArtifact(conversationId: number, artifactId: string, options?: ReadArtifactOptions): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
-  readonly kitSync: HelmxHostKitSyncApi
+  readonly assetSources: HelmxHostAssetSources
 }
 
-export interface HelmxHostKitSyncApi {
-  getKitsStatePath(): string
+export interface HelmxHostAssetSources {
+  getHubDataDir(): string
   getStagingRoot(): string
   getInstalledPluginsDir(): string
-  resolveLocalSkillDir(skill: SkillSummary, scope: KitSyncScope): string | undefined
-  listSkills(scope: KitSyncScope, conversationId?: number): Promise<SkillSummary[]>
-  readRemoteSkillFile(skill: SkillSummary, relPath: string, scope: KitSyncScope): Promise<string>
+  resolveLocalSkillDir(skill: SkillSummary, scope: SkillScopeTarget): string | undefined
+  listSkills(scope: SkillScopeTarget, conversationId?: number): Promise<SkillSummary[]>
+  readRemoteSkillFile(skill: SkillSummary, relPath: string, scope: SkillScopeTarget): Promise<string>
   listTemplates(): Promise<PromptTemplate[]>
   containsSecret(text: string): boolean
   assertWritable(): void

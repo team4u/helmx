@@ -59,7 +59,7 @@ flowchart LR
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
 | 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离复用器的交互式 Web 终端（POSIX 节点 `tmux -C`，原生 Windows 节点 `psmux`，按节点平台路由），内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
-| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
+| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `status` 对比 `helmx/kit.json` 与本机资产，`record` 记录同步基线，`export` 经两级密钥检查后返回脱敏文件树。三者均为公开插件动作 | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
 
@@ -126,8 +126,6 @@ sequenceDiagram
 - **`'ui'`**：保留 HTTP、`Web callAction`（含 `GET /api/actions` 清单供前端校验）与 `ctx.host.invokeAction`；从 CLI 动态命令与 `<available_actions>` 目录隐藏，并拒绝 `run_action`（执行与自省）、Workflow DSL 与 `exposeAsTool`。
 - **`'internal'`**：仅限插件间通过 `ctx.host.invokeAction` 调用（内核在 `PluginActionContext` 上盖章写入不可伪造的 `callerPluginId`，忽略调用方自填值）；从 `GET /api/actions` 省略，拒绝 HTTP、`run_action`、Workflow DSL、`exposeAsTool` 与 `composer.completer` 绑定。
 
-**委托核心身份（`CoreOperationSpec.delegate`）**：插件拥有的策略需要保留既有 `core:*` 动作身份、HTTP 路径与静态 CLI 契约时（如 `core:skills.kits_*` → `builtin:skill-kits`），内核按原 schema / 鉴权 / CLI 元数据注册该 `core:*` 动作但不写业务 handler，执行经内核 `delegate` 通道转发到插件的 `internal` 实现动作（调用方印章为 `core:<domain>`，任务计入插件在途任务）；动作目录按 `delegate.pluginId` 的启停门控——插件停用后该身份从 `run_action` 发现、`/api/actions`、Workflow 校验中即时消失，调用显式 `409 plugin_disabled`，未注册则 `404 unknown_plugin`，零插件 ID 特判、零业务双实现。
-
 幂等承诺（`idempotent: true`）：工作流引擎在运行前通过 `prepareAction` 读取定义端 `idempotent`。`idempotent: true` 的动作在成功后进入前缀缓存复用，并在中断恢复（`resume`）时允许安全重跑；缺省 `false` 的动作一旦处于已发起未结算状态，账本会标记 `workflow_action_uncertain` 并阻止自动重跑副作用。
 
 ## `ctx.host` 八大切片与安全 / 协作边界
@@ -141,7 +139,7 @@ sequenceDiagram
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
 | 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
-| 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact`、`kitSync` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 对任意存活会话的产物全平权只读（已删除会话保留的产物仅沿存活分叉/祖先链可读，上限 32 跳），返回隔离字节拷贝，不暴露磁盘路径；`kitSync`（`HelmxHostKitSyncApi`）只提供伴生套件所需的内核坐标与既有服务窄代理（账本路径、本地技能目录、节点目录读取、模板、`SecretStash.containsSecret` 布尔探针、模型档位、外部插件管理 / 构建端口、写保护），伴生套件策略本身属于 `builtin:skill-kits`，宿主未接线时每次调用显式 `501 not_supported` |
+| 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact`、`assetSources` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 对任意存活会话的产物全平权只读（已删除会话保留的产物仅沿存活分叉/祖先链可读，上限 32 跳），返回隔离字节拷贝，不暴露磁盘路径；`assetSources`（`HelmxHostAssetSources`）提供 Hub 数据目录、技能来源与受限读取、模板、密钥命中检查、模型档位、插件管理与构建、存储写保护。宿主未接线时返回 `501 not_supported` |
 | 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage`、`withTargetLock`、`scanNodeTree`、`scopedFs`、`readOnlyGitHistory` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv`、`scopedFs`、`scanNodeTree`、`withTargetLock` 与 `readOnlyGitHistory` 受 epoch 守卫与 0ms `409 node_offline` 快失败保护 |
 | 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `completeText` 支持可选 `conversationId`（省略时走显式 `model` 或全局 `defaultModel` 无状态单次补全，未配置报 `409 model_not_configured`）；`onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
 

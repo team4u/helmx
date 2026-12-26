@@ -18,7 +18,7 @@ import type {
   HelmxHostConversationApi,
   HelmxHostCoreApi,
   HelmxHostEnvApi,
-  HelmxHostKitSyncApi,
+  HelmxHostAssetSources,
   HelmxHostNodeIpcPort,
   HelmxHostOpenPipeProcessPort,
   HelmxHostOpenTunnelPort,
@@ -77,7 +77,7 @@ export interface PluginHostConversationBackend
 }
 
 export interface PluginHostAssetBackend
-  extends Omit<HelmxHostAssetApi, 'skills' | 'secrets' | 'createArtifact' | 'readArtifact' | 'kitSync'>,
+  extends Omit<HelmxHostAssetApi, 'skills' | 'secrets' | 'createArtifact' | 'readArtifact' | 'assetSources'>,
     Partial<Pick<HelmxHostAssetApi, 'createArtifact' | 'readArtifact'>> {
   skills: Pick<HelmxHostAssetApi['skills'], 'list' | 'readFile'> & { ensureSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>; forgetManagedOwner?(pluginId: string): void }
   secrets: {
@@ -86,7 +86,7 @@ export interface PluginHostAssetBackend
     delete(pluginId: string, key: string): Promise<void>
     addRedaction(value: string): () => void
   }
-  kitSync?: HelmxHostKitSyncApi
+  assetSources?: HelmxHostAssetSources
 }
 
 export interface PluginHostEnvBackend

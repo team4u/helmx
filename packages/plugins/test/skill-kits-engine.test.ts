@@ -4,15 +4,16 @@ import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, it, test } from 'vitest'
 import {
-  HelmxError, SKILL_KIT_EXPORT_MAX_BYTES,
-  type BuildPluginStandaloneBundleOptions, type BuildPluginStandaloneBundleResult, type HelmxHostKitSyncApi,
-  type KitSyncScope, type ModelTierSpec, type PluginDoctorReport, type PluginPackageRecord, type PluginSummary, type SkillSummary,
+  HelmxError,
+  type BuildPluginStandaloneBundleOptions, type BuildPluginStandaloneBundleResult, type HelmxHostAssetSources,
+  type SkillScopeTarget, type ModelTierSpec, type PluginDoctorReport, type PluginPackageRecord, type PluginSummary, type SkillSummary,
 } from '@helmx/protocol'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { atomicWriteFile, withFileLock } from '@helmx/env-io'
 import { SecretStash } from '@helmx/kernel'
 import { ProfileService, SkillService, TemplateService } from '@helmx/platform'
 import { KitSyncEngine, type KitSyncEngineDeps } from '../src/skill-kits.js'
+import { SKILL_KIT_EXPORT_MAX_BYTES } from '../src/skill-kits/contract.js'
 import { canonicalKitJson, computeKitDigest } from '../src/skill-kits/engine.js'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
 
@@ -22,8 +23,8 @@ interface PortStub {
   managedRecords?: Map<string, PluginPackageRecord>
   buildStandaloneBundle?: (o: BuildPluginStandaloneBundleOptions) => Promise<BuildPluginStandaloneBundleResult>
   doctor?: (dir: string) => Promise<PluginDoctorReport>
-  scopedCatalog?: (scope: KitSyncScope) => Promise<{ skills: SkillSummary[] }>
-  scopedRead?: (skillId: string, relPath: string, scope: KitSyncScope) => Promise<string>
+  scopedCatalog?: (scope: SkillScopeTarget) => Promise<{ skills: SkillSummary[] }>
+  scopedRead?: (skillId: string, relPath: string, scope: SkillScopeTarget) => Promise<string>
 }
 
 function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}) {
@@ -32,8 +33,8 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}) 
     templates: new TemplateService(stub.dataDir), skills: new SkillService(stub.dataDir, stub.externalSkillRoots ?? []),
     stash: new SecretStash(), plugins: [] as PluginSummary[],
   }
-  const kitSync: HelmxHostKitSyncApi = {
-    getKitsStatePath: () => join(stub.dataDir, 'kits-state.json'),
+  const assetSources: HelmxHostAssetSources = {
+    getHubDataDir: () => stub.dataDir,
     getStagingRoot: () => join(stub.dataDir, '.staging'),
     getInstalledPluginsDir: () => join(stub.dataDir, 'installed-plugins'),
     resolveLocalSkillDir: (skill, scope) => {
@@ -62,7 +63,7 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}) 
     getManagedPluginRecord: (id) => stub.managedRecords?.get(id), resolvePluginSourceDir: async () => undefined,
     doctorPluginDir: async (d) => stub.doctor?.(d), buildPluginStandaloneBundle: async (o) => stub.buildStandaloneBundle?.(o),
   }
-  const engine = new KitSyncEngine({ kitSync, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
+  const engine = new KitSyncEngine({ assetSources, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
   return { ...b, engine }
 }
 

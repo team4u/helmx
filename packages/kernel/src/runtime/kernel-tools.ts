@@ -126,7 +126,7 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
           return success(redact(JSON.stringify(manifest, null, 2)))
         }
 
-        // Only invocation runs guards. prepareAction resolves delegated idempotence against the actual input.
+        // Only invocation runs guards. Discovery and schema inspection stay read-only.
         const caller = { conversationId, signal: context.abortSignal }
         const input = args.input ?? {}
         const guards = host.consumeCapability?.<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID) ?? []

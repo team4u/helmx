@@ -76,7 +76,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
 | `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
 | `builtin:terminal` | [跨节点持久终端](plugins/terminal.md) | 零原生依赖的跨节点持久化交互 Web 终端（隔离 `tmux -C`）、`shell`/`agy`/`claude`/`codex` 预设、三轴状态角标与 `terminal` 受管技能 |
-| `builtin:skill-kits` | [伴生技能套件](plugins/skill-kits.md) | `helmx/kit.json` 伴生套件五态对账、`kits-state.json` 基线账本、两级密钥门禁脱敏导出与 `skill-kits` 受管技能（经 `delegate` 承接原 `core:skills.kits_*` 动作、`/api/skills/kits*` 路由与 `helmx skills kits*` 命令） |
+| `builtin:skill-kits` | [伴生技能套件](plugins/skill-kits.md) | `helmx/kit.json` 伴生套件五态对账、`kits-state.json` 基线账本、两级密钥门禁脱敏导出与 `skill-kits` 受管技能，通过 `builtin:skill-kits.status`、`record`、`export` 及动态 CLI 调用 |
 
 ### 插件系统与开发指南
 

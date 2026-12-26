@@ -175,44 +175,35 @@ export function formatSkillFilesIndex(references: readonly string[], options?: F
   const maxFlat = normalizeNonNegInt(options?.maxFlatFiles, DEFAULT_MAX_FLAT_SKILL_FILES)
   const maxDir = normalizeNonNegInt(options?.maxDirFiles, DEFAULT_MAX_SKILL_DIR_FILES)
   const sorted = [...references].sort(compareLex)
-  if (sorted.length <= maxFlat && !sorted.some((r) => r.startsWith('helmx/plugins/'))) return sorted.join('\n')
-
-  const buckets: [string[], string[], string[], string[], string[], string[]] = [[], [], [], [], [], []]
-  const pluginGroups = new Map<string, string[]>()
-  const remainingGroups = new Map<string, string[]>()
-
+  // Keep shallow files visible. Where a branch goes beyond three directories,
+  // summarize its sibling subtrees at the same level so they can be expanded independently.
+  const deepBranches = new Set<string>()
   for (const ref of sorted) {
-    const segs = ref.split('/')
-    const first = segs[0]!
-    if (segs.length === 1) buckets[0].push(ref)
-    else if (first === 'references' && segs.length === 2) buckets[1].push(ref)
-    else if (first === 'workflows' && segs.length === 2) buckets[2].push(ref)
-    else if (ref === 'helmx/kit.json') buckets[3].push(ref)
-    else if (first === 'helmx' && segs[1] === 'profiles') buckets[4].push(ref)
-    else if (first === 'helmx' && segs[1] === 'templates') buckets[5].push(ref)
-    else if (first === 'helmx' && segs[1] === 'plugins' && segs.length >= 4) {
-      pushMap(pluginGroups, `helmx/plugins/${segs[2]!}`, segs.slice(3).join('/'))
-    } else {
-      const groupDir = (first === 'references' || first === 'workflows' || first === 'helmx') && segs.length >= 3
-        ? `${first}/${segs[1]!}`
-        : first
-      pushMap(remainingGroups, groupDir, ref)
-    }
+    const parts = ref.split('/', 5)
+    if (parts.length === 5) deepBranches.add(`${parts[0]}/${parts[1]}`)
+  }
+  if (sorted.length <= maxFlat && !deepBranches.size) return sorted.join('\n')
+
+  const roots: string[] = []
+  const groups = new Map<string, string[]>()
+  for (const ref of sorted) {
+    const parts = ref.split('/', 4)
+    if (parts.length === 1) { roots.push(ref); continue }
+    const branch = parts.length === 2 ? parts[0]! : `${parts[0]}/${parts[1]}`
+    const dir = parts.length === 4 && deepBranches.has(branch) ? `${branch}/${parts[2]}` : branch
+    pushMap(groups, dir, ref)
   }
 
-  const uncollapsed: string[] = []
-  const collapsed: Array<{ readonly dir: string; readonly line: string }> = []
-  for (const [dir, rels] of pluginGroups) collapsed.push({ dir, line: formatCollapsedDirSummary(dir, rels, true) })
-  for (const [dir, paths] of remainingGroups) {
-    if (paths.length > maxDir) {
-      collapsed.push({ dir, line: formatCollapsedDirSummary(dir, paths.map((p) => p.slice(dir.length + 1)), true) })
+  const visible: string[] = []
+  const collapsed: string[] = []
+  for (const [dir, paths] of groups) {
+    if (dir.split('/').length === 3 || paths.length > maxDir) {
+      collapsed.push(formatCollapsedDirSummary(dir, paths.map(p => p.slice(dir.length + 1)), true))
     } else {
-      uncollapsed.push(...paths)
+      visible.push(...paths)
     }
   }
-  uncollapsed.sort(compareLex)
-  collapsed.sort((a, b) => compareLex(a.dir, b.dir))
-  return [...buckets.flat(), ...uncollapsed, ...collapsed.map((e) => e.line)].join('\n')
+  return [...roots, ...visible.sort(compareLex), ...collapsed.sort(compareLex)].join('\n')
 }
 
 /** Expand a skill-relative directory prefix one level deep from a skill's `references` list. */

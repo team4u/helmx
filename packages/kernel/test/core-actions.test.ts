@@ -117,7 +117,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     // Discovery via run_action for both root and child helmx sessions
     const child = await k.conversations.createConversation({ title: 'child-subagent', parentConversationId: 1, ownedBy: 'helmx' })
-    const excludedKits = ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export']
     for (const [cid, expected] of [
       [1, ['core:conversations.search', 'core:profiles.list', 'core:models.default_get', 'core:plugins.config_get', 'core:nodes.endpoints', 'core:nodes.dirs', 'core:nodes.remove', 'core:asks.answer', 'core:skills.list', 'core:skills.catalog', 'core:skills.read', 'core:skills.save', 'core:skills.delete', 'core:conversations.runtime_model', 'core:conversations.bulk_delete']],
       [child.id, ['core:conversations.search', 'core:nodes.remove', 'core:plugins.enable', 'core:asks.answer', 'core:asks.cancel', 'core:skills.list', 'core:skills.read', 'core:skills.save', 'core:skills.delete']],
@@ -127,7 +126,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean }>
       const ids = new Set(items.map((i) => i.actionId))
       for (const id of expected) assert.ok(ids.has(id), `missing ${id}`)
-      for (const id of excludedKits) assert.equal(ids.has(id), false)
       if (cid === 1) {
         const defGet = items.find((i) => i.actionId === 'core:models.default_get')!
         assert.equal(defGet.idempotent, true)

@@ -1,17 +1,17 @@
 /**
  * Cross-track E2E: Producer Hub exports bundle-mode Skill Kit -> Consumer Hub discovers kit,
  * tests <skill_files> folding/expansion via load_skill, installs bundle, syncs profile/template,
- * records baseline, and converges GET /api/skills/kits to up_to_date.
+ * records baseline, and converges skill-kits.status to up_to_date.
  */
 import { fauxToolMsg } from '@helmx/kernel/testing'
-import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/protocol'
+import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/plugins/skill-kits'
 import assert from 'node:assert/strict'
 import { writeTree } from './helpers/plugin-files.js'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { openHubTestEnv, captureTurn, useTempDir } from './helpers/hub-test-env.js'
 
-test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> install/sync -> GET /api/skills/kits', async (t) => {
+test('E2E cross-track: skill-kits.export (bundle) -> load_skill folding -> install/sync -> skill-kits.status', async (t) => {
   const workDir = useTempDir(t, 'helmx-skill-kit-e2e-')
 
   // 1. Producer Hub
@@ -40,10 +40,10 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   writeTree(join(producer.dataDir, 'profiles', 'kit-reviewer'), { 'MEMORY.md': '# Private L3 Memory\nNever export me.\n' })
   assert.equal((await producer.call('PUT', '/api/templates/kit-prompt', { label: 'Kit Review Prompt', prompt: 'Inspect git diff for {{target=HEAD}}', model: 'faux/faux-1' })).status, 200)
 
-  const expRes = await producer.call<SkillKitExportResult>('POST', '/api/skills/kits/export', {
+  const expRes = await producer.call<SkillKitExportResult>('POST', '/api/actions/builtin%3Askill-kits/export', { input: {
     skillId: 'reviewer-kit', name: 'Reviewer Kit', description: 'Cross-track kit', version: '1.0.0',
     profiles: ['kit-reviewer'], templates: ['kit-prompt'], plugins: [{ id: 'calc-kit-plug', mode: 'bundle' }],
-  })
+  } })
   assert.equal(expRes.status, 200, expRes.raw)
   const files = expRes.body.files
   const keys = Object.keys(files)
@@ -59,7 +59,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   t.onTestFinished(() => consumer.close())
   writeTree(join(consumer.dataDir, 'skills', 'reviewer-kit'), files)
 
-  const before = await consumer.call<SkillKitsStatusResponse>('GET', '/api/skills/kits')
+  const before = await consumer.call<SkillKitsStatusResponse>('POST', '/api/actions/builtin%3Askill-kits/status', { input: {} })
   const kit = before.body.kits[0]!
   assert.deepEqual([before.status, before.body.kits.length, kit.skillId, kit.source, kit.version, kit.status, kit.profiles[0]?.id, kit.profiles[0]?.status, kit.templates[0]?.id, kit.templates[0]?.status, kit.plugins[0]?.id, kit.plugins[0]?.status], [
     200, 1, 'reviewer-kit', undefined, '1.0.0', 'uninstalled', 'kit-reviewer', 'uninstalled', 'kit-prompt', 'uninstalled', 'calc-kit-plug', 'missing',
@@ -88,10 +88,10 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   assert.equal((await consumer.call('POST', '/api/profiles', { ...kit.profiles[0]!.upstream!, cwd: join(workDir, 'consumer-workspace') })).status, 201)
   const tpl = kit.templates[0]!.upstream!
   assert.equal((await consumer.call('PUT', `/api/templates/${tpl.id}`, { label: tpl.label, prompt: tpl.prompt })).status, 200)
-  const rec = await consumer.call<{ ok: boolean; skillId: string }>('POST', '/api/skills/kits/reviewer-kit/record', {})
+  const rec = await consumer.call<{ ok: boolean; skillId: string }>('POST', '/api/actions/builtin%3Askill-kits/record', { input: { id: 'reviewer-kit' } })
   assert.deepEqual([rec.status, rec.body.ok, rec.body.skillId], [200, true, 'reviewer-kit'])
 
-  const after = await consumer.call<SkillKitsStatusResponse>('GET', '/api/skills/kits')
+  const after = await consumer.call<SkillKitsStatusResponse>('POST', '/api/actions/builtin%3Askill-kits/status', { input: {} })
   const ka = after.body.kits[0]!
   assert.deepEqual([after.status, after.body.kits.length, ka.status, ka.profiles[0]?.status, ka.templates[0]?.status, ka.plugins[0]?.status, ka.plugins[0]?.enabled], [200, 1, 'up_to_date', 'up_to_date', 'up_to_date', 'installed', true])
 })

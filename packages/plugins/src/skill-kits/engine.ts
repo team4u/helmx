@@ -10,24 +10,23 @@ import { join } from 'node:path'
 import {
   omitUndefined,
   DEFAULT_PROFILE_ID, GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError,
+  assertSafeSkillRelativePath, assertSkillId, compareCodeUnit, compileValidator, formatValidationIssues, isJsonObject,
+  isValidModelTierId, isValidProfileId, parseModelTierRef, s, validateProfileInput, validatePromptTemplate,
+  type CompiledSchemaValidator, type HelmxHostAssetSources, type HelmxHostProfilesPort,
+  type ModelTierSpec, type PluginPackageRecord, type PluginSummary, type Profile, type ProfileStarterPrompt,
+  type PromptTemplate, type SkillScopeTarget, type SkillSummary,
+} from '@helmx/protocol'
+import {
   SKILL_KIT_EXPORT_MAX_BYTES, SKILL_KIT_FORBIDDEN_PROFILE_FIELDS, SKILL_KIT_MANIFEST_PATH,
   SKILL_KIT_PLUGIN_MODES, SKILL_KIT_SCHEMA_VERSION,
-  assertRemotePluginSource, assertSafeKitRelativePath, assertSafeSkillRelativePath, assertSkillId,
-  compareCodeUnit, compileValidator, formatValidationIssues, isJsonObject,
-  isValidExternalPluginId, isValidModelTierId, isValidProfileId, parseModelTierRef, s,
-  validateProfileInput, validatePromptTemplate,
-  type CompiledSchemaValidator, type HelmxHostKitSyncApi, type HelmxHostProfilesPort,
-  type KitsStateFile, type KitSyncScope, type ModelTierSpec, type PluginPackageRecord, type PluginSummary,
-  type PortableProfileSnapshot,
-  type PortableTemplateModelPreset, type PortableTemplateSnapshot,
-  type Profile, type ProfileStarterPrompt, type PromptTemplate,
+  assertRemotePluginSource, assertSafeKitRelativePath, isValidExternalPluginId,
+  type KitsStateFile, type PortableProfileSnapshot, type PortableTemplateModelPreset, type PortableTemplateSnapshot,
   type SkillKitAssetStatus, type SkillKitExportInput, type SkillKitExportPluginInput, type SkillKitExportResult,
   type SkillKitManifest, type SkillKitPluginEntry, type SkillKitPluginStatus, type SkillKitPluginStatusItem,
   type SkillKitProfileEntry, type SkillKitProfileStatusItem, type SkillKitRecordInput, type SkillKitRecordResult,
-  type SkillKitStatus, type SkillKitStatusSummary, type SkillKitTemplateStatusItem,
-  type SkillKitsStatusResponse, type SkillSummary,
+  type SkillKitStatus, type SkillKitStatusSummary, type SkillKitTemplateStatusItem, type SkillKitsStatusResponse,
   type SyncedKitPluginRecord, type SyncedKitProfileRecord, type SyncedKitState, type SyncedKitTemplateRecord,
-} from '@helmx/protocol'
+} from './contract.js'
 import { isPathWithin, nativeRealpathSync, readLocalFileBounded, sameCanonicalPath } from '@helmx/env-io'
 import { errorMessageOf } from '../shared-helpers.js'
 
@@ -35,7 +34,7 @@ import { errorMessageOf } from '../shared-helpers.js'
 export const KIT_FILE_MAX_BYTES = 256 * 1024
 
 export interface KitSyncEngineDeps {
-  readonly kitSync: HelmxHostKitSyncApi
+  readonly assetSources: HelmxHostAssetSources
   readonly profiles: Pick<HelmxHostProfilesPort, 'list' | 'get' | 'getSystem'>
   readonly listPlugins: () => ReadonlyArray<PluginSummary>
   readonly redact: (text: string) => string
@@ -675,7 +674,7 @@ export class KitSyncEngine {
   constructor(private readonly deps: KitSyncEngineDeps) {}
 
   private get statePath(): string {
-    return this.deps.kitSync.getKitsStatePath()
+    return join(this.deps.assetSources.getHubDataDir(), 'kits-state.json')
   }
 
   private async readStateUnlocked(): Promise<KitsStateFile> {
@@ -703,7 +702,7 @@ export class KitSyncEngine {
   private async loadLocalCatalogs() {
     return {
       profiles: new Map((await this.deps.profiles.list()).map((p) => [p.id, p])),
-      templates: new Map((await this.deps.kitSync.listTemplates()).map((t) => [t.id, t])),
+      templates: new Map((await this.deps.assetSources.listTemplates()).map((t) => [t.id, t])),
       plugins: new Map(this.deps.listPlugins().map((p) => [p.id, p])),
     }
   }
@@ -722,11 +721,11 @@ export class KitSyncEngine {
     }
   }
 
-  private async discoverSkills(scope: KitSyncScope, conversationId?: number): Promise<SkillSummary[]> {
+  private async discoverSkills(scope: SkillScopeTarget, conversationId?: number): Promise<SkillSummary[]> {
     if (scope.cwd !== undefined && scope.nodeId === undefined) {
       throw kitErr('validation_error', 'cwd requires an explicit nodeId', 400, { cwd: scope.cwd })
     }
-    return this.deps.kitSync.listSkills(scope, conversationId)
+    return this.deps.assetSources.listSkills(scope, conversationId)
   }
 
   private async readProfileSystemSafe(profileId: string): Promise<string> {
@@ -736,13 +735,13 @@ export class KitSyncEngine {
     }
   }
 
-  private async loadKitBundle(skill: SkillSummary, scope: KitSyncScope) {
-    const localSkillDir = this.deps.kitSync.resolveLocalSkillDir(skill, scope)
+  private async loadKitBundle(skill: SkillSummary, scope: SkillScopeTarget) {
+    const localSkillDir = this.deps.assetSources.resolveLocalSkillDir(skill, scope)
     const readKitFile = async (relPath: string): Promise<string> => {
       try {
         if (localSkillDir !== undefined) return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
         if (scope.nodeId === undefined && scope.conversationId === undefined) throw kitErr('unsupported', 'scoped skill reader is not available for remote kit', 501)
-        return await this.deps.kitSync.readRemoteSkillFile(skill, relPath, scope)
+        return await this.deps.assetSources.readRemoteSkillFile(skill, relPath, scope)
       } catch (err) {
         if (isNotFound(err)) throw kitErr('kit_manifest_invalid', `companion kit file '${relPath}' not found in skill '${skill.id}'`, 400, { skillId: skill.id, path: relPath })
         throw err
@@ -774,22 +773,22 @@ export class KitSyncEngine {
     const spec = tiers[tierId]
     if (!spec) return tierId
     const slash = spec.model.indexOf('/')
-    return slash > 0 && slash < spec.model.length - 1 && this.deps.kitSync.isModelDisabled(spec.model.slice(0, slash), spec.model.slice(slash + 1))
+    return slash > 0 && slash < spec.model.length - 1 && this.deps.assetSources.isModelDisabled(spec.model.slice(0, slash), spec.model.slice(slash + 1))
       ? tierId
       : undefined
   }
 
   /** Scan visible skills containing `helmx/kit.json` and return deterministic reconciliation diffs. */
-  async listStatus(scope: KitSyncScope = {}, conversationId?: number): Promise<SkillKitsStatusResponse> {
+  async listStatus(scope: SkillScopeTarget = {}, conversationId?: number): Promise<SkillKitsStatusResponse> {
     const visibleSkills = await this.discoverSkills(scope, conversationId)
     const stateFile = await this.readState()
     const owners = indexKitAssetOwners(stateFile.kits)
     const catalogs = await this.loadLocalCatalogs()
-    const registeredTiers = this.deps.kitSync.getRegisteredTiers()
+    const registeredTiers = this.deps.assetSources.getRegisteredTiers()
 
     const kits: SkillKitStatusSummary[] = []
     for (const skill of visibleSkills) {
-      if (!this.hasKitCandidate(skill, this.deps.kitSync.resolveLocalSkillDir(skill, scope))) continue
+      if (!this.hasKitCandidate(skill, this.deps.assetSources.resolveLocalSkillDir(skill, scope))) continue
       let bundle: Awaited<ReturnType<typeof this.loadKitBundle>>
       try {
         bundle = await this.loadKitBundle(skill, scope)
@@ -826,7 +825,7 @@ export class KitSyncEngine {
         reconcilePluginStatusItem({
           skillId: skill.id, nodeId: scope.nodeId, upstream,
           installed: catalogs.plugins.get(upstream.id),
-          managedRecord: this.deps.kitSync.getManagedPluginRecord(upstream.id),
+          managedRecord: this.deps.assetSources.getManagedPluginRecord(upstream.id),
           prevPlugin: prevKitState?.plugins[upstream.id],
         }),
       )
@@ -842,7 +841,7 @@ export class KitSyncEngine {
 
   /** Verify disk state and advance (or remove) baseline records for a companion kit in `kits-state.json`. */
   async recordKit(input: SkillKitRecordInput, conversationId?: number): Promise<SkillKitRecordResult> {
-    this.deps.kitSync.assertWritable()
+    this.deps.assetSources.assertWritable()
     assertValidSkillIdOrThrow(input.id, 'skill id')
 
     if (input.remove === true) {
@@ -856,10 +855,10 @@ export class KitSyncEngine {
       return { ok: true, skillId: input.id, removed: true }
     }
 
-    const scope: KitSyncScope = omitUndefined({ nodeId: input.nodeId, cwd: input.cwd, conversationId: input.conversationId })
+    const scope: SkillScopeTarget = omitUndefined({ nodeId: input.nodeId, cwd: input.cwd, conversationId: input.conversationId })
     const skill = (await this.discoverSkills(scope, conversationId)).find((s) => s.id === input.id)
     if (!skill) throw kitErr('not_found', `skill '${input.id}' not found`, 404, { skillId: input.id })
-    if (!this.hasKitCandidate(skill, this.deps.kitSync.resolveLocalSkillDir(skill, scope))) {
+    if (!this.hasKitCandidate(skill, this.deps.assetSources.resolveLocalSkillDir(skill, scope))) {
       throw kitErr('not_found', `skill '${input.id}' does not contain a companion kit (${SKILL_KIT_MANIFEST_PATH})`, 404, { skillId: input.id })
     }
 
@@ -993,7 +992,7 @@ export class KitSyncEngine {
 
   private async exportTemplates(templateIds: readonly string[], files: Record<string, string>, warnings: string[]): Promise<string | undefined> {
     if (templateIds.length === 0) return undefined
-    const templateById = new Map((await this.deps.kitSync.listTemplates()).map((t) => [t.id, t]))
+    const templateById = new Map((await this.deps.assetSources.listTemplates()).map((t) => [t.id, t]))
     const exportedTemplates = templateIds.map((templateId) => {
       const tpl = templateById.get(templateId)
       if (!tpl) throw kitErr('not_found', `template not found: ${templateId}`, 404, { templateId })
@@ -1008,14 +1007,14 @@ export class KitSyncEngine {
 
   private async bundleReferencedSkills(referencedSkillIds: ReadonlySet<string>, files: Record<string, string>, warnings: string[]): Promise<string[]> {
     if (referencedSkillIds.size === 0) return []
-    const scope: KitSyncScope = {}
+    const scope: SkillScopeTarget = {}
     const hubSkillById = new Map((await this.discoverSkills(scope)).map((skill) => [skill.id, skill]))
     const includedSkillIds: string[] = []
     for (const refId of [...referencedSkillIds].sort(compareCodeUnit)) {
       const summary = hubSkillById.get(refId)
       if (!summary) { warnings.push(`referenced skill '${refId}' was not found on Hub and was omitted`); continue }
       if (summary.managedByPlugin !== undefined) continue
-      const directory = this.deps.kitSync.resolveLocalSkillDir(summary, scope)
+      const directory = this.deps.assetSources.resolveLocalSkillDir(summary, scope)
       if (!directory) throw kitErr('skill_read_failed', `Hub skill '${refId}' has no resolved local directory`, 500, { skillId: refId })
       const allowSymlinks = summary.source === 'agents' || summary.source === 'node'
       for (const refPath of ['SKILL.md', ...summary.references]) {
@@ -1035,7 +1034,7 @@ export class KitSyncEngine {
     try {
       for (const pluginInput of pluginInputs) {
         const pluginId = pluginInput.id
-        const managedRecord = this.deps.kitSync.getManagedPluginRecord(pluginId)
+        const managedRecord = this.deps.assetSources.getManagedPluginRecord(pluginId)
         if (pluginInput.mode === 'reference') {
           const candidate = managedRecord?.source ?? installedById.get(pluginId)?.managed?.source
           const rawRemote = pluginInput.source ?? (candidate && (candidate.kind === 'npm' || candidate.kind === 'git') ? candidate.raw : undefined)
@@ -1055,14 +1054,14 @@ export class KitSyncEngine {
           continue
         }
 
-        const stagingRoot = join(this.deps.kitSync.getStagingRoot(), `kit-export-${randomUUID()}`)
+        const stagingRoot = join(this.deps.assetSources.getStagingRoot(), `kit-export-${randomUUID()}`)
         stagingRoots.push(stagingRoot)
         const stagingPluginDir = join(stagingRoot, pluginId)
         await mkdir(stagingRoot, { recursive: true })
 
-        const bundleResult = await this.deps.kitSync.buildPluginStandaloneBundle({ pluginDir: sourceDir, outDir: stagingPluginDir, pluginId, emitGzip: false })
+        const bundleResult = await this.deps.assetSources.buildPluginStandaloneBundle({ pluginDir: sourceDir, outDir: stagingPluginDir, pluginId, emitGzip: false })
         if (!bundleResult) throw kitErr('unsupported_plugin_bundle', `Current host build provider does not implement buildPluginStandaloneBundle (cannot export plugin '${pluginId}' in bundle mode)`, 501, { pluginId })
-        const doctorReport = await this.deps.kitSync.doctorPluginDir(stagingPluginDir)
+        const doctorReport = await this.deps.assetSources.doctorPluginDir(stagingPluginDir)
         if (doctorReport && !doctorReport.ok) {
           const first = doctorReport.checks.find((c) => c.error !== undefined)
           const reason = first?.error ? `${first.label}: ${first.error.message}` : 'check failed'
@@ -1087,7 +1086,7 @@ export class KitSyncEngine {
 
     // Tier 1 Secret Gate: registered SecretStash secrets (non-bypassable hard red line).
     const secretHitPaths = sortedKeys
-      .filter((key) => this.deps.kitSync.containsSecret(key) || this.deps.kitSync.containsSecret(files[key]!))
+      .filter((key) => this.deps.assetSources.containsSecret(key) || this.deps.assetSources.containsSecret(files[key]!))
       .map((key) => this.deps.redact(key))
     if (secretHitPaths.length > 0) {
       throw kitErr('kit_export_secret_detected', `Refusing to export skill kit: registered secret value detected in ${secretHitPaths.join(', ')} (remove secrets before exporting; this guard cannot be bypassed)`, 422, { files: secretHitPaths })
@@ -1111,9 +1110,9 @@ export class KitSyncEngine {
       try { return lstatSync(dir).isDirectory() } catch { return false }
     }
     if (isDir(managedRecord?.installPath)) return managedRecord!.installPath
-    const resolved = await this.deps.kitSync.resolvePluginSourceDir(pluginId)
+    const resolved = await this.deps.assetSources.resolvePluginSourceDir(pluginId)
     if (resolved !== undefined) return resolved
-    const fallback = join(this.deps.kitSync.getInstalledPluginsDir(), pluginId)
+    const fallback = join(this.deps.assetSources.getInstalledPluginsDir(), pluginId)
     return isDir(fallback) ? fallback : undefined
   }
 }
