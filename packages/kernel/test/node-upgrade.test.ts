@@ -255,33 +255,24 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
   test('upgrade happy paths: v-prefix normalization, late commit, in-flight takeover commit, and real previousVersion', async (t) => {
     const app = await openHubApp(t, { nodeUpgradeTimeoutMs: 5_000 })
 
-    const n1 = await provisionNode(t, app, 'up-ok', '1.0.0')
-    n1.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' } })
-    const r1 = await postUpgrade(app, 'up-ok', { targetVersion: ' v1.1.0 ' })
-    assert.equal(r1.status, 200)
-    const b1 = (await r1.json()) as NodeUpgradeResult
-    assert.equal(b1.ok, true)
-    assert.equal(b1.upgraded, true)
-    assert.equal(b1.targetVersion, '1.1.0')
-    assert.equal(b1.previousVersion, '1.0.0')
-    assert.equal(typeof b1.pid, 'number')
-    assert.equal(n1.upgradeCalls[0]!.targetVersion, '1.1.0')
-    assert.match(n1.upgradeCalls[0]!.attemptId ?? '', /^[0-9a-f]{32}$/)
-
-    const n2 = await provisionNode(t, app, 'up-late', '1.0.0')
-    n2.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, commitDelayMs: 50 })
-    const r2 = await postUpgrade(app, 'up-late')
-    assert.equal(r2.status, 200)
-    assert.equal(((await r2.json()) as NodeUpgradeResult).targetVersion, '1.1.0')
-
-    const n3 = await provisionNode(t, app, 'up-inflight', '1.0.0')
-    n3.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, deferReplyUntilReplaced: true, commitDelayMs: 50 })
-    const r3 = await postUpgrade(app, 'up-inflight')
-    assert.equal(r3.status, 200)
-    const b3 = (await r3.json()) as NodeUpgradeResult
-    assert.equal(b3.targetVersion, '1.1.0')
-    assert.equal(b3.previousVersion, '1.0.0')
-    assert.ok(Number.isInteger(b3.pid) && b3.pid! > 0)
+    for (const [id, plan, targetVersion] of [
+      ['up-ok', {}, ' v1.1.0 '],
+      ['up-late', { commitDelayMs: 50 }],
+      ['up-inflight', { deferReplyUntilReplaced: true, commitDelayMs: 50 }],
+    ] as const) {
+      const node = await provisionNode(t, app, id, '1.0.0')
+      node.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, ...plan })
+      const response = await postUpgrade(app, id, targetVersion && { targetVersion })
+      assert.equal(response.status, 200, id)
+      const body = await response.json() as NodeUpgradeResult
+      assert.equal(body.ok, true)
+      assert.equal(body.upgraded, true)
+      assert.equal(body.targetVersion, '1.1.0')
+      assert.equal(body.previousVersion, '1.0.0')
+      assert.ok(Number.isInteger(body.pid) && body.pid! > 0)
+      assert.equal(node.upgradeCalls[0]!.targetVersion, '1.1.0')
+      assert.match(node.upgradeCalls[0]!.attemptId ?? '', /^[0-9a-f]{32}$/)
+    }
   })
 
   test('upgrade failures, no-op, validation boundaries, source-mode 501, cooldown 409, and retry delegation', async (t) => {
@@ -373,29 +364,25 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
   test('upgrade unconfirmed 502 paths: no-commit reconnect, mid-RPC disconnect, and hanging RPC timeout', async (t) => {
     const app = await openHubApp(t)
 
-    const nNoCommit = await provisionNode(t, app, 'up-no-commit', '1.0.0')
-    nNoCommit.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, commit: false })
-    const r1 = await postUpgrade(app, 'up-no-commit')
-    assert.equal(r1.status, 502)
-    assert.equal(((await r1.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
-
-    const nDrop = await provisionNode(t, app, 'up-drop', '1.0.0')
-    nDrop.setPlan({ rpcResult: OK_UPGRADE_RPC })
-    const dropP = postUpgrade(app, 'up-drop')
-    await waitFor(() => nDrop.upgradeCalls.length === 1, 5_000, 'nodeUpgrade issued')
-    nDrop.close()
-    const r2 = await dropP
-    assert.equal(r2.status, 502)
-    assert.equal(((await r2.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
-
-    const nHang = await provisionNode(t, app, 'up-hang', '1.0.0')
-    nHang.setPlan({ rpcResult: OK_UPGRADE_RPC, hang: true })
-    const t0 = Date.now()
-    const r3 = await postUpgrade(app, 'up-hang')
-    assert.equal(r3.status, 502)
-    assert.equal(((await r3.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
-    assert.ok(Date.now() - t0 < 30_000)
-    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-hang'), false)
+    for (const [id, plan] of [
+      ['up-no-commit', { reconnect: { candidateVersion: '1.1.0' }, commit: false }],
+      ['up-drop', {}],
+      ['up-hang', { hang: true }],
+    ] as const) {
+      const node = await provisionNode(t, app, id, '1.0.0')
+      node.setPlan({ rpcResult: OK_UPGRADE_RPC, ...plan })
+      const start = Date.now()
+      const pending = postUpgrade(app, id)
+      if (id === 'up-drop') {
+        await waitFor(() => node.upgradeCalls.length === 1, 5_000, 'nodeUpgrade issued')
+        node.close()
+      }
+      const result = await pending
+      assert.equal(result.status, 502, id)
+      assert.equal(((await result.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
+      assert.ok(Date.now() - start < 30_000)
+      assert.equal(app.kernel.nodeControl.hasUpgradeWaiter(id), false)
+    }
   })
 
   test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgrading', async (t) => {

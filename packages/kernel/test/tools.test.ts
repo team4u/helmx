@@ -42,6 +42,10 @@ import { submitAndWait, openRuntime } from './helpers/runtime-fixture.js'
 
 const textOf = (res: { output?: unknown }) => ((res.output as Array<{ text?: string }>)?.[0]?.text ?? '')
 
+function bindTool<Input, Result>(tool: { execute(args: Input, api: never, context: typeof BACKGROUND_CONTEXT): Promise<Result> }, cwd: string) {
+  return (args: Input, conversationId = 1) => tool.execute(args, makeMockToolApi(cwd, conversationId), BACKGROUND_CONTEXT)
+}
+
 async function makeRealDeps(dir: string, stash = new SecretStash(), overrides: Partial<HelmxToolDeps> = {}): Promise<HelmxToolDeps> {
   const deps: HelmxToolDeps = {
     ...await makeTestToolDeps(dir, { stash }),
@@ -61,36 +65,26 @@ afterAll(async () => { await cleanupDir(rootDir) })
 describe('runShell and runGate real process behavior', () => {
   it('exit codes, stdout/stderr ordering, timeout validation/killing, and abort process-group termination', async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs-core'))
-    const ok = await runShell(deps, 'echo out; echo err >&2; echo tail')
-    assert.equal(ok.ok, true); assert.equal(ok.exitCode, 0)
-    for (const s of ['out', 'err', 'tail']) assert.ok(ok.output.includes(s))
-
-    const fail = await runShell(deps, 'echo oops >&2; exit 3')
-    assert.equal(fail.ok, false); assert.equal(fail.exitCode, 3); assert.ok(fail.output.includes('oops'))
-
-    // runGate passthrough
-    const gOk = await runGate(deps, 'echo gate-ok')
-    assert.equal(gOk.ok, true); assert.equal(gOk.exitCode, 0); assert.equal(gOk.timedOut, false); assert.ok(gOk.output.includes('gate-ok'))
-    const gFail = await runGate(deps, 'echo gate-err >&2; exit 3')
-    assert.equal(gFail.ok, false); assert.equal(gFail.exitCode, 3); assert.equal(gFail.timedOut, false); assert.ok(gFail.output.includes('gate-err'))
-
-    // timeoutMs validation for both runShell & runGate
-    for (const fn of [runShell, runGate]) {
+    for (const [run, success, failure, timeoutMs] of [
+      [runShell, 'echo out; echo err >&2; echo tail', 'echo oops >&2; exit 3', 200],
+      [runGate, 'echo gate-ok', 'echo gate-err >&2; exit 3', 400],
+    ] as const) {
+      const ok = await run(deps, success)
+      assert.deepEqual([ok.ok, ok.exitCode, ok.timedOut], [true, 0, false])
+      for (const marker of run === runShell ? ['out', 'err', 'tail'] : ['gate-ok']) assert.ok(ok.output.includes(marker))
+      const failed = await run(deps, failure)
+      assert.deepEqual([failed.ok, failed.exitCode, failed.timedOut], [false, 3, false])
+      assert.ok(failed.output.includes(run === runShell ? 'oops' : 'gate-err'))
       for (const bad of [0, -5, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 1_800_001]) {
-        await assert.rejects(() => fn(deps, 'true', { timeoutMs: bad }), /invalid_timeout/)
+        await assert.rejects(() => run(deps, 'true', { timeoutMs: bad }), /invalid_timeout/)
       }
-      assert.equal((await fn(deps, 'true', { timeoutMs: 1_800_000 })).ok, true)
+      assert.equal((await run(deps, 'true', { timeoutMs: 1_800_000 })).ok, true)
+
+      const start = Date.now()
+      const expired = await run(deps, 'sleep 30', { timeoutMs })
+      assert.deepEqual([expired.ok, expired.exitCode, expired.timedOut], [false, null, true])
+      assert.ok(Date.now() - start < 10_000 && expired.output.includes(`timeout after ${timeoutMs}ms`))
     }
-
-    // Timeout kills process group
-    const t0 = Date.now()
-    const shTo = await runShell(deps, 'sleep 30', { timeoutMs: 200 })
-    assert.equal(shTo.ok, false); assert.equal(shTo.timedOut, true); assert.ok(Date.now() - t0 < 10_000)
-
-    const t1 = Date.now()
-    const gTo = await runGate(deps, 'sleep 30', { timeoutMs: 400 })
-    assert.equal(gTo.ok, false); assert.equal(gTo.timedOut, true); assert.equal(gTo.exitCode, null)
-    assert.ok(Date.now() - t1 < 10_000 && gTo.output.includes('timeout'))
 
     // Pre-aborted signal never spawns; mid-run abort kills process group before sentinel write
     const preSentinel = join(rootDir, 'rs-core', 'pre.txt')
@@ -118,11 +112,13 @@ describe('runShell and runGate real process behavior', () => {
     for (const s of [s1, s2, s3]) stash.addRedaction(s)
     const deps = await makeRealDeps(join(rootDir, 'rs-redact'), stash)
 
-    const r1 = await runShell(deps, `echo "token=${s1}"`, { conversationId: 1 })
-    assert.equal(r1.ok, true); assert.ok(!r1.output.includes(s1) && r1.output.includes('[REDACTED]'))
-
-    const r2 = await runShell(deps, `printf '%s' '${s2}' | dd bs=1 2>/dev/null`, { conversationId: 1 })
-    assert.equal(r2.ok, true); assert.ok(!r2.output.includes(s2) && r2.output.includes('[REDACTED]'))
+    for (const [command, secret] of [
+      [`echo "token=${s1}"`, s1], [`printf '%s' '${s2}' | dd bs=1 2>/dev/null`, s2],
+    ] as const) {
+      const result = await runShell(deps, command, { conversationId: 1 })
+      assert.equal(result.ok, true)
+      assert.ok(!result.output.includes(secret) && result.output.includes('[REDACTED]'))
+    }
 
     const utf8 = await runShell(deps, `printf '%s' '你好世界Han characters fidelity test' | dd bs=1 2>/dev/null`)
     assert.equal(utf8.ok, true); assert.equal(utf8.output, '你好世界Han characters fidelity test'); assert.ok(!utf8.output.includes('\uFFFD'))
@@ -242,39 +238,40 @@ describe('read tool, restrictToCwd guardrail, and anti-rewrite behavior', () => 
     const deps = await makeRealDeps(inner, stash)
     const tool = createReadTool(deps)
 
-    const rNote = await tool.execute({ path: 'note.md' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+    const read = bindTool(tool, inner)
+    const rNote = await read({ path: 'note.md' })
     assert.equal(!!rNote.isError, false)
     assert.ok((rNote.structuredOutput as { content: string }).content.includes('# title'))
     const d = rNote.details as Record<string, unknown>
     assert.equal(typeof d.path, 'string'); assert.equal(d.nodeId, 'local'); assert.equal('content' in d, false)
 
     for (const p of ['../secret.txt', join(dir, 'secret.txt'), join(far, 'hostname'), 'link.txt']) {
-      const r = await tool.execute({ path: p }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+      const r = await read({ path: p })
       assert.equal(!!r.isError, false, `unrestricted path ${p} must succeed`)
     }
-    assert.ok(((await tool.execute({ path: '../secret.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).structuredOutput as { content: string }).content.includes('outside'))
-    assert.ok(((await tool.execute({ path: 'link.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).structuredOutput as { content: string }).content.includes('far-outside'))
+    assert.ok(((await read({ path: '../secret.txt' })).structuredOutput as { content: string }).content.includes('outside'))
+    assert.ok(((await read({ path: 'link.txt' })).structuredOutput as { content: string }).content.includes('far-outside'))
 
     // Directory reject, large BOM pagination, PNG multimodal, error redaction
-    const dirRes = await tool.execute({ path: '.' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+    const dirRes = await read({ path: '.' })
     assert.equal(dirRes.isError, true); assert.ok(textOf(dirRes).includes('is directory'))
 
     const lines = Array.from({ length: 2400 }, (_, i) => `L${i + 1}:${'a'.repeat(60)}`)
     writeFileSync(join(inner, 'big.txt'), `\uFEFF${lines.join('\n')}\n`, 'utf8')
-    const p1 = await tool.execute({ path: 'big.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+    const p1 = await read({ path: 'big.txt' })
     const p1Out = p1.structuredOutput as { content: string; truncation?: { truncated: boolean } }
     assert.equal(p1Out.content.startsWith('\uFEFF'), false); assert.ok(p1Out.content.startsWith('L1:'))
     assert.equal(p1Out.truncation?.truncated, true); assert.ok(p1.diagnostics?.some((x) => x.message.includes('Use offset=')))
-    const pTail = await tool.execute({ path: 'big.txt', offset: 2350, limit: 100 }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+    const pTail = await read({ path: 'big.txt', offset: 2350, limit: 100 })
     assert.ok((pTail.structuredOutput as { content: string }).content.includes('L2400:'))
 
     writeFileSync(join(inner, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
-    const imgRes = await tool.execute({ path: 'pixel.png' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
+    const imgRes = await read({ path: 'pixel.png' })
     const imgBlock = (imgRes.output as Array<{ type: string; mimeType?: string; data?: string }>)[0]!
     assert.equal(imgBlock.type, 'image'); assert.equal(imgBlock.mimeType, 'image/png'); assert.ok(imgBlock.data!.length > 0)
     assert.equal((imgRes.details as { mimeType?: string }).mimeType, 'image/png')
 
-    const missErr = await tool.execute({ path: `no-${errSec}.txt` }, makeMockToolApi(inner, 1), BACKGROUND_CONTEXT)
+    const missErr = await read({ path: `no-${errSec}.txt` })
     assert.equal(missErr.isError, true); assert.equal(JSON.stringify(missErr).includes(errSec), false)
 
     // Remote offline node rejects with node_offline, never falls back to local disk
@@ -301,40 +298,40 @@ describe('read tool, restrictToCwd guardrail, and anti-rewrite behavior', () => 
 
     const baseDeps = await makeRealDeps(inner)
     const restricted = { ...baseDeps, restrictToCwdOf: async () => true }
-    const readTool = createReadTool(restricted)
-    const writeTool = createWriteTool(restricted)
-    const editTool = createEditTool(restricted)
-    const regTool = createRegisterArtifactTool(restricted)
-
-    for (const p of ['../../outer/outside.txt', '@../../outer/outside.txt', join(outer, 'outside.txt')]) {
-      const r = await readTool.execute({ path: p }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
-      assert.equal(r.isError, true); assert.ok(textOf(r).includes('path_outside_workspace'))
+    const read = bindTool(createReadTool(restricted), inner)
+    const write = bindTool(createWriteTool(restricted), inner)
+    const edit = bindTool(createEditTool(restricted), inner)
+    const register = bindTool(createRegisterArtifactTool(restricted), inner)
+    const escapePath = join(base, 'escape-new.txt')
+    for (const attempt of [
+      () => read({ path: '../../outer/outside.txt' }),
+      () => read({ path: '@../../outer/outside.txt' }),
+      () => read({ path: join(outer, 'outside.txt') }),
+      () => write({ path: '../../escape-new.txt', content: 'x' }),
+      () => edit({ path: escapePath, oldText: 'a', newText: 'b' }),
+      () => register({ path: '../../outer/outside.txt' }),
+    ]) {
+      const denied = await attempt()
+      assert.equal(denied.isError, true)
+      assert.match(textOf(denied), /path_outside_workspace/)
+      assert.equal(existsSync(escapePath), false)
     }
-    assert.equal(!!(await readTool.execute({ path: 'note.md' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).isError, false)
 
     // Anti-rewrite: must not rewrite cwd to sibling NFC/curly-quote dir; raw literal wins; relative NFD works
-    const miss = await readTool.execute({ path: 'secret.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
-    assert.equal(miss.isError, true); assert.equal(JSON.stringify(miss).includes('POISONED_GLOBAL_REWRITE'), false)
-    assert.ok(((await readTool.execute({ path: 'space\u00A0file.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).structuredOutput as { content: string }).content.includes('RAW_LITERAL_NBSP'))
-    assert.ok(((await readTool.execute({ path: 'café-note.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).structuredOutput as { content: string }).content.includes('RELATIVE_NFD_OK'))
-
-    // write & edit reject outside before IO; work inside
-    const escapePath = join(base, 'escape-new.txt')
-    const wOut = await writeTool.execute({ path: '../../escape-new.txt', content: 'x' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
-    assert.equal(wOut.isError, true); assert.ok(textOf(wOut).includes('path_outside_workspace')); assert.equal(existsSync(escapePath), false)
-    const eOut = await editTool.execute({ path: escapePath, oldText: 'a', newText: 'b' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
-    assert.equal(eOut.isError, true); assert.ok(textOf(eOut).includes('path_outside_workspace'))
-
-    assert.equal(!!(await writeTool.execute({ path: 'file.txt', content: 'v1' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).isError, false)
-    assert.equal(!!(await editTool.execute({ path: 'file.txt', oldText: 'v1', newText: 'v2' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).isError, false)
+    const miss = await read({ path: 'secret.txt' })
+    assert.equal(miss.isError, true)
+    assert.equal(JSON.stringify(miss).includes('POISONED_GLOBAL_REWRITE'), false)
+    for (const [path, expected] of [['note.md', 'inside'], ['space\u00A0file.txt', 'RAW_LITERAL_NBSP'], ['café-note.txt', 'RELATIVE_NFD_OK']] as const) {
+      const result = await read({ path })
+      assert.equal(!!result.isError, false)
+      assert.ok((result.structuredOutput as { content: string }).content.includes(expected))
+    }
+    assert.equal(!!(await write({ path: 'file.txt', content: 'v1' })).isError, false)
+    assert.equal(!!(await edit({ path: 'file.txt', oldText: 'v1', newText: 'v2' })).isError, false)
     assert.equal(readFileSync(join(inner, 'file.txt'), 'utf8'), 'v2')
-
-    // register_artifact rejects outside, allows inside; guardrail off allows ../
-    const regOut = await regTool.execute({ path: '../../outer/outside.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)
-    assert.equal(regOut.isError, true); assert.ok(textOf(regOut).includes('path_outside_workspace'))
-    assert.equal(!!(await regTool.execute({ path: 'note.md' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).isError, false)
-    const unrestrictedRead = createReadTool({ ...baseDeps, restrictToCwdOf: async () => false })
-    assert.equal(!!(await unrestrictedRead.execute({ path: '../../outer/outside.txt' }, makeMockToolApi(inner), BACKGROUND_CONTEXT)).isError, false)
+    assert.equal(!!(await register({ path: 'note.md' })).isError, false)
+    const unrestricted = bindTool(createReadTool({ ...baseDeps, restrictToCwdOf: async () => false }), inner)
+    assert.equal(!!(await unrestricted({ path: '../../outer/outside.txt' })).isError, false)
   })
 })
 
@@ -343,54 +340,57 @@ describe('read_artifact & register_artifact real ArtifactService behavior', () =
     const dir = join(rootDir, 'ra-all')
     const deps = await makeRealDeps(dir)
     const readTool = createReadArtifactTool(deps, (c, o) => c === o)
-    const regTool = createRegisterArtifactTool(deps)
+    const read = bindTool(readTool, dir)
+    const register = bindTool(createRegisterArtifactTool(deps), dir)
+    async function page(id: string, offset: number, limit: number) {
+      const result = await read({ id, offset, limit })
+      assert.equal(!!result.isError, false, textOf(result))
+      const data = result.structuredOutput as { chunk: string; nextOffset?: number }
+      assert.ok(!data.chunk.includes('\uFFFD'))
+      if (data.nextOffset === undefined) assert.equal('nextOffset' in data, false)
+      else assert.ok(data.nextOffset > offset)
+      return data
+    }
+    async function collect(id: string, offset: number, limit: number, maxPages: number, partial = false) {
+      let text = ''
+      for (let i = 0; i < maxPages; i++) {
+        const { chunk, nextOffset } = await page(id, offset, limit)
+        text += chunk
+        if (nextOffset === undefined && !partial) return text
+        assert.ok(nextOffset !== undefined, 'early end of partial range')
+        offset = nextOffset
+      }
+      assert.ok(partial, 'pagination did not terminate')
+      return text
+    }
 
-    // 1. Full spill pagination
     const fullText = 'Chinese'.repeat(8000)
     const { artifact } = await deps.artifacts.spill(1, 'call-1', fullText)
     assert.ok(artifact)
-    let off = 0; let chunks = ''; let guard = 0
-    for (;;) {
-      const r = await readTool.execute({ id: artifact!.id, offset: off, limit: 4096 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-      const s = r.structuredOutput as { chunk: string; nextOffset?: number }
-      chunks += s.chunk
-      if (s.nextOffset === undefined) { assert.equal('nextOffset' in s, false); break }
-      assert.ok(s.nextOffset > off); off = s.nextOffset; assert.ok(++guard < 100)
-    }
-    assert.equal(chunks, fullText)
+    assert.equal(await collect(artifact.id, 0, 4096, 100), fullText)
 
-    // 2. Multibyte UTF-8 at arbitrary offsets & limit=1 (head mid-char + tail mid-char)
+    // Multibyte UTF-8 at arbitrary offsets & limit=1 (head mid-char + tail mid-char)
     const jpText = '漢字テスト'.repeat(3000)
-    const jpBuf = Buffer.from(jpText, 'utf8')
+    const size = Buffer.byteLength(jpText)
     const { artifact: jpArt } = await deps.artifacts.spill(1, 'call-2', jpText)
-    for (let o = 0; o < jpBuf.length; o += 997) {
-      const s = (await readTool.execute({ id: jpArt!.id, offset: o, limit: 1 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as { chunk: string; nextOffset?: number }
-      assert.ok(!s.chunk.includes('\uFFFD') && (s.nextOffset === undefined || s.nextOffset > o))
-    }
-    let hOff = 1; let hTot = ''
-    for (let step = 0; step < 15; step++) {
-      const s = (await readTool.execute({ id: jpArt!.id, offset: hOff, limit: 1 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as { chunk: string; nextOffset?: number }
-      assert.ok(!s.chunk.includes('\uFFFD') && s.nextOffset! > hOff)
-      hTot += s.chunk; hOff = s.nextOffset!
-    }
-    assert.equal(hTot, jpText.slice(1, 16))
-    let tOff = jpBuf.length - 17; let tTot = ''; let tGuard = 0
-    for (;;) {
-      const s = (await readTool.execute({ id: jpArt!.id, offset: tOff, limit: 1 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as { chunk: string; nextOffset?: number }
-      assert.ok(!s.chunk.includes('\uFFFD')); tTot += s.chunk
-      if (s.nextOffset === undefined) break
-      assert.ok(s.nextOffset > tOff); tOff = s.nextOffset; assert.ok(++tGuard < 20)
-    }
-    assert.equal(tTot, jpText.slice(-5))
+    assert.ok(jpArt)
+    for (let offset = 0; offset < size; offset += 997) await page(jpArt.id, offset, 1)
+    assert.equal(await collect(jpArt.id, 1, 1, 15, true), jpText.slice(1, 16))
+    assert.equal(await collect(jpArt.id, size - 17, 1, 20), jpText.slice(-5))
 
     // 3. Cross-conversation authorization, missing/OOB, and honest storage error propagation
     const { artifact: conv2Art } = await deps.artifacts.spill(2, 'call-3', 'owner-2-'.repeat(5000))
-    assert.equal((await readTool.execute({ id: conv2Art!.id }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).isError, true)
-    assert.equal(!!(await readTool.execute({ id: conv2Art!.id }, makeMockToolApi(dir, 2), BACKGROUND_CONTEXT)).isError, false)
-    const missing = await readTool.execute({ id: 'no-such-id' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(missing.isError, true); assert.ok(textOf(missing).includes('artifact_not_found')); assert.equal(missing.details, undefined)
-    const oob = await readTool.execute({ id: artifact!.id, offset: 999_999 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(oob.isError, true); assert.ok(textOf(oob).includes('offset_out_of_range')); assert.equal(oob.details, undefined)
+    assert.equal((await read({ id: conv2Art!.id })).isError, true)
+    assert.equal(!!(await read({ id: conv2Art!.id }, 2)).isError, false)
+    for (const [input, code] of [
+      [{ id: 'no-such-id' }, 'artifact_not_found'],
+      [{ id: artifact.id, offset: 999_999 }, 'offset_out_of_range'],
+    ] as const) {
+      const res = await read(input)
+      assert.equal(res.isError, true)
+      assert.ok(textOf(res).includes(code))
+      assert.equal(res.details, undefined)
+    }
 
     const brokenTool = createReadArtifactTool({ ...deps, artifacts: { ...deps.artifacts, get: async () => { throw new Error('sqlite: disk I/O error') } } }, () => true)
     const brokenRes = await brokenTool.execute({ id: 'any' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
@@ -401,46 +401,45 @@ describe('read_artifact & register_artifact real ArtifactService behavior', () =
     writeFileSync(join(dir, 'sample.txt'), 'hello-world')
     writeFileSync(join(dir, 'empty.txt'), '')
     mkdirSync(join(dir, 'subdir'), { recursive: true })
-    const regOk = await regTool.execute({ path: 'sample.txt' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const regOk = await register({ path: 'sample.txt' })
     const regDet = assertBoundedPresentationMeta(regOk.details, { schema: ARTIFACT_REGISTER_META_SCHEMA })
     assert.deepEqual(regDet, regOk.structuredOutput); assert.notEqual(regOk.details, regOk.structuredOutput)
     assert.equal(regDet.size, 11); assert.equal(regDet.nodeId, 'local')
 
-    const regEmpty = await regTool.execute({ path: 'empty.txt' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const regEmpty = await register({ path: 'empty.txt' })
     const emptyArtId = String(assertBoundedPresentationMeta(regEmpty.details, { schema: ARTIFACT_REGISTER_META_SCHEMA }).artifactId)
     for (const bad of ['subdir', 'missing.txt']) {
-      const r = await regTool.execute({ path: bad }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+      const r = await register({ path: bad })
       assert.equal(r.isError, true); assert.equal(r.details, undefined)
     }
 
-    const rEmpty = await readTool.execute({ id: emptyArtId, offset: 0 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const rEmpty = await read({ id: emptyArtId, offset: 0 })
     assert.deepEqual(assertBoundedPresentationMeta(rEmpty.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id: emptyArtId, offset: 0, bytes: 0 })
 
-    const utf8Art = await deps.artifacts.writeUploaded!(1, { name: 'utf8.txt', bytes: Buffer.from('中文a', 'utf8'), mimeType: 'text/plain' })
-    const midRead = await readTool.execute({ id: utf8Art.id, offset: 1, limit: 4096 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal((midRead.structuredOutput as { chunk: string }).chunk, '文a')
-    assert.deepEqual(assertBoundedPresentationMeta(midRead.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id: utf8Art.id, offset: 1, bytes: 4 })
-
-    const utf8Tail = await deps.artifacts.writeUploaded!(1, { name: 'utf8-tail.txt', bytes: Buffer.from('中文', 'utf8'), mimeType: 'text/plain' })
-    const tailMid = await readTool.execute({ id: utf8Tail.id, offset: 4, limit: 4096 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal((tailMid.structuredOutput as { chunk: string }).chunk, '')
-    assert.deepEqual(assertBoundedPresentationMeta(tailMid.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id: utf8Tail.id, offset: 4, bytes: 0 })
+    for (const [name, text, offset, chunk, bytes] of [
+      ['utf8.txt', '中文a', 1, '文a', 4], ['utf8-tail.txt', '中文', 4, '', 0],
+    ] as const) {
+      const { id } = await deps.artifacts.writeUploaded!(1, { name, bytes: Buffer.from(text), mimeType: 'text/plain' })
+      const result = await read({ id, offset, limit: 4096 })
+      assert.equal((result.structuredOutput as { chunk: string }).chunk, chunk)
+      assert.deepEqual(assertBoundedPresentationMeta(result.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id, offset, bytes })
+    }
 
     // 5. 16 KiB default pages, 32 KiB limit, outputLimits, binary rejection, literal query search + byteOffset jump
     assert.ok((readTool.outputLimits?.maxBytes ?? 0) >= 40 * 1024 && (readTool.outputLimits?.maxLines ?? 0) >= 10_000)
     const bigLines = Array.from({ length: 1000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}: ${'x'.repeat(30)}`).join('\n')
     const { artifact: a16 } = await deps.artifacts.spill(1, 'call-16k', bigLines)
-    const p16 = (await readTool.execute({ id: a16!.id }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as Record<string, unknown>
+    const p16 = (await read({ id: a16!.id })).structuredOutput as Record<string, unknown>
     assert.equal(p16.conversationId, 1); assert.equal(p16.mimeType, 'text/plain'); assert.equal(p16.nextOffset, 16 * 1024)
     assert.equal(Buffer.byteLength(p16.chunk as string, 'utf8'), 16 * 1024)
-    assert.equal(((await readTool.execute({ id: a16!.id, limit: 32 * 1024 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as { nextOffset?: number }).nextOffset, 32 * 1024)
+    assert.equal(((await read({ id: a16!.id, limit: 32 * 1024 })).structuredOutput as { nextOffset?: number }).nextOffset, 32 * 1024)
 
     for (const [name, bytes, mimeType] of [
       ['shot.png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00], 'image/png'],
       ['blob.bin', [0x01, 0x02, 0x00, 0xff, 0xfe], 'application/octet-stream'],
     ] as const) {
       const bin = await deps.artifacts.writeUploaded!(1, { name, bytes: Buffer.from(bytes), mimeType })
-      const br = await readTool.execute({ id: bin.id }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+      const br = await read({ id: bin.id })
       assert.equal(br.isError, true); assert.ok(textOf(br).includes('artifact_not_text'))
       if (mimeType === 'image/png') assert.ok(textOf(br).includes(`helmx artifacts get ${bin.id}`))
     }
@@ -449,21 +448,35 @@ describe('read_artifact & register_artifact real ArtifactService behavior', () =
       name: 'run.log', mimeType: 'text/plain',
       bytes: Buffer.from(['alpha-one', 'ctx-before', 'NEEDLE_TARGET (a+)+$ 中文', 'ctx-after-1', 'ctx-after-2', 'middle', 'second needle_target', 'third needle_target'].join('\n'), 'utf8'),
     })
-    assert.ok(textOf(await readTool.execute({ id: logArt.id, offset: 0, query: 'NEEDLE' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).includes('invalid_arguments'))
-    assert.equal((await readTool.execute({ id: logArt.id, query: '' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).isError, true)
+    assert.ok(textOf(await read({ id: logArt.id, offset: 0, query: 'NEEDLE' })).includes('invalid_arguments'))
+    assert.equal((await read({ id: logArt.id, query: '' })).isError, true)
 
-    const lit = await readTool.execute({ id: logArt.id, query: '(a+)+$', contextLines: 1 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const lit = await read({ id: logArt.id, query: '(a+)+$', contextLines: 1 })
     assert.deepEqual(assertBoundedPresentationMeta(lit.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id: logArt.id, query: '(a+)+$', matchCount: 1 })
     const litOut = lit.structuredOutput as { matchCount: number; truncatedMatches: boolean; matches: Array<{ line: number; byteOffset: number; excerpt: string }> }
     assert.equal(litOut.matchCount, 1); assert.equal(litOut.truncatedMatches, false); assert.equal(litOut.matches[0]!.line, 3)
     assert.ok(litOut.matches[0]!.excerpt.includes('2: ctx-before') && litOut.matches[0]!.excerpt.includes('3: NEEDLE_TARGET (a+)+$ 中文') && litOut.matches[0]!.excerpt.includes('4: ctx-after-1'))
-    const jumped = await readTool.execute({ id: logArt.id, offset: litOut.matches[0]!.byteOffset, limit: 64 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const jumped = await read({ id: logArt.id, offset: litOut.matches[0]!.byteOffset, limit: 64 })
     assert.ok((jumped.structuredOutput as { chunk: string }).chunk.startsWith('NEEDLE_TARGET (a+)+$ 中文'))
 
-    const exact = (await readTool.execute({ id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 3, contextLines: 0 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)).structuredOutput as { matchCount: number; truncatedMatches: boolean }
+    const exact = (await read({ id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 3, contextLines: 0 })).structuredOutput as { matchCount: number; truncatedMatches: boolean }
     assert.equal(exact.matchCount, 3); assert.equal(exact.truncatedMatches, false)
-    const over = await readTool.execute({ id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 2, contextLines: 0 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
+    const over = await read({ id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 2, contextLines: 0 })
     assert.deepEqual(assertBoundedPresentationMeta(over.details, { schema: ARTIFACT_READ_META_SCHEMA }), { id: logArt.id, query: 'needle_target', matchCount: 2, truncatedMatches: true })
+
+    // Overlapping windows and byte offsets across a 256 KiB boundary, CRLF and a final unterminated line.
+    const prefix = 'a'.repeat(256 * 1024 - 2)
+    const split = await deps.artifacts.writeUploaded!(1, {
+      name: 'split.txt', mimeType: 'text/plain', bytes: Buffer.from(`${prefix}中\r\nhit one\nhit two\nhit three`),
+    })
+    const search = await read({ id: split.id, query: 'hit', maxMatches: 2, contextLines: 1 })
+    const match = search.structuredOutput as { matches: unknown[]; truncatedMatches: boolean }
+    const start = prefix.length + 5
+    assert.equal(match.truncatedMatches, true)
+    assert.deepEqual(match.matches, [
+      { line: 2, byteOffset: start, excerpt: `1: ${'a'.repeat(800)}...\n2: hit one\n3: hit two` },
+      { line: 3, byteOffset: start + 8, excerpt: '2: hit one\n3: hit two\n4: hit three' },
+    ])
 
     // 6. register_artifact redacts secret paths, names, and error diagnostics
     const sec = 'sk-reg-path-secret-42'
@@ -489,30 +502,32 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
     const tool = createBashTool(deps)
     for (const pat of [/default 120s, max 1800s/, /foreground/i, /timeoutMs/, /sleep\/tail/i]) assert.match(tool.description, pat)
 
-    const ok = await tool.execute({ command: 'echo hello-tools' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(!!ok.isError, false); assert.ok((ok.structuredOutput as { output: string }).output.includes('hello-tools'))
-    const okDet = ok.details as Record<string, unknown>
-    assert.equal(okDet.ok, true); assert.equal(okDet.exitCode, 0); assert.equal(okDet.timedOut, false); assert.equal('output' in okDet, false)
-
-    const maxCap = await tool.execute({ command: 'true', timeoutMs: 1_800_000 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(!!maxCap.isError, false); assert.equal(textOf(maxCap), ''); assert.equal((maxCap.structuredOutput as { output: string }).output, '')
-
-    const fail = await tool.execute({ command: 'exit 7' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(fail.isError, true); assert.equal(textOf(fail), '[exit code 7 (no output)]')
-    assert.equal((fail.structuredOutput as { exitCode: number; output: string }).exitCode, 7)
-    assert.equal((fail.structuredOutput as { output: string }).output, '')
-    assert.deepEqual(assertBoundedPresentationMeta(fail.details, { schema: BASH_TOOL_META_SCHEMA }), { ok: false, exitCode: 7, timedOut: false, nodeId: 'local', cwd: dir })
-
-    const failOut = await tool.execute({ command: 'echo oops >&2; exit 7' }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.ok(textOf(failOut).includes('oops') && !textOf(failOut).includes('(no output)'))
-    for (const bad of [-1, 1_800_001]) {
-      const r = await tool.execute({ command: 'true', timeoutMs: bad }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-      assert.equal(r.isError, true); assert.ok(textOf(r).includes('invalid_timeout'))
+    const bash = bindTool(tool, dir)
+    for (const [command, timeoutMs, exitCode, expected] of [
+      ['echo hello-tools', undefined, 0, 'hello-tools'],
+      ['true', 1_800_000, 0, ''],
+      ['exit 7', undefined, 7, ''],
+      ['echo oops >&2; exit 7', undefined, 7, 'oops'],
+      ['echo before-timeout; sleep 30', 400, null, 'before-timeout'],
+    ] as const) {
+      const result = await bash(timeoutMs ? { command, timeoutMs } : { command })
+      const facts = { ok: exitCode === 0, exitCode, timedOut: exitCode === null, nodeId: 'local', cwd: dir }
+      assert.equal(!!result.isError, !facts.ok)
+      assert.deepEqual(assertBoundedPresentationMeta(result.details, { schema: BASH_TOOL_META_SCHEMA }), facts)
+      assert.equal('output' in (result.details as object), false)
+      const { output } = result.structuredOutput as { output: string }
+      assert.deepEqual(result.structuredOutput, { ...facts, output })
+      if (!expected) assert.equal(output, '')
+      else assert.ok(output.includes(expected))
+      assert.equal(textOf(result), command === 'exit 7' ? '[exit code 7 (no output)]' : output)
+      if (expected) assert.ok(!textOf(result).includes('(no output)'))
+      if (facts.timedOut) assert.match(textOf(result), /timeout after 400ms/)
     }
-
-    const toRes = await tool.execute({ command: 'echo before-timeout; sleep 30', timeoutMs: 400 }, makeMockToolApi(dir, 1), BACKGROUND_CONTEXT)
-    assert.equal(toRes.isError, true); assert.ok(textOf(toRes).includes('before-timeout') && textOf(toRes).includes('timeout after 400ms'))
-    assert.deepEqual(assertBoundedPresentationMeta(toRes.details, { schema: BASH_TOOL_META_SCHEMA }), { ok: false, exitCode: null, timedOut: true, nodeId: 'local', cwd: dir })
+    for (const timeoutMs of [-1, 1_800_001]) {
+      const r = await bash({ command: 'true', timeoutMs })
+      assert.equal(r.isError, true)
+      assert.match(textOf(r), /invalid_timeout/)
+    }
 
     // >1.2 MiB output retains tail + spills artifact + deletes temp spillPath
     const realEnv = createLocalExecutionEnv({ cwd: dir })

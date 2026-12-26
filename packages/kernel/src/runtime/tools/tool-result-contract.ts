@@ -100,40 +100,37 @@ function validatePluginToolControl(raw: unknown, redact: (t: string) => string, 
   return safe
 }
 
-function validateStructured(raw: unknown, redact: (t: string) => string, opts: { structuredOutputSchema?: JsonSchema; requireSchema: boolean; where: string }): unknown {
-  if (!opts.structuredOutputSchema && opts.requireSchema) {
-    failResult(`${opts.where} returned structuredOutput without declaring structuredOutputSchema (forbidden by SDK contract; declare a schema or return plain text in output)`)
+/** Structured payload and bounded UI metadata share the declaration requirement across
+ * plugin tools, exposed actions and the final SDK guard. */
+function resultFields(options: ToolResultSchemaOptions | undefined, redact: (text: string) => string, requireSchema = true) {
+  const where = formatToolWhere(options)
+  const { structuredOutputSchema, presentationMetaSchema } = options ?? {}
+  return {
+    where,
+    structured(raw: unknown) {
+      if (!structuredOutputSchema && requireSchema) {
+        failResult(`${where} returned structuredOutput without declaring structuredOutputSchema (forbidden by SDK contract; declare a schema or return plain text in output)`)
+      }
+      const value = assertStrictJson(raw, redact, where, 'structuredOutput')
+      if (structuredOutputSchema) validateOrThrow(structuredOutputSchema, value, `${where} structuredOutput does not conform to structuredOutputSchema`, 'invalid_tool_result', 500)
+      return value
+    },
+    meta(raw: unknown) {
+      if (!presentationMetaSchema && requireSchema) failResult(`${where} returned presentationMeta without declaring presentationMetaSchema`)
+      return assertBoundedPresentationMeta(raw, { label: where, redact, schema: presentationMetaSchema, code: 'invalid_tool_result', status: 500 })
+    },
   }
-  const redacted = assertStrictJson(raw, redact, opts.where, 'structuredOutput')
-  if (opts.structuredOutputSchema) {
-    validateOrThrow(opts.structuredOutputSchema, redacted, `${opts.where} structuredOutput does not conform to structuredOutputSchema`, 'invalid_tool_result', 500)
-  }
-  return redacted
 }
 
-function validateMeta(raw: unknown, redact: (t: string) => string, opts: { presentationMetaSchema?: JsonSchema; requireSchema: boolean; where: string }): Record<string, unknown> {
-  if (!opts.presentationMetaSchema && opts.requireSchema) {
-    failResult(`${opts.where} returned presentationMeta without declaring presentationMetaSchema`)
-  }
-  return assertBoundedPresentationMeta(raw, {
-    label: opts.where,
-    redact,
-    ...(opts.presentationMetaSchema !== undefined ? { schema: opts.presentationMetaSchema } : {}),
-    code: 'invalid_tool_result',
-    status: 500,
-  })
-}
-
-function normalizeTextBlocks(rawOutput: unknown, where: string, redact?: (t: string) => string): PluginToolTextBlock[] {
-  if (typeof rawOutput === 'string') return [{ type: 'text', text: redact ? redact(rawOutput) : rawOutput }]
+function normalizeTextBlocks(rawOutput: unknown, where: string, redact: (t: string) => string): PluginToolTextBlock[] {
+  if (typeof rawOutput === 'string') return [{ type: 'text', text: redact(rawOutput) }]
   if (rawOutput === undefined) return []
   if (!Array.isArray(rawOutput)) failResult(`${where} result envelope output must be a string or an array of { type: 'text', text }`)
   return rawOutput.map((block) => {
-    if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'text' || typeof (block as { text?: unknown }).text !== 'string') {
+    if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') {
       failResult(`${where} result envelope output array only accepts { type: 'text', text } blocks`)
     }
-    const text = (block as { text: string }).text
-    return { type: 'text' as const, text: redact ? redact(text) : text }
+    return { type: 'text' as const, text: redact(block.text) }
   })
 }
 
@@ -141,23 +138,6 @@ function inspectOwnDesc(raw: Record<string, unknown>, key: string) {
   const desc = Object.getOwnPropertyDescriptor(raw, key)
   const bad = desc !== undefined && (!desc.enumerable || desc.get !== undefined || desc.set !== undefined)
   return { present: bad || (desc !== undefined && desc.value !== undefined), bad, value: desc?.value }
-}
-
-function envelopeProblem(raw: Record<string, unknown>): { isEnvelope: boolean; problem?: string } {
-  const hasOutput = raw['output'] !== undefined
-  const hasStructured = raw['structuredOutput'] !== undefined
-  const hasMeta = raw['presentationMeta'] !== undefined
-  const hasError = raw['isError'] !== undefined
-  const ctrl = inspectOwnDesc(raw, 'control')
-  const det = inspectOwnDesc(raw, 'details')
-  if (!hasOutput && !hasStructured && !hasMeta && !hasError && !ctrl.present && !det.present) return { isEnvelope: false }
-  if (hasOutput && typeof raw['output'] !== 'string' && !Array.isArray(raw['output'])) return { isEnvelope: true, problem: "output must be a string or an array of { type: 'text', text }" }
-  if (hasError && typeof raw['isError'] !== 'boolean') return { isEnvelope: true, problem: 'isError must be a boolean' }
-  if (hasMeta && !isPlainObject(raw['presentationMeta'])) return { isEnvelope: true, problem: 'presentationMeta must be a plain JSON object' }
-  if (ctrl.bad) return { isEnvelope: true, problem: 'control must be an enumerable plain data property' }
-  if (ctrl.present && !isPlainObject(ctrl.value)) return { isEnvelope: true, problem: 'control must be a plain JSON object' }
-  if (det.present) return { isEnvelope: true, problem: 'details is not supported in plugin tool result envelopes; use presentationMeta with presentationMetaSchema' }
-  return { isEnvelope: true }
 }
 
 interface ToolOutput {
@@ -176,29 +156,31 @@ export function pluginToolResult(
   redact: (text: string) => string,
   options?: ToolResultSchemaOptions,
 ): PluginOutput {
-  const where = formatToolWhere(options)
-  if (isPlainObject(raw)) {
-    const verdict = envelopeProblem(raw)
-    if (verdict.isEnvelope) {
-      if (verdict.problem !== undefined) failResult(`${where} result envelope has invalid field type: ${verdict.problem}`)
-      const result: PluginOutput = {
-        output: normalizeTextBlocks(raw['output'], where, redact),
-      }
-      if (raw['structuredOutput'] !== undefined) {
-        result.structuredOutput = validateStructured(raw['structuredOutput'], redact, { structuredOutputSchema: options?.structuredOutputSchema, requireSchema: true, where })
-      }
-      if (raw['presentationMeta'] !== undefined) {
-        result.details = validateMeta(raw['presentationMeta'], redact, { presentationMetaSchema: options?.presentationMetaSchema, requireSchema: true, where })
-      }
-      if (raw['control'] !== undefined) {
-        if (raw['isError'] === true) failResult(`${where} control cannot be combined with isError: true`)
-        result.control = validatePluginToolControl(raw['control'], redact, where)
-      }
-      if (raw['isError'] === true) result.isError = true
-      return result
-    }
+  const plain = () => ({ output: [{ type: 'text' as const, text: safeResultText(raw, redact) }] })
+  if (!isPlainObject(raw)) return plain()
+  const { output, structuredOutput, presentationMeta, isError } = raw
+  const control = inspectOwnDesc(raw, 'control')
+  const details = inspectOwnDesc(raw, 'details')
+  if (output === undefined && structuredOutput === undefined && presentationMeta === undefined && isError === undefined && !control.present && !details.present) return plain()
+
+  const { where, structured, meta } = resultFields(options, redact)
+  const invalid = (reason: string) => failResult(`${where} result envelope has invalid field type: ${reason}`)
+  if (output !== undefined && typeof output !== 'string' && !Array.isArray(output)) invalid("output must be a string or an array of { type: 'text', text }")
+  if (isError !== undefined && typeof isError !== 'boolean') invalid('isError must be a boolean')
+  if (presentationMeta !== undefined && !isPlainObject(presentationMeta)) invalid('presentationMeta must be a plain JSON object')
+  if (control.bad) invalid('control must be an enumerable plain data property')
+  if (control.present && !isPlainObject(control.value)) invalid('control must be a plain JSON object')
+  if (details.present) invalid('details is not supported in plugin tool result envelopes; use presentationMeta with presentationMetaSchema')
+
+  const result: PluginOutput = { output: normalizeTextBlocks(output, where, redact) }
+  if (structuredOutput !== undefined) result.structuredOutput = structured(structuredOutput)
+  if (presentationMeta !== undefined) result.details = meta(presentationMeta)
+  if (control.present) {
+    if (isError === true) failResult(`${where} control cannot be combined with isError: true`)
+    result.control = validatePluginToolControl(control.value, redact, where)
   }
-  return { output: [{ type: 'text', text: safeResultText(raw, redact) }] }
+  if (isError === true) result.isError = true
+  return result
 }
 
 export function actionToolResult(
@@ -207,7 +189,7 @@ export function actionToolResult(
   redact: (text: string) => string,
   options?: ActionToolResultOptions,
 ): ToolOutput {
-  const where = formatToolWhere(options)
+  const { where, structured, meta } = resultFields(options, redact)
   let output: PluginToolTextBlock[]
   if (options?.formatOutput) {
     const formatted = options.formatOutput(input, raw)
@@ -217,15 +199,9 @@ export function actionToolResult(
     output = [{ type: 'text', text: safeResultText(raw, redact) }]
   }
   const result: ToolOutput = { output }
-  if (options?.structuredOutputSchema) {
-    result.structuredOutput = validateStructured(raw, redact, { structuredOutputSchema: options.structuredOutputSchema, requireSchema: true, where })
-  }
-  if (options?.projectPresentationMeta) {
-    const rawMeta = options.projectPresentationMeta(input, raw)
-    if (rawMeta !== undefined) {
-      result.details = validateMeta(rawMeta, redact, { presentationMetaSchema: options.presentationMetaSchema, requireSchema: true, where })
-    }
-  }
+  if (options?.structuredOutputSchema) result.structuredOutput = structured(raw)
+  const rawMeta = options?.projectPresentationMeta?.(input, raw)
+  if (rawMeta !== undefined) result.details = meta(rawMeta)
   return result
 }
 
@@ -234,8 +210,7 @@ export function guardToolExecutionResult(
   redact: (text: string) => string,
   options?: GuardToolResultOptions,
 ): ToolExecutionResult {
-  const where = formatToolWhere(options)
-  const requireSchema = options?.enforceSchemas === true
+  const { where, structured, meta } = resultFields(options, redact, options?.enforceSchemas === true)
   if (!isPlainObject(result)) failResult(`${where} result must be a plain JSON object`)
 
   const out: Record<string, unknown> = {}
@@ -248,10 +223,10 @@ export function guardToolExecutionResult(
     const val = desc.value
     switch (rawKey) {
       case 'details':
-        if (val !== undefined) out['details'] = validateMeta(val, redact, { presentationMetaSchema: options?.presentationMetaSchema, requireSchema, where })
+        if (val !== undefined) out['details'] = meta(val)
         break
       case 'structuredOutput':
-        out['structuredOutput'] = validateStructured(val, redact, { structuredOutputSchema: options?.structuredOutputSchema, requireSchema, where })
+        out['structuredOutput'] = structured(val)
         break
       case 'isError':
         if (typeof val !== 'boolean') failResult(`${where} isError must be a boolean`)

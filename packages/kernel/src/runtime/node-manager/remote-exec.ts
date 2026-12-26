@@ -24,22 +24,17 @@ export class NodeRemoteExec {
       throw new HelmxError('validation_error', 'command must be a string or string array', 400)
     }
     const { nodeId, cwd } = this.resolveExecTarget(req)
-    this.activeExecCounts.set(nodeId, (this.activeExecCounts.get(nodeId) ?? 0) + 1)
+    this.activeExecCounts.set(nodeId, this.activeExecCount(nodeId) + 1)
     try {
-      const result = await runShell(this.deps.toolDeps, req.command as string, {
-        ...(cwd !== undefined ? { cwd } : {}),
-        nodeId, conversationId: req.conversationId,
-        ...(req.env !== undefined ? { env: req.env } : {}),
-        ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
-        signal,
-        ...(onChunk !== undefined ? { onOutputChunk: onChunk } : {}),
+      const result = await runShell(this.deps.toolDeps, req.command, {
+        nodeId, cwd, conversationId: req.conversationId, env: req.env, timeoutMs: req.timeoutMs, signal, onOutputChunk: onChunk,
       })
       if (result.errorCode === 'node_draining') {
         throw new HelmxError('node_draining', result.output || `node ${nodeId} is draining (upgrade in progress); command rejected`, 503, { nodeId })
       }
       return { ok: result.ok, exitCode: result.exitCode, output: result.output, timedOut: result.timedOut }
     } finally {
-      const remaining = (this.activeExecCounts.get(nodeId) ?? 1) - 1
+      const remaining = this.activeExecCount(nodeId) - 1
       if (remaining <= 0) this.activeExecCounts.delete(nodeId)
       else this.activeExecCounts.set(nodeId, remaining)
     }

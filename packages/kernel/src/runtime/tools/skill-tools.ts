@@ -2,11 +2,11 @@
  * Kernel `load_skill` tool: reads a skill's SKILL.md or nested reference files on demand,
  * enforcing the conversation Profile's `skills` whitelist, live plugin enablement, and scoped skill precedence.
  */
-import type { Context } from '@earendil-works/chord/context'
-import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
+import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { obj, opt, str } from '@earendil-works/pi-schema'
 import { HelmxError, MAX_SKILL_FILE_BYTES, formatSkillFilesIndex } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
+import { toolTextError } from './tool-target.js'
 
 export const LOAD_SKILL_TOOL_NAME = 'load_skill' as const
 
@@ -34,38 +34,22 @@ export function createLoadSkillTool(
       maxBytes: MAX_SKILL_FILE_BYTES + 16 * 1024,
       maxLines: 10_000,
     },
-    async execute(args, api: ToolExecutionApi, context: Context) {
+    async execute(args, api, context) {
       if (deps.loadSkillForConversation === undefined) {
-        return {
-          output: [{ type: 'text', text: 'load_skill_failed: ScopedSkillService is not configured.' }],
-          isError: true,
-        }
+        return toolTextError('load_skill_failed: ScopedSkillService is not configured.')
       }
       throwIfToolAborted(context.abortSignal)
       try {
-        const result = await deps.loadSkillForConversation(api.conversationId, {
-          skillId: args.skillId,
-          ...(args.path !== undefined ? { path: args.path } : {}),
-        })
+        const { text, references } = await deps.loadSkillForConversation(api.conversationId, args)
         throwIfToolAborted(context.abortSignal)
-        const includeSkillFiles =
-          (args.path === undefined || args.path === 'SKILL.md') &&
-          result.references !== undefined &&
-          result.references.length > 0
-        const outputText = includeSkillFiles
-          ? `${result.text}\n\n<skill_files>\n${formatSkillFilesIndex(result.references!)}\n</skill_files>`
-          : result.text
-        return {
-          output: [{ type: 'text', text: deps.redact(outputText) }],
-        }
+        const index = (args.path ?? 'SKILL.md') === 'SKILL.md' && references?.length
+          ? `\n\n<skill_files>\n${formatSkillFilesIndex(references)}\n</skill_files>` : ''
+        return { output: [{ type: 'text', text: deps.redact(text + index) }] }
       } catch (error) {
         throwIfToolAborted(context.abortSignal)
         const code = error instanceof HelmxError ? error.code : 'load_skill_failed'
         const message = error instanceof Error ? error.message : String(error)
-        return {
-          output: [{ type: 'text', text: `${code}: ${deps.redact(message)}` }],
-          isError: true,
-        }
+        return toolTextError(`${code}: ${deps.redact(message)}`)
       }
     },
   })

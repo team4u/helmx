@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { READ_TOOL_META_SCHEMA, assertBoundedPresentationMeta } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
-import { createReadTool } from '../src/runtime/tools.js'
+import { createEditTool, createReadTool } from '../src/runtime/tools.js'
 import {
   EDITABLE_PAGE_MAX_BYTES,
   EDITABLE_PAGE_MAX_LINES,
@@ -24,7 +24,7 @@ import {
   splitRawLines,
   type EditablePage,
 } from '@helmx/env-io'
-import { createWritableFileEnv, InvalidUtf8FileError, readStrictFileSnapshot } from '../src/runtime/tools/file-env.js'
+import { InvalidUtf8FileError, readStrictFileSnapshot } from '../src/runtime/tools/file-env.js'
 import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { SecretStash, ensureDataDir } from '../src/services/index.js'
@@ -211,6 +211,16 @@ describe('splitRawLines & pagination', () => {
   })
 })
 
+async function assertEditRevision(deps: HelmxToolDeps, cwd: string, id: number, path: string, text: string, revision: string) {
+  const result = await createEditTool(deps).execute(
+    { path, revision, oldText: text, newText: text }, makeMockToolApi(cwd, id), BACKGROUND_CONTEXT,
+  )
+  assert.equal(!!result.isError, false, textOf(result))
+  const data = result.structuredOutput as { revision: string; replaced: boolean }
+  assert.equal(data.revision, revision)
+  assert.equal(data.replaced, false)
+}
+
 function spyFabric(base: ExecutionTargetPort, calls: string[]): ExecutionTargetPort {
   const watched = new Set(['readBinaryFile', 'readTextFile', 'openBinaryReader'])
   const wrap = (env: ExecutionEnv): ExecutionEnv => new Proxy(env, {
@@ -243,12 +253,19 @@ describe('read editable: true on the local node (real filesystem)', () => {
     return { ...(await makeTestToolDeps(rootDir, { envFabric: fabric })), redact: (t) => stash.redact(t), ...overrides }
   }
 
+  async function editable(stash?: SecretStash, overrides?: Partial<HelmxToolDeps>) {
+    const tool = createReadTool(await deps(stash, overrides))
+    const read = (path: string, options: { offset?: number; limit?: number } = {}) =>
+      tool.execute({ path, editable: true, ...options }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    return Object.assign(read, { tool })
+  }
+
   it('returns the Revision header, 1-based numbered lines and an unprefixed body whose revision covers the raw bytes', async () => {
     const raw = '\uFEFFconst a = 1\r\nconst b = 2\r\n'
     const file = join(rootDir, 'crlf-bom.ts')
     writeFileSync(file, raw, 'utf8')
-    const tool = createReadTool(await deps())
-    const res = await tool.execute({ path: 'crlf-bom.ts', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const read = await editable()
+    const res = await read('crlf-bom.ts')
     assert.equal(res.isError, undefined)
     const revision = fileRevision('local', realpathSync.native(file), raw)
     assert.equal(textOf(res), `Revision: ${revision}\n1 | const a = 1\n2 | const b = 2`)
@@ -263,13 +280,12 @@ describe('read editable: true on the local node (real filesystem)', () => {
     const snapshot = await readStrictFileSnapshot(env, file, BACKGROUND_CONTEXT)
     assert.equal(snapshot.text, raw)
     assert.equal(fileRevision('local', await env.canonicalPath(file, BACKGROUND_CONTEXT).then((r) => (r.ok ? r.value : '')), snapshot.text), revision)
-    const editEnv = createWritableFileEnv(env)
-    assert.equal(fileRevision('local', realpathSync.native(file), (await editEnv.readFileSnapshot(realpathSync.native(file), BACKGROUND_CONTEXT)).text), revision)
+    await assertEditRevision(await deps(), rootDir, 1, 'crlf-bom.ts', 'const a = 1', revision)
     // BOM and line endings are part of the revision: LF / no-BOM twins of the same text differ.
     assert.notEqual(fileRevision('local', realpathSync.native(file), 'const a = 1\nconst b = 2\n'), revision)
 
     calls.length = 0
-    const paginated = await tool.execute({ path: 'crlf-bom.ts', editable: true, offset: 2 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const paginated = await read('crlf-bom.ts', { offset: 2 })
     assert.equal(textOf(paginated), `Revision: ${revision}\n2 | const b = 2`)
     assert.equal((paginated.structuredOutput as { revision: string }).revision, revision)
     assert.equal((paginated.structuredOutput as { content: string }).content, 'const b = 2')
@@ -277,28 +293,28 @@ describe('read editable: true on the local node (real filesystem)', () => {
   })
 
   it('treats an empty file as one empty line and a trailing newline as the end of the last line', async () => {
-    writeFileSync(join(rootDir, 'empty.txt'), '')
-    writeFileSync(join(rootDir, 'blank.txt'), '\n')
-    writeFileSync(join(rootDir, 'cr-only.txt'), 'a\rb\r')
-    const tool = createReadTool(await deps())
-    const empty = await tool.execute({ path: 'empty.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    const emptyRevision = fileRevision('local', join(rootDir, 'empty.txt'), '')
-    assert.equal(textOf(empty), `Revision: ${emptyRevision}\n1 | `)
-    assert.equal((empty.structuredOutput as { content: string }).content, '')
-    assert.equal(empty.details && (empty.details as { truncation?: unknown }).truncation, undefined)
-    const blank = await tool.execute({ path: 'blank.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(textOf(blank).split('\n').length, 2)
-    assert.equal(textOf(blank).split('\n')[1], '1 | ')
-    const cr = await tool.execute({ path: 'cr-only.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(textOf(cr), `Revision: ${fileRevision('local', join(rootDir, 'cr-only.txt'), 'a\rb\r')}\n1 | a\n2 | b`)
+    const read = await editable()
+    for (const [name, raw, numbered, content] of [
+      ['empty.txt', '', '1 | ', ''],
+      ['blank.txt', '\n', '1 | ', ''],
+      ['cr-only.txt', 'a\rb\r', '1 | a\n2 | b', 'a\nb'],
+    ] as const) {
+      const path = join(rootDir, name)
+      writeFileSync(path, raw)
+      const result = await read(name)
+      const revision = fileRevision('local', path, raw)
+      assert.equal(textOf(result), `Revision: ${revision}\n${numbered}`)
+      assert.deepEqual(result.structuredOutput, { path, nodeId: 'local', revision, content })
+      assert.deepEqual(result.details, { path, nodeId: 'local' })
+    }
   })
 
   it('numbers a symlink through its real path in the revision while keeping the lexical display path', async () => {
     const real = join(rootDir, 'real-target.txt')
     writeFileSync(real, 'via link\n')
     symlinkSync(real, join(rootDir, 'link.txt'))
-    const tool = createReadTool(await deps())
-    const res = await tool.execute({ path: 'link.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const read = await editable()
+    const res = await read('link.txt')
     const revision = fileRevision('local', realpathSync.native(real), 'via link\n')
     assert.equal(textOf(res), `Revision: ${revision}\n1 | via link`)
     assert.equal((res.structuredOutput as { path: string }).path, join(rootDir, 'link.txt'))
@@ -318,10 +334,10 @@ describe('read editable: true on the local node (real filesystem)', () => {
     writeFileSync(join(rootDir, 'big.txt'), `${lines.join('\n')}\n`)
     const dense = Array.from({ length: 1000 }, () => 'd'.repeat(100))
     writeFileSync(join(rootDir, 'dense.txt'), `${dense.join('\n')}\n`)
-    const tool = createReadTool(await deps())
+    const read = await editable()
     const revision = fileRevision('local', join(rootDir, 'big.txt'), `${lines.join('\n')}\n`)
 
-    const first = await tool.execute({ path: 'big.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const first = await read('big.txt')
     const firstText = textOf(first)
     assert.ok(firstText.startsWith(`Revision: ${revision}\n`))
     assert.equal(firstText.split('\n').length, EDITABLE_PAGE_MAX_LINES)
@@ -337,37 +353,37 @@ describe('read editable: true on the local node (real filesystem)', () => {
     assertBoundedPresentationMeta(first.details, { label: 'read', redact: (t) => t, schema: READ_TOOL_META_SCHEMA })
     assert.equal(first.diagnostics, undefined)
 
-    const second = await tool.execute({ path: 'big.txt', editable: true, offset: 1999 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const second = await read('big.txt', { offset: 1999 })
     assert.equal(textOf(second), `Revision: ${revision}\n${lines.slice(1998).map((l, i) => `${1999 + i} | ${l}`).join('\n')}`)
     assert.equal((second.structuredOutput as { truncation?: unknown }).truncation, undefined)
 
-    const window = await tool.execute({ path: 'big.txt', editable: true, offset: 10, limit: 3 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const window = await read('big.txt', { offset: 10, limit: 3 })
     assert.equal(textOf(window), `Revision: ${revision}\n10 | ${lines[9]}\n11 | ${lines[10]}\n12 | ${lines[11]}\n2488 more lines in file. Use offset=13 to continue.`)
     assert.equal((window.structuredOutput as { content: string }).content, lines.slice(9, 12).join('\n'))
     assert.equal((window.details as { truncation?: unknown }).truncation, undefined)
 
-    const denseRes = await tool.execute({ path: 'dense.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const denseRes = await read('dense.txt')
     const denseOut = denseRes.structuredOutput as { content: string; truncation: { truncatedBy: string; outputLines: number } }
     assert.equal(denseOut.truncation.truncatedBy, 'bytes')
     assert.equal(denseOut.content.split('\n').length, denseOut.truncation.outputLines)
     assert.ok(Buffer.byteLength(textOf(denseRes)) <= EDITABLE_PAGE_MAX_BYTES)
     assert.match(textOf(denseRes).split('\n').at(-1)!, /^Showing lines 1-\d+ of 1000 \(50\.0KB limit\)\. Use offset=\d+ to continue\.$/)
 
-    const beyond = await tool.execute({ path: 'big.txt', editable: true, offset: 2501 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const beyond = await read('big.txt', { offset: 2501 })
     assert.equal(beyond.isError, true)
     assert.equal(textOf(beyond), 'read_failed: Offset 2501 is beyond end of file (2500 lines total)')
-    const badLimit = await tool.execute({ path: 'big.txt', editable: true, limit: 0 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const badLimit = await read('big.txt', { limit: 0 })
     assert.equal(textOf(badLimit), 'read_failed: invalid_arguments: limit must be a positive integer, got 0')
   })
 
   it('does not serve an editable partial line and can continue after it', async () => {
     writeFileSync(join(rootDir, 'long-line.txt'), `${'z'.repeat(70_000)}\nafter\n`)
-    const tool = createReadTool(await deps())
-    const res = await tool.execute({ path: 'long-line.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const read = await editable()
+    const res = await read('long-line.txt')
     assert.equal(res.isError, true)
     assert.equal(res.structuredOutput, undefined)
     assert.match(textOf(res), /Line 1 is too long.*offset=2/)
-    const after = await tool.execute({ path: 'long-line.txt', editable: true, offset: 2 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const after = await read('long-line.txt', { offset: 2 })
     assert.equal(textOf(after).split('\n').at(-1), '2 | after')
   })
 
@@ -378,52 +394,52 @@ describe('read editable: true on the local node (real filesystem)', () => {
     const stash = new SecretStash()
     stash.addRedaction(SECRET)
     stash.addRedaction(MULTI)
-    const tool = createReadTool(await deps(stash))
+    const read = await editable(stash)
     writeFileSync(join(rootDir, 'secret.env'), `API_KEY=${SECRET}\nNEXT=1\n`)
     writeFileSync(join(rootDir, 'multiline.txt'), `pre\n${MULTI}\npost\n`)
     writeFileSync(join(rootDir, 'marker.txt'), 'note = [REDACTED] literal marker\n')
 
-    const single = await tool.execute({ path: 'secret.env', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const single = await read('secret.env')
     assert.equal(single.isError, true)
     assert.equal(textOf(single), `read_failed: editable_unavailable: ${join(rootDir, 'secret.env')} contains redacted content; the editable view must show the exact file text that edit matches. Re-read without editable: true.`)
     assert.equal(JSON.stringify(single).includes(SECRET), false)
     assert.equal(single.structuredOutput, undefined)
 
-    const multi = await tool.execute({ path: 'multiline.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const multi = await read('multiline.txt')
     assert.equal(multi.isError, true)
     assert.ok(textOf(multi).startsWith('read_failed: editable_unavailable:'))
     for (const part of ['BEGIN KEY', 'MULTI', 'LINE\n', 'END KEY']) assert.equal(JSON.stringify(multi).includes(part), false, part)
 
     // A literal marker that is not a registered secret is left alone and shown verbatim.
-    const marker = await tool.execute({ path: 'marker.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const marker = await read('marker.txt')
     assert.equal(marker.isError, undefined)
     assert.equal(textOf(marker).split('\n')[1], '1 | note = [REDACTED] literal marker')
 
     // The default read stays the path for such files: same redaction, content delivered verbatim.
-    const plain = await tool.execute({ path: 'secret.env' }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const plain = await read.tool.execute({ path: 'secret.env' }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
     assert.equal(plain.isError, undefined)
     assert.equal((plain.structuredOutput as { content: string }).content, 'API_KEY=[REDACTED]\nNEXT=1\n')
     assert.equal(textOf(plain).includes('Revision:'), false)
   })
 
   it('refuses binary, NUL-containing and invalid UTF-8 files for editable while the default read still handles images', async () => {
-    const tool = createReadTool(await deps())
+    const read = await editable()
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
     writeFileSync(join(rootDir, 'pixel.png'), png)
     writeFileSync(join(rootDir, 'nul.txt'), Buffer.from('a\0b\nc\n', 'latin1'))
     writeFileSync(join(rootDir, 'latin1.txt'), Buffer.from('caf\xe9\n', 'latin1'))
 
-    const image = await tool.execute({ path: 'pixel.png', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(image.isError, true)
-    assert.equal(textOf(image), `read_failed: editable_unavailable: ${join(rootDir, 'pixel.png')} is not UTF-8 text (binary or invalid bytes); editable: true reads UTF-8 text only. Use the default read for other files.`)
-    const nul = await tool.execute({ path: 'nul.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(textOf(nul), `read_failed: editable_unavailable: ${join(rootDir, 'nul.txt')} contains NUL bytes (binary); editable: true reads UTF-8 text only. Use the default read for other files.`)
-    const latin = await tool.execute({ path: 'latin1.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.ok(textOf(latin).startsWith(`read_failed: editable_unavailable: ${join(rootDir, 'latin1.txt')} is not UTF-8 text`))
-    for (const res of [image, nul, latin]) { assert.equal(res.structuredOutput, undefined); assert.equal(res.details, undefined) }
+    for (const name of ['pixel.png', 'nul.txt', 'latin1.txt']) {
+      const reason = name === 'nul.txt' ? 'contains NUL bytes (binary)' : 'is not UTF-8 text (binary or invalid bytes)'
+      const res = await read(name)
+      assert.equal(res.isError, true)
+      assert.equal(textOf(res), `read_failed: editable_unavailable: ${join(rootDir, name)} ${reason}; editable: true reads UTF-8 text only. Use the default read for other files.`)
+      assert.equal(res.structuredOutput, undefined)
+      assert.equal(res.details, undefined)
+    }
 
     // The default read is unchanged: images still come back as image blocks and strict decoding still names the file.
-    const defaultImage = await tool.execute({ path: 'pixel.png' }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    const defaultImage = await read.tool.execute({ path: 'pixel.png' }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
     assert.equal((defaultImage.output as Array<{ type: string }>)[0]?.type, 'image')
     assert.equal((defaultImage.details as { mimeType: string }).mimeType, 'image/png')
     const env = fabric.envFor('local', rootDir)
@@ -431,21 +447,18 @@ describe('read editable: true on the local node (real filesystem)', () => {
   })
 
   it('honours restrictToCwd, directories, missing files, and abort like the default read', async () => {
-    const tool = createReadTool(await deps(new SecretStash(), { restrictToCwdOf: async () => true }))
-    const outside = await tool.execute({ path: '../../etc/passwd', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(outside.isError, true)
-    assert.ok(textOf(outside).includes('path_outside_workspace'))
-    const cwdItself = await tool.execute({ path: '.', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(cwdItself.isError, true)
-    assert.ok(textOf(cwdItself).includes('path_outside_workspace'))
+    const read = await editable(new SecretStash(), { restrictToCwdOf: async () => true })
+    writeFileSync(join(rootDir, 'crlf-bom.ts'), '\uFEFFconst a = 1\r\nconst b = 2\r\n')
     mkdirSync(join(rootDir, 'sub'))
-    const dir = await tool.execute({ path: 'sub', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(dir.isError, true)
-    assert.ok(textOf(dir).includes('is directory'))
-    const missing = await tool.execute({ path: 'no-such-file.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    assert.equal(missing.isError, true)
-    assert.ok(textOf(missing).startsWith('read_failed: ENOENT') && textOf(missing).includes('no-such-file.txt'), textOf(missing))
-    const inside = await tool.execute({ path: 'crlf-bom.ts', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
+    for (const [path, error] of [
+      ['../../etc/passwd', /path_outside_workspace/], ['.', /path_outside_workspace/],
+      ['sub', /is directory/], ['no-such-file.txt', /^read_failed: ENOENT[\s\S]*no-such-file\.txt/],
+    ] as const) {
+      const result = await read(path)
+      assert.equal(result.isError, true)
+      assert.match(textOf(result), error)
+    }
+    const inside = await read('crlf-bom.ts')
     assert.equal(inside.isError, undefined)
     assert.ok(textOf(inside).startsWith('Revision: '))
 
@@ -453,7 +466,7 @@ describe('read editable: true on the local node (real filesystem)', () => {
     const ac = new AbortController()
     const reason = new Error('close during editable read')
     await assert.rejects(
-      () => tool.execute({ path: 'abort-editable.txt', editable: true } as never, { ...(makeMockToolApi(rootDir) as unknown as Record<string, unknown>), agent: async () => { ac.abort(reason); return { cwd: rootDir } } } as never, { abortSignal: ac.signal } as unknown as Context),
+      () => read.tool.execute({ path: 'abort-editable.txt', editable: true } as never, { ...(makeMockToolApi(rootDir) as unknown as Record<string, unknown>), agent: async () => { ac.abort(reason); return { cwd: rootDir } } } as never, { abortSignal: ac.signal } as unknown as Context),
       (e: unknown) => e === reason,
     )
   })
@@ -544,9 +557,7 @@ describe('read editable: true on remote nodes', () => {
     assert.deepEqual(remote.calls, ['canonicalPath:D:\\proj\\note.md', 'fileInfo:D:\\proj\\note.md', 'readBinaryFile:D:\\proj\\note.md'])
 
     // The edit side's snapshot of the same path produces the same revision.
-    const env = remote.fabric.envFor('win-node', '/mnt/d/proj')
-    const snapshot = await createWritableFileEnv(env).readFileSnapshot('D:\\proj\\note.md', BACKGROUND_CONTEXT)
-    assert.equal(fileRevision('win-node', 'D:\\proj\\note.md', snapshot.text), revision)
+    await assertEditRevision(deps, '/mnt/d/proj', 7, 'note.md', '# win', revision)
     assert.notEqual(revision, fileRevision('local', 'D:\\proj\\note.md', raw))
     assert.notEqual(revision, fileRevision('win-node', 'D:\\proj\\other.md', raw))
 

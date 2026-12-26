@@ -24,7 +24,33 @@ import {
 } from './helpers/tool-fixture.js'
 
 const makeRecordingEnv = (opts: { canonical: (p: string) => string; files?: Map<string, string> }) =>
-  makeRecordingFileEnv({ id: 'remote:stub-node', canonical: opts.canonical, files: opts.files })
+  makeRecordingFileEnv({ id: 'remote:stub-node', ...opts })
+
+function fileTools(deps: HelmxToolDeps, cwd: string) {
+  const reader = createReadTool(deps)
+  const read = (path: string, context = BACKGROUND_CONTEXT) => reader.execute({ path }, makeApi(cwd), context)
+  return {
+    read,
+    async expectContent(path: string, expected: string) {
+      const res = await read(path)
+      assert.equal(!!res.isError, false)
+      assert.ok((res.structuredOutput as { content: string }).content.includes(expected))
+    },
+    async rejectRelativeDrive() {
+      const denied = await read('C:relative.txt')
+      assert.equal(denied.isError, true)
+      assert.match((denied.output as Array<{ text: string }>)[0]!.text, /invalid_path/)
+    },
+    async write(path: string, content: string) {
+      const result = await createWriteTool(deps).execute({ path, content }, makeApi(cwd), BACKGROUND_CONTEXT)
+      assert.equal(!!result.isError, false)
+    },
+    async edit(path: string, oldText: string, newText: string) {
+      const result = await createEditTool(deps).execute({ path, oldText, newText }, makeApi(cwd), BACKGROUND_CONTEXT)
+      assert.equal(!!result.isError, false)
+    },
+  }
+}
 
 function findRealHostShell(): string | undefined {
   if (process.platform !== 'win32') return existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
@@ -94,51 +120,40 @@ describe('remote & local file tools cross-platform path semantics', () => {
     ])
     const rec = makeRecordingEnv({ canonical: (p) => p, files })
     const deps = await makeDeps(join(rootDir, 'rem1'), { envFabric: remoteFileFabric(rec.env), nodeIdOf: () => 'win-node' })
-    const readTool = createReadTool(deps)
-
-    const r1 = await readTool.execute({ path: 'note.md' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)
-    assert.equal(!!r1.isError, false)
-    assert.ok((r1.structuredOutput as { content: string }).content.includes('# remote content'))
+    const tools = fileTools(deps, 'C:\\workspace')
+    await tools.expectContent('note.md', '# remote content')
     assert.ok(rec.calls.every((c) => c.path.startsWith('C:\\')))
     assert.ok(rec.calls.some((c) => c.path === 'C:\\workspace\\note.md'))
-
-    const rDot = await readTool.execute({ path: '..\\secret.txt' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)
-    assert.ok(!rDot.isError && (rDot.structuredOutput as { content: string }).content.includes('escaped-via-dotdot'))
-    const rOther = await readTool.execute({ path: 'D:\\elsewhere\\secret.txt' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)
-    assert.ok(!rOther.isError && (rOther.structuredOutput as { content: string }).content.includes('absolute-other-drive'))
-
+    await tools.expectContent('..\\secret.txt', 'escaped-via-dotdot')
+    await tools.expectContent('D:\\elsewhere\\secret.txt', 'absolute-other-drive')
     const beforeDenied = rec.calls.length
-    const rDenied = await readTool.execute({ path: 'C:relative.txt' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)
-    assert.equal(rDenied.isError, true)
-    assert.ok((rDenied.output as Array<{ text: string }>)[0]!.text.includes('invalid_path'))
+    await tools.rejectRelativeDrive()
     assert.equal(rec.calls.length, beforeDenied)
 
-    const writeTool = createWriteTool(deps)
-    assert.equal(!!(await writeTool.execute({ path: 'src\\new-file.ts', content: 'export {}' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
+    await tools.write('src\\new-file.ts', 'export {}')
     assert.equal(files.get('C:\\workspace\\src\\new-file.ts'), 'export {}')
     assert.ok(rec.calls.some((c) => c.path === 'C:\\workspace\\src'))
-    assert.equal(!!(await writeTool.execute({ path: '..\\escape.txt', content: 'x' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
+    await tools.write('..\\escape.txt', 'x')
     assert.equal(files.get('C:\\escape.txt'), 'x')
-
-    assert.equal(!!(await createEditTool(deps).execute({ path: 'config.ts', oldText: '1000', newText: '2000' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
+    await tools.edit('config.ts', '1000', '2000')
     assert.equal(files.get('C:\\workspace\\config.ts'), 'const timeout = 2000')
 
     // AbortSignal propagation
     const ac = new AbortController()
-    await readTool.execute({ path: 'a.txt' }, makeApi('C:\\workspace'), withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
+    await tools.read('a.txt', withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
     const openCall = rec.calls.findLast((c) => c.method === 'openBinaryReader' && c.path === 'C:\\workspace\\a.txt')
     assert.equal(openCall?.context.abortSignal, ac.signal)
 
     // Symlink canonical target write
     const symRec = makeRecordingEnv({ canonical: (p) => (p === 'C:\\workspace\\link.txt' ? 'D:\\outside\\real.txt' : p), files: new Map() })
     const symDeps = await makeDeps(join(rootDir, 'rem-sym'), { envFabric: remoteFileFabric(symRec.env), nodeIdOf: () => 'win-node' })
-    assert.equal(!!(await createWriteTool(symDeps).execute({ path: 'link.txt', content: 'x' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
+    await fileTools(symDeps, 'C:\\workspace').write('link.txt', 'x')
     assert.ok(symRec.calls.some((c) => c.method === 'writeFile' && c.path === 'D:\\outside\\real.txt'))
 
     // Root base relative write
     const rootRec = makeRecordingEnv({ canonical: (p) => p })
     const rootDeps = await makeDeps(join(rootDir, 'rem-root'), { envFabric: remoteFileFabric(rootRec.env), nodeIdOf: () => 'root-node' })
-    assert.equal(!!(await createWriteTool(rootDeps).execute({ path: 'etc/new.conf', content: 'k=v' }, makeApi('/'), BACKGROUND_CONTEXT)).isError, false)
+    await fileTools(rootDeps, '/').write('etc/new.conf', 'k=v')
     assert.ok(rootRec.calls.some((c) => c.path === '/etc/new.conf'))
 
     // Offline remote node fails with node_offline without touching local disk
@@ -159,23 +174,16 @@ describe('remote & local file tools cross-platform path semantics', () => {
     writeFileSync(join(inner, 'note.md'), '# hello')
     writeFileSync(join(outer, 'secret.txt'), 'outside')
     const deps = await makeDeps(inner)
-    const read = createReadTool(deps)
-
-    assert.ok(((await read.execute({ path: 'note.md' }, makeApi(inner), BACKGROUND_CONTEXT)).structuredOutput as { content: string }).content.includes('# hello'))
-    assert.equal(!!(await createWriteTool(deps).execute({ path: 'sub/deep/file.txt', content: 'content' }, makeApi(inner), BACKGROUND_CONTEXT)).isError, false)
+    const tools = fileTools(deps, inner)
+    await tools.expectContent('note.md', '# hello')
+    await tools.write('sub/deep/file.txt', 'content')
     assert.equal(readFileSync(join(inner, 'sub', 'deep', 'file.txt'), 'utf8'), 'content')
-    assert.equal(!!(await createEditTool(deps).execute({ path: 'note.md', oldText: 'hello', newText: 'world' }, makeApi(inner), BACKGROUND_CONTEXT)).isError, false)
+    await tools.edit('note.md', 'hello', 'world')
     assert.equal(readFileSync(join(inner, 'note.md'), 'utf8'), '# world')
-
-    for (const p of ['../secret.txt', join(outer, 'secret.txt')]) {
-      const r = await read.execute({ path: p }, makeApi(inner), BACKGROUND_CONTEXT)
-      assert.ok(!r.isError && (r.structuredOutput as { content: string }).content.includes('outside'))
-    }
-    const denied = await read.execute({ path: 'C:relative.txt' }, makeApi(inner), BACKGROUND_CONTEXT)
-    assert.ok(denied.isError && (denied.output as Array<{ text: string }>)[0]!.text.includes('invalid_path'))
-
-    const rootRead = await read.execute({ path: join(outer, 'secret.txt') }, makeApi(parse(rootDir).root), BACKGROUND_CONTEXT)
-    assert.ok(!rootRead.isError && (rootRead.structuredOutput as { content: string }).content.includes('outside'))
+    const outside = join(outer, 'secret.txt')
+    for (const path of ['../secret.txt', outside]) await tools.expectContent(path, 'outside')
+    await tools.rejectRelativeDrive()
+    await fileTools(deps, parse(rootDir).root).expectContent(outside, 'outside')
   })
 })
 

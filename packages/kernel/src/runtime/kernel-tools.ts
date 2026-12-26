@@ -4,51 +4,69 @@
  * `subagent` / `SubagentWorkflow` moved to the `builtin:workflow` plugin and `cleanup_worktree` to `builtin:worktree`
  * (`ctx.tool` declarations); the kernel retains only plugin-agnostic foundational meta-tools.
  */
-import type { Context } from '@earendil-works/chord/context'
-import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
+import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
+import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope, safeResultText,
+  type ActionManifest, type ConversationActionGuardCapability, type ConversationSummary,
+} from '@helmx/protocol'
+import type { PluginHost } from '../plugins/index.js'
+import { compactActionSignature } from './action-prompts.js'
 import { toolTextError } from './tools/tool-target.js'
-import { safeResultText, type ActionManifest } from '@helmx/protocol'
 
-/** Compact public action summary returned by `run_action({ discover: true })`. */
-export interface ListedPluginAction {
-  actionId: string
-  description: string
-  /** Only included for filtered discovery. */
-  parameterSummary?: string
-  idempotent?: true
-  /** Present only when the action is also exposed directly as a standalone model tool (`exposeAsTool`). */
-  toolName?: string
+type ActionHost = Pick<PluginHost, 'invokeAction' | 'listActions'> & Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
+interface ActionToolDeps {
+  getPluginHost(): ActionHost | undefined
+  getConversation(id: number): ConversationSummary
+  redact(text: string): string
 }
 
-/** Host capability port for kernel tools. */
-export interface KernelToolHost {
-  /** Invoke a plugin action (`run_action` meta-tool). */
-  invokePluginAction(
-    pluginId: string,
-    actionId: string,
-    input: unknown,
-    context: { conversationId: number; signal?: AbortSignal },
-  ): Promise<unknown>
-  /**
-   * Read-only introspection of an action manifest (`run_action` `describe` mode): returns the full
-   * `ActionManifest` (`inputSchema`/`outputSchema`) after filtering by currently enabled plugins and
-   * conversation scope; never invokes the handler, validates input, or creates a `liveTask`.
-   */
-  describePluginAction(
-    pluginId: string,
-    actionId: string,
-    context: { conversationId: number },
-  ): Promise<ActionManifest>
-  /**
-   * Read-only discovery of reachable public plugin and core actions (`run_action` `discover: true` mode):
-   * filters active plugins and `core:*` owners by `public` visibility, conversation scope, optional
-   * `pluginId` (exact match, or namespace prefix when ending with `:`, e.g. `"core:"` / `"builtin:"`),
-   * and optional case-insensitive `query` substring, including actions with `exposeToPrompt: false`.
-   */
-  listPluginActions(context: { conversationId: number; pluginId?: string; query?: string }): Promise<ListedPluginAction[]>
-  /** Outbound text redaction (managed tokens / stash plaintexts). */
-  redact(text: string): string
+const MAX_DISCOVER_DESCRIPTION_CHARS = 34
+const MAX_DISCOVER_PARAM_SUMMARY_CHARS = 62
+
+function compactDiscoverDescription(description: string): string {
+  const norm = description.replaceAll(/\s+/g, ' ').trim()
+  if (norm.length <= MAX_DISCOVER_DESCRIPTION_CHARS) return norm
+  const slice = norm.slice(0, MAX_DISCOVER_DESCRIPTION_CHARS - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= Math.floor(MAX_DISCOVER_DESCRIPTION_CHARS * 0.6) ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[.,;:\s]+$/, '')}…`
+}
+
+function compactDiscoverParameterSummary(summary: string): string {
+  if (summary.length <= MAX_DISCOVER_PARAM_SUMMARY_CHARS) return summary
+  const suffix = ', … (describe)'
+  const budget = MAX_DISCOVER_PARAM_SUMMARY_CHARS - suffix.length
+  const slice = summary.slice(0, budget)
+  const lastComma = slice.lastIndexOf(', ')
+  return `${lastComma >= Math.floor(budget * 0.4) ? slice.slice(0, lastComma) : slice.trimEnd()}${suffix}`
+}
+
+function isPublic(action: ActionManifest) {
+  return action.visibility !== 'ui' && action.visibility !== 'internal'
+}
+
+function discover(host: ActionHost, conversation: ConversationSummary, redact: (text: string) => string, filter?: string, query?: string) {
+  const prefix = filter?.endsWith(':')
+  const q = query?.trim().toLowerCase()
+  return host
+    .listActions()
+    .filter((m) => {
+      if (!isPublic(m)) return false
+      if (filter !== undefined && !(prefix ? m.pluginId.startsWith(filter) : m.pluginId === filter)) return false
+      if (!matchesConversationScope(m.scope, conversation)) return false
+      if (q && !`${m.pluginId}.${m.id}\n${m.toolName ?? ''}\n${m.description}`.toLowerCase().includes(q)) return false
+      return true
+    })
+    .sort((a, b) => (a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((m) => ({
+      actionId: `${m.pluginId}.${m.id}`,
+      description: compactDiscoverDescription(redact(m.description)),
+      // Keep the full unfiltered catalog inline. Narrow queries also show the parameter summary.
+      ...(filter || q ? { parameterSummary: compactDiscoverParameterSummary(compactActionSignature(m.inputSchema)) } : {}),
+      ...(m.idempotent ? { idempotent: true as const } : {}),
+      ...(m.exposeAsTool === true && m.toolName !== undefined ? { toolName: m.toolName } : {}),
+    }))
 }
 
 const runActionParameters = obj({
@@ -61,57 +79,69 @@ const runActionParameters = obj({
 })
 
 /** `run_action` meta-tool: discover (`discover`), inspect (`describe`), or invoke plugin/core actions on demand. */
-export function createRunActionTool(host: KernelToolHost): ToolRegistration<typeof runActionParameters> {
+export function createRunActionTool({ getPluginHost, getConversation, redact }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
   return defineTool({
     name: 'run_action',
     description:
       'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. When no skill in <available_skills> covers a Helmx host or plugin capability, call run_action({ discover: true, query? }) or run_action({ discover: true, pluginId? }) to discover available actions before falling back to bash; use describe: true with actionId to read full schemas, or pass actionId + input to execute.',
     parameters: runActionParameters,
-    async execute(args, api: ToolExecutionApi, context: Context) {
+    async execute(args, { conversationId }, context) {
       const fail = (message: string) => toolTextError(`run_action_failed: ${message}`)
       const success = (text: string) => ({ output: [{ type: 'text' as const, text }] })
-      const failed = (error: unknown) => fail(error instanceof Error ? error.message : String(error))
-      if (args.discover === true) {
-        if (args.describe === true) return fail('discover: true cannot be combined with describe: true')
-        if (args.actionId !== undefined) return fail('discover: true cannot be combined with actionId')
-        if (args.input !== undefined) return fail('discover: true cannot be combined with input')
-        for (const key of ['pluginId', 'query'] as const) {
-          if (args[key] !== undefined && args[key].trim() === '') return fail(`${key} must be a non-empty string when provided`)
-        }
-        try {
-          const actions = await host.listPluginActions({
-            conversationId: api.conversationId,
-            ...(args.pluginId !== undefined ? { pluginId: args.pluginId } : {}),
-            ...(args.query !== undefined ? { query: args.query.trim() } : {}),
-          })
-          return success(host.redact(JSON.stringify(actions)))
-        } catch (error) {
-          return failed(error)
-        }
-      }
-
-      if (args.pluginId !== undefined) return fail('pluginId is only valid when discover: true')
-      if (args.query !== undefined) return fail('query is only valid when discover: true')
-      const qualified = args.actionId
-      if (typeof qualified !== 'string' || qualified.trim().length === 0) {
-        return fail('missing actionId (expected pluginId.actionId, or pass discover: true to discover actions)')
-      }
-      const dot = qualified.indexOf('.')
-      if (dot <= 0 || dot === qualified.length - 1) return fail(`invalid action ID (expected pluginId.actionId): ${qualified}`)
-      const pluginId = qualified.slice(0, dot)
-      const actionId = qualified.slice(dot + 1)
       try {
-        if (args.describe === true) {
-          const manifest = await host.describePluginAction(pluginId, actionId, { conversationId: api.conversationId })
-          return success(host.redact(JSON.stringify(manifest, null, 2)))
+        if (args.discover === true) {
+          if (args.describe === true) return fail('discover: true cannot be combined with describe: true')
+          for (const key of ['actionId', 'input'] as const) {
+            if (args[key] !== undefined) return fail(`discover: true cannot be combined with ${key}`)
+          }
+          for (const key of ['pluginId', 'query'] as const) {
+            if (args[key]?.trim() === '') return fail(`${key} must be a non-empty string when provided`)
+          }
+          const conversation = getConversation(conversationId)
+          const host = getPluginHost()
+          if (!host) return fail('plugin host not initialized')
+          return success(redact(JSON.stringify(discover(host, conversation, redact, args.pluginId, args.query))))
         }
-        const result = await host.invokePluginAction(pluginId, actionId, args.input ?? {}, {
-          conversationId: api.conversationId,
-          signal: context.abortSignal,
-        })
-        return success(safeResultText(result, (text) => host.redact(text)))
+        for (const key of ['pluginId', 'query'] as const) {
+          if (args[key] !== undefined) return fail(`${key} is only valid when discover: true`)
+        }
+        const qualified = args.actionId
+        if (typeof qualified !== 'string' || !qualified.trim()) {
+          return fail('missing actionId (expected pluginId.actionId, or pass discover: true to discover actions)')
+        }
+        const dot = qualified.indexOf('.')
+        if (dot <= 0 || dot === qualified.length - 1) return fail(`invalid action ID (expected pluginId.actionId): ${qualified}`)
+        const pluginId = qualified.slice(0, dot)
+        const actionId = qualified.slice(dot + 1)
+        const host = getPluginHost()
+        if (!host) return fail('plugin host not initialized')
+        const lookup = () => host.listActions().find((m) => m.pluginId === pluginId && m.id === actionId)
+        if (args.describe === true) {
+          const manifest = lookup()
+          if (!manifest) return fail(`Plugin '${pluginId}' does not declare action '${actionId}' (or is disabled)`)
+          if (!isPublic(manifest)) return fail(`Action '${qualified}' has visibility '${manifest.visibility}' and cannot be inspected via run_action`)
+          if (!matchesConversationScope(manifest.scope, getConversation(conversationId))) {
+            return fail(`Action '${qualified}' cannot be queried in conversation ${conversationId} (outside allowed scope)`)
+          }
+          return success(redact(JSON.stringify(manifest, null, 2)))
+        }
+
+        // Only invocation runs guards. prepareAction resolves delegated idempotence against the actual input.
+        const caller = { conversationId, signal: context.abortSignal }
+        const input = args.input ?? {}
+        const guards = host.consumeCapability?.<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID) ?? []
+        if (guards.length) {
+          const action = typeof host.prepareAction === 'function'
+            ? host.prepareAction(pluginId, actionId, input, caller, { surface: 'run_action' }) : lookup()
+          const idempotent = action?.idempotent === true
+          for (const provider of guards) {
+            provider.impl?.assertActionAllowed?.({ conversationId, pluginId, actionId, idempotent, surface: 'run_action' })
+          }
+        }
+        const result = await host.invokeAction(pluginId, actionId, input, caller, { surface: 'run_action' })
+        return success(safeResultText(result, redact))
       } catch (error) {
-        return failed(error)
+        return fail(error instanceof Error ? error.message : String(error))
       }
     },
   })

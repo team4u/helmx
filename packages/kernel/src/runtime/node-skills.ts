@@ -33,7 +33,7 @@ const IGNORED_BINARY_DERIVATIVE_RE = /\.gz$/i
 export interface NodeSkillsHostPort {
   executionEnv(nodeId: string, cwd: string): ExecutionEnv
   redact(text: string): string
-  nodeIpc: { isOnline(nodeId: string): boolean }
+  isNodeOnline(nodeId: string): boolean
 }
 export interface NodeSkillScanOptions {
   hubDataRoot?: string
@@ -284,7 +284,7 @@ async function discover(env: ExecutionEnv, nodeId: string, cwd: string, options?
 export async function scanNodeSkillEntries(host: NodeSkillsHostPort, nodeId: string, cwd: string, options?: NodeSkillScanOptions): Promise<NodeDiscovery> {
   if (nodeId === 'local' && cwd === '') return emptyDiscovery()
   try {
-    if (nodeId !== 'local' && !host.nodeIpc.isOnline(nodeId)) {
+    if (nodeId !== 'local' && !host.isNodeOnline(nodeId)) {
       return { items: [nodeIssue(`目标节点 ${nodeId} 当前离线，未能读取其节点技能库。`, undefined, 'node_offline', 409)], roots: [] }
     }
     return await discover(host.executionEnv(nodeId, cwd), nodeId, cwd, options)
@@ -324,7 +324,8 @@ export async function readSelectedNodeSkill(
         throw refused(formatNodeFileFailure(target, read.failure, redact))
       }
     }
-    if (rel.split('/').length <= MAX_NODE_SKILL_REFERENCE_DEPTH && !rel.split('/').some(isIgnoredDirSeg)) {
+    const parts = rel.split('/')
+    if (parts.length <= MAX_NODE_SKILL_REFERENCE_DEPTH && !parts.some(isIgnoredDirSeg)) {
       const { references } = await listNodeSkillReferences(host, nodeId, cwd, selected)
       const expanded = expandSkillDirectoryPrefix(references, rel)
       if (expanded !== undefined) return { text: formatExpandedSkillDirectory(redact(expanded.prefix), redact(expanded.listing)) }
@@ -338,7 +339,7 @@ export async function readSelectedNodeSkill(
 
 export async function readRemoteKitFile(host: NodeSkillsHostPort, nodeId: string, cwd: string, directory: string, path: string): Promise<string> {
   const rel = assertSafeSkillRelativePath(path)
-  if (!host.nodeIpc.isOnline(nodeId)) throw new HelmxError('node_offline', `node '${nodeId}' is offline; cannot read companion skill kit`, 409)
+  if (!host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `node '${nodeId}' is offline; cannot read companion skill kit`, 409)
   const env = host.executionEnv(nodeId, cwd)
   const target = joinUnderCwd(directory, rel)
   const read = await readNodeFile(env, target, directory, true)

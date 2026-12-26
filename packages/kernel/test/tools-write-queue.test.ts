@@ -107,28 +107,23 @@ describe('write/edit mutual exclusion queue, symlink semantics, and read fd path
     rmSync(probe)
     const deps = await makeRealDeps(dir)
 
-    // Write replaced with external symlink during queue wait
-    const wVictim = join(dir, 'w-victim.txt')
-    writeFileSync(wVictim, 'orig')
-    const wRes = await runQueuedBehindHold(
-      wVictim,
-      () => createWriteTool(deps).execute({ path: 'w-victim.txt', content: 'ESCAPED' }, makeApi(dir), BACKGROUND_CONTEXT),
-      () => { rmSync(wVictim); symlinkSync(join(outer, 'stolen.txt'), wVictim) },
-    )
-    assert.equal(!!wRes.isError, false)
-    assert.equal(readFileSync(join(outer, 'stolen.txt'), 'utf8'), 'ESCAPED')
-
-    // Edit replaced with external symlink during queue wait
-    writeFileSync(join(outer, 'stolen-edit.txt'), 'hello old world')
-    const eVictim = join(dir, 'e-victim.txt')
-    writeFileSync(eVictim, 'hello old world')
-    const eRes = await runQueuedBehindHold(
-      eVictim,
-      () => createEditTool(deps).execute({ path: 'e-victim.txt', oldText: 'old', newText: 'ESCAPED' }, makeApi(dir), BACKGROUND_CONTEXT),
-      () => { rmSync(eVictim); symlinkSync(join(outer, 'stolen-edit.txt'), eVictim) },
-    )
-    assert.equal(!!eRes.isError, false)
-    assert.equal(readFileSync(join(outer, 'stolen-edit.txt'), 'utf8'), 'hello ESCAPED world')
+    // Swap in an external symlink only after the original canonical target is queued.
+    for (const [path, destination, original, expected] of [
+      ['w-victim.txt', 'stolen.txt', 'orig', 'ESCAPED'],
+      ['e-victim.txt', 'stolen-edit.txt', 'hello old world', 'hello ESCAPED world'],
+    ] as const) {
+      const victim = join(dir, path)
+      const target = join(outer, destination)
+      writeFileSync(victim, original)
+      const editing = path === 'e-victim.txt'
+      if (editing) writeFileSync(target, original)
+      const result = await runQueuedBehindHold(victim, () => editing
+        ? createEditTool(deps).execute({ path, oldText: 'old', newText: 'ESCAPED' }, makeApi(dir), BACKGROUND_CONTEXT)
+        : createWriteTool(deps).execute({ path, content: 'ESCAPED' }, makeApi(dir), BACKGROUND_CONTEXT),
+      () => { rmSync(victim); symlinkSync(target, victim) })
+      assert.equal(!!result.isError, false)
+      assert.equal(readFileSync(target, 'utf8'), expected)
+    }
 
     // Dangling symlink creates target while keeping symlink intact
     const dangling = join(dir, 'dangling.txt')
@@ -269,25 +264,30 @@ describe('unified file lock between built-in write/edit tools and ScopedNodeFs',
     const editTool = createEditTool(deps)
 
     // 1. Kernel edit waits behind ScopedNodeFs.updateTextCas and observes its commit
-    let entered!: () => void
-    const updaterEntered = new Promise<void>((r) => { entered = r })
-    let release!: () => void
-    const updaterGate = new Promise<void>((r) => { release = r })
-    const updatePromise = scopedFs.updateTextCas('shared.md', async ({ content }) => {
-      entered()
-      await updaterGate
-      return content.replace('status=initial', 'status=from-scoped-fs')
-    })
-    await updaterEntered
-
-    const { task: editPromise } = await waitForQueueEntry(shared, () =>
-      editTool.execute({ path: 'shared.md', oldText: 'status=from-scoped-fs', newText: 'status=from-kernel-edit' }, makeApi(dir), BACKGROUND_CONTEXT),
-    )
-    release()
-    const [updateRes, editRes] = await Promise.all([updatePromise, editPromise])
-    assert.equal(updateRes.changed, true)
-    assert.equal(!!editRes.isError, false)
-    assert.equal(readFileSync(shared, 'utf8'), 'status=from-kernel-edit\nbody=keep\n')
+    async function behindCas(path: string, update: (content: string) => string, mutate: () => Promise<{ isError?: boolean }>, expected: string) {
+      const gate = createBarrier()
+      const order: string[] = []
+      const scoped = scopedFs.updateTextCas(path, async ({ content }) => {
+        order.push('scoped-start')
+        await gate.wait()
+        order.push('scoped-commit')
+        return update(content)
+      })
+      await gate.entered
+      const file = join(dir, path)
+      const { task } = await waitForQueueEntry(file, () => mutate().then((res) => {
+        order.push('write-done')
+        return res
+      })).finally(gate.release)
+      const [cas, result] = await Promise.all([scoped, task])
+      assert.equal(cas.changed, true)
+      assert.equal(!!result.isError, false)
+      assert.deepEqual(order, ['scoped-start', 'scoped-commit', 'write-done'])
+      assert.equal(readFileSync(file, 'utf8'), expected)
+    }
+    await behindCas('shared.md', (content) => content.replace('status=initial', 'status=from-scoped-fs'),
+      () => editTool.execute({ path: 'shared.md', oldText: 'status=from-scoped-fs', newText: 'status=from-kernel-edit' }, makeApi(dir), BACKGROUND_CONTEXT),
+      'status=from-kernel-edit\nbody=keep\n')
 
     // 2. 12 concurrent mutations across kernel edit (4), ScopedNodeFs.editText (4), and updateTextCas (4)
     const doc = join(dir, 'doc.md')
@@ -319,26 +319,8 @@ describe('unified file lock between built-in write/edit tools and ScopedNodeFs',
     assert.ok(finalText.includes('counter=4'))
 
     // 3. Built-in write queued behind ScopedNodeFs.updateTextCas preserves transaction order
-    let entered2!: () => void
-    const enteredP2 = new Promise<void>((r) => { entered2 = r })
-    let release2!: () => void
-    const gate2 = new Promise<void>((r) => { release2 = r })
-    const order: string[] = []
-    const scopedOp = scopedFs.updateTextCas('doc.md', async ({ content }) => {
-      order.push('scoped-start')
-      entered2()
-      await gate2
-      order.push('scoped-commit')
-      return `${content}tail=from-scoped\n`
-    })
-    await enteredP2
-    const { task: writeOp } = await waitForQueueEntry(doc, () =>
-      writeTool.execute({ path: 'doc.md', content: 'final-overwrite\n' }, makeApi(dir), BACKGROUND_CONTEXT).then((r) => { order.push('write-done'); return r }),
-    )
-    release2()
-    const [, writeRes] = await Promise.all([scopedOp, writeOp])
-    assert.equal(!!writeRes.isError, false)
-    assert.deepEqual(order, ['scoped-start', 'scoped-commit', 'write-done'])
-    assert.equal(readFileSync(doc, 'utf8'), 'final-overwrite\n')
+    await behindCas('doc.md', (content) => `${content}tail=from-scoped\n`,
+      () => writeTool.execute({ path: 'doc.md', content: 'final-overwrite\n' }, makeApi(dir), BACKGROUND_CONTEXT),
+      'final-overwrite\n')
   })
 })

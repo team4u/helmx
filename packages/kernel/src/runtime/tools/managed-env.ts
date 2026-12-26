@@ -67,9 +67,8 @@ export function buildManagedEnv(
     ...(conversationId !== undefined ? { conversationId } : {}),
   })
   // Guard remote callback URL: use only registered node's reported hubUrl, else omit (never fall back to local Hub URL).
-  const nodeHubUrl = nodeId !== 'local' ? deps.envFabric.getNodeHubUrl(nodeId) : undefined
-  const hubUrl = nodeId === 'local' ? deps.hubUrl : nodeHubUrl
-  const env: Record<string, string> = {
+  const hubUrl = nodeId === 'local' ? deps.hubUrl : deps.envFabric.getNodeHubUrl(nodeId)
+  return {
     HELMX_ENV: '1',
     ...(hubUrl !== undefined ? { HELMX_HUB_URL: hubUrl } : {}),
     HELMX_CONVERSATION_ID: String(conversationId ?? 0),
@@ -77,8 +76,6 @@ export function buildManagedEnv(
     ...(nodeId === 'local' ? { HELMX_DATA_DIR: deps.dataDir } : {}),
     HELMX_NODE_ID: nodeId,
     HELMX_EXECUTION_SCOPE: executionScopeHash(deps.dataDir, conversationId, nodeId, cwd),
+    ...(managedToken !== undefined ? { HELMX_TOKEN: managedToken } : {}),
   }
-  if (managedToken === undefined) delete env['HELMX_TOKEN']
-  else env['HELMX_TOKEN'] = managedToken
-  return env
 }

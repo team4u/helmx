@@ -58,7 +58,7 @@ function assertCompleteHealth(health: unknown): void {
   assert.ok(Array.isArray(h['loadAvg']) && h['loadAvg'].length === 3 && h['loadAvg'].every((v) => typeof v === 'number' && Number.isFinite(v)))
 }
 
-function makeNodeManagerFixture(dir: string, opts: { authenticate?: Parameters<typeof createEnvFabric>[0]['authenticate']; heartbeatTimeoutMs?: number } = {}) {
+function makeNodeManagerFixture(dir: string, opts: { authenticate?: boolean; heartbeatTimeoutMs?: number } = {}) {
   const configFile = new JsonConfigFile(join(dir, 'config.json'))
   const configPort: NodeTokenConfigPort = {
     get: () => configFile.get(),
@@ -68,7 +68,7 @@ function makeNodeManagerFixture(dir: string, opts: { authenticate?: Parameters<t
   const nodeCredentials = new NodeTokenService(configPort, { addRedaction: (s) => stash.addRedaction(s) })
   const published: Array<{ type: string; payload: unknown }> = []
   const envFabric = createEnvFabric({
-    authenticate: opts.authenticate ?? (() => true),
+    authenticate: opts.authenticate ? tokenAuthenticator((id) => nodeCredentials.digestOf(id)) : () => true,
     ...(opts.heartbeatTimeoutMs !== undefined ? { heartbeatTimeoutMs: opts.heartbeatTimeoutMs } : {}),
   })
   const nodes = new NodeManager({
@@ -254,20 +254,20 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
     f1.published.length = 0
     connTransitions.length = 0
 
-    failNextUpdate = new Error('disk full on rotate')
-    await assert.rejects(() => f1.nodes.issueNodeToken('rotate-target'), /disk full on rotate/)
-    assert.equal(f1.nodes.nodeDigestOf('rotate-target'), originalDigest)
-    assert.equal(f1.stash.redact(`leak ${issued.token}`), 'leak [REDACTED]')
-    assert.equal(f1.envFabric.execution.isOnline('rotate-target'), true)
-    assert.equal(f1.published.length, 0)
-    assert.equal(connTransitions.length, 0)
-
-    failNextUpdate = new Error('disk full on remove')
-    await assert.rejects(() => f1.nodes.removeNode('rotate-target'), /disk full on remove/)
-    assert.equal(f1.nodes.hasNode('rotate-target'), true)
-    assert.equal(removedIds.length, 0)
-    assert.equal(f1.envFabric.execution.isOnline('rotate-target'), true)
-    assert.equal(f1.published.length, 0)
+    for (const [operation, change] of [
+      ['rotate', () => f1.nodes.issueNodeToken('rotate-target')],
+      ['remove', () => f1.nodes.removeNode('rotate-target')],
+    ] as const) {
+      failNextUpdate = new Error(`disk full on ${operation}`)
+      await assert.rejects(async () => change(), new RegExp(`disk full on ${operation}`))
+      assert.equal(f1.nodes.hasNode('rotate-target'), true)
+      assert.equal(f1.nodes.nodeDigestOf('rotate-target'), originalDigest)
+      assert.equal(f1.stash.redact(`leak ${issued.token}`), 'leak [REDACTED]')
+      assert.equal(f1.envFabric.execution.isOnline('rotate-target'), true)
+      assert.equal(f1.published.length, 0)
+      assert.equal(connTransitions.length, 0)
+      assert.equal(removedIds.length, 0)
+    }
 
     await f1.nodes.removeNode('rotate-target')
     assert.equal(f1.nodes.hasNode('rotate-target'), false)
@@ -301,14 +301,8 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
 
   // 2. Fail-closed registry auth, rotation revocation, plaintext redaction release
   const d2 = await mkdtemp(join(rootDir, 'auth-'))
-  const stash2 = new SecretStash()
-  const creds2 = new NodeTokenService(new JsonConfigFile(join(d2, 'config.json')), { addRedaction: (s) => stash2.addRedaction(s) })
-  const fabric2 = createEnvFabric({ authenticate: tokenAuthenticator((id) => creds2.digestOf(id)), heartbeatTimeoutMs: 60_000 })
-  const nodes2 = new NodeManager({
-    dataDir: d2, envFabric: fabric2.execution, nodeControl: fabric2.control, nodeCredentials: creds2,
-    toolDeps: {} as never, events: { publish() {} }, nodeUpgradeTimeoutMs: 10_000, convOf: () => ({ cwd: d2 }),
-  })
-  nodes2.bindEvents()
+  const auth = makeNodeManagerFixture(d2, { authenticate: true, heartbeatTimeoutMs: 60_000 })
+  const { nodes: nodes2, envFabric: fabric2, stash: stash2 } = auth
   const regWith = (token: string) => testRegistryOf(fabric2).register(
     new RegistrySocket().connection, { nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' }, () => ({ $close() {} }) as never,
   )
@@ -331,8 +325,7 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
     assert.deepEqual(await regWith(rotated.token), { accepted: false, reason: 'invalid token' })
     assert.equal(stash2.redact(`leak ${rotated.token}`), `leak ${rotated.token}`)
   } finally {
-    await nodes2.dispose()
-    await fabric2.dispose()
+    await auth.dispose()
     await cleanupDir(d2).catch(() => undefined)
   }
 

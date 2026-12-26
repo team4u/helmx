@@ -13,13 +13,13 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
 import { createReadTool as createDurableReadTool, type ImageProcessor, type ReadToolDetails } from '@earendil-works/pi-durable/tools'
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema'
-import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, s, type JsonSchema } from '@helmx/protocol'
+import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, pickDefinedFields, s, type JsonSchema } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { containsRedactions, fileRevision, formatEditablePage, paginateRawLines } from '@helmx/env-io'
 import { InvalidUtf8FileError, readStrictFileSnapshot } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
-import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget, toolTextError } from './tool-target.js'
+import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
 
@@ -51,19 +51,19 @@ const lazyPhotonImages: ImageProcessor = {
 }
 
 function buildReadCandidates(raw: string): string[] {
-  const out = [raw]
-  const seen = new Set(out)
-  const add = (s: string) => { if (!seen.has(s)) { seen.add(s); out.push(s) } }
-  const addVariants = (rel: string) => {
-    for (const c of [rel.replace(UNICODE_SPACES_RE, ' '), rel.replace(/ (AM|PM)\./g, '\u202F$1.'), rel.normalize('NFD'), rel.replace(/'/g, '\u2019'), rel.normalize('NFD').replace(/'/g, '\u2019')]) add(c)
+  const spellings = new Set<string>()
+  // Only rewrite the relative component. The cwd itself may contain spaces or Unicode variants.
+  for (const path of raw.startsWith('@') && raw.length > 1 ? [raw, raw.slice(1)] : [raw]) {
+    spellings.add(path)
+    if (isAbsoluteTargetPath(path)) continue
+    const nfd = path.normalize('NFD')
+    spellings.add(path.replace(UNICODE_SPACES_RE, ' '))
+    spellings.add(path.replace(/ (AM|PM)\./g, '\u202F$1.'))
+    spellings.add(nfd)
+    spellings.add(path.replace(/'/g, '\u2019'))
+    spellings.add(nfd.replace(/'/g, '\u2019'))
   }
-  if (!isAbsoluteTargetPath(raw)) addVariants(raw)
-  if (raw.startsWith('@') && raw.length > 1) {
-    const stripped = raw.slice(1)
-    add(stripped)
-    if (!isAbsoluteTargetPath(stripped)) addVariants(stripped)
-  }
-  return out
+  return [...spellings]
 }
 
 function wrapReadExecutionEnv(env: ExecutionEnv, statTarget: string): ExecutionEnv {
@@ -152,55 +152,48 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       const raw = args.path
       const target0 = await resolveToolTarget(deps, api, ctx)
       throwIfToolAborted(ctx.abortSignal)
-      if ('error' in target0) return toolTextError(`read_failed: ${target0.error}`)
+      if (target0.error !== undefined) return toolTextError(`read_failed: ${target0.error}`)
       const { nodeId, base, platform, agent } = target0
 
-      const rawResolvedR = resolveTargetPath(raw, base, platform)
-      if (!rawResolvedR.ok) return toolTextError(`invalid_path: ${rawResolvedR.reason}`)
-      const restricted = await isCwdRestricted(deps, api.conversationId as number)
-      if (restricted) {
-        const violation = cwdScopeViolationText(raw, base, platform)
-        if (violation !== undefined) return toolTextError(violation)
-      }
-      const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
-      if ('error' in acquired) { throwIfToolAborted(ctx.abortSignal); return toolTextError(acquired.error) }
-      const env = acquired.env
+      const access = await fileAccess(deps, api, target0, raw, 'read', ctx.abortSignal)
+      if (access.error !== undefined) return toolTextError(access.error)
+      const { env, restricted, path: rawResolvedR } = access
 
       try {
-        let primaryDisplay: string | undefined, primaryStat: string | undefined
-        let resolvedDisplay: string | undefined, resolvedStat: string | undefined
+        let displayPath = rawResolvedR.abs
+        let statTarget = rawResolvedR.abs
         for (const [idx, candidateRaw] of buildReadCandidates(raw).entries()) {
+          const candidate = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
+          if (!candidate.ok) continue
           if (idx > 0 && restricted) {
-            const violation = cwdScopeViolationText(candidateRaw, base, platform)
+            const violation = cwdScopeViolationText(candidateRaw, base, platform, { resolved: candidate })
             if (violation !== undefined) return toolTextError(violation)
           }
-          const candR = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
-          if (!candR.ok) continue
-          const canonR = await env.canonicalPath(candR.abs, ctx)
-          if (!canonR.ok && canonR.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
-          const canonical = canonR.ok ? canonR.value : undefined
-          const candDisplay = nodeId !== 'local' ? (canonical ?? candR.abs) : candR.abs
-          const candStat = canonical ?? candR.abs
-          if (idx === 0) { primaryDisplay = candDisplay; primaryStat = candStat }
-          const infoR = await env.fileInfo(candStat, ctx)
-          if (infoR.ok) {
-            if (infoR.value.kind === 'directory') return toolTextError(`read_failed: ${raw} is directory; read only supports regular files`)
-            if (infoR.value.kind !== 'file') return toolTextError(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
-            resolvedDisplay = candDisplay; resolvedStat = candStat; break
+          const canonical = await env.canonicalPath(candidate.abs, ctx)
+          if (!canonical.ok && canonical.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
+          const path = canonical.ok ? canonical.value : candidate.abs
+          const info = await env.fileInfo(path, ctx)
+          // When all spellings miss, let the SDK report the original path's error.
+          if (idx === 0 || info.ok) {
+            statTarget = path
+            displayPath = nodeId === 'local' ? candidate.abs : path
           }
-          if (infoR.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
-          if (infoR.error.code !== 'not_found') return toolTextError(`read_failed: ${deps.redact(infoR.error.message)}`)
+          if (!info.ok) {
+            if (info.error.code === 'not_found') continue
+            if (info.error.code === 'aborted') throwIfToolAborted(ctx.abortSignal)
+            return toolTextError(`read_failed: ${deps.redact(info.error.message)}`)
+          }
+          if (info.value.kind === 'directory') return toolTextError(`read_failed: ${raw} is directory; read only supports regular files`)
+          if (info.value.kind !== 'file') return toolTextError(`read_failed: ${raw} is not ordinary file (kind=${info.value.kind})`)
+          break
         }
-
-        const displayPath = resolvedDisplay ?? primaryDisplay ?? rawResolvedR.abs
-        const statTarget = resolvedStat ?? primaryStat ?? rawResolvedR.abs
         if (args.editable === true) return await readEditable(deps, env, nodeId, displayPath, statTarget, args, ctx)
         const readEnvProxy = wrapReadExecutionEnv(env, statTarget)
         const modelsPort = api.models && typeof (api.models as { getModel?: unknown }).getModel === 'function'
           ? api.models
           : ({ getModel: () => undefined } as unknown as ToolExecutionApi['models'])
         const upstream = await innerReadTool.execute(
-          { path: statTarget, ...(args.offset !== undefined ? { offset: args.offset } : {}), ...(args.limit !== undefined ? { limit: args.limit } : {}) },
+          { path: statTarget, ...pickDefinedFields(args, 'offset', 'limit') },
           { ...api, get env() { return readEnvProxy }, models: modelsPort, agent: async () => agent },
           ctx,
         )
@@ -231,22 +224,11 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
           ...(truncation ? { truncation } : {}),
         }
 
-        if (imageBlock) {
-          return {
-            output: redactedOutput,
-            structuredOutput: { path: displayPath, nodeId, image: { type: 'image', data: imageBlock.data, mimeType: imageBlock.mimeType } } as JsonValue,
-            details: details as JsonValue,
-            ...diagsField,
-          }
-        }
-        const finalOutput = redactedOutput.length === 0 ? [{ type: 'text' as const, text: '' }] : redactedOutput
-        const content = finalOutput.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map((b) => b.text).join('')
-        return {
-          output: finalOutput,
-          structuredOutput: { path: displayPath, nodeId, content, ...(truncation ? { truncation } : {}) } as JsonValue,
-          details: details as JsonValue,
-          ...diagsField,
-        }
+        const output = redactedOutput.length ? redactedOutput : [{ type: 'text' as const, text: '' }]
+        const payload = imageBlock
+          ? { image: { type: 'image', data: imageBlock.data, mimeType: imageBlock.mimeType } }
+          : { content: output.map((b) => b.type === 'text' ? b.text : '').join(''), ...(truncation ? { truncation } : {}) }
+        return { output, structuredOutput: { path: displayPath, nodeId, ...payload } as JsonValue, details, ...diagsField }
       } catch (error) {
         throwIfToolAborted(ctx.abortSignal)
         return toolTextError(`read_failed: ${deps.redact(error instanceof Error ? error.message : String(error))}`)

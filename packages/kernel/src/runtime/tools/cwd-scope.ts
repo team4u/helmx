@@ -32,9 +32,9 @@ export function cwdScopeViolationText(
   raw: string,
   base: string,
   platform?: TargetPlatform,
-  options?: { allowRoot?: boolean },
+  options?: { allowRoot?: boolean; resolved?: ReturnType<typeof resolveTargetPath> },
 ): string | undefined {
-  const resolved = resolveTargetPath(raw, base, platform)
+  const resolved = options?.resolved ?? resolveTargetPath(raw, base, platform)
   if (!resolved.ok) return undefined
   const baseResolved = resolveTargetPath('.', base, platform)
   const normBase = baseResolved.ok ? baseResolved.abs : base
