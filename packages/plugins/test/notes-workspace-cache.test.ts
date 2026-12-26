@@ -1,14 +1,9 @@
-import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { test } from 'vitest'
 import { createProxyMock, deferred } from '@helmx/test-kit'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import type { PluginClientContext as PluginContext } from '@helmx/protocol/browser'
 import { ensureNotesVaults, ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests } from '../src/notes/client/notes-cache.ts'
 import { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.ts'
-
-ensureHappyDom()
-afterEach(() => resetHappyDom())
 
 test('shared index refreshes coalesce and late responses cannot replace newer previews or clear pending reads', async () => {
   const reads = Array.from({ length: 4 }, () => deferred<{ vault: string; vaultDir: string }>())

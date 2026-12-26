@@ -144,8 +144,9 @@ test('执行过程耗时归属、跨阶段去重、toolView 拆分、非法/负�
     processEntry({ id: 4, timestamp: t0 + 2300, durationMs: 2000, content: [{ type: 'thinking', thinking: '第二轮' }, bash('c2')] }),
     resultEntry(5, 'c2', { durationMs: 700 }),
   ])
-  const { steps, processBlocks } = presentAssistantTurn(splitTurn)
-  assert.deepEqual(processBlocks.map(block => block.kind), ['thinking', 'tool', 'text', 'thinking', 'tool'])
+  const { steps, processBlocks, copyText } = presentAssistantTurn(splitTurn)
+  assert.equal(copyText, '中间说明')
+  assert.deepEqual(processBlocks.map(block => block.kind), ['thinking', 'tool', 'thinking', 'tool'])
   const s1 = summarizeStepGroup(steps.slice(0, 2)), s2 = summarizeStepGroup(steps.slice(2))
   assert.deepEqual([steps.length, s1.modelDurationMs, s1.toolDurationMs, s2.modelDurationMs, s2.toolDurationMs, splitTurn.modelDurationMs, splitTurn.toolDurationMs, splitTurn.durationMs],
     [4, 1000, 500, 2000, 700, 3800, 1200, 5000])
