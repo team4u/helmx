@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { DISCLOSURE_SCROLLING_ATTR, findOutlineReadingIndex, getOutlineReadingLine, listenForOutlineScrollInput, useReadingPosition } from '@helmx/ui'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../lib/types.js'
-import { captureTimelineReadingPosition, parseTimelineReadingPosition } from './timeline-reading-position.js'
+import { captureTimelineReadingPosition, parseTimelineReadingPosition, resolveTimelineReadingTarget } from './timeline-reading-position.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { sameOutlineAnchor, type OutlineAnchor } from './outline-model.js'
 import { countNewTimelineMessages } from './timeline-unread-model.js'
@@ -44,6 +44,8 @@ function calibrateScroll(scroller: HTMLElement, goal:
 ): () => void {
   const anchor = 'target' in goal
   const element = anchor ? goal.target : scroller
+  // Saved pixel offsets expire when a width change hands positioning over to the reflow anchor.
+  const readingWidth = anchor && typeof goal.alignment === 'number' ? scroller.clientWidth : undefined
   let lastTop = anchor ? scroller.scrollTop : Number.NaN
   let lastSample = Number.NaN
   let finished = false, frame = 0, corrections = 0, quietFrames = 0, frames = 0
@@ -69,6 +71,7 @@ function calibrateScroll(scroller: HTMLElement, goal:
   const tick = (): void => {
     if (finished) return
     if (!element.isConnected || ++frames > (anchor ? 450 : 300)) return finish('settled')
+    if (readingWidth !== undefined && scroller.clientWidth !== readingWidth) return finish('settled')
     const top = scroller.scrollTop
     const value = sample()
     const stable = anchor ? Math.abs(value - lastSample) <= 1 : value === lastSample
@@ -191,7 +194,7 @@ export function useTimelineScroll({
   const conversationInitRef = useRef(conversationId)
   const wakeScrollTopRef = useRef<number | null>(null)
   const viewportWidthRef = useRef(0)
-  const widthAnchorRef = useRef<ReturnType<typeof captureReflowAnchor>>(undefined)
+  const reflowAnchorRef = useRef<ReturnType<typeof captureReflowAnchor>>(undefined)
 
   // Outline reading-anchor tracking refs
   const lastOutlineTickRef = useRef<number | null>(null)
@@ -244,7 +247,7 @@ export function useTimelineScroll({
 
   const setFollowingBottom = useCallback((following: boolean): void => {
     stickToBottomRef.current = following
-    if (following) widthAnchorRef.current = undefined
+    if (following) reflowAnchorRef.current = undefined
     // Native scroll anchoring preserves the reading position when the timeline is detached from the bottom.
     scrollRef.current?.toggleAttribute('data-following-bottom', following)
   }, [])
@@ -265,6 +268,7 @@ export function useTimelineScroll({
     const scroller = scrollRef.current ?? target.closest<HTMLElement>('.timeline-scroll')
     if (scroller === null) return
     stopFollowingBottom()
+    reflowAnchorRef.current = undefined
     activeCalibrationRef.current?.cancel()
     activeCalibrationRef.current = {
       conversationId,
@@ -304,7 +308,7 @@ export function useTimelineScroll({
   const scheduleActivation = useCallback((): void => {
     const wantOutline = anchorTrackingEnabled && outlineOpenRef.current
     const wantReading = isReadingHistory()
-    if (!wantReading && scrollRef.current?.clientWidth === viewportWidthRef.current) widthAnchorRef.current = undefined
+    if (!wantReading && scrollRef.current?.clientWidth === viewportWidthRef.current) reflowAnchorRef.current = undefined
     if (!wantOutline && !wantReading) return
     if (activationFrameRef.current !== 0) return
     activationFrameRef.current = requestAnimationFrame(() => {
@@ -313,7 +317,10 @@ export function useTimelineScroll({
       const scroller = scrollRef.current
       // A pending animation frame may see the new layout before ResizeObserver corrects it.
       if (scroller && isReadingHistory() && scroller.clientWidth === viewportWidthRef.current && scroller.clientWidth > 0) {
-        widthAnchorRef.current = captureReflowAnchor(scroller)
+        const anchor = reflowAnchorRef.current
+        if (!anchor?.insideAnswer || anchor.scrollTop !== scroller.scrollTop || !scroller.contains(anchor.element)) {
+          reflowAnchorRef.current = captureReflowAnchor(scroller)
+        }
       }
       if (anchorTrackingEnabled && outlineOpenRef.current && !outlineJumpAnchorRef.current) publishAnchor(resolveReadingAnchor())
     })
@@ -450,13 +457,12 @@ export function useTimelineScroll({
     },
     restore: (el, position) => {
       if (latestReset > position.savedAtEntryId) return false
-      const target = findEntryElement(innerRef.current, String(position.entryId))
-      if (!target) return false
-      stopFollowingBottom()
-      const rect = target.getBoundingClientRect()
-      const offset = Math.min(el.clientHeight - 1, Math.max(position.offset, 1 - rect.height))
-      el.scrollTop += rect.top - el.getBoundingClientRect().top - offset
-      armScrollCalibration(target, offset)
+      const row = findEntryElement(innerRef.current, String(position.entryId))
+      if (!row) return false
+      const { element, rect, offset } = resolveTimelineReadingTarget(row, position, el.clientHeight)
+      armScrollCalibration(element, offset)
+      const delta = rect.top - el.getBoundingClientRect().top - offset
+      if (Math.abs(delta) > 1) el.scrollTop += delta
       lastScrollTopRef.current = el.scrollTop
       syncScrollBottomVisibility(el)
       return true
@@ -573,7 +579,7 @@ export function useTimelineScroll({
         return
       }
       // A width change can clamp scrollTop before ResizeObserver runs. Keep the old anchor until then.
-      if (widthAnchorRef.current && el.clientWidth !== viewportWidthRef.current) return
+      if (reflowAnchorRef.current && el.clientWidth !== viewportWidthRef.current) return
       const maxTop = el.scrollHeight - el.clientHeight
       const distanceFromBottom = maxTop - top
       const disclosureScrolling = el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
@@ -606,22 +612,26 @@ export function useTimelineScroll({
   useEffect(() => {
     const inner = innerRef.current, scroller = scrollRef.current
     if (inner === null || scroller === null) return
-    const syncWidth = (): void => {
+    const syncReflow = (): void => {
       const width = scroller.clientWidth
-      if (width > 0 && width !== viewportWidthRef.current) {
+      if (width <= 0) return
+      const widthChanged = width !== viewportWidthRef.current
+      const anchor = reflowAnchorRef.current
+      if (anchor?.insideAnswer) reflowAnchorRef.current = undefined
+      if (anchor && !scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
+        restoreReflowAnchor(scroller, anchor, widthChanged)
+        lastScrollTopRef.current = scroller.scrollTop
+      }
+      if (widthChanged) {
         viewportWidthRef.current = width
-        if (widthAnchorRef.current && !scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
-          restoreReflowAnchor(scroller, widthAnchorRef.current)
-          lastScrollTopRef.current = scroller.scrollTop
-        }
         const next = resolveCharsPerLine(width)
         setCharsPerLine((prev) => (prev === next ? prev : next))
       }
     }
-    syncWidth()
+    syncReflow()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(() => {
-      syncWidth()
+      syncReflow()
       const el = scrollRef.current
       if (el === null) return
       if (stickToBottomRef.current) {

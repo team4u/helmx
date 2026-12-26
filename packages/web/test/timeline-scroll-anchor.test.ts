@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { captureTimelineReadingPosition, parseTimelineReadingPosition, resolveTimelineReadingTarget } from '../src/conversation/timeline-reading-position.js'
 import { makeRect } from './helpers/dom-harness.js'
 import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor } from '../src/conversation/timeline-scroll-anchor.js'
 
@@ -89,4 +90,70 @@ test('a width change preserves the visible paragraph or the location within one 
     restoreReflowAnchor(scroller, entry)
     assert.equal(scroller.scrollTop, 625)
   } finally { document.elementFromPoint = original }
+})
+
+test('保存读线下的回答块，跨宽度恢复长文进度，摘要和空白处优先记住本轮可见卡片', () => {
+  const scroller = document.createElement('div')
+  scroller.innerHTML = `<div data-entry-id="8"><div class="msg-ai-block">
+    <div class="msg-ai-process"></div><div data-answer-block="0"><p>正文</p></div><div data-answer-block="1">建议</div>
+  </div></div>`
+  Object.defineProperty(scroller, 'clientHeight', { value: 400 })
+  scroller.getBoundingClientRect = () => makeRect({ top: 100, height: 400, width: 600 })
+  const row = scroller.firstElementChild as HTMLElement
+  row.getBoundingClientRect = () => makeRect({ top: -1500, height: 3000 })
+  const body = row.querySelector<HTMLElement>('[data-answer-block="0"]')!
+  const card = row.querySelector<HTMLElement>('[data-answer-block="1"]')!
+  body.getBoundingClientRect = () => makeRect({ top: -900, height: 2000, width: 600 })
+  card.getBoundingClientRect = () => makeRect({ top: 1110, height: 50 })
+  const original = document.elementFromPoint
+  try {
+    document.elementFromPoint = () => body.firstElementChild
+    const saved = parseTimelineReadingPosition(JSON.parse(JSON.stringify(captureTimelineReadingPosition(scroller, 15))))!
+    assert.deepEqual(saved, { entryId: 8, savedAtEntryId: 15, offset: -1600, answer: { index: 0, offset: -1000, height: 2000, width: 600 } })
+    body.getBoundingClientRect = () => makeRect({ top: 120, height: 3000, width: 400 })
+    assert.equal(resolveTimelineReadingTarget(row, saved, 400).offset, -1500)
+    body.getBoundingClientRect = () => makeRect({ top: 120, height: 3000, width: 600 })
+    assert.equal(resolveTimelineReadingTarget(row, saved, 400).offset, -1000)
+    for (const invalid of [{ index: -1 }, { index: '0' }, { offset: NaN }, { height: 0 }, { width: Infinity }]) {
+      assert.equal(parseTimelineReadingPosition({ ...saved, answer: { ...saved.answer, ...invalid } }), undefined)
+    }
+    body.remove()
+    row.getBoundingClientRect = () => makeRect({ top: 0, height: 120 })
+    const fallback = resolveTimelineReadingTarget(row, saved, 400)
+    assert.ok(fallback.element === row && fallback.offset === -119)
+    document.elementFromPoint = () => row.querySelector('.msg-ai-process')
+    assert.equal(captureTimelineReadingPosition(scroller, 15)?.answer, undefined)
+    card.getBoundingClientRect = () => makeRect({ top: 182, height: 50 })
+    assert.equal(captureTimelineReadingPosition(scroller, 15)?.answer?.offset, 82)
+  } finally { document.elementFromPoint = original }
+})
+
+test('同轮过程变高和卡片重挂仅补偿剩余位移，补齐回合头部后沿用尾部定位', () => {
+  const scroller = document.createElement('div')
+  scroller.innerHTML = `<div data-entry-id="7" data-turn-tail-id="9"><div class="msg-ai-block">
+    <div data-answer-block="0"></div><div data-answer-block="1"><button>建议</button></div>
+  </div></div>`
+  document.body.append(scroller)
+  const writes = spyScrollTop(scroller, 600)
+  scroller.getBoundingClientRect = () => makeRect({ top: 100, height: 400, width: 500 })
+  const row = scroller.firstElementChild as HTMLElement
+  const card = row.querySelector<HTMLElement>('[data-answer-block="1"]')!
+  row.getBoundingClientRect = () => makeRect({ top: -100, height: 500 })
+  card.getBoundingClientRect = () => makeRect({ top: 116, height: 80 })
+  const original = document.elementFromPoint
+  try {
+    document.elementFromPoint = () => card.firstElementChild
+    const anchor = captureTimelineScrollAnchor(scroller)
+    const next = document.createElement('div')
+    next.dataset.answerBlock = '1'
+    card.replaceWith(next)
+    next.getBoundingClientRect = () => makeRect({ top: 796 - scroller.scrollTop, height: 250 })
+    restoreTimelineScrollAnchor(scroller, anchor)
+    restoreTimelineScrollAnchor(scroller, anchor)
+    assert.deepEqual(writes, [680])
+    row.dataset.entryId = '3'
+    row.getBoundingClientRect = () => makeRect({ top: -100, height: 720 })
+    restoreTimelineScrollAnchor(scroller, anchor)
+    assert.deepEqual(writes, [680, 900])
+  } finally { document.elementFromPoint = original; scroller.remove() }
 })
