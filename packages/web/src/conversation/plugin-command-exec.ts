@@ -2,9 +2,51 @@
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import { focusComposerInput, focusComposerInputWithCaret } from './conversation-stores.js'
+import type { ComposerContent } from './composer-model.js'
+import { executePluginSlashAction, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { errorText } from '../lib/error-text.js'
 import type { ToastNotice } from '../lib/types.js'
+
+export type CommandEditMode = 'token' | 'clear' | 'none'
+
+/** Commands may run locally or remotely. Only undo the exact edit that the command made. */
+export function commandEdit<T extends ComposerContent>(
+  mode: CommandEditMode, textareaRef: { current: HTMLTextAreaElement | null },
+  read: () => T, patch: (change: Partial<ComposerContent>) => T, restore: (before: T) => void, active: () => boolean,
+) {
+  const before = read()
+  let applied: T | undefined
+  return {
+    applyDraftUpdate() {
+      if (mode === 'none' || !active()) return
+      const { next, nextCaret } = mode === 'token'
+        ? removeTokenBeforeCaret(before.text, textareaRef.current?.selectionStart ?? before.text.length)
+        : { next: '', nextCaret: 0 }
+      applied = patch({ text: next })
+      if (mode === 'token') focusComposerInputWithCaret(textareaRef, nextCaret)
+    },
+    restoreDraftIfUntouched() {
+      if (applied && active() && read() === applied) restore(before)
+    },
+    prefillTarget: {
+      readDraft: () => read().text,
+      replaceDraft(text: string) {
+        if (!active()) return
+        patch({ text })
+        focusComposerInputWithCaret(textareaRef, text.length)
+      },
+      focusEnd: () => { if (active()) focusComposerInput(textareaRef, 'end') },
+    },
+  }
+}
+
+export function useCommandMenu(execute: (cmd: QualifiedCommand, mode: CommandEditMode, meta: ComposerCommandInvokeMeta) => void) {
+  const runPluginCommand = useStableCallback((cmd: QualifiedCommand) => execute(cmd, 'token', { source: 'menu' }))
+  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => execute(cmd, 'none', meta ?? { source: 'menu' }))
+  return { runPluginCommand, runPluginCommandDirect }
+}
 
 export interface SlashPrefillTarget {
   readonly readDraft: () => string

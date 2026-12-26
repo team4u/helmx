@@ -400,3 +400,57 @@ test('withdrawQueuedInput: attachment-only dirty, unmount and timeline withdrawQ
   w3.resolve({ status: 'withdrawn' }); await act(async () => p3)
   assert.ok(editCalls.length === 0 && getRecoverableDraft(3)?.text === '时间线撤回' && getRecoverableDraft(3)?.attachments[0]!.name === 'notes.txt' && /时间线撤回/.test(store.getNotices().at(-1)!.body ?? '') && /notes\.txt/.test(store.getNotices().at(-1)!.body ?? ''))
 })
+
+async function startPending(step: 'upload' | 'submit') {
+  const api = stubApi()
+  const h = await mount()
+  const gate = deferred<void>()
+  conversationsApi.uploadArtifact = async (conversationId, file) => {
+    await gate.promise
+    return { id: 'a', conversationId, kind: 'upload', name: file.name, path: file.name, size: 1, mimeType: file.type, createdAt: 1 }
+  }
+  api.submitInput.mockImplementationOnce(async () => { await gate.promise; return accepted })
+  let pending!: Promise<void>
+  act(() => {
+    h.api().setDraftState('first')
+    pending = step === 'upload' ? h.api().uploadFiles([new File(['x'], 'a.txt')]) : h.api().send()
+  })
+  const finish = (error?: Error) => act(async () => {
+    if (error) gate.reject(error)
+    else gate.resolve()
+    await pending
+  })
+  return { h, finish, api }
+}
+
+test.each(['upload', 'submit'] as const)('%s 在途切换会话再返回，旧请求不能锁住或修改新编辑器', async step => {
+  const { h, finish } = await startPending(step)
+  const controller = h.api().composer
+  await h.rerender({ conversation: conv(2) })
+  const busy = h.api().sendInFlight
+  await h.rerender({ conversation: conv(1) })
+  act(() => h.api().setDraftState('new'))
+  await finish()
+  assert.deepEqual([busy, h.api().sendInFlight, h.api().text, h.api().attachments], [false, false, 'new', []])
+  act(() => controller.setDraft('late'))
+  assert.equal(h.api().text, 'new')
+})
+
+test('关闭上传进度仍等待文件上传完成并携带附件发送', async () => {
+  const { h, finish, api } = await startPending('upload')
+  act(() => h.api().dismissUpload(h.api().uploadTasks[0]!.key))
+  await actSend(h)
+  assert.deepEqual([api.submits, h.api().uploadTasks, h.api().uploading], [[], [], 1])
+  await finish()
+  await actSend(h)
+  assert.deepEqual(api.submits, [[1, { text: 'first', attachments: ['a'] }]])
+})
+
+test.each([true, false])('登出后迟到的提交不重建会话历史或失败草稿，失败=%s', async failed => {
+  const { h, finish } = await startPending('submit')
+  h.unmount()
+  h.store.prepareLogoutHistoryReset()
+  await finish(failed ? new Error('late') : undefined)
+  const history = h.store.uiState.get({ owner: 'host', key: 'composer-input-history', scopeKey: 'conv:1' }, [], { tier: 'session' })
+  assert.deepEqual([history, getRecoverableDraft(1)], [[], null])
+})

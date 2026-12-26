@@ -10,7 +10,6 @@ import {
   type ComposerMenuSlotProps,
   type ComposerStatusSlotProps,
   type ComposerToolbarSlotProps,
-  type ContextReference,
   type ConversationScopeTarget,
   type ConversationSummary,
   type Profile,
@@ -31,13 +30,12 @@ import {
   useComposerTemplateControls,
   validateComposerTemplate,
 } from '../composer-shell-props.js'
-import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import {
   buildMergedInputHistory,
   canRestoreStandbyDraft,
   clearStandbyDraft,
   getStandbyDraft,
-  recallComposerHistory,
+  useComposerEdits,
   releaseStandbyAnchor,
   resolveStandbyEffectiveModel,
   setStandbyDraftInputMeta,
@@ -110,22 +108,15 @@ export function StandbyComposer({
   const sendDisabled = inFlight || !hasContent || envError !== null
   const effectiveModel = effectiveModelProp ?? (anchoredConversation?.model || resolveStandbyEffectiveModel(draft.model, profile.model, modelDefaults.defaultModel))
 
-  const readLiveDraft = useCallback((): string => getStandbyDraft(draftKey).text, [draftKey])
-  const setDraftState = useCallback((next: string): void => {
-    setRestoredSessionDraft(false)
-    updateStandbyDraft(draftKey, { text: next, templateSession: undefined })
-  }, [draftKey])
+  const edits = useComposerEdits(
+    () => getStandbyDraft(draftKey), () => getStandbyDraft(draftKey).sending,
+    (change, source) => {
+      if (source === 'text') setRestoredSessionDraft(false)
+      updateStandbyDraft(draftKey, change)
+    },
+    () => requestAnimationFrame(() => textareaRef.current?.focus()),
+  )
   const setDraftMeta = useCallback((metaKey: string, value: unknown) => setStandbyDraftInputMeta(draftKey, metaKey, value), [draftKey])
-  const stageReferences = useCallback((refs: ReadonlyArray<ContextReference>): void => {
-    const cur = getStandbyDraft(draftKey)
-    if (cur.sending) return
-    const merged = mergeContextReferences(cur.references, refs)
-    if (merged.changed) updateStandbyDraft(draftKey, { references: merged.references })
-  }, [draftKey])
-  const removeReference = useCallback((ref: ContextReference) => {
-    updateStandbyDraft(draftKey, { references: removeContextReference(getStandbyDraft(draftKey).references, ref) })
-  }, [draftKey])
-  const stageReference = useCallback((ref: ContextReference) => stageReferences([ref]), [stageReferences])
   useEffect(() => {
     if (restoredScopeRef.current === persistenceScopeKey) return
     restoredScopeRef.current = persistenceScopeKey
@@ -148,37 +139,17 @@ export function StandbyComposer({
     draftPersistence.clearSavedDraft(persistenceScopeKey)
   }, [draftKey, draftPersistence, persistenceScopeKey])
 
-  const handleHistoryRecall = useCallback(
-    (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace'): void => {
-      if (busy) return
-      setRestoredSessionDraft(false)
-      updateStandbyDraft(draftKey, recallComposerHistory(getStandbyDraft(draftKey), recalledText, recalledReferences, mode))
-      requestAnimationFrame(() => textareaRef.current?.focus())
-    },
-    [busy, draftKey, textareaRef],
-  )
-
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
-  const readTemplateSession = useCallback(() => getStandbyDraft(draftKey).templateSession, [draftKey])
-  const patchTemplateDraft = useCallback(
-    (patch: { text?: string; templateSession: StandbyDraftState['templateSession'] }) => updateStandbyDraft(draftKey, patch),
-    [draftKey],
-  )
-  const clearStandbyTemplate = useCallback(() => {
-    const rollback = getStandbyDraft(draftKey).templateModelRollback
-    updateStandbyDraft(draftKey, {
-      text: '',
-      templateSession: undefined,
-      ...(rollback ? { model: rollback.model, thinkingLevel: rollback.thinkingLevel, nextTurnModel: rollback.nextTurnModel, nextTurnThinkingLevel: rollback.nextTurnThinkingLevel, templateModelRollback: undefined } : {}),
-    })
-  }, [draftKey])
   const { updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
     templateSession: draft.templateSession,
     textareaRef,
-    readSession: readTemplateSession,
-    onPatch: patchTemplateDraft,
-    onClear: clearStandbyTemplate,
+    readSession: () => getStandbyDraft(draftKey).templateSession,
+    onPatch: patch => updateStandbyDraft(draftKey, patch),
+    onClear() {
+      const rollback = getStandbyDraft(draftKey).templateModelRollback
+      updateStandbyDraft(draftKey, { text: '', templateSession: undefined, ...rollback, templateModelRollback: undefined })
+    },
   })
 
   const handleSend = useCallback(() => {
@@ -196,8 +167,7 @@ export function StandbyComposer({
     ...commands,
     ...draftActions,
     text: draft.text,
-    readLiveDraft,
-    setDraftState,
+    ...edits,
     ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
     placeholder: (mobile) => (mobile || hideShortcutHints ? t('composer.standby.placeholderMobile') : t('composer.standby.placeholder', { modV: formatModShortcut('V') })),
     locked: busy,
@@ -209,9 +179,6 @@ export function StandbyComposer({
     slashPluginCommands,
     resetKey: draftKey,
     references: draft.references,
-    stageReference,
-    removeReference,
-    stageReferences,
     onFiles: draftActions.addFiles,
     targetConversationId: draft.conversationId,
     acceptArtifact: (att, targetId) => {
@@ -227,8 +194,7 @@ export function StandbyComposer({
     onSubmitEnter: handleSend,
   })
 
-  const previewInput = useMemo(() => draft.localFiles.map((att) => ({ key: att.key, file: att.file, mimeType: att.mimeType })), [draft.localFiles])
-  const imagePreviewUrls = useLocalFilePreviewUrls(previewInput)
+  const imagePreviewUrls = useLocalFilePreviewUrls(draft.localFiles)
   const attachmentItems = useMemo<ComposerAttachmentItem[]>(() => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls, openArtifactPreview), [draft.localFiles, draft.uploaded, draft.conversationId, draftKey, busy, t, imagePreviewUrls, openArtifactPreview])
 
   return (
@@ -291,7 +257,7 @@ export function StandbyComposer({
         modelPicker: (
           <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
         ),
-        history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: handleHistoryRecall },
+        history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: edits.applyHistoryRecall },
         toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,
         sendControls: (
           <span className="composer-toolbar-right">

@@ -12,7 +12,8 @@
  * This module exports only hooks and pure types (no components), honoring the
  * .ts Fast Refresh rule.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { errorText } from '../lib/error-text.js'
 import { useSessionDocSnapshots, type DocState } from './use-session-doc-snapshots.js'
 import {
   resolveLocalizedText,
@@ -102,18 +103,6 @@ const EMPTY_SNAPSHOT: CompletionSourceSnapshot = {
   errors: [],
 }
 
-interface ActionSourceState {
-  loading: boolean
-  contextKey: string
-  /** Query string that produced `results` (empty when idle). */
-  query: string
-  /** `${pluginId}/${specId}` -> valid candidates. */
-  results: Record<string, ComposerCompletionItem[]>
-  errors: Record<string, string>
-}
-
-const ACTION_IDLE: ActionSourceState = { loading: false, contextKey: '', query: '', results: {}, errors: {} }
-
 const selectState = (state: DocState) => state
 
 export interface UseComposerCompletionSourcesInput {
@@ -134,7 +123,6 @@ export interface UseComposerCompletionSourcesInput {
 export function useComposerCompletionSources(input: UseComposerCompletionSourcesInput): CompletionSourceSnapshot {
   const { token, completers, lockedSourceKey = null, conversation, scopeTarget, profileId } = input
   const conversationId = conversation?.id
-  const contextKey = `${conversationId ?? ''}:${profileId ?? ''}`
   const { ensurePluginDoc, invokePluginAction } = useStoreActions()
   const { locale, t } = useWebLocale()
   const trigger = token === null ? null : token.trigger
@@ -187,68 +175,38 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const sessionStates = useSessionDocSnapshots(conversationId, sessionTuples, selectState, true)
 
   // ---- action sources: debounce + generation race guard ----
-  const [actionState, setActionState] = useState<ActionSourceState>(ACTION_IDLE)
-  const actionGeneration = useRef(0)
-  useEffect(() => {
-    const generation = ++actionGeneration.current
-    if (actionSources.length === 0) {
-      setActionState(ACTION_IDLE)
-      return
-    }
+  // The plan itself is the generation. A query never reads another plan's results or diagnostics.
+  const plan = useMemo(() => actionSources.map(({ key, target, actionId }) => {
     // Verify the real manifest and the input plan before invoking (unregistered
     // / non-idempotent / conversation-required without one are all rejected
     // explicitly).
-    const manifestErrors: Record<string, string> = {}
-    const runnable: Array<typeof actionSources[number] & { input: Record<string, unknown>; conversationId?: number }> = []
-    for (const { key, target, actionId } of actionSources) {
-      const manifest = resolveCompletionActionManifest(actions, target, actionId, t)
-      if (typeof manifest === 'string') {
-        manifestErrors[key] = manifest
-        continue
-      }
-      const plan = buildCompletionActionCall(manifest, query, { conversationId, profileId }, t)
-      if (plan.input === null) manifestErrors[key] = plan.error ?? t('composer.completion.fallbackUnsupported')
-      else runnable.push({ key, target, actionId, input: plan.input, conversationId: plan.conversationId })
-    }
-    if (runnable.length === 0) {
-      setActionState({ loading: false, contextKey, query, results: {}, errors: manifestErrors })
-      return
-    }
-    setActionState((prev) => ({
-      loading: true,
-      contextKey,
-      query: prev.contextKey === contextKey ? prev.query : query,
-      results: prev.contextKey === contextKey ? prev.results : {},
-      errors: manifestErrors,
-    }))
-    const timer = setTimeout(() => {
-      void Promise.allSettled(
-        runnable.map((entry) =>
-          invokePluginAction(entry.target, entry.actionId, entry.input, entry.conversationId),
-        ),
-      ).then((settled) => {
-        if (generation !== actionGeneration.current) return
-        const results: Record<string, ComposerCompletionItem[]> = {}
-        const errors: Record<string, string> = { ...manifestErrors }
-        settled.forEach((entry, index) => {
-          const item = runnable[index]!
-          if (entry.status === 'rejected') {
-            errors[item.key] = entry.reason instanceof Error ? entry.reason.message : String(entry.reason)
-            return
-          }
-          const parsed = parseCompletionActionResult(entry.value, t)
-          if (parsed.items === null) errors[item.key] = parsed.error ?? t('composer.completion.fallbackInvalidResult')
-          else results[item.key] = parsed.items
-        })
-        setActionState({ loading: false, contextKey, query, results, errors })
-      })
+    const manifest = resolveCompletionActionManifest(actions, target, actionId, t)
+    if (typeof manifest === 'string') return { key, error: manifest }
+    const call = buildCompletionActionCall(manifest, query, { conversationId, profileId }, t)
+    const { input } = call
+    if (!input) return { key, error: call.error ?? t('composer.completion.fallbackUnsupported') }
+    return { key, async run() {
+      try {
+        const result = await invokePluginAction(target, actionId, input, call.conversationId)
+        const { items, error } = parseCompletionActionResult(result, t)
+        return items ?? error ?? t('composer.completion.fallbackInvalidResult')
+      } catch (error) { return errorText(error) }
+    } }
+  }), [actionSources, actions, conversationId, profileId, query, invokePluginAction, t])
+  const [batch, setBatch] = useState<{ plan: typeof plan; results: Map<string, string | ComposerCompletionItem[]> }>()
+  useEffect(() => {
+    const calls = plan.flatMap(({ key, run }) => run ? [{ key, run }] : [])
+    if (!calls.length) return
+    let active = true
+    const timer = setTimeout(async () => {
+      const results = new Map(await Promise.all(calls.map(async ({ key, run }) => [key, await run()] as const)))
+      if (active) setBatch({ plan, results })
     }, getCompletionQueryDebounceMs())
     return () => {
+      active = false
       clearTimeout(timer)
-      // The generation has already been advanced by the next effect run; this
-      // cleanup only stops this timer.
     }
-  }, [query, contextKey, conversationId, profileId, invokePluginAction, actions, actionSources, t])
+  }, [plan])
 
   // ---- Merge (pure render-time computation): preserve priority order across active sources ----
   return useMemo(() => {
@@ -265,14 +223,11 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       const sourceId = completionSourceKey(pluginId, spec.id)
       let items: ComposerCompletionItem[] | null | undefined
       if (source.kind === 'action') {
-        const message = actionState.errors[sourceId]
-        if (message !== undefined) {
-          errors.push({ source: sourceId, message })
-          continue
-        }
         // Keep server-side fuzzy / pinyin matching intact.
-        if (actionState.contextKey === contextKey && actionState.query === query) items = actionState.results[sourceId]
-        if (items === undefined) loading ||= actionState.loading
+        const result = plan.find(entry => entry.key === sourceId)?.error ?? (batch?.plan === plan ? batch.results.get(sourceId) : undefined)
+        if (typeof result === 'string') errors.push({ source: sourceId, message: result })
+        else if (result) items = result
+        else loading = true
       } else {
         const key = `${pluginId}/${source.name}`
         let value: unknown
@@ -330,5 +285,5 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       loading,
       errors,
     }
-  }, [token, mode, query, conversationId, contextKey, sessionTuples, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
+  }, [token, mode, query, conversationId, sessionTuples, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, plan, batch, locale, t])
 }

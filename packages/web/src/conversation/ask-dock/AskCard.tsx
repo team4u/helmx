@@ -147,7 +147,7 @@ function AskCardForm({
   }
   const answerActions = createAnswerActions(answerOptions)
   const { applyFieldPatch, submitSingleOption, enterNextOrSubmit, submitForm } = answerActions
-  const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
+  const { handleSharedKeyDown, choiceFocus } = useAskCardKeyboard({
     ...answerOptions, ...answerActions, formRef, cancelBtnRef, safeActiveStep, isWindowShortcutOwner,
     disabled: collapsed || useSheet || submitting !== null,
   })
@@ -225,8 +225,7 @@ function AskCardForm({
                 fieldLabel={fieldLabel}
                 value={answers[field.name]}
                 thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
-                focusCustomSignal={customFocusSignals[field.name] ?? 0}
-                focusOptionReq={optionFocusReqs[field.name]}
+                focusOptionReq={choiceFocus?.name === field.name ? choiceFocus : undefined}
                 disabled={submitting !== null || (submitLocked && isSingleConfirm)}
                 onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
                 onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}

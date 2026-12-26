@@ -54,6 +54,7 @@ function cleanup(): void {
 }
 
 async function mountStandby(store: ReturnType<typeof makeTestStore>, profileId = 'assistant', opts: { isSplit?: boolean; panelWrap?: boolean } = {}) {
+  if (!mediaMock) setTouch(false)
   const pane = e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId, isSplit: opts.isSplit }))
   mounted = await mountDomRoot(opts.panelWrap ? e('div', { 'data-helmx-panel': opts.isSplit ? 'split' : 'primary' }, pane) : pane)
   return mounted
@@ -89,15 +90,14 @@ describe('standby-pane UX', () => {
   afterEach(cleanup)
 
   test('4-guard auto-focus: desktop fine-pointer focuses, overlays/touch/split guards block, explicit ticket & foreign/hidden inputs pass', async () => {
-    setTouch(false)
     await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
     cleanup()
 
     const blocked: Array<[string, () => Promise<MountedDomRoot>]> = [
-      ['unfocused split', () => { setTouch(false); return mountSplit('coder', 'primary') }],
-      ['activeModal', () => { setTouch(false); return mountStandby(makeStandbyStore({ activeModal: { kind: 'command-palette' } })) }],
-      ['drawer stack', () => { setTouch(false); return mountStandby(makeStandbyStore({ rightStage: { tabs: [{ kind: 'workbench', tab: 'artifacts' }], activeKey: 'wb:primary:artifacts', mru: ['wb:primary:artifacts'] } })) }],
-      ['DOM dialog', () => { setTouch(false); const d = document.createElement('div'); d.setAttribute('role', 'dialog'); document.body.appendChild(d); return mountStandby(makeStandbyStore()) }],
+      ['unfocused split', () => { return mountSplit('coder', 'primary') }],
+      ['activeModal', () => { return mountStandby(makeStandbyStore({ activeModal: { kind: 'command-palette' } })) }],
+      ['drawer stack', () => { return mountStandby(makeStandbyStore({ rightStage: { tabs: [{ kind: 'workbench', tab: 'artifacts' }], activeKey: 'wb:primary:artifacts', mru: ['wb:primary:artifacts'] } })) }],
+      ['DOM dialog', () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); document.body.appendChild(d); return mountStandby(makeStandbyStore()) }],
       ['coarse touch passive', () => { setTouch(true); return mountStandby(makeStandbyStore()) }],
     ]
     for (const [label, setup] of blocked) {
@@ -117,7 +117,6 @@ describe('standby-pane UX', () => {
       () => Object.assign(document.createElement('input'), { type: 'text' }),
       () => { const w = document.createElement('div'); w.style.display = 'none'; const ta = document.createElement('textarea'); w.appendChild(ta); document.body.appendChild(w); return ta },
     ]) {
-      setTouch(false)
       const el = makeForeign()
       if (!el.isConnected) document.body.appendChild(el)
       el.focus()
@@ -126,7 +125,6 @@ describe('standby-pane UX', () => {
     }
 
     // Opposite split panel input blocks auto-focus
-    setTouch(false)
     const opp = document.createElement('div'); opp.setAttribute('data-helmx-panel', 'primary')
     const oppIn = Object.assign(document.createElement('input'), { type: 'text' })
     opp.appendChild(oppIn); document.body.appendChild(opp); oppIn.focus()
@@ -136,7 +134,6 @@ describe('standby-pane UX', () => {
   })
 
   test('shortcuts: focus-composer & toggle-profile-picker respect panel scoping, draft preservation, and locked fallback', async () => {
-    setTouch(false)
     updateStandbyDraft(keyOf('split', 'coder'), { text: 'keep my draft' })
     const r1 = await mountSplit('coder', 'primary')
     const pm1 = await waitForComposerEditor(r1.host)
@@ -148,7 +145,6 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === pm1 && pm1.textContent?.trim() === 'keep my draft')
     cleanup()
 
-    setTouch(false)
     const r2 = await mountSplit('assistant', 'split')
     const pm2 = await waitForComposerEditor(r2.host)
     await flushRaf()
@@ -161,7 +157,6 @@ describe('standby-pane UX', () => {
     await expectFocus(pm2)
     cleanup()
 
-    setTouch(false)
     updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'locked draft', conversationId: 99 })
     const lockedPm = await waitForComposerEditor((await mountStandby(makeStandbyStore())).host)
     act(() => lockedPm.blur())
@@ -174,14 +169,12 @@ describe('standby-pane UX', () => {
       () => mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] })),
       () => { updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'retry text', conversationId: 99 }); return mountStandby(makeStandbyStore()) },
     ]) {
-      setTouch(false)
       const root = await setup()
       assert.ok(q('button.agent-standby-profile-trigger', root.host) === null && q('.agent-standby-intro .agent-standby-profile-static', root.host) !== null)
       assert.equal(q('.agent-standby-intro-name', root.host)?.textContent, 'Assistant')
       cleanup()
     }
 
-    setTouch(false)
     const [aKey, cKey] = [keyOf('primary', 'assistant'), keyOf('primary', 'coder')]
     updateStandbyDraft(aKey, { text: 'migrate me', model: 'openai/gpt-5' })
     setStandbyDraftInputMeta(aKey, 'builtin:plan', { mode: 'planning' })
@@ -208,7 +201,6 @@ describe('standby-pane UX', () => {
     await expectFocus(await waitForComposerEditor(root.host))
     cleanup()
 
-    setTouch(false)
     updateStandbyDraft(aKey, { text: 'assistant draft' }); updateStandbyDraft(cKey, { text: 'coder existing draft' })
     const occStore = makeStandbyStore()
     await openPickerAndPick((await mountStandby(occStore)).host, 'coder')
@@ -223,7 +215,6 @@ describe('standby-pane UX', () => {
       { id: 'reviewer', name: 'Reviewer', model: 'anthropic/claude-opus-4' }, { id: 'planner', name: 'Planner', tags: ['design'] },
       { id: 'ops', name: 'Ops', nodeId: 'prod-1' }, { id: 'writer', name: 'Writer', tags: ['docs'] },
     ]
-    setTouch(false)
     const store = makeStandbyStore({ profiles: sixProfiles })
     const root = await mountStandby(store)
     const pm = await waitForComposerEditor(root.host)
@@ -271,7 +262,6 @@ describe('standby-pane UX', () => {
     // Split switching: within split, collapse to primary, occupied primary guard
     const [saKey, scKey, pcKey] = [keyOf('split', 'assistant'), keyOf('split', 'coder'), keyOf('primary', 'coder')]
     async function switchSplit(text: string, primary?: TestStoreOverrides['primaryTarget'], existing?: string) {
-      setTouch(false)
       if (existing) updateStandbyDraft(pcKey, { text: existing })
       updateStandbyDraft(saKey, { text })
       const { host, store } = await mountSplit('assistant', 'split', primary)
@@ -301,7 +291,6 @@ describe('standby-pane UX', () => {
     })
     try {
       const clickCustom = (host: HTMLElement) => actClick(q('.agent-standby-env-bar', host)!)
-      setTouch(false)
       const r1 = await mountStandby(makeStandbyStore())
       await clickCustom(r1.host)
       await waitForCondition(() => q<HTMLInputElement>('input.composer-env-cwd-input')?.value === '/root')
@@ -318,7 +307,6 @@ describe('standby-pane UX', () => {
     } finally { restoreFetch() }
 
     // caret="end"
-    setTouch(false)
     const draftKey = keyOf('primary', 'assistant')
     const initialDraft = '[Vault Overview](topics/overview.md)\n'
     updateStandbyDraft(draftKey, { text: initialDraft })
@@ -333,7 +321,6 @@ describe('standby-pane UX', () => {
     cleanup()
 
     // .helmx-md-host--hidden focus recovery
-    setTouch(false)
     const origFocus = HTMLElement.prototype.focus
     HTMLElement.prototype.focus = function (o?: FocusOptions) { if (this instanceof Element && this.closest('.helmx-md-host--hidden') !== null) return; origFocus.call(this, o) }
     try {
@@ -383,7 +370,6 @@ describe('standby-pane UX', () => {
   })
 
   test('desktop environment popover allows browsing in the nested directory dialog and restores defaults', async () => {
-    setTouch(false)
     const restore = stubFetch(() => Promise.resolve(jsonOk({ nodeId: 'remote-1', path: '/srv/app', parent: '/srv', entries: [], truncated: false })))
     try {
       const { host } = await mountStandby(makeStandbyStore(), 'coder')
@@ -435,7 +421,6 @@ describe('standby-pane UX', () => {
   })
 
   test('references chips, empty-body split send with replaceTarget, and @ completion reference capsule', async () => {
-    setTouch(false)
     const splitKey = keyOf('split', 'assistant')
     const overviewRef = { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
     const linkedRef = { provider: 'plugin:docs', id: 'topics/linked.md', label: 'Linked Guide', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
@@ -480,7 +465,6 @@ describe('standby-pane UX', () => {
     cleanup()
 
     // @ completion reference capsule
-    setTouch(false)
     const noteRef = { provider: 'plugin:docs', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'file-text', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
     const cRoot = await mountStandby(makeStandbyStore({
       uiContributions: [{ pluginId: 'plugin:docs', surface: 'composer.completer', spec: { id: 'doc-refs', label: { en: 'Docs', 'zh-CN': '文档库' }, trigger: '@', priority: 80, source: { kind: 'doc', name: 'refs', itemsField: 'items' } } }],
@@ -544,7 +528,6 @@ describe('standby-pane UX', () => {
   })
 
   test('standby profile node tag and picker options ignore last conversation node', async () => {
-    setTouch(false)
     resetStandbyDrafts()
     const store = makeStandbyStore({
       conversations: [makeConversation({ id: 7, profileId: 'assistant', nodeId: 'remote-1' })],

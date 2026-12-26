@@ -1,16 +1,12 @@
 import { useState } from 'react'
 import { useIsomorphicLayoutEffect, useKeepAliveBoundary, useModelDisplay } from '@helmx/ui'
-import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary } from '@helmx/protocol/browser'
+import { parseModelTierRef, type ConversationSummary } from '@helmx/protocol/browser'
 import {
   ModelPickerControl,
-  resolveEffectiveThinkingLevel,
-  useHostModels,
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi } from '../lib/api.js'
-import { useModels, useStoreActions } from '../lib/store-context.js'
-import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
+import { useComposerModelPicker } from './model-picker-adapter.js'
 
 const nonBlank = (v: string | undefined): string | undefined => (v && v !== '' ? v : undefined)
 
@@ -24,14 +20,9 @@ export interface ModelPickerProps {
 
 export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChange, onReturnFocus }: ModelPickerProps) {
   const displayModel = useModelDisplay()
-  const models = useModels()
-  const hostModels = useHostModels()
-  const shortcut = useModelPickerShortcutHint()
-  const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(conversation.id, isSplit)
+  const { adapter, thinking, shortcut, patch, pending } = useComposerModelPicker(conversation.id, isSplit)
   const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState(false)
   const boundary = useKeepAliveBoundary()
   useIsomorphicLayoutEffect(() => () => {
     // A hidden conversation keeps component state while Escape may only clear the model search.
@@ -52,36 +43,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   const hasStaged = nextTurnMode !== undefined && (stagedModel !== undefined || stagedThinking !== undefined)
   const isRuntimeOverride = isRuntimeOverrideActive && !hasStaged
 
-  const patchConv = async (body: Record<string, unknown>, failKey: 'composer.model.thinkingSwitchFailed' | 'composer.model.switchFailed' | 'composer.model.restoreFailed') => {
-    setPending(true)
-    try {
-      await conversationsApi.patch(conversation.id, body)
-      onSessionChange?.()
-    } catch (err) {
-      pushNotice({ type: 'notification', level: 'error', title: t(failKey), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conversation.id } })
-    } finally {
-      setPending(false)
-    }
-  }
-
-  const resolveLevelsFor = (modelId: string | undefined): ReadonlyArray<string> => {
-    if (!modelId) return ['off']
-    const concrete = models.find((m) => m.id === modelId)
-    if (concrete) return concrete.thinkingLevels ?? ['off']
-    if (parseModelTierRef(modelId) !== undefined) {
-      const tier = hostModels?.modelTiers?.find((item) => `${MODEL_TIER_PREFIX}/${item.id}` === modelId)
-      if (tier) return tier.thinkingLevels ?? ['off']
-    }
-    return ['off']
-  }
-
-  const formatThinkingSuffix = (levels: ReadonlyArray<string>, levelInput: string | undefined) => {
-    const level = resolveEffectiveThinkingLevel(levels, levelInput ?? '')
-    const show = levels.some((l) => l !== 'off') && level !== '' && level !== 'off'
-    return { level, show, suffix: show ? t('composer.model.thinkingSuffix', { level }) : '' }
-  }
-
-  const current = formatThinkingSuffix(resolveLevelsFor(conversation.model || displayEffectiveModel), conversation.thinkingLevel)
+  const current = thinking(displayEffectiveModel, conversation.thinkingLevel)
   const currentDisplay = displayModel(displayEffectiveModel)
   const titleModel = tierRef && tierRef !== displayEffectiveModel ? `${tierRef} (${currentDisplay.title})` : currentDisplay.title
 
@@ -89,7 +51,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
   let buttonAriaLabel: string | undefined
   if (hasStaged) {
     const targetModel = stagedModel ?? displayEffectiveModel
-    const staged = formatThinkingSuffix(resolveLevelsFor(targetModel), stagedThinking ?? (stagedModel ? '' : conversation.thinkingLevel))
+    const staged = thinking(targetModel, stagedThinking ?? (stagedModel ? '' : conversation.thinkingLevel))
     buttonTitle = t(nextTurnMode?.scope === 'session' ? 'composer.model.stagedSessionTitle' : 'composer.model.nextTurnTitle', {
       model: displayModel(targetModel).title,
       thinking: staged.suffix,
@@ -124,14 +86,12 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChan
       buttonTitle={buttonTitle}
       buttonAriaLabel={buttonAriaLabel}
       pending={pending}
-      copy={copy}
-      onNotice={onNotice}
-      onOpenModelsCenter={onOpenModelsCenter}
+      {...adapter}
       onApply={(model, level) => {
         const sameModel = !isRuntimeOverrideActive && (model === displayEffectiveModel || model === tierRef || model === persistedOverride)
-        return patchConv(sameModel ? { thinkingLevel: level } : level === null ? { model } : { model, thinkingLevel: level }, sameModel ? 'composer.model.thinkingSwitchFailed' : 'composer.model.switchFailed')
+        return patch(sameModel ? { thinkingLevel: level } : level === null ? { model } : { model, thinkingLevel: level }, sameModel ? 'composer.model.thinkingSwitchFailed' : 'composer.model.switchFailed', onSessionChange)
       }}
-      onResetDefault={() => patchConv({ model: null, thinkingLevel: null }, 'composer.model.restoreFailed')}
+      onResetDefault={() => patch({ model: null, thinkingLevel: null }, 'composer.model.restoreFailed', onSessionChange)}
       onReturnFocus={onReturnFocus}
     />
   )

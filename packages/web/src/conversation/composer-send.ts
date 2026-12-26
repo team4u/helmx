@@ -3,10 +3,9 @@
  * restoration, env-blocker gating, uploads, slash/plugin commands, optimistic
  * send with rollback, queued withdrawal, and dirty reporting.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import {
   DEFAULT_HELMX_LOCALE,
-  MODEL_THINKING_LEVELS,
   type ComposerController,
   type ContextReference,
   type ConversationAttachmentRef,
@@ -15,16 +14,17 @@ import {
   type PromptModelScope,
   type QueuedConversationInput,
   type WhenBusy,
-  type TemplateSessionState,
 } from '@helmx/protocol/browser'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi } from '../lib/api.js'
-import { insertAtCaret, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
+import { HELMX_MAX_ATTACHMENT_BYTES } from './composer-drag-drop.js'
+import { conversationsApi, getAuthTokenEpoch } from '../lib/api.js'
+import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
+  composerInput, uploadedAttachment, type ComposerContent,
   ENV_BLOCKER_CLEAR,
   attachmentsOfEditTarget,
   draftVersionOf,
@@ -32,21 +32,20 @@ import {
   normalizeNextTurnOverride,
   resolveComposerCommand,
   referencesOfEditTarget,
-  resolveSlashTemplateApplication,
-  resolveStarterApplication,
   sameDraftVersion,
   type ComposerCommand,
   type NextTurnModelOverride,
   type PendingAttachment,
   type SessionEnvBlocker,
-  type TemplateApplyDecision,
   type TemplateApplyReasonKey,
 } from './composer-model.js'
 import {
   composerGroupLabels, readComposerGroups, sameComposerGroups,
 } from './composer-groups.js'
-import { useComposerTemplateControls } from './composer-shell-props.js'
-import { mergeContextReferences, removeContextReference } from './context-references.js'
+import { useComposerPrompts, useComposerTemplateControls } from './composer-shell-props.js'
+import { useStore } from 'zustand'
+import { createStore } from 'zustand/vanilla'
+import { errorText } from '../lib/error-text.js'
 import {
   clearComposerDirty,
   clearRecoverableDraft,
@@ -56,7 +55,7 @@ import {
   focusComposerInputWithCaret,
   formatRecoverableDraftSummary,
   getRecoverableDraft,
-  recallComposerHistory,
+  useComposerEdits,
   setComposerDirty,
   setRecoverableDraft,
   useRecoverableDraft,
@@ -68,8 +67,8 @@ import {
 import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
-import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
+import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from './plugin-command-exec.js'
+import { presetOfTemplate } from './prompt-templates-model.js'
 import { withdrawForEdit } from './timeline-actions.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
@@ -100,12 +99,9 @@ export interface ComposerSendInput {
   commandRegistry?: ComposerCommandRegistry
 }
 
-interface ComposerDraft {
+interface ComposerDraft extends ComposerContent {
   groups?: DraftScope[]
-  text: string
-  templateSession?: TemplateSessionState
   attachments: PendingAttachment[]
-  references: ContextReference[]
   editingEntryId: number | null
   modelOverride?: NextTurnModelOverride
 }
@@ -135,6 +131,54 @@ const hasDraft = (draft: ComposerDraft): boolean =>
   draft.text !== '' || draft.templateSession !== undefined || draft.editingEntryId !== null ||
   draft.attachments.length > 0 || draft.references.length > 0 || draft.modelOverride !== undefined
 
+interface EditorState {
+  draft: ComposerDraft
+  savedSessionDraft: PersistedSessionDraft | null
+  sending: false | 'draft' | 'explicit'
+  uploadTasks: (UploadFileTask & { hidden?: boolean })[]
+  command: QualifiedCommand | 'management' | null
+  envBlocker: SessionEnvBlocker
+}
+
+const uploadsInFlight = (state: EditorState) => state.uploadTasks.filter(task => task.status === 'uploading').length
+const busy = (state: EditorState, direct = false) => !!state.sending || (!direct && state.command !== null) || uploadsInFlight(state) > 0
+
+// Each conversation switch creates a new owner. An old promise still refers to its original
+// editor, even when the user switches back to the same conversation before it settles.
+function createEditor(id: number, host: ReturnType<typeof useHelmxExternalStore>, sink: ComposerSendInput['dirtySink'], epoch: number) {
+  const store = createStore<EditorState>(() => ({
+    draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
+  }))
+  const read = store.getState
+  const edit = {
+    store, read, mounted: false, withdrawing: false, generation: 0, historyRequest: 0,
+    prefill: null as ComposerPrefill | null, persisted: EMPTY_DRAFT,
+    isBusy: (direct = false) => busy(read(), direct),
+    stale: () => getAuthTokenEpoch() !== epoch,
+    update(change: Partial<EditorState>) {
+      store.setState(change)
+      if (sink && (edit.mounted || sink.isHidden)) {
+        sink.current = describeDirtyDraft(read().draft, edit.isBusy())
+        sink.publish?.(sink.current)
+      }
+    },
+    // Submit, uploads and editor events must see changes before React commits the next render.
+    patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
+      const current = read()
+      const draft = { ...(mode === 'replace' ? EMPTY_DRAFT : current.draft), ...change }
+      if (!hasDraft(draft) && !uploadsInFlight(current)) draft.groups = undefined
+      else draft.groups ??= readComposerGroups(host, id).groups
+      edit.update({ draft, ...(mode !== 'merge' && { savedSessionDraft: null }) })
+      return draft
+    },
+    replace: (draft: ComposerDraft) => edit.patch(draft, 'replace'),
+    restore(recovered: RecoverableComposerDraft) {
+      edit.replace({ ...recovered, editingEntryId: recovered.entryId ?? null, references: recovered.references ?? [] })
+    },
+  }
+  return edit
+}
+
 let uploadTaskSeq = 0
 
 export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessageTranslator) {
@@ -149,238 +193,155 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const t = tOverride ?? localeT
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
 
-  const [draft, setRenderedDraft] = useState(EMPTY_DRAFT)
+  const account = getAuthTokenEpoch()
+  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account), [conversationId, externalStore, dirtySink, account])
+  const { read, update, patch: patchDraft, replace: replaceFullDraft, isBusy } = editor
+  const state = useStore(editor.store)
+  const { draft, command, envBlocker, uploadTasks, savedSessionDraft } = state
+  const sending = !!state.sending
+  const runningCommand = command === 'management' ? null : command
   const { text, templateSession, attachments, references, editingEntryId, modelOverride } = draft
-  const draftRef = useRef(draft)
-  const [sending, setSending] = useState(false)
-  const [uploading, setUploading] = useState(0)
-  const [runningCommand, setRunningCommand] = useState<QualifiedCommand | null>(null)
-  const [envBlocker, setEnvBlocker] = useState<SessionEnvBlocker>(ENV_BLOCKER_CLEAR)
-  const [uploadTasks, setUploadTasks] = useState<UploadFileTask[]>([])
-  const [savedSessionDraft, setSavedSessionDraft] = useState<PersistedSessionDraft | null>(null)
-  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
+  const uploading = uploadsInFlight(state)
+  useLayoutEffect(() => {
+    editor.mounted = true
+    return () => { editor.mounted = false }
+  }, [editor])
 
-  const uploadTasksRef = useRef<UploadFileTask[]>([])
-  const sendingRef = useRef(false)
-  const uploadingRef = useRef(0)
-  const envBlockedRef = useRef(false)
-  const commandPendingRef = useRef(false)
-  const commandGenRef = useRef(0)
-  const withdrawingRef = useRef(false)
-  const mountedRef = useRef(true)
-  const activeConvIdRef = useRef(conversationId)
   // A submitted input lands at the live end; a window trimmed by deep paging must reload the latest page to show it.
   const revealSubmittedInput = useStableCallback((targetId: number): void => {
     if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true, latest: true })
   })
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
-  useLayoutEffect(() => { activeConvIdRef.current = conversationId }, [conversationId])
-
-  const isActiveConv = useCallback((id: number) => activeConvIdRef.current === id, [])
-  const isActiveMountedConv = useCallback((id: number) => mountedRef.current && activeConvIdRef.current === id, [])
-
-  const isBusy = (): boolean => sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current
-
-  const publishHiddenDirty = useStableCallback(() => {
-    if (dirtySink == null) return
-    const snapshot = describeDirtyDraft(draftRef.current, isBusy())
-    dirtySink.current = snapshot
-    dirtySink.publish?.(snapshot)
-  })
-
-  const patchDraft = useCallback((patch: Partial<ComposerDraft>): ComposerDraft => {
-    // Submit, uploads and editor events must see changes before React commits the next render.
-    const next = { ...draftRef.current, ...patch }
-    if (!hasDraft(next) && uploadingRef.current === 0) next.groups = undefined
-    else next.groups ??= readComposerGroups(externalStore, conversationId).groups
-    draftRef.current = next
-    setRenderedDraft(next)
-    publishHiddenDirty()
-    return next
-  }, [conversationId, externalStore, publishHiddenDirty])
-
-  const replaceFullDraft = useCallback((next: ComposerDraft) => {
-    setSavedSessionDraft(null)
-    patchDraft({ ...next, groups: next.groups, templateSession: next.templateSession, modelOverride: next.modelOverride })
-  }, [patchDraft])
-
-  const handleEnvBlocker = useStableCallback((blocker: SessionEnvBlocker) => {
-    envBlockedRef.current = blocker.blocked; setEnvBlocker(blocker)
-  })
+  const handleEnvBlocker = useStableCallback((envBlocker: SessionEnvBlocker) => update({ envBlocker }))
   useEffect(() => {
-    if (envConfigurable) return
-    envBlockedRef.current = false; setEnvBlocker(ENV_BLOCKER_CLEAR)
-  }, [envConfigurable])
+    if (!envConfigurable && read().envBlocker.blocked) handleEnvBlocker(ENV_BLOCKER_CLEAR)
+  }, [envConfigurable, editor])
 
   // ---- Draft & Persistence ----
-  const lastPrefillRef = useRef<ComposerPrefill | null>(null)
-  const lastPrefillTickRef = useRef<number | null>(null)
-  const prevConvIdRef = useRef(conversationId)
-  const persistedDraftRef = useRef<ComposerDraft>(EMPTY_DRAFT)
-  const readTemplateSession = useCallback(() => draftRef.current.templateSession, [])
-  const handleClearTemplate = useCallback(() => {
-    patchDraft({ text: '', templateSession: undefined, ...(draftRef.current.modelOverride?.fromTemplate ? { modelOverride: undefined } : {}) })
-  }, [patchDraft])
   const setModelOverride = useCallback((value: NextTurnModelOverride | null) => {
     patchDraft({ modelOverride: normalizeNextTurnOverride(value) })
   }, [patchDraft])
   const clearModelOverride = useCallback((expected: NextTurnModelOverride | undefined) => {
-    if (expected !== undefined && activeConvIdRef.current === conversationId && draftRef.current.modelOverride === expected) {
+    if (expected !== undefined && editor.mounted && read().draft.modelOverride === expected) {
       patchDraft({ modelOverride: undefined })
     }
   }, [conversationId, patchDraft])
   const { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
     templateSession,
     textareaRef,
-    readSession: readTemplateSession,
+    readSession: () => read().draft.templateSession,
     onPatch: patchDraft,
-    onClear: handleClearTemplate,
+    onClear: () => patchDraft({ text: '', templateSession: undefined, ...(read().draft.modelOverride?.fromTemplate && { modelOverride: undefined }) }),
   })
   const recoverableDraft = useRecoverableDraft(conversationId)
   const draftPersistence = useComposerDraftPersistence()
   const sessionScopeKey = conversationDraftScopeKey(conversationId)
 
   const focusEndNextFrame = useCallback(() => {
-    requestAnimationFrame(() => { if (mountedRef.current) focusComposerInput(textareaRef, 'end') })
-  }, [textareaRef])
+    requestAnimationFrame(() => { if (editor.mounted) focusComposerInput(textareaRef, 'end') })
+  }, [editor, textareaRef])
 
   useEffect(() => {
-    const switched = prevConvIdRef.current !== conversationId
-    if (switched) {
-      prevConvIdRef.current = conversationId
-      lastPrefillRef.current = null
-      lastPrefillTickRef.current = null
-      scheduleExitFocus(null)
-      commandGenRef.current += 1
-      commandPendingRef.current = false
-      setRunningCommand(null)
-      replaceFullDraft(EMPTY_DRAFT)
-    }
+    const live = read().draft
     const pending = getRecoverableDraft(conversationId)
-    if (pending !== null && !switched && sameDraftVersion(versionOf(draftRef.current), draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? [], pending.modelOverride))) {
+    if (pending && sameDraftVersion(versionOf(live), draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? [], pending.modelOverride))) {
       clearRecoverableDraft(conversationId)
-      setHydratedScopeKey(sessionScopeKey)
       return
     }
-    const live = draftRef.current
-    const isClean = (switched || !hasDraft(live)) && !isBusy()
-    if (switched || isClean) {
-      // A kept-alive empty editor can wake after the other pane saved a draft for this conversation.
-      persistedDraftRef.current = draftRef.current
-      const saved = draftPersistence.readSavedDraft(sessionScopeKey)
-      if (pending?.kind === 'withdrawn' && saved !== null) {
-        setSavedSessionDraft(saved)
-        setHydratedScopeKey(sessionScopeKey)
-        return
-      }
-      const recovered = isClean && pending !== null ? consumeRecoverableDraft(conversationId) : null
-      if (recovered !== null) replaceFullDraft({ ...recovered, editingEntryId: recovered.entryId ?? null, references: recovered.references ?? [] })
-      else setSavedSessionDraft(saved)
-    }
-    setHydratedScopeKey(sessionScopeKey)
-  }, [conversationId, draftPersistence, sessionScopeKey])
+    if (hasDraft(live) || isBusy()) return
+    // A kept-alive empty editor can wake after the other pane saved a draft for this conversation.
+    editor.persisted = live
+    const savedSessionDraft = draftPersistence.readSavedDraft(sessionScopeKey)
+    const recovered = pending?.kind === 'withdrawn' && savedSessionDraft ? null : consumeRecoverableDraft(conversationId)
+    if (recovered) editor.restore(recovered)
+    else if (read().savedSessionDraft !== savedSessionDraft) update({ savedSessionDraft })
+  }, [editor, draftPersistence, sessionScopeKey])
 
   useEffect(() => {
-    if (hydratedScopeKey !== sessionScopeKey || prevConvIdRef.current !== conversationId) return
-    if (sending || editingEntryId !== null || templateSession !== undefined) return
-    if (draft !== draftRef.current || draft === persistedDraftRef.current) return
-    persistedDraftRef.current = draft
-    if (savedSessionDraft !== null && text === '' && references.length === 0) {
-      draftPersistence.writeSavedDraft(sessionScopeKey, { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride })
-      return
-    }
-    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references, modelOverride, groups: draft.groups })
-  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, draft, text, references, modelOverride, editingEntryId, templateSession, savedSessionDraft, sending])
+    if (editor.stale() || sending || editingEntryId !== null || templateSession !== undefined) return
+    if (draft !== read().draft || draft === editor.persisted) return
+    editor.persisted = draft
+    const saved = savedSessionDraft && !text && !references.length
+      ? { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride }
+      : draft
+    draftPersistence.writeSavedDraft(sessionScopeKey, saved)
+  }, [draftPersistence, editor, sessionScopeKey, draft, savedSessionDraft, sending])
 
+  const notifyError = useCallback((title: string, err: unknown) => pushNotice({
+    type: 'notification', level: 'error', title, body: errorText(err), target: { kind: 'conversation', conversationId },
+  }), [conversationId, pushNotice])
   const warnBlocked = useCallback(
     (key: TemplateApplyReasonKey) => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
     [conversationId, pushNotice, t],
   )
 
-  const applyTemplateDecision = useStableCallback((decision: TemplateApplyDecision, preset?: PromptTemplateModelPreset) => {
-    if (decision.kind === 'blocked') { warnBlocked(decision.reasonKey); return }
-    setSavedSessionDraft(null)
-    const normalized = normalizeNextTurnOverride(preset)
-    const previous = draftRef.current.modelOverride
-    const nextOverride = normalized !== undefined
-      ? { ...normalized, modelScope: preset?.modelScope ?? 'nextTurn' as const, fromTemplate: true }
-      : previous?.fromTemplate ? undefined : previous
-    patchDraft({
-      ...(decision.kind === 'template'
-        ? { text: decision.init.text, templateSession: decision.init.session }
-        : { text: decision.text, templateSession: undefined }),
-      modelOverride: nextOverride,
-    })
-    if (decision.kind === 'template') return
-    if (decision.shouldAutoSend && !working && conversation.pendingAskCount === 0 &&
-      draftRef.current.editingEntryId === null && !envBlockedRef.current) {
+  const { applyStarter, applySlashTemplate } = useComposerPrompts({
+    textareaRef, warn: warnBlocked,
+    read() {
+      if (!isBusy()) return read().draft
+      warnBlocked('composer.draft.handleBeforeStarter')
+    },
+    apply(change, preset) {
+      const previous = read().draft.modelOverride
+      const normalized = preset && presetOfTemplate(preset)
+      const modelOverride = normalized
+        ? { ...normalized, fromTemplate: true }
+        : previous?.fromTemplate ? undefined : previous
+      patchDraft({ ...change, modelOverride }, 'edit')
+    },
+    autoSend() {
+      if (working || conversation.pendingAskCount || read().draft.editingEntryId !== null || read().envBlocker.blocked) return false
       void send()
-      return
-    }
-    focusComposerInputWithCaret(textareaRef, decision.nextCaret)
+      return true
+    },
   })
 
-  const applyPromptKind = useCallback(
-    (kind: 'starter' | 'slash', prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => {
-      if (isBusy()) { warnBlocked('composer.draft.handleBeforeStarter'); return }
-      const resolver = kind === 'starter' ? resolveStarterApplication : resolveSlashTemplateApplication
-      applyTemplateDecision(resolver(draftRef.current.text, draftRef.current.templateSession !== undefined, textareaRef.current, prompt, options), preset)
-    },
-    [applyTemplateDecision, textareaRef, warnBlocked],
-  )
-  const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => applyPromptKind('starter', prompt, preset, options), [applyPromptKind])
-  const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => applyPromptKind('slash', prompt, preset, options), [applyPromptKind])
-
-  const restoreWithdrawnInput = useStableCallback((target: EditRequestTarget, targetId: number): RecoverableComposerDraft | null => {
+  const restoreWithdrawnInput = (target: EditRequestTarget, targetId: number): RecoverableComposerDraft | null => {
+    if (editor.stale()) return null
     const withdrawn = editDraft(target)
-    if (!isActiveMountedConv(targetId) || savedSessionDraft !== null || hasDraft(draftRef.current) || isBusy()) {
+    if (!editor.mounted || targetId !== conversationId || read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) {
       return { ...withdrawn, conversationId: targetId, entryId: target.entryId, kind: 'withdrawn' }
     }
     replaceFullDraft(withdrawn)
     focusEndNextFrame()
     return null
-  })
+  }
 
-  const autoRestoreWithdrawal = useStableCallback(() => {
-    if (input.staged === false || hydratedScopeKey !== sessionScopeKey || recoverableDraft?.kind !== 'withdrawn' || recoverableDraft !== getRecoverableDraft(conversationId) ||
-      savedSessionDraft !== null || hasDraft(draftRef.current) || isBusy()) return
+  useEffect(() => {
+    if (input.staged === false || recoverableDraft?.kind !== 'withdrawn' || recoverableDraft !== getRecoverableDraft(conversationId) ||
+      read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) return
     const recovered = consumeRecoverableDraft(conversationId)
     if (recovered === null) return
-    replaceFullDraft({ ...recovered, editingEntryId: recovered.entryId ?? null, references: recovered.references ?? [] })
+    editor.restore(recovered)
     focusEndNextFrame()
-  })
-  useEffect(() => { autoRestoreWithdrawal() }, [autoRestoreWithdrawal, hydratedScopeKey, input.staged, recoverableDraft])
+  }, [editor, input.staged, recoverableDraft])
 
-  const historyEditRequest = useRef(0)
   const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
-    const request = ++historyEditRequest.current
+    const request = ++editor.historyRequest
     const apply = (full: EditRequestTarget) => {
       replaceFullDraft(editDraft(full))
       focusEndNextFrame()
     }
     if (!target.truncated) { apply(target); return }
-    const draft = draftRef.current
+    const draft = read().draft
+    const current = () => !editor.stale() && editor.historyRequest === request && editor.mounted
     void loadFullEditTarget(conversationId, target).then((full) => {
-      if (historyEditRequest.current === request && isActiveMountedConv(conversationId) && draftRef.current === draft && !sendingRef.current) apply(full)
+      if (current() && read().draft === draft && !read().sending) apply(full)
     }).catch((error: unknown) => {
-      if (historyEditRequest.current !== request || !isActiveMountedConv(conversationId)) return
-      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: error instanceof Error ? error.message : String(error), target: { kind: 'conversation', conversationId } })
+      if (current()) notifyError(t('conv.human.cannotEditTitle'), error)
     })
-  }, [conversationId, isActiveMountedConv, focusEndNextFrame, pushNotice, replaceFullDraft, t])
+  }, [conversationId, editor, focusEndNextFrame, notifyError, replaceFullDraft, t])
 
   useEffect(() => {
-    if (!prefill || prefill === lastPrefillRef.current || prefill.tick === lastPrefillTickRef.current) return
-    lastPrefillRef.current = prefill
-    lastPrefillTickRef.current = prefill.tick
+    if (!prefill || prefill === editor.prefill || prefill.tick === editor.prefill?.tick) return
+    editor.prefill = prefill
     if (prefill.truncated) { applyHistoryEdit(prefill); return }
-    historyEditRequest.current++
+    editor.historyRequest++
     if (prefill.activateTemplate && prefill.onlyIfEmpty) {
       applyStarter(prefill.text, presetOfTemplate(prefill), { onlyIfEmpty: true, ...(prefill.autoSend ? { autoSend: true } : {}) })
       return
     }
     if (prefill.onlyIfEmpty) {
-      const live = draftRef.current
+      const live = read().draft
       if (live.text.trim() !== '' || live.templateSession !== undefined || live.attachments.length > 0 || live.references.length > 0 || live.editingEntryId !== null || isBusy()) {
         warnBlocked('composer.draft.handleBeforeStarter'); return
       }
@@ -397,21 +358,21 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const restoreSavedSessionDraft = useCallback(() => {
     const candidate = savedSessionDraft ?? draftPersistence.readSavedDraft(sessionScopeKey)
     if (!candidate) return
-    replaceFullDraft({ ...candidate, modelOverride: draftRef.current.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: draftRef.current.attachments })
+    replaceFullDraft({ ...candidate, modelOverride: read().draft.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: read().draft.attachments })
     focusEndNextFrame()
   }, [draftPersistence, focusEndNextFrame, replaceFullDraft, savedSessionDraft, sessionScopeKey])
 
   const dismissSavedSessionDraft = useCallback(() => {
-    setSavedSessionDraft(null); draftPersistence.clearSavedDraft(sessionScopeKey)
+    update({ savedSessionDraft: null }); draftPersistence.clearSavedDraft(sessionScopeKey)
   }, [draftPersistence, sessionScopeKey])
 
-  const setDraftState = useCallback((next: string) => {
-    setSavedSessionDraft(null)
-    patchDraft({ text: next, templateSession: undefined })
-  }, [patchDraft])
-
-  const insertTextState = useCallback((fragment: string) => {
-    const { text: current, templateSession: activeTemplate } = draftRef.current
+  const edits = useComposerEdits(
+    () => read().draft, () => !!read().sending,
+    (change, source) => patchDraft(change, source === 'remove' ? 'merge' : 'edit'), focusEndNextFrame,
+  )
+  const { setDraftState } = edits
+  const insertTextState = useStableCallback((fragment: string) => {
+    const { text: current, templateSession: activeTemplate } = read().draft
     const el = textareaRef.current
     if (!el) {
       setDraftState(current + fragment)
@@ -422,52 +383,25 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const { next, nextCaret } = insertAtCaret(current, caret, fragment, el.selectionEnd ?? caret)
     setDraftState(next)
     focusComposerInputWithCaret(textareaRef, nextCaret)
-  }, [scheduleExitFocus, setDraftState, textareaRef])
+  })
 
   const addAttachment = useCallback((attachment: PendingAttachment) => {
-    const current = draftRef.current.attachments
+    const current = read().draft.attachments
     if (!current.some((item) => item.artifactId === attachment.artifactId)) patchDraft({ attachments: [...current, attachment] })
   }, [patchDraft])
 
   const stageAttachment = useCallback((attachment: PendingAttachment) => {
-    if (!sendingRef.current) addAttachment(attachment)
+    if (!read().sending) addAttachment(attachment)
   }, [addAttachment])
 
   const removeAttachment = useCallback((artifactId: string) => {
-    patchDraft({ attachments: draftRef.current.attachments.filter((item) => item.artifactId !== artifactId) })
+    patchDraft({ attachments: read().draft.attachments.filter((item) => item.artifactId !== artifactId) })
   }, [patchDraft])
 
-  const stageReferences = useCallback((incoming: ReadonlyArray<ContextReference>) => {
-    if (sendingRef.current) return
-    const merged = mergeContextReferences(draftRef.current.references, incoming)
-    if (!merged.changed) return
-    setSavedSessionDraft(null)
-    patchDraft({ references: merged.references })
-  }, [patchDraft])
-
-  const stageReference = useCallback((ref: ContextReference) => stageReferences([ref]), [stageReferences])
-
-  const removeReference = useCallback((target: Pick<ContextReference, 'provider' | 'id'>) => {
-    const current = draftRef.current.references
-    const next = removeContextReference(current, target)
-    if (next.length !== current.length) patchDraft({ references: next })
-  }, [patchDraft])
-
-  const applyHistoryRecall = useCallback(
-    (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace') => {
-      if (sendingRef.current) return
-      setSavedSessionDraft(null)
-      patchDraft(recallComposerHistory(draftRef.current, recalledText, recalledReferences, mode))
-      focusEndNextFrame()
-    },
-    [focusEndNextFrame, patchDraft],
-  )
-
-  const readLiveDraft = useCallback(() => draftRef.current.text, [])
   const restoreRecoverableDraft = useCallback(() => {
     const consumed = consumeRecoverableDraft(conversationId)
     if (!consumed) return
-    const current = draftRef.current
+    const current = read().draft
     if (consumed.kind !== 'failed') {
       const displaced = savedSessionDraft ?? (hasDraft(current) ? current : null)
       if (displaced !== null) setRecoverableDraft({
@@ -475,80 +409,62 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         conversationId, entryId: current.editingEntryId ?? undefined, kind: 'draft',
       })
     }
-    replaceFullDraft({ ...consumed, editingEntryId: consumed.entryId ?? null, references: consumed.references ?? [] })
+    editor.restore(consumed)
     if (consumed.templateSession === undefined) focusEndNextFrame()
   }, [conversationId, focusEndNextFrame, replaceFullDraft, savedSessionDraft])
   const dismissRecoverableDraft = useCallback(() => clearRecoverableDraft(conversationId), [conversationId])
 
   // ---- Notices & Uploads ----
-  const notifyErrorFor = useCallback(
-    (targetId: number, title: string, err: unknown) =>
-      pushNotice({ type: 'notification', level: 'error', title, body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: targetId } }),
-    [pushNotice],
-  )
-  const notifyError = useCallback((title: string, err: unknown) => notifyErrorFor(conversationId, title, err), [notifyErrorFor, conversationId])
+  const dismissUpload = useCallback((key: string) => {
+    // Dismissing a progress chip does not cancel its upload or release the send lock.
+    update({ uploadTasks: read().uploadTasks.flatMap(task => {
+      if (task.key !== key) return [task]
+      return task.status === 'failed' ? [] : [{ ...task, hidden: true }]
+    }) })
+  }, [editor])
 
-  const updateUploadTasks = useCallback((update: (tasks: UploadFileTask[]) => UploadFileTask[]) => {
-    const next = update(uploadTasksRef.current)
-    uploadTasksRef.current = next
-    setUploadTasks(next)
-  }, [])
-  useEffect(() => { updateUploadTasks(() => []) }, [conversationId, updateUploadTasks])
-
-  const uploadFiles = useCallback(async (files: ReadonlyArray<File>) => {
-    if (files.length === 0) return
-    const targetId = conversationId
-    const created: UploadFileTask[] = files.map((file) => ({
+  const uploadFiles = useCallback(async (files: readonly File[]) => {
+    if (!files.length) return
+    const created: UploadFileTask[] = files.map(file => ({
       key: `up-${++uploadTaskSeq}`, file, name: file.name || t('composer.standby.unnamedFile'),
       size: file.size, mimeType: file.type || 'application/octet-stream', status: 'uploading',
     }))
-    if (isActiveConv(targetId)) updateUploadTasks((tasks) => [...tasks, ...created])
-    uploadingRef.current += files.length
-    setUploading(uploadingRef.current)
+    update({ uploadTasks: [...read().uploadTasks, ...created] })
     // Capture a file-only draft when the file is selected, before the upload can race a move.
-    if (isActiveConv(targetId) && !draftRef.current.groups) patchDraft({})
+    if (!read().draft.groups) patchDraft({})
     for (const task of created) {
+      if (editor.stale()) return
       try {
-        if (task.file.size > 15 * 1024 * 1024) throw new Error(t('composer.attach.tooLarge'))
-        const meta = await conversationsApi.uploadArtifact(targetId, task.file)
-        if (!isActiveConv(targetId)) continue
-        const isImg = task.file.type.toLowerCase().startsWith('image/') || meta.mimeType.toLowerCase().startsWith('image/')
-        const uploaded: PendingAttachment = { artifactId: meta.id, name: meta.name, size: meta.size, mimeType: meta.mimeType, ...(isImg ? { localFile: task.file } : {}) }
-        addAttachment(uploaded)
-        updateUploadTasks((tasks) => tasks.filter((item) => item.key !== task.key))
+        if (task.size > HELMX_MAX_ATTACHMENT_BYTES) throw new Error(t('composer.attach.tooLarge'))
+        const uploaded = await conversationsApi.uploadArtifact(conversationId, task.file)
+        if (editor.stale()) return
+        addAttachment(uploadedAttachment(uploaded, task.file))
+        update({ uploadTasks: read().uploadTasks.filter(item => item.key !== task.key) })
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (isActiveConv(targetId)) {
-          updateUploadTasks((tasks) => tasks.map((item) => item.key === task.key ? { ...item, status: 'failed', error: msg } : item))
-        }
-        if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.attach.uploadFailedTitle', { name: task.name }), err)
-      } finally {
-        uploadingRef.current--
-        if (isActiveConv(targetId)) {
-          setUploading(uploadingRef.current)
-          if (uploadingRef.current === 0 && !hasDraft(draftRef.current)) patchDraft({})
-          else publishHiddenDirty()
-        }
+        if (editor.stale()) return
+        update({ uploadTasks: read().uploadTasks.flatMap(item => {
+          if (item.key !== task.key) return [item]
+          return item.hidden ? [] : [{ ...item, status: 'failed' as const, error: errorText(err) }]
+        }) })
+        if (!uploadsInFlight(read()) && !hasDraft(read().draft)) patchDraft({})
+        if (editor.mounted) notifyError(t('composer.attach.uploadFailedTitle', { name: task.name }), err)
       }
     }
-  }, [addAttachment, conversationId, isActiveConv, isActiveMountedConv, notifyErrorFor, patchDraft, publishHiddenDirty, t, updateUploadTasks])
+  }, [editor, addAttachment, conversationId, notifyError, t])
 
-  const dismissUpload = useCallback((key: string) => {
-    updateUploadTasks((tasks) => tasks.filter((item) => item.key !== key))
-  }, [updateUploadTasks])
   const retryUpload = useCallback(async (key: string) => {
-    const target = uploadTasksRef.current.find((i) => i.key === key && i.status === 'failed')
+    const target = read().uploadTasks.find(task => task.key === key && task.status === 'failed')
     if (!target) return
     dismissUpload(key)
     await uploadFiles([target.file])
-  }, [dismissUpload, uploadFiles])
+  }, [editor, dismissUpload, uploadFiles])
 
   // ---- Slash & Plugin Commands ----
   const executeCommand = async (
     command: ComposerCommand,
     mode: 'token' | 'clear' | 'none', strict: boolean, invokeMeta?: ComposerCommandInvokeMeta,
   ) => {
-    if (commandPendingRef.current) { if (strict) throw new Error(t('composer.send.busyOrEmpty')); return }
+    if (read().command) { if (strict) throw new Error(t('composer.send.busyOrEmpty')); return }
     const target = { kind: 'conversation', conversationId } as const
     if (command.kind === 'new') {
       patchDraft({ text: '', templateSession: undefined })
@@ -562,242 +478,171 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return
     }
 
-    const generation = ++commandGenRef.current
-    const isCurrentGeneration = () => generation === commandGenRef.current
-    const active = () => isActiveMountedConv(conversationId)
-    const before = draftRef.current
-    const { next, nextCaret } = mode === 'token'
-      ? removeTokenBeforeCaret(before.text, textareaRef.current?.selectionStart ?? before.text.length)
-      : { next: '', nextCaret: 0 }
-    const expected = versionOf({ ...before, text: next })
-    const applyDraftUpdate = () => {
-      if (mode === 'none' || !active()) return
-      patchDraft({ text: next, templateSession: undefined })
-      if (mode === 'token') focusComposerInputWithCaret(textareaRef, nextCaret)
-    }
-    const restoreDraftIfUntouched = () => {
-      if (mode === 'none' || !active() || !isCurrentGeneration()) return
-      const live = draftRef.current
-      if (!live.templateSession && sameDraftVersion(versionOf(live), expected)) {
-        patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups })
-      }
-    }
-    const afterStateChange = () => { if (isActiveConv(conversationId)) publishHiddenDirty() }
+    const generation = ++editor.generation
+    const isCurrentGeneration = () => generation === editor.generation
+    const edit = commandEdit(mode, textareaRef, () => read().draft,
+      change => patchDraft({ ...change, templateSession: undefined }), patchDraft, () => editor.mounted && !editor.stale() && isCurrentGeneration())
     if (command.kind === 'plugin') {
       try {
         await dispatchPluginSlashCommand({
           cmd: command.cmd, generation, isCurrentGeneration, commandRegistry, conversationId,
           invokePluginAction, pushNotice, locale, t, awaitLocalResult: true, noticeTarget: target,
           invokeMeta: invokeMeta ?? { source: 'slash', ...(command.args ? { args: command.args } : {}) },
-          applyDraftUpdate, restoreDraftIfUntouched, afterStateChange,
-          prefillTarget: {
-            readDraft: readLiveDraft,
-            replaceDraft: text => {
-              if (!active()) return
-              patchDraft({ text, templateSession: undefined, editingEntryId: before.editingEntryId })
-              focusComposerInputWithCaret(textareaRef, text.length)
-            },
-            focusEnd: () => { if (active()) focusComposerInput(textareaRef, 'end') },
-          },
-          setPending: (pending, cmd) => {
-            commandPendingRef.current = pending
-            if (isActiveConv(conversationId)) setRunningCommand(cmd)
-          },
+          ...edit,
+          setPending: (_, command) => update({ command }),
         })
       } catch (err) { if (strict) throw err }
       return
     }
 
-    commandPendingRef.current = true
-    applyDraftUpdate()
+    update({ command: 'management' })
+    edit.applyDraftUpdate()
     const reset = command.kind === 'clear'
     try {
       if (reset) await conversationsApi.reset(conversationId)
       else await conversationsApi.compact(conversationId, command.instructions)
-      if (active()) pushNotice({ type: 'notification', level: reset ? 'success' : 'info', title: t(reset ? 'conv.context.resetDone' : 'conv.context.compactionSubmitted') })
+      if (editor.mounted) pushNotice({ type: 'notification', level: reset ? 'success' : 'info', title: t(reset ? 'conv.context.resetDone' : 'conv.context.compactionSubmitted') })
     } catch (err) {
-      restoreDraftIfUntouched()
+      edit.restoreDraftIfUntouched()
       notifyError(t(reset ? 'composer.compaction.resetFailed' : 'conv.context.compactionFailed'), err)
       if (strict) throw err
     } finally {
-      if (isCurrentGeneration()) commandPendingRef.current = false
-      afterStateChange()
+      if (isCurrentGeneration()) update({ command: null })
     }
   }
 
-  const runPluginCommand = useStableCallback((cmd: QualifiedCommand) => {
-    void executeCommand({ kind: 'plugin', cmd }, 'token', false, { source: 'menu' })
-  })
-  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => {
-    void executeCommand({ kind: 'plugin', cmd }, 'none', false, meta ?? { source: 'menu' })
-  })
+  const menuCommands = useCommandMenu((cmd, mode, meta) => void executeCommand({ kind: 'plugin', cmd }, mode, false, meta))
 
   // ---- Send & Withdraw ----
-  const withdrawQueuedInput = useCallback(async (queued: QueuedConversationInput) => {
-    if (withdrawingRef.current || isBusy()) return
-    withdrawingRef.current = true
+  const withdrawQueuedInput = useStableCallback(async (queued: QueuedConversationInput) => {
+    if (editor.withdrawing || isBusy()) return
+    editor.withdrawing = true
     try {
       await withdrawForEdit(conversationId, queued.submissionId, queued, restoreWithdrawnInput, pushNotice, t)
     } finally {
-      withdrawingRef.current = false
+      editor.withdrawing = false
     }
-  }, [conversationId, pushNotice, restoreWithdrawnInput, t])
+  })
 
   const hasQueuedInputs = (): boolean => (externalStore?.getConversationLive(conversationId)?.queuedInputs?.length ?? 0) > 0
 
-  const send = useStableCallback(async (busyMode?: WhenBusy, strict: boolean = false) => {
-    const before = draftRef.current
-    const { text: submittedText, editingEntryId: targetEntryId, attachments: frozenAtts, references: frozenRefs, modelOverride: stagedModel } = before
-    const payload = submittedText.trim()
-    if ((payload === '' && frozenAtts.length === 0 && frozenRefs.length === 0) || isBusy()) {
-      if (strict) throw new Error(t('composer.send.busyOrEmpty'))
-      return
-    }
-    const targetId = conversationId
-    if (envBlockedRef.current) {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.env.saveOrCancelFirst'), body: envBlocker.reason ?? undefined, target: { kind: 'conversation', conversationId: targetId } })
-      if (strict) throw new Error(t('composer.env.saveOrCancelFirst'))
-      return
-    }
+  const submit = useStableCallback(async (busyMode: WhenBusy | undefined, strict: boolean, explicit?: string) => {
+    // Explicit plugin messages bypass commands, history and optimistic draft changes.
+    const direct = explicit !== undefined
+    const before = direct ? { ...EMPTY_DRAFT, text: explicit } : read().draft
+    const { text: submittedText, editingEntryId: entryId, attachments, references, modelOverride } = before
+    const message = composerInput(before, attachments, modelOverride)
     const pendingAsk = conversation.pendingAskCount > 0
-    if (targetEntryId !== null && (working || pendingAsk)) {
-      if (strict) throw new Error(t('conv.composer.editingWorking'))
-      return
+    const target = { kind: 'conversation', conversationId } as const
+    const reject = (title: string) => { if (strict) throw new Error(title) }
+    if (editor.stale() || (!message.text && !attachments.length && !references.length) || isBusy(direct)) {
+      return reject(t('composer.send.busyOrEmpty'))
     }
-    const command = targetEntryId === null && resolveComposerCommand(payload, slashPluginCommands)
+    const blocker = read().envBlocker
+    if (blocker.blocked) {
+      const title = t('composer.env.saveOrCancelFirst')
+      pushNotice({ type: 'notification', level: 'warning', title, body: blocker.reason ?? undefined, target })
+      return reject(title)
+    }
+    if (entryId !== null && (working || pendingAsk)) return reject(t('conv.composer.editingWorking'))
+    const command = !direct && entryId === null && resolveComposerCommand(message.text, slashPluginCommands)
     if (command) return executeCommand(command, 'clear', strict)
-
-    const modelBlocked = modelSendBlockerKey(stagedModel, hasQueuedInputs(), working, pendingAsk)
-    if (modelBlocked !== undefined) {
-      const message = t(modelBlocked)
-      if (strict) throw new Error(message)
-      pushNotice({ type: 'notification', level: 'warning', title: message, target: { kind: 'conversation', conversationId: targetId } })
+    const modelBlocked = modelSendBlockerKey(modelOverride, hasQueuedInputs(), working, pendingAsk)
+    if (modelBlocked) {
+      const title = t(modelBlocked)
+      reject(title)
+      pushNotice({ type: 'notification', level: 'warning', title, target })
       return
     }
 
-    const current = readComposerGroups(externalStore, targetId)
+    const current = readComposerGroups(externalStore, conversationId)
     if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
       const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
       const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
       const confirmed = await input.confirmGroupChange(question)
-      if (!confirmed || !isActiveMountedConv(targetId) || draftRef.current !== before || isBusy() ||
-          !sameComposerGroups(current.groups, readComposerGroups(externalStore, targetId).groups)) {
-        if (strict) throw new Error(t('composer.send.groupCancelled'))
+      if (!confirmed || editor.stale() || !editor.mounted || read().draft !== before || isBusy() ||
+          !sameComposerGroups(current.groups, readComposerGroups(externalStore, conversationId).groups)) {
+        return reject(t('composer.send.groupCancelled'))
+      }
+    }
+
+    update({ sending: direct ? 'explicit' : 'draft' })
+    onSendingChange?.(true)
+    const cleared = direct ? null : replaceFullDraft({ ...EMPTY_DRAFT, attachments, groups: before.groups })
+    if (cleared) draftPersistence.clearSavedDraft(sessionScopeKey)
+    try {
+      const payload = { ...message, ...current.input }
+      if (entryId !== null) {
+        await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: conversation.stateChangeSeq })
+      } else {
+        await conversationsApi.submitInput(conversationId, { ...payload, ...(working && { whenBusy: busyMode ?? 'steer' }) })
+      }
+      if (editor.stale()) return
+      revealSubmittedInput(conversationId)
+      if (cleared) {
+        draftPersistence.recordInputHistory(sessionScopeKey, message.text, references)
+        if (attachments.length) patchDraft({ attachments: read().draft.attachments.filter(item => !attachments.includes(item)) })
+      }
+    } catch (err) {
+      if (editor.stale()) {
+        if (strict) throw err
         return
       }
-    }
-
-    const sentAttIds = new Set(frozenAtts.map((attachment) => attachment.artifactId))
-    sendingRef.current = true; setSending(true); onSendingChange?.(true)
-    dismissSavedSessionDraft()
-    const expectedAfterClear = versionOf(patchDraft({ text: '', templateSession: undefined, references: [], editingEntryId: null, modelOverride: undefined }))
-
-    try {
-      const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedModel?.thinkingLevel)
-      const message = {
-        text: payload, ...current.input,
-        ...(stagedModel?.model !== undefined ? { model: stagedModel.model } : {}),
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-        ...(stagedModel?.modelScope !== undefined ? { modelScope: stagedModel.modelScope } : {}),
-        ...(frozenAtts.length > 0 ? { attachments: frozenAtts.map((a) => a.artifactId) } : {}),
-        ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}),
-      }
-      if (targetEntryId !== null) {
-        await conversationsApi.rewrite(targetId, { ...message, entryId: targetEntryId, expectedStateSeq: conversation.stateChangeSeq })
-      } else {
-        await conversationsApi.submitInput(targetId, { ...message, ...(working ? { whenBusy: busyMode ?? 'steer' } : {}) })
-      }
-      draftPersistence.recordInputHistory(sessionScopeKey, payload, frozenRefs)
-      revealSubmittedInput(targetId)
-      if (isActiveConv(targetId)) {
-        patchDraft({ attachments: draftRef.current.attachments.filter((attachment) => !sentAttIds.has(attachment.artifactId)) })
-      }
-    } catch (err) {
-      const canRestore = isActiveConv(targetId) && draftRef.current.templateSession === undefined && sameDraftVersion(versionOf(draftRef.current), expectedAfterClear)
-      if (canRestore) patchDraft(before)
-      if (!canRestore || !isActiveMountedConv(targetId)) {
-        setRecoverableDraft({ ...before, conversationId: targetId, entryId: targetEntryId ?? undefined, kind: 'failed' })
-      }
-      const detail = err instanceof Error ? err.message : String(err)
-      const summary = formatRecoverableDraftSummary(submittedText, frozenAtts, 'failed', t, frozenRefs)
-      pushNotice({
-        type: 'notification', level: 'error',
-        title: targetEntryId !== null ? t('composer.send.updateFailed') : t('composer.send.sendFailed'),
-        body: summary === '' ? detail : detail !== '' ? `${detail}\n${summary}` : summary,
-        target: { kind: 'conversation', conversationId: targetId },
-      })
+      const title = t(entryId !== null ? 'composer.send.updateFailed' : 'composer.send.sendFailed')
+      if (cleared) {
+        const untouched = read().draft === cleared
+        if (untouched) replaceFullDraft(before)
+        if (!untouched || !editor.mounted) setRecoverableDraft({ ...before, conversationId, entryId: entryId ?? undefined, kind: 'failed' })
+        const summary = formatRecoverableDraftSummary(submittedText, attachments, 'failed', t, references)
+        pushNotice({ type: 'notification', level: 'error', title, body: [errorText(err), summary].filter(Boolean).join('\n'), target })
+      } else if (editor.mounted) notifyError(title, err)
       if (strict) throw err
     } finally {
-      sendingRef.current = false
-      if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
+      update({ sending: false })
       onSendingChange?.(false)
     }
   })
-
-  const sendExplicit = useStableCallback(async (raw: string, whenBusy?: WhenBusy) => {
-    const payload = raw.trim()
-    if (payload === '' || sendingRef.current || uploadingRef.current > 0) throw new Error(t('composer.send.busyOrEmpty'))
-    const targetId = conversationId
-    if (envBlockedRef.current) {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.env.saveOrCancelFirst'), body: envBlocker.reason ?? undefined, target: { kind: 'conversation', conversationId: targetId } })
-      throw new Error(t('composer.env.saveOrCancelFirst'))
-    }
-    sendingRef.current = true; setSending(true); onSendingChange?.(true)
-    try {
-      await conversationsApi.submitInput(targetId, { text: payload, ...readComposerGroups(externalStore, targetId).input, ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
-      revealSubmittedInput(targetId)
-    } catch (err) {
-      if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)
-      throw err
-    } finally {
-      sendingRef.current = false
-      if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
-      onSendingChange?.(false)
-    }
-  })
+  const send = useStableCallback((whenBusy?: WhenBusy, strict: boolean = false) => submit(whenBusy, strict))
+  const sendExplicit = useStableCallback((text: string, whenBusy?: WhenBusy) => submit(whenBusy, true, text))
 
   // Plugins retain the controller. Keep its identity stable and read edits made before React commits.
-  const latest = useRef({ attachments, sending, setDraftState, insertTextState, textareaRef })
-  latest.current = { attachments, sending, setDraftState, insertTextState, textareaRef }
   const composer = useMemo<ComposerController>(() => {
-    let explicitPending = false
     return {
-      get draft() { return readLiveDraft() },
+      get draft() { return read().draft.text },
       get attachments() {
-        return latest.current.attachments.map(({ artifactId: id, name, mimeType, size }) => ({ id, name, mimeType, size }))
+        return read().draft.attachments.map(({ artifactId: id, name, mimeType, size }) => ({ id, name, mimeType, size }))
       },
-      get sending() { return latest.current.sending },
+      get sending() { return !!read().sending },
       setDraft(value) {
-        latest.current.setDraftState(value)
-        focusComposerInputWithCaret(latest.current.textareaRef, value.length)
+        if (!editor.mounted) return
+        setDraftState(value)
+        focusComposerInputWithCaret(textareaRef, value.length)
       },
-      insertText(fragment) { latest.current.insertTextState(fragment) },
+      insertText(fragment) { if (editor.mounted) insertTextState(fragment) },
       submit(value, options) {
+        if (!editor.mounted) return Promise.reject(new Error('composer_busy'))
         if (value === undefined) return send(options?.whenBusy, true)
-        if (explicitPending) return Promise.reject(new Error('composer_busy'))
-        explicitPending = true
-        return sendExplicit(value, options?.whenBusy).finally(() => { explicitPending = false })
+        if (read().sending === 'explicit') return Promise.reject(new Error('composer_busy'))
+        return sendExplicit(value, options?.whenBusy)
       },
     }
-  }, [readLiveDraft, send, sendExplicit])
+  }, [editor, insertTextState, setDraftState, send, sendExplicit, textareaRef])
 
-  const dirtySnapshot = useMemo(() => describeDirtyDraft(draft, sending || uploading > 0 || runningCommand !== null),
-    [draft, sending, uploading, runningCommand],
-  )
+  const dirtySnapshot = useMemo(() => describeDirtyDraft(draft, busy(state)), [state])
   if (dirtySink != null) dirtySink.current = dirtySnapshot
   useEffect(() => { if (dirtyKey !== undefined) setComposerDirty(dirtyKey, dirtySnapshot, conversationId) }, [dirtyKey, dirtySnapshot, conversationId])
   useEffect(() => { if (dirtyKey !== undefined) return () => clearComposerDirty(dirtyKey) }, [dirtyKey])
 
   return {
-    composer, text, templateSession, attachments, uploadTasks, references, editingEntryId, sending, uploading,
+    composer, ...edits, text, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || runningCommand !== null,
-    modelOverride, setModelOverride, clearModelOverride, setDraftState, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,
-    exitTemplateToPlainText, clearTemplateSession, readLiveDraft, cancelEdit, uploadFiles,
-    retryUpload, dismissUpload, stageAttachment, removeAttachment, stageReference, stageReferences, removeReference,
-    applyHistoryEdit, applyHistoryRecall, withdrawQueuedInput, send, sendExplicit,
-    runPluginCommand, runPluginCommandDirect, handleEnvBlocker, notifyError,
+    modelOverride, setModelOverride, clearModelOverride, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,
+    exitTemplateToPlainText, clearTemplateSession, cancelEdit, uploadFiles,
+    retryUpload, dismissUpload, stageAttachment, removeAttachment,
+    applyHistoryEdit, withdrawQueuedInput, send, sendExplicit,
+    ...menuCommands, handleEnvBlocker, notifyError,
   }
 }
 

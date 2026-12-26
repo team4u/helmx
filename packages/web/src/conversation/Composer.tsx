@@ -300,8 +300,6 @@ export const Composer = memo(function Composer({
   const dockPendingKey = useAskDockPendingKey(conversation.id)
   const shortViewport = useMediaQuery(COMPOSER_COLLAPSE_MEDIA_QUERY)
   const collapseRelevant = shortViewport && dockPendingKey !== ''
-  const collapseRelevantRef = useRef(collapseRelevant)
-  collapseRelevantRef.current = collapseRelevant
   const collapseRef = useRef<HTMLDivElement | null>(null)
   // Focus is read from the DOM at render time so a pending card that arrives mid-typing never folds the composer under the caret;
   // the tick only re-renders on focus changes (portalled popovers count as "inside", ask cards do not).
@@ -315,8 +313,6 @@ export const Composer = memo(function Composer({
     stateful: sendState.editingEntryId !== null || sendState.runningCommand !== null || sendState.recoverableDraft !== null || sendState.savedSessionDraft !== null
       || sendState.templateSession !== undefined || sendState.envBlocker.blocked,
   })
-  const collapsedRef = useRef(composerCollapsed)
-  collapsedRef.current = composerCollapsed
 
   return (
     <ComposerCommandContext.Provider value={commandRegistry}>
@@ -324,13 +320,13 @@ export const Composer = memo(function Composer({
         ref={collapseRef}
         className="composer-collapse"
         data-collapsed={composerCollapsed ? 'true' : undefined}
-        onFocus={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
-        onBlur={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
+        onFocus={() => { if (collapseRelevant) bumpFocusTick((n) => n + 1) }}
+        onBlur={() => { if (collapseRelevant) bumpFocusTick((n) => n + 1) }}
         onPointerDown={(e) => {
           // Tapping the folded input row (the textarea line only) opens the full composer, suppressing the default focus change
           // so the caret lands in the textarea. Everything else keeps its native pointer behaviour: the `+` and send controls,
           // and the ask cards / environment / plugin trays above the box (their inputs and tabs must not lose focus).
-          if (collapsedRef.current && e.target instanceof Element && e.target.closest('.composer-box') !== null && e.target.closest('.composer-toolbar') === null) {
+          if (composerCollapsed && e.target instanceof Element && e.target.closest('.composer-box') !== null && e.target.closest('.composer-toolbar') === null) {
             e.preventDefault()
             focusComposerInput(textareaRef)
           }
@@ -429,7 +425,7 @@ export const Composer = memo(function Composer({
           history: { items: mergedInputHistory, disabled: sendState.sending || sendState.templateSession !== undefined, onSelect: sendState.applyHistoryRecall },
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
-            <span className="composer-send-controls" onMouseDown={(e) => { if (collapsedRef.current) e.preventDefault() }}>
+            <span className="composer-send-controls" onMouseDown={(e) => { if (composerCollapsed) e.preventDefault() }}>
               <ComposerSendControls
                 working={working}
                 modelSendBlocker={modelSendBlocker}

@@ -184,9 +184,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSendRef = useRef(false)
-  canAutoSendRef.current = envError === null && hasUsableModel && !commands.commandPendingRef.current
-  const canAutoSend = useCallback(() => canAutoSendRef.current, [])
+  const canAutoSend = () => envError === null && hasUsableModel && !commands.commandPendingRef.current
 
   const { submitDraft } = useStandbySend({
     draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,

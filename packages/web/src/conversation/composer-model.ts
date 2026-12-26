@@ -1,10 +1,35 @@
-import { createTemplateSession, type ContextReference, type ConversationStatus, type PromptModelScope } from '@helmx/protocol/browser'
+import { createTemplateSession, MODEL_THINKING_LEVELS, type PublicArtifactMetadata, type TemplateSessionState, type ContextReference, type ConversationStatus, type PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { extractUserMessageText, type EditRequestTarget } from './timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
+
+export interface ComposerContent {
+  text: string
+  references: ContextReference[]
+  templateSession?: TemplateSessionState
+}
+
+export function uploadedAttachment({ id, name, size, mimeType }: PublicArtifactMetadata, file?: File): PendingAttachment {
+  const image = file && [file.type, mimeType].some(type => type.toLowerCase().startsWith('image/'))
+  return { artifactId: id, name, size, mimeType, ...(image && { localFile: file }) }
+}
+
+/** Draft-only fields (including local files and template provenance) never reach the wire. */
+export function composerInput({ text, references }: ComposerContent, attachments: PendingAttachment[], preset?: NextTurnModelOverride) {
+  const model = preset?.model?.trim()
+  const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === preset?.thinkingLevel?.trim())
+  return {
+    text: text.trim(),
+    ...(model && { model }),
+    ...(thinkingLevel && { thinkingLevel }),
+    ...(preset?.modelScope && { modelScope: preset.modelScope }),
+    ...(attachments.length && { attachments: attachments.map(a => a.artifactId) }),
+    ...(references.length && { references }),
+  }
+}
 
 export interface PendingAttachment {
   artifactId: string
@@ -275,46 +300,19 @@ export type TemplateApplyDecision =
 
 type TextareaSelection = Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd'> | null
 
-export function resolveStarterApplication(
-  currentText: string,
-  hasTemplateSession: boolean,
-  textarea: TextareaSelection,
-  prompt: string,
-  options?: ApplyStarterOptions,
-): TemplateApplyDecision {
-  if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
-  const onlyIfEmpty = options?.onlyIfEmpty === true
-  const templateInit = createTemplateSession(prompt)
-  const selStart = !onlyIfEmpty && textarea ? (textarea.selectionStart ?? currentText.length) : 0
-  const selEnd = !onlyIfEmpty && textarea ? (textarea.selectionEnd ?? selStart) : 0
-  if (templateInit !== null) {
-    const remaining = (onlyIfEmpty ? currentText : currentText.slice(0, selStart) + currentText.slice(selEnd)).trim()
-    return remaining !== ''
-      ? { kind: 'blocked', reasonKey: onlyIfEmpty ? 'composer.draft.handleBeforeStarter' : 'composer.draft.clearTextBeforeTemplate' }
-      : { kind: 'template', init: templateInit }
-  }
-  const empty = currentText.trim() === ''
-  const shouldAutoSend = options?.autoSend === true && empty
-  if (onlyIfEmpty) return empty ? { kind: 'plain', text: prompt, nextCaret: prompt.length, shouldAutoSend } : { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
-  if (!textarea) { const text = currentText + prompt; return { kind: 'plain', text, nextCaret: text.length, shouldAutoSend } }
-  const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
-  return { kind: 'plain', text: next, nextCaret, shouldAutoSend }
+function applyPrompt(slash: boolean, text: string, active: boolean, textarea: TextareaSelection, prompt: string, options?: ApplyStarterOptions): TemplateApplyDecision {
+  const pinned = !slash && options?.onlyIfEmpty
+  const empty = !text.trim()
+  if (active || (pinned && !empty)) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
+  const start = textarea?.selectionStart ?? text.length
+  const end = textarea?.selectionEnd ?? start
+  const remaining = slash ? removeTokenBeforeCaret(text, start).next : pinned ? text : text.slice(0, start) + text.slice(end)
+  const init = createTemplateSession(prompt)
+  if (init) return remaining.trim() ? { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' } : { kind: 'template', init }
+  const { next, nextCaret } = slash ? replaceSlashToken(text, start, prompt)
+    : pinned ? { next: prompt, nextCaret: prompt.length } : insertAtCaret(text, start, prompt, end)
+  return { kind: 'plain', text: next, nextCaret, shouldAutoSend: options?.autoSend === true && (slash ? !remaining.trim() : empty) }
 }
 
-export function resolveSlashTemplateApplication(
-  currentText: string,
-  hasTemplateSession: boolean,
-  textarea: TextareaSelection,
-  prompt: string,
-  options?: { autoSend?: boolean },
-): TemplateApplyDecision {
-  if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
-  const caret = textarea?.selectionStart ?? currentText.length
-  const remaining = removeTokenBeforeCaret(currentText, caret).next.trim()
-  const templateInit = createTemplateSession(prompt)
-  if (templateInit !== null) {
-    return remaining !== '' ? { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' } : { kind: 'template', init: templateInit }
-  }
-  const { next, nextCaret } = replaceSlashToken(currentText, caret, prompt)
-  return { kind: 'plain', text: next, nextCaret, shouldAutoSend: options?.autoSend === true && remaining === '' }
-}
+export const resolveStarterApplication = applyPrompt.bind(null, false)
+export const resolveSlashTemplateApplication = applyPrompt.bind(null, true)

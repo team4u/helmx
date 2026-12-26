@@ -27,8 +27,6 @@ function AskDockActive({
   const requested = useHelmxSelector(s => shortcutActive && s.nav.requestedAsk?.conversationId === conversationId ? s.nav.requestedAsk : undefined)
   const [selected, setActiveId] = useState<string | null>(null)
   const activeId = requested?.id ?? selected
-  const activeIdRef = useRef(activeId); activeIdRef.current = activeId
-  const pendingRef = useRef(pending); pendingRef.current = pending
   // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => { setCollapsed(false) }, [pendingKey])
@@ -44,22 +42,19 @@ function AskDockActive({
   // When the last sibling request settles while focus sits on the tab strip, the strip unmounts and the browser drops focus to
   // <body>; hand focus to the remaining card instead (external focus is left alone).
   const stripFocusedRef = useRef(false)
-  const wasMultipleRef = useRef(false)
   const [focusRequest, setFocusRequest] = useState<{ askId: string; seq: number } | null>(null)
   const multiple = pending.length > 1
-  useEffect(() => {
-    const handOff = wasMultipleRef.current && !multiple && stripFocusedRef.current
-    wasMultipleRef.current = multiple
-    stripFocusedRef.current = multiple && stripFocusedRef.current
-    // Bound to the one ask that remains: a card selected later must never replay a hand-off meant for another card.
-    if (handOff) setFocusRequest((prev) => ({ askId: resolveActiveAskId(activeIdRef.current, pendingRef.current) ?? '', seq: (prev?.seq ?? 0) + 1 }))
-  }, [multiple])
-
-  if (pending.length === 0) return null
   const activeAskId = resolveActiveAskId(activeId, pending)
+  useEffect(() => {
+    if (multiple || !stripFocusedRef.current) return
+    stripFocusedRef.current = false
+    // Bound to the one ask that remains: a card selected later must never replay a hand-off meant for another card.
+    if (activeAskId) setFocusRequest(prev => ({ askId: activeAskId, seq: (prev?.seq ?? 0) + 1 }))
+  }, [multiple, activeAskId])
+
   if (activeAskId === null) return null
   // Focus hand-off only when the request the user was on has settled (or on first arrival); switching tabs keeps focus on the strip.
-  const userSelected = activeId !== null && pending.some((a) => a.id === activeId)
+  const userSelected = activeId === activeAskId
   const sourceOf = (ask: AskSpec) =>
     ask.conversationId !== conversationId
       ? { conversationId: ask.conversationId, title: conversations.find((c) => c.id === ask.conversationId)?.title ?? '' }

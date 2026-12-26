@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import { resolveLocalizedText, type AskAnswers, type AskJsonValue, type AskKind } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Input, Select, Stack, Textarea, useModelDisplay } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
+import { composeMultiChoiceValues, isMultiChoiceField, isPresetOptionValue, multiChoice } from './ask-dock-model.js'
 import type { AskDisplayField } from './ask-dock/schema-model.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 
-export interface FocusChoiceOptionRequest { index: number; seq: number }
+export interface FocusChoiceOptionRequest { index?: number }
 
 function AskChoiceOptionButton({
   index, label, description, recommended, custom, multiple, selected, tabIndex, disabled, buttonRef, onFocus, onClick, onKeyDown,
@@ -44,10 +44,10 @@ function AskChoiceOptionButton({
 }
 
 function AskChoiceGroup({
-  field, fieldLabel, value, disabled, isStepper, focusCustomSignal, focusOptionReq, onChange, onSingleOptionEnter, onEnterNextOrSubmit,
+  field, fieldLabel, value, disabled, isStepper, focusOptionReq, onChange, onSingleOptionEnter, onEnterNextOrSubmit,
 }: {
   field: AskDisplayField; fieldLabel: string; value: AskJsonValue | undefined; disabled: boolean; isStepper: boolean
-  focusCustomSignal: number; focusOptionReq?: FocusChoiceOptionRequest
+  focusOptionReq?: FocusChoiceOptionRequest
   onChange: (next: AskJsonValue, meta?: { fromPresetClick?: boolean }) => void
   onSingleOptionEnter: (optValue: string) => void; onEnterNextOrSubmit: () => void
 }) {
@@ -58,47 +58,38 @@ function AskChoiceGroup({
   const customPlaceholder = field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : undefined
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
   const customInputRef = useRef<HTMLInputElement | null>(null)
-  const presetValues = useMemo(() => new Set(options.map((o) => o.value)), [options])
-
+  const focusCustom = useRef(false)
   const singleStr = !multiple && typeof value === 'string' ? value : ''
-  const multiList = multiple && Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-  const externalSingleCustom = !multiple && singleStr !== '' && !presetValues.has(singleStr)
-  const externalMultiCustom = multiple ? multiList.find((item) => !presetValues.has(item)) : undefined
-
-  const [customOpen, setCustomOpen] = useState(() => allowCustom && (multiple ? externalMultiCustom !== undefined : externalSingleCustom))
-  const [customDraft, setCustomDraft] = useState(() => (multiple ? externalMultiCustom : externalSingleCustom ? singleStr : '') ?? '')
-  const [focusReqCount, setFocusReqCount] = useState(0)
+  const selection = multiChoice(field, value)
+  const selectedPresets = selection.presets
+  const custom = multiple ? selection.custom : singleStr && !isPresetOptionValue(field, singleStr) ? singleStr : undefined
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customDraft, setCustomDraft] = useState(custom ?? '')
   const [focusedMultiIdx, setFocusedMultiIdx] = useState(0)
-
-  const isCustomActive = allowCustom && (customOpen || (multiple ? externalMultiCustom !== undefined : externalSingleCustom))
-  const selectedPresets = useMemo(() => (multiple ? multiList.filter((item) => presetValues.has(item)) : []), [multiple, multiList, presetValues])
-  const selectedPresetSet = useMemo(() => new Set(selectedPresets), [selectedPresets])
+  const isCustomActive = allowCustom && (customOpen || custom !== undefined)
   const totalChoices = options.length + (allowCustom ? 1 : 0)
   const activeTabIndex = multiple
     ? Math.min(focusedMultiIdx, Math.max(0, totalChoices - 1))
     : Math.max(0, isCustomActive ? options.length : options.findIndex((o) => o.value === singleStr))
-  const customInputValue = multiple ? (externalMultiCustom ?? customDraft) : externalSingleCustom ? singleStr : customDraft
+  const customInputValue = custom ?? customDraft
 
-  const activateCustom = (focusInput: boolean): void => {
+  const activateCustom = () => {
     setCustomOpen(true)
-    if (focusInput) setFocusReqCount((n) => n + 1)
-    if (multiple) { setFocusedMultiIdx(options.length); onChange(composeMultiChoiceValues(field, selectedPresets, customDraft), { fromPresetClick: false }) }
-    else onChange(customDraft, { fromPresetClick: false })
+    if (multiple) setFocusedMultiIdx(options.length)
+    onChange(multiple ? composeMultiChoiceValues(field, selectedPresets, customDraft) : customDraft, { fromPresetClick: false })
+    if (customInputRef.current) customInputRef.current.focus()
+    else focusCustom.current = true
   }
-
-  const prevFocusCustomRef = useRef(focusCustomSignal)
   useEffect(() => {
-    if (focusCustomSignal > prevFocusCustomRef.current && allowCustom) activateCustom(true)
-    prevFocusCustomRef.current = focusCustomSignal
-  }, [focusCustomSignal, allowCustom, multiple, options.length, field, selectedPresets, customDraft, onChange])
-
-  useEffect(() => { if (focusReqCount > 0 && isCustomActive) customInputRef.current?.focus() }, [focusReqCount, isCustomActive])
-
+    if (!isCustomActive || !focusCustom.current) return
+    focusCustom.current = false
+    customInputRef.current?.focus()
+  }, [isCustomActive])
   useEffect(() => {
-    if (focusOptionReq === undefined) return
-    const btn = optionRefs.current[focusOptionReq.index]
-    if (btn) { if (multiple) setFocusedMultiIdx(focusOptionReq.index); btn.focus() }
-  }, [focusOptionReq, multiple])
+    if (!focusOptionReq) return
+    if (focusOptionReq.index === undefined) activateCustom()
+    else optionRefs.current[focusOptionReq.index]?.focus()
+  }, [focusOptionReq])
 
   const focusOptionAt = (idx: number): void => {
     if (multiple) setFocusedMultiIdx(idx)
@@ -112,7 +103,7 @@ function AskChoiceGroup({
     if (e.key === 'Enter' && !isImeComposing(e)) {
       e.preventDefault()
       if (allowCustom && index === options.length) {
-        if (!isCustomActive || (!multiple && customInputValue.trim() === '')) activateCustom(true)
+        if (!isCustomActive || (!multiple && customInputValue.trim() === '')) activateCustom()
         else onEnterNextOrSubmit()
       } else if (multiple) {
         onEnterNextOrSubmit()
@@ -130,9 +121,7 @@ function AskChoiceGroup({
 
   const handlePresetClick = (optValue: string): void => {
     if (multiple) {
-      const next = new Set(selectedPresetSet)
-      if (next.has(optValue)) next.delete(optValue); else next.add(optValue)
-      onChange(composeMultiChoiceValues(field, [...next], isCustomActive ? (externalMultiCustom ?? customDraft) : undefined), { fromPresetClick: false })
+      onChange(selection.toggle(optValue, isCustomActive ? customInputValue : undefined), { fromPresetClick: false })
       return
     }
     setCustomOpen(false)
@@ -160,7 +149,7 @@ function AskChoiceGroup({
             key={opt.value} index={index} label={resolveLocalizedText(opt.label, locale)}
             description={opt.description !== undefined ? resolveLocalizedText(opt.description, locale) : undefined}
             recommended={opt.recommended} multiple={multiple}
-            selected={multiple ? selectedPresetSet.has(opt.value) : !isCustomActive && singleStr === opt.value}
+            selected={multiple ? selectedPresets.includes(opt.value) : !isCustomActive && singleStr === opt.value}
             tabIndex={index === activeTabIndex ? 0 : -1} disabled={disabled}
             buttonRef={(el) => { optionRefs.current[index] = el }}
             onFocus={() => { if (multiple) setFocusedMultiIdx(index) }}
@@ -179,7 +168,7 @@ function AskChoiceGroup({
                 if (multiple && isCustomActive) {
                   setFocusedMultiIdx(options.length); setCustomOpen(false)
                   onChange(composeMultiChoiceValues(field, selectedPresets, undefined), { fromPresetClick: false })
-                } else activateCustom(true)
+                } else activateCustom()
               }}
               onKeyDown={(e) => handleChoiceKeyDown(options.length, e)}
             />
@@ -251,14 +240,14 @@ function AskConfirmButtons({ askKind, value, disabled, onChange }: {
 
 export interface AskFieldInputProps {
   conversationId: number; askKind: AskKind; isStepper: boolean; field: AskDisplayField; fieldId: string; fieldLabel: string
-  value: AskJsonValue | undefined; thinkingLevelValue?: string; focusCustomSignal: number; focusOptionReq?: FocusChoiceOptionRequest
+  value: AskJsonValue | undefined; thinkingLevelValue?: string; focusOptionReq?: FocusChoiceOptionRequest
   onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
   onSingleOptionEnter: (optValue: string) => void; onEnterNextOrSubmit: () => void; onExitTextToCard: () => void; disabled: boolean
 }
 
 export function AskFieldInput({
   conversationId, askKind, isStepper, field, fieldId, fieldLabel, value, thinkingLevelValue,
-  focusCustomSignal, focusOptionReq, onPatchAnswers, onSingleOptionEnter, onEnterNextOrSubmit, onExitTextToCard, disabled,
+  focusOptionReq, onPatchAnswers, onSingleOptionEnter, onEnterNextOrSubmit, onExitTextToCard, disabled,
 }: AskFieldInputProps) {
   const { locale, t } = useWebLocale()
   const stringValue = typeof value === 'string' ? value : ''
@@ -272,7 +261,7 @@ export function AskFieldInput({
     return (
       <AskChoiceGroup
         field={field} fieldLabel={fieldLabel} value={value} disabled={disabled} isStepper={isStepper}
-        focusCustomSignal={focusCustomSignal} focusOptionReq={focusOptionReq}
+        focusOptionReq={focusOptionReq}
         onChange={(nextVal, meta) => onPatchAnswers({ [field.name]: nextVal }, meta)}
         onSingleOptionEnter={onSingleOptionEnter} onEnterNextOrSubmit={onEnterNextOrSubmit}
       />

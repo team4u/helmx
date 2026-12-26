@@ -32,9 +32,10 @@ import type { SkillScope } from '../skills/skill-scope-model.js'
 import { useScopedSkillCatalog } from '../skills/use-scoped-skills.js'
 import type { ComposerInputShellProps, ComposerReferenceItem } from './ComposerInputShell.js'
 import { resolveVerifiedAuthorizedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
-import type { PendingAttachment } from './composer-model.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import { resolveStarterApplication, resolveSlashTemplateApplication, type ComposerContent, type TemplateApplyReasonKey, type PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
-import { focusComposerInput } from './conversation-stores.js'
+import { focusComposerInput, focusComposerInputWithCaret } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
@@ -57,6 +58,32 @@ export function bindComposerEditor(
     completions.detectPopover(value, caret)
   }
   return { draft: { ...draft, onTextChange }, files, completions, plusMenu }
+}
+
+/** Selection and token replacement are common. Each editor owns its model scope and auto-send policy. */
+export function useComposerPrompts(options: {
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  read: () => ComposerContent | undefined
+  warn: (reason: TemplateApplyReasonKey) => void
+  apply: (patch: Pick<ComposerContent, 'text' | 'templateSession'>, preset?: PromptTemplateModelPreset) => void
+  autoSend: () => boolean
+  deferFocus?: boolean
+}) {
+  const apply = (resolve: typeof resolveStarterApplication) => (prompt: string, preset?: PromptTemplateModelPreset, flags?: ApplyStarterOptions) => {
+    const current = options.read()
+    if (!current) return
+    const decision = resolve(current.text, !!current.templateSession, options.textareaRef.current, prompt, flags)
+    if (decision.kind === 'blocked') return options.warn(decision.reasonKey)
+    if (decision.kind === 'template') return options.apply({ text: decision.init.text, templateSession: decision.init.session }, preset)
+    options.apply({ text: decision.text, templateSession: undefined }, preset)
+    if (decision.shouldAutoSend && options.autoSend()) return
+    const focus = () => focusComposerInputWithCaret(options.textareaRef, decision.nextCaret)
+    if (options.deferFocus) requestAnimationFrame(focus)
+    else focus()
+  }
+  const applyStarter = useStableCallback(apply(resolveStarterApplication))
+  const applySlashTemplate = useStableCallback(apply(resolveSlashTemplateApplication))
+  return { applyStarter, applySlashTemplate }
 }
 
 export interface ComposerTemplateHandleLike {
@@ -93,22 +120,22 @@ export function useComposerTemplateControls(opts: {
 }) {
   const { templateSession, textareaRef, readSession, onPatch, onClear } = opts
   const scheduleExitFocus = useTemplateExitFocus(templateSession, textareaRef)
-  const updateTemplateSlot = useCallback((name: string, value: string): void => {
+  const updateTemplateSlot = useStableCallback((name: string, value: string): void => {
     const current = readSession()
     if (!current) return
     const next = updateTemplateSessionValue(current, name, value)
     onPatch({ text: next.text, templateSession: next.session })
-  }, [onPatch, readSession])
-  const exitTemplateToPlainText = useCallback((): void => {
+  })
+  const exitTemplateToPlainText = useStableCallback((): void => {
     if (!readSession()) return
     scheduleExitFocus('end')
     onPatch({ templateSession: undefined })
-  }, [onPatch, readSession, scheduleExitFocus])
-  const clearTemplateSession = useCallback((): void => {
+  })
+  const clearTemplateSession = useStableCallback((): void => {
     scheduleExitFocus('start')
     if (onClear) onClear()
     else onPatch({ text: '', templateSession: undefined })
-  }, [onClear, onPatch, scheduleExitFocus])
+  })
   return { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession }
 }
 
@@ -118,10 +145,9 @@ function useComposerArtifactDrop({ targetConversationId: targetId, resetKey: sco
   const conversations = useConversations()
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const activeScopeRef = useRef(scopeId)
-  activeScopeRef.current = scopeId
-  const onAcceptRef = useRef(acceptArtifact)
-  onAcceptRef.current = acceptArtifact
+  const scope = useMemo(() => ({ scopeId, targetId }), [scopeId, targetId])
+  const current = useStableCallback(() => scope)
+  const accept = useStableCallback(acceptArtifact)
 
   const warn = useCallback((reason: 'untrusted_source' | 'oversized' | 'cross_conversation') => {
     pushNotice({
@@ -144,11 +170,11 @@ function useComposerArtifactDrop({ targetConversationId: targetId, resetKey: sco
           try { return await loadConversationArtifacts(cid, { silent: true }) } catch { return undefined }
         },
       })
-      if (activeScopeRef.current !== scopeId) return
-      if (result.ok) onAcceptRef.current(result.attachment, targetId)
+      if (current() !== scope) return
+      if (result.ok) accept(result.attachment, targetId)
       else warn(result.reason)
     }
-  }, [conversations, externalStore, loadConversationArtifacts, scopeId, targetId, warn])
+  }, [conversations, externalStore, loadConversationArtifacts, scope, targetId, warn])
   const onDropRejectedArtifact = useCallback(() => warn('untrusted_source'), [warn])
   return { onDropArtifacts, onDropRejectedArtifact }
 }

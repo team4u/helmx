@@ -19,7 +19,7 @@ import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-contex
 import { isInlineRightStageViewport } from '../lib/types.js'
 import { hasAnyOpenOverlay, isEditableShortcutTarget } from '../shell/shortcuts-model.js'
 import { collectSubtreeIds } from './ancestry-model.js'
-import type { FocusChoiceOptionRequest } from './AskDockFields.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 
 export interface TerminalSnapshot { source: 'context' | 'description'; text: string; prefix?: string }
 export type AskSubmitting = 'answer' | 'cancel' | null
@@ -143,13 +143,22 @@ export function shouldAutoFocusAskDock(activeElement: Element | null, formEl: HT
 export const isPresetOptionValue = (field: AskDisplayField, value: string): boolean => (field.options ?? []).some((o) => o.value === value)
 
 export function composeMultiChoiceValues(field: AskDisplayField, selectedPresets: ReadonlyArray<string>, customText: string | undefined): string[] {
-  const seen = new Set<string>(), out: string[] = []
-  for (const val of selectedPresets) {
-    if (isPresetOptionValue(field, val) && !seen.has(val)) { seen.add(val); out.push(val) }
+  const selected = new Set(selectedPresets.filter(value => isPresetOptionValue(field, value)))
+  if (customText?.trim()) selected.add(customText.trim())
+  return [...selected]
+}
+
+export function multiChoice(field: AskDisplayField, value: unknown) {
+  const list = Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  const presets = list.filter(item => isPresetOptionValue(field, item))
+  const custom = list.find(item => !isPresetOptionValue(field, item))
+  return {
+    presets, custom,
+    toggle(item: string, other = custom) {
+      const next = presets.includes(item) ? presets.filter(v => v !== item) : [...presets, item]
+      return composeMultiChoiceValues(field, next, other)
+    },
   }
-  const trimmed = customText?.trim() ?? ''
-  if (trimmed !== '' && !seen.has(trimmed)) out.push(trimmed)
-  return out
 }
 
 const normEmpty = (v: unknown): unknown => (v === undefined || v === '' || (Array.isArray(v) && v.length === 0) ? undefined : v)
@@ -233,12 +242,9 @@ export function selectChoiceByDigit(kb: AskCardKeyboardBridge, e: AskKeyEvent): 
     e.preventDefault()
     const optValue = opts[idx]!.value
     if (isMultiChoiceField(target.field)) {
-      const current = kb.curAnswers[target.field.name]
-      const cur = Array.isArray(current) ? current.filter((value): value is string => typeof value === 'string') : []
-      const presetSet = new Set(cur.filter((v) => isPresetOptionValue(target.field, v)))
-      if (presetSet.has(optValue)) presetSet.delete(optValue); else presetSet.add(optValue)
-      const customItem = cur.find((v) => !isPresetOptionValue(target.field, v))
-      kb.applyFieldPatch(target.fieldIndex, { [target.field.name]: composeMultiChoiceValues(target.field, [...presetSet], customItem) })
+      const { field, fieldIndex } = target
+      const selected = multiChoice(field, kb.curAnswers[field.name])
+      kb.applyFieldPatch(fieldIndex, { [field.name]: selected.toggle(optValue) })
       kb.requestOptionFocus(target.field.name, idx)
     } else {
       const next = kb.applyFieldPatch(target.fieldIndex, { [target.field.name]: optValue }, { fromPresetClick: kb.isStepper })
@@ -423,27 +429,18 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
     return true
   }, [formRef])
 
-  const prevAutoFocusKeyRef = useRef<string | null>(null)
+  const previous = useRef<{ primary: string | null; step: number }>(undefined)
   useEffect(() => {
-    const nextKey = isPrimaryCard ? askId : null
-    if (nextKey === null || prevAutoFocusKeyRef.current === nextKey) {
-      if (nextKey === null) prevAutoFocusKeyRef.current = null
-      return
-    }
-    prevAutoFocusKeyRef.current = nextKey
-    if (autoFocus && isWindowShortcutOwner() && shouldAutoFocusAskDock(document.activeElement, formRef.current)) {
+    const primary = isPrimaryCard ? askId : null
+    const last = previous.current
+    previous.current = { primary, step: safeActiveStep }
+    const newlyActive = primary !== null && last?.primary !== primary
+    const stepChanged = last && last.step !== safeActiveStep
+    if ((newlyActive && autoFocus && isWindowShortcutOwner() && shouldAutoFocusAskDock(document.activeElement, formRef.current)) ||
+        (stepChanged && (formRef.current?.contains(document.activeElement) || isWindowShortcutOwner()))) {
       focusStepPrimaryControl(safeActiveStep)
     }
   }, [askId, isPrimaryCard, isWindowShortcutOwner, focusStepPrimaryControl, formRef, safeActiveStep, autoFocus])
-
-  const prevStepRef = useRef<number | null>(null)
-  useEffect(() => {
-    if (prevStepRef.current === null || prevStepRef.current === safeActiveStep) { prevStepRef.current = safeActiveStep; return }
-    prevStepRef.current = safeActiveStep
-    if (formRef.current?.contains(document.activeElement) || isWindowShortcutOwner()) {
-      focusStepPrimaryControl(safeActiveStep)
-    }
-  }, [safeActiveStep, focusStepPrimaryControl, isWindowShortcutOwner, formRef])
 
   return { isWindowShortcutOwner, focusStepPrimaryControl }
 }
@@ -471,19 +468,9 @@ export function useAskCardKeyboard(opts: AnswerOptions & ReturnType<typeof creat
   /** Folded cards ignore every keyboard path (digits, arrows, Enter and Mod+Enter must not touch or submit the hidden form). */
   disabled?: boolean
 }) {
-  const [optionFocusReqs, setOptionFocusReqs] = useState<Record<string, FocusChoiceOptionRequest>>({})
-  const [customFocusSignals, setCustomFocusSignals] = useState<Record<string, number>>({})
-  const optsRef = useRef(opts); optsRef.current = opts
-
-  const requestOptionFocus = useCallback((fieldName: string, index: number): void => {
-    setOptionFocusReqs((p) => ({ ...p, [fieldName]: { index, seq: (p[fieldName]?.seq ?? 0) + 1 } }))
-  }, [])
-  const requestCustomFocus = useCallback((fieldName: string): void => {
-    setCustomFocusSignals((p) => ({ ...p, [fieldName]: (p[fieldName] ?? 0) + 1 }))
-  }, [])
-
-  const handleSharedKeyDown = useCallback((e: AskSharedKeyEvent, sourceOrigin: 'form' | 'window'): void => {
-    const o = optsRef.current
+  const [choiceFocus, setChoiceFocus] = useState<{ name: string; index?: number }>()
+  const handleSharedKeyDown = useStableCallback((e: AskSharedKeyEvent, sourceOrigin: 'form' | 'window'): void => {
+    const o = opts
     const { submitting, answers } = o.draft.getState()
     if (o.disabled || submitting !== null || e.defaultPrevented || isImeComposing(e)) return
     const formEl = o.formRef.current
@@ -496,13 +483,14 @@ export function useAskCardKeyboard(opts: AnswerOptions & ReturnType<typeof creat
     const kb: AskCardKeyboardBridge = {
       ...o, formEl, targetEl, sourceOrigin, curStep, curAnswers: answers,
       choiceTarget: resolveAskKeyboardChoiceTarget(o.ask, o.isStepper, curStep),
-      requestOptionFocus, requestCustomFocus,
+      requestOptionFocus: (name, index) => setChoiceFocus({ name, index }),
+      requestCustomFocus: name => setChoiceFocus({ name }),
     }
     if (handleModifierEnter(kb, e)) return
     if (e.altKey || e.ctrlKey || e.metaKey || isEditableShortcutTarget(targetEl)) return
     if (handleEscapeToCancel(kb, e) || handleStepNavigationKeys(kb, e) || focusConfirmButtonByDigit(kb, e) || selectChoiceByDigit(kb, e) || handleArrowKeys(kb, e)) return
     handleEnterAdvance(kb, e)
-  }, [requestCustomFocus, requestOptionFocus])
+  })
 
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent): void => handleSharedKeyDown(event, 'window')
@@ -510,5 +498,5 @@ export function useAskCardKeyboard(opts: AnswerOptions & ReturnType<typeof creat
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [handleSharedKeyDown])
 
-  return { handleSharedKeyDown, optionFocusReqs, customFocusSignals }
+  return { handleSharedKeyDown, choiceFocus }
 }

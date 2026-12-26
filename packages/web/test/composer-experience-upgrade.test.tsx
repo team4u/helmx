@@ -48,6 +48,14 @@ async function openPlusMenu(plusBtn: HTMLButtonElement): Promise<HTMLElement> {
   return findByRole(document.body, 'menu')
 }
 
+function checkPlusOrder(menu: HTMLElement, desktop: boolean) {
+  const labels = [...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent ?? '')
+  const order = ['Mention (@)', 'Commands (/)', 'Prompt templates', 'Input history', 'Expand editor', 'Upload attachment']
+  if (desktop) order.push('Manage prompt templates')
+  order.forEach((text, index) => assert.ok(labels[index]?.includes(text), labels[index]))
+  return labels
+}
+
 function makeDropEvent(entries: Record<string, string>, files: File[] = []): Event {
   const ev = new Event('drop', { bubbles: true, cancelable: true })
   Object.defineProperty(ev, 'dataTransfer', { value: { types: [...Object.keys(entries), ...(files.length ? ['Files'] : [])], files, getData: (m: string) => entries[m] ?? '' } })
@@ -444,8 +452,7 @@ describe('composer experience upgrades', () => {
         assert.ok(host.querySelector('.composer-mode-badge') === null && ta.placeholder === 'Steer or queue instructions…')
 
         const menu = await openPlusMenu(plusBtn)
-        const labels = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((x) => x.textContent ?? '')
-        for (const [idx, sub] of [[0, 'Mention (@)'], [1, 'Commands (/)'], [2, 'Prompt templates'], [3, 'Input history'], [4, 'Expand editor'], [5, 'Upload attachment']] as const) assert.ok(labels[idx]?.includes(sub))
+        const labels = checkPlusOrder(menu, false)
         assert.deepEqual([menu.querySelectorAll('.composer-plus-menu-slash-item').length, menu.querySelectorAll('.helmx-kbd').length], [1, 0])
         // Templates are a single entry, never a second long directory next to `/`
         assert.ok(menu.querySelector('.composer-plus-menu-templates-scroll') === null && menu.querySelector('.composer-plus-menu-templates-item[role="menuitem"]') !== null)
@@ -582,8 +589,7 @@ describe('composer experience upgrades', () => {
       await withComposerEditor(tplStore, tplConv, async ({ host, initialEditor: ta }) => {
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         const menu = await openPlusMenu(plusBtn)
-        const labels = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((x) => x.textContent ?? '')
-        for (const [idx, sub] of [[0, 'Mention (@)'], [1, 'Commands (/)'], [2, 'Prompt templates'], [3, 'Input history'], [4, 'Expand editor'], [5, 'Upload attachment'], [6, 'Manage prompt templates']] as const) assert.ok(labels[idx]?.includes(sub), labels[idx])
+        checkPlusOrder(menu, true)
         assert.ok(menu.querySelector('.composer-plus-menu-expand-item .helmx-kbd')?.textContent?.includes('Shift+E') && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
         await actClick(menu.querySelector('.composer-plus-menu-templates-item'))
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)

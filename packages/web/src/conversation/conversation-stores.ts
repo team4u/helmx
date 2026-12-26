@@ -10,7 +10,6 @@ import {
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
-  type ModelThinkingLevel,
   formatModelDisplay, type ModelDisplayResolver,
   parseModelTierRef,
   type PublicArtifactMetadata,
@@ -29,6 +28,7 @@ import { useIsomorphicLayoutEffect, usePersistedState, useUiStateStore, type UiS
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import type { SubmitInputPayload } from '../lib/api.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
@@ -38,9 +38,10 @@ import { isDraftScope, type AgentTarget } from '../lib/target-path-model.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
-import { normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
-import { envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
-import { mergeContextReferences, normalizeContextReference } from './context-references.js'
+import { HELMX_MAX_ATTACHMENT_BYTES, normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import { composerInput, uploadedAttachment, type ComposerContent, envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
+import { mergeContextReferences, normalizeContextReference, removeContextReference } from './context-references.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
 
 const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>): boolean =>
@@ -177,16 +178,10 @@ export function formatRecoverableDraftSummary(
 ): string {
   const normalized = text.replace(/\s+/g, ' ').trim()
   const preview = normalized.length <= 80 ? normalized : `${normalized.slice(0, 80)}…`
-  const parts: string[] = []
-  for (const ref of references ?? []) {
-    const label = ref.label.trim() || ref.id
-    if (label !== '') parts.push(label)
-  }
-  for (const att of attachments) {
-    const label = att.name.trim() || att.artifactId
-    if (label !== '') parts.push(label)
-  }
-  const attachmentList = parts.join(', ')
+  const attachmentList = [
+    ...(references ?? []).map(ref => ref.label.trim() || ref.id),
+    ...attachments.map(att => att.name.trim() || att.artifactId),
+  ].filter(Boolean).join(', ')
   const failed = kind === 'failed'
   if (preview && attachmentList) return t(failed ? 'composer.send.unsentContentBoth' : 'composer.send.withdrawnContentBoth', { text: preview, attachments: attachmentList })
   if (preview) return t(failed ? 'composer.send.unsentContentText' : 'composer.send.withdrawnContentText', { text: preview })
@@ -355,18 +350,12 @@ export interface StandbyLocalFile {
   size: number
   mimeType: string
 }
-export interface StandbyUploadedAttachment {
-  artifactId: string
-  name: string
-  size: number
-  mimeType: string
-}
-export interface StandbyDraftState {
-  text: string
+export type StandbyUploadedAttachment = Omit<PendingAttachment, 'localFile'>
+const attempt = Symbol('standby send')
+export interface StandbyDraftState extends ComposerContent {
+  [attempt]?: symbol
   /** An untouched suggestion must not evict a user draft from the session quota. */
   uneditedPrefill?: true
-  templateSession?: TemplateSessionState
-  references: ContextReference[]
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
   model: string | undefined
@@ -415,7 +404,6 @@ export interface StandbyFocusRequest {
   readonly caret?: 'start' | 'end'
 }
 
-const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
 const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
 
@@ -493,8 +481,7 @@ export const useStandbyFocusRequest = (): StandbyFocusRequest | null =>
   useSyncExternalStore(subscribeStandbyFocus, getStandbyFocusRequest, nullSnapshot)
 
 export function isStandbyDraftDirty(key: string): boolean {
-  const draft = standbyStore.getState().drafts.get(key)
-  return draft !== undefined && isStandbyRecordDirty(draft)
+  return isStandbyRecordDirty(getStandbyDraft(key))
 }
 
 export const standbyDirtyDraftKeys = (): ReadonlyArray<string> => standbyStore.getState().dirtyKeys
@@ -533,6 +520,7 @@ export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
   const next = { ...previous, ...patch }
+  if (!next.sending) delete next[attempt]
   if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
     delete next.uneditedPrefill
   }
@@ -567,48 +555,29 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
   updateStandbyDraft(key, { inputMeta: Object.keys(next).length > 0 ? next : undefined })
 }
 
-function patchStandbyDraftIfPresent(key: string, patch: Partial<StandbyDraftState>): void {
-  if (standbyStore.getState().drafts.has(key)) updateStandbyDraft(key, patch)
-}
-
 export function clearStandbyDraft(key: string): void {
   const drafts = new Map(standbyStore.getState().drafts)
   if (!drafts.delete(key)) return
   setStandbyDrafts(drafts)
 }
 
-function detachAnchoredRecord(drafts: Map<string, StandbyDraftState>, key: string, draft: StandbyDraftState): boolean {
-  if (draft.conversationId === undefined || draft.sending) return false
-  if (!hasStandbyUserContent(draft)) {
-    drafts.delete(key)
-    return true
-  }
-  drafts.set(key, { ...draft, conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
-  return true
-}
-
 export const isAnchoredConversationProgressed = (
   c: Pick<ConversationSummary, 'completionSeq' | 'status' | 'pendingAskCount'>,
 ): boolean => c.completionSeq > 0 || c.status !== 'idle' || c.pendingAskCount > 0
 
-export function releaseStandbyAnchor(key: string): boolean {
-  const state = standbyStore.getState()
-  const draft = state.drafts.get(key)
-  if (draft === undefined) return false
-  const drafts = new Map(state.drafts)
-  if (!detachAnchoredRecord(drafts, key, draft)) return false
-  setStandbyDrafts(drafts)
-  return true
-}
+export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraftsWhere((_, candidate) => candidate === key)
 
-function detachStandbyDraftsWhere(shouldDetach: (conversationId: number) => boolean): boolean {
-  const drafts = new Map(standbyStore.getState().drafts)
-  let changed = false
-  for (const [key, draft] of drafts) {
-    if (draft.conversationId !== undefined && shouldDetach(draft.conversationId) && detachAnchoredRecord(drafts, key, draft)) changed = true
+function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean): boolean {
+  const current = standbyStore.getState().drafts
+  let drafts: Map<string, StandbyDraftState> | undefined
+  for (const [key, draft] of current) {
+    if (draft.sending || draft.conversationId === undefined || !shouldDetach(draft.conversationId, key)) continue
+    drafts ??= new Map(current)
+    if (!hasStandbyUserContent(draft)) drafts.delete(key)
+    else drafts.set(key, { ...draft, conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
   }
-  if (changed) setStandbyDrafts(drafts)
-  return changed
+  if (drafts) setStandbyDrafts(drafts)
+  return !!drafts
 }
 
 export const detachAnchoredStandbyDraft = (conversationId: number): boolean =>
@@ -798,7 +767,7 @@ export function admitStandbyFiles(
       typeof (file as Partial<Blob>).size === 'number' &&
       typeof (file as { name?: unknown }).name === 'string'
     if (!readable) rejected.push({ file, reason: t('composer.attach.unsupportedSource') })
-    else if (file.size > STANDBY_FILE_MAX_BYTES) rejected.push({ file, reason: t('composer.attach.tooLarge') })
+    else if (file.size > HELMX_MAX_ATTACHMENT_BYTES) rejected.push({ file, reason: t('composer.attach.tooLarge') })
     else {
       next.push({
         key: `standby-file-${++localFileSeq}`,
@@ -824,22 +793,13 @@ export function resolveStandbyModelDefaultEnv(
 ): StandbyModelDefaultEnv | undefined {
   const ref = effectiveModel?.trim() ?? ''
   if (ref === '' || catalog === undefined) return undefined
-  let nodeId: string | undefined
-  let cwd: string | undefined
-  if (parseModelTierRef(ref) !== undefined) {
-    const tier = catalog.modelTiers?.find((item) => `${MODEL_TIER_PREFIX}/${item.id}` === ref)
-    if (tier !== undefined) {
-      const concrete = catalog.models.find((m) => m.id === tier.model)
-      nodeId = firstNonEmpty(tier.defaultNodeId?.trim(), concrete?.defaultNodeId?.trim())
-      cwd = firstNonEmpty(tier.defaultCwd?.trim(), concrete?.defaultCwd?.trim())
-    }
-  } else {
-    const concrete = catalog.models.find((m) => m.id === ref)
-    nodeId = concrete?.defaultNodeId?.trim() || undefined
-    cwd = concrete?.defaultCwd?.trim() || undefined
-  }
-  if (nodeId === undefined && cwd === undefined) return undefined
-  return { ...(nodeId !== undefined ? { nodeId } : {}), ...(cwd !== undefined ? { cwd } : {}) }
+  const isTier = parseModelTierRef(ref) !== undefined
+  const tier = isTier ? catalog.modelTiers?.find(item => `${MODEL_TIER_PREFIX}/${item.id}` === ref) : undefined
+  if (isTier && !tier) return undefined
+  const model = catalog.models.find(item => item.id === (tier?.model ?? ref))
+  const nodeId = tier?.defaultNodeId?.trim() || model?.defaultNodeId?.trim()
+  const cwd = tier?.defaultCwd?.trim() || model?.defaultCwd?.trim()
+  return nodeId || cwd ? { ...(nodeId && { nodeId }), ...(cwd && { cwd }) } : undefined
 }
 
 export interface StandbyDefaultEnv {
@@ -879,17 +839,7 @@ export interface StandbySendDeps {
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
-  submit: (
-    conversationId: number,
-    payload: {
-      text: string
-      model?: string
-      thinkingLevel?: ModelThinkingLevel
-      meta?: Record<string, unknown>
-      attachments?: string[]
-      references?: ContextReference[]
-    },
-  ) => Promise<unknown>
+  submit: (conversationId: number, payload: Pick<SubmitInputPayload, 'text' | 'model' | 'thinkingLevel' | 'meta' | 'attachments' | 'references'>) => Promise<unknown>
   notifyError: (title: string, err: unknown, conversationId?: number) => void
   notifySentInBackground: (conversationId: number) => void
   navigateToConversation: (conversationId: number) => void
@@ -915,8 +865,8 @@ export async function executeStandbySend(
   const key = standbyDraftKey(coordinate)
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
-  const initialRefs = mergeContextReferences([], record.references).references
-  if (payload === '' && record.localFiles.length === 0 && record.uploaded.length === 0 && initialRefs.length === 0) return 'invalid'
+  const references = mergeContextReferences([], record.references).references
+  if (payload === '' && record.localFiles.length === 0 && record.uploaded.length === 0 && references.length === 0) return 'invalid'
   if (record.sending) return 'busy'
   const envErr = standbyEnvError(record, t)
   if (envErr !== null) {
@@ -933,12 +883,14 @@ export async function executeStandbySend(
     deps.notifyError(t('composer.standby.noModelSelectedTitle'), message)
     return 'failed'
   }
-  updateStandbyDraft(key, { sending: true, error: null })
-  const epoch = currentStandbyDraftEpoch()
-  const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
+  // Clearing/recreating a single coordinate also invalidates an in-flight operation.
+  const ticket = Symbol()
+  updateStandbyDraft(key, { sending: true, error: null, [attempt]: ticket })
+  const stale = () => getStandbyDraft(key)[attempt] !== ticket
   let conversationId = record.conversationId
-  const checkProviders = (draft: StandbyDraftState, references: readonly ContextReference[]): void => {
-    const missing = references.find(({ provider }) => provider !== CORE_WORKSPACE_REF_PROVIDER
+  const checkProviders = (draft: StandbyDraftState): void => {
+    const refs = draft.references === record.references ? references : mergeContextReferences([], draft.references).references
+    const missing = refs.find(({ provider }) => provider !== CORE_WORKSPACE_REF_PROVIDER
       && provider !== CORE_CONVERSATION_REF_PROVIDER && !deps.isProviderActive(provider))
     if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
     if (!scope) return
@@ -948,7 +900,8 @@ export async function executeStandbySend(
     }
   }
   try {
-    checkProviders(record, initialRefs)
+    checkProviders(record)
+    if (stale()) return 'stale'
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -956,49 +909,50 @@ export async function executeStandbySend(
       updateStandbyDraft(key, { conversationId })
       deps.onCreated?.(created.profileId)
     }
+    if (stale()) return 'stale'
     if (record.thinkingLevel && !record.thinkingLevelSynced) {
       await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
       if (stale()) return 'stale'
       updateStandbyDraft(key, { thinkingLevelSynced: true })
     }
     for (const local of record.localFiles) {
+      if (stale()) return 'stale'
       const meta = await deps.upload(conversationId, local.file)
       if (stale()) return 'stale'
       const current = getStandbyDraft(key)
       updateStandbyDraft(key, {
         localFiles: current.localFiles.filter((i) => i.key !== local.key),
-        uploaded: [...current.uploaded, { artifactId: meta.id, name: meta.name, size: meta.size, mimeType: meta.mimeType }],
+        uploaded: [...current.uploaded, uploadedAttachment(meta)],
       })
     }
+    if (stale()) return 'stale'
     const latest = getStandbyDraft(key)
-    const attachments = latest.uploaded.map((i) => i.artifactId)
-    const references = mergeContextReferences([], latest.references).references
-    const nextTurnModel = latest.nextTurnModel?.trim()
-    const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     // Creation and uploads can outlive the plugin that owns this draft.
-    checkProviders(latest, references)
+    checkProviders(latest)
+    if (latest.localFiles.length || latest.text !== record.text || latest.references !== record.references || latest.templateSession !== record.templateSession) return 'stale'
     const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
     await deps.submit(conversationId, {
-      text: payload,
-      ...(nextTurnModel ? { model: nextTurnModel } : {}),
-      ...(nextTurnThinkingLevel ? { thinkingLevel: nextTurnThinkingLevel } : {}),
+      ...composerInput({ text: payload, references }, latest.uploaded, { model: latest.nextTurnModel, thinkingLevel: latest.nextTurnThinkingLevel }),
       ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
-      ...(attachments.length > 0 ? { attachments } : {}),
-      ...(references.length > 0 ? { references } : {}),
     })
     if (stale()) return 'stale'
-    clearStandbyDraft(key)
+    const unchanged = getStandbyDraft(key) === latest
+    if (unchanged) clearStandbyDraft(key)
+    else updateStandbyDraft(key, {
+      conversationId: undefined, thinkingLevelSynced: undefined,
+      uploaded: getStandbyDraft(key).uploaded.filter(item => !latest.uploaded.includes(item)),
+    })
     deps.onSubmitted?.({ conversationId, text: payload, references })
-    if (deps.isStillViewing()) deps.navigateToConversation(conversationId)
+    if (unchanged && deps.isStillViewing()) deps.navigateToConversation(conversationId)
     else deps.notifySentInBackground(conversationId)
     return 'sent'
   } catch (err) {
     if (stale()) return 'stale'
-    patchStandbyDraftIfPresent(key, { error: errorText(err) })
+    updateStandbyDraft(key, { error: errorText(err) })
     deps.notifyError(t(conversationId !== undefined ? 'composer.standby.sendFailedRetryTitle' : 'composer.standby.createFailedTitle'), err, conversationId)
     return 'failed'
   } finally {
-    if (!stale()) patchStandbyDraftIfPresent(key, { sending: false })
+    if (!stale()) updateStandbyDraft(key, { sending: false })
   }
 }
 
@@ -1305,6 +1259,34 @@ export function recallComposerHistory(
   return { text, references, templateSession: undefined }
 }
 
+/** A draft snapshot is also the revision used by asynchronous editors. */
+export function useComposerEdits(
+  read: () => ComposerContent,
+  sending: () => boolean,
+  patch: (change: Partial<ComposerContent>, source: 'text' | 'stage' | 'remove') => void,
+  focusHistory: () => void,
+) {
+  const readLiveDraft = useStableCallback(() => read().text)
+  const setDraftState = useStableCallback((text: string) => patch({ text, templateSession: undefined }, 'text'))
+  const stageReferences = useStableCallback((incoming: readonly ContextReference[]) => {
+    if (sending()) return
+    const merged = mergeContextReferences(read().references, incoming)
+    if (merged.changed) patch({ references: merged.references }, 'stage')
+  })
+  const stageReference = useStableCallback((ref: ContextReference) => stageReferences([ref]))
+  const removeReference = useStableCallback((ref: Pick<ContextReference, 'provider' | 'id'>) => {
+    const current = read().references
+    const references = removeContextReference(current, ref)
+    if (references.length !== current.length) patch({ references }, 'remove')
+  })
+  const applyHistoryRecall = useStableCallback((text: string, refs?: readonly ContextReference[], mode: 'replace' | 'append' = 'replace') => {
+    if (sending()) return
+    patch(recallComposerHistory(read(), text, refs, mode), 'text')
+    focusHistory()
+  })
+  return { readLiveDraft, setDraftState, stageReferences, stageReference, removeReference, applyHistoryRecall }
+}
+
 const EMPTY_HISTORY: InputHistoryItem[] = []
 const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => parsePersistedSessionDraft(value) ?? undefined } as const
 // Group membership must be validated and restored atomically with the conversation draft.
@@ -1376,18 +1358,13 @@ export interface SlashMenuSection<T extends SlashMenuItem = SlashMenuItem> {
 
 export function parseSlashIdList(raw: unknown, max: number): string[] {
   if (!Array.isArray(raw)) return []
-  const cap = Math.max(0, Math.trunc(max))
-  const seen = new Set<string>()
-  const out: string[] = []
+  const ids = new Set<string>()
   for (const entry of raw) {
-    if (out.length >= cap) break
-    if (typeof entry !== 'string') continue
-    const trimmed = entry.trim()
-    if (trimmed === '' || trimmed.length > 256 || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
+    if (ids.size >= Math.trunc(max)) break
+    const id = typeof entry === 'string' && entry.trim()
+    if (id && id.length <= 256) ids.add(id)
   }
-  return out
+  return [...ids]
 }
 
 export function toggleSlashId(list: ReadonlyArray<string>, id: string, max: number): string[] {
@@ -1474,20 +1451,18 @@ export function partitionSlashMenuItems<T extends SlashMenuItem>(
       .map((e) => e.item)
     return { sections: flat.length > 0 ? [{ kind: 'all', items: flat }] : [], flat }
   }
-  if (prefs.favoriteIds.length === 0 && prefs.recentIds.length === 0) {
-    const all = [...items]
-    return { sections: all.length > 0 ? [{ kind: 'all', items: all }] : [], flat: all }
+  if (!prefs.favoriteIds.length && !prefs.recentIds.length) {
+    const flat = [...items]
+    return { sections: flat.length ? [{ kind: 'all', items: flat }] : [], flat }
   }
   const byId = new Map(items.map((item) => [item.id, item] as const))
   const used = new Set<string>()
-  const favorites = pickSlashItems(byId, prefs.favoriteIds, used)
-  const recent = pickSlashItems(byId, prefs.recentIds, used)
-  const rest = items.filter((item) => !used.has(item.id))
-  const sections: SlashMenuSection<T>[] = []
-  if (favorites.length > 0) sections.push({ kind: 'favorites', items: favorites })
-  if (recent.length > 0) sections.push({ kind: 'recent', items: recent })
-  if (rest.length > 0) sections.push({ kind: 'all', items: rest })
-  return { sections, flat: [...favorites, ...recent, ...rest] }
+  const sections: SlashMenuSection<T>[] = [
+    { kind: 'favorites', items: pickSlashItems(byId, prefs.favoriteIds, used) },
+    { kind: 'recent', items: pickSlashItems(byId, prefs.recentIds, used) },
+    { kind: 'all', items: items.filter(item => !used.has(item.id)) },
+  ]
+  return { sections: sections.filter(section => section.items.length), flat: sections.flatMap(section => section.items) }
 }
 
 export function resolvePinnedQuickActions<T extends SlashMenuItem>(
