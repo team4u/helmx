@@ -11,6 +11,7 @@ import {
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
+import { ProjectAssignment } from './assignment.tsx'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
@@ -54,41 +55,30 @@ export function ProjectHistory({ projectId, q, revision, openConversation }: {
   </ScreenSection>
 }
 
-export function AttachConversation({ project, directory, close, saved }: {
-  project: Project; directory?: ProjectDirectory; close: () => void; saved: () => void
+export function AttachConversation({ project, close, saved }: {
+  project: Project; close: () => void; saved: () => void
 }) {
   const t = useText()
   const conversations = useConversations()
   const [query, setQuery] = useState('')
-  const [move, setMove] = useState<{ conversation: ConversationSummary; from: string }>()
-  const action = usePluginAction({ onSuccess: saved })
-  const rows = conversations.filter(c => c.parentConversationId === undefined && !isConsultation(c) && directory?.byConversation[c.id] !== project.id
-    && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-  const group = (id: string) => directory?.groups.find(g => g.id === id)?.label ?? id
-  const attach = (conversationId: number, fromProjectId?: string) => void action.run('attach', {
-    projectId: project.id, conversationId, ...(fromProjectId ? { fromProjectId } : {}),
-  })
   const label = t('Link conversation', '关联已有会话')
-  return <ModalDialog open closeWatcher={false} title={label} initialFocus="first-field" onClose={close} closeDisabled={action.pending}>
-    <Stack gap="md">
-      <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
-      {action.error && <Callout tone="err">{action.error}</Callout>}
-      <ConversationChoices rows={rows} label={label} empty={t('No conversations to link', '没有可关联的会话')} disabled={action.pending}
-        describe={c => {
-          const from = directory?.byConversation[c.id]
-          return from ? group(from) : c.cwd
-        }}
-        select={conversation => {
-          const from = directory?.byConversation[conversation.id]
-          if (from) setMove({ conversation, from })
-          else attach(conversation.id)
-        }} />
-    </Stack>
-    {move && <ConfirmDialog open onOpenChange={open => { if (!open) setMove(undefined) }} title={t('Move conversation', '移动会话')}
-      description={t(`Move #${move.conversation.id} from “${group(move.from)}” to “${project.name}”? All its messages will be searchable there.`, `将 #${move.conversation.id} 从「${group(move.from)}」移至「${project.name}」？新项目将能检索这段会话的全部历史。`)}
-      confirmText={t('Move', '移动')} cancelText={t('Cancel', '取消')} onConfirm={() => { attach(move.conversation.id, move.from); setMove(undefined) }} />}
-  </ModalDialog>
+  return <ProjectAssignment saved={saved}>{({ directory, selected, pending, notice, choose }) => {
+    const target = directory?.groups.find(g => g.id === project.id && !g.archived)
+    const rows = conversations.filter(c => c.parentConversationId === undefined && !isConsultation(c) && directory?.byConversation[c.id] !== project.id
+      && `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(query.trim().toLowerCase()))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+    return <ModalDialog open closeWatcher={false} title={label} initialFocus="first-field" onClose={close} closeDisabled={pending}>
+      <Stack gap="md">
+        <SearchBox value={query} onChange={setQuery} ariaLabel={label} placeholder={t('Title, ID, profile or directory', '标题、编号、角色或目录')} />
+        {notice}
+        {directory && (target ? <ConversationChoices rows={rows} label={label} empty={t('No conversations to link', '没有可关联的会话')}
+          disabled={pending} selectedId={selected?.conversation.id} select={c => choose(c, target)} describe={c => {
+            const from = directory.byConversation[c.id]
+            return from ? directory.groups.find(g => g.id === from)?.label ?? from : c.cwd
+          }} /> : <Callout tone="warn">{t('Project unavailable', '项目不可用')}</Callout>)}
+      </Stack>
+    </ModalDialog>
+  }}</ProjectAssignment>
 }
 
 function ConversationDialog({ project, item, close, saved, revision }: {

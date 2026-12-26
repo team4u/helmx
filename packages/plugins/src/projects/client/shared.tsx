@@ -35,8 +35,8 @@ export function ProjectPager({ offset, size, change, ...page }: {
   </Stack>
 }
 
-export function ConversationChoices({ rows, label, empty, disabled, describe, select }: {
-  rows: ConversationSummary[]; label: string; empty: string; disabled: boolean
+export function ConversationChoices({ rows, label, empty, disabled, describe, select, selectedId }: {
+  rows: ConversationSummary[]; selectedId?: number; label: string; empty: string; disabled: boolean
   describe?: (conversation: ConversationSummary) => string | undefined
   select: (conversation: ConversationSummary) => void
 }) {
@@ -46,7 +46,7 @@ export function ConversationChoices({ rows, label, empty, disabled, describe, se
   return <>
     <List density="compact" label={label}>{rows.slice(0, limit).map(c =>
       <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`} description={describe?.(c)}
-        disabled={disabled} onSelect={() => select(c)} />)}</List>
+        selected={selectedId === c.id} disabled={disabled} onSelect={() => select(c)} />)}</List>
     {rows.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
   </>
 }

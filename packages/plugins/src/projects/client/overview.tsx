@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ConversationSummary, OpenScreenOptions, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
+  PluginQueryState, useConversationLink, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -9,18 +9,17 @@ import {
 } from '@helmx/ui'
 import type { CurrentProject } from '../actions.js'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
+import { ProjectAssignment } from './assignment.tsx'
 import { ProjectHistory, ProjectProgress } from './activity.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
 type OverviewProps = { conversation: ConversationSummary; onNavigate?: () => void }
 
-function Unassigned({ conversationId, directory, refresh, open }: {
-  conversationId: number; directory?: ProjectDirectory; refresh: () => void; open: (target: string) => void
+function Unassigned({ conversation, refresh, open }: {
+  conversation: ConversationSummary; refresh: () => void; open: (target: string) => void
 }) {
   const t = useText()
-  const action = usePluginAction({ onSuccess: refresh })
-  const groups = directory?.groups.filter(g => !g.archived) ?? []
   const label = t('Link this conversation to a project', '将当前会话关联到项目')
   const create = t('New project', '新建项目')
   return <Stack gap="sm">
@@ -30,11 +29,16 @@ function Unassigned({ conversationId, directory, refresh, open }: {
         <span className="pane-action-label">{create}</span>
       </Button>
     </>} />
-    {action.error && <Callout tone="err">{action.error}</Callout>}
-    {directory && (!groups.length ? <EmptyState compact title={t('No active projects', '没有活跃项目')} />
-      : <List density="compact" label={label}>{groups.map(g => <ListRow key={g.id} title={g.label} description={g.cwd}
-        leading={<HelmxIcon name="folder" size={14} />} trailing={<HelmxIcon name="link" size={13} />} disabled={action.pending}
-        onSelect={() => void action.run('attach', { projectId: g.id, conversationId })} />)}</List>)}
+    <ProjectAssignment saved={refresh}>{({ directory, selected, pending, notice, choose }) => {
+      const groups = directory?.groups.filter(g => !g.archived) ?? []
+      return <>
+        {notice}
+        {directory && (!groups.length ? <EmptyState compact title={t('No active projects', '没有活跃项目')} />
+          : <List density="compact" label={label}>{groups.map(g => <ListRow key={g.id} title={g.label} description={g.cwd}
+            leading={<HelmxIcon name="folder" size={14} />} trailing={<HelmxIcon name="link" size={13} />} disabled={pending}
+            selected={selected?.target.id === g.id} onSelect={() => choose(conversation, g)} />)}</List>)}
+      </>
+    }}</ProjectAssignment>
   </Stack>
 }
 
@@ -111,15 +115,16 @@ export function ProjectOverview(props: OverviewProps) {
   // A directory refresh for another project must not unmount the report the user is reading.
   const confirmed = current.ready || (membership.status === 'ready' && membership.data?.projectId === root)
   const project = matches && confirmed ? candidate : undefined
+  const independent = candidate === null && !root && !membership.data
   const open = (target: string) => { onNavigate?.(); ctx.openScreen(target) }
   return <Stack gap="sm">
-    {(directory.error || candidate === null) && <PluginQueryState query={directory} />}
+    {directory.error && !independent && <PluginQueryState query={directory} />}
     {membership.error && <PluginQueryState query={membership} />}
     <PluginQueryState query={current} />
-    {current.ready && candidate && !matches && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
+    {current.ready && !matches && !independent && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}
-    {current.ready && candidate === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} open={open} />}
+    {independent && !membership.error && <Unassigned key={conversation.id} conversation={conversation} refresh={current.retry} open={open} />}
     {project && <OverviewBody key={project.id} {...props} project={project} revision={revision} open={open} />}
   </Stack>
 }

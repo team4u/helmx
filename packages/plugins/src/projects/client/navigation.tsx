@@ -2,46 +2,44 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'r
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
 import { GroupActivity, PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
-  Button, ConfirmDialog, HelmxIcon, ModalDialog,
+  Button, HelmxIcon, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
+import { ProjectAssignment } from './assignment.tsx'
 import { ProjectPickerDialog } from './shared.tsx'
 import { ProjectOverview } from './overview.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useText } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
-function AssignmentPicker({ directory, fromProjectId, conversationId, mobile, create, close }: {
-  directory: ProjectDirectory; fromProjectId?: string; conversationId: number; mobile: boolean; create: () => void; close: () => void
+function AssignmentPicker({ conversation, mobile, create, close }: {
+  conversation: ConversationHeaderSlotProps['conversation']; mobile: boolean; create: () => void; close: () => void
 }) {
   const t = useText()
   const [query, setQuery] = useState('')
   const nav = useArrowItemNavigation({ itemSelector: '.popover-item', orientation: 'vertical' })
-  const [moving, setMoving] = useState<Group>()
-  const act = usePluginAction({ notifyError: true })
-  const title = fromProjectId ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目')
-  const attach = (target: Group) => {
-    void act.run('attach', { projectId: target.id, conversationId, ...(fromProjectId ? { fromProjectId } : {}) }, { onSuccess: close })
-  }
-  const available = directory.groups.filter(g => !g.archived && g.id !== fromProjectId)
   const term = query.trim().toLocaleLowerCase()
-  const body = <div className="project-navigation-list" onKeyDown={nav.onKeyDown}>
-    <Stack gap="xs">
-      {(available.length > 5 || query) && <SearchBox size="sm" ariaLabel={title} placeholder={t('Search projects', '搜索项目')} value={query} onChange={setQuery}/>}
-      {available.filter(g => g.label.toLocaleLowerCase().includes(term)).map(g => (
-        <PopoverItem key={g.id} icon="folder" disabled={act.pending} onClick={() => fromProjectId ? setMoving(g) : attach(g)}>{g.label}</PopoverItem>
-      ))}
-      <PopoverItem icon="plus" disabled={act.pending} onClick={() => { close(); create() }}>{t('New project', '新建项目')}</PopoverItem>
-    </Stack>
-  </div>
-  return <>
-    <ProjectPickerDialog mobile={mobile} title={title} pending={act.pending} close={close}>{body}</ProjectPickerDialog>
-    {moving && <ConfirmDialog open onOpenChange={next => { if (!next) setMoving(undefined) }} pending={act.pending}
-      title={t(`Move to ${moving.label}?`, `移动到「${moving.label}」？`)}
-      description={t('The new project can search this entire history. Profile, node and directory stay unchanged. Future turns use the new project instructions and memory.', '新项目可检索本会话的全部历史。角色、节点和工作目录保持原样，后续使用新项目的指令和记忆。')}
-      confirmText={t('Move', '移动')} onConfirm={() => attach(moving)}/>}
-  </>
+  const newProject = t('New project', '新建项目')
+  return <ProjectAssignment saved={close}>{({ directory, selected, pending, notice, choose }) => {
+    const from = directory?.byConversation[conversation.id]
+    const title = from ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目')
+    const available = directory?.groups.filter(g => !g.archived && g.id !== from) ?? []
+    return <ProjectPickerDialog mobile={mobile} title={title} pending={pending} close={close}>
+      <div className="project-navigation-list" onKeyDown={nav.onKeyDown}>
+        <Stack gap="xs">
+          {(available.length > 5 || query) && <SearchBox size="sm" ariaLabel={title} placeholder={t('Search projects', '搜索项目')} value={query} onChange={setQuery}/>}
+          {notice}
+          {available.filter(g => g.label.toLocaleLowerCase().includes(term)).map(g => (
+            <PopoverItem key={g.id} icon="folder" disabled={pending} active={selected?.target.id === g.id}
+              aria-pressed={selected?.target.id === g.id} onClick={() => choose(conversation, g)}
+              badge={g.label === newProject && t('Project', '项目')}>{g.label}</PopoverItem>
+          ))}
+          <PopoverItem icon="plus" disabled={pending} onClick={() => { close(); create() }}>{newProject}</PopoverItem>
+        </Stack>
+      </div>
+    </ProjectPickerDialog>
+  }}</ProjectAssignment>
 }
 
 function ProjectNavigation({ group, count, conversation, isSplit, mobile }: {
@@ -87,10 +85,11 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
   const group = data?.groups.find(g => g.id === projectId)
   const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const openScreen = useCallback((target: string) => { navigate(target); onNavigate?.() }, [navigate, onNavigate])
-  const [picker, setPicker] = useState<{ fromProjectId?: string }>()
+  const [picker, setPicker] = useState<number>()
+  if (picker !== undefined && picker !== conversationId) setPicker(undefined)
   const { run, pending } = usePluginAction({ notifyError: true })
 
-  const active = menuOpen || pending || !!(data && picker)
+  const active = menuOpen || pending || picker === conversationId
   useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {
     if (!menuOpen) return
@@ -109,7 +108,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
         add('conversations', 'list', t('View all conversations', '查看全部会话'), () => openScreen(projectConversationsTarget(group.id)))
         add('details', 'info', t('Project conversation details', '项目会话详情'), () => openScreen(projectHomeTarget(group.id, `conversation-${conversationId}`)))
       }
-      add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker({ fromProjectId: projectId }))
+      add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker(conversationId))
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
@@ -120,7 +119,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
       <ProjectNavigation key={group.id} conversation={conversation} group={group}
         count={counts?.needsAttention ?? 0} isSplit={isSplit} mobile={mobile} />}
     </GroupActivity>}
-    {data && picker && <AssignmentPicker directory={data} conversationId={conversationId} fromProjectId={picker.fromProjectId}
+    {picker === conversationId && <AssignmentPicker conversation={conversation}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}
   </>
 }

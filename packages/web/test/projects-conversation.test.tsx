@@ -35,6 +35,7 @@ afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 function setup(loading = false, followUps = false) {
   const calls: unknown[] = [], targets: unknown[] = []
   const subscriptions = new Set<number>()
+  const refreshed: string[] = []
   const membership = { connected: true, hasValue: true, deleted: false, value: { projectId: 'alpha', joinedAt: 1 } }
   const tracked = { ...membership, value: 'open' }
   const store = makeTestStore({
@@ -50,6 +51,7 @@ function setup(loading = false, followUps = false) {
     ],
     actionOverrides: {
       ensurePluginDoc: async () => undefined,
+      retryPluginDoc: async (id, name) => refreshed.push(`${id}/${name}`),
       openTarget: (target, opts) => { targets.push([target, opts]) },
       invokePluginAction: async (_plugin, action, input, id) => { calls.push([action, input, id]); return {} },
       subscribeSessionDoc: key => { subscriptions.add(key.conversationId); return () => { subscriptions.delete(key.conversationId) } },
@@ -58,7 +60,7 @@ function setup(loading = false, followUps = false) {
   })
   seedPluginClientModule(pluginId, module, client)
   if (followUps) seedPluginClientModule(collaboration, 'tracking.tsx', tracking)
-  return { store, calls, targets, subscriptions }
+  return { store, calls, targets, subscriptions, refreshed }
 }
 const button = (text: string | RegExp) => buttonByText(document.body, text)
 const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === text)
@@ -226,7 +228,7 @@ test('the project sheet shows three live issues and routes to the requesting des
 })
 
 test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
-  const { store, calls, subscriptions } = setup(false, true)
+  const { store, calls, subscriptions, refreshed } = setup(false, true)
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
     assert.equal(subscriptions.size, 0)
@@ -242,13 +244,15 @@ test('more menu binds tracking and membership changes to its own conversation an
     const picker = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
     assert.doesNotMatch(picker.textContent!, /Alpha|Legacy/)
     await actClick(button('Beta'))
-    assert.match(mustQuery(document.body, '[role="alertdialog"]').textContent!, /entire history/)
+    const moveReview = mustQuery(document.body, '[role="alertdialog"]')
+    assert.match(moveReview.textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#2 Review.*Alpha.*Beta/)
     await actClick(button('Cancel'))
     assert.equal(calls.length, 1)
     await actClick(button('Beta'))
     await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
     await waitForCondition(() => document.activeElement === more(split!))
+    assert.deepEqual(refreshed, [`${pluginId}/directory`])
     await openMenu(split!, 'Remove from project')
     assert.deepEqual(calls, [
       ['track', { conversationId: 2, tracking: 'resolved' }, 2],
@@ -288,6 +292,37 @@ test('a member row offers its own project details without loading a project pane
   })
 })
 
+test('row assignment distinguishes a project named New project and discards a stale move without losing search', async () => {
+  const Header = client.ProjectHeader as ComponentType<ConversationHeaderSlotProps>
+  const named = { id: 'new', label: 'New project' }
+  const groups = [...directory.groups, named, ...[1, 2, 3, 4].map(n => ({ id: `p${n}`, label: `Project ${n}` }))]
+  const h = createBuiltinHostHarness({ pluginId, conversations, docs: { directory: { ...directory, groups } } })
+  let items: readonly ConversationMenuItem[] = []
+  const register = (next: readonly ConversationMenuItem[]) => { items = next; return () => { items = [] } }
+  const row = (id: number) => <Header conversation={conversations[id - 1]!} menuOnly menuOpen mobile={false} isSplit={false} registerMenuItems={register} />
+  await h.withMount(row(1), async ({ rerender }) => {
+    await act(async () => items.find(i => i.id === 'assign')!.onSelect())
+    const picker = mustQuery(document.body, '[role="dialog"]')
+    const search = mustQuery<HTMLInputElement>(picker, 'input')
+    await actType(search, 'New')
+    const project = () => buttonByText(picker, /^New project\s*Project$/)
+    assert.ok(project() !== buttonByText(picker, /^New project$/))
+    await actClick(project())
+    const review = () => mustQuery(document.body, '[role="alertdialog"]')
+    assert.match(review().textContent!, /#1 Design.*Alpha.*New project/)
+    await act(async () => h.publishDoc('directory', { groups, revision: 2, byConversation: { 1: 'beta' } }))
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.match(picker.textContent!, /Select again/)
+    assert.equal(search.value, 'New')
+    await actClick(project())
+    assert.match(review().textContent!, /#1 Design.*Beta.*New project/)
+    await rerender(row(2))
+    assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
+    assert.deepEqual(h.logs.actions, [])
+    assert.deepEqual(h.logs.screens, [])
+  })
+})
+
 test('disabling Projects leaves the independent follow-up menu active', async () => {
   const { store, calls } = setup(false, true)
   await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
@@ -316,7 +351,15 @@ test('loading, unassigned and disabled states keep the original title and clean 
     await setDirectory(directory)
     assert.ok(!prefix() && !menuItem('Move to another project'))
     await clickMenuItem(menuItem('Link to project'), more(host))
-    await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
+    const sheet = mustQuery(document.body, '.helmx-mobile-sheet')
+    await actClick(buttonByText(sheet, 'Alpha'))
+    const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
+    assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#4 Unassigned.*Alpha/)
+    await actKey(confirm(), 'Escape')
+    assert.deepEqual(calls, [])
+    assert.equal(buttonByText(sheet, 'Alpha').getAttribute('aria-pressed'), 'true')
+    await actClick(buttonByText(sheet, 'Alpha'))
+    await actClick(buttonByText(confirm(), 'Link'))
     await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
     await flushMacrotask(0)
     assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])

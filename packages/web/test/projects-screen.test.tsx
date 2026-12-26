@@ -487,13 +487,83 @@ test('link picker excludes members and requires explicit confirmation before mov
   await projectAction('Link conversation')
   assert.doesNotMatch(dialog().textContent!, /Check tests/)
   await click(/Transferred/, dialog())
-  assert.match(confirm().textContent!, /Other/)
+  assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#7 Transferred.*Other.*Alpha/)
   assert.ok(!h.last('attach'))
   await click('Move', confirm())
   assert.deepEqual(h.last('attach'), { ...detail, conversationId: 7, fromProjectId: 'other' })
   await projectAction('Link conversation')
+  const input = mustQuery<HTMLInputElement>(dialog(), 'input')
+  await actType(input, '#8')
   await click(/Unassigned/, dialog())
+  assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#8 Unassigned.*Alpha/)
+  await click('Cancel', confirm())
+  assert.equal(input.value, '#8')
+  assert.equal(buttonByText(dialog(), /Unassigned/).getAttribute('aria-pressed'), 'true')
+  assert.equal(h.logs.actions.filter(a => a.actionId === 'attach').length, 1)
+  await click(/Unassigned/, dialog())
+  h.state.failure = 'attach'
+  await click('Link', confirm())
+  assert.match(confirm().textContent!, /project_conflict/)
+  assert.equal(input.value, '#8')
+  h.state.failure = ''
+  await click('Link', confirm())
   assert.deepEqual(h.last('attach'), { ...detail, conversationId: 8 })
+  assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
+})
+
+test('link review survives unrelated events and invalidates changed names, ownership and unavailable targets', async () => {
+  const h = await mountPage({ ...home, dialog: 'attach' })
+  const choose = () => click(/Unassigned/, dialog())
+  const stale = () => {
+    assert.ok(!document.querySelector('[role="alertdialog"]'))
+    assert.match(dialog().textContent!, /Select again/)
+    assert.ok(!h.last('attach'))
+  }
+  await choose()
+  await h.revise({ byConversation: { 1: 'alpha', 7: 'alpha' } })
+  assert.ok(buttonByText(confirm(), 'Link'))
+  await h.revise({ byConversation: { 8: 'other' } })
+  stale()
+  await choose()
+  assert.ok(buttonByText(confirm(), 'Move'))
+  await h.revise({ groups: [{ id: 'other', label: 'Other' }, { id: 'alpha', label: 'Renamed' }] })
+  stale()
+  await choose()
+  assert.match(confirm().textContent!, /Other.*Renamed/)
+  await h.updateConversation(makeConversation(8, { title: 'Unassigned again' }))
+  stale()
+  await choose()
+  await h.revise({ groups: [{ id: 'other', label: 'Other' }, { id: 'alpha', label: 'Renamed', archived: true }] })
+  stale()
+  assert.doesNotMatch(dialog().textContent!, /Unassigned again/)
+})
+
+test('confirm rechecks the live directory in the click batch and submits a move only once while pending', async () => {
+  const h = await mountPage({ ...home, dialog: 'attach' })
+  await click(/Unassigned/, dialog())
+  const link = buttonByText(confirm(), 'Link')
+  await act(async () => {
+    h.publishDoc('directory', { revision: 2, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }], byConversation: { 8: 'other' } })
+    link.click()
+  })
+  assert.ok(!h.last('attach'))
+  assert.match(dialog().textContent!, /Select again/)
+  await click(/Unassigned/, dialog())
+  const gate = deferred<void>()
+  const invoke = h.port.invokePluginAction
+  h.port.invokePluginAction = async (...args) => {
+    const result = invoke(...args)
+    if (args[1] === 'attach') await gate.promise
+    return result
+  }
+  const move = buttonByText(confirm(), 'Move')
+  await act(async () => { move.click(); move.click() })
+  assert.ok(move.disabled && buttonByText(confirm(), 'Cancel').disabled)
+  await actKey(confirm(), 'Escape')
+  assert.ok(move.isConnected)
+  assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'attach').map(a => a.input), [{ ...detail, conversationId: 8, fromProjectId: 'other' }])
+  await act(async () => gate.resolve())
+  assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
 })
 
 test('resource links use the right node, preserve note targets, expose memory, and page non-member files from line one', async () => {
@@ -929,10 +999,19 @@ test('workbench previews the real request, checks comparison availability on cli
 test('workbench links an unassigned conversation and keeps settings, linking and management in the project menu', async () => {
   const h = setup('zh-CN')
   h.state.assigned = false
+  await h.revise({ byConversation: {} })
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.deepEqual(h.last('current'), { conversationId: 1 })
     await actClick(labeled('新建项目'))
     await click(/Alpha/)
+    assert.match(confirm().textContent!, /全部历史.*指令和记忆.*角色、模型、节点和工作目录.*#1 Design.*Alpha/)
+    await click('取消', confirm())
+    assert.ok(!h.last('attach'))
+    assert.equal(buttonByText(container, /Alpha/).getAttribute('aria-pressed'), 'true')
+    await click(/Alpha/)
+    await click('确认关联', confirm())
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'current').length, 2)
+    await h.revise({ byConversation: { 1: 'alpha' } })
     assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
     assert.match(container.textContent!, /最近成果/)
     const { flushMacrotask } = await import('./helpers/dom-harness.js')
@@ -1108,6 +1187,8 @@ test('empty project uses host defaults without creating a conversation, and fail
   await projectAction('Link conversation')
   h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'recent')]
   await click(/Unassigned/, dialog())
+  assert.ok(!h.last('attach'))
+  await click('Link', confirm())
   assert.deepEqual(h.last('attach'), { projectId: 'alpha', conversationId: 8 })
   assert.ok(container.querySelector('[aria-label="Recent topics"] [data-conversation-id="8"]'))
   await projectAction('View all conversations')
@@ -1130,6 +1211,9 @@ test('workbench membership events hide project resources even before a directory
     h.state.assigned = false
     await act(async () => { for (const listener of listeners) listener() })
     assert.doesNotMatch(container.textContent!, /Recent artifacts/)
+    assert.match(container.textContent!, /Project membership changed/)
+    assert.doesNotMatch(container.textContent!, /Link this conversation to a project/)
+    await h.revise({ byConversation: {} })
     assert.match(container.textContent!, /Link this conversation to a project/)
   })
   assert.equal(listeners.size, 0)

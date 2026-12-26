@@ -136,7 +136,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
       description={t('Leaving this project will discard unsaved memory and topic drafts.', '离开项目将丢弃未保存的记忆和主题草稿。')}
       onConfirm={() => { if (discard === 'close') closeTab?.({ force: true }); else back(true) }} />
-    {project && !archived && dialog.itemId === 'attach' && <AttachConversation project={project} directory={directory} close={closeDialog} saved={() => { setLinked(n => n + 1); saved() }} />}
+    {project && !archived && dialog.itemId === 'attach' && <AttachConversation project={project} close={closeDialog} saved={() => { setLinked(n => n + 1); saved() }} />}
     {project && dialog.itemId === 'settings' && <ProjectSettings project={project} close={closeDialog} saved={saved} deleted={() => back(false)} />}
   </Screen>
 }
