@@ -120,8 +120,9 @@ function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
   const failed = queries.some(q => q.error)
   const items = [...topics, ...outgoing, ...incoming]
   const view = order || ready ? orderBranches(items, attention, order) : undefined
-  if (view && (order || attention) && view.order !== order) setOrder(view.order)
-  const toggle = view?.toggle
+  // A missing page during reconnect or retry is not evidence of a deleted relation.
+  if (complete && view && (order || attention) && view.order !== order) setOrder(view.order)
+  const toggle = complete && view?.toggle
   const hidden = view?.order.hidden.size ?? 0
   const returned = topics.filter(b => 'conclusion' in b.relation && b.relation.conclusion).length
   const requests = outgoing.length + incoming.length

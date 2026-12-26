@@ -1,11 +1,34 @@
 import { useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { createStore } from 'zustand/vanilla'
 import { ConversationAttentionContext, type ConversationAttention } from '@helmx/plugin-client'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { useAuthenticated, usePluginCatalogReady, useSseConnected } from '../lib/store-context.js'
 import { conversationRootFilter } from './conversation-groups.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from './use-conversation-activity.js'
 
 type Snapshot = ReadonlyMap<number, ConversationAttention> | undefined
+
+type Targets = ConversationAttention['targets']
+const empty: Targets = []
+
+function sameTargets(a: Targets, b: Targets) {
+  return a.length === b.length && a.every((target, index) => {
+    const other = b[index]!
+    return target.reason === other.reason && target.since === other.since && target.askId === other.askId && target.conversationId === other.conversationId
+  })
+}
+
+// A child can spawn new descendants long after its parent's turn ended.
+function branchStart(rootId: number, members: readonly ConversationSummary[], source: ConversationSummary) {
+  let node: ConversationSummary | undefined = source
+  for (let depth = 0; node && depth < MAX_ANCESTRY_DEPTH; depth++) {
+    if (node.parentConversationId === rootId) return node.createdAt
+    if (node.parentConversationId === undefined) break
+    node = conversationIndex(members).get(node.parentConversationId)
+  }
+}
 
 function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed, pending, ready }: ConversationActivity, previous: Snapshot): Snapshot {
   if (!ready || !scope?.conversation || scope.id !== scope.rootId || directoryIssue) return
@@ -15,23 +38,22 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
   for (const tree of trees) {
     if (include && !include(tree.root) || !scope.project && tree.root.hasGroupMembership) continue
     const { id } = tree.root
-    const first = pending(tree)[0]
-    const target = first && {
-      reason: first.kind, conversationId: first.source.id, askId: first.ask?.id,
-      since: first.source.id === id ? first.ask?.createdAt ?? first.source.pendingAskSince ?? first.at : first.source.createdAt,
-    }
+    const items = pending(tree)
+    const targets = items.length ? items.flatMap(({ kind, source, ask, at }) => {
+      const since = source.id === id ? ask?.createdAt ?? source.pendingAskSince ?? at : branchStart(id, tree.members, source)
+      return since === undefined ? [] : { reason: kind, conversationId: source.id, askId: ask?.id, since }
+    }) : empty
     const old = previous?.get(id)
     const following = tracking.get(id) === 'open'
     const hasUnread = tree.members.some(c => c.status === 'done' && c.unread && !viewed.has(c.id))
-    const hasWaiting = tree.hasWaiting || first?.kind === 'question' || first?.kind === 'blocked'
+    const hasWaiting = tree.hasWaiting || items[0]?.kind === 'question' || items[0]?.kind === 'blocked'
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
-      && old.hasUnread === hasUnread && old.following === following && old.target?.reason === target?.reason
-      && old.target?.since === target?.since && old.target?.askId === target?.askId && old.target?.conversationId === target?.conversationId) {
+      && old.hasUnread === hasUnread && old.following === following && sameTargets(old.targets, targets)) {
       next.set(id, old)
       continue
     }
     changed = true
-    next.set(id, { following, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError, target })
+    next.set(id, { following, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError, targets })
   }
   if (!next.has(scope.rootId)) return
   return !changed && next.size === previous?.size ? previous : next

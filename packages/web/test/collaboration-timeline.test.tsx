@@ -559,6 +559,10 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
   h.port.subscribeConversationDetail = h.port.subscribeConversationLive = () => assert.fail('No content subscriptions')
   const child = makeConversation(4, { parentConversationId: 2, createdAt: 7, ownedBy: 'helmx' })
   const ask = makeAsk({ id: 'question', conversationId: 4, kind: 'question', createdAt: 9, inputSchema: {}, title: 'Which branch?' })
+  const previous = makeConversation(5, { parentConversationId: 2, createdAt: 1, ownedBy: 'helmx' })
+  const grandchild = makeConversation(6, { parentConversationId: 5, createdAt: 15, ownedBy: 'helmx' })
+  const lateAsk = makeAsk({ id: 'late', conversationId: 6, createdAt: 20, title: 'Old branch approval' })
+  const previousAsk = makeAsk({ id: 'previous', conversationId: 5, createdAt: 18, title: 'Old task approval' })
   const approval = makeAsk({ id: 'approval', conversationId: 4, createdAt: 12, title: 'Start the deploy?' })
   const jumps: unknown[] = []
   h.port.openTarget = (address, opts) => jumps.push([address, opts?.split, opts?.askId])
@@ -566,18 +570,19 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
     pluginDocs: { 'test:groups/directory': directory },
     uiContributions: [{ pluginId: scope.pluginId, surface: 'sidebar.item', spec: { id: 'groups', label: 'Groups', target: 'screen:test:groups/groups',
       conversationGroups: { doc: 'directory', label: 'Group', groupParam: 'id' } } }],
-    conversations: [makeConversation(1), worker, makeConversation(3), child], pendingAsks: [ask, approval],
+    conversations: [makeConversation(1), worker, makeConversation(3), child, previous, grandchild], pendingAsks: [ask, approval, previousAsk, lateAsk],
   }))
   let renders = 0
   function Probe() {
     const facts = useConversationAttention(2)
     renders++
-    return <output>{facts?.target?.askId}</output>
+    return <output>{facts?.targets[0]?.askId}</output>
   }
   await h.withMount(<ConversationAttentionHost conversationId={1}>
     <Probe /><Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} />
   </ConversationAttentionHost>, async ({ container }) => {
     assert.match(container.textContent!, /待审批.*Start the deploy/)
+    assert.doesNotMatch(container.textContent!, /Old task approval|Old branch approval/)
     assert.doesNotMatch(container.textContent!, /Which branch/)
     await act(async () => h.store.setSseConnected(false))
     assert.doesNotMatch(container.textContent!, /Start the deploy|前往审批/)
@@ -592,7 +597,7 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
     await actClick(buttonByText(container, '前往审批'))
     await actClick(buttonByText(container, '打开会话 #2'))
     assert.deepEqual(jumps, [['conversation:4', true, 'approval'], ['conversation:2', true, undefined]])
-    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [ask] })))
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [ask, previousAsk, lateAsk] })))
     assert.match(container.textContent!, /执行会话待答.*Which branch/)
     await actClick(buttonByText(container, '前往回答'))
     assert.deepEqual(jumps.at(-1), ['conversation:4', true, 'question'])
