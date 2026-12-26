@@ -92,13 +92,11 @@ function AssistantTurnContent({
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
-  const backgroundCalls = useMemo(() => turn.segments.flatMap((seg) =>
-    seg.kind === 'tool' && seg.tool.callId && backgroundRunId(seg.tool) ? [seg.tool.callId] : []), [turn.segments])
   const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
-  const backgroundCount = isCurrentTurn && !inherited ? backgroundCalls.filter((id) => activeToolCallIds?.has(id)).length : 0
-  const waitingForReport = backgroundCount > 0
-  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport, activeFailureKey: activeFailure?.key }), [turn, isBlocked, waitingForReport, activeFailure?.key])
-  const { processBlocks: records, visibleBlocks } = presentation
+  const backgroundActive = isCurrentTurn && !inherited && conversation.status !== 'working' && conversation.status !== 'error' &&
+    !!activeToolCallIds?.size && turn.segments.some(seg => seg.kind === 'tool' && seg.tool.callId && activeToolCallIds.has(seg.tool.callId) && backgroundRunId(seg.tool))
+  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, backgroundActive, activeFailureKey: activeFailure?.key }), [turn, isBlocked, backgroundActive, activeFailure?.key])
+  const { processBlocks: records, visibleBlocks, processState } = presentation
   // A running tool can move from the process into the reply while its dialog is open.
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
@@ -152,8 +150,7 @@ function AssistantTurnContent({
   const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
-  const processRunning = turn.live || waitingForReport || isBlocked
-  const liveGroup = processRunning ? records.findLast(block => block.kind === 'step-group') : undefined
+  const liveGroup = turn.live ? records.findLast(block => block.kind === 'step-group') : undefined
   const processElapsed = turn.live ? formatStopwatchMs(liveTiming?.currentRunMs) : durationText
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
@@ -202,8 +199,7 @@ function AssistantTurnContent({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        <TurnProcess records={records} running={processRunning} interrupted={!!turn.endedWithFailure && !visibleBlocks.some(block => block.kind === 'failure')}
-          backgroundCount={backgroundCount} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
+        <TurnProcess records={records} state={processState} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
           {open => records.map(block => renderBlock(block, open))}
         </TurnProcess>
         {visibleBlocks.map(block => renderBlock(block, false, block.key))}

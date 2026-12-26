@@ -121,9 +121,9 @@ test('执行过程总开关可以收起和重新展开', async () => {
     await withMountedRoot(renderTimelineTree(working, entries.slice(0, 3), { locale: 'zh-CN' }), async ({ host, rerender }) => {
       const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
       const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
-      const preview = () => Array.from(toggle.querySelectorAll('.helmx-timeline-row-preview > span'), el => el.textContent)
+      const preview = () => Array.from(toggle.querySelectorAll('.conv-activity-text'), el => el.textContent)
       assert.ok(body.hidden)
-      assert.deepEqual(preview(), ['我先检查项目。', '最近调用 · bash'])
+      assert.deepEqual(preview(), ['我先检查项目。', 'pwd'])
       if (inspect) await actClick(toggle)
       await rerender(renderTimelineTree(working, entries, { locale: 'zh-CN' }))
       const answer = host.querySelector('[data-answer-block="text:1"]')
@@ -137,7 +137,7 @@ test('执行过程总开关可以收起和重新展开', async () => {
         assert.ok(body.querySelector('.trace-group-steps button'))
         await actClick(toggle)
       }
-      assert.deepEqual(preview(), ['我先检查项目。', '最近调用 · bash'])
+      assert.deepEqual(preview(), ['我先检查项目。', 'pwd'])
       assert.ok(body.hidden)
     })
   }

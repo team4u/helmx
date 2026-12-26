@@ -472,6 +472,38 @@ test('第三方插件的任务组按生成顺序常显，插话后大纲可定�
   } finally { resetPluginClientCache() }
 })
 
+test('后台会话独立运行时，正文只滚动本会话命令，主会话停下后才进入等待', async () => {
+  const plugin = makePlugin({ id: 'ext:reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  seedPluginClientModule(plugin.id, 'index.tsx', {
+    Job({ callId }: { callId: string }) { useToolActivity(callId, true); return e('span', null, callId) },
+  })
+  const entries = jobs.slice(0, 5)
+  const child = makeConv({ id: 2, parentConversationId: 1, parentToolCallId: 'a', status: 'working' })
+  const conversation = makeConv({ status: 'working' })
+  const live = (command: string, result = ''): ConversationLive => ({ ...makeLive([]), tools: [
+    { callId: 'cmd', toolName: 'bash', input: { command }, status: 'running', result },
+  ] })
+  try {
+    await withTimeline({ conversation, entries, live: live('git status'), storeOpts: {
+      conversations: [conversation, child], plugins: [plugin], uiContributions: reportViews,
+      conversationLives: { 2: { ...live('child-private-command'), conversationId: 2 } },
+    } }, async ({ host, renderConv }) => {
+      const head = mustQuery<HTMLElement>(host, '[data-process-toggle="shell"]')
+      assert.match(head.textContent ?? '', /Running process/)
+      assert.match(head.textContent ?? '', /git status/)
+      assert.doesNotMatch(head.textContent ?? '', /Waiting for reports|child-private-command/)
+      await renderConv(conversation, live('pnpm verify', 'Collecting\nTests 87 passed'))
+      assert.match(head.textContent ?? '', /pnpm verify/)
+      assert.match(head.textContent ?? '', /Tests 87 passed/)
+      await renderConv(conversation, live('pnpm verify', 'Tests 87 passed\nTests 160 passed'))
+      assert.equal(head.querySelector('.conv-activity-item:last-child .conv-activity-text')?.textContent, 'Tests 160 passed')
+      assert.doesNotMatch(head.textContent ?? '', /Collecting|child-private-command/)
+      await renderConv({ ...conversation, status: 'idle' }, null)
+      assert.match(head.textContent ?? '', /Waiting for reports/)
+    })
+  } finally { resetPluginClientCache() }
+})
+
 test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
   const conversation = makeConv({ status: 'idle' })
   const plugin = makePlugin({ id: 'ext:reports', name: 'Reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
-import { processPreview } from '../src/conversation/turn-process.js'
+import { activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
@@ -100,6 +100,11 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.equal(recoveredView.answerState, 'complete')
   assert.equal(presentAssistantTurn({ ...recovered, live: true }).answerState, 'provisional')
 
+  const live = presentAssistantTurn({ ...mixed, live: true }, { backgroundActive: true })
+  assert.equal(live.processState, 'running')
+  assert.equal(live.copyText, '完成结果')
+  assert.equal(presentAssistantTurn(mixed, { backgroundActive: true, blocked: true }).processState, 'blocked')
+  assert.equal(presentAssistantTurn(mixed, { backgroundActive: true }).processState, 'waiting')
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).visibleBlocks, [])
   assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).visibleBlocks, [])
@@ -116,22 +121,39 @@ const card = (key: string, view = chart, overrides: Partial<ToolTrace> = {}): As
 })
 const reply: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [] }
 
-test('精简执行过程只读公开进度、阶段说明与调用事实，更新或清除后保留最多两行', () => {
+test('动态窗口按调用键滚动，步骤标题、并发和命令输出不能遮住当前命令', () => {
   const plugin = { pluginId: 'example', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'why', text: 'private reasoning' } },
-    { kind: 'tool', tool: trace({ toolName: 'cmd', input: { command: 'secret command' }, resultText: 'internal output' }) },
-    { kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
+    { kind: 'tool', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
   ]
-  const preview = () => processPreview([
+  const segments: AssistantSegment[] = [
     { kind: 'text', key: 'progress', text: '## 最近进度\n其余内容', interim: true },
-    { kind: 'step-group', key: 'work', steps, stepCount: steps.length },
-  ], 0, createWebTranslator('zh-CN'))
-  assert.deepEqual(preview(), ['最近进度', '核对结果'])
+    { kind: 'step-group', key: 'work', steps, stepCount: 2 },
+  ]
+  const preview = () => recentConversationActivity(segments, 4)
+  assert.equal(preview().phase, '核对结果')
+  assert.deepEqual(preview().rows, [{ kind: 'note', key: 'progress', text: '最近进度' }])
+  const run = (key: string, command: string, status: ToolTrace['status']) => {
+    const tool = trace({ key, toolName: 'shell', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
+    steps.push({ kind: 'tool', tool })
+    return tool
+  }
+  run('1', 'git status', 'done'); run('2', 'git diff', 'done'); run('3', 'pnpm lint', 'done')
+  const current = run('4', 'pnpm verify', 'running')
+  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && activityTarget(row.tool, true)), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
+  assert.equal(preview().count, 4)
+  current.resultText = 'initial\r20%\r40%\n\u001b[32mTests 125 passed\u001b[0m\n'
+  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['3', '4', '40%', 'Tests 125 passed'])
+  const parallel = run('5', 'pnpm build', 'running')
+  run('6', 'git status', 'done')
+  const live = selectConversationActivity({ ...reply, segments, live: true }, undefined, 3)
+  assert.ok(live.current.kind === 'tool' && live.current.tool === parallel)
+  assert.deepEqual(live.rows.map(row => row.kind === 'tool' ? row.key : row.text), ['4', 'Tests 125 passed', '5'])
   steps.push({ kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
-  assert.deepEqual(preview(), ['最近进度', '最近调用 · cmd'])
-  steps.push({ kind: 'tool', tool: trace({ toolName: 'next', status: 'running', input: { code: '<svg/>' } }) })
-  assert.deepEqual(preview(), ['最近进度', '正在调用 · next'])
+  assert.equal(preview().phase, '')
+  assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
+  assert.equal(activityTarget(trace({ input: { command: 'curl -H "Authorization: Bearer private"' } }), true), '[REDACTED]')
 })
 
 test('图文按生成顺序混排，后续操作稳定置尾，复制取最后一段正文', () => {
@@ -197,7 +219,7 @@ test('未成功卡片留在过程，等待和中止不把文字当作最终回�
   }
   const turn: AssistantTurn = { ...reply, segments: [card('one'), { kind: 'text', key: 'progress', text: '等待' }] }
   for (const result of [
-    presentAssistantTurn(turn, { blocked: true }), presentAssistantTurn(turn, { waitingForReport: true }),
+    presentAssistantTurn(turn, { blocked: true }), presentAssistantTurn(turn, { backgroundActive: true }),
     presentAssistantTurn({ ...turn, followedByReport: true }), presentAssistantTurn({ ...turn, endedWithFailure: true }),
   ]) {
     assert.deepEqual(result.visibleBlocks.map(b => b.key), ['one'])
