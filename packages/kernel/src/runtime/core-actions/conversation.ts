@@ -1,8 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
-import { pickDefined } from '../../shared/json.js'
+import { omitUndefined, CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
 import {
   normalizeConversationCompactBody,
   normalizeConversationForkBody,
@@ -107,7 +106,7 @@ export function createConversationCommands(
   return {
     'conversations.search': (input) => {
       const { q, ...rest } = input
-      const options = pickDefined(rest)
+      const options = omitUndefined(rest)
       return conversations.search(q, Object.keys(options).length > 0 ? options : undefined)
     },
 
@@ -116,7 +115,7 @@ export function createConversationCommands(
     'conversations.get': (input) => {
       const { conversationId, view = 'compact', ...page } = input
       if (view === 'summary') return conversations.getConversation(conversationId)
-      return conversations.getConversationDetail(conversationId, { ...pickDefined(page), view })
+      return conversations.getConversationDetail(conversationId, { ...omitUndefined(page), view })
     },
 
     'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId, input.entryId),

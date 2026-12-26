@@ -4,6 +4,7 @@
  */
 import type { Static, TSchema } from 'typebox'
 import {
+  omitUndefined,
   assertJsonSafe,
   compileValidator,
   formatValidationIssues,
@@ -18,7 +19,6 @@ import {
   type Profile,
   type ValidationIssue,
 } from '@helmx/protocol'
-import { pickDefined } from './json.js'
 
 export class ValidationError extends HelmxError {
   constructor(message: string, details?: unknown) {
@@ -86,7 +86,7 @@ function extractConversationCommon(
   if (parsed.cwd !== undefined && !isAbsoluteTargetPath(parsed.cwd)) {
     throw new ValidationError('cwd must be an absolute path (POSIX /..., Windows drive C:\\..., or UNC \\\\server\\share)')
   }
-  return pickDefined({
+  return omitUndefined({
     title: parsed.title,
     profileId: parsed.profileId,
     tags: parsed.tags ? [...parsed.tags] : undefined,
@@ -98,7 +98,7 @@ function extractConversationCommon(
 export function normalizeConversationInit(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationInit>,
 ): ConversationInit {
-  return pickDefined({
+  return omitUndefined({
     ...extractConversationCommon(parsed),
     parentConversationId: parsed.parentConversationId,
     ownedBy: parsed.ownedBy,
@@ -109,7 +109,7 @@ export function normalizeConversationInit(
 export function normalizeConversationPatch(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationPatch {
-  const patch: ConversationPatch = pickDefined({
+  const patch: ConversationPatch = omitUndefined({
     ...extractConversationCommon(parsed),
     model: parsed.model,
     thinkingLevel: parsed.thinkingLevel,
@@ -128,13 +128,13 @@ export function normalizeConversationRuntimeModelBody(
 ): ConversationRuntimeModelTarget {
   return parsed.model === null
     ? null
-    : pickDefined({ model: parsed.model, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
+    : omitUndefined({ model: parsed.model, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
 }
 
 export function normalizeSkillSaveBody(
   parsed: Static<typeof REQUEST_SCHEMAS.skillSave>,
 ): { skillMd: string; references?: Record<string, string> } {
-  return pickDefined({
+  return omitUndefined({
     skillMd: parsed.skillMd,
     references: parsed.references !== undefined ? { ...(parsed.references as Record<string, string>) } : undefined,
   })
@@ -158,7 +158,7 @@ export function normalizeInputBody(parsed: Static<typeof REQUEST_SCHEMAS.convers
     seenRefs.add(key)
     return true
   })
-  return pickDefined({
+  return omitUndefined({
     ...parsed,
     meta,
     attachments: parsed.attachments?.length ? [...new Set(parsed.attachments)] : undefined,
@@ -172,7 +172,7 @@ function normalizeOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
 ): { [P in K]?: string } {
   const text = parsed[key]
   if (text !== undefined) requireUtf16LengthAtMost(key, text, 512 * 1024)
-  return pickDefined({ [key]: text }) as { [P in K]?: string }
+  return omitUndefined({ [key]: text }) as { [P in K]?: string }
 }
 
 export const normalizeConversationResetBody = (parsed: Static<typeof REQUEST_SCHEMAS.conversationReset>) =>
@@ -183,7 +183,7 @@ export const normalizeConversationCompactBody = (parsed: Static<typeof REQUEST_S
 
 export function normalizeConversationForkBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationFork>) {
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
-  return pickDefined({ entryId: parsed.entryId, title: parsed.title, ownedBy: parsed.ownedBy })
+  return omitUndefined({ entryId: parsed.entryId, title: parsed.title, ownedBy: parsed.ownedBy })
 }
 
 const throwValidationError = (message: string): never => {
@@ -202,7 +202,7 @@ export function normalizeProfileBody(
   }
   if (parsed.tags?.some((t) => t.length > 64)) throw new ValidationError('each tags item must be 1-64 characters')
 
-  return pickDefined({
+  return omitUndefined({
     id: parsed.id,
     name: parsed.name,
     model: parsed.model !== undefined && parsed.model !== '' ? parsed.model : undefined,
@@ -221,7 +221,7 @@ export function normalizeProfileBody(
 export function parseActionInvokeBody(body: Record<string, unknown>): { input: unknown; conversationId?: number } {
   assertBodySchema(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
   const parsed = body as Static<typeof REQUEST_SCHEMAS.actionInvoke>
-  return pickDefined({ input: parsed.input, conversationId: parsed.conversationId })
+  return omitUndefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 
 /**

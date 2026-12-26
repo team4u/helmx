@@ -3,6 +3,7 @@
  * so `stopObserving` reclaims all state in a single `Map.delete`.
  */
 import {
+  omitUndefined,
   pickDefinedFields,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
@@ -107,9 +108,7 @@ export function normalizeInputChannel(raw: unknown): ConversationInputChannel | 
   const senderName = optChannelField(raw['senderName'])
   return {
     pluginId,
-    ...(externalMessageId !== undefined ? { externalMessageId } : {}),
-    ...(externalThreadId !== undefined ? { externalThreadId } : {}),
-    ...(senderName !== undefined ? { senderName } : {}),
+    ...omitUndefined({ externalMessageId, externalThreadId, senderName }),
   }
 }
 

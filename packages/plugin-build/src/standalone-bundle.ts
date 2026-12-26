@@ -7,6 +7,7 @@ import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  omitUndefined,
   pickDefinedFields,
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
@@ -159,9 +160,7 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     entryReal,
     manifest,
     pluginId,
-    ...(name !== undefined ? { name } : {}),
-    ...(description !== undefined ? { description } : {}),
-    ...(version !== undefined ? { version } : {}),
+    ...omitUndefined({ name, description, version }),
     dependencies: readManifestDependencies(manifest),
     clientDependencies: readManifestClientDependencies(manifest),
     ...(manifestClientRoot !== undefined ? { manifestClientRoot } : {}),

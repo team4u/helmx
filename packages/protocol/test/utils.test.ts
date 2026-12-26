@@ -27,6 +27,11 @@ test('protocol utils: browser/root parity, errorMessageOf, and object type guard
   )
   assert.deepEqual(projected, { count: 0, flag: false, value: null, ['__proto__']: 'data' })
 
+  const nested = { a: undefined }
+  const fields = browserEntry.omitUndefined({ ...projected, missing: undefined, nested })
+  assert.deepEqual(fields, { ...projected, nested })
+  assert.ok(fields.nested === nested && Object.getPrototypeOf(fields) === Object.prototype)
+
   const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 'x' })
   const throwingToString = { toString(): string { throw new Error('toString failed') } }
   for (const [val, expected] of [

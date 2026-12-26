@@ -2,6 +2,7 @@
  * Pure contracts, constants, JSON schemas, and validation helpers for `builtin:acp`.
  */
 import {
+  omitUndefined,
   DEFAULT_NODE_ID,
   HelmxError,
   SCHEMA_PRIMITIVES,
@@ -448,9 +449,7 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
       idleTimeoutSec: clampInt(rec['idleTimeoutSec'], ACP_MIN_IDLE_TIMEOUT_SEC, ACP_MAX_IDLE_TIMEOUT_SEC, ACP_DEFAULT_IDLE_TIMEOUT_SEC),
       maxConcurrentSessions: clampInt(rec['maxConcurrentSessions'], ACP_MIN_MAX_CONCURRENT_SESSIONS, ACP_MAX_MAX_CONCURRENT_SESSIONS, ACP_DEFAULT_MAX_CONCURRENT_SESSIONS),
       selectedModels,
-      ...(defaultModelId !== undefined ? { defaultModelId } : {}),
-      ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
-      ...(lastProbe !== undefined ? { lastProbe } : {}),
+      ...omitUndefined({ defaultModelId, defaultThinkingLevel, lastProbe }),
     })
   }
   agents.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

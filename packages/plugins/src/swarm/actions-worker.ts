@@ -1,6 +1,7 @@
 import { assertBoardBodySize, postAdmissionBytes } from './admission.js'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
+  omitUndefined,
   HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
   type ConversationSummary, type HelmxPluginContext, type ModelCatalog,
 } from '@helmx/protocol'
@@ -62,9 +63,7 @@ async function resolveEffectiveWorkerModel(
   const defaultCwd = tierDefaultCwd ?? (catalogEntry?.defaultCwd?.trim() || undefined)
   return {
     canonicalModel,
-    ...(tierThinkingLevel !== undefined ? { tierThinkingLevel } : {}),
-    ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
-    ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+    ...omitUndefined({ tierThinkingLevel, defaultNodeId, defaultCwd }),
   }
 }
 

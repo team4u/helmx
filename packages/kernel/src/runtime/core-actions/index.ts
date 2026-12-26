@@ -3,6 +3,7 @@
  * and `@helmx/hub-http` JSON routes.
  */
 import {
+  omitUndefined,
   ASK_CORE_OPERATIONS,
   CONVERSATION_CORE_OPERATIONS,
   type CORE_OPERATIONS,
@@ -25,7 +26,7 @@ import {
 } from '@helmx/protocol'
 import type { ProfileCatalogPort, ProfileMutationHooks, TemplateStorePort } from '../../platform-ports.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
-import { pickDefined, stripUndefinedProperties } from '../../shared/json.js'
+import { stripUndefinedProperties } from '../../shared/json.js'
 import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
 import type { ConversationService } from '../conversation-service.js'
@@ -74,7 +75,7 @@ export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
 }
 
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
-  return pickDefined({
+  return omitUndefined({
     conversationId: context.conversationId,
     agentOrigin: context.conversationId !== undefined || context.authKind === 'process' || context.callerPluginId !== undefined,
     forkDefaultsToHuman: false,
@@ -92,7 +93,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
   for (const spec of operations) {
     if (spec.action === false) continue
     const actionSpec = spec.action
-    const metadata = pickDefined({
+    const metadata = omitUndefined({
       id: spec.id,
       description: spec.description,
       exposeToPrompt: actionSpec.exposeToPrompt ?? false,
@@ -100,7 +101,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       readOnly: actionSpec.readOnly,
       scope: actionSpec.scope,
       visibility: actionSpec.visibility,
-      cli: pickDefined({
+      cli: omitUndefined({
         command: [...spec.cli.command],
         jsonFileFields: spec.cli.jsonFileFields !== undefined ? [...spec.cli.jsonFileFields] : undefined,
       }),

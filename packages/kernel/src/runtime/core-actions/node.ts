@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
+  omitUndefined,
   HelmxError,
   NODE_CORE_OPERATIONS,
   isAbsoluteTargetPath,
@@ -13,7 +14,6 @@ import {
   targetPathShape,
   type NodeForwardSession,
 } from '@helmx/protocol'
-import { pickDefined } from '../../shared/json.js'
 import type { ProfileReader } from '../../platform-ports.js'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { ConversationService } from '../conversation-service.js'
@@ -178,7 +178,7 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
       }
       return nodes.listNodeDirectories(
         nodeId,
-        pickDefined({ path, includeFiles: input.includeFiles === true ? true : undefined, signal: caller.signal }),
+        omitUndefined({ path, includeFiles: input.includeFiles === true ? true : undefined, signal: caller.signal }),
       )
     },
     'nodes.upgrade_check': (input, caller) => {
@@ -198,7 +198,7 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
     'nodes.upgrade': (input) =>
       nodes.upgradeNode(
         input.id,
-        pickDefined({
+        omitUndefined({
           targetVersion: input.targetVersion !== undefined ? requireStrictSemverField(input.targetVersion) : undefined,
           registryUrl: input.registryUrl !== undefined ? requireHttpUrl(input.registryUrl, 'registryUrl') : undefined,
           force: input.force,

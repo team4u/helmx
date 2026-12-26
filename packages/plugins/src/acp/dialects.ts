@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { DEFAULT_NODE_ID, isJsonObject } from '@helmx/protocol'
+import { omitUndefined, DEFAULT_NODE_ID, isJsonObject } from '@helmx/protocol'
 import {
   ACP_CLIENT_NAME,
   ACP_CLIENT_VERSION,
@@ -255,9 +255,7 @@ export function settleAcpUsage(raw: unknown): AcpUsage | undefined {
   return {
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+    ...omitUndefined({ cacheReadTokens, cacheWriteTokens, thoughtTokens }),
     totalTokens: (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + (outputTokens ?? 0),
   }
 }

@@ -5,7 +5,7 @@ import {
   type ScreenBeforeTabCloseHandler, type ScreenHostState, type ScreenTabMetaUpdate,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
-import { resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
+import { omitUndefined, resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useLocationTargets, useStoreActions } from '../lib/store-context.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
@@ -130,9 +130,7 @@ export function ScreenHost({
       hosted: true, active: isVisible, multiDocHosted: isMultiDocHosted,
       headerTitleSlot, headerTitle: resolvedTitle, onHeaderTitleClaimChange: handleHeaderTitleClaimChange,
       headerActionsSlot, toolbarSlot, sidebarSlot, onTabMetaChange: handleTabMetaChange,
-      ...(setBeforeTabClose !== undefined ? { setBeforeTabClose } : {}),
-      ...(onPinTab !== undefined ? { onPinTab } : {}),
-      ...(onCloseTab !== undefined ? { onCloseTab } : {}),
+      ...omitUndefined({ setBeforeTabClose, onPinTab, onCloseTab }),
       ...(canHostSidebar ? { sidebarPluginId: pluginId, sidebarOverlayLayer, onSidebarClaimChange: handleSidebarClaimChange, closeMobileSidebar } : {}),
     }),
     [

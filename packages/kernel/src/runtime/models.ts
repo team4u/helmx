@@ -22,6 +22,7 @@ import {
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
+  omitUndefined,
   HelmxError,
   isModelQuotaExhausted,
   type ModelCatalog,
@@ -216,9 +217,7 @@ export async function listModelCatalog(
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(disabled?.includes(model.id) ? { disabled: true } : {}),
         ...(executionMode === 'agent_turn' ? { executionMode } : {}),
-        ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
-        ...(defaultCwd !== undefined ? { defaultCwd } : {}),
-        ...(turnTrace !== undefined ? { turnTrace } : {}),
+        ...omitUndefined({ defaultNodeId, defaultCwd, turnTrace }),
       })
       let levels = thinkingLevelsCache.get(model)
       if (!levels) thinkingLevelsCache.set(model, (levels = [...getSupportedThinkingLevels(model)]))

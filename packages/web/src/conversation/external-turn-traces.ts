@@ -1,5 +1,6 @@
 /** Pure external turn trace discovery and defensive document parsers (zero React/DOM deps). */
 import {
+  omitUndefined,
   MODEL_TIER_PREFIX,
   type ConversationEntry,
   type ExternalTurnSteeredInput,
@@ -42,13 +43,7 @@ export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | 
     toolName,
     status,
     ...(raw['input'] !== undefined ? { input: raw['input'] } : {}),
-    ...(resultText !== undefined ? { resultText } : {}),
-    ...(isError !== undefined ? { isError } : {}),
-    ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(endedAt !== undefined ? { endedAt } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(afterContentIndex !== undefined ? { afterContentIndex } : {}),
-    ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+    ...omitUndefined({ resultText, isError, startedAt, endedAt, durationMs, afterContentIndex, presentationMeta }),
   }
 }
 
@@ -66,9 +61,7 @@ export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
   return {
     turnId,
     toolSteps,
-    ...(taskId !== undefined ? { taskId } : {}),
-    ...(attempt !== undefined ? { attempt } : {}),
-    ...(assistantTimestamp !== undefined ? { assistantTimestamp } : {}),
+    ...omitUndefined({ taskId, attempt, assistantTimestamp }),
     ...(parsedSteers.length > 0 ? { steeredInputs: parsedSteers } : {}),
   }
 }

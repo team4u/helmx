@@ -8,6 +8,7 @@ import { lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  omitUndefined,
   DEFAULT_PROFILE_ID, GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError,
   SKILL_KIT_EXPORT_MAX_BYTES, SKILL_KIT_FORBIDDEN_PROFILE_FIELDS, SKILL_KIT_MANIFEST_PATH,
   SKILL_KIT_PLUGIN_MODES, SKILL_KIT_SCHEMA_VERSION,
@@ -68,11 +69,6 @@ const kitErr = (code: string, message: string, status: number, details?: Record<
 function corruptState(detail: string): never {
   throw kitErr('config_corrupt', `kits-state.json is corrupt: ${detail}`, 500)
 }
-function compact<T extends Record<string, unknown>>(obj: T): T {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
-  return out as T
-}
 class KitFileNotFoundError extends Error {
   constructor(path: string) {
     super(`file not found: ${path}`)
@@ -109,11 +105,11 @@ export const computeKitDigest = (value: unknown): string =>
 
 function extractModelPreset({ model, thinkingLevel, modelScope }: PortableTemplateModelPreset, includeScope: boolean) {
   if (!model && !thinkingLevel) return undefined
-  return compact({ model: model || undefined, thinkingLevel: thinkingLevel || undefined, modelScope: includeScope ? modelScope : undefined })
+  return omitUndefined({ model: model || undefined, thinkingLevel: thinkingLevel || undefined, modelScope: includeScope ? modelScope : undefined })
 }
 
 // Export and baseline comparison must agree on every field except model portability.
-const starterFields = (starter: ProfileStarterPrompt) => compact({
+const starterFields = (starter: ProfileStarterPrompt) => omitUndefined({
   label: starter.label.trim(),
   prompt: normalizeKitText(starter.prompt),
   // pinToEmpty defaults to true; omit explicit true so UI save round-trips keep identical digests.
@@ -121,7 +117,7 @@ const starterFields = (starter: ProfileStarterPrompt) => compact({
   autoSend: starter.autoSend === true ? true : undefined,
 })
 
-const profileFields = (profile: Profile) => compact({
+const profileFields = (profile: Profile) => omitUndefined({
   name: profile.name?.trim() ? profile.name : undefined,
   tags: profile.tags?.length ? [...profile.tags] : undefined,
   // Preserve `skills` tri-state strictly: `undefined` (all enabled) !== `[]` (all disabled).
@@ -129,7 +125,7 @@ const profileFields = (profile: Profile) => compact({
 })
 
 const toPortableProfileSnapshot = (profile: Profile, system: string): PortableProfileSnapshot =>
-  compact({
+  omitUndefined({
     id: profile.id, system: normalizeKitText(system), ...profileFields(profile),
     starters: profile.starters?.length ? profile.starters.map(starter => ({
       ...starterFields(starter), ...extractModelPreset(starter, true),
@@ -138,7 +134,7 @@ const toPortableProfileSnapshot = (profile: Profile, system: string): PortablePr
   })
 
 const toPortableTemplateSnapshot = (template: PromptTemplate): PortableTemplateSnapshot =>
-  compact({
+  omitUndefined({
     id: template.id,
     label: template.label.trim(),
     prompt: normalizeKitText(template.prompt),
@@ -352,7 +348,7 @@ function parseSyncedSnapshotMap<TRecord extends { baseDigest: string; base: { id
   const out: Record<string, TRecord> = {}
   for (const [assetId, rec] of Object.entries(rawMap)) {
     if (rec.base.id !== assetId) corruptState(`kits['${skillId}'].${section}['${assetId}'].base has invalid snapshot shape`)
-    out[assetId] = compact({ baseDigest: rec.baseDigest, base: rec.base, baseModelPreset: rec.baseModelPreset }) as TRecord
+    out[assetId] = omitUndefined({ baseDigest: rec.baseDigest, base: rec.base, baseModelPreset: rec.baseModelPreset }) as TRecord
   }
   return out
 }
@@ -366,7 +362,7 @@ function parseKitsStateFile(raw: unknown): KitsStateFile {
     if (!Number.isFinite(rawKit.syncedAt)) corruptState(`kits['${skillId}'].syncedAt must be a finite number`)
     const plugins: Record<string, SyncedKitPluginRecord> = {}
     for (const [pluginId, rec] of Object.entries(rawKit.plugins)) {
-      plugins[pluginId] = compact({ approvedSourceKey: rec.approvedSourceKey, embeddedDigest: rec.embeddedDigest })
+      plugins[pluginId] = omitUndefined({ approvedSourceKey: rec.approvedSourceKey, embeddedDigest: rec.embeddedDigest })
     }
     kits[skillId] = {
       skillId,
@@ -439,8 +435,8 @@ function buildLoadedPortableAsset<S extends PortableProfileSnapshot | PortableTe
   // Concrete provider/model refs are host-specific (L2); downgrade to read-only hint instead of auto-syncing.
   const modelHint = initialHint ?? (tier === undefined ? model || undefined : undefined)
   const baseModelPreset = extractModelPreset({ ...source, model: tier === undefined ? undefined : model }, kind === 'template')
-  const record = compact({ baseDigest: computeKitDigest(base), base, baseModelPreset })
-  return compact({ id, record, modelHint })
+  const record = omitUndefined({ baseDigest: computeKitDigest(base), base, baseModelPreset })
+  return omitUndefined({ id, record, modelHint })
 }
 
 function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifest {
@@ -482,7 +478,7 @@ function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifes
     })
   }
 
-  return compact({
+  return omitUndefined({
     schemaVersion: SKILL_KIT_SCHEMA_VERSION,
     version,
     plugins,
@@ -560,7 +556,7 @@ function reconcilePortableAsset<T extends Baseline>(
   const upstream: T['base'] = record.base
   const upstreamModelPreset = record.baseModelPreset
   const base: T['base'] | undefined = baseRec?.base
-  if (ownerSkillId !== undefined) return compact({
+  if (ownerSkillId !== undefined) return omitUndefined({
     id, status: 'owned_by_other_kit' as const, ownerSkillId, upstream, upstreamModelPreset, modelHint, missingTier,
   })
 
@@ -576,7 +572,7 @@ function reconcilePortableAsset<T extends Baseline>(
     else status = upstreamChanged || (syncable && !presetsEqual(upstreamModelPreset, baseModelPreset)) ? 'clean_update' : 'up_to_date'
   }
   const showLocal = status === 'conflict' || status === 'unmanaged_collision' || status === 'local_ahead'
-  return compact({
+  return omitUndefined({
     id, status, managedByPlugin, upstream, base: status === 'conflict' ? base : undefined,
     local: showLocal ? local : undefined, upstreamModelPreset, baseModelPreset, localModelPreset,
     modelPresetSyncable: syncable ? true : undefined, modelHint, missingTier,
@@ -618,7 +614,7 @@ function reconcilePluginStatusItem(input: {
       }
     }
   }
-  return compact({
+  return omitUndefined({
     id: upstream.id, status, source: upstream.source, path: upstream.path, resolvedPath: upstream.resolvedPath,
     sourceKey: upstream.sourceKey, approvedSourceKey: prevPlugin?.approvedSourceKey,
     installedVersion: installed?.version, enabled: installed?.enabled, contentChanged,
@@ -827,7 +823,7 @@ export class KitSyncEngine {
       const resolvedPath = walkSafeSkillPath(localSkillDir, relPath, skill.id, 'dir').targetReal
       return { id: entry.id, path: relPath, resolvedPath, sourceKey: `path:${relPath}`, embeddedDigest: hashAndVerifyEmbeddedPluginDir(resolvedPath, skill.id, relPath) }
     })
-    return compact({ skillId: skill.id, skillSource: skill.source, manifest, profiles, templates, plugins })
+    return omitUndefined({ skillId: skill.id, skillSource: skill.source, manifest, profiles, templates, plugins })
   }
 
   private resolveMissingTier(modelRef: string | undefined, tiers: Readonly<Record<string, ModelTierSpec>>): string | undefined {
@@ -856,7 +852,7 @@ export class KitSyncEngine {
       try {
         bundle = await this.loadKitBundle(skill, scope)
       } catch (err) {
-        kits.push(compact({
+        kits.push(omitUndefined({
           skillId: skill.id, source: skill.source, status: 'invalid_manifest' as const,
           error: this.deps.redact(errorMessageOf(err)), errorCode: err instanceof HelmxError ? err.code : undefined,
           profiles: [], templates: [], plugins: [],
@@ -893,7 +889,7 @@ export class KitSyncEngine {
         }),
       )
 
-      kits.push(compact({
+      kits.push(omitUndefined({
         skillId: skill.id, source: skill.source, version: bundle.manifest.version,
         status: aggregateKitStatus(prevKitState !== undefined, profileItems, templateItems, pluginItems),
         syncedAt: prevKitState?.syncedAt, profiles: profileItems, templates: templateItems, plugins: pluginItems,
@@ -918,7 +914,7 @@ export class KitSyncEngine {
       return { ok: true, skillId: input.id, removed: true }
     }
 
-    const scope: KitSyncScope = compact({ nodeId: input.nodeId, cwd: input.cwd, conversationId: input.conversationId })
+    const scope: KitSyncScope = omitUndefined({ nodeId: input.nodeId, cwd: input.cwd, conversationId: input.conversationId })
     const skill = (await this.discoverSkills(scope, conversationId)).find((s) => s.id === input.id)
     if (!skill) throw kitErr('not_found', `skill '${input.id}' not found`, 404, { skillId: input.id })
     if (!this.hasKitCandidate(skill, this.deps.kitSync.resolveLocalSkillDir(skill, scope))) {
@@ -968,7 +964,7 @@ export class KitSyncEngine {
               if (isExplicit) throw kitErr('kit_plugin_not_installed', `plugin '${upstream.id}' is not installed on Hub yet; install it before recording baseline`, 409, { skillId: input.id, pluginId: upstream.id })
               return undefined
             }
-            return compact({ approvedSourceKey: upstream.sourceKey, embeddedDigest: upstream.embeddedDigest })
+            return omitUndefined({ approvedSourceKey: upstream.sourceKey, embeddedDigest: upstream.embeddedDigest })
           },
         }),
       }
@@ -1004,7 +1000,7 @@ export class KitSyncEngine {
         : []
     const manifestPlugins = await this.exportPlugins(pluginInputs, files, warnings)
 
-    const manifest: SkillKitManifest = compact({
+    const manifest: SkillKitManifest = omitUndefined({
       schemaVersion: SKILL_KIT_SCHEMA_VERSION,
       version: input.version?.trim() || undefined,
       plugins: manifestPlugins.length > 0 ? manifestPlugins : undefined,
@@ -1232,6 +1228,6 @@ function assertUniquePluginInputs(plugins: readonly SkillKitExportPluginInput[])
     }
     if (seen.has(id)) throw kitErr('kit_duplicate_asset_id', `duplicate plugin id in export request: '${id}'`, 400, { kind: 'plugin', id })
     seen.add(id)
-    return compact({ id, mode: mode as SkillKitExportPluginInput['mode'], source: typeof item['source'] === 'string' ? item['source'] : undefined })
+    return omitUndefined({ id, mode: mode as SkillKitExportPluginInput['mode'], source: typeof item['source'] === 'string' ? item['source'] : undefined })
   })
 }

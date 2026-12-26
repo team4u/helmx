@@ -4,6 +4,7 @@
  */
 import { useEffect } from 'react'
 import {
+  omitUndefined,
   createEventSnapshotAssembler,
   parseUiPreferencesOrNull,
   type PublicArtifactMetadata,
@@ -296,9 +297,7 @@ function dispatchFrameSideEffects(
       const { title, body, tag, url, target } = plan.browserNotification
       showBrowserNotification({
         title,
-        ...(body !== undefined ? { body } : {}),
-        ...(tag !== undefined ? { tag } : {}),
-        ...(url !== undefined ? { url } : {}),
+        ...omitUndefined({ body, tag, url }),
         ...(target !== null ? { onClick: () => store.actions.openTarget(target) } : {}),
       })
     }

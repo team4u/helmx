@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import {
+  omitUndefined,
   HelmxError,
   isPlainObject,
   type ConversationEntry,
@@ -151,10 +152,7 @@ export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | un
       id: d['id'], submissionId, text: d['text'], mode: item.mode,
       origin: d['origin'] === 'agent' || d['origin'] === 'trigger' ? d['origin'] : 'human',
       createdAt: typeof d['createdAt'] === 'number' && Number.isFinite(d['createdAt']) ? d['createdAt'] : fallbackCreatedAt,
-      ...(attachments !== undefined ? { attachments } : {}),
-      ...(references !== undefined ? { references } : {}),
-      ...(channel !== undefined ? { channel } : {}),
-      ...(meta !== undefined ? { meta } : {}),
+      ...omitUndefined({ attachments, references, channel, meta }),
     })
   }
   return out.sort((a, b) => (a.mode === 'steer' ? 0 : 1) - (b.mode === 'steer' ? 0 : 1))

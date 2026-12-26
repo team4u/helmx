@@ -1,6 +1,6 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
-import type { PublicArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
+import { omitUndefined, type PublicArtifactMetadata, type ContextReference, type ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, LoadingState, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
@@ -300,9 +300,7 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, act
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const slotProps = useMemo(() => (conversation === undefined && params === undefined && onDirtyChange === undefined ? undefined : {
-    ...(conversation !== undefined ? { conversation } : {}),
-    ...(params !== undefined ? { params } : {}),
-    ...(onDirtyChange !== undefined ? { onDirtyChange } : {}),
+    ...omitUndefined({ conversation, params, onDirtyChange }),
   }), [conversation, params, onDirtyChange])
 
   useEffect(() => {

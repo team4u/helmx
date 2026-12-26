@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream'
 import type { WebSocket as WsSocket } from 'ws'
 import type { BirpcReturn } from 'birpc'
 import {
+  omitUndefined,
   pickDefinedFields,
   HelmxError,
   type EnvExecOutputEvent,
@@ -319,9 +320,7 @@ export class NodeRegistry {
       nodeId, rpc, socket, connectedAt: now, lastSeenAt: now,
       hostname: typeof hostname === 'string' ? hostname : '',
       platform: typeof platform === 'string' ? platform : '',
-      ...(version !== undefined ? { version } : {}),
-      ...(installMode !== undefined ? { installMode } : {}),
-      ...(upgradeAttemptId !== undefined ? { upgradeAttemptId } : {}),
+      ...omitUndefined({ version, installMode, upgradeAttemptId }),
       ...(typeof hubUrl === 'string' && hubUrl !== '' ? { hubUrl } : {}),
       ...(health !== undefined ? { health, healthReceivedAt: now } : {}),
       ...(capabilities !== undefined ? {

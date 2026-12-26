@@ -4,6 +4,7 @@
  * runtime shape validation, surface affinity, result caps, SecretStash redaction, and partial-failure reporting.
  */
 import {
+  omitUndefined,
   FORBIDDEN_JSON_KEY_SET,
   HELMX_SEARCH_CAPABILITY_ID,
   OMNIBOX_MAX_QUERY_LIMIT,
@@ -37,7 +38,6 @@ import {
   type ProvidedCapability,
   type SearchHit,
 } from '@helmx/protocol'
-import { pickDefined } from '../shared/json.js'
 import type { PluginHost } from '../plugins/index.js'
 import type { ConversationService } from './conversation-service.js'
 import { DEFAULT_SEARCH_LIMIT, type SearchOptions } from './fts-search.js'
@@ -155,7 +155,7 @@ export function parseOmniboxSurfaceContext(
   if (!isOmniboxSurfaceKind(input.surface)) {
     failVal(`surface must be one of ${OMNIBOX_SURFACE_KINDS.join('|')}`, { surface: input.surface })
   }
-  return pickDefined({ kind: input.surface, conversationId, profileId, pluginId, screenId, entityId, params })
+  return omitUndefined({ kind: input.surface, conversationId, profileId, pluginId, screenId, entityId, params })
 }
 
 function redactSurfaceContext(surface: OmniboxSurfaceContext, redact: (text: string) => string): OmniboxSurfaceContext {
@@ -167,7 +167,7 @@ function redactSurfaceContext(surface: OmniboxSurfaceContext, redact: (text: str
       if (!FORBIDDEN_JSON_KEY_SET.has(safeKey)) definePlainJsonProperty(params, safeKey, redact(v))
     }
   }
-  return pickDefined({
+  return omitUndefined({
     kind: surface.kind,
     conversationId: surface.conversationId,
     profileId: surface.profileId !== undefined ? redact(surface.profileId) : undefined,
@@ -255,7 +255,7 @@ function parseSecondaryAction(raw: unknown, redact: (t: string) => string): Plug
     if (raw['input'] !== undefined || raw['confirm'] !== undefined || raw['successNotice'] !== undefined || raw['noticeLevel'] !== undefined) throw BAD_HIT
     const target = redact(reqStr(raw['target'], MAX_TARGET_LENGTH))
     const focusAnchor = optStr(raw['focusAnchor'], MAX_FOCUS_ANCHOR_LENGTH)
-    return pickDefined({ label, target, icon, focusAnchor: focusAnchor !== undefined ? redact(focusAnchor) : undefined })
+    return omitUndefined({ label, target, icon, focusAnchor: focusAnchor !== undefined ? redact(focusAnchor) : undefined })
   }
 
   if (raw['focusAnchor'] !== undefined) throw BAD_HIT
@@ -271,7 +271,7 @@ function parseSecondaryAction(raw: unknown, redact: (t: string) => string): Plug
   if (raw['confirm'] !== undefined) {
     const c = raw['confirm']
     if (!isPlainObject(c) || (c['danger'] !== undefined && typeof c['danger'] !== 'boolean')) throw BAD_HIT
-    confirm = pickDefined({
+    confirm = omitUndefined({
       title: reqLoc(c['title'], redact),
       description: optLoc(c['description'], redact),
       confirmText: optLoc(c['confirmText'], redact),
@@ -280,7 +280,7 @@ function parseSecondaryAction(raw: unknown, redact: (t: string) => string): Plug
   }
   const noticeLevel = raw['noticeLevel']
   if (noticeLevel !== undefined && noticeLevel !== 'info' && noticeLevel !== 'success') throw BAD_HIT
-  return pickDefined({ label, actionId, input, icon, confirm, successNotice: optLoc(raw['successNotice'], redact), noticeLevel } satisfies PluginSearchItemActionSecondaryAction)
+  return omitUndefined({ label, actionId, input, icon, confirm, successNotice: optLoc(raw['successNotice'], redact), noticeLevel } satisfies PluginSearchItemActionSecondaryAction)
 }
 
 function validateAndProjectPluginHit(
@@ -311,7 +311,7 @@ function validateAndProjectPluginHit(
       if (typeof raw['score'] !== 'number' || !Number.isFinite(raw['score'])) throw BAD_HIT
       score = Math.min(100, Math.max(0, raw['score']))
     }
-    return pickDefined({
+    return omitUndefined({
       pluginId,
       itemId,
       id: `${pluginId}/${itemId}`,
@@ -517,7 +517,7 @@ export async function runOmniboxSearch(
       if (!entry.impl || typeof entry.impl !== 'object' || typeof entry.impl.search !== 'function') {
         return { pluginId: entry.pluginId, affinity, limit, outcome: { ok: false } }
       }
-      const pluginQuery: PluginSearchQuery = pickDefined({
+      const pluginQuery: PluginSearchQuery = omitUndefined({
         query,
         limit,
         locale: input.locale,
@@ -569,7 +569,7 @@ export async function runOmniboxSuggest(
 
   const providerOutcomes = await Promise.all(
     scheduled.map(async ({ entry, affinity, limit }): Promise<ProviderInvocationOutcome> => {
-      const suggestQuery: PluginSearchSuggestQuery = pickDefined({
+      const suggestQuery: PluginSearchSuggestQuery = omitUndefined({
         limit,
         locale: input.locale,
         conversationId: surface.conversationId,

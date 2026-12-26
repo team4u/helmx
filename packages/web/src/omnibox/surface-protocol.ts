@@ -1,4 +1,4 @@
-import type { ConversationSummary, HelmxLocale, OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { omitUndefined, type ConversationSummary, type HelmxLocale, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { isPrototypeParamKey, type ResolvedTarget } from '../lib/types.js'
 
 const MAX_ID = 128
@@ -49,11 +49,7 @@ function surface(
   return {
     kind,
     ...(fields.conversationId !== undefined ? { conversationId: fields.conversationId } : {}),
-    ...(pluginId !== undefined ? { pluginId } : {}),
-    ...(screenId !== undefined ? { screenId } : {}),
-    ...(profileId !== undefined ? { profileId } : {}),
-    ...(entityId !== undefined ? { entityId } : {}),
-    ...(params !== undefined ? { params } : {}),
+    ...omitUndefined({ pluginId, screenId, profileId, entityId, params }),
   }
 }
 

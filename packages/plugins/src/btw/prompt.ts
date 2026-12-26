@@ -1,5 +1,5 @@
 /** Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`. */
-import { escapeXml, HelmxError, isJsonObject, type ConversationEntry } from '@helmx/protocol'
+import { omitUndefined, escapeXml, HelmxError, isJsonObject, type ConversationEntry } from '@helmx/protocol'
 import {
   BTW_MAX_ERROR_CHARS, BTW_MAX_JOIN_PAYLOAD_CHARS, BTW_MAX_TOOL_SUMMARY_CHARS,
   BTW_UPSTREAM_CONTEXT_MAX_TURNS, BTW_UPSTREAM_PLAN_MAX_CHARS, BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS,
@@ -229,11 +229,7 @@ export function parseUpstreamPlanView(raw: unknown): UpstreamPlanContext | undef
   if (draftMarkdown === undefined && approvedTitle === undefined && approvedArtifactId === undefined) return undefined
   return {
     mode: typeof raw['mode'] === 'string' ? raw['mode'] : 'normal',
-    ...(draftTitle !== undefined ? { draftTitle } : {}),
-    ...(draftMarkdown !== undefined ? { draftMarkdown } : {}),
-    ...(approvedTitle !== undefined ? { approvedTitle } : {}),
-    ...(approvedArtifactId !== undefined ? { approvedArtifactId } : {}),
-    ...(approvedArtifactName !== undefined ? { approvedArtifactName } : {}),
+    ...omitUndefined({ draftTitle, draftMarkdown, approvedTitle, approvedArtifactId, approvedArtifactName }),
   }
 }
 
