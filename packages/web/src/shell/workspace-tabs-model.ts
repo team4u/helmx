@@ -779,7 +779,7 @@ function settleTabs(
     const label = (editing && dynamic?.title?.trim()) || prev.persistedLabels[key]
     if (label !== undefined && !(change.reconcile && (conv || parseBaseScreenEntry(key, catalog.groupedUi.screens)))) labels[key] = label
     let preview = tab.preview
-    if (id !== null) {
+    if (id !== undefined) {
       const baseline = prev.conversationBaselines[id]
       if (conv && (change.reconcile || (opened && !baseline))) {
         const { completionSeq, updatedAt } = conv
