@@ -12,7 +12,7 @@ import {
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
-import { countPausedUnreadWakeups, findMemberBrief, synthesizeBoardView, truncateUtf8 } from './board-router.js'
+import { findMemberBrief, synthesizeBoardView, truncateUtf8 } from './board-router.js'
 import { hasUnresolvedTask, reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
 import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
 import { createBoardProjections } from './projections.js'
@@ -174,6 +174,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const findMember = (group: CollabGroupRecord, target: string | number) =>
     group.members.find((m) => (typeof target === 'string' ? m.name : m.conversationId) === target) ?? groupCatalog().findMember(group, target)
   const scanPosts: ScanPosts = (id, scan) => store().board.scan(id, getGroup(id)?.headSeq ?? 0, scan)
+  const countPausedWakeups: CollabGroupRuntime['countPausedWakeups'] = (group, member) => {
+    if (member.lifecycle !== 'active' || member.pendingWakeupSeq > member.readCursorSeq || group.headSeq <= member.readCursorSeq) return 0
+    return store().board.countWakeups(group.id, member.name, member.readCursorSeq, group.headSeq)
+  }
   const findPostByKey = (id: string, key: string) => store().board.findByKey(id, ctx.host.redact(key))
   const admitPost = createSwarmAdmission({ count: 128, bytes: 8 * 1024 * 1024, groupCount: 24, groupBytes: 1024 * 1024 })
   const admitControlWrite = createSwarmAdmission({ count: 256, bytes: 1024 * 1024, groupCount: 48, groupBytes: 128 * 1024 })
@@ -319,7 +323,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
   const healing = createMemberHealing({
     ctx, getCoordinator, isAlive, logDiagnostic,
-    getGroup, scanPosts, updateGroupMeta, updateMember, appendPost,
+    getGroup, scanPosts, countPausedWakeups, updateGroupMeta, updateMember, appendPost,
     releaseManagedWorker: workerHolds.releaseManagedWorker,
     reportLockPath: (id) => lockKey(id, 'report'),
     wakeupLockPath: (id, name) => lockKey(id, `wakeup-${name}`),
@@ -337,7 +341,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     getCoordinator, isStopping: () => stopping,
     getActiveGroups: () => groupsById.values(),
     getRecentClosedGroups: (limit) => groupCatalog().recentClosedProjections(limit),
-    getPosts: (id) => { const g = groupsById.get(id); return g && projectPosts(g) },
+    getPosts: (id) => { const g = groupsById.get(id); return g && projectPosts(g, 'projection') },
     getArchivedMembers: (g) => groupCatalog().page(g), resolveMemberLive,
   })
 
@@ -374,7 +378,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     return undefined
   }
 
-  const projectPosts = (group: CollabGroupRecord): BoardPost[] => {
+  const projectPosts = (group: CollabGroupRecord, mode: 'status' | 'projection'): BoardPost[] => {
     if (group.headSeq === 0) return []
     const posts = new Map<number, BoardPost>()
     const keep = (post: BoardPost | undefined) => { if (post) posts.set(post.seq, post) }
@@ -383,7 +387,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       return undefined
     }
     keep(first({})); keep(first({ kind: 'done' }))
-    for (const m of group.members) {
+    if (mode === 'projection') for (const m of group.members) {
       const authored = first({ from: m.name })
       keep(authored)
       if (!authored) keep(first({ target: m.name }))
@@ -535,7 +539,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     },
     getGroup, findMember, admitPost, acknowledgeArchivedWorkerErrors,
     findActiveGroupByCoordinator, findGroupByParticipant, findWorkerMember, findLatestGroupForConversation,
-    scanPosts, findPostByKey,
+    scanPosts, countPausedWakeups, findPostByKey,
 
     buildBoardView(groupId, archivedBefore): BoardViewDoc {
       const validId = assertGroupId(groupId)
@@ -543,13 +547,13 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!group) throw groupNotFoundError(validId)
       const archive = groupCatalog().page(group, archivedBefore)
       const view = synthesizeBoardView({
-        group, posts: group.status === 'active' ? projectPosts(group) : [],
+        group, posts: group.status === 'active' ? projectPosts(group, 'status') : [],
         archivedMembers: archive.members, nextArchivedBefore: archive.next,
         maxWorkersPerGroup: getCoordinator().getConfig().maxWorkersPerGroup, resolveMemberLive,
       })
       for (const member of view.members) {
         if (member.lifecycle !== 'active' || member.liveState !== 'idle') continue
-        const paused = countPausedUnreadWakeups(member, scanPosts(group.id, { sinceSeq: member.readCursorSeq, target: member.name }), group.headSeq)
+        const paused = countPausedWakeups(group, member)
         if (paused > 0) member.pausedWakeupCount = paused
       }
       return view

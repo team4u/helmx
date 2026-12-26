@@ -358,7 +358,7 @@ test('startup rejects missing, replaced, uninitialized, structurally damaged or 
   const fresh = makeMockCollabRuntime(t, empty).runtime
   await fresh.loadAllFromDisk()
   await fresh.stopAndClear()
-  for (const damage of ['missing', 'zero', 'not sqlite', 'wrong schema', 'no marker', 'replaced', 'truncated groups', 'missing member', 'missing post', 'missing target', 'missing index']) {
+  for (const damage of ['missing', 'zero', 'not sqlite', 'wrong schema', 'no marker', 'replaced', 'truncated groups', 'missing member', 'missing post', 'missing target', 'wrong wake flag', 'missing index']) {
     const dir = useTempDir(t, 'helmx-swarm-damaged-'), path = join(dir, 'swarm.sqlite')
     writeGroupFixture(dir, makeGroup({ headSeq: 1 }), [makePost(1)])
     switch (damage) {
@@ -372,6 +372,7 @@ test('startup rejects missing, replaced, uninitialized, structurally damaged or 
       case 'missing member': withSwarmDb(dir, (db) => db.exec("DELETE FROM members WHERE name = 'author'")); break
       case 'missing post': withSwarmDb(dir, (db) => db.exec('DELETE FROM posts')); break
       case 'missing target': withSwarmDb(dir, (db) => db.exec('DELETE FROM post_targets')); break
+      case 'wrong wake flag': withSwarmDb(dir, (db) => db.exec('UPDATE post_targets SET wake = 1 - wake')); break
       case 'missing index': withSwarmDb(dir, (db) => db.exec('DROP INDEX post_key')); break
     }
     let holds = 0
@@ -847,7 +848,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.deepEqual(closed.retainedWorktrees.map((w) => [w.memberName, w.nodeId]).sort(), [['remote_a', 'remote-a'], ['remote_b', 'remote-b']])
 })
 
-test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, <2MiB budget, projection decoupling, and paged history', async (t) => {
+test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, projection decoupling, and paged history', async (t) => {
   assert.equal(schemaProps(boardPostInputSchema)['body']!['maxLength'], MAX_BOARD_POST_BODY_CHARS)
 
   const dataDir = useTempDir(t, 'helmx-swarm-store-opt-')

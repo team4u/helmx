@@ -1,6 +1,6 @@
 /** Pure browser-safe DTO types and enum constants shared by builtin:swarm client and server surfaces. */
 import type { Infer } from '@helmx/protocol'
-import type { boardPostSchema, memberStateSchema, retainedWorktreeSchema, swarmIndexDocSchema, uncleanedWorktreeSchema, worktreeSnapshotSchema, CollabGroupRecord } from './contracts.js'
+import type { boardMemberSchema, boardPostSchema, memberStateSchema, retainedWorktreeSchema, swarmIndexDocSchema, uncleanedWorktreeSchema, worktreeSnapshotSchema, CollabGroupRecord } from './contracts.js'
 import type { LocalizedText } from '@helmx/protocol/browser'
 
 export const BOARD_POST_KINDS = ['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'] as const
@@ -47,7 +47,7 @@ export interface BoardBadgesDoc { byConversation: Record<string, BoardBadgeEntry
 export interface BoardViewHeadline { text: string; tone: 'info' | 'warn' | 'err' | 'ok'; kind: 'normal' | 'stall' | 'blocker' | 'unmerged' | 'closed'; targetMember?: string; refSeq?: number }
 export interface BoardMemberActivitySummary { seq: number; kind: BoardPostKind; digest: string; direction: 'authored' | 'received' }
 export interface MemberLiveSnapshot { liveState: MemberLiveState; model?: string; thinkingLevel?: string; doing?: string | null; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }
-export type BoardStateMember = GroupMemberState & {
+export type BoardStateMember = Infer<typeof boardMemberSchema> & {
   liveState: MemberLiveState
   latestActivity?: BoardMemberActivitySummary
   worktree?: WorktreeHandoffSnapshot

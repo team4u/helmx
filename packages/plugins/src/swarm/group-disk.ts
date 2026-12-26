@@ -51,10 +51,11 @@ const schema = `
   CREATE INDEX posts_by_sender ON posts(group_id, sender, seq);
   CREATE INDEX posts_with_snapshot ON posts(group_id, sender, seq) WHERE json_type(json, '$.worktreeSnapshot') IS NOT NULL;
   CREATE TABLE post_targets (
-    group_id TEXT NOT NULL, seq INTEGER NOT NULL, target TEXT NOT NULL,
+    group_id TEXT NOT NULL, seq INTEGER NOT NULL, target TEXT NOT NULL, wake INTEGER NOT NULL CHECK(wake IN (0,1)),
     PRIMARY KEY(group_id, seq, target), FOREIGN KEY(group_id, seq) REFERENCES posts(group_id, seq) ON DELETE CASCADE
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX posts_by_target ON post_targets(group_id, target, seq);
+  CREATE INDEX wakeups_by_target ON post_targets(group_id, target, seq) WHERE wake = 1;
 `
 
 function transaction(db: DatabaseSync, write: () => void): void {
@@ -91,6 +92,7 @@ function verifyStore(db: DatabaseSync, identity: string): void {
     json_array_length(json, '$.resolvedTargets') <> (SELECT count(*) FROM post_targets t WHERE t.group_id = p.group_id AND t.seq = p.seq)
     OR EXISTS (SELECT 1 FROM json_each(p.json, '$.resolvedTargets') AS recipient WHERE NOT EXISTS (
       SELECT 1 FROM post_targets t WHERE t.group_id = p.group_id AND t.seq = p.seq AND t.target = recipient.value
+        AND t.wake = (json_extract(p.json, '$.wake') AND p.sender <> recipient.value)
     )) LIMIT 1`).get()
   if (invalidTarget) throw new Error(`协作组 '${invalidTarget.group_id}' 帖子 #${invalidTarget.seq} 收件人不一致`)
 }

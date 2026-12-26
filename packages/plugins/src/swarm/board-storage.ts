@@ -12,7 +12,9 @@ export type ScanPosts = (groupId: string, scan?: BoardScan) => Iterable<BoardPos
 
 export function createBoardStorage(db: DatabaseSync) {
   const put = db.prepare('INSERT INTO posts(group_id, seq, json) VALUES (?, ?, ?)')
-  const putTarget = db.prepare('INSERT INTO post_targets VALUES (?, ?, ?)')
+  const putTarget = db.prepare('INSERT INTO post_targets VALUES (?, ?, ?, ?)')
+  const wakeups = db.prepare(`SELECT count(*) AS n FROM post_targets
+    WHERE group_id = ? AND target = ? AND wake = 1 AND seq > ? AND seq <= ?`)
   const getByKey = db.prepare('SELECT json FROM posts WHERE group_id = ? AND request_key = ?')
   const snapshot = db.prepare(`SELECT json FROM posts WHERE group_id = ? AND sender = ?
     AND json_type(json, '$.worktreeSnapshot') IS NOT NULL ORDER BY seq DESC LIMIT 1`)
@@ -22,7 +24,10 @@ export function createBoardStorage(db: DatabaseSync) {
       const json = JSON.stringify(post)
       if (Buffer.byteLength(json) > MAX_BOARD_POST_BYTES) throw swarmError('swarm_post_too_large', '黑板记录超过 240 KiB UTF-8 字节上限', 413)
       put.run(post.groupId, post.seq, json)
-      for (const target of post.resolvedTargets) putTarget.run(post.groupId, post.seq, target)
+      for (const target of post.resolvedTargets) putTarget.run(post.groupId, post.seq, target, Number(post.wake && post.from !== target))
+    },
+    countWakeups(groupId: string, target: string, after: number, head: number) {
+      return Number(wakeups.get(groupId, target, after, head)!.n)
     },
     findByKey(groupId: string, key: string): BoardPost | undefined {
       const row = getByKey.get(groupId, key)
@@ -41,11 +46,14 @@ export function createBoardStorage(db: DatabaseSync) {
       if (options.seqs !== undefined) {
         filters.push('seq IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(options.seqs))
       }
-      // Drive sparse target reads from the covering index, even when the group has a long history.
+      // With a seq range SQLite can otherwise walk the entire board for an absent sender or kind.
       let source = 'posts'
       if (options.target !== undefined) {
         source = 'post_targets CROSS JOIN posts USING(group_id, seq)'
         filters.push('target = ?'); params.push(options.target)
+      } else if (!options.seqs) {
+        if (options.from !== undefined) source += ' INDEXED BY posts_by_sender'
+        else if (options.kind !== undefined) source += ' INDEXED BY posts_by_kind'
       }
       const statement = db.prepare(`SELECT json FROM ${source} WHERE ${filters.join(' AND ')} ORDER BY seq ${options.descending ? 'DESC' : 'ASC'}`)
       for (const row of statement.iterate(...params)) yield decode(row.json)

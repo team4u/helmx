@@ -96,17 +96,6 @@ export function findMemberBrief(scan: ScanPosts, group: CollabGroupRecord, membe
   return undefined
 }
 
-export function countPausedUnreadWakeups(
-  member: Pick<GroupMemberState, 'name' | 'lifecycle' | 'readCursorSeq' | 'pendingWakeupSeq'>,
-  posts: Iterable<BoardPost>,
-  headSeq: number,
-): number {
-  if (member.lifecycle !== 'active' || member.pendingWakeupSeq > member.readCursorSeq || headSeq <= member.readCursorSeq) return 0
-  let count = 0
-  for (const p of posts) if (p.wake && p.seq > member.readCursorSeq && p.seq <= headSeq && p.from !== member.name && p.resolvedTargets.includes(member.name)) count += 1
-  return count
-}
-
 type DeliveryPost = BoardPost & { excerpt?: true }
 
 export function summarizeDelivery(posts: Iterable<BoardPost>, select: (p: BoardPost) => boolean, preferredSeq?: number, preferEscalation = false) {
@@ -410,7 +399,8 @@ function buildBoard(input: BoardInput, mode: 'status' | 'projection') {
   const members = [...group.members, ...archivedMembers].map((m): BoardViewMember => {
     const live = resolveMemberLive(m)
     const active = group.status === 'active' && m.lifecycle === 'active' && live.liveState !== 'missing'
-    const member: BoardViewMember = { ...m, liveState: live.liveState }
+    const { dispatchKey: _key, dispatchSnapshot: _snapshot, ...state } = m
+    const member: BoardViewMember = { ...state, liveState: live.liveState }
     if (active) {
       if (isStatusActiveRun(live.liveState)) activeWorkingMembers.push(m.name)
       if (live.model?.trim()) member.model = live.model.trim()

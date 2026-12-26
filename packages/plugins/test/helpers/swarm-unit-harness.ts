@@ -223,6 +223,8 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
+      countPausedWakeups: (g: CollabGroupRecord, m: GroupMemberState) => m.lifecycle !== 'active' || m.pendingWakeupSeq > m.readCursorSeq ? 0 :
+        posts.filter(p => p.wake && p.seq > m.readCursorSeq && p.seq <= g.headSeq && p.from !== m.name && p.resolvedTargets.includes(m.name)).length,
       scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
       findMember: (g: CollabGroupRecord, target: string | number) => g.members.find((m) => m.name === target || m.conversationId === target),
       findWorkerMember: (id: number) => { const member = group.members.find((m) => m.conversationId === id); return member ? { group, member } : undefined },
@@ -260,6 +262,7 @@ export function makeHealingHarness(
   const healing = createMemberHealing({
     ctx: fakeCtx, getCoordinator: () => fakeCoordinator, isAlive: () => true,
     getGroup: fakeCoordinator.groups.getGroup, scanPosts: fakeCoordinator.groups.scanPosts,
+    countPausedWakeups: fakeCoordinator.groups.countPausedWakeups,
     updateGroupMeta: fakeCoordinator.groups.updateGroupMeta,
     updateMember: async (...args) => {
       if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()

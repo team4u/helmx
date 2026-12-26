@@ -19,7 +19,7 @@ import {
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
 import { computeActiveStallWatermark } from './board-stall.js'
-import { countPausedUnreadWakeups, findMemberBrief } from './board-router.js'
+import { findMemberBrief } from './board-router.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, hasUnmergedWork, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
@@ -332,7 +332,7 @@ export function createWorkerHandlers(
     const { attempt, settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
     const freshGroup = groups.getGroup(group.id)
     const freshMember = freshGroup?.members.find((m) => m.name === member.name)
-    const pausedWakeupCount = attempt.aborted && freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, groups.scanPosts(freshGroup.id, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
+    const pausedWakeupCount = attempt.aborted && freshGroup && freshMember ? groups.countPausedWakeups(freshGroup, freshMember) : 0
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
     return { aborted: attempt.aborted, settled, workerConversationId, name: member.name, ...(pausedWakeupCount > 0 ? { pausedWakeupCount } : {}) }
   }

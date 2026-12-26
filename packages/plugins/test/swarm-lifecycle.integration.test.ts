@@ -522,6 +522,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const liveStatus = await env.boardStatus(groupId, coord.id)
       const liveAlpha = liveStatus.members.find((m) => m.name === 'alpha')!
       const liveBeta = liveStatus.members.find((m) => m.name === 'beta')!
+      assert.ok(!('dispatchKey' in liveAlpha) && !('dispatchSnapshot' in liveAlpha))
       assert.deepEqual([liveAlpha.model, liveAlpha.thinkingLevel], ['faux/faux-2', 'high'])
       assert.ok(typeof liveAlpha.runDurationMs === 'number' && liveAlpha.runDurationMs >= 0 && (liveAlpha.turnCount ?? 0) >= 1)
       assert.ok(typeof liveBeta.runDurationMs === 'number' && (liveBeta.turnCount ?? 0) >= 1)

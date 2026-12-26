@@ -13,7 +13,7 @@ import {
   type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
 import { computeActiveStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
-import { countPausedUnreadWakeups, truncateUtf8 } from './board-router.js'
+import { truncateUtf8 } from './board-router.js'
 import {
   advanceWakeCursor, classifyInflightIntent, classifyMemberDetailOutcome, clearMemberTaskFields, clearWakeLatch,
   collectMemberLastReplySummary, completeCoordinatorReport, hasUnresolvedTask, nextUnansweredRecovery, noteWakeLatch, submitWorkerInput,
@@ -23,6 +23,7 @@ import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge
 import { createWakeDispatcher, type WakeDispatcherPorts } from './wake-dispatcher.js'
 
 interface MemberHealingPorts extends WakeDispatcherPorts {
+  readonly countPausedWakeups: SwarmCoordinator['groups']['countPausedWakeups']
   readonly appendPost: SwarmCoordinator['groups']['appendPost']
   readonly releaseManagedWorker: (conversationId: number) => void
   readonly logDiagnostic: (message: string) => void
@@ -249,7 +250,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       const summary = coord.readConversationOrUndefined(prevMember.conversationId)
       const safeErr = truncateUtf8(ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure'), 4096)
       const freshGroup = ports.getGroup(input.groupId), freshMember = findActiveMember(freshGroup, input.memberName)
-      const pausedCount = freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, ports.scanPosts(input.groupId, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
+      const pausedCount = freshGroup && freshMember ? ports.countPausedWakeups(freshGroup, freshMember) : 0
       const pausedSuffix = pausedCount > 0 ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)` : ''
       await postSystemBlocker(input.groupId, `Member @${input.memberName} (${memberDisplayRef(prevMember)}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
     }

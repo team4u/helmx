@@ -113,6 +113,7 @@ export interface CollabGroupRuntime {
   findLatestGroupForConversation(conversationId: number): CollabGroupRecord | undefined
   acknowledgeArchivedWorkerErrors(groupId: string): Promise<void>
   scanPosts: ScanPosts
+  countPausedWakeups(group: CollabGroupRecord, member: GroupMemberState): number
   findPostByKey(groupId: string, key: string): BoardPost | undefined
   buildBoardView(groupId: string, archivedBefore?: number): BoardViewDoc
   syncProjections(): void
@@ -194,7 +195,7 @@ const inflightNudgeSchema = s.object({
 })
 const unansweredRecoverySchema = s.object({ toSeq: posInt(), nextAttempt: posInt(), exhausted: s.optional(s.boolean()) })
 
-export const memberStateSchema = s.object({
+export const boardMemberSchema = s.object({
   name: nonEmptyStr(), conversationId: posInt(), profileId: nonEmptyStr(),
   access: s.enum(['readwrite', 'readonly'] as const), isolation: s.enum(['inherit', 'worktree'] as const),
   nodeId: nonEmptyStr(), cwd: nonEmptyStr(),
@@ -204,12 +205,16 @@ export const memberStateSchema = s.object({
   lastPostSeq: s.optional(posInt()), lastWakeTaskSeq: s.optional(posInt()), silentExitNudgeSeq: s.optional(posInt()),
   lastWakeCompletionSeq: s.optional(nonNegInt()), lastWakeRequestId: s.optional(nonEmptyStr()),
   lastOutboundEdge: s.optional(s.object({ seq: posInt(), to: s.array(s.string()), kind: s.enum(BOARD_POST_KINDS) })),
-  dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
-  dispatchKey: s.optional(nonEmptyStr()), briefPostSeq: s.optional(posInt()),
+  briefPostSeq: s.optional(posInt()),
   inflightWakeup: s.optional(inflightWakeupSchema), inflightNudge: s.optional(inflightNudgeSchema),
   wakeupRecovery: s.optional(unansweredRecoverySchema), nudgeRecovery: s.optional(unansweredRecoverySchema),
   runDurationMs: s.optional(nonNegNum()), turnCount: s.optional(nonNegInt()),
   createdAt: nonNegNum(), archivedAt: s.optional(nonNegNum()), archivedFailureTaskId: s.optional(posInt()),
+})
+
+export const memberStateSchema = s.extend(boardMemberSchema, {
+  dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
+  dispatchKey: s.optional(nonEmptyStr()),
 })
 
 const collabGroupRecordSchema = s.object({
@@ -377,16 +382,16 @@ export function assertIndexDoc(value: unknown): SwarmIndexDoc {
 }
 
 export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
-  validateOrThrow(collabGroupRecordSchema, value, '协作组元数据 损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
+  validateOrThrow(collabGroupRecordSchema, value, '协作组元数据损坏或非法', 'swarm_doc_corrupt', 500, { pluginId: SWARM_PLUGIN_ID })
   const rec = value as CollabGroupRecord
   if (rec.inflightReport && rec.inflightReport.fromSeq > rec.inflightReport.toSeq) {
-    throw swarmError('swarm_doc_corrupt', '协作组元数据 损坏：inflightReport seq 范围非法', 500)
+    throw swarmError('swarm_doc_corrupt', '协作组元数据损坏：inflightReport seq 范围非法', 500)
   }
-  assertUnique(rec.members, (m) => m.name, (name) => `协作组元数据 损坏：重复成员名 '${name}'`)
+  assertUnique(rec.members, (m) => m.name, (name) => `协作组元数据损坏：重复成员名 '${name}'`)
   for (const m of rec.members) {
-    if (!isPosIntId(m.conversationId)) throw swarmError('swarm_doc_corrupt', `协作组元数据 损坏：成员 '${m.name}' 缺少合法 conversationId`, 500)
+    if (!isPosIntId(m.conversationId)) throw swarmError('swarm_doc_corrupt', `协作组元数据损坏：成员 '${m.name}' 缺少合法 conversationId`, 500)
     if (m.inflightWakeup && m.inflightWakeup.fromSeq > m.inflightWakeup.toSeq) {
-      throw swarmError('swarm_doc_corrupt', `协作组元数据 损坏：成员 '${m.name}' inflightWakeup seq 范围非法`, 500)
+      throw swarmError('swarm_doc_corrupt', `协作组元数据损坏：成员 '${m.name}' inflightWakeup seq 范围非法`, 500)
     }
   }
   return rec
