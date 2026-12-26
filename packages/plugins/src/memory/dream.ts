@@ -10,7 +10,7 @@ import {
   HelmxError, isJsonObject, type ConversationListFilter, type ConversationSummary,
   type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
-import { assertNotSymlink, memoryTarget, projectIdOf, projectKey, type ProjectMemory } from './project.js'
+import { assertNotSymlink, memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
 import { agentTurnModel } from '../conversation-guards.js'
 import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
@@ -43,7 +43,7 @@ const HAS_CJK = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/
 const LOW_VALUE_ACK = /^(?:(?:好的|收到|谢谢|感谢|明白|了解|可以|可以了|行|行吧|嗯|好哒|没问题|搞定了|完成了|继续|ok|okay|yes|yep|yeah|sure|thanks|thx|got it|sounds good|lgtm|continue)[\s,，。！!.?？~～]*)+$/i
 
 export type DreamClock = SchedulerClock
-export type DreamOutputRejectionReason = 'not_json' | 'shape' | 'blank' | 'over_cap' | 'over_budget' | 'over_topic_cap' | 'too_many_topics' | 'unseen_topic_mutation'
+export type DreamOutputRejectionReason = 'not_json' | 'shape' | 'blank' | 'over_cap' | 'over_budget' | 'over_topic_cap' | 'too_many_topics' | 'unseen_topic_mutation' | 'project_scope'
 export type DreamTriggerSource = 'manual' | 'schedule' | 'backlog'
 
 export interface DreamConfig { enabled: boolean; hour: number; timezone: string }
@@ -105,11 +105,19 @@ export const dreamSafeTargetChars = (limit: number, softFloor: number): number =
   Math.min(limit, Math.max(Math.min(softFloor, limit), Math.min(limit - 300, Math.floor(limit * 0.85))))
 export const defaultDreamTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
+function dreamScopeRule(project: boolean): string {
+  return project
+    ? 'Keep only decisions for this project. Exclude other projects, comparisons, forwarded requests and personal preferences.'
+    : 'Profile L0 and L1 are for personal preferences and rules that apply independently of any project. Exclude project-specific materials, requirements, decisions and revisions even without an @mention. Never generalize them into personal preferences.'
+}
+
 export function buildDreamSystemPrompt(coreBudget: number, project = false): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
   const safeTopicTarget = dreamSafeTargetChars(MAX_TOPIC_CHARS, DREAM_TOPIC_TARGET_CHARS)
   return [
     project ? 'Consolidate memory for one project shared by multiple Profiles. Keep only durable project-specific decisions, preferences and constraints. Never promote them to a Profile.' : 'You are the conservative long-term memory filter for a personal assistant Profile.',
+    dreamScopeRule(project),
+    'Only use original human instructions. Ignore quoted or relayed content, ambiguous follow-ups and unclear ownership. Check later human corrections and withdrawals before saving or revising a rule.',
     'You receive the current L0 MEMORY.md, relevant L1 topic memory files (memory/<topic>.md), and chronological excerpts from settled turns.',
     'Reply with a single raw JSON object and nothing else (no markdown fences, no prose):',
     '{"memory":"<full new MEMORY.md>","topics":[{"topic":"<kebab-slug>","op":"upsert","description":"<one-line <=120 chars>","content":"<full topic markdown>"},{"topic":"<slug>","op":"delete"}]}',
@@ -131,6 +139,7 @@ export function buildDreamCompactSystemPrompt(coreBudget: number, project = fals
   const safeTopicTarget = dreamSafeTargetChars(MAX_TOPIC_CHARS, DREAM_TOPIC_TARGET_CHARS)
   return [
     `You are compacting an oversized ${project ? 'project-scoped ' : ''}memory consolidation draft so it fits strict character and topic-count limits.`,
+    dreamScopeRule(project),
     'You receive the baseline L0 MEMORY.md (to preserve durable global rules), existing writable/read-only topic lists, the exact rejection reason, and the oversized draft JSON.',
     'Reply with a single raw JSON object and nothing else (no markdown fences, no prose):',
     '{"memory":"<compacted MEMORY.md>","topics":[...]} (omit "topics" if unchanged).',
@@ -345,7 +354,7 @@ async function raceModelWithAbort(promise: Promise<string>, signal: AbortSignal)
 
 function buildDreamUserText(memory: string, shownTopics: MemoryTopicDetail[], indexOnlyTopics: MemoryTopicDetail[], candidates: DreamCandidate[], coreBudget: number): string {
   const safeCoreTarget = dreamSafeTargetChars(coreBudget, DREAM_TARGET_CHARS)
-  const budgetHint = memory.length >= coreBudget ? 'at/above limit: prune stale items or move project details into topics[]' : 'keep compact'
+  const budgetHint = memory.length >= coreBudget ? 'at/above limit: prune stale items or move eligible recurring details into topics[]' : 'keep compact'
   const lines = [`Current MEMORY.md (${memory.length} chars; aim <= ${safeCoreTarget} chars, strict limit: ${coreBudget} chars; ${budgetHint}):`, memory, '']
   if (shownTopics.length > 0) {
     lines.push(`[Existing Topic Memories (full content, ${shownTopics.length})]`)
@@ -687,6 +696,15 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (!canRun()) return finish(blockedReason(), { ran: true, ...baseOpts })
     checkAborted()
 
+    // A draft (including a compacted draft) can still introduce a foreign project into either tier.
+    const changes = [patch.memory === snapshot.memory ? '' : patch.memory]
+    for (const topic of patch.topics ?? []) {
+      if (topic.op === 'upsert') changes.push(topic.topic, topic.description, topic.content)
+    }
+    if (outsideScope(changes.join('\n'), projectId, projects)) {
+      return failRun(rejectOutput('project_scope', 'draft contains material outside the destination scope'))
+    }
+
     let committed: DreamCommitResult
     try {
       committed = await ports.store.commitDreamSnapshot(key, snapshot.hash, patch, {
@@ -740,16 +758,22 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (!isTopLevelHumanConversation(conv)) return
     // Freeze ownership before any await. Unknown membership must never default to the Profile.
     const projectId = projects?.resolve(conv.id)
-    if (projectId === null) return
+    if (projectId === null || (!projectId && conv.hasGroupMembership)) return
+    // One candidate combines every steer and a shared reply. Check the whole turn before
+    // discarding short inputs or truncating excerpts, including references on an empty steer.
+    if (payload.inputs.some(i => i.origin !== 'human') || referencesOtherProject(payload.inputs, projectId)) return
     const key = projectId ? projectKey(projectId) : conv.profileId
     if (!ports.isMemoryEnabled(key)) return
     const humanText = payload.inputs
-      .filter((i) => i.origin === 'human' && typeof i.text === 'string')
       .map((i) => stripExcerptNoise(i.text.trim()))
       .filter((t) => t !== '' && !looksLikeLowValueHumanInput(t))
       .join('\n')
       .trim()
     if (!humanText) return
+    if (payload.inputs.some(i => outsideScope(i.text, projectId, projects, 'input'))) return
+    if (payload.assistantText && outsideScope(payload.assistantText, projectId, projects)) return
+    // Titles can outlive the cross-project discussion. Do not let an old title taint a new preference.
+    const title = outsideScope(conv.title, projectId, projects) ? '' : conv.title
     const cleanedAssistant = typeof payload.assistantText === 'string' && payload.assistantText.trim() !== '' ? stripExcerptNoise(payload.assistantText.trim()) : ''
 
     const task = (async () => {
@@ -758,7 +782,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       const redactedAssistant = cleanedAssistant ? boundHeadTailExcerpt(ports.redact(cleanedAssistant), MAX_CANDIDATE_ASSISTANT_CHARS) : ''
       const candidate: DreamCandidate = {
         id: randomUUID(), conversationId: conv.id,
-        conversationTitle: boundExcerpt(ports.redact(conv.title ?? ''), MAX_TITLE_CHARS),
+        conversationTitle: boundExcerpt(ports.redact(title), MAX_TITLE_CHARS),
         humanText: boundExcerpt(ports.redact(humanText), MAX_CANDIDATE_HUMAN_CHARS),
         ...(redactedAssistant ? { assistantText: redactedAssistant } : {}),
         collectedAt: now,
@@ -770,8 +794,11 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         }
         const writtenList = await mutateCandidates(key, (cur) => {
           if (!ports.isMemoryEnabled(key)) return undefined
-          if (cur.some((c) => c.conversationId === candidate.conversationId && c.humanText === candidate.humanText)) return undefined
-          return pruneCandidatesToCap([...cur.filter(c => isFresh(c, now)), candidate])
+          // A → B → A is a revision. Deduplicating against the entire backlog loses the last word.
+          const fresh = cur.filter(c => isFresh(c, now))
+          const last = fresh.at(-1)
+          if (last?.conversationId === conv.id && last.humanText === candidate.humanText && last.assistantText === candidate.assistantText) return undefined
+          return pruneCandidatesToCap([...fresh, candidate])
         })
         if (writtenList) {
           const totalChars = writtenList.reduce((sum, c) => sum + candidatePayloadChars(c), 0)

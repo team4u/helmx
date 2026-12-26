@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { pluginConfigProperties, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, createExternalMcpActionToolResolver } from '@helmx/protocol'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { HelmxError, type ConversationSummary, type ModelCatalog, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
+import { HelmxError, type ConversationInput, type ConversationSummary, type ModelCatalog, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
 import { openMemoryHost } from './helpers/memory-host.js'
 import { ProfileService } from '@helmx/platform'
 import { withFileLock } from '@helmx/env-io'
@@ -53,7 +53,7 @@ import {
   type DreamRunSummary,
   type DreamStatusView,
 } from '../src/memory/dream.js'
-import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECTS_PLUGIN_ID, type ProjectContextCapability, type Project } from '../src/projects/contracts.js'
+import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECTS_PLUGIN_ID, type ProjectContextCapability, type Project } from '../src/projects/contracts.js'
 import { createMemoryPlugin } from '../src/memory.js'
 
 const T0 = Date.parse('2026-01-15T00:00:00Z')
@@ -104,7 +104,7 @@ function seedEngineCandidates(
 
 const redact = (text: string) => text.replaceAll('sk-secret-123', '[redacted]')
 
-async function makeHarness(t: TestContext, withoutSessionDocs = false) {
+async function makeHarness(t: TestContext, withoutSessionDocs = false, currentInputs?: ConversationInput[]) {
   const clock = new FakeClock(T0)
   const backend = {
     lockRequests: [] as string[],
@@ -113,7 +113,7 @@ async function makeHarness(t: TestContext, withoutSessionDocs = false) {
     atomicWriteImpl: async (path: string, content: string) => writeFileSync(path, content, 'utf8'),
   }
   const h = await openMemoryHost(t, {
-    withoutSessionDocs, withCoder: true, seedConversations: [], pluginOptions: { dream: { clock: clock.api } },
+    withoutSessionDocs, currentInputs, withCoder: true, seedConversations: [], pluginOptions: { dream: { clock: clock.api } },
     overrides: files => ({
       redact,
       withFileLock(path, fn, opts) {
@@ -1060,8 +1060,8 @@ const projectA = '39131589-247d-45d3-86df-4b467696f150'
 const projectB = '81ee55c6-2f5f-401d-a937-72422bc12cf6'
 type ProjectStatus = Awaited<ReturnType<DreamRuntime['projectStatus']>>
 
-async function projectHarness(t: TestContext, options: { withoutSessionDocs?: boolean } = {}) {
-  const h = await makeHarness(t, options.withoutSessionDocs)
+async function projectHarness(t: TestContext, options: { withoutSessionDocs?: boolean; currentInputs?: ConversationInput[] } = {}) {
+  const h = await makeHarness(t, options.withoutSessionDocs, options.currentInputs)
   const directory = new Map<string, Project>()
   for (const id of [projectA, projectB]) directory.set(id, { id, name: id, createdAt: T0, updatedAt: T0, resources: [] })
   const membership = new Map([[1, projectA], [2, projectA], [3, projectB]])
@@ -1081,6 +1081,163 @@ async function projectHarness(t: TestContext, options: { withoutSessionDocs?: bo
   const pause = (paused: boolean) => act(h, 'dream_configure', { projectId: projectA, enabled: !paused })
   return { ...h, membership, directory, status, read, dir, pause }
 }
+
+const projectRef = (id: string) => ({ provider: PROJECTS_PLUGIN_ID, id, label: '同名标签' })
+const message = (text: string, ...ids: string[]): ConversationInput => ({
+  id: 'request', text, origin: 'human', createdAt: 1, references: ids.map(projectRef),
+})
+
+test('Dream 以成员关系为唯一自动归属，单个或多个项目引用、转发与混合输入都不串写', async t => {
+  const h = await projectHarness(t)
+  const independent = makeConversationSummary({ id: 4, title: '个人助手' })
+  const member = makeConversationSummary({ id: 1, profileId: 'coder' })
+  for (const conv of [independent, member]) h.conversations.set(conv.id, conv)
+  const settle = (conversation: ConversationSummary, ...inputs: ConversationInput[]) => h.host.runHook('turn_settled', {
+    ...makeSettled(conversation, '', { assistantText: '该材料要求双人复核。' }), inputs,
+  })
+  const request = '发布默认需要双人复核'
+  const forwarded = { ...message(request, projectA), origin: 'agent' as const, id: 'report' }
+  for (const conv of [independent, member]) {
+    await settle(conv, message(request, projectB))
+    await settle(conv, message(request, projectA, projectB))
+    await settle(conv, message(request, projectA), { ...message('好', projectB), id: 'steer' })
+    await settle(conv, message('请记住前面的要求'), forwarded)
+    await settle(conv, message('请记住前面的要求'), { ...forwarded, references: [], origin: 'trigger' })
+    await settle(conv, forwarded)
+  }
+  await settle(independent, message(request, projectA))
+  await settle(independent, message(request, 'missing'))
+  assert.ok(!existsSync(dreamDirOf(h.dataDir, 'assistant')) && !existsSync(dreamDirOf(h.dataDir, 'coder')))
+  assert.ok(!existsSync(h.dir(projectA)) && !existsSync(h.dir(projectB)))
+  assert.equal(h.controls.completeTextCalls.length, 0)
+  await settle(member, message(request, projectA, projectA))
+  assert.equal((await h.status()).projects[0]!.candidateCount, 1)
+  assert.equal((await h.status(projectB)).projects[0]!.candidateCount, 0)
+  await settle(independent, { ...message('我习惯先看结论再看细节'), references: [{ ...projectRef(projectA), provider: 'other' }] })
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+  await h.host.disable(PROJECTS_PLUGIN_ID)
+  await settle(independent, message(request, projectA))
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+})
+
+test('自然语言的项目要求、名称、标题与助手复述隔离，保留后续个人偏好和反复修订的顺序', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = 'North (API)'
+  h.directory.get(projectB)!.name = '星舟'
+  const personal = makeConversationSummary({ id: 4, title: '星舟机密' })
+  const member = makeConversationSummary({ id: 1 })
+  for (const conv of [personal, member]) h.conversations.set(conv.id, conv)
+  const settle = (text: string, assistantText?: string) => h.host.runHook('turn_settled', makeSettled(personal, text, { assistantText }))
+  await settle('这个项目要求每次发布都需要复核')
+  await settle('For the Orion project always use French')
+  await settle('请记住 north (api) 只在月末对账')
+  await settle('以后星舟只在月末对账')
+  await settle('请记下上面的要求', '星舟每两周发布一次')
+  await settle('只在月末对账' + 'x'.repeat(2000) + projectB)
+  await h.host.runHook('turn_settled', makeSettled(member, '帮我比较星舟与本项目的要求'))
+  assert.ok(!existsSync(h.dir(projectA)) && !existsSync(dreamDirOf(h.dataDir, 'assistant')))
+  h.directory.get(projectB)!.name = '灯塔'
+  await h.dispatchEvent('plugin.doc.updated', { type: 'plugin.doc.updated', doc: { pluginId: PROJECTS_PLUGIN_ID, name: PROJECT_DIRECTORY_DOC, value: {} } })
+  await settle('灯塔只在月末对账')
+  await settle('那改成每周对账')
+  personal.title = '灯塔机密'
+  const preferences = ['所有项目都用中文回复我', '以后改用英语回复', '所有项目都用中文回复我']
+  for (const preference of preferences) await settle(preference)
+  const candidates = readCandidates(h.dataDir, 'assistant')
+  assert.deepEqual(candidates.map(c => c.humanText), preferences)
+  assert.ok(candidates.every(c => !c.conversationTitle))
+  assert.equal(h.controls.completeTextCalls.length, 0)
+  await h.store.ensureMemory('assistant')
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: '中文回复' })
+  assert.ok((await dream(h)).applied)
+  const [call] = h.controls.completeTextCalls
+  assert.ok(call!.systemPrompt.includes('even without an @mention') && !call!.text.includes('灯塔'))
+  assert.equal(await h.store.getMemory('assistant'), '中文回复')
+})
+
+test('Dream 拒绝在初稿 L0 或修复稿 L1 引入项目要求并保留候选', async t => {
+  const h = await projectHarness(t)
+  h.directory.get(projectA)!.name = '灯塔'
+  await h.store.ensureMemory('assistant')
+  await seedCandidate(h, 'assistant', '我偏好简短答复', 4)
+  const outside = isHelmxErr('dream_output_invalid', { reason: 'project_scope' })
+  h.controls.completeTextImpl = async () => JSON.stringify({ memory: '灯塔周末禁止发布' })
+  await assert.rejects(() => dream(h), outside)
+  h.controls.completeTextImpl = async input => {
+    if (!input.systemPrompt.includes('compacting')) return JSON.stringify({ memory: 'x'.repeat(4001) })
+    assert.ok(input.systemPrompt.includes('project-specific'))
+    return JSON.stringify({ memory: '简洁', topics: [{ op: 'upsert', topic: 'release', content: '禁止发布', description: '灯塔' }] })
+  }
+  await assert.rejects(() => dream(h), outside)
+  assert.equal(await h.store.getMemory('assistant'), MEMORY_DEFAULT)
+  assert.deepEqual(await h.store.listTopics('assistant'), [])
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+})
+
+test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保存复用 set 并按项目 ID 修订', async t => {
+  const inputs = [message('请比较两份要求', projectA)]
+  const h = await projectHarness(t, { currentInputs: inputs })
+  for (const id of [1, 4]) h.conversations.set(id, makeConversationSummary({ id }))
+  const tool = (args: object, conversationId = 4) => h.host.executeTool('update_memory', { mode: 'replace', ...args }, { conversationId })
+  const set = (args: object) => h.host.invokeAction('builtin:memory', 'set', args, { conversationId: 4 }, { surface: 'run_action' })
+  const denied = isHelmxErr('memory_scope_ambiguous')
+  await assert.rejects(() => tool({ text: '每周发布' }), denied)
+  await assert.rejects(() => tool({ scope: 'profile', text: '每周发布' }), denied)
+  await assert.rejects(() => set({ text: '每周发布' }), denied)
+  await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), isHelmxErr('project_not_found'))
+  inputs.push({ ...message('顺便对比', projectB), id: 'steer' })
+  await assert.rejects(() => tool({ text: '每周发布' }, 1), denied)
+  inputs.splice(0, inputs.length, { ...message('写入以下要求', projectB), origin: 'agent' })
+  await assert.rejects(() => set({ projectId: projectB, text: '每周发布' }), isHelmxErr('memory_human_request_required'))
+  inputs.push({ ...message('好的'), id: 'steer' })
+  await assert.rejects(() => tool({ text: '每周发布' }), isHelmxErr('memory_human_request_required'))
+  inputs.splice(0, inputs.length, message('将每周发布保存到指定项目', projectB))
+  await set({ projectId: projectB, text: '每周发布' })
+  inputs[0] = message('修改刚才指定的约定为每月发布')
+  await set({ projectId: projectB, text: '每月发布', mode: 'replace' })
+  assert.equal((await h.read(projectB)).content, '每月发布')
+  assert.equal((await h.read(projectA)).content, '')
+  assert.equal((await act<{ content: string }>(h, 'get', { profileId: 'assistant' })).content, '')
+  await assert.rejects(() => tool({ text: '这个项目每月发布' }), isHelmxErr('memory_scope_mismatch'))
+  await assert.rejects(() => set({ text: '每月发布', topic: 'release', description: projectB }), isHelmxErr('memory_scope_mismatch'))
+  await act(h, 'configure', { projectId: projectB, enabled: false })
+  await assert.rejects(() => set({ projectId: projectB, text: '每日发布' }), isHelmxErr('memory_disabled_for_project'))
+  await h.host.disable(PROJECTS_PLUGIN_ID)
+  await assert.rejects(() => set({ projectId: projectB, text: '每日发布' }), isHelmxErr('project_context_unavailable'))
+})
+
+test('普通会话未 @ 时按本轮原文拦截省掉项目名的改写，后续通用偏好可写', async t => {
+  const inputs = [message('灯塔的发版要求为两人签字')]
+  const h = await projectHarness(t, { currentInputs: inputs })
+  h.directory.get(projectB)!.name = '灯塔'
+  const before = async (conversationId: number) => {
+    const conversation = makeConversationSummary({ id: conversationId })
+    h.conversations.set(conversationId, conversation)
+    const result = await h.host.runHook('before_turn', { conversation, inputs, tools: [], sections: [], messages: [] })
+    assert.equal(result.action, 'transform')
+    return result.value.sections.map(s => s.text).join('\n')
+  }
+  const write = (conversationId: number, text: string) => h.host.executeTool('update_memory', { mode: 'replace', text }, { conversationId })
+  for (const id of [4, 1]) {
+    const guide = await before(id)
+    assert.ok(guide.includes('verified projectId') && !guide.includes('灯塔'))
+    await assert.rejects(() => write(id, '发版前两人签字'), isHelmxErr('memory_scope_ambiguous'))
+  }
+  await assert.rejects(() => h.host.invokeAction('builtin:memory', 'configure', { enabled: true, text: '发版前两人签字' },
+    { conversationId: 4 }, { surface: 'run_action' }), isHelmxErr('memory_scope_ambiguous'))
+  await before(3)
+  await write(3, '发版前两人签字')
+  assert.equal((await h.read(projectB)).content, '发版前两人签字')
+  inputs[0] = { ...message('所有项目都用中文回复我'), id: 'preference' }
+  await before(3)
+  const save = (args: object) => h.host.invokeAction('builtin:memory', 'set', args, { conversationId: 3 }, { surface: 'run_action' })
+  await assert.rejects(() => save({ text: '每次都用中文' }), isHelmxErr('memory_scope_ambiguous'))
+  await save({ scope: 'profile', text: '每次都用中文' })
+  assert.equal(await h.store.getMemory('assistant'), '每次都用中文')
+  await before(4)
+  await write(4, inputs[0].text)
+  assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
+})
 
 test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来源注入，显式目标优先', async (t) => {
   const h = await projectHarness(t)
