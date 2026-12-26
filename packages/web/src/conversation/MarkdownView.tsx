@@ -24,6 +24,7 @@ import { LazyMount } from '../ui/LazyMount.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
 import { resolveScreenTargetMeta } from './context-references.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
+import { HtmlArtifactCard, type HtmlArtifactItem } from './HtmlArtifactCard.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
   extractTableMarkdownSource, isFencedCodeBlockClosed,
@@ -216,6 +217,34 @@ export function CodeBlockView({ code, language, showLineNumbers, highlightLines,
   code: string; language: string; showLineNumbers?: boolean; highlightLines?: CodeLineRange; hideHeader?: boolean; wrap?: boolean
 }): ReactNode {
   return <StandardCodeBlock language={language} code={code} flush showLineNumbers={showLineNumbers} highlightLines={highlightLines} hideHeader={hideHeader} wrap={wrap} />
+}
+
+// Only a whole paragraph of explicitly marked links can replace its <p> with a card.
+function htmlArtifactItems(node: ExtraProps['node']): HtmlArtifactItem[] | undefined {
+  if (node?.children[0]?.type !== 'element' || node.children[0].properties.title !== 'html-preview') return
+  const items = new Map<string, HtmlArtifactItem>()
+  for (const child of node.children) {
+    if (child.type === 'text' && !child.value.trim()) continue
+    if (child.type !== 'element') return
+    if (child.tagName === 'br') continue
+    if (child.tagName !== 'a' || child.properties.title !== 'html-preview' || typeof child.properties.href !== 'string') return
+    const id = parseArtifactUrl(child.properties.href)
+    if (!id || child.children.some(c => c.type !== 'text')) return
+    const first = child.children[0]
+    if (!items.has(id)) items.set(id, { id, label: first?.type === 'text' ? first.value.trim() : '' })
+  }
+  if (items.size) return [...items.values()]
+}
+
+function AnswerParagraph({ node, conversationId, ...props }: ComponentPropsWithoutRef<'p'> & ExtraProps & { conversationId: number }) {
+  const streaming = useContext(DeferWorkspaceMediaContext)
+  const source = useContext(MarkdownSourceContext)
+  // Link definitions can keep the entire streaming answer in one Markdown block.
+  const end = node?.position?.end.offset
+  const complete = !streaming || (end !== undefined && /^\r?\n[ \t]*\r?\n/.test(source.slice(end)))
+  const items = complete && htmlArtifactItems(node)
+  if (!items) return <p {...props} />
+  return <HtmlArtifactCard key={`${conversationId}/${items.map(item => item.id).join('/')}`} conversationId={conversationId} items={items} />
 }
 
 function AttachmentChipSpan({ icon = 'file-text', label }: { icon?: HelmxIconName; label: ReactNode }): ReactNode {
@@ -640,6 +669,7 @@ export const MarkdownView = memo(function MarkdownView({
   const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
   const hasResolveImage = resolveImage !== undefined
   const hasBlockAccessory = blockAccessory !== undefined
+  const answer = answerBlock !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   const components = useMemo<Components>(() => {
@@ -654,6 +684,9 @@ export const MarkdownView = memo(function MarkdownView({
 
     return {
       ...(hasBlockAccessory ? blockAccessoryComponents : {}),
+      ...(answer && conversationId !== undefined ? {
+        p: props => <AnswerParagraph {...props} conversationId={conversationId} />,
+      } : {}),
       pre: (props) => {
         const code = <MarkdownCodeBlockPre {...props} conversationId={conversationId} />
         return sourcePositions ? <div {...markdownSourceLineProps(props)}>{code}</div> : code
@@ -775,7 +808,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink, answer])
 
   const stream = useRef<{ text: string; blocks: StreamingBlock[] } | null>(null)
   const previous = stream.current

@@ -104,7 +104,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **[Try an HTML prototype on your phone](docs/guides/daily-conversation.md#html-preview).** Open an HTML file or a ZIP with `index.html` right in chat. Switch designs, run trusted scripts on demand, or keep the page in the workbench while you ask for changes.
+- **[Try an HTML prototype on your phone](docs/guides/daily-conversation.md#html-preview).** Ask for an HTML file or a ZIP with `index.html` as a preview card in the reply. Switch designs, run trusted scripts on demand, or keep the page in the workbench while you ask for changes.
 - **Illustrate a decision or try it in chat.** Ask for [responsive HTML cards and SVG illustrations](docs/plugins/visual.md), or use [OpenUI cards](docs/plugins/openui.md) to filter a table, change inputs and submit a form. The assistant can validate and deliver a card in one step. Check the layout at phone width or pin the card to the conversation's workbench.
 - **Build a micro-app** with the `plugin-dev` skill for custom routes, workbench panels and full screens. Manage built-in and external plugins in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.

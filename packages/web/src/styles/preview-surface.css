@@ -18,3 +18,10 @@
 .html-preview-sizes .helmx-input-wrap { min-width: 0; }
 
 .html-preview-navigation { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }
+
+/* Reserve the same space when the offscreen card releases its archive and sandbox. */
+.html-artifact-slot { width: 100%; max-width: var(--conversation-max-width); height: clamp(300px, 54svh, 540px); margin-inline: auto; }
+.html-artifact-slot:not(:last-child) { margin-bottom: var(--prose-paragraph-gap, 11px); }
+.html-artifact-card { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
+.html-artifact-card .helmx-pane-toolbar-meta { flex-basis: 0; }
+.html-artifact-card .helmx-pane-toolbar-title { color: var(--fg); font-weight: 500; }

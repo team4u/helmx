@@ -4,6 +4,7 @@ import { previewKey, type PreviewPosition } from '../lib/preview-model.js'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { PreviewControllerState } from './preview-blob-hooks.js'
+import type { HtmlPreviewState } from './use-html-preview.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
 // Preserve the first visible source block when the move to a narrower pane reflows text.
@@ -22,7 +23,7 @@ function visibleAnchor(body: HTMLElement): PreviewPosition['anchor'] {
   return { selector: `[${attr}="${block.getAttribute(attr)}"]`, offset: block.getBoundingClientRect().top - top }
 }
 
-export function usePreviewReader(modal: boolean, active: boolean, preview: PreviewControllerState, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
+export function usePreviewReader(modal: boolean, active: boolean, preview: PreviewControllerState, html: HtmlPreviewState | undefined, range?: CodeLineRange, restoreRange?: (range: CodeLineRange | null) => void) {
   const doc = preview.document
   const store = useHelmxExternalStore()
   const memory = store?.previews
@@ -38,9 +39,10 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     setWrapped(false)
     setZoom({ scale: 1, offset: { x: 0, y: 0 } })
   }
-  const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding'
+  const archive = preview.html === 'zip' ? html : undefined
+  const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding' && (!archive || !!archive.path || archive.invalidArchive)
   const read = useStableCallback((body: HTMLElement): PreviewPosition => ({
-    view: preview.view, wrapped, range, ...zoom,
+    view: preview.view, wrapped, range, ...zoom, archivePage: archive?.path,
     top: body.scrollTop, left: body.querySelector('.preview-modal-code pre')?.scrollLeft ?? 0,
     anchor: visibleAnchor(body), time: body.querySelector<HTMLMediaElement>('video,audio')?.currentTime,
   }))
@@ -52,11 +54,12 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     const position = modal ? memory?.position(key) : memory?.take(key)
     if (!position) return
     pending.current = { key, position }
+    if (position.archivePage && archive?.pages.includes(position.archivePage)) archive.setPath(position.archivePage)
     preview.setView(position.view)
     setWrapped(position.wrapped)
     restoreRange?.(position.range ?? null)
     setZoom({ scale: position.scale, offset: position.offset })
-  }, [ready, active, key, transfer, memory, modal, preview.setView, restoreRange])
+  }, [ready, active, key, transfer, memory, modal, preview.setView, restoreRange, archive])
   useEffect(() => {
     const position = pending.current?.key === key ? pending.current.position : undefined
     const body = preview.modalBodyRef.current

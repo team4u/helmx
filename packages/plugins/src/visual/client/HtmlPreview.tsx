@@ -13,20 +13,10 @@ export function HtmlPreview({ code, title, readOnlyPreview, inlineMenu, covered 
   const [error, setError] = useState<string>()
   // A run belongs to one visible instance. Returning to a hidden tab or a scrolled-away card requires a new click.
   const subscribe = useCallback((signal: AbortSignal) => {
-    const hide = () => setMode('hidden')
-    const show = () => setMode(current => current === 'hidden' ? 'static' : current)
-    signal.addEventListener('abort', hide, { once: true })
-    if (!host.current) return
-    if (typeof IntersectionObserver !== 'function') { show(); return }
-    const observer = new IntersectionObserver(entries => {
-      if (signal.aborted) return
-      if (entries.at(-1)?.isIntersecting) show()
-      else hide()
-    })
-    observer.observe(host.current)
-    signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    setMode('static')
+    signal.addEventListener('abort', () => setMode('hidden'), { once: true })
   }, [])
-  useVisibleSubscription({ active: !covered, subscribe })
+  useVisibleSubscription({ active: !covered, targetRef: host, subscribe })
   const active = mode !== 'hidden' && !covered && error === undefined
   const playing = active && !readOnlyPreview && mode === 'running'
   const onError = useCallback((message: string) => {

@@ -44,6 +44,7 @@ export interface PreviewPosition {
   scale: number
   offset: ZoomPanOffset
   time?: number
+  archivePage?: string
   range?: { start: number; end?: number }
 }
 

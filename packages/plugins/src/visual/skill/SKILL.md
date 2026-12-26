@@ -1,7 +1,7 @@
 ---
 name: visual-cards
 managedByPlugin: builtin:visual
-description: Use for inline visual explanations, responsive comparisons, compact dashboards, infographics, vector illustrations and small offline interactive HTML demos in chat. Load before using present_visual or writing visual, svg or html-preview fences.
+description: Use for inline visual explanations, responsive comparisons, compact dashboards, infographics, vector illustrations and HTML prototypes in chat, including inline artifact previews. Load before using present_visual or writing visual, svg or html-preview fences.
 ---
 
 # 在聊天中设计可视化卡片
@@ -20,7 +20,8 @@ description: Use for inline visual explanations, responsive comparisons, compact
 - 需要读者调参数、拖动或播放时，用 `present_visual` 的 `language: "html-preview"`，或在段落间使用显式的 `html-preview` 围栏。普通 `html` 只展示源码。需要调用宿主业务动作时使用 `generative-ui`。
 - 只交付小型完整单文件（UTF-8 最多 48 KiB），显式写出 `<html>`、有内容的 `<body>` 和结尾 `</html>`。建议写 `<title>`、字符集和 viewport。CSS、JS、数据全部内联。禁止依赖网络、外部库、关联文件、宿主 API、持久存储或敏感输入。`builtin:visual.validate` 只支持两种静态格式。
 - 默认只显示静态 HTML，用户点“运行”才允许内联 JS。先给出有意义的初始读数或画面，脚本启动后再启用控件。按 280px 和 900px 验证布局，兼顾触摸、键盘和减少动态效果的设置。离屏或切换预览时运行状态会丢失。
-- 大文件或正式交付请写普通 `.html` 文件并注册为 Artifact，在回答中用 `[演示.html](artifact:<id>)` 链接真实产物。多页或依赖关联资源时，保留相对路径，把入口 `index.html` 放在 ZIP 根目录，注册 ZIP 产物并链接 `[演示.zip](artifact:<id>)`。不要拆成互相依赖的卡片。
+- 大文件或正式交付请写普通 `.html` 文件并注册为 Artifact。多页或有外部文件依赖时，保留相对路径，把入口 `index.html` 放在 ZIP 根目录，注册整个 ZIP。
+- 交付可直接试用的原型时，优先在回答中独立成段写 `[首页](artifact:<id> "html-preview")`，用真实产物 ID 替换 `<id>`。多个独立方案用空格或单次换行分隔，放在同一段里即可在一张卡中切换，如 `[简洁版](artifact:<id1> "html-preview") [图文版](artifact:<id2> "html-preview")`。链接名用纯文本，说明文字另起一段。仅引用文件时用 `[首页.html](artifact:<id>)`。
 
 以下示例在静态模式显示默认读数，运行后可拖动滑杆。
 
