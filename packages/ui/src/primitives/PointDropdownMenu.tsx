@@ -1,11 +1,12 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { assignRef } from '../has-renderable.js'
+import { useMergedRef } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuPortal, DropdownMenuTrigger, type DropdownMenuContentProps } from './DropdownMenu.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
 import type { ContextMenuPoint } from './context-menu-model.js'
-import { findFallbackFocusTarget, getOpenOverlayCount, isElementVisiblyFocusable } from './primitive-helpers.js'
+import { useNavigationDismiss } from './tab-group-model.js'
+import { focusAncestors, focusMovedToOverlay, findFallbackFocusTarget, getOpenOverlayCount, isElementVisiblyFocusable } from './primitive-helpers.js'
 
 export interface PointDropdownMenuProps extends Omit<DropdownMenuContentProps, 'children' | 'portalled'> {
   point: ContextMenuPoint | null
@@ -18,13 +19,6 @@ export interface PointDropdownMenuProps extends Omit<DropdownMenuContentProps, '
   portalled?: boolean
   container?: HTMLElement | null
   inline?: boolean
-}
-
-function collectAncestors(el: HTMLElement | null): HTMLElement[] {
-  if (el === null || typeof document === 'undefined') return []
-  const out: HTMLElement[] = []
-  for (let cur = el.parentElement; cur !== null && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) out.push(cur)
-  return out
 }
 
 function resolveTarget(
@@ -66,7 +60,7 @@ function MountedPointDropdownMenu({
   const focusSnapshotRef = React.useRef({
     target: initialTarget,
     container: returnFocusContainer ?? null,
-    ancestors: collectAncestors(returnFocusContainer ?? initialTarget),
+    ancestors: focusAncestors(returnFocusContainer ?? initialTarget),
   })
 
   React.useEffect(() => {
@@ -75,19 +69,12 @@ function MountedPointDropdownMenu({
     focusSnapshotRef.current = {
       target: resolved ?? focusSnapshotRef.current.target,
       container: owner,
-      ancestors: collectAncestors(owner ?? resolved ?? focusSnapshotRef.current.target),
+      ancestors: focusAncestors(owner ?? resolved ?? focusSnapshotRef.current.target),
     }
   }, [returnFocusRef, returnFocusTarget, returnFocusContainer])
 
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return
-    window.addEventListener('popstate', onClose)
-    window.addEventListener('hashchange', onClose)
-    return () => {
-      window.removeEventListener('popstate', onClose)
-      window.removeEventListener('hashchange', onClose)
-    }
-  }, [onClose])
+  useNavigationDismiss(true, onClose)
+  const attach = useMergedRef(contentRef, forwardedRef)
 
   const handleCloseAutoFocus = React.useCallback(
     (event: Event) => {
@@ -95,16 +82,7 @@ function MountedPointDropdownMenu({
       if (event.defaultPrevented) return
       event.preventDefault()
       if (typeof document === 'undefined' || getOpenOverlayCount() > openOverlayCountAtMountRef.current) return
-      const active = document.activeElement
-      if (
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        (contentRef.current === null || !contentRef.current.contains(active)) &&
-        active.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
-      ) {
-        return
-      }
+      if (focusMovedToOverlay(contentRef.current, true)) return
       const snapshot = focusSnapshotRef.current
       const preferred = resolveTarget(returnFocusRef, returnFocusTarget) ?? snapshot.target
       const target =
@@ -129,10 +107,7 @@ function MountedPointDropdownMenu({
   const portalHost = portalled && !inline && typeof window !== 'undefined' && typeof document !== 'undefined' ? (portalContainer ?? document.body) : null
   const contentNode = (
     <DropdownMenuContent
-      ref={(node) => {
-        contentRef.current = node
-        assignRef(forwardedRef, node)
-      }}
+      ref={attach}
       portalled={false}
       side={side}
       align={align}

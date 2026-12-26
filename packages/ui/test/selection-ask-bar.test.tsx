@@ -13,6 +13,17 @@ const SEL_BAR = '[data-helmx-selection-bar="true"]'
 const noop = () => {}
 afterEach(() => resetHappyDom())
 
+function selectRange(start: Node, end: Node, offset: number, rects: DOMRect[], bounds = rects[0]!) {
+  const range = document.createRange()
+  range.setStart(start, 0)
+  range.setEnd(end, offset)
+  range.getClientRects = () => Object.assign(rects, { item: (i: number) => rects[i] ?? null })
+  range.getBoundingClientRect = () => bounds
+  const sel = window.getSelection()!
+  sel.removeAllRanges()
+  sel.addRange(range)
+}
+
 async function withViewportSize(width: number, height: number, fn: () => Promise<void>): Promise<void> {
   const [origW, origH] = [window.innerWidth, window.innerHeight]
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
@@ -128,15 +139,10 @@ test('useSelectionAsk anchors to first visible clientRect, suppresses drag flash
   await withViewportSize(1024, 768, () => withMountedRoot(<Harness />, async ({ host }) => {
     const prose = mustQuery<HTMLElement>(host, '#prose')
     prose.getBoundingClientRect = () => makeRect({ top: 60, left: 40, width: 620, height: 400 })
-    const range = document.createRange()
-    range.setStart(mustQuery(host, '#line-1').firstChild!, 0)
-    range.setEnd(mustQuery(host, '#line-2').firstChild!, 6)
-    const rects = [makeRect({ top: 140, left: 560, width: 80, height: 20 }), makeRect({ top: 164, left: 40, width: 90, height: 20 })]
-    range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
-    range.getBoundingClientRect = () => makeRect({ top: 140, left: 40, width: 600, height: 44 })
-
     const sel = window.getSelection()!
-    await act(async () => { sel.removeAllRanges(); sel.addRange(range) })
+    await act(async () => selectRange(mustQuery(host, '#line-1').firstChild!, mustQuery(host, '#line-2').firstChild!, 6,
+      [makeRect({ top: 140, left: 560, width: 80, height: 20 }), makeRect({ top: 164, left: 40, width: 90, height: 20 })],
+      makeRect({ top: 140, left: 40, width: 600, height: 44 })))
     await act(async () => {
       const pd = new MouseEvent('pointerdown', { bubbles: true, button: 0 })
       Object.defineProperty(pd, 'pointerType', { value: 'mouse' })
@@ -184,17 +190,7 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
   await withViewportSize(1024, 768, () => withMountedRoot(<EditableHarness />, async ({ host }) => {
     const editor = mustQuery<HTMLElement>(host, '#ce-editor')
     const pText = mustQuery(host, '#ce-line').firstChild!
-    const selectWord = () => {
-      const range = document.createRange()
-      range.setStart(pText, 0)
-      range.setEnd(pText, 14)
-      const rects = [makeRect({ top: 140, left: 120, width: 110, height: 20 })]
-      range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
-      range.getBoundingClientRect = () => rects[0]!
-      const sel = window.getSelection()!
-      sel.removeAllRanges()
-      sel.addRange(range)
-    }
+    const selectWord = () => selectRange(pText, pText, 14, [makeRect({ top: 140, left: 120, width: 110, height: 20 })])
 
     // 1. Real contenteditable keyboard selection works (not excluded)
     await act(async () => { selectWord(); editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', shiftKey: true, bubbles: true })) })
@@ -259,26 +255,6 @@ test('useSelectionAsk & SelectionAskBar support contenteditable with IME guard, 
 })
 
 test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tracks multi-line endBottom, and pins above soft keyboard via visualViewport', async () => {
-  type Listener = () => void
-  function createMockVisualViewport(initial: { width: number; height: number; offsetTop?: number; offsetLeft?: number }) {
-    const listeners = new Map<string, Set<Listener>>()
-    const vv = {
-      width: initial.width,
-      height: initial.height,
-      offsetTop: initial.offsetTop ?? 0,
-      offsetLeft: initial.offsetLeft ?? 0,
-      scale: 1,
-      addEventListener(type: string, fn: Listener) {
-        let set = listeners.get(type)
-        if (!set) { set = new Set(); listeners.set(type, set) }
-        set.add(fn)
-      },
-      removeEventListener(type: string, fn: Listener) { listeners.get(type)?.delete(fn) },
-      emit(type: string) { for (const fn of [...(listeners.get(type) ?? [])]) fn() },
-    }
-    return vv
-  }
-
   function MobileHarness() {
     const containerRef = useRef<HTMLDivElement | null>(null)
     const sa = useSelectionAsk({ containerRef, enabled: true })
@@ -302,23 +278,16 @@ test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tr
   }
 
   const origVv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
-  const mockVv = createMockVisualViewport({ width: 390, height: 844 })
+  const mockVv = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, offsetLeft: 0, scale: 1 })
   Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true })
 
   try {
     await withViewportSize(390, 844, () => withMountedRoot(<MobileHarness />, async ({ host }) => {
       const prose = mustQuery<HTMLElement>(host, '#mobile-prose')
       prose.getBoundingClientRect = () => makeRect({ top: 48, left: 0, width: 390, height: 780 })
-      const sel = window.getSelection()!
       const selectRects = async (rects: DOMRect[]) => {
-        const range = document.createRange()
-        range.setStart(mustQuery(host, '#m-line-1').firstChild!, 0)
-        range.setEnd(mustQuery(host, '#m-line-2').firstChild!, 6)
-        range.getClientRects = () => ({ length: rects.length, item: (i: number) => rects[i] ?? null, [Symbol.iterator]: function* () { yield* rects } }) as unknown as DOMRectList
-        range.getBoundingClientRect = () => rects[0]!
         await act(async () => {
-          sel.removeAllRanges()
-          sel.addRange(range)
+          selectRange(mustQuery(host, '#m-line-1').firstChild!, mustQuery(host, '#m-line-2').firstChild!, 6, rects)
           document.dispatchEvent(new Event('selectionchange'))
         })
         await act(async () => { await new Promise((r) => setTimeout(r, 210)) })
@@ -349,7 +318,7 @@ test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tr
       assert.equal(mustQuery<HTMLElement>(host, SEL_BAR).getAttribute('data-placement'), 'touch-floating')
       await act(async () => {
         mockVv.height = 460
-        mockVv.emit('resize')
+        mockVv.dispatchEvent(new Event('resize'))
         await new Promise((r) => setTimeout(r, 30))
       })
       const kbBar = mustQuery<HTMLElement>(host, SEL_BAR)

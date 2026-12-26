@@ -181,40 +181,43 @@ function rankPrefixThenSubstring<T>(items: ReadonlyArray<T>, query: string, getT
 
 // ---- Declarative WYSIWYG toolbar configuration ----
 
-export type MarkdownToolbarItemSpec =
-  | {
-      readonly kind: 'action'; readonly id: string; readonly labelKey: MarkdownEditorCopyKey
-      readonly icon: HelmxIconName; readonly shortcut?: string
-      readonly isActive?: (state: MarkdownEditorActiveState) => boolean
-      readonly run: (editor: MarkdownWysiwygEditorInstance) => void
-    }
-  | { readonly kind: 'link' }
-  | { readonly kind: 'upload' }
-
-export interface MarkdownToolbarGroupSpec {
+interface MarkdownToolbarAction {
   readonly id: string
-  readonly items: ReadonlyArray<MarkdownToolbarItemSpec>
+  readonly labelKey: MarkdownEditorCopyKey
+  readonly icon: HelmxIconName
+  readonly shortcut?: string
+  readonly danger?: boolean
+  readonly isActive?: (state: MarkdownEditorActiveState) => boolean
+  readonly isDisabled?: (state: MarkdownEditorActiveState) => boolean
+  readonly run: (editor: MarkdownWysiwygEditorInstance) => void
 }
+
+export type MarkdownToolbarItemSpec = MarkdownToolbarAction | { kind: 'link' | 'upload' }
 
 const act = (
   id: string, labelKey: MarkdownEditorCopyKey, icon: HelmxIconName,
   run: (ed: MarkdownWysiwygEditorInstance) => void, isActive?: (s: MarkdownEditorActiveState) => boolean, shortcut?: string,
-): MarkdownToolbarItemSpec => ({ kind: 'action', id, labelKey, icon, run, ...(isActive ? { isActive } : {}), ...(shortcut ? { shortcut } : {}) })
+): MarkdownToolbarAction => ({ id, labelKey, icon, run, isActive, shortcut })
 
-export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = [
-  { id: 'headings', items: [
+/** Inline tools follow the selection when the main toolbar only displays blocks. */
+export const INLINE_ACTIONS = [
+  act('bold', 'bold', 'bold', (e) => e.toggleBold(), (s) => s.bold, 'Mod+B'),
+  act('italic', 'italic', 'italic', (e) => e.toggleItalic(), (s) => s.italic, 'Mod+I'),
+  act('strike', 'strike', 'strikethrough', (e) => e.toggleStrike(), (s) => s.strike),
+  act('inline-code', 'inlineCode', 'code', (e) => e.toggleInlineCode(), (s) => s.inlineCode, 'Mod+E'),
+]
+
+export const MARKDOWN_TOOLBAR_GROUPS: readonly (readonly MarkdownToolbarItemSpec[])[] = [
+  [
     act('h1', 'heading1', 'heading-1', (e) => e.toggleHeading(1), (s) => s.headingLevel === 1),
     act('h2', 'heading2', 'heading-2', (e) => e.toggleHeading(2), (s) => s.headingLevel === 2),
     act('h3', 'heading3', 'heading-3', (e) => e.toggleHeading(3), (s) => s.headingLevel === 3),
-  ] },
-  { id: 'inline', items: [
-    act('bold', 'bold', 'bold', (e) => e.toggleBold(), (s) => s.bold, 'Mod+B'),
-    act('italic', 'italic', 'italic', (e) => e.toggleItalic(), (s) => s.italic, 'Mod+I'),
-    act('strike', 'strike', 'strikethrough', (e) => e.toggleStrike(), (s) => s.strike),
-    act('inlineCode', 'inlineCode', 'code', (e) => e.toggleInlineCode(), (s) => s.inlineCode, 'Mod+E'),
+  ],
+  [
+    ...INLINE_ACTIONS,
     act('codeBlock', 'codeBlock', 'file-code', (e) => e.insertCodeBlock(), (s) => s.codeBlock),
-  ] },
-  { id: 'blocks', items: [
+  ],
+  [
     act('bulletList', 'bulletList', 'list', (e) => e.toggleBulletList(), (s) => s.bulletList),
     act('orderedList', 'orderedList', 'list-ordered', (e) => e.toggleOrderedList(), (s) => s.orderedList),
     act('taskList', 'taskList', 'check-square', (e) => e.toggleTaskList(), (s) => s.taskList),
@@ -223,12 +226,16 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
     { kind: 'link' },
     act('table', 'table', 'table', (e) => e.insertTable()),
     { kind: 'upload' },
-  ] },
-  { id: 'history', items: [
+  ],
+  [
     act('undo', 'undo', 'rotate-ccw', (e) => e.undo(), undefined, 'Mod+Z'),
     act('redo', 'redo', 'rotate-cw', (e) => e.redo(), undefined, 'Mod+Shift+Z'),
-  ] },
-] as const
+  ],
+]
+
+export const BLOCK_TOOLBAR_GROUPS = MARKDOWN_TOOLBAR_GROUPS.map(group => group.filter(item =>
+  'kind' in item ? item.kind !== 'link' : !INLINE_ACTIONS.includes(item),
+))
 
 // ---- Document slash-command catalog & strict empty-line trigger ----
 

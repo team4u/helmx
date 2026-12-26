@@ -136,23 +136,33 @@ const FOCUS_CANDIDATE_SELECTOR =
 const ROVING_FALLBACK_SELECTOR =
   '.helmx-list-row-trigger:not([disabled]), .helmx-select-card-trigger:not([disabled]), [role="listitem"] button:not([disabled]), [role="tab"]:not([disabled]), button:not([disabled])'
 
-export function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
-  if (!element.isConnected || (excludeRoot != null && excludeRoot.contains(element))) return false
-  if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return false
-  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-    for (let cur: HTMLElement | null = element; cur !== null && cur !== document.body; cur = cur.parentElement) {
-      const s = window.getComputedStyle(cur)
-      if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false
-    }
+/** Cache only paths verified during one synchronous scan, up to the exclusive boundary. */
+export function isVisibleThrough(element: HTMLElement, boundary: HTMLElement | null, visible?: Set<HTMLElement>): boolean {
+  if (element.getAttribute('aria-disabled') === 'true' || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return true
+  for (let cur: HTMLElement | null = element; cur && cur !== boundary && !visible?.has(cur); cur = cur.parentElement) {
+    const s = window.getComputedStyle(cur)
+    if (s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse') return false
+  }
+  if (visible) {
+    for (let cur: HTMLElement | null = element; cur && cur !== boundary && !visible.has(cur); cur = cur.parentElement) visible.add(cur)
   }
   return true
 }
 
-function listSurvivingFocusables(container: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement[] {
-  const tabbable = Array.from(container.querySelectorAll<HTMLElement>(FOCUS_CANDIDATE_SELECTOR)).filter(
-    (el) => el.getAttribute('tabindex') !== '-1' && isElementVisiblyFocusable(el, excludeRoot),
+export function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
+  return element.isConnected && !excludeRoot?.contains(element) && !element.hasAttribute('disabled') && isVisibleThrough(element, document.body)
+}
+
+export function listTabStops(container: HTMLElement, boundary: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement[] {
+  const visible = new Set<HTMLElement>()
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUS_CANDIDATE_SELECTOR)).filter(el =>
+    el.getAttribute('tabindex') !== '-1' && !el.hasAttribute('disabled') && !excludeRoot?.contains(el) && isVisibleThrough(el, boundary, visible),
   )
+}
+
+function listSurvivingFocusables(container: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement[] {
+  const tabbable = listTabStops(container, document.body, excludeRoot)
   if (tabbable.length > 0) return tabbable
   return Array.from(container.querySelectorAll<HTMLElement>(ROVING_FALLBACK_SELECTOR)).filter((el) =>
     isElementVisiblyFocusable(el, excludeRoot),
@@ -216,14 +226,25 @@ interface CapturedFocusAnchor {
 
 const EMPTY_ANCHOR: CapturedFocusAnchor = { previous: null, previousWasFocusVisible: false, container: null, ancestors: [], preferredIndex: 0 }
 
+export function focusAncestors(element: HTMLElement | null): HTMLElement[] {
+  const ancestors: HTMLElement[] = []
+  for (let cur = element?.parentElement; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+    ancestors.push(cur)
+  }
+  return ancestors
+}
+
+export function focusMovedToOverlay(content: HTMLElement | null, includeMenus = false): boolean {
+  const active = readActiveElement()
+  const selector = includeMenus ? '[role="dialog"], [role="alertdialog"], [role="menu"]' : '[role="dialog"], [role="alertdialog"]'
+  return active !== null && !content?.contains(active) && active.closest(selector) !== null
+}
+
 function captureFocusAnchor(excludeRoot?: HTMLElement | null): CapturedFocusAnchor {
   const previous = readActiveElement()
   if (previous === null) return EMPTY_ANCHOR
   const container = previous.closest<HTMLElement>(FOCUS_FALLBACK_CONTAINER_SELECTOR)
-  const ancestors: HTMLElement[] = []
-  for (let cur = previous.parentElement; cur !== null && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
-    ancestors.push(cur)
-  }
+  const ancestors = focusAncestors(previous)
   const idx = container !== null ? listSurvivingFocusables(container, excludeRoot).indexOf(previous) : -1
   return { previous, previousWasFocusVisible: elementMatchesFocusVisible(previous), container, ancestors, preferredIndex: Math.max(0, idx) }
 }
@@ -255,12 +276,7 @@ export function useDialogFocusReturn({
     (event: Event) => {
       onCloseAutoFocus?.(event)
       if (event.defaultPrevented) return
-      const active = readActiveElement()
-      if (
-        active !== null &&
-        (contentRef.current === null || !contentRef.current.contains(active)) &&
-        active.closest('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
+      if (focusMovedToOverlay(contentRef.current)) {
         event.preventDefault()
         return
       }
@@ -273,12 +289,7 @@ export function useDialogFocusReturn({
         target.focus({ preventScroll: true })
         return
       }
-      const fallback = findFallbackFocusTarget({
-        container: anchor.container,
-        ancestors: anchor.ancestors,
-        preferredIndex: anchor.preferredIndex,
-        excludeRoot: contentRef.current,
-      })
+      const fallback = findFallbackFocusTarget({ ...anchor, excludeRoot: contentRef.current })
       if (fallback !== null) {
         event.preventDefault()
         fallback.focus({ preventScroll: true })

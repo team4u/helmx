@@ -3,7 +3,7 @@
  * Exports only `ModelPickerControl` and TypeScript types (Fast Refresh compliant).
  */
 import { useEffect, useId, useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { MODEL_TIER_PREFIX, formatModelDisplay, type HostModelEntry } from '@helmx/protocol/browser'
+import { MODEL_TIER_PREFIX, formatModelDisplay } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent, PopoverHeader,
   PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, Tooltip, shouldBypassContextMenu,
@@ -13,7 +13,7 @@ import { useHostModels } from '../conversation-hooks.js'
 import { usePluginClientHost } from '../host-port.js'
 import { usePanelShortcut } from './pane-shortcut.js'
 import {
-  EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
+  EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
   isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,
@@ -37,21 +37,12 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const catalog = useHostModels()
   const host = usePluginClientHost()
   const copy = useMemo(() => MODEL_PICKER_COPY.merge(MODEL_PICKER_COPY.en, copyOverride), [copyOverride])
-  const models = catalog?.models ?? EMPTY_MODELS
   const tiers = catalog?.modelTiers ?? EMPTY_TIERS
   const resolvedEffectiveModel =
     effectiveModel !== undefined && effectiveModel !== '' ? effectiveModel : initialMode?.enabled ? initialMode.defaultModel : undefined
   const state = useModelPickerState(props, catalog, host, copy)
 
-  const { modelsById, modelLevelsById } = useMemo(() => {
-    const byId = new Map<string, HostModelEntry>()
-    const levelsById = new Map<string, ReadonlyArray<string>>()
-    for (const m of models) {
-      byId.set(m.id, m)
-      if (m.thinkingLevels !== undefined) levelsById.set(m.id, m.thinkingLevels)
-    }
-    return { modelsById: byId, modelLevelsById: levelsById }
-  }, [models])
+  const { modelsById, filtered } = state
 
   const triggerModel = state.stagedNextTurnModel ?? resolvedEffectiveModel
   const triggerThinkingInput = state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel)
@@ -74,7 +65,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const listboxId = `${popoverId}-listbox`
   const optionIdFor = (idx: number): string => `${popoverId}-opt-${idx}`
   const activeDescendantId =
-    state.activeIndex >= 0 && state.activeIndex < state.filtered.navItems.length ? optionIdFor(state.activeIndex) : undefined
+    state.activeIndex >= 0 && state.activeIndex < filtered.navItems.length ? optionIdFor(state.activeIndex) : undefined
   const rootClassName = [
     'composer-picker-root',
     isFieldVariant ? 'helmx-model-picker-field' : undefined,
@@ -175,25 +166,70 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       ? stagedScope === 'session' ? copy.sessionPresetBadge : copy.tempOverrideBadge
       : hasRuntimeOverride ? copy.tempOverrideBadge : undefined
   const clearStagedLabel = stagedScope === 'session' ? copy.clearStagedSessionLabel : copy.clearNextTurnLabel
-  const hasFooter = activeModeHint !== '' || shouldShowReset || state.filtered.navItems.length > 0
+  const hasFooter = activeModeHint !== '' || shouldShowReset || filtered.navItems.length > 0
   const showShiftHint = canOpenNextTurn && !state.activeNextTurnTab
   const showThinkingHint = !isFieldVariant && !isHeaderNextTurnMode && showThinkingLevels &&
-    state.filtered.filteredModels.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
+    filtered.filteredModels.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
 
   const selectRow = (id: string, level: string | null = null) => (event: ReactMouseEvent<HTMLButtonElement>) => {
     state.applySelection(id, level, event.shiftKey && nextTurnMode !== undefined && !isPresetScope)
   }
-  const rowProps = (idx: number, isCurrent: boolean, isAgentTurn: boolean) => ({
-    id: optionIdFor(idx),
-    role: 'option' as const,
-    tabIndex: -1,
-    'aria-selected': isCurrent,
-    ref: (node: HTMLDivElement | null) => state.setItemRef(idx, node),
-    'data-current': isCurrent ? 'true' : undefined,
-    'data-execution-mode': isAgentTurn ? 'agent_turn' : undefined,
-    className: `popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`,
-    onMouseEnter: (e: ReactMouseEvent<HTMLDivElement>) => { state.hoverItem(idx, e) },
-  })
+  const renderOption = (row: typeof filtered.navItems[number], index: number) => {
+    const { id } = row
+    const isCurrent = id === listEffectiveModel
+    const tier = 'tier' in row ? row.tier : undefined
+    const model = 'tier' in row ? modelsById.get(row.tier.model) : row
+    const idx = tier ? index : filtered.filteredTiers.length + index
+    const agentTurn = tier ? isAgentTurnTierEntry(tier, modelsById) : isAgentTurnModelEntry(model)
+    const target = formatModelDisplay(tier?.model ?? id, model?.label)
+    const display = 'tier' in row ? { name: id, source: row.tier.description || row.tier.model } : formatModelRowDisplay(row)
+    const title = tier ? formatModelPickerCopy(copy.tierRowTitle, { tier: id, model: target.title })
+      : formatModelPickerCopy(copy.rowDefaultTitle, { model: target.title })
+    const levels = tier?.thinkingLevels ?? model?.thinkingLevels
+    const supportsThinking = levels?.some(level => level !== 'off')
+    const requested = tier ? tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim() : listActiveThinkingLevel
+    const selectedLevel = (tier || isCurrent) && supportsThinking !== false ? resolveEffectiveThinkingLevel(levels ?? [requested], requested) : ''
+    return (
+      <div
+        key={id} id={optionIdFor(idx)} role="option" tabIndex={-1} aria-selected={isCurrent}
+        ref={node => state.setItemRef(idx, node)} data-current={isCurrent || undefined}
+        data-execution-mode={agentTurn ? 'agent_turn' : undefined}
+        className={`popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`}
+        onMouseEnter={event => state.hoverItem(idx, event)}
+      >
+        <button type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
+          title={title} aria-current={isCurrent ? 'true' : undefined} onClick={selectRow(id)}>
+          <span className="composer-model-row-name-line">
+            {tier && <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />}
+            <span className="mono composer-model-row-name">{display.name}</span>
+            {tier && <span className="popover-item-meta">· {target.name}</span>}
+            {isCurrent && <HelmxIcon name="check" size={12} className="composer-model-row-check" />}
+          </span>
+          <span className="popover-item-meta composer-model-row-source">{display.source}</span>
+        </button>
+        {tier && selectedLevel !== '' && <span className="badge badge-neutral">{selectedLevel}</span>}
+        {!tier && showThinkingLevels && supportsThinking && (
+          <span className="segmented-control composer-model-row-levels" role="group" aria-label={copy.thinkingHeader}>
+            {levels?.map((level, levelIdx) => {
+              const active = idx === state.activeIndex && levelIdx === state.activeLevelIndex
+              return (
+                <button
+                  key={level} type="button" tabIndex={-1} disabled={disabled}
+                  className={`segmented-control-btn composer-model-level-chip${active ? ' is-active' : ''}`}
+                  data-kbd-active={active || undefined}
+                  aria-pressed={isCurrent && level === selectedLevel ? 'true' : undefined}
+                  title={formatModelPickerCopy(copy.levelChipTitle, { model: target.title, level })}
+                  onClick={selectRow(id, level)}
+                >
+                  {level}
+                </button>
+              )
+            })}
+          </span>
+        )}
+      </div>
+    )
+  }
 
   return (
     <span
@@ -351,89 +387,19 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               id={listboxId} role="listbox" tabIndex={-1} aria-label={copy.listHeader} className="composer-model-scroll"
               onMouseLeave={() => { state.setActiveIndex(-1); state.setActiveLevelIndex(-1) }}
             >
-              {state.filtered.filteredTiers.length > 0 ? (
+              {filtered.filteredTiers.length > 0 ? (
                 <>
                   <PopoverHeader><span>{copy.tiersHeader}</span></PopoverHeader>
-                  {state.filtered.filteredTiers.map((tier, idx) => {
-                    const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
-                    const isCurrent = tierRef === listEffectiveModel
-                    const target = formatModelDisplay(tier.model, modelsById.get(tier.model)?.label)
-                    const requested = tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim()
-                    const levels = tier.thinkingLevels ?? modelLevelsById.get(tier.model)
-                    const tierPresetBadge = levels === undefined || levels.some((level) => level !== 'off')
-                      ? resolveEffectiveThinkingLevel(levels ?? [requested], requested) : ''
-                    return (
-                      <div key={tierRef} {...rowProps(idx, isCurrent, isAgentTurnTierEntry(tier, modelsById))}>
-                        <button
-                          type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
-                          title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: target.title })}
-                          aria-current={isCurrent ? 'true' : undefined}
-                          onClick={selectRow(tierRef)}
-                        >
-                          <span className="composer-model-row-name-line">
-                            <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />
-                            <span className="mono composer-model-row-name">{tierRef}</span>
-                            <span className="popover-item-meta">· {target.name}</span>
-                            {isCurrent ? <HelmxIcon name="check" size={12} className="composer-model-row-check" /> : null}
-                          </span>
-                          <span className="popover-item-meta composer-model-row-source">{tier.description || tier.model}</span>
-                        </button>
-                        {tierPresetBadge !== '' ? <span className="badge badge-neutral">{tierPresetBadge}</span> : null}
-                      </div>
-                    )
-                  })}
+                  {filtered.filteredTiers.map(renderOption)}
                 </>
               ) : null}
 
               <PopoverHeader><span>{copy.listHeader}</span></PopoverHeader>
-              {state.filtered.filteredModels.map((model, modelIdx) => {
-                const idx = state.filtered.filteredTiers.length + modelIdx
-                const isCurrent = model.id === listEffectiveModel
-                const levels = model.thinkingLevels ?? ['off']
-                const rowSupportsThinking = showThinkingLevels && levels.some((l) => l !== 'off')
-                const activeRowLevel = isCurrent ? resolveEffectiveThinkingLevel(levels, listActiveThinkingLevel) : ''
-                const display = formatModelRowDisplay(model)
-                const { title } = formatModelDisplay(model.id, model.label)
-                return (
-                  <div key={model.id} {...rowProps(idx, isCurrent, isAgentTurnModelEntry(model))}>
-                    <button
-                      type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
-                      title={formatModelPickerCopy(copy.rowDefaultTitle, { model: title })}
-                      aria-current={isCurrent ? 'true' : undefined}
-                      onClick={selectRow(model.id)}
-                    >
-                      <span className="composer-model-row-name-line">
-                        <span className="mono composer-model-row-name">{display.name}</span>
-                        {isCurrent ? <HelmxIcon name="check" size={12} className="composer-model-row-check" /> : null}
-                      </span>
-                      <span className="popover-item-meta composer-model-row-source">{display.source}</span>
-                    </button>
-                    {rowSupportsThinking ? (
-                      <span className="segmented-control composer-model-row-levels" role="group" aria-label={copy.thinkingHeader}>
-                        {levels.map((level, levelIdx) => {
-                          const isKbdActive = idx === state.activeIndex && levelIdx === state.activeLevelIndex
-                          return (
-                            <button
-                              key={level} type="button" tabIndex={-1} disabled={disabled}
-                              className={isKbdActive ? 'segmented-control-btn composer-model-level-chip is-active' : 'segmented-control-btn composer-model-level-chip'}
-                              data-kbd-active={isKbdActive ? 'true' : undefined}
-                              aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
-                              title={formatModelPickerCopy(copy.levelChipTitle, { model: title, level })}
-                              onClick={selectRow(model.id, level)}
-                            >
-                              {level}
-                            </button>
-                          )
-                        })}
-                      </span>
-                    ) : null}
-                  </div>
-                )
-              })}
+              {filtered.filteredModels.map(renderOption)}
 
               {catalog === undefined ? (
                 <div className="popover-item composer-model-empty">{copy.catalogUnavailable}</div>
-              ) : state.filtered.allUnavailable ? (
+              ) : filtered.allUnavailable ? (
                 <div className="popover-item composer-model-empty">
                   <span>{copy.emptyCatalog}</span>
                   {onOpenModelsCenter !== undefined ? (
@@ -442,7 +408,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                     </Button>
                   ) : null}
                 </div>
-              ) : state.filtered.navItems.length === 0 ? (
+              ) : filtered.navItems.length === 0 ? (
                 <div className="popover-item composer-model-empty">{copy.noMatches}</div>
               ) : null}
             </div>
@@ -459,7 +425,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                     <span>{isNextTurnOnly ? copy.clearNextTurnLabel : resetLabel}</span>
                   </button>
                 ) : null}
-                {state.filtered.navItems.length > 0 ? (
+                {filtered.navItems.length > 0 ? (
                   <Kbd size="sm" desktopOnly className="popover-kbd-hint">
                     {showThinkingHint ? copy.thinkingNavHint : copy.navHint}
                     {showShiftHint ? (

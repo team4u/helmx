@@ -34,7 +34,7 @@ import type {
 import {
   findClosestMatchIndex, findLiteralRangesInText, stepMatchIndex, type TextMatchRange,
 } from './find-replace.js'
-import { createCodeBlockNodeView, type CodeBlockNodeViewController } from './code-block-node-view.js'
+import { createCodeBlockNodeView, createVectorIcon, type CodeBlockNodeViewController } from './code-block-node-view.js'
 import { buildCodeBlockHighlightDecorations } from './code-highlight.js'
 import { createResolvedImageNodeView } from './image-node-view.js'
 import { GITHUB_ALERT_PREFIX_RE } from '../markdown-syntax.js'
@@ -52,7 +52,6 @@ const DEFAULT_CODE_BLOCK_LABELS: CodeBlockLabels = Object.freeze({
 const DEFAULT_ALERT_LABELS: GitHubAlertLabels = Object.freeze({
   note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution',
 })
-const SVG_NS = 'http://www.w3.org/2000/svg'
 const GITHUB_ALERT_ICON_PATHS: Readonly<Record<GitHubAlertKind, ReadonlyArray<Record<string, string>>>> = {
   note: [
     { tag: 'circle', cx: '12', cy: '12', r: '10' },
@@ -412,18 +411,7 @@ function createAlertIconWidget(doc: Document, kind: GitHubAlertKind): HTMLSpanEl
   const wrap = doc.createElement('span')
   wrap.className = 'helmx-md-alert-icon'
   wrap.setAttribute('aria-hidden', 'true')
-  const svg = doc.createElementNS(SVG_NS, 'svg')
-  const attrs = {
-    width: '16', height: '16', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
-  }
-  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v)
-  for (const spec of GITHUB_ALERT_ICON_PATHS[kind]) {
-    const el = doc.createElementNS(SVG_NS, spec.tag ?? 'path')
-    for (const [k, v] of Object.entries(spec)) if (k !== 'tag') el.setAttribute(k, v)
-    svg.appendChild(el)
-  }
-  wrap.appendChild(svg)
+  wrap.appendChild(createVectorIcon(doc, 16, GITHUB_ALERT_ICON_PATHS[kind]))
   return wrap
 }
 

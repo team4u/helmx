@@ -29,32 +29,6 @@ export interface UseTabStripReorderOptions {
   itemRefs: RefObject<Map<string, HTMLDivElement>>
 }
 
-export interface UseTabStripReorderResult {
-  isReordering: boolean
-  draggingKey: string | null
-  getItemOffsetX: (index: number) => number
-  handleItemPointerDown: (item: TabStripItem, event: ReactPointerEvent<HTMLDivElement>) => void
-  handleItemLostPointerCapture: (event: ReactPointerEvent<HTMLDivElement>) => void
-  handleListClickCapture: (event: ReactMouseEvent<HTMLDivElement>) => void
-}
-
-interface DragSession {
-  key: string
-  pointerId: number
-  startX: number
-  startY: number
-  lastX: number
-  startScrollLeft: number
-  itemEl: HTMLDivElement
-  listEl: HTMLDivElement
-  active: boolean
-  crossed: boolean
-  movable: TabReorderSnapshotItem[]
-  dragPos: number
-  fromIndex: number
-  targetIndex: number
-}
-
 export function computeTabReorderGeometry(
   movable: ReadonlyArray<TabReorderSnapshotItem>,
   dragPos: number,
@@ -124,189 +98,135 @@ function measureMovableSnapshot(
   return out
 }
 
-export function useTabStripReorder({
-  items,
-  visible,
-  onActivate,
-  onReorder,
-  listRef,
-  itemRefs,
-}: UseTabStripReorderOptions): UseTabStripReorderResult {
-  const [dragState, setDragState] = useState<ActiveTabReorderState | null>(null)
-  const latestRef = useRef({ items, onActivate, onReorder })
-  latestRef.current = { items, onActivate, onReorder }
-
-  const rtRef = useRef({
-    session: null as DragSession | null,
-    raf: null as number | null,
-    suppressClick: false,
-    suppressTimer: null as ReturnType<typeof setTimeout> | null,
-    cleanup: null as (() => void) | null,
-  })
-
-  const orderSignature = useMemo(() => items.map((t) => `${t.fixed ? '1' : '0'}:${t.key}`).join('\u001e'), [items])
-
-  const stopAutoScroll = (): void => {
-    if (rtRef.current.raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rtRef.current.raf)
-    rtRef.current.raf = null
-  }
-
-  const abortSession = useCallback(() => {
-    stopAutoScroll()
-    rtRef.current.cleanup?.()
-    rtRef.current.cleanup = null
-    const session = rtRef.current.session
-    rtRef.current.session = null
-    if (session?.active) {
-      try {
-        if (session.itemEl.hasPointerCapture?.(session.pointerId)) session.itemEl.releasePointerCapture(session.pointerId)
-      } catch {
-        // Ignore synthetic pointer events in tests or detached DOM nodes.
-      }
-      setDragState(null)
-    }
+export function useTabStripReorder(options: UseTabStripReorderOptions) {
+  const { items, visible, onReorder, listRef, itemRefs } = options
+  const [drag, setDrag] = useState<ActiveTabReorderState | null>(null)
+  const latest = useRef(options)
+  latest.current = options
+  const session = useRef<{ cancel: () => void; lostCapture: (id: number) => void } | null>(null)
+  const suppress = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearSuppression = useCallback(() => {
+    if (suppress.current !== null) clearTimeout(suppress.current)
+    suppress.current = null
   }, [])
 
-  useEffect(() => { if (rtRef.current.session !== null) abortSession() }, [orderSignature, visible, onReorder === undefined, abortSession])
+  const order = useMemo(() => items.map(t => `${t.fixed ? '1' : '0'}:${t.key}`).join('\u001e'), [items])
+  useEffect(() => { session.current?.cancel() }, [order, visible, onReorder === undefined])
+  useEffect(() => () => {
+    session.current?.cancel()
+    clearSuppression()
+  }, [clearSuppression])
 
-  useEffect(
-    () => () => {
-      abortSession()
-      if (rtRef.current.suppressTimer !== null) clearTimeout(rtRef.current.suppressTimer)
-      rtRef.current.suppressTimer = null
-      rtRef.current.suppressClick = false
-    },
-    [abortSession],
-  )
+  const handleItemPointerDown = useCallback((item: TabStripItem, event: ReactPointerEvent<HTMLDivElement>) => {
+    const list = listRef.current
+    if (!visible || !latest.current.onReorder || !list || item.fixed || event.button !== 0 || event.pointerType === 'touch' ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || typeof window === 'undefined' ||
+        (event.target instanceof Element && event.target.closest('.helmx-tab-strip-close')) ||
+        latest.current.items.filter(t => !t.fixed).length < 2) return
 
-  const handleItemPointerDown = useCallback(
-    (item: TabStripItem, event: ReactPointerEvent<HTMLDivElement>) => {
-      const { items: curItems, onReorder: reorderFn } = latestRef.current
-      if (
-        !visible || !reorderFn || item.fixed || event.button !== 0 || event.pointerType === 'touch' ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        (event.target instanceof Element && event.target.closest('.helmx-tab-strip-close') !== null)
-      ) return
-      const listEl = listRef.current
-      if (listEl === null || curItems.filter((t) => !t.fixed).length < 2) return
+    session.current?.cancel()
+    const { key } = item
+    const { pointerId, clientX: startX, clientY: startY, currentTarget: el } = event
+    const controller = new AbortController()
+    const { signal } = controller
+    let movable: TabReorderSnapshotItem[] = []
+    let dragPos = -1
+    let crossed = false
+    let startScroll = list.scrollLeft
+    let lastX = startX
+    let frame: number | undefined
+    let targetIndex = -1
 
-      abortSession()
-      rtRef.current.session = {
-        key: item.key, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX,
-        startScrollLeft: listEl.scrollLeft, itemEl: event.currentTarget, listEl, active: false, crossed: false,
-        movable: [], dragPos: -1, fromIndex: -1, targetIndex: -1,
-      }
+    const cancel = () => {
+      controller.abort()
+      session.current = null
+      if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+      if (dragPos < 0) return
+      try {
+        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId)
+      } catch { /* synthetic pointer or detached element */ }
+      setDrag(null)
+    }
+    session.current = { cancel, lostCapture: id => { if (dragPos >= 0 && id === pointerId) cancel() } }
 
-      const listStep = (el: HTMLDivElement, x: number): [number, number] => {
-        const max = el.scrollWidth - el.clientWidth
-        const r = el.getBoundingClientRect()
-        return [computeAutoScrollStep(x, r.left, r.right, el.scrollLeft, max), max]
-      }
+    const update = () => {
+      const { dx, shift, targetIndex: next } = computeTabReorderGeometry(movable, dragPos, lastX - startX + (list.scrollLeft - startScroll))
+      const fromIndex = movable[dragPos]!.index
+      targetIndex = next
+      if (next !== fromIndex) crossed = true
+      setDrag({ fromKey: key, fromIndex, targetIndex, dx, shift })
+    }
+    const scrollStep = () => {
+      const { left, right } = list.getBoundingClientRect()
+      return computeAutoScrollStep(lastX, left, right, list.scrollLeft, list.scrollWidth - list.clientWidth)
+    }
+    const tick = () => {
+      frame = undefined
+      if (signal.aborted) return
+      const step = scrollStep()
+      if (!step) return
+      const prev = list.scrollLeft
+      list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, prev + step))
+      if (list.scrollLeft === prev) return
+      update()
+      frame = requestAnimationFrame(tick)
+    }
 
-      const updateDrag = (s: DragSession, clientX: number): void => {
-        s.lastX = clientX
-        const g = computeTabReorderGeometry(s.movable, s.dragPos, clientX - s.startX + (s.listEl.scrollLeft - s.startScrollLeft))
-        s.targetIndex = g.targetIndex
-        if (g.targetIndex !== s.fromIndex) s.crossed = true
-        setDragState({ fromKey: s.key, fromIndex: s.fromIndex, targetIndex: g.targetIndex, dx: g.dx, shift: g.shift })
-      }
-
-      const scheduleAutoScroll = (): void => {
-        if (rtRef.current.raf !== null || typeof requestAnimationFrame !== 'function') return
-        const tick = (): void => {
-          rtRef.current.raf = null
-          const s = rtRef.current.session
-          if (!s?.active) return
-          const [step, max] = listStep(s.listEl, s.lastX)
-          if (step === 0) return
-          const prev = s.listEl.scrollLeft
-          s.listEl.scrollLeft = Math.max(0, Math.min(max, prev + step))
-          if (s.listEl.scrollLeft !== prev) {
-            updateDrag(s, s.lastX)
-            rtRef.current.raf = requestAnimationFrame(tick)
-          }
+    window.addEventListener('pointermove', e => {
+      if (e.pointerId !== pointerId) return
+      if (dragPos < 0) {
+        if (Math.abs(e.clientX - startX) < DRAG_THRESHOLD_PX) {
+          if (Math.abs(e.clientY - startY) > VERTICAL_ABORT_PX) cancel()
+          return
         }
-        rtRef.current.raf = requestAnimationFrame(tick)
+        movable = measureMovableSnapshot(latest.current.items, list, itemRefs.current)
+        if (movable.length < 2) return cancel()
+        dragPos = movable.findIndex(entry => entry.key === key)
+        if (dragPos < 0) return cancel()
+        startScroll = list.scrollLeft
+        try { el.setPointerCapture?.(pointerId) } catch { /* synthetic pointer */ }
       }
-
-      const onMove = (e: PointerEvent): void => {
-        const cur = rtRef.current.session
-        if (cur === null || e.pointerId !== cur.pointerId) return
-        if (!cur.active) {
-          const dx = Math.abs(e.clientX - cur.startX)
-          const dy = Math.abs(e.clientY - cur.startY)
-          if (dy > VERTICAL_ABORT_PX && dx < DRAG_THRESHOLD_PX) return abortSession()
-          if (dx < DRAG_THRESHOLD_PX) return
-          const movable = measureMovableSnapshot(latestRef.current.items, cur.listEl, itemRefs.current)
-          const dragPos = movable.findIndex((entry) => entry.key === cur.key)
-          if (movable.length < 2 || dragPos === -1) return abortSession()
-          Object.assign(cur, { movable, dragPos, fromIndex: movable[dragPos]!.index, targetIndex: movable[dragPos]!.index, startScrollLeft: cur.listEl.scrollLeft, active: true })
-          try { cur.itemEl.setPointerCapture?.(cur.pointerId) } catch { /* happy-dom synthetic pointer */ }
-        }
-        e.preventDefault()
-        updateDrag(cur, e.clientX)
-        if (listStep(cur.listEl, e.clientX)[0] !== 0) scheduleAutoScroll()
-        else stopAutoScroll()
+      e.preventDefault()
+      lastX = e.clientX
+      update()
+      if (scrollStep()) {
+        if (frame === undefined && typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(tick)
+      } else if (frame !== undefined) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+        frame = undefined
       }
-
-      const onUp = (e: PointerEvent): void => {
-        const cur = rtRef.current.session
-        if (cur === null || e.pointerId !== cur.pointerId) return
-        const { active, crossed, key, fromIndex, targetIndex, startY } = cur
-        abortSession()
-        if (!active) return
-        rtRef.current.suppressClick = true
-        if (rtRef.current.suppressTimer !== null) clearTimeout(rtRef.current.suppressTimer)
-        rtRef.current.suppressTimer = setTimeout(() => { rtRef.current.suppressClick = false; rtRef.current.suppressTimer = null }, 0)
-        if (targetIndex !== fromIndex) latestRef.current.onReorder?.(key, targetIndex)
-        else if (!crossed && Math.abs(e.clientY - startY) <= VERTICAL_ABORT_PX) latestRef.current.onActivate?.(key)
-      }
-
-      const onCancel = (e: PointerEvent): void => { if (rtRef.current.session?.pointerId === e.pointerId) abortSession() }
-      const onKeyDown = (e: KeyboardEvent): void => {
-        if (e.key !== 'Escape') return
-        if (rtRef.current.session?.active) { e.preventDefault(); e.stopPropagation() }
-        abortSession()
-      }
-
-      if (typeof window !== 'undefined') {
-        const listeners: ReadonlyArray<[string, EventListener, boolean?]> = [
-          ['pointermove', onMove as EventListener],
-          ['pointerup', onUp as EventListener],
-          ['pointercancel', onCancel as EventListener],
-          ['keydown', onKeyDown as EventListener, true],
-          ['blur', abortSession as EventListener],
-        ]
-        for (const [type, fn, cap] of listeners) window.addEventListener(type, fn, cap)
-        rtRef.current.cleanup = () => { for (const [type, fn, cap] of listeners) window.removeEventListener(type, fn, cap) }
-      }
-    },
-    [abortSession, itemRefs, listRef, visible],
-  )
-
-  const handleItemLostPointerCapture = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (rtRef.current.session?.active && rtRef.current.session.pointerId === event.pointerId) abortSession()
-    },
-    [abortSession],
-  )
+    }, { signal })
+    window.addEventListener('pointerup', e => {
+      if (e.pointerId !== pointerId) return
+      cancel()
+      if (dragPos < 0) return
+      clearSuppression()
+      suppress.current = setTimeout(clearSuppression, 0)
+      if (targetIndex !== movable[dragPos]!.index) latest.current.onReorder?.(key, targetIndex)
+      else if (!crossed && Math.abs(e.clientY - startY) <= VERTICAL_ABORT_PX) latest.current.onActivate?.(key)
+    }, { signal })
+    window.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) cancel() }, { signal })
+    window.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return
+      if (dragPos >= 0) { e.preventDefault(); e.stopPropagation() }
+      cancel()
+    }, { signal, capture: true })
+    window.addEventListener('blur', cancel, { signal })
+  }, [clearSuppression, itemRefs, listRef, visible])
 
   const handleListClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!rtRef.current.suppressClick) return
-    rtRef.current.suppressClick = false
-    if (rtRef.current.suppressTimer !== null) { clearTimeout(rtRef.current.suppressTimer); rtRef.current.suppressTimer = null }
+    if (suppress.current === null) return
+    clearSuppression()
     event.preventDefault()
     event.stopPropagation()
-  }, [])
-
-  const getItemOffsetX = useCallback((index: number): number => computeTabReorderOffsetX(dragState, index), [dragState])
+  }, [clearSuppression])
 
   return {
-    isReordering: dragState !== null,
-    draggingKey: dragState?.fromKey ?? null,
-    getItemOffsetX,
+    isReordering: drag !== null,
+    draggingKey: drag?.fromKey ?? null,
+    getItemOffsetX: useCallback((index: number) => computeTabReorderOffsetX(drag, index), [drag]),
     handleItemPointerDown,
-    handleItemLostPointerCapture,
+    handleItemLostPointerCapture: useCallback((event: ReactPointerEvent<HTMLDivElement>) => session.current?.lostCapture(event.pointerId), []),
     handleListClickCapture,
   }
 }
