@@ -184,6 +184,17 @@ test('实时回复允许重复工具阶段的文字，重连时整条消息去�
   }
 })
 
+test('回答落库后忽略同任务的旧生成帧，实时工具回执仍可补全卡片', () => {
+  const start = assistant(1, [{ type: 'toolCall', id: 'c', name: 'chart' }], 'toolUse')
+  const end = { ...assistant(2, [textBlock('结论'), thought]), taskId: 42 }
+  const live = { conversationId: 1, text: '进度结论', updatedAt: 2,
+    tools: [{ toolName: 'chart', callId: 'c', status: 'done' as const }],
+    generation: { taskId: 42, attempt: 1, message: { content: [textBlock('进度'), textBlock('结论')] } } }
+  const view = present([start, end], { live, toolViews: [chart] })
+  assert.equal(view.copyText, '结论')
+  assert.deepEqual(view.visibleBlocks.map(block => block.kind), ['tool', 'text'])
+})
+
 test('同一条目中分开的模型消息各自判定，后续纯思考与缺失的工具回执不能吞掉已完成回答', () => {
   const models = [
     { role: 'assistant', stopReason: 'toolUse', content: [textBlock('准备中')] },
@@ -197,6 +208,34 @@ test('同一条目中分开的模型消息各自判定，后续纯思考与缺�
     assert.deepEqual(view.processBlocks.flatMap(b => b.kind === 'text' ? [b.text] : []), ['准备中', '仍在执行'])
     assert.equal(view.answerState, 'complete')
   }
+})
+
+test('后续工具、卡片和中止只影响各自消息，纯工具消息隔开新一轮的前缀去重', () => {
+  const first = assistant(1, [textBlock('结论：已有结果')])
+  const review = assistant(2, [thought])
+  const live = { conversationId: 1, text: '结论：已有结果', tools: [], updatedAt: 2 }
+  assert.equal(present([first, review], { live }).copyText, live.text)
+  for (const name of ['chart', 'read']) {
+    const entries = [first, assistant(2, [{ type: 'toolCall', id: 'c', name }], 'toolUse'),
+      { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: name, content: 'ok' }] }]
+    const next = present(entries, { live: { ...live, text: '结论' }, toolViews: [chart] })
+    assert.deepEqual([next.copyText, next.answerState], ['结论：已有结果\n\n结论', 'provisional'])
+    for (const reason of ['aborted', 'error', 'deferred']) {
+      const failed = present([...entries, assistant(4, [thought, textBlock('中断的尝试')], reason)], { toolViews: [chart] })
+      assert.equal(failed.copyText, live.text)
+      assert.deepEqual(failed.visibleBlocks.filter(b => b.kind !== 'failure').map(b => b.kind), name === 'chart' ? ['text', 'tool'] : ['text'])
+      assert.ok(failed.processBlocks.some(b => b.kind === 'text' && b.text === '中断的尝试'))
+    }
+  }
+})
+
+test('只保留助手角色的正文，缺少终止原因或使用未知原因时仍保留无工具的回复', () => {
+  const view = present([{ id: 1, kind: 'pi.assistant', model: [
+    { role: 'user', content: '用户输入' }, { role: 'toolResult', content: [textBlock('工具内容')] },
+    { role: 'assistant', content: '开头' }, { role: 'assistant', stopReason: 'other', content: [textBlock('结论'), thought] },
+  ] }])
+  assert.equal(view.copyText, '开头\n\n结论')
+  assert.equal(view.answerState, 'complete')
 })
 
 test('收起时按调用顺序保留在途操作，单独的后台活动仍可展示实时输出', () => {

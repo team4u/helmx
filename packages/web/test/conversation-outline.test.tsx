@@ -291,10 +291,19 @@ describe('conversation-outline', () => {
     seedPluginClientModule('builtin:workflow', 'index.tsx', { ExampleToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
     await withFetchStub(seededFetch, async () => {
       await withScrollSpy(async (scrolled) => {
-        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }], { stopReason: 'toolUse' }), trEntry(303, 'cn', 'example'), aEntry(304, [{ type: 'text', text: '# 回合主标题\n## 回合子标题' }, { type: 'thinking', thinking: '完成' }], { stopReason: 'stop' })], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
+        await withPane(makeConv(21), [
+          qEntry(301, '嵌套'),
+          aEntry(302, [{ type: 'text', text: '# 回合主标题\n```md\n# 代码示例' }], { stopReason: 'stop' }),
+          aEntry(303, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }], { stopReason: 'toolUse' }),
+          trEntry(304, 'cn', 'example'),
+          aEntry(305, [{ type: 'text', text: '## 回合子标题\n```\n## 代码示例' }, { type: 'thinking', thinking: '完成' }], { stopReason: 'stop' }),
+        ], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
+          const titles = [...host.querySelectorAll('.msg-ai-block > .msg-ai-body :is(h1,h2,h3)')]
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+          assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), titles.map(h => h.textContent))
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
+          assert.ok(scrolled.at(-1) === titles[1])
           assert.equal(scrolled.at(-1)?.textContent, '回合子标题')
         })
       })

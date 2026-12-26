@@ -43,7 +43,7 @@ const bgReport: ConversationEntry = {
 }
 const kindsOf = (nodes: ReadonlyArray<ReturnType<typeof buildConversationOutline>[number]>) => nodes.map((n) => n.kind)
 
-test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标题代表、正文与业务卡按真实顺序输出、跨段代码围栏安全', () => {
+test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标题代表、正文与业务卡按真实顺序输出、代码围栏按渲染块隔离', () => {
   // 无标题正文
   const n1 = buildConversationOutline(buildTimelineItems([hEntry(1, '帮我总结现状'), aText(2, '现状分三块：\n内核、插件与 Web。')]), undefined, enT)
   assert.deepEqual(kindsOf(n1), ['human', 'assistant'])
@@ -64,7 +64,7 @@ test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标�
   const cardFirst = buildTimelineItems([hEntry(1, '先执行'), tCall(2, 'call-1', 'example', { prompt: '构建' }), tRes(3, 'call-1', 'example'), aText(4, '构建已完成。')], { toolViews: TOOL_VIEWS })
   assert.deepEqual(kindsOf(buildConversationOutline(cardFirst, undefined, enT)), ['human', 'card', 'assistant'])
 
-  // 标题 + 卡片交错 & 跨段未闭合代码围栏
+  // 标题 + 卡片交错 & 各段独立解析未闭合代码围栏
   const interleaved = buildConversationOutline(buildTimelineItems([
     hEntry(1, '执行'), aText(2, '# 执行前说明'), tCall(3, 'call-1', 'chart', { prompt: '检查' }), tRes(4, 'call-1', 'chart'), aText(5, '## 执行后总结'),
   ], { toolViews: ANSWER_VIEWS }), undefined, enT)
@@ -73,9 +73,9 @@ test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标�
   assert.deepEqual(interleaved.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.text]), [[0, '执行前说明'], [1, '执行后总结']])
 
   const crossFence = buildConversationOutline(buildTimelineItems([
-    hEntry(1, '多段'), aText(2, '# 第一节\n```md\n# 围栏内伪标题一'), tCall(3, 'call-1', 'chart', { prompt: '子任务' }), tRes(4, 'call-1', 'chart'), aText(5, '# 伪标题二\n```\n## 第二节\n正文。'),
+    hEntry(1, '多段'), aText(2, '# 第一节\n```md\n# 围栏内伪标题一'), tCall(3, 'call-1', 'chart', { prompt: '子任务' }), tRes(4, 'call-1', 'chart'), aText(5, '# 第二节\n```\n## 围栏内伪标题二\n正文。'),
   ], { toolViews: ANSWER_VIEWS }), undefined, enT)
-  assert.deepEqual(crossFence.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.level, h.text]), [[0, 1, '第一节'], [1, 2, '第二节']])
+  assert.deepEqual(crossFence.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.level, h.text]), [[0, 1, '第一节'], [1, 1, '第二节']])
 })
 
 test('对话大纲只用常显回答，过程说明可单独检索，标题层级和代码围栏互不影响', () => {

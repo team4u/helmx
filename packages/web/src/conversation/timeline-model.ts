@@ -22,7 +22,7 @@ import type {
   WhenBusy,
 } from '@helmx/protocol/browser'
 import {
-  indexSettledTraces, isFailedMsg, liftLiveSteers, readPositiveTs, recordItemCreatedAt, resolveSteeredAnchors, scheduleTrace,
+  indexSettledTraces, isAssistantMessage, isFailedMsg, liftLiveSteers, readPositiveTs, recordItemCreatedAt, resolveSteeredAnchors, scheduleTrace,
   type ResolvedSteeredAnchor, type SteeredTimelineItem,
 } from './timeline-trace-order.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -88,6 +88,7 @@ export interface TurnFailureSegment {
 export interface AssistantResponse {
   readonly state: 'streaming' | 'settled' | 'tool' | 'failed'
   readonly stopReason?: string
+  readonly taskId?: number
 }
 export type AssistantSegment =
   | { kind: 'text'; key: string; text: string; response: AssistantResponse }
@@ -423,8 +424,8 @@ const normalizeThinkingLevel = (v: unknown): string | undefined => {
 
 export function parseAssistantModelIdentity(entry: ConversationEntry): AssistantModelIdentity | undefined {
   if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model) || entry.model.length === 0) return undefined
-  const msg = entry.model[0]
-  if (!isStringRecord(msg) || msg.role !== 'assistant') return undefined
+  const msg = entry.model.find(isAssistantMessage)
+  if (!msg) return undefined
   const provider = nonEmptyString(msg.provider)
   const model = nonEmptyString(msg.model)
   if (!provider || !model) return undefined
@@ -641,6 +642,7 @@ interface TurnAcc {
   // Unknown entries suppress the label but keep the first model as the split boundary.
   model?: { reference?: AssistantModelIdentity; display?: AssistantModelIdentity }
   hasNonFailedAssistant?: boolean
+  lastResponse?: AssistantResponse
   startedAt?: number
   settledAt?: number
   modelDurationMs?: number
@@ -676,7 +678,8 @@ function supersedeFailed(acc: TurnAcc): void {
 // Index only the open tail, after removing partial attempts. An idle projection keeps the original failure.
 interface TailIndex {
   base: TurnAcc
-  last?: { response: AssistantResponse; text: string; thinking: string }
+  text: string
+  thinking: string
   positions: Map<ToolTrace, number>
   toolWallMs?: number
 }
@@ -687,12 +690,10 @@ function indexTail(tail: TurnAcc, working: boolean): TailIndex {
   if (cached) return cached
   const base = { ...tail }
   if (working) pruneFailedAttemptSegments(base)
-  const index: TailIndex = { base, positions: new Map(), toolWallMs: base.timing.wall }
+  const index: TailIndex = { base, text: '', thinking: '', positions: new Map(), toolWallMs: base.timing.wall }
   for (const [i, segment] of base.segments.entries()) {
     if (segment.kind === 'tool') index.positions.set(segment.tool, i)
-    if (segment.kind !== 'text' && segment.kind !== 'thinking') continue
-    if (index.last?.response !== segment.response) index.last = { response: segment.response, text: '', thinking: '' }
-    index.last[segment.kind] += segment.text
+    else if ((segment.kind === 'text' || segment.kind === 'thinking') && segment.response === base.lastResponse) index[segment.kind] += segment.text
   }
   if (working) liveTailIndexes.set(tail, index)
   return index
@@ -936,12 +937,13 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
   const callsTool = stopReason === 'toolUse' || content.some(part => isStringRecord(part) && (part.type === 'toolCall' || part.type === 'tool_use'))
   const response: AssistantResponse = {
     state: failed ? 'failed' : callsTool ? 'tool' : entry ? 'settled' : 'streaming',
-    stopReason,
+    stopReason, taskId: entry?.taskId ?? live?.generation?.taskId,
   }
   // A frame may overlap the archived message with different chunk boundaries. Matching single
   // strings against the whole turn drops legitimate repetitions, especially after a tool call.
-  const last = acc.frame?.index?.last
-  const overlap = last?.response.state === (callsTool ? 'tool' : 'settled') ? last : undefined
+  const last = acc.lastResponse
+  const overlap = last?.state === (callsTool ? 'tool' : 'settled') &&
+    (last.taskId === undefined || response.taskId === undefined || last.taskId === response.taskId) ? acc.frame?.index : undefined
   const frameText = overlap && (contentTextOf(content) || live?.text)
   const repeatedText = frameText && overlap?.text.startsWith(frameText)
   const addText = (text: string) => {
@@ -987,9 +989,17 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
       })
     }
   }
+  // A pure tool message starts a new generation boundary. A thought alone leaves the last reply intact.
+  if (entry && !failed && (callsTool || hasText || !last)) acc.lastResponse = response
   if (firstThinking && hasTool && !hasText && durationMs) firstThinking.responseDurationMs = durationMs
   events?.finish()
-  for (const tool of live?.tools ?? []) {
+  if (live) appendLiveTools(acc, live.tools)
+  const flatText = !hasText && nonEmptyString(live?.text)
+  if (flatText) addText(flatText)
+}
+
+function appendLiveTools(acc: TurnAcc, tools: ConversationLive['tools']): void {
+  for (const tool of tools) {
     if (!nonEmptyString(tool?.callId) || !nonEmptyString(tool.toolName)) continue
     const resultText = contentTextOf(tool.result)
     const startedAt = readPositiveTs(tool.startedAt)
@@ -998,8 +1008,6 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
       resultText, startedAt,
     })
   }
-  const flatText = !hasText && nonEmptyString(live?.text)
-  if (flatText) addText(flatText)
 }
 
 function appendAssistantEntry(
@@ -1017,7 +1025,7 @@ function appendAssistantEntry(
   }
   let sawMessage = false
   for (const [mi, msg] of entry.model.entries()) {
-    if (!isStringRecord(msg)) continue
+    if (!isAssistantMessage(msg)) continue
     sawMessage = true
     const failed = isFailedMsg(msg)
     const ts = readPositiveTs(msg.timestamp) ?? createdAt
@@ -1202,10 +1210,17 @@ export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTime
     }
     turn = forkLiveTurn(turn ? index : undefined, lookupToolView)
     if (!turn.model && liveModel) lockTurnModel(turn, liveModel)
-    const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
-    const lifted = liftLiveSteers(history, trace?.steeredInputs)
-    history = lifted.history
-    appendContent(turn, generation?.message?.content ?? [], { live: options.live, trace, steers: lifted.steers })
+    const last = turn.lastResponse
+    // A committed final message supersedes a stale generation snapshot, even when the driver
+    // persisted only its final text and the live frame still contains intermediate narration.
+    const committed = generation && last?.taskId === generation.taskId && last.state === 'settled' && last.stopReason === 'stop'
+    if (committed && options.live) appendLiveTools(turn, options.live.tools)
+    else {
+      const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
+      const lifted = liftLiveSteers(history, trace?.steeredInputs)
+      history = lifted.history
+      appendContent(turn, generation?.message?.content ?? [], { live: options.live, trace, steers: lifted.steers })
+    }
   }
   flushTurn(turn, tailItems, isLive, history.at(-1)?.key)
 

@@ -34,7 +34,8 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const hasOpenProcess = options.blocked === true || hasPendingTool(turn)
   let hasCard = false
 
-  const canAnswer = turn.isFinalChunk !== false && !turn.endedWithFailure && !turn.interrupted && !options.blocked
+  const canAnswer = turn.isFinalChunk !== false && !options.blocked
+  const canStream = canAnswer && !turn.endedWithFailure && !turn.interrupted && !hasOpenProcess
   // Thinking never splits a Markdown document. A tool or a different response starts a new block.
   let prose: Extract<TurnBlock, { kind: 'text' }> | undefined
   for (const segment of turn.segments) {
@@ -45,7 +46,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     }
     if (segment.kind === 'text') {
       const { response } = segment
-      if (canAnswer && (response.state === 'settled' || (response.state === 'streaming' && !hasOpenProcess))) {
+      if ((response.state === 'settled' && canAnswer) || (response.state === 'streaming' && canStream)) {
         if (prose?.response === response) prose.text += segment.text
         else {
           prose = { ...segment }
@@ -75,7 +76,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const lastText = reply.findLast(block => block.kind === 'text')
   const answerState: AssistantTurnAnswerState = turn.interrupted ? 'interrupted'
     : lastText ? (lastText.response.state === 'streaming' ? 'provisional' : 'complete')
-    : canAnswer && hasCard && !hasOpenProcess ? (turn.live ? 'provisional' : 'complete') : 'empty'
+    : canStream && hasCard ? (turn.live ? 'provisional' : 'complete') : 'empty'
   const processState: TurnProcessState = turn.endedWithFailure && !failureKey ? 'interrupted'
     : options.blocked ? 'blocked' : turn.live ? 'running' : 'settled'
   return { processBlocks, visibleBlocks: reply, steps, copyText, hasOpenProcess, answerState, processState }

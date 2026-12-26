@@ -83,7 +83,7 @@ export function summarizeOutlineText(
 
 interface ScannedHeading extends AstHeadingInfo { parentHeadingIndex?: number }
 
-function layoutHeadings(headings: readonly AstHeadingInfo[]): ScannedHeading[] {
+function layoutHeadings<T extends AstHeadingInfo>(headings: readonly T[]): (T & ScannedHeading)[] {
   return getOutlineHeadingParents(headings.filter(({ text }) => text !== '')).map(({ heading, parent }) => ({
     ...heading, text: truncateLabel(heading.text), parentHeadingIndex: parent?.headingIndex,
   }))
@@ -101,10 +101,10 @@ export function buildMarkdownOutline(markdown: string): MarkdownOutlineHeadingNo
   }))
 }
 
-function scanConversationHeadings(markdown: string): ScannedHeading[] {
-  // Timeline jumps index the rendered H1–H3 headings within the reply.
-  const headings = extractAstHeadings(markdown).filter(({ level }) => level <= 3)
-  return layoutHeadings(headings.map((heading, headingIndex) => ({ ...heading, headingIndex })))
+// MarkdownView parses each block independently. Only the heading hierarchy spans blocks.
+function scanConversationHeadings(blocks: readonly { text: string }[]) {
+  const titles = blocks.flatMap(block => extractAstHeadings(block.text).filter(h => h.level <= 3).map(h => ({ ...h, block })))
+  return layoutHeadings(titles.map((h, headingIndex) => ({ ...h, headingIndex })))
 }
 
 export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], t: WebMessageTranslator): { label: string; searchText: string } {
@@ -162,7 +162,7 @@ function appendAssistantNodes(
     if (block.kind === 'tool') appendCard(block.tool, block.placement)
     if (block.kind !== 'text') continue
     const key = `outline:process:${turn.key}:${block.key}`
-    const titles = scanConversationHeadings(block.text)
+    const titles = scanConversationHeadings([block])
     if (!titles.length) {
       out.push({
         kind: 'assistant', key, entryId: anchorId, processBlock, ...parent,
@@ -183,29 +183,23 @@ function appendAssistantNodes(
     processBlock++
   }
 
-  // Only the answer shares heading ancestry and Markdown fences across cards.
-  const headings = markdown ? scanConversationHeadings(markdown) : []
+  const textBlocks = visibleBlocks.filter(block => block.kind === 'text')
+  const headings = scanConversationHeadings(textBlocks)
   const headingKey = (index: number) => `outline:heading:${turn.key}:${index}`
   const start = out.length
-  let headingIndex = 0, line = 1
-  const lastText = visibleBlocks.findLast(block => block.kind === 'text')
-  let lastHeadingKey: string | undefined
+  let next = 0, lastHeadingKey: string | undefined
+  const summary = headings.length ? undefined : textBlocks[0]
   for (const block of visibleBlocks) {
     if (block.kind === 'tool') appendCard(block.tool, block.placement, lastHeadingKey)
-    else if (block.kind === 'text') {
-      if (line === 1 && !headings.length) {
-        out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(markdown, 0, tt), markdown, parentHumanKey))
-      }
-      line = block === lastText ? Infinity : line + block.text.split('\n').length + 1
-      while (headingIndex < headings.length && headings[headingIndex]!.line < line - 1) {
-        const h = headings[headingIndex++]!
-        lastHeadingKey = headingKey(h.headingIndex)
-        out.push({
-          kind: 'heading', key: lastHeadingKey, entryId: anchorId, ...parent,
-          headingIndex: h.headingIndex, level: h.level, text: h.text,
-          parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : headingKey(h.parentHeadingIndex),
-        })
-      }
+    if (block === summary) out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(markdown, 0, tt), markdown, parentHumanKey))
+    while (headings[next]?.block === block) {
+      const h = headings[next++]!
+      lastHeadingKey = headingKey(h.headingIndex)
+      out.push({
+        kind: 'heading', key: lastHeadingKey, entryId: anchorId, ...parent,
+        headingIndex: h.headingIndex, level: h.level, text: h.text,
+        parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : headingKey(h.parentHeadingIndex),
+      })
     }
   }
   if (out.length === start) {

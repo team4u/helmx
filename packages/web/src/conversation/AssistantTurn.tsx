@@ -84,7 +84,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = presentation.processState === 'blocked'
   const { processBlocks: records, visibleBlocks, copyText } = presentation
-  const lastTextSegment = useMemo(() => visibleBlocks.findLast(block => block.kind === 'text') ?? records.findLast(block => block.kind === 'text'), [visibleBlocks, records])
+  const lastTextSegment = useMemo(() => (turn.interrupted ? records : visibleBlocks).findLast(block => block.kind === 'text'), [turn.interrupted, visibleBlocks, records])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
@@ -157,7 +157,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 
   const renderBlock = (block: TurnBlock, openDetail?: OpenTimelineDetail, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
-      return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
+      return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastTextSegment} interrupted={block.response.state === 'failed' && block === lastTextSegment} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>

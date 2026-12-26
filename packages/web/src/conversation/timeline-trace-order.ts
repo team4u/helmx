@@ -4,6 +4,7 @@ import type { HumanInputItem, PluginCardItem, TimelineItem } from './timeline-mo
 const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
 const EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS = 5_000
 export const readPositiveTs = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
+export const isAssistantMessage = (m: unknown): m is Record<string, unknown> => isJsonObject(m) && m.role === 'assistant'
 export const isFailedMsg = (m: Record<string, unknown>): boolean => typeof m.stopReason === 'string' && FAILED_STOP_REASONS.has(m.stopReason)
 
 export type SteeredTimelineItem = HumanInputItem | PluginCardItem
@@ -78,7 +79,7 @@ export function indexSettledTraces(entries: readonly ConversationEntry[], traces
     if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) continue
     let hasNonFailed = false
     for (const [index, msg] of entry.model.entries()) {
-      if (!isJsonObject(msg) || isFailedMsg(msg)) continue
+      if (!isAssistantMessage(msg) || isFailedMsg(msg)) continue
       hasNonFailed = true
       const matched = matchSettledExternalTrace(traces, used, entry, msg, readPositiveTs(msg.timestamp) ?? readPositiveTs(entry.createdAt))
       if (!matched) continue
