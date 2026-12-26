@@ -4,7 +4,7 @@ import {
   HelmxError, s, type ConversationSubmissionInfo, type ConversationSummary, type HelmxAgentReportOptions,
   type PluginDefinition, type ScopedNodeFs,
 } from '@helmx/protocol'
-import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
 import {
   COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Coordination, type CollaborationScope, type ScopeProvider, type Tracking,
@@ -410,21 +410,21 @@ dispatchTest('reports are durable before delivery and follow an explicit takeove
   f.members.delete(1)
   await h.remove(1)
   const b = await h.report(dispatchId, 'another blocker', { kind: 'blocked' })
-  assert.equal(b.delivery, 'stored')
+  assert.equal(b.delivery, 'pending')
   assert.equal((await h.list()).dispatches[0]?.reports.length, 2)
   await h.host.dispose()
   const resumed = await f.boot()
   assert.ok(resumed.coordination.pending(2))
   assert.equal((await resumed.query({}, 2)).items[0]?.next, 'user')
   assert.equal((await resumed.takeover(dispatchId, 3, null)).ownerConversationId, 3)
-  assert.equal(f.sent.length, 2)
+  assert.equal(f.sent.length, 3)
   await resumed.upsert(3, { pendingAskCount: 1 })
   const c = await resumed.report(dispatchId, 'ready', { entryId: 23 })
   assert.equal(c.delivery, 'pending')
   assert.equal(resumed.coordination.pending(2), true)
-  assert.equal(f.sent.length, 2)
-  await resumed.upsert(3, { pendingAskCount: 0 })
   assert.equal(f.sent.length, 3)
+  await resumed.upsert(3, { pendingAskCount: 0 })
+  assert.equal(f.sent.length, 4)
   assert.equal(resumed.coordination.pending(2), true)
   await resumed.accept(dispatchId,c.reportId,3)
   assert.equal(resumed.coordination.pending(2), false)
@@ -433,9 +433,9 @@ dispatchTest('reports are durable before delivery and follow an explicit takeove
     reportId: c.reportId, kind: 'result', entryId: 23, recipientConversationId: 3,
   })
   assert.equal((await resumed.list()).dispatches[0]?.reports.length, 3)
-  assert.deepEqual((await resumed.list()).dispatches[0]!.reports.map(r => r.recipientConversationId), [1, undefined, 3])
+  assert.deepEqual((await resumed.list()).dispatches[0]!.reports.map(r => r.recipientConversationId), [1, 3, 3])
   await f.restart(resumed)
-  assert.equal(f.sent.length, 3)
+  assert.equal(f.sent.length, 4)
 })
 
 dispatchTest('direct requests return to their source. Ordinary turns, queued work and incoming reports create no reports', async ({ f, h }) => {
@@ -537,7 +537,7 @@ dispatchTest('ambiguous dispatch and report admissions are reconciled against th
   assert.equal(f.sent.length, 2)
 })
 
-dispatchTest('uncommitted tasks require explicit retry and use the reserved target. Deleted targets retain results until acceptance and then purge all pages', async ({ f, h }) => {
+dispatchTest('uncommitted tasks require explicit retry and use the reserved target. Accepted results survive worker deletion until the last reviewer is deleted', async ({ f, h }) => {
   const input = { text: 'create', requestId: 'new' }
   f.options.before = async () => { throw new HelmxError('conversation_state_conflict', 'state changed', 409) }
   await assertRejectsCode(() => h.dispatch(input), 'conversation_state_conflict')
@@ -564,8 +564,10 @@ dispatchTest('uncommitted tasks require explicit retry and use the reserved targ
     assert.equal(item.phase, 'review')
     assert.equal((await again.accept(item.workId, item.reportId!)).phase, 'completed')
   }
-  assert.equal((await again.list()).total, 0)
-  assert.equal((await again.list()).total, 0)
+  const history = await f.restart(again)
+  assert.equal((await history.query({ phase: 'completed' })).total, 2)
+  await history.remove(1)
+  assert.equal((await history.list()).total, 0)
   for (const ns of ['dispatches', 'dispatch-reports']) assert.equal(f.kv.list(COLLABORATION_PLUGIN_ID, ns, {}).items.length, 0)
 })
 
@@ -884,7 +886,7 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
 })
 
-dispatchTest('删除目标后保留未投递的成果，人工交接投递后按验收清理历史', async ({ f, h }) => {
+dispatchTest('执行会话删除后，交接验收仍可重试，最后一个责任会话删除才清理', async ({ f, h }) => {
   const { dispatchId } = await h.dispatch()
   await h.upsert(1, { status: 'working' })
   await h.report(dispatchId, 'verified')
@@ -899,8 +901,13 @@ dispatchTest('删除目标后保留未投递的成果，人工交接投递后按
   assert.equal(item.phase, 'review')
   await h.accept(dispatchId, item.reportId!, 3)
   assert.equal(h.coordination.pending(1), false)
-  assert.equal((await h.list()).total, 0)
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed', 409)
+  await h.remove(1)
+  const next = await f.restart(h)
+  assert.equal((await next.accept(dispatchId, item.reportId!, 3)).phase, 'completed')
+  assert.equal((await next.list()).dispatches[0]?.decision?.actor, 3)
+  await next.remove(3)
+  assert.equal((await next.list()).total, 0)
 })
 
 dispatchTest('协作插件停用期间范围被删除，复启后保留成果，不向已迁出的发起人发送', async ({ f, h }) => {
@@ -973,11 +980,11 @@ test('scoped requests cannot deliver to a moved sender or carry a moved target�
   }
 })
 
-dispatchTest('a stored result remains inspectable by the target when a direct sender has gone away', async ({ standalone: h }) => {
+dispatchTest('a pending result remains inspectable by the target when a direct sender has gone away', async ({ standalone: h }) => {
   const { dispatchId } = await h.dispatch()
   await h.remove(1)
   const report = await h.report(dispatchId, 'Verified')
-  assert.equal(report.delivery, 'stored')
+  assert.equal(report.delivery, 'pending')
   assert.equal((await h.list()).dispatches[0]?.reports[0]?.summary, 'Verified')
   assert.deepEqual(await h.report(dispatchId, 'Verified'), report)
   await h.remove(2)
@@ -1500,21 +1507,22 @@ dispatchTest('目标删除后原请求不能重派或新建会话，去重记录
     await assertRejectsCode(() => resumed.work('update', { ...command, operation: 'amend', text: 'retry' }), 'work_conflict')
     await resumed.work('update', { ...command, operation: 'cancel' })
   }
-  assert.equal((await resumed.list()).total, 0)
+  assert.equal((await resumed.query({ phase: 'cancelled' })).total, 2)
   for (const input of [projectRequest, fresh]) await assertRejectsCode(() => resumed.dispatch(input), 'dispatch_closed', 409)
   assert.equal(resumed.createdConversations.length, 0)
   assert.deepEqual(f.sent.map(d => d.id), [first.targetConversationId, second.targetConversationId])
-  const retired = () => f.kv.listParsed(COLLABORATION_PLUGIN_ID, 'dispatch-retired').map(r => [r.key, r.value])
-  assert.deepEqual(retired().sort(), [[`1:${first.dispatchId}`, true], [`1:${second.dispatchId}`, true]].sort())
   const other = await resumed.dispatch(projectRequest, 3)
   await resumed.remove(other.targetConversationId)
-  await resumed.work('update', { workId: other.dispatchId, operation: 'cancel', expectedRevision: 1, requestId: 'cancel' }, 3)
+  const cancel = { workId: other.dispatchId, operation: 'cancel', expectedRevision: 1, requestId: 'cancel' }
+  await resumed.work('update', cancel, 3)
   await resumed.remove(1)
-  assert.deepEqual(retired(), [[`3:${other.dispatchId}`, true]])
+  assert.equal((await resumed.list()).total, 1)
+  assert.equal((await resumed.work('update', cancel, 3)).phase, 'cancelled')
   await resumed.host.dispose()
   resumed.conversations.delete(3)
-  await f.boot()
-  assert.deepEqual(retired(), [])
+  const empty = await f.boot()
+  assert.equal((await empty.list()).total, 0)
+  for (const ns of ['dispatches', 'work-commands']) assert.deepEqual(f.kv.listParsed(COLLABORATION_PLUGIN_ID, ns), [])
 })
 
 dispatchTest('项目各会话都能查项目工作，个人助手得到全局计数，查看不改变负责人', async ({ h }) => {
@@ -1593,16 +1601,16 @@ dispatchTest('交接明确选择其他项目或独立会话，接手方迁出后
   f.members.delete(5)
   const next = await f.restart(h)
   const report = await next.report(workId, 'verified')
-  assert.equal(report.delivery, 'stored')
+  assert.equal(report.delivery, 'pending')
   assert.equal(report.next, 'user')
   await assertRejectsCode(() => next.accept(workId, report.reportId, 5), 'conversation_scope_violation')
   const current = await next.takeover(workId, 5, null, 'independent')
   assert.equal(current.ownerConversationId, 5)
   assert.equal((await next.accept(workId, report.reportId, 5)).phase, 'completed')
-  assert.deepEqual(f.sent.map(d => d.id), [2, 5])
+  assert.deepEqual(f.sent.map(d => d.id), [2, 5, 5])
 })
 
-dispatchTest('交接后负责人归档或删除均等待接管，原发起人不会自动接收，已存回报不重发', async ({ h, f }) => {
+dispatchTest('交接后负责人归档或删除均等待接管，原发起人不会自动接收，未尝试的回报只唤醒新负责人一次', async ({ h, f }) => {
   const { dispatchId: workId } = await h.dispatch()
   await h.takeover(workId, 3, 1)
   const before = h.revision()
@@ -1610,7 +1618,7 @@ dispatchTest('交接后负责人归档或删除均等待接管，原发起人不
   assert.ok(h.revision() > before)
   assert.equal((await h.query()).items[0]?.ownerConversationId, undefined)
   const report = await h.report(workId, 'done')
-  assert.equal(report.delivery, 'stored')
+  assert.equal(report.delivery, 'pending')
   assert.equal(report.next, 'user')
   await h.remove(3)
   const next = await f.restart(h)
@@ -1620,7 +1628,8 @@ dispatchTest('交接后负责人归档或删除均等待接管，原发起人不
   await assertRejectsCode(() => next.takeover(workId, 1, 3), 'work_owner_conflict')
   await next.takeover(workId, 1, null)
   await next.accept(workId, report.reportId)
-  assert.deepEqual(f.sent.map(d => d.id), [2])
+  await f.restart(next)
+  assert.deepEqual(f.sent.map(d => d.id), [2, 1])
 })
 
 dispatchTest('交接先核实上次投递，未受理的回报转交新负责人，已受理的只补记原收件人', async ({ h, f }) => {
@@ -1739,5 +1748,124 @@ dispatchTest('输入钩子期间归档或迁出，提交前拦截新委托、汇
   f.options.before = async () => { f.members.delete(2) }
   const update = await h.work('update', { workId, operation: 'amend', text: 'one more', expectedRevision: 1, requestId: 'amend' }, 1)
   assert.equal(update.phase, 'blocked')
+  assert.deepEqual(f.sent.map(d => d.id), [2, 1])
+})
+
+dispatchTest('执行方删除后禁止暂停已有成果，包括从父工作级联暂停，成果仍可验收', async ({ h, f }) => {
+  const parent = await h.work('create', { title: 'root', text: 'root', requestId: 'root' })
+  const { dispatchId } = await h.dispatch({ ...request, parentWorkId: parent.workId })
+  const report = await h.report(dispatchId, 'verified')
+  await h.remove(2)
+  for (const workId of [dispatchId, parent.workId]) {
+    await assertRejectsCode(() => h.work('update', { workId, expectedRevision: 1, requestId: 'pause', operation: 'pause' }), 'work_conflict')
+  }
+  const next = await f.restart(h)
+  assert.equal((await next.accept(dispatchId, report.reportId)).phase, 'completed')
+  assert.equal((await next.query()).items[0]?.phase, 'active')
+})
+
+dispatchTest('暂停核实期间执行方被删除，重启仍可验收原版成果', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const report = await h.report(workId, 'verified')
+  await h.host.register({
+    id: 'test:activity', definePlugin(ctx) {
+      ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        active: () => [], async abortWork() { h.conversations.delete(2) },
+      })
+    },
+  })
+  await assertRejectsCode(() => h.work('update', { workId, expectedRevision: 1, requestId: 'pause', operation: 'pause' }), 'work_conflict')
+  const next = await f.restart(h)
+  assert.equal((await next.accept(workId, report.reportId)).phase, 'completed')
+})
+
+dispatchTest('无主的失败委托可接管并取消，交接不能触发原请求重派', async ({ h, f }) => {
+  f.options.before = async () => { throw new Error('not admitted') }
+  await assert.rejects(h.dispatch(), /not admitted/)
+  f.options.before = async () => {}
+  const { dispatchId: workId } = (await h.list()).dispatches[0]!
+  await h.upsert(1, { tags: ['helmx:archived'] })
+  const next = await f.restart(h)
+  assert.equal((await next.takeover(workId, 3, null)).phase, 'blocked')
+  await next.upsert(1, { tags: [] })
+  await assertRejectsCode(() => next.dispatch(), 'work_conflict')
+  const command = { workId, expectedRevision: 1, requestId: 'stop' }
+  await assertRejectsCode(() => next.work('update', { ...command, operation: 'pause' }, 3), 'work_conflict')
+  assert.equal((await next.work('update', { ...command, operation: 'cancel' }, 3)).phase, 'cancelled')
+  assert.deepEqual(f.sent, [])
+})
+
+dispatchTest('取消失败后负责人删除，接管保留停止意图且只允许重试取消', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const command = { workId, expectedRevision: 1, requestId: 'stop', operation: 'cancel' }
+  f.options.failLookup = true
+  await assert.rejects(h.work('update', command), /lookup failed/)
+  f.options.failLookup = false
+  await h.remove(1)
+  const next = await f.restart(h)
+  assert.equal((await next.takeover(workId, 3, null)).phase, 'uncertain')
+  for (const operation of ['pause', 'resume', 'amend']) {
+    await assertRejectsCode(() => next.work('update', { ...command, operation, text: 'retry' }, 3), 'work_conflict')
+  }
+  assert.equal((await next.work('update', command, 3)).phase, 'cancelled')
+  assert.deepEqual(f.sent.map(d => d.id), [2])
+})
+
+dispatchTest('等待条件已满足但尚未投递时，用户可接管无主工作并取消，不误唤醒', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const key = `2/${f.sent[0]!.opts.requestId}`
+  f.submissions.set(key, { ...f.submissions.get(key)!, status: 'done' })
+  await h.upsert(2, { status: 'working' })
+  await h.work('wait', { workId, expectedRevision: 1, requestId: 'wait', wait: { kind: 'at', at: 0 } }, 2)
+  await f.drain()
+  await h.remove(1)
+  const next = await f.restart(h)
+  assert.equal((await next.takeover(workId, 3, null)).ownerConversationId, 3)
+  const cancel = { workId, expectedRevision: 1, operation: 'cancel', requestId: 'cancel' }
+  assert.equal((await next.work('update', cancel, 3)).phase, 'cancelled')
+  await next.upsert(2, { status: 'idle' })
+  await f.restart(next)
+  assert.deepEqual(f.sent.map(d => d.id), [2])
+})
+
+dispatchTest('未投递的修订在交接后仍携带原文，只唤醒执行方一次', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  await h.upsert(2, { pendingAskCount: 1 })
+  const text = 'Review the original brief. '.repeat(30)
+  await h.work('update', { workId, operation: 'amend', text, expectedRevision: 1, requestId: 'edit' })
+  await h.remove(1)
+  await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
+    workId, operation: 'takeover', conversationId: 3, expectedOwnerConversationId: null, expectedRevision: 2, requestId: 'transfer',
+  }, {}, { surface: 'http', authKind: 'user' })
+  const next = await f.restart(h)
+  await next.upsert(2, { pendingAskCount: 0 })
+  await f.restart(next)
+  const amendments = f.sent.filter(d => d.opts.meta.reason === 'amend')
+  assert.equal(amendments.length, 1)
+  assert.ok(amendments[0]!.text.includes(text.trim()))
+})
+
+dispatchTest('本地工作交接后只向责任会话回报，执行会话的后台完成通知保持静默', async ({ h, f }) => {
+  const { workId } = await h.work('create', { title: 'local', text: 'local', requestId: 'local' }, 2)
+  const binding = h.host.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl
+  assert.equal(binding.settlement(2, workId, 1), 'direct')
+  await h.takeover(workId, 3, 2)
+  assert.equal(binding.settlement(2, workId, 1), 'internal')
+  await assertRejectsCode(() => h.work('update', {
+    workId, operation: 'amend', text: 'changed', expectedRevision: 1, requestId: 'amend',
+  }, 2), 'conversation_scope_violation')
+  assert.equal((await h.report(workId, 'done')).recipientConversationId, 3)
+  assert.deepEqual(f.sent.map(d => d.id), [3])
+})
+
+dispatchTest('工作交还原负责人后回报回到原会话，执行方不能修改要求', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  await h.takeover(workId, 3, 1)
+  await h.takeover(workId, 1, 3)
+  const next = await f.restart(h)
+  await assertRejectsCode(() => next.work('update', {
+    workId, operation: 'amend', text: 'changed', expectedRevision: 1, requestId: 'amend',
+  }, 2), 'conversation_scope_violation')
+  assert.equal((await next.report(workId, 'done')).recipientConversationId, 1)
   assert.deepEqual(f.sent.map(d => d.id), [2, 1])
 })

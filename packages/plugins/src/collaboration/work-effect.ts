@@ -4,7 +4,7 @@ import {
   type ConversationActionGuardCapability, type HelmxPluginContext, type Infer, type PluginActionContext,
 } from '@helmx/protocol'
 import { isBlacklistedExternalMcpAction } from '../external-mcp-allowlist.js'
-import { asDeletedConversationId } from '../shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined } from '../shared-helpers.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { cid } from './contracts.js'
 import { entries, keyOf } from './dispatch-ledger.js'
@@ -127,12 +127,35 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     }
     return Array.from(entries(delegated, `${workId}:`), entry => entry.value)
   }
+  function releaseTransferred(id: number) {
+    const history = records.get(id)
+    const remaining = history.filter(row => deps.delegatedWorker(row.workId) === undefined)
+    if (remaining.length === history.length) return
+    if (remaining.length) records.set(id, remaining)
+    else records.delete(id)
+  }
+  async function handoff(workId: string, worker: number, commit: () => Promise<void>) {
+    // Stage the request fingerprints before publishing the new owner in the same KV store.
+    // No await here: an approval must not start between checking the interlock and committing.
+    const history = records.get(worker).filter(row => row.workId === workId)
+    for (const row of history) delegated.set(`${workId}:${row.askId}`, row)
+    await commit()
+    if (history.length && getConversationOrUndefined(host, worker)) {
+      releaseTransferred(worker)
+      await records.flush()
+    }
+  }
   async function prune(ids?: string[]) {
+    // The work head decides which side of an interrupted handoff owns the receipts.
+    if (!ids) {
+      for (const id of records.listConversationIds()) releaseTransferred(id)
+      await records.flush()
+    }
     const stale = ids ?? [...new Set(Array.from(entries(delegated), entry => entry.value.workId))]
     for (const id of stale) {
       if (deps.delegatedWorker(id) !== undefined) continue
       for (const { key } of Array.from(entries(delegated, `${id}:`))) delegated.delete(key)
-      unresolved.delete(id)
+      if (unresolved.get(id) === null) unresolved.delete(id)
     }
     await delegated.flush()
   }
@@ -291,5 +314,5 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     liveTasks: () => [...active].map(id => `work-effect:${id}`),
     stop() { unsubscribe?.() },
   })
-  return { prune, uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
+  return { handoff, prune, uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
 }

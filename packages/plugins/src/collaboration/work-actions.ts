@@ -53,6 +53,7 @@ export function registerWorkActions(
     allowed(task: Dispatch): boolean
     ownerBinding(id: number): Dispatch['takeover']
     pendingEffect(id: string): boolean
+    handoffEffects(id: string, worker: number, commit: () => Promise<void>): Promise<void>
     track(task: Dispatch, admitted?: boolean): Promise<void>
     drain(task: Dispatch): Promise<void>
     verifyReports(task: Dispatch): Promise<void>
@@ -69,7 +70,7 @@ export function registerWorkActions(
       const task = ledger.records.get(id)
       if (!task || task.revision !== revision || actor !== task.targetConversationId || !active(task) || !allowed(task) || task.waiting)
         return 'retain'
-      return task.local ? 'direct' : 'internal'
+      return task.local && actor === index.ownerOf(task) ? 'direct' : 'internal'
     },
   })
   function validateParent(parentId: string | undefined, source: number, target?: number) {
@@ -224,6 +225,11 @@ export function registerWorkActions(
       await host.abortAgentSubmission(id, key, worker.stateChangeSeq)
     }
   }
+  function assertPausable(task: Dispatch) {
+    if (task.state !== 'pending' || task.stopping?.cancel || !getConversationOrUndefined(host, task.targetConversationId))
+      throw invalidWork('Only work with an available execution conversation can be paused')
+    for (const child of children(task)) if (!child.paused) assertPausable(child)
+  }
   async function stop(t: Dispatch, cancel: boolean, actor: number, bound: boolean) {
     const revision = t.stopping?.revision ?? t.revision
     t.stopping = { revision, cancel }
@@ -258,6 +264,7 @@ export function registerWorkActions(
       const missing: string[] = []
       const live = workExecutions(ctx, targets, missing).has(t.dispatchId)
       const current = getConversationOrUndefined(host, t.targetConversationId)
+      if (!cancel && !current) throw invalidWork('The execution conversation was deleted before the pause completed')
       if (live || missing.length || (t.submissionId && current?.runSubmissionId === t.submissionId))
         throw invalidWork('Unable to verify stop. Recheck before resuming.')
       if (cancel) {
@@ -316,7 +323,7 @@ export function registerWorkActions(
     const t = { ...current }
     if (!unfinished(t) || !allowed(t)) throw invalidWork('Work is closed or unavailable')
     const owner = index.ownerOf(t)
-    if (t.stopping && operation !== (t.stopping.cancel ? 'cancel' : 'pause')) throw invalidWork('Resolve the pending stop before other changes')
+    if (!takeover && t.stopping && operation !== (t.stopping.cancel ? 'cancel' : 'pause')) throw invalidWork('Resolve the pending stop before other changes')
     if (ports.uncertain(t.dispatchId) && operation !== 'cancel') throw invalidWork('Verify the external outcome before changing this work')
     const worker = actor === t.targetConversationId
     const owns = actor === owner
@@ -331,9 +338,11 @@ export function registerWorkActions(
       if (!binding) {
         throw new HelmxError('conversation_scope_violation', 'Choose an active top-level conversation with verified membership', 403)
       }
-      if ((t.state !== 'pending' && getConversationOrUndefined(host, t.targetConversationId)) || t.wake || ports.pendingEffect(t.dispatchId)) {
+      if (t.state === 'preparing' || t.state === 'sending' || (t.wake && owner && !t.stopping) || ports.pendingEffect(t.dispatchId)) {
         throw invalidWork('Resolve outstanding receipts before transferring responsibility')
       }
+      // A handoff replaces lastCommand, never the content of an outstanding amendment.
+      if (t.wake?.reason === 'amend' && !t.wake.text) t.wake = { ...t.wake, text: t.lastCommand?.change.text }
       t.takeover = binding
     } else if (operation === 'accept') {
       const report = latestReport(t)
@@ -355,7 +364,10 @@ export function registerWorkActions(
       delete t.wake
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
-      if (t.paused && operation === 'pause') throw invalidWork('Already paused')
+      if (operation === 'pause') {
+        if (t.paused) throw invalidWork('Already paused')
+        assertPausable(t)
+      }
       await stop(t, operation === 'cancel', actor, context.authKind !== 'user' && context.conversationId !== undefined)
     } else if ('wait' in input) {
       if (!worker || !active(t) || t.waiting || t.wake) throw invalidWork('Only active work can start waiting')
@@ -404,6 +416,8 @@ export function registerWorkActions(
       await save(t)
     } else if ((operation === 'amend' || operation === 'resume') && !t.waiting) {
       await schedule(t, operation)
+    } else if (takeover && t.local && !current.takeover) {
+      await ports.handoffEffects(t.dispatchId, t.targetConversationId, () => save(t))
     } else await save(t)
     const committed = index.resolve(t.dispatchId)
     await track(committed)
@@ -469,7 +483,6 @@ export function registerWorkActions(
         const actor = topLevel(ctx, id)
         if (isConsultation(actor)) throw invalidWork('A temporary consultation cannot own ongoing work.', 'consult_transient')
         const dispatchId = keyOf(id, input.requestId)
-        ledger.assertNotRetired(id, dispatchId)
         const fingerprint = keyOf('local', input.title, input.text, input.parentWorkId, input.sourceEntryId)
         const previous = ledger.records.get(dispatchId)
         if (previous) {
