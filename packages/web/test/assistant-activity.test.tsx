@@ -395,3 +395,19 @@ test('a burst of read receipts does not fetch every result passing through the f
     } finally { vi.useRealTimers() }
   })
 })
+
+test('a pending action keeps keyboard focus when the live list crosses the virtualization boundary', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
+  const pendingAsks = Array.from({ length: 60 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: i }))
+  const store = makeTestStore({ conversations: [makeConversation(1)], pendingAsks })
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const action = () => mustQuery<HTMLButtonElement>(document, '[aria-label="Review · Ask request-57 · #1"]')
+    act(() => action().focus())
+    for (const asks of [[...pendingAsks, makeAsk({ id: 'extra' })], pendingAsks]) {
+      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: asks })))
+      assert.ok(document.activeElement === action())
+    }
+  })
+})

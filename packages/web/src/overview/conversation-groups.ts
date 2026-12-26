@@ -47,6 +47,13 @@ export function conversationGroupMatchesQuery(group: ConversationGroup | undefin
   return !!group && !group.archived && (!needle || [group.label, group.nodeId, group.cwd].some(value => value?.toLowerCase().includes(needle)))
 }
 
+export function projectOf(directories: readonly ConversationDirectory[], rootId: number): ConversationScope | undefined {
+  for (const directory of directories) {
+    const group = directory.byConversation.get(rootId)
+    if (group) return { directory, group }
+  }
+}
+
 export function resolveConversationScope(directories: readonly ConversationDirectory[], key?: string): ConversationScope | undefined {
   if (!key) return
   for (const directory of directories) {

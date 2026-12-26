@@ -49,13 +49,13 @@ function usePendingRows(items: ActivityItem[]) {
   return rows
 }
 
-function ActivityList({ items, title, onLeave, previews, expanded, onExpand }: {
+function ActivityList({ items, title, onLeave, previews, expanded, onExpand, pinned }: {
   items: ActivityItem[]; title: string; onLeave?: () => void; previews?: ReadonlySet<number>
-  expanded?: string | null; onExpand: (key: string | null) => void
+  expanded?: string | null; pinned?: string; onExpand: (key: string | null) => void
 }) {
   return (
     <List className="assistant-list" label={title}>
-      <VirtualRows count={items.length} getKey={i => items[i]!.key} estimateSize={() => 66} anchorKey={title}
+      <VirtualRows count={items.length} pinnedIndices={pinned ? [items.findIndex(item => item.key === pinned)] : undefined} getKey={i => items[i]!.key} estimateSize={() => 66} anchorKey={title}
         renderRow={i => {
           const item = items[i]!
           return <ActivityEntry item={item} preview={!!previews?.has(item.source.id)} expanded={expanded === item.key} onLeave={onLeave}
@@ -80,17 +80,22 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
   const expanded = selected === undefined ? pending[0]?.key : selected
   const bodyRef = useRef<HTMLDivElement>(null)
   const focused = useRef<HTMLElement>(null)
+  const [pinned, setPinned] = useState<string>()
   useIsomorphicLayoutEffect(() => {
     const body = bodyRef.current
     if (!body || !focused.current || focused.current.isConnected) return
+    const trigger = focused.current.hasAttribute('aria-pressed')
     focused.current = null
     // A live update can remove a focused row. Leave focus alone if it moved elsewhere.
     const dialog = body.closest<HTMLElement>('[role="dialog"]')
     const { activeElement } = body.ownerDocument
     if (activeElement !== body.ownerDocument.body && activeElement !== dialog) return
-    const next = body.querySelector<HTMLElement>('[aria-pressed="true"]') ?? dialog
+    // Switching between static and virtual rows remounts even requests that are still pending.
+    const row = pinned && Array.from(body.querySelectorAll<HTMLElement>('[data-request-key]')).find(el => el.dataset.requestKey === pinned)
+    const sameAction = row && row.querySelector<HTMLElement>(trigger ? 'button[aria-pressed]' : 'button:not([aria-pressed])')
+    const next = sameAction || body.querySelector<HTMLElement>('[aria-pressed="true"]') || dialog
     next?.focus({ preventScroll: true })
-  }, [items])
+  }, [items, pinned])
   const groups = useMemo(() => {
     const sections = new Map<string, ActivityItem[]>()
     if (pending.length) sections.set(copy.decide, pending)
@@ -106,14 +111,17 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
   }, [items, pending, copy])
   const previews = usePreviewIds(items.filter(item => item.kind === 'done').slice(0, 4))
   const action = (read.available || read.pending) && <Button size="sm" icon="check" pending={read.pending} onClick={read.mark}>{copy.read}</Button>
-  const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => { focused.current = event.target }}>
+  const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => {
+    focused.current = event.target
+    setPinned(event.target.closest<HTMLElement>('[data-request-key]')?.dataset.requestKey)
+  }}>
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
     {!directoryIssue && !items.length && <EmptyState compact title={copy.quiet} />}
     {groups.map(([label, rows]) => <section key={label}>
       <h3>{label} <span>{rows.length}</span></h3>
-      <ActivityList title={label} items={rows} onLeave={close} previews={previews} expanded={expanded} onExpand={setSelected} />
+      <ActivityList title={label} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />
     </section>)}
   </div>
   return mobile ? (
@@ -186,7 +194,16 @@ function RecentProjects({ directories }: Pick<Activity, 'directories'>) {
 }
 
 export function AssistantActivity() {
-  const activity = useActivity(useConversationActivity())
+  const shared = useContext(ConversationActivityContext)
+  return shared && !shared.scope ? <HomeActivity sources={shared} /> : <StandaloneHome />
+}
+
+function StandaloneHome() {
+  return <HomeActivity sources={useConversationActivity()} />
+}
+
+function HomeActivity({ sources }: { sources: ConversationActivity }) {
+  const activity = useActivity(sources)
   const copy = useActivityCopy()
   const now = useSharedNowMs(true, 60_000)
   const [initialTime] = useState(Date.now)

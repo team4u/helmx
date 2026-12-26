@@ -254,5 +254,5 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />
     </div>
   )
-  return <ConversationAttentionHost conversationId={conversation.id}>{pane}</ConversationAttentionHost>
+  return <ConversationAttentionHost conversationId={assistantHome ? undefined : conversation.id}>{pane}</ConversationAttentionHost>
 }

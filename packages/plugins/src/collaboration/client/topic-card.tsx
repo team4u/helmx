@@ -29,7 +29,7 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const live = !incoming && (task ? monitorRequests : ready)
   const attention = useAttentionTarget(live ? peer : undefined, task)
   const action = attention?.action
-  const status = task ? requestStatus(task, incoming ? conversation : peer, t) : conversationStatus(peer, t)
+  const status = task ? requestStatus(task, incoming ? conversation : live && attention !== null ? peer : undefined, t) : conversationStatus(peer, t)
   const entry = conclusion?.entryId ?? report?.entryId
   const name = peer.title || `#${peer.id}`
   const delegated = task && !['preparing', 'sending', 'failed'].includes(task.status)

@@ -8,8 +8,16 @@ export interface ConversationAttention {
   readonly hasError: boolean
   readonly hasUnread: boolean
   readonly following: boolean
-  readonly target?: { readonly conversationId: number; readonly askId?: string; readonly since: number; readonly reason: 'question' | 'blocked' | 'error' }
+  readonly target?: {
+    readonly conversationId: number
+    readonly askId?: string
+    readonly reason: 'question' | 'blocked' | 'error'
+    /** Start of the affected execution child, or of the request on the root itself. */
+    readonly since: number
+  }
 }
+
+const inactive = () => NOOP_UNSUBSCRIBE
 
 type Snapshot = ReadonlyMap<number, ConversationAttention>
 export const ConversationAttentionContext = createContext<{
@@ -23,5 +31,5 @@ export function useConversationAttention(rootId: number | null): ConversationAtt
 export function useConversationAttention(rootId?: number | null) {
   const store = useContext(ConversationAttentionContext)
   const read = () => rootId === undefined ? store?.getSnapshot() : rootId === null || !store ? undefined : store.getSnapshot()?.get(rootId) ?? null
-  return useSyncExternalStore(store && rootId !== null ? store.subscribe : () => NOOP_UNSUBSCRIBE, read, UNDEFINED_SNAPSHOT)
+  return useSyncExternalStore(store && rootId !== null ? store.subscribe : inactive, read, UNDEFINED_SNAPSHOT)
 }

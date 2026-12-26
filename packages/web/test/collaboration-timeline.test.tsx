@@ -461,6 +461,7 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
   h.state.task = { ...dispatch, scope }
   const directory = { revision: 1, groups: [{ id: 'team', label: 'Team' }], byConversation: { 1: 'team', 2: 'team' } }
   const worker = makeConversation(2, { status: 'working', runSubmissionId: 21, runStartedAt: 5, doing: 'Running tests' })
+  h.port.subscribeConversationDetail = h.port.subscribeConversationLive = () => assert.fail('No content subscriptions')
   const child = makeConversation(4, { parentConversationId: 2, createdAt: 7, ownedBy: 'helmx' })
   const ask = makeAsk({ id: 'question', conversationId: 4, kind: 'question', createdAt: 9, inputSchema: {}, title: 'Which branch?' })
   const approval = makeAsk({ id: 'approval', conversationId: 4, createdAt: 12, title: 'Start the deploy?' })
@@ -483,6 +484,9 @@ test('a verified live dispatch follows its execution tree, preserves root naviga
   </ConversationAttentionHost>, async ({ container }) => {
     assert.match(container.textContent!, /待审批.*Start the deploy/)
     assert.doesNotMatch(container.textContent!, /Which branch/)
+    await h.updateConversation({ ...child, createdAt: 2 })
+    assert.doesNotMatch(container.textContent!, /Start the deploy|前往审批/)
+    await h.updateConversation(child)
     const before = renders
     await h.updateConversation({ ...worker, doing: 'More log output' })
     assert.equal(renders, before)

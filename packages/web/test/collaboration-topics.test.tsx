@@ -8,7 +8,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
 
 ensureHappyDom()
 type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
@@ -28,7 +28,7 @@ const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, s
 const task = { ...topic, placement: 'inline', dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
   const state = { topics, tasks, fail: false, failIncoming: false,
-    incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
+    outgoingDelay: undefined as Promise<void> | undefined, incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
     conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
@@ -46,6 +46,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
           await state.incomingDelay
           if (state.failIncoming) throw new Error('Incoming unavailable')
         }
+        if (input.sourceConversationId) await state.outgoingDelay
         const offset = Number(input.offset ?? 0)
         return { total: state.tasks.length, dispatches: state.tasks.slice(offset, offset + Number(input.limit)) }
       }
@@ -475,5 +476,46 @@ test('tree activity reveals quiet history immediately and equal result times ret
     await rerender(mapView())
     assert.equal(cards(container).length, 6)
     assert.equal(h.logs.actions.length, 3)
+  })
+})
+
+test('only current outgoing records link a verified descendant ask and release it during a ledger refresh', async () => {
+  const h = fixture([returned], [task, { ...task, dispatchId: 'older', submissionId: 9, text: 'Older' }])
+  const facts = new Map([[2, question]])
+  h.setConversationSummary(makeConversation(22, { parentConversationId: 2, createdAt: 110 }))
+  const current = makeAsk({ id: 'ask', kind: 'question', conversationId: 22, createdAt: 111, inputSchema: {}, title: 'Which release?' })
+  h.store.updateLive(live => ({ ...live, pendingAsks: [makeAsk({ conversationId: 22 }), current] }))
+  const jumps: unknown[] = []
+  h.port.openTarget = (address, options) => jumps.push([address, options?.split, options?.askId])
+  const gate = deferred<void>()
+  await h.withMount(mapView(facts), async ({ container }) => {
+    const discussion = buttonByText(container, /Tablet approved/).closest('article')!
+    const request = buttonByText(container, /Test the layout/).closest('article')!
+    assert.match(discussion.textContent!, /话题待答.*Which release.*Tablet approved/)
+    assert.match(request.textContent!, /执行会话待答.*Which release/)
+    assert.doesNotMatch(buttonByText(container, /Older/).closest('article')!.textContent!, /Which release|前往回答/)
+    await actClick(buttonByText(discussion, '前往回答'))
+    await actClick(buttonByText(request, '前往回答'))
+    assert.deepEqual(jumps, [['conversation:22', true, 'ask'], ['conversation:22', true, 'ask']])
+    h.state.outgoingDelay = gate.promise
+    h.state.tasks = [{ ...task, status: 'closed' }]
+    await h.revise()
+    assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
+    await act(async () => gate.resolve())
+    assert.match(request.textContent!, /已结束/)
+    assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
+    await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [makeAsk({ conversationId: 22 })] })))
+    assert.doesNotMatch(discussion.textContent!, /Which release|前往回答|前往审批/)
+  })
+})
+
+test('removing one of four quiet results reveals the previously hidden third result', async () => {
+  const h = fixture([], [result(4), result(3), result(2), result(1)])
+  await h.withMount(mapView(new Map([[4, quiet]])), async ({ container }) => {
+    assert.deepEqual(cards(container), ['4', '3', '2'])
+    h.state.tasks = h.state.tasks.slice(1)
+    await h.revise()
+    assert.deepEqual(cards(container), ['3', '2', '1'])
+    assert.doesNotMatch(container.textContent!, /较早的结果/)
   })
 })

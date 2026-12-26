@@ -8,7 +8,7 @@ import { ConversationActivityContext, useConversationActivity, type Conversation
 type Snapshot = ReadonlyMap<number, ConversationAttention> | undefined
 
 function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed, pending, ready }: ConversationActivity, previous: Snapshot): Snapshot {
-  if (!ready || !scope?.conversation || directoryIssue) return
+  if (!ready || !scope?.conversation || scope.id !== scope.rootId || directoryIssue) return
   const include = conversationRootFilter(scope.project, directories)
   const next = new Map<number, ConversationAttention>()
   let changed = false
@@ -16,27 +16,29 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
     if (include && !include(tree.root) || !scope.project && tree.root.hasGroupMembership) continue
     const { id } = tree.root
     const first = pending(tree)[0]
-    const since = first && (first.source.id === id ? first.ask?.createdAt ?? first.source.pendingAskSince ?? first.at : first.source.createdAt)
+    const target = first && {
+      reason: first.kind, conversationId: first.source.id, askId: first.ask?.id,
+      since: first.source.id === id ? first.ask?.createdAt ?? first.source.pendingAskSince ?? first.at : first.source.createdAt,
+    }
     const old = previous?.get(id)
     const following = tracking.get(id) === 'open'
     const hasUnread = tree.members.some(c => c.status === 'done' && c.unread && !viewed.has(c.id))
     const hasWaiting = tree.hasWaiting || first?.kind === 'question' || first?.kind === 'blocked'
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
-      && old.hasUnread === hasUnread && old.following === following && old.target?.reason === first?.kind
-      && old.target?.since === since && old.target?.askId === first?.ask?.id && old.target?.conversationId === first?.source.id) {
+      && old.hasUnread === hasUnread && old.following === following && old.target?.reason === target?.reason
+      && old.target?.since === target?.since && old.target?.askId === target?.askId && old.target?.conversationId === target?.conversationId) {
       next.set(id, old)
       continue
     }
     changed = true
-    next.set(id, { following, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError,
-      target: first && { since: since!, reason: first.kind, conversationId: first.source.id, askId: first.ask?.id } })
+    next.set(id, { following, hasUnread, hasWaiting, hasRunning: tree.hasMachineActive, hasError: tree.hasError, target })
   }
   if (!next.has(scope.rootId)) return
   return !changed && next.size === previous?.size ? previous : next
 }
 
 /** Only the changes button consumes raw inputs. Plugins subscribe to stable tree facts, never progress text. */
-export function ConversationAttentionHost({ conversationId, children }: { conversationId: number; children: ReactNode }) {
+export function ConversationAttentionHost({ conversationId, children }: { conversationId?: number; children: ReactNode }) {
   const activity = useConversationActivity(conversationId)
   const authenticated = useAuthenticated()
   const connected = useSseConnected()

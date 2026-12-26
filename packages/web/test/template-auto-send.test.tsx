@@ -10,7 +10,7 @@ import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness
 import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { composerStore, pickerModels, withComposerEditor } from './helpers/composer-app.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makeConversationDetail } from './helpers/fixtures.js'
 import { setComposerSelection, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 const { withStoreRoot } = await import('./helpers/host-store.js')
@@ -44,6 +44,28 @@ function autoSendSpy(id: (index: number) => string) {
 
 describe('prompt template autoSend', () => {
   afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
+
+  test('switching to the assistant home and back keeps the editor and never replays an auto-send starter', async () => {
+    const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
+    const { submit, submits } = autoSendSpy(i => `starter-${i}`)
+    const conv = makeConv(42, { profileId: 'assistant' })
+    const store = composerStore(conv, {
+      models: pickerModels, profiles: [{ id: 'assistant', name: 'Assistant', starters: [{ label: 'Instant', prompt: 'Send once', autoSend: true }] }],
+      conversationDetails: { 42: makeConversationDetail(conv) },
+    })
+    const pane = (assistantHome: boolean) => <ConversationPane conversationId={42} assistantHome={assistantHome} />
+    await withApiStubs(conversationsApi, { submitInput: submit }, async () => {
+      await withStoreRoot(store, pane(false), async ({ host, rerender }) => {
+        const editor = await waitForComposerEditor(host)
+        await actClick(await findByRole(host, 'button', { name: /Instant/ }))
+        await waitForCondition(() => submits.length === 1)
+        await rerender(pane(true))
+        await rerender(pane(false))
+        assert.equal(submits.length, 1)
+        assert.ok(editor === await waitForComposerEditor(host))
+      })
+    })
+  })
 
   test('Composer + template picker (draft untouched until pick) & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
     const { submit, submits } = autoSendSpy(i => `sub-${i}`)

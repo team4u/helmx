@@ -2,17 +2,10 @@ import { createContext, useMemo } from 'react'
 import { useConversationSummary, useHelmxSelector } from '../lib/store-context.js'
 import { useActivityBackground, useAttentionTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
-import type { ConversationDirectory, ConversationScope } from './conversation-groups.js'
+import { projectOf } from './conversation-groups.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { treeAttention } from './tree-attention.js'
-
-export function projectOf(directories: readonly ConversationDirectory[], rootId: number): ConversationScope | undefined {
-  for (const directory of directories) {
-    const group = directory.byConversation.get(rootId)
-    if (group) return { directory, group }
-  }
-}
 
 export function useConversationActivity(conversationId?: number) {
   const { all: directories, directoryIssue } = useConversationGrouping('status')

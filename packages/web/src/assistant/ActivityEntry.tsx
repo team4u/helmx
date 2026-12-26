@@ -133,7 +133,7 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
     </article>
   )
   if (ask) return (
-    <ListRow className="assistant-request" selected={expanded} onSelect={onToggle}
+    <ListRow data-request-key={item.key} className="assistant-request" selected={expanded} onSelect={onToggle}
       leading={<HelmxIcon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />}
       title={<span className="assistant-line"><span className={expanded ? undefined : 'truncate'}>{title}</span>{meta}</span>}
       trailing={go}

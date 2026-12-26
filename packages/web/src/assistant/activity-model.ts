@@ -1,5 +1,6 @@
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
-import { projectOf, type ConversationActivity } from '../overview/use-conversation-activity.js'
+import { projectOf } from '../overview/conversation-groups.js'
+import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
 import { conversationSubtreeIds } from '../shell/conversation-status-model.js'
 
