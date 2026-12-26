@@ -544,8 +544,8 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   ws4.close()
   assert.equal((await termAction<{ item: TerminalViewItem }>(k2, 'restart', { id: term.id })).item.generation, 2)
   await waitTerminalItem(k2, term.id, (i) => i.processState === 'running', 'restarted')
-  assert.deepEqual(await termAction(k2, 'clear', { id: term.id }), { clearedHistory: true, alternateScreen: false })
-  assert.deepEqual(await termAction(k2, 'close', { id: term.id }), { closed: true, tombstoned: false })
+  assert.deepEqual(await termAction(k2, 'clear', { id: term.id }), { id: term.id, clearedHistory: true, alternateScreen: false })
+  assert.deepEqual(await termAction(k2, 'close', { id: term.id }), { id: term.id, closed: true, tombstoned: false })
   assert.deepEqual(listPsmuxSessions(psmuxPath!, term.ownerId, psmuxDataDir).filter((s) => s.sessionName === term.tmuxSessionName), [])
 
   // Stage 2: Continuous resize, Ctrl+C, and >512B Chinese multi-line paste
