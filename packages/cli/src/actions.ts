@@ -4,11 +4,13 @@
  */
 import {
   isCoreNamespace,
+  isPlainObject,
   stripBuiltinNamespace,
   validateActionCliExtensions,
   type ActionManifest,
 } from '@helmx/protocol'
-import { booleanPositionalHint, type FlagSpec } from './args.js'
+import { resolveOutputDirectory, writeActionFiles } from './action-files.js'
+import { booleanPositionalHint, flagValue, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
@@ -70,7 +72,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
       )
     }
   }
-  const { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields } = validateActionCliExtensions(
+  const { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields, currentConversation } = validateActionCliExtensions(
     manifest.cli,
     manifest.inputSchema,
     {
@@ -84,6 +86,9 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
   const bindings = compileInputFlags(manifest.inputSchema, jsonFileFields.map(f => f.field))
   const { skipped, properties, fields } = bindings
   const inputFlags = [...bindings.flags, ...bindings.fileFlags]
+  const fileSchema = extractResponsePath(manifest.outputSchema, ['properties', 'files'])
+  const supportsFiles = !fields.has('write-files') && isPlainObject(fileSchema) && fileSchema.type === 'object' &&
+    extractResponsePath(fileSchema, ['additionalProperties', 'type']) === 'string'
   const resultOnlyFlagSpecs: FlagSpec[] = resultExtract
     ? [{
         name: 'result-only',
@@ -100,11 +105,20 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
     flags: [
       ...inputFlags,
       ...resultOnlyFlagSpecs,
+      ...(supportsFiles ? [{ name: 'write-files', type: 'string' as const, help: 'write result.files into this local directory, replacing files atomically' }] : []),
       { name: 'input', type: 'json', help: inputHelp },
-      { name: 'current', type: 'boolean', help: 'attach conversation context from HELMX_CONVERSATION_ID' },
+      { name: 'current', type: 'boolean', help: currentConversation ? 'set conversationId and caller context from HELMX_CONVERSATION_ID' : 'attach conversation context from HELMX_CONVERSATION_ID' },
     ],
     positional: formatPositionalSynopsis(positionals),
     async run(ctx) {
+      const currentId = ctx.flags.get('current') === true ? resolveConversationTarget(ctx.flags, undefined, ctx.env) : undefined
+      const bindCurrent = (value: unknown) => {
+        if (!currentConversation || currentId === undefined) return value
+        if (!isPlainObject(value)) throw new CliError('--current requires an object input', 'invalid_flag_value')
+        if (Object.hasOwn(value, 'conversationId')) throw new CliError('--current conflicts with an explicit conversationId', 'conflicting_flags')
+        value.conversationId = currentId
+        return value
+      }
       let input: unknown
       const raw = ctx.flags.has('input')
       if (ctx.positionals.length && (raw || !positionals.length)) {
@@ -114,7 +128,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
       if (raw) {
         const conflict = inputFlags.find(flag => ctx.flags.has(flag.name))
         if (conflict) throw new CliError(`--input and property flag --${conflict.name} are mutually exclusive`, 'conflicting_flags')
-        input = ctx.flags.get('input')
+        input = bindCurrent(ctx.flags.get('input'))
       } else {
         const obj: Record<string, unknown> = Object.create(null)
         await bindings.apply(ctx, obj, DYNAMIC_META_FLAGS)
@@ -127,6 +141,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
             (nodeVal !== undefined && nodeVal !== 'local')
           if (!suppressed && obj[defaultCwd.field] === undefined) obj[defaultCwd.field] = ctx.cwd
         }
+        bindCurrent(obj)
         const required = (manifest.inputSchema as { required?: unknown }).required
         if (Array.isArray(required)) {
           for (const name of required as string[]) {
@@ -143,7 +158,10 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
         if (extractResponsePath(input, [resultExtract.requiresFlag]) !== true) throw new CliError(`--result-only requires --${kebabCase(resultExtract.requiresFlag)}`, 'missing_required_flag')
       }
       const body: Record<string, unknown> = { input }
-      if (ctx.flags.get('current') === true) body.conversationId = resolveConversationTarget(ctx.flags, undefined, ctx.env)
+      if (currentId !== undefined) body.conversationId = currentId
+      const output = supportsFiles ? flagValue<string>(ctx.flags, 'write-files') : undefined
+      if (output !== undefined && resultOnly) throw new CliError('--write-files conflicts with --result-only', 'conflicting_flags')
+      const target = output === undefined ? undefined : resolveOutputDirectory(ctx.cwd, output)
       const result = await (await ctx.hub()).request<unknown>(
         'POST',
         `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
@@ -155,7 +173,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
         else printValue(ctx.io, extracted, ctx.json)
         return
       }
-      printValue(ctx.io, result, ctx.json)
+      printValue(ctx.io, target === undefined ? result : await writeActionFiles(target, result, manifest.outputSchema.required), ctx.json)
     },
   }
 }

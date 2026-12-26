@@ -35,7 +35,7 @@ function doctorBackend(): PluginHostBackend {
     nodeIpc: undefined,
     openTunnel: undefined,
     openPipeProcess: undefined,
-    kitSync: undefined,
+    assetSources: undefined,
     profiles: unavailableGroup('host.profiles'),
     skills: unavailableGroup('host.skills'),
     secrets: unavailableGroup('host.secrets'),

@@ -86,9 +86,6 @@
     "service",
     "setup",
     "skills delete",
-    "skills export-kit",
-    "skills kits",
-    "skills kits-record",
     "skills list",
     "skills read",
     "skills save",
@@ -1169,59 +1166,6 @@
       ],
       "inputFields": [
         "id"
-      ]
-    },
-    {
-      "key": "skills.kits_export",
-      "http": "POST /api/skills/kits/export",
-      "queryParams": [],
-      "cliCommand": "skills export-kit",
-      "cliPositionals": [],
-      "inputFields": [
-        "allowSuspectedSecrets",
-        "description",
-        "includeReferencedSkills",
-        "name",
-        "plugins",
-        "profiles",
-        "skillId",
-        "templates",
-        "version"
-      ]
-    },
-    {
-      "key": "skills.kits_record",
-      "http": "POST /api/skills/kits/:id/record",
-      "queryParams": [],
-      "cliCommand": "skills kits-record",
-      "cliPositionals": [
-        "id:req"
-      ],
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "id",
-        "nodeId",
-        "plugins",
-        "profiles",
-        "remove",
-        "templates"
-      ]
-    },
-    {
-      "key": "skills.kits_status",
-      "http": "GET /api/skills/kits",
-      "queryParams": [
-        "conversationId",
-        "cwd",
-        "nodeId"
-      ],
-      "cliCommand": "skills kits",
-      "cliPositionals": [],
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "nodeId"
       ]
     },
     {
@@ -2409,7 +2353,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:export",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "allowSuspectedSecrets",
         "description",
@@ -2424,7 +2368,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:record",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "conversationId",
         "cwd",
@@ -2438,7 +2382,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:status",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "conversationId",
         "cwd",
@@ -3837,44 +3781,6 @@
       "visibility": "public",
       "inputFields": [
         "id"
-      ]
-    },
-    {
-      "qualifiedId": "core:skills:kits_export",
-      "visibility": "public",
-      "inputFields": [
-        "allowSuspectedSecrets",
-        "description",
-        "includeReferencedSkills",
-        "name",
-        "plugins",
-        "profiles",
-        "skillId",
-        "templates",
-        "version"
-      ]
-    },
-    {
-      "qualifiedId": "core:skills:kits_record",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "id",
-        "nodeId",
-        "plugins",
-        "profiles",
-        "remove",
-        "templates"
-      ]
-    },
-    {
-      "qualifiedId": "core:skills:kits_status",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "nodeId"
       ]
     },
     {

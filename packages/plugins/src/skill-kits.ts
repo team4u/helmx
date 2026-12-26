@@ -2,23 +2,19 @@
  * `builtin:skill-kits`: companion Skill Kit (`helmx/kit.json`) policy — baseline reconciliation,
  * `kits-state.json` ledger, and sanitized three-mode export with two-tier secret gate.
  */
+import { s, type PluginDefinition, type SkillScopeTarget } from '@helmx/protocol'
 import {
-  SKILL_KITS_EXPORT_OPERATION,
-  SKILL_KITS_PLUGIN_ID,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_SKILL_ID,
-  SKILL_KITS_STATUS_OPERATION,
-  type CoreDelegatedOperations,
-  type PluginDefinition,
-  type SKILL_CORE_OPERATIONS,
-} from '@helmx/protocol'
+  SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID, exportInput, recordInput, statusInput,
+  type SkillKitExportInput, type SkillKitExportResult, type SkillKitRecordInput, type SkillKitRecordResult,
+  type SkillKitsStatusResponse,
+} from './skill-kits/contract.js'
 import { registerCompanionSkill } from './companion-skill.js'
 import { KitSyncEngine } from './skill-kits/engine.js'
 
 export { SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID }
 export { KitSyncEngine, KIT_FILE_MAX_BYTES, type KitSyncEngineDeps } from './skill-kits/engine.js'
 
-type DelegatedOp = CoreDelegatedOperations<typeof SKILL_CORE_OPERATIONS>
+export type * from './skill-kits/contract.js'
 
 export function createSkillKitsPlugin(): PluginDefinition {
   return {
@@ -34,22 +30,29 @@ export function createSkillKitsPlugin(): PluginDefinition {
       const engine = new KitSyncEngine(ctx.host)
       registerCompanionSkill(ctx, SKILL_KITS_SKILL_ID)
 
-      // Internal actions back protocol `core:skills.kits_*` delegates so lifecycle gating removes all surfaces on disable.
-      const bind = <I, O>(op: DelegatedOp, handler: (input: I, conversationId?: number) => Promise<O>): void => {
-        ctx.action<I, O>({
-          id: op.delegate.actionId,
-          description: op.description,
-          visibility: 'internal',
-          ...(op.action.idempotent === true ? { idempotent: true } : {}),
-          inputSchema: op.inputSchema,
-          outputSchema: op.outputSchema,
-          handler: (input, context) => handler(input, context.conversationId),
-        })
-      }
-
-      bind(SKILL_KITS_STATUS_OPERATION, engine.listStatus.bind(engine))
-      bind(SKILL_KITS_RECORD_OPERATION, engine.recordKit.bind(engine))
-      bind(SKILL_KITS_EXPORT_OPERATION, engine.exportKit.bind(engine))
+      ctx.action<SkillScopeTarget, SkillKitsStatusResponse>({
+        id: 'status', idempotent: true, readOnly: true, exposeToPrompt: false,
+        description: 'Scan visible skills for helmx/kit.json and return baseline diffs, plugin status, and three-way conflicts. Select conversationId or nodeId with optional cwd, or omit both for Hub skills.',
+        inputSchema: statusInput,
+        outputSchema: s.object({ kits: s.array(s.anyObject()) }),
+        cli: { currentConversation: true },
+        handler: (input, caller) => engine.listStatus(input, caller.conversationId),
+      })
+      ctx.action<SkillKitRecordInput, SkillKitRecordResult>({
+        id: 'record', exposeToPrompt: false,
+        description: 'Verify local assets and record synchronized upstream baselines in kits-state.json. Pass remove: true to untrack a kit.',
+        inputSchema: recordInput,
+        outputSchema: s.object({ ok: s.literal(true), skillId: s.string(), removed: s.optional(s.literal(true)), state: s.optional(s.anyObject()) }),
+        cli: { positional: [{ field: 'id', required: true }], currentConversation: true },
+        handler: (input, caller) => engine.recordKit(input, caller.conversationId),
+      })
+      ctx.action<SkillKitExportInput, SkillKitExportResult>({
+        id: 'export', idempotent: true, exposeToPrompt: false,
+        description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files.',
+        inputSchema: exportInput,
+        outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer({ minimum: 0 }), warnings: s.array(s.string()) }),
+        handler: input => engine.exportKit(input),
+      })
     },
   }
 }

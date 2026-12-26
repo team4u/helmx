@@ -117,46 +117,46 @@ describe('host public mechanism suite', () => {
   })
 
   test('host ports preserve synchronous refusals, tracked promise rejections and the live closing flag', async (t) => {
-    const { host, backend } = usePluginHost(t, { kitSync: undefined, listModels: undefined })
+    const { host, backend } = usePluginHost(t, { assetSources: undefined, listModels: undefined })
     const api = await captureHostApi(host, 'p:port-shape')
     throwsCode(() => api.listModels(), 'not_supported', 501, '(host.listModels)')
-    throwsCode(() => api.kitSync.getStagingRoot(), 'not_supported', 501, '(host.kitSync.getStagingRoot)')
-    await rejectsCode(api.kitSync.listTemplates(), 'not_supported', 501, '(host.kitSync.listTemplates)')
+    throwsCode(() => api.assetSources.getStagingRoot(), 'not_supported', 501, '(host.assetSources.getStagingRoot)')
+    await rejectsCode(api.assetSources.listTemplates(), 'not_supported', 501, '(host.assetSources.listTemplates)')
     assert.equal(host.activeTaskCount('p:port-shape'), 0)
     assert.equal(api.isClosing, false)
     backend.isClosing = () => true
     assert.equal(api.isClosing, true)
   })
 
-  test('ctx.host.kitSync & optional late-bound ports: unwired 501, late resolution, bound this, liveTasks', async (t) => {
-    // 1. kitSync unwired 501 -> late-installed resolution
-    const { host, backend } = usePluginHost(t, { kitSync: undefined })
-    const kit = (await captureHostApi(host, 'p:kitsync-port')).kitSync
+  test('ctx.host.assetSources & optional late-bound ports: unwired 501, late resolution, bound this, liveTasks', async (t) => {
+    // 1. assetSources unwired 501 -> late-installed resolution
+    const { host, backend } = usePluginHost(t, { assetSources: undefined })
+    const sources = (await captureHostApi(host, 'p:asset-sources')).assetSources
     const members: Array<readonly [string, () => unknown]> = [
-      ['getKitsStatePath', () => kit.getKitsStatePath()], ['getStagingRoot', () => kit.getStagingRoot()],
-      ['getInstalledPluginsDir', () => kit.getInstalledPluginsDir()],
-      ['resolveLocalSkillDir', () => kit.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {})],
-      ['listSkills', () => kit.listSkills({})], ['readRemoteSkillFile', () => kit.readRemoteSkillFile({ id: 's', name: 's', references: [] }, 'helmx/kit.json', { nodeId: 'local' })],
-      ['listTemplates', () => kit.listTemplates()], ['containsSecret', () => kit.containsSecret('x')],
-      ['assertWritable', () => kit.assertWritable()], ['getRegisteredTiers', () => kit.getRegisteredTiers()],
-      ['isModelDisabled', () => kit.isModelDisabled('faux', 'faux-1')], ['getManagedPluginRecord', () => kit.getManagedPluginRecord('ext')],
-      ['resolvePluginSourceDir', () => kit.resolvePluginSourceDir('ext')], ['doctorPluginDir', () => kit.doctorPluginDir('/tmp/x')],
-      ['buildPluginStandaloneBundle', () => kit.buildPluginStandaloneBundle({ pluginDir: '/tmp/x', outDir: '/tmp/y' })],
+      ['getHubDataDir', () => sources.getHubDataDir()], ['getStagingRoot', () => sources.getStagingRoot()],
+      ['getInstalledPluginsDir', () => sources.getInstalledPluginsDir()],
+      ['resolveLocalSkillDir', () => sources.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {})],
+      ['listSkills', () => sources.listSkills({})], ['readRemoteSkillFile', () => sources.readRemoteSkillFile({ id: 's', name: 's', references: [] }, 'references/info.md', { nodeId: 'local' })],
+      ['listTemplates', () => sources.listTemplates()], ['containsSecret', () => sources.containsSecret('x')],
+      ['assertWritable', () => sources.assertWritable()], ['getRegisteredTiers', () => sources.getRegisteredTiers()],
+      ['isModelDisabled', () => sources.isModelDisabled('faux', 'faux-1')], ['getManagedPluginRecord', () => sources.getManagedPluginRecord('ext')],
+      ['resolvePluginSourceDir', () => sources.resolvePluginSourceDir('ext')], ['doctorPluginDir', () => sources.doctorPluginDir('/tmp/x')],
+      ['buildPluginStandaloneBundle', () => sources.buildPluginStandaloneBundle({ pluginDir: '/tmp/x', outDir: '/tmp/y' })],
     ]
-    for (const [name, call] of members) await rejectsCode(async () => call(), 'not_supported', 501, `(host.kitSync.${name})`)
-    assert.equal(host.activeTaskCount('p:kitsync-port'), 0)
+    for (const [name, call] of members) await rejectsCode(async () => call(), 'not_supported', 501, `(host.assetSources.${name})`)
+    assert.equal(host.activeTaskCount('p:asset-sources'), 0)
 
     const seen: string[] = []
-    backend.kitSync = {
-      getKitsStatePath: () => '/data/kits-state.json', getStagingRoot: () => '/data/.staging', getInstalledPluginsDir: () => '/data/installed-plugins',
+    backend.assetSources = {
+      getHubDataDir: () => '/data', getStagingRoot: () => '/data/.staging', getInstalledPluginsDir: () => '/data/installed-plugins',
       resolveLocalSkillDir: () => '/data/skills/s', listSkills: async () => { seen.push('listSkills'); return [{ id: 's', name: 's', references: [] }] },
       readRemoteSkillFile: async () => '', listTemplates: async () => [], containsSecret: () => false, assertWritable: () => {},
       getRegisteredTiers: () => ({}), isModelDisabled: () => false, getManagedPluginRecord: () => undefined,
       resolvePluginSourceDir: async () => undefined, doctorPluginDir: async () => undefined, buildPluginStandaloneBundle: async () => undefined,
     }
-    assert.equal(kit.getKitsStatePath(), '/data/kits-state.json')
-    assert.equal(kit.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {}), '/data/skills/s')
-    assert.equal((await kit.listSkills({})).length, 1)
+    assert.equal(sources.getHubDataDir(), '/data')
+    assert.equal(sources.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {}), '/data/skills/s')
+    assert.equal((await sources.listSkills({})).length, 1)
     assert.deepEqual(seen, ['listSkills'])
 
     // 2. Late-bound optional ports preserve bound `this` and track liveTasks

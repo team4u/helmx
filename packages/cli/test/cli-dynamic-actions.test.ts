@@ -55,6 +55,8 @@ test('manifest validation: positional existence, readFileInto, duplicates, order
     [{ timeoutMs: -1 }, {}, /timeoutMs/],
     [{ timeoutMs: Number.POSITIVE_INFINITY }, {}, /timeoutMs/],
     [{ timeoutMs: 'fast' }, {}, /timeoutMs/],
+    [{ currentConversation: 'yes' }, {}, /currentConversation/],
+    [{ currentConversation: true }, { conversationId: { type: 'string' } }, /conversationId/],
     [{ positional: [{ field: 'current' }] }, { current: { type: 'string' } }, /collides with a reserved flag name/],
     [{ positional: [{ field: 'toString' }] }, {}, /toString.*does not exist in inputSchema\.properties/],
     [{ positional: [{ field: 'src', dest: 'payload' }] }, { src: { type: 'string' } }, /unknown key .?dest/],
@@ -347,4 +349,78 @@ test.for([
   const { err } = await cli.fail(next, 'command_conflict')
   assert.equal(err.message, `plugin action command "helmx ${next.join(' ')}" has a path prefix conflict with existing command "helmx ${first.join(' ')}"`)
   assert.deepEqual(cli.hits.map(hit => hit.method), ['GET'])
+})
+
+test('dynamic --current can also select the target conversation when declared by the action', async t => {
+  const manifest = action({ currentConversation: true, positional: [{ field: 'id', required: true }] }, {
+    id: { type: 'string' }, conversationId: { type: 'integer' }, labels: { type: 'array' },
+  }, ['id'])
+  const { json, fail } = await openActionsCli(t, [manifest])
+  const opts = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
+  const command = ['gadget', 'deploy']
+  assert.deepEqual(await json([...command, 'demo', '--labels', '["a"]', '--current'], opts), {
+    received: { input: { id: 'demo', labels: ['a'], conversationId: 7 }, conversationId: 7 },
+  })
+  assert.deepEqual(await json([...command, '--input', '{"id":"demo"}', '--current'], opts), {
+    received: { input: { id: 'demo', conversationId: 7 }, conversationId: 7 },
+  })
+  assert.deepEqual(await json([...command, 'demo'], opts), { received: { input: { id: 'demo' } } })
+  await fail([...command, 'demo', '--current', '--conversation-id', '9'], 'conflicting_flags', opts)
+})
+
+test('dynamic UTF-8 file output requires an explicit directory and preflights the entire tree before replacing files', async t => {
+  const cwd = useTempDir(t, 'helmx-write-files-')
+  const outDir = path.join(cwd, 'out')
+  const outputSchema = { type: 'object', required: ['files', 'totalBytes', 'warnings'], properties: { files: { type: 'object', additionalProperties: { type: 'string' } } } }
+  const manifest = makeActionManifest({ outputSchema })
+  const command = ['gadget', 'deploy']
+  const write = [...command, '--write-files', 'out']
+  const files = { 'nested/file.md': '正文', 'a.txt': 'new' }
+  const good = { files, totalBytes: 9, warnings: ['review output'] }
+  let result: unknown = good
+  const { json, fail, lastHit } = await openMockHubCli(t, {
+    'POST /api/actions/builtin%3Agadget/deploy': () => ({ body: result }),
+  }, { hub: { defaultActions: [manifest] }, defaultRunOptions: { cwd } })
+  assert.deepEqual(await json(command), good)
+  assert.deepEqual(await fsp.readdir(cwd), [])
+  for (const invalid of [
+    null, { files }, { ...good, files: [] }, { ...good, files: { a: 4 } }, { ...good, totalBytes: 0 }, { ...good, warnings: [2] },
+    { ...good, totalBytes: 0, files: { a: '', 'a-b': '', 'a/c': '' } },
+    ...['../escape', 'a/../../outside', '/absolute', 'C:/drive', 'a\\b', 'x:ads', 'a//b'].map(key => ({ ...good, files: { ...files, [key]: '' } })),
+  ]) {
+    result = invalid
+    await fail(write, 'invalid_response')
+  }
+  assert.deepEqual(await fsp.readdir(cwd), [])
+  result = good
+  await fail([...command, '--write-files', ' '], 'invalid_target_dir')
+  await fail([...command, '--write-files', path.parse(cwd).root], 'invalid_target_dir')
+  await fsp.mkdir(outDir)
+  await fsp.writeFile(path.join(outDir, 'a.txt'), 'old')
+  await fsp.symlink(cwd, path.join(outDir, 'nested'), 'junction')
+  await fail(write, 'invalid_target_dir')
+  assert.equal(await fsp.readFile(path.join(outDir, 'a.txt'), 'utf8'), 'old')
+  await fsp.unlink(path.join(outDir, 'nested'))
+  await fsp.symlink(outDir, path.join(cwd, 'alias'), 'junction')
+  await fail([...command, '--write-files', 'alias'], 'invalid_target_dir')
+  assert.deepEqual(await json([...write, '--input', '{}']), { ...good, outDir, files: Object.keys(files).sort(), fileCount: 2 })
+  assert.deepEqual(lastHit()?.body, { input: {} })
+  assert.equal(await fsp.readFile(path.join(outDir, 'nested/file.md'), 'utf8'), '正文')
+  assert.equal(await fsp.readFile(path.join(outDir, 'a.txt'), 'utf8'), 'new')
+  await json([...command, '--write-files', 'alias/other'])
+  assert.equal(await fsp.readFile(path.join(outDir, 'other/a.txt'), 'utf8'), 'new')
+})
+
+test('a writeFiles action input never enables local file output', async t => {
+  const cwd = useTempDir(t, 'helmx-action-input-')
+  const manifest = makeActionManifest({
+    inputSchema: { type: 'object', properties: { writeFiles: { type: 'string' } } },
+    outputSchema: { type: 'object', properties: { files: { type: 'object', additionalProperties: { type: 'string' } } } },
+  })
+  const { json, lastHit } = await openActionsCli(t, [manifest], {
+    'POST /api/actions/builtin%3Agadget/deploy': () => ({ body: { files: { 'x.txt': 'text' } } }),
+  })
+  assert.deepEqual(await json(['gadget', 'deploy', '--write-files', 'out'], { cwd }), { files: { 'x.txt': 'text' } })
+  assert.deepEqual(lastHit()?.body, { input: { writeFiles: 'out' } })
+  assert.deepEqual(await fsp.readdir(cwd), [])
 })

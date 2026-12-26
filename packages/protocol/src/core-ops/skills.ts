@@ -1,13 +1,10 @@
 import { SKILL_ORIGIN_KINDS } from '../assets.js'
-/** Core Operation specifications for `skills` (kit sync/export delegated to `builtin:skill-kits`). */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import { SKILL_ID_PATTERN } from '../skill-contract.js'
-import { SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID } from '../skill-kits.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_SCHEMA,
-  CORE_NODE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
   CORE_SKILL_ID_SCHEMA,
   defineCoreOp,
@@ -39,38 +36,6 @@ const SKILL_SUMMARY_SCHEMA = s.object({
   sourceRoot: s.optional(s.string()),
   origin: s.optional(SKILL_ORIGIN_SCHEMA),
   shadowed: s.optional(s.array(SKILL_ORIGIN_SCHEMA)),
-})
-
-export const SKILL_KITS_STATUS_OPERATION = defineCoreOp('skills.kits_status', {
-  description: 'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads',
-  inputSchema: s.object({ nodeId: s.optional(CORE_NODE_ID_SCHEMA), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID }),
-  outputSchema: s.object({ kits: s.array(s.anyObject()) }),
-  http: { methodNotAllowed: true },
-  cli: { command: ['skills', 'kits'], description: 'List discovered companion skill kits (helmx/kit.json) and their profile/template/plugin sync status (GET /api/skills/kits)' },
-  action: { idempotent: true },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_STATUS },
-})
-
-export const SKILL_KITS_RECORD_OPERATION = defineCoreOp('skills.kits_record', {
-  description: 'Verify on-disk assets and record synchronized upstream companion kit baselines into kits-state.json (or pass remove: true to untrack)',
-  inputSchema: withIdSchema(REQUEST_SCHEMAS.skillKitRecord, CORE_SKILL_ID_SCHEMA),
-  outputSchema: s.object({ ok: s.boolean(), skillId: s.string(), removed: s.optional(s.boolean()), state: s.optional(s.anyObject()) }),
-  http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillKitRecord, methodNotAllowed: true },
-  cli: {
-    description: 'Record synchronized companion skill kit baseline into kits-state.json (POST /api/skills/kits/:id/record; pass --remove to clear)',
-    positional: reqPos('id', 'id'),
-  },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_RECORD },
-})
-
-export const SKILL_KITS_EXPORT_OPERATION = defineCoreOp('skills.kits_export', {
-  description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files',
-  inputSchema: REQUEST_SCHEMAS.skillKitExport,
-  outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer(), warnings: s.array(s.string()) }),
-  http: { bodySchema: REQUEST_SCHEMAS.skillKitExport, methodNotAllowed: true },
-  cli: { command: ['skills', 'export-kit'], description: 'Export sanitized local profiles, templates, and plugins into a local Skill kit directory (POST /api/skills/kits/export)' },
-  action: { idempotent: true },
-  delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_EXPORT },
 })
 
 export const SKILL_CORE_OPERATIONS = [
@@ -127,9 +92,6 @@ export const SKILL_CORE_OPERATIONS = [
       positional: reqPos('id', 'id'),
     },
   }),
-  SKILL_KITS_STATUS_OPERATION,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_EXPORT_OPERATION,
 ] as const satisfies readonly CoreOperationSpec[]
 
 export type SkillCoreOperation = (typeof SKILL_CORE_OPERATIONS)[number]

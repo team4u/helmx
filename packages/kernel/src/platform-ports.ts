@@ -13,7 +13,7 @@
  *   `SkillStorePort`, `ProviderCatalogPort`, `ProviderKeyStore`) backs only the HTTP routes / `core:*` actions /
  *   plugin host asset port that the kernel still hosts pending the Hub-registration stage; the node control
  *   plane consumes node join-token credentials through `NodeCredentialPort` only.
- *   Config stores, secret management, and Skill Kit sync never reach the session runtime.
+ *   Config stores and secret management never reach the session runtime.
  *   The single-user account policy (`AccountPort`: public `auth.*` routes + HTTP bearer gate) is platform-owned
  *   and knows persisted account tokens only; managed process tokens stay with the kernel's `ProcessTokenAuthority`.
  * - No method on a port is optional: a missing capability fails explicitly (`platform_unavailable`),
@@ -194,7 +194,7 @@ export interface NodeCredentialPort {
 
 // ---------------------------------------------------------------------------
 // Catalog adapters hosted by the kernel pending the Hub-registration stage
-// (HTTP routes, `core:*` actions, plugin host asset port, Skill Kit import). Every port below is satisfied
+// (HTTP routes, `core:*` actions, plugin host asset port). Every port below is satisfied
 // by `@helmx/platform`; the kernel never holds a concrete platform service class.
 // ---------------------------------------------------------------------------
 

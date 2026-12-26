@@ -501,8 +501,8 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       delete: (key: string) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
       addRedaction: (value: string) => acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
     },
-    kitSync: forward(() => backend.kitSync, 'host.kitSync', {
-      getKitsStatePath: 'sync',
+    assetSources: forward(() => backend.assetSources, 'host.assetSources', {
+      getHubDataDir: 'sync',
       getStagingRoot: 'sync',
       getInstalledPluginsDir: 'sync',
       resolveLocalSkillDir: 'sync',
@@ -517,7 +517,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       resolvePluginSourceDir: 'async',
       doctorPluginDir: 'async',
       buildPluginStandaloneBundle: 'async',
-    }, 'companion skill kit support'),
+    }, 'asset sources'),
 
     nodeIpc: backend.nodeIpc === undefined
       ? {

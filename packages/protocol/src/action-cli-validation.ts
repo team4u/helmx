@@ -28,6 +28,7 @@ export interface ValidatedActionCliJsonFileField {
 export interface ValidatedActionCliExtensions {
   readonly positionals: PluginActionCliPositionalSpec[]
   readonly timeoutMs: number | undefined
+  readonly currentConversation?: boolean
   readonly defaultCwd: PluginActionCliDefaultCwdSpec | undefined
   readonly resultExtract: PluginActionCliResultExtractSpec | undefined
   readonly jsonFileFields: ValidatedActionCliJsonFileField[]
@@ -73,7 +74,7 @@ function assertSafeFieldRef(
   label: string,
   properties: Record<string, unknown>,
   opts: ValidateActionCliOptions,
-  expectedType?: 'string' | 'boolean',
+  expectedType?: 'string' | 'boolean' | 'integer',
 ): string {
   if (typeof raw !== 'string' || raw.length === 0) fail(opts, `${label} must be a non-empty string`)
   if (FORBIDDEN_JSON_KEY_SET.has(raw)) fail(opts, `${label} "${raw}" is forbidden (prototype-polluting key)`)
@@ -216,6 +217,13 @@ export function validateActionCliExtensions(
     return { positionals: [], timeoutMs: undefined, defaultCwd: undefined, resultExtract: undefined, jsonFileFields: [] }
   }
   if (!isPlainObject(cli)) fail(options, 'cli must be an object')
+  if (cli.currentConversation !== undefined) {
+    if (typeof cli.currentConversation !== 'boolean') fail(options, 'cli.currentConversation must be a boolean')
+    if (cli.currentConversation) {
+      const props = requireProps(inputSchema, 'cli.currentConversation', options)
+      assertSafeFieldRef('conversationId', 'cli.currentConversation target', props, options, 'integer')
+    }
+  }
   const rawTimeout = cli['timeoutMs']
   if (rawTimeout !== undefined && (typeof rawTimeout !== 'number' || !Number.isFinite(rawTimeout) || rawTimeout < 0)) {
     const formatted =
@@ -228,6 +236,7 @@ export function validateActionCliExtensions(
   return {
     positionals: validatePositionals(cli['positional'], inputSchema, options),
     timeoutMs: rawTimeout,
+    ...(cli.currentConversation === true ? { currentConversation: true } : {}),
     defaultCwd: validateDefaultCwd(cli['defaultCwd'], inputSchema, options),
     resultExtract,
     jsonFileFields: validateJsonFileFields(cli['jsonFileFields'], inputSchema, resultExtract !== undefined, options),

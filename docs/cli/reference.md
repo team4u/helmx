@@ -176,11 +176,6 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
 | `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
 | `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（托管技能、共享技能与项目技能为只读） |
-| `helmx skills kits` | `--current`、`--node <nodeId>`、`--cwd <dir>`。扫描含 `helmx/kit.json` 的伴生技能套件，对比 `<dataDir>/kits-state.json` 基线输出五态差异、插件状态与三方文本 |
-| `helmx skills kits-record <id>` | `--remove`（清除该套件基线记录）、`--profile <id>` / `--template <id>` / `--plugin <id>`（均可重复，仅记录指定资产）、`--input <json>`、`--current` / `--node` / `--cwd`。校验当前磁盘状态并将已同步上游快照写入 `kits-state.json` |
-| `helmx skills export-kit <outDir>` | `--skill-id <id>`（默认取 `<outDir>` 目录名）、`--name <n>`、`--description <d>`、`--version <v>`、`--profile <id>`（可重复）、`--template <id>`（可重复）、`--plugin <id[:bundle\|source\|reference][=remoteSource]>`（默认 `bundle`，可重复）、`--with-skills`（包含导出角色引用的非托管自定义技能）、`--allow-suspected-secrets`（人工核实后放行启发式疑似凭据；**绝不绕过 `SecretStash` 已登记凭据红线**）、`--input <json>`。执行资产净身与两级密钥门禁后原子写入本地目录 |
-
-> `helmx skills kits*` 三条命令由 `builtin:skill-kits` 插件实现（Hub 侧经原 `core:skills.kits_*` 动作委托）。命令表与离线帮助保持静态；插件停用时 Hub 对实际请求显式返回 `plugin_disabled`，CLI 原样呈现错误，不会伪造成功。
 
 ---
 
@@ -243,8 +238,13 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 除上述核心命令外，任何**已启用**且未标注 `visibility: 'ui' | 'internal'` 或 `cli.hidden: true` 的插件 `ctx.action`，均会在调用非静态核心命令时动态拉取 `/api/actions` 并映射为 `helmx <组> <子命令>`。所有顶层 `inputSchema.properties` 自动转换为 `--kebab-case` 标志，也可使用通用参数 `--input '<json>'` 与 `--current`。单个坏清单触发边界校验失败时仅隔离自身输出警告，不影响核心与其余插件命令。
 
+`--current` 把 `HELMX_CONVERSATION_ID` 作为调用上下文传给 Hub。声明 `cli.currentConversation: true` 的动作还会把该值填入 `input.conversationId`，此时不能再显式传 `conversationId`。
+
+当输出 schema 声明 `files` 为路径到字符串的映射且输入没有同名标志时，CLI 提供 `--write-files <dir>`。默认只打印响应。显式指定目录后，CLI 预检路径和文件内容，逐文件原子替换，保留目录中的其他文件。JSON 摘要包含 `outDir`、`files` 路径列表、`fileCount`、`totalBytes` 和动作返回的其他字段。`--write-files` 与 `--result-only` 互斥。
+
 | 插件 | 动态 CLI 命令（与对应标志说明） |
 | --- | --- |
+| `builtin:skill-kits` | `skill-kits status` 与 `skill-kits record <id> [--remove]` 可选 `--current`、`--conversation-id <n>` 或 `--node-id <id> [--cwd <dir>]`。`skill-kits export --skill-id <id> [--include-referenced-skills] [--write-files <dir>]` 导出脱敏文件树。`record`、`export` 使用 `--profiles`、`--templates`、`--plugins` 传 JSON 数组。详见[套件示例](../plugins/skill-kits.md) |
 | `builtin:workflow` | `workflows list` · `workflows get <name>` · `workflows save [name] --script/--overwrite` · `workflows delete <name>` · `workflows presets` · `workflows preset-save --name <str> [--id <id>] [--workflow-name <name>] [--node-id <id>] [--cwd <dir>] [--profile-id <id>] [--args <json> \| --args-file <path\|->] [--date-rules <json>] [--confirm-before-run] [--overwrite] [--from-run-id <runId>]` · `workflows preset-delete <id>` · `workflows runs [--conversation-id <n> \| --standalone] [--saved-name <s>] [--preset-id <id>] [--status <s>] [--q <keywords>] [--limit <n>] [--offset <n>]` · `workflows inspect <runId>` · `workflows abort <runId>` · `workflows run [file\|name] [--preset <id>] [--rerun-from-run-id <id>] [--node-id <id>] [--cwd <dir>] [--profile-id <id>] [--current \| --conversation-id <n>] [--wait] [--result-only] [--args <json> \| --args-file <path\|->] [--date-rules <json>] [--label <str>] [--resume-from-run-id <id>] [--reference <name>]` · `workflows steer <runId> --text <str>` · `workflows switch-model <runId> --model <ref> [--effort <level>] [--restart] [--node-id <id>]` · `workflows resume-failed [--current \| --conversation-id <n> \| --standalone \| --all]` · `workflows mark-read [<runId> \| --all]` |
 | `builtin:worktree` | `worktrees attach [--current]`（当前会话原地取得受管工作树并切换执行目录） · `worktrees detach [--current] [--cleanup] [--delete-branch] [--merged-into <b>] [--force] [--allow-unverified-usage]`（恢复原目录并解绑，可选按 cleanup 门禁清理） · `worktrees list` · `worktrees inspect <worktreeId> [--scope all\|committed\|uncommitted] [--commit <sha>]` · `worktrees file <worktreeId> --file-path <p> [--old-path <p>] [--scope ...] [--commit <sha>] [--context-lines <0-20>]` · `worktrees cleanup [--worktree-id <id> \| --conversation-id <n> \| --path <p>] [--node-id <n>] [--delete-branch] [--merged-into <b>] [--force] [--allow-unverified-usage] [--current]` |
 | `builtin:changes` | `changes inspect [--conversation-id <n>] [--scope working\|unpushed\|commit\|since] [--commit <sha>] [--base-commit <sha>] [--current]` · `changes file --file-path <p> [--old-path <p>] [--scope ...] [--commit <sha>] [--base-commit <sha>] [--context-lines <0-20>] [--current]` |

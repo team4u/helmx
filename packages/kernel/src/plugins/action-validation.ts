@@ -47,10 +47,6 @@ function parseActionShape<T>(validator: CompiledSchemaValidator<T>, value: unkno
   return validator.parse(value, label, 'invalid_action_spec', 400);
 }
 
-export type RegistrableActionSpec<TIn = unknown, TOut = unknown> =
-  | PluginActionSpec<TIn, TOut>
-  | (Omit<PluginActionSpec<TIn, TOut>, 'handler'> & { readonly handler?: undefined });
-
 export function resolveActionCliCommand(
   pluginId: string,
   actionId: string,
@@ -108,25 +104,17 @@ function cloneScope(scope: ConversationScope): ConversationScope {
 
 export function validateActionBasics<TIn, TOut>(
   pluginId: string,
-  spec: RegistrableActionSpec<TIn, TOut>,
-  delegate?: { readonly pluginId: string; readonly actionId: string },
+  spec: PluginActionSpec<TIn, TOut>,
 ): void {
   assertValidId('action', spec.id);
   if (spec.id.includes('.')) failSpec(`Plugin ${pluginId} action id cannot contain '.' (qualified names split on first '.'): ${spec.id}`);
   if (typeof spec.description !== 'string' || !spec.description) failSpec(`Plugin ${pluginId} action ${spec.id} is missing description`);
   if (!isJsonObject(spec.inputSchema) || !isJsonObject(spec.outputSchema)) failSpec(`Plugin ${pluginId} action ${spec.id} must declare both inputSchema and outputSchema`);
   if (spec.acceptsFiles !== undefined && typeof spec.acceptsFiles !== 'boolean') failSpec(`Action ${pluginId}.${spec.id} acceptsFiles must be boolean`);
-  if (!delegate && typeof spec.handler !== 'function') failSpec(`Plugin ${pluginId} action ${spec.id} is missing handler`);
-  if (delegate) {
-    if (spec.handler !== undefined) failSpec(`Action ${pluginId}.${spec.id} cannot declare both a handler and a delegate`, { pluginId, actionId: spec.id });
-    assertValidId('action', delegate.actionId);
-    if (typeof delegate.pluginId !== 'string' || !delegate.pluginId.trim() || isCoreNamespace(delegate.pluginId)) {
-      failSpec(`Core action ${pluginId}.${spec.id} delegate.pluginId must be a non-core plugin id (got ${String(delegate.pluginId)})`, { pluginId, actionId: spec.id, delegatePluginId: delegate.pluginId });
-    }
-  }
+  if (typeof spec.handler !== 'function') failSpec(`Plugin ${pluginId} action ${spec.id} is missing handler`);
 }
 
-export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): void {
+export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
   const cli = spec.cli;
   if (!cli) return;
   const subject = `Plugin ${pluginId} action ${spec.id}`;
@@ -141,7 +129,7 @@ export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: Regis
   });
 }
 
-export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): PluginActionToolSpec | undefined {
+export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): PluginActionToolSpec | undefined {
   if (!spec.exposeAsTool) return undefined;
   if (spec.exposeAsTool === true) return {};
   const prefix = `Plugin ${pluginId} action ${spec.id} exposeAsTool`;
@@ -156,7 +144,7 @@ export function parseExposeAsToolSpec<TIn, TOut>(pluginId: string, spec: Registr
 
 export function validateActionVisibilityAndMeta<TIn, TOut>(
   pluginId: string,
-  spec: RegistrableActionSpec<TIn, TOut>,
+  spec: PluginActionSpec<TIn, TOut>,
   exposeAsToolEnabled: boolean,
 ): { visibility: PluginActionVisibility; prompt: PluginPromptFields } {
   const prefix = `Plugin ${pluginId} action ${spec.id}`;
@@ -192,7 +180,7 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
 
 export function validateCoreNamespaceAction<TIn, TOut>(
   pluginId: string,
-  spec: RegistrableActionSpec<TIn, TOut>,
+  spec: PluginActionSpec<TIn, TOut>,
   visibility: PluginActionVisibility,
   exposeAsToolEnabled: boolean,
 ): void {

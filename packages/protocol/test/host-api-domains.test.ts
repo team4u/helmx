@@ -9,7 +9,7 @@ import type {
   HelmxHostConversationApi,
   HelmxHostCoreApi,
   HelmxHostEnvApi,
-  HelmxHostKitSyncApi,
+  HelmxHostAssetSources,
   HelmxHostOpenPipeProcessPort,
   HelmxHostOpenTunnelPort,
   HelmxHostProfilesPort,
@@ -39,7 +39,7 @@ type SliceOwnership = [
   Equal<keyof HelmxHostAskApi, 'createAsk' | 'cancelAsk'>,
   Equal<keyof HelmxHostAgentApi, 'spawnAgent' | 'runGate' | 'execEnv' | 'resolveSpawnTarget' | 'listActiveSpawnExecutions'>,
   Equal<keyof HelmxHostActionApi, 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi' | 'hasStoredSessionDoc'>,
-  Equal<keyof HelmxHostAssetApi, 'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact' | 'kitSync'>,
+  Equal<keyof HelmxHostAssetApi, 'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact' | 'assetSources'>,
   Equal<keyof HelmxHostEnvApi,
     | 'nodeIpc' | 'openTunnel' | 'openPipeProcess' | 'executionEnv' | 'withFileLock'
     | 'atomicWriteFile' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory' | 'inspectNodePathUsage'>,
@@ -53,7 +53,7 @@ type SignatureParity = [
   Equal<HelmxHostApi['profiles'], HelmxHostProfilesPort>,
   Equal<HelmxHostApi['openTunnel'], HelmxHostOpenTunnelPort>,
   Equal<HelmxHostApi['openPipeProcess'], HelmxHostOpenPipeProcessPort>,
-  Equal<HelmxHostApi['kitSync'], HelmxHostKitSyncApi>,
+  Equal<HelmxHostApi['assetSources'], HelmxHostAssetSources>,
   Equal<Parameters<HelmxHostConversationApi['resetConversationGuarded']>, Parameters<HelmxHostApi['resetConversationGuarded']>>,
 ]
 

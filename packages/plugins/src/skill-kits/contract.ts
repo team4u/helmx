@@ -1,10 +1,9 @@
 /** Companion Skill Kit (`helmx/kit.json`) contracts, baseline sync DTOs, and browser-safe validators. */
-import type { RequestBody } from './request-schemas.js'
-import type { ProfileStarterPrompt, PromptModelScope, SkillScopeTarget } from './assets.js'
-import { HelmxError } from './error.js'
-import { isReservedPluginNamespace } from './namespace.js'
-import { assertSafeSkillRelativePath } from './skill-contract.js'
-import { isAbsoluteTargetPath } from './target-path.js'
+import {
+  HelmxError, SCHEMA_PRIMITIVES, SKILL_ID_PATTERN, TEMPLATE_ID_PATTERN, assertSafeSkillRelativePath,
+  isAbsoluteTargetPath, isReservedPluginNamespace, s,
+  type Infer, type ProfileStarterPrompt, type PromptModelScope,
+} from '@helmx/protocol'
 
 export const SKILL_KIT_SCHEMA_VERSION = 1 as const
 export const SKILL_KIT_MANIFEST_PATH = 'helmx/kit.json' as const
@@ -16,11 +15,6 @@ export type SkillKitPluginExportMode = (typeof SKILL_KIT_PLUGIN_MODES)[number]
 
 export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
-export const SKILL_KITS_ACTION_STATUS = 'status' as const
-export const SKILL_KITS_ACTION_RECORD = 'record' as const
-export const SKILL_KITS_ACTION_EXPORT = 'export' as const
-
-export type KitSyncScope = SkillScopeTarget
 
 export const SKILL_KIT_STATUSES = ['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'] as const
 export type SkillKitStatus = (typeof SKILL_KIT_STATUSES)[number]
@@ -171,9 +165,43 @@ export interface SkillKitsStatusResponse {
   kits: SkillKitStatusSummary[]
 }
 
-export interface SkillKitRecordInput extends RequestBody<'skillKitRecord'> {
-  id: string
+const skillId = s.string({ pattern: SKILL_ID_PATTERN })
+const { safePositiveInt, nodeIdString, nonEmptyString, nonWhitespaceString, idString } = SCHEMA_PRIMITIVES
+const scope = {
+  conversationId: s.optional(safePositiveInt),
+  nodeId: s.optional(nodeIdString),
+  cwd: s.optional(nonEmptyString),
 }
+const scopeRules = {
+  not: { anyOf: [
+    { required: ['conversationId', 'nodeId'] },
+    { required: ['cwd'], not: { required: ['nodeId'] } },
+  ] },
+}
+const assets = {
+  profiles: s.optional(s.array(idString)),
+  templates: s.optional(s.array(s.string({ pattern: TEMPLATE_ID_PATTERN }))),
+}
+export const statusInput = s.object(scope, scopeRules)
+export const recordInput = s.object({
+  id: skillId, ...scope, remove: s.optional(s.boolean()), ...assets,
+  plugins: s.optional(s.array(nonEmptyString)),
+}, scopeRules)
+export const exportInput = s.object({
+  skillId,
+  name: s.optional(nonWhitespaceString),
+  description: s.optional(nonWhitespaceString),
+  version: s.optional(nonWhitespaceString),
+  ...assets,
+  includeReferencedSkills: s.optional(s.boolean()),
+  plugins: s.optional(s.array(s.object({
+    id: nonEmptyString, mode: s.enum(SKILL_KIT_PLUGIN_MODES), source: s.optional(nonWhitespaceString),
+  }))),
+  allowSuspectedSecrets: s.optional(s.boolean()),
+})
+export type SkillKitRecordInput = Infer<typeof recordInput>
+export type SkillKitExportInput = Infer<typeof exportInput>
+export type SkillKitExportPluginInput = NonNullable<SkillKitExportInput['plugins']>[number]
 
 export interface SkillKitRecordResult {
   ok: true
@@ -181,11 +209,6 @@ export interface SkillKitRecordResult {
   removed?: true
   state?: SyncedKitState
 }
-
-type SkillKitPluginInput = NonNullable<SkillKitExportInput['plugins']>[number]
-export interface SkillKitExportPluginInput extends SkillKitPluginInput {}
-
-export interface SkillKitExportInput extends RequestBody<'skillKitExport'> {}
 
 export interface SkillKitExportResult {
   files: Record<string, string>
@@ -347,13 +370,4 @@ export function assertRemotePluginSource(raw: unknown, errorCode = 'kit_manifest
     return src
   }
   fail(`unsupported remote plugin source (expected npm:<spec>, git:<repo>[@<ref>], or https:// Git URL): ${src}`)
-}
-
-export function isValidRemotePluginSource(raw: string): boolean {
-  try {
-    assertRemotePluginSource(raw)
-    return true
-  } catch {
-    return false
-  }
 }

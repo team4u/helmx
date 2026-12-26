@@ -1,4 +1,4 @@
-/** Pure Profile DTO boundary validator shared by ProfileService, HTTP routes, and Skill Kit importer. */
+/** Pure Profile DTO boundary validator shared by ProfileService, HTTP routes, and plugins. */
 import { PROFILE_STARTERS_MAX_ITEMS, type Profile, type ProfileStarterPrompt } from './assets.js'
 import { MODEL_THINKING_LEVELS } from './conversation.js'
 import { validatePromptItemFields } from './prompt-fields-validation.js'

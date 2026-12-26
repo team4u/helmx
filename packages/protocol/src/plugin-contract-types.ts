@@ -31,6 +31,8 @@ export interface PluginActionCliSpec {
   hidden?: boolean
   positional?: PluginActionCliPositionalSpec[]
   timeoutMs?: number
+  /** Also set input.conversationId when the caller explicitly passes --current. */
+  currentConversation?: boolean
   defaultCwd?: PluginActionCliDefaultCwdSpec
   jsonFileFields?: string[]
   resultExtract?: PluginActionCliResultExtractSpec

@@ -25,6 +25,7 @@ import {
   type LocalizedText,
   type MaybePromise,
   type PluginActionContext,
+  type PluginActionSpec,
   type PluginBuildProvider,
   type PluginChannelAuthContext,
   type PluginChannelTicketResult,
@@ -49,10 +50,8 @@ import {
   CapabilityRegistry,
   parseQualifiedActionId,
   type ActionCallerIdentity,
-  type ActionDelegate,
   type CapabilityDescriptor,
   type PluginRouteEntry,
-  type RegistrableActionSpec,
 } from './capability-registry.js';
 import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import { PluginChannelRegistry, type ConsumedChannelTicket, type PluginChannelConfig } from './channel-registry.js';
@@ -169,12 +168,12 @@ export class PluginHost {
     return this.enqueue(definition.id, ctx => runRegisterTransaction(definition, options, seq, isolate, ctx));
   }
 
-  registerCoreAction<TIn, TOut>(ownerId: string, spec: RegistrableActionSpec<TIn, TOut>, options?: { delegate?: ActionDelegate }): void {
+  registerCoreAction<TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void {
     this.assertNotDisposed();
     if (typeof ownerId !== 'string' || !isValidCoreOwnerId(ownerId)) {
       throw new HelmxError('invalid_core_action_owner', `Core action ownerId must start with 'core:' and match /^core:[A-Za-z0-9_-]+$/: ${String(ownerId)}`, 400, { ownerId });
     }
-    this.capabilityRegistry.registerAction(ownerId, spec, options?.delegate);
+    this.capabilityRegistry.registerAction(ownerId, spec);
     this.coreOwnerIds.add(ownerId);
   }
 

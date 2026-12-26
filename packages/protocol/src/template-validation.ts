@@ -1,4 +1,4 @@
-/** Pure PromptTemplate DTO boundary validator shared by TemplateService and Skill Kit importer. */
+/** Pure PromptTemplate DTO boundary validator shared by TemplateService and plugins. */
 import { isValidTemplateId, type PromptTemplate } from './assets.js'
 import { HelmxError } from './error.js'
 import { validatePromptItemFields } from './prompt-fields-validation.js'
