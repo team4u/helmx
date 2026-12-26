@@ -65,7 +65,7 @@ export function registerCardPresentation<L extends string>(ctx: HelmxPluginConte
   })
 }
 
-/** Presentation and validation share a checker, but only the validator accepts optional flags. */
+/** A presentation may support additional languages that the static validation action does not accept. */
 export function cardPlugin<L extends string, Input, Output extends { ok: boolean; issues: readonly Diagnostic[] }>(spec: {
   dir: string
   name: LocalizedText
@@ -75,10 +75,14 @@ export function cardPlugin<L extends string, Input, Output extends { ok: boolean
   languages: readonly [L, ...L[]]
   block: { id: string; component: string }
   panel: { id: string; component: string; order: number }
-  presentation: { tool: string; description: string }
+  presentation: {
+    tool: string
+    description: string
+    validate: (input: { code: string; language: L }, ctx: HelmxPluginContext) => { ok: boolean; issues: readonly Diagnostic[] }
+  }
   skill: { id: string; files?: string[]; references: () => Record<string, string> }
   validator: { id: string; description: string; cli: string; inputSchema: Schema<Input>; outputSchema: Schema<Output> }
-  validate: (input: Input | { code: string; language: L }, ctx: HelmxPluginContext) => Output
+  validate: (input: Input, ctx: HelmxPluginContext) => Output
 }): PluginDefinition {
   const { dir, name, icon, description, languages, block, panel, skill, validator } = spec
   const id = `builtin:${dir}`
@@ -88,13 +92,12 @@ export function cardPlugin<L extends string, Input, Output extends { ok: boolean
     id, name, icon, description, version: '0.1.0', ...assets,
     ...(!assets.prebuiltClientDir && { npmDependencies: Object.fromEntries(spec.dependencies.map(dep => [dep, pkg])) }),
     definePlugin(ctx) {
-      const validate = (input: Input | { code: string; language: L }) => spec.validate(input, ctx)
-      registerCardPresentation(ctx, { ...spec.presentation, languages, validate })
+      registerCardPresentation(ctx, { ...spec.presentation, languages, validate: input => spec.presentation.validate(input, ctx) })
       ctx.ui.markdownCodeBlock({ id: block.id, languages: [...languages], client: client(block.component) })
       ctx.ui.workbenchPanel({ id: panel.id, label: name, icon, order: panel.order, client: client(panel.component) })
       const { cli, ...action } = validator
       ctx.action<Input, Output>({
-        ...action, ...readOnly, handler: validate,
+        ...action, ...readOnly, handler: input => spec.validate(input, ctx),
         cli: { command: [dir, 'validate'], description: cli, positional: [{ field: 'code', required: true }] },
       })
       ctx.service({

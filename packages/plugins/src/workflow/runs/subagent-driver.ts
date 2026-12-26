@@ -88,7 +88,6 @@ export class SubagentRunDriver {
   async launchBackgroundAgent(
     request: AgentSpawnRequest,
     options: BackgroundOptions | undefined,
-    transferAdmission: () => () => void,
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     encodeBoundedJson(request, MAX_WORKER_MESSAGE_BYTES, 'background subagent request')
     const { host, cancellation, redact } = this.core
@@ -150,7 +149,7 @@ export class SubagentRunDriver {
     })
     const detail: RunDetail = { id: runId, subagentSpec: spec }
 
-    const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), { initialNode: node })
+    const run = await this.core.registerAndPersistActiveRun(header, detail, { initialNode: node })
     this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
     const { ready, state } = this.driveSubagentRun(run, node, spec, request)
@@ -166,7 +165,6 @@ export class SubagentRunDriver {
     replayHeader: SubagentRunHeader,
     replayDetail: RunDetail,
     opts: { parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
-    transferAdmission: () => () => void,
   ): Promise<WorkflowRunSummary> {
     if (opts.hasSources) {
       throw new HelmxError('validation_error', '对单子代理执行 resumeFromRunId 时不允许同时提供 name/script/scriptPath', 400)
@@ -199,7 +197,6 @@ export class SubagentRunDriver {
           notifyParentOnSettle: opts.notifyParentOnSettle ?? true,
           replayedFrom: replayHeader.id,
         }),
-        transferAdmission,
       )
       return started.run
     } finally {
@@ -207,7 +204,7 @@ export class SubagentRunDriver {
     }
   }
 
-  reattachSubagentRun(header: SubagentRunHeader, detail: RunDetail, releaseAdmission: () => void): Promise<void> | undefined {
+  reattachSubagentRun(header: SubagentRunHeader, detail: RunDetail): Promise<void> | undefined {
     const spec = detail.subagentSpec
     if (spec === undefined) {
       throw new HelmxError('missing_subagent_spec', `后台子代理 ${header.id} 缺少 subagentSpec，无法恢复`, 500)
@@ -221,7 +218,7 @@ export class SubagentRunDriver {
       )
     }
     const resumedSpec = { ...spec }
-    const run = this.core.createActiveRun(header, { ...detail, subagentSpec: resumedSpec }, releaseAdmission)
+    const run = this.core.createActiveRun(header, { ...detail, subagentSpec: resumedSpec })
     const existingNode = run.progress.orderedNodes()[0]
     const specModel = spec.model?.trim()
     const node: WorkflowNodeState = existingNode
@@ -374,7 +371,7 @@ export class SubagentRunDriver {
           try {
             if (waitForRuntime) await this.core.runtimeReady.promise
             if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
-            outcome = { ok: true, raw: await run.pendingWork.track(host.spawnAgent(currentProto)) }
+            outcome = { ok: true, raw: await host.spawnAgent(currentProto) }
           } catch (error) {
             outcome = { ok: false, error }
           }

@@ -30,14 +30,14 @@ export function createOpenUiPlugin(): PluginDefinition {
     block: { id: 'interactive-cards', component: 'OpenUiCodeBlock' },
     panel: { id: 'pinned-cards', component: 'OpenUiWorkbenchPanel', order: 18 },
     presentation: {
-      tool: 'present_ui',
+      tool: 'present_ui', validate: (input, ctx) => validateOpenUi(input.code, ctx.host.listActions(), true),
       description: 'Check and present an interactive OpenUI Lang card. Load generative-ui first. No embedded actions run during validation.',
     },
     validator: {
       id: 'validate_spec', inputSchema, outputSchema, cli: 'Validate an OpenUI Lang program',
       description: 'Check an OpenUI Lang program against the active Helmx component and action catalog without running actions.',
     },
-    validate: (input, ctx) => validateOpenUi(input.code, ctx.host.listActions(), 'checkActions' in input ? input.checkActions : true),
+    validate: (input, ctx) => validateOpenUi(input.code, ctx.host.listActions(), input.checkActions ?? true),
     skill: {
       id: 'generative-ui', files: ['examples.md'],
       references() {

@@ -22,11 +22,13 @@ export interface ConversationFileContent {
 }
 
 export interface ReadWorkspaceFileDeps {
+  expectedResolvedPath?: string
   nodeId: string; cwd: string; rawPath: string; scope?: ConversationFileReadScope
   envFabric: ExecutionTargetPort; redact?: (text: string) => string; signal?: AbortSignal
 }
 
 interface WorkspaceReadTarget {
+  expectedResolvedPath?: string
   nodeId: string; cwd: string; rawPath: string; scope: ConversationFileReadScope
   cwdNorm: string; lexicalAbs?: string; lexicalShape: 'posix' | 'win32' | undefined; signal?: AbortSignal
 }
@@ -50,11 +52,14 @@ function isHubSelfProcPath(canonicalPath: string): boolean {
   return canonicalPath === '/proc/self' || canonicalPath.startsWith('/proc/self/') || canonicalPath === pidPrefix || canonicalPath.startsWith(`${pidPrefix}/`)
 }
 
-function checkContainment(scope: ConversationFileReadScope, targetReal: string, cwdReal: string | undefined, cwdNorm: string, lexicalShape: 'posix' | 'win32' | undefined) {
+function checkContainment({ scope, expectedResolvedPath }: WorkspaceReadTarget, targetReal: string, cwdReal: string | undefined, cwdNorm: string, lexicalShape: 'posix' | 'win32' | undefined) {
   const realShape = (cwdReal !== undefined ? targetPathShape(cwdReal) : undefined) ?? targetPathShape(targetReal) ?? lexicalShape
   const workspacePath = cwdReal !== undefined ? relativizeInsideRoot(targetReal, cwdReal, realShape) : relativizeInsideRoot(targetReal, cwdNorm, lexicalShape)
   const insideCwd = workspacePath !== undefined
   if (scope === 'workspace' && !insideCwd) throw new HelmxError('path_outside_workspace', 'requested path is outside conversation workspace', 403)
+  if (expectedResolvedPath !== undefined && expectedResolvedPath !== targetReal) {
+    throw new HelmxError('file_changed', 'file resolved to a different path than expected', 409)
+  }
   return { insideCwd, workspacePath }
 }
 
@@ -107,7 +112,7 @@ async function readLocalWorkspaceFile(target: WorkspaceReadTarget, inspectOnly: 
   assertNotAborted(signal)
   let targetReal: string
   try { targetReal = await realpath(lexicalAbs) } catch (error) { throw mapLocalFsError(error, rawPath) }
-  const { insideCwd, workspacePath } = checkContainment(scope, targetReal, cwdReal, cwdNorm, lexicalShape)
+  const { insideCwd, workspacePath } = checkContainment(target, targetReal, cwdReal, cwdNorm, lexicalShape)
   if (isHubSelfProcPath(targetReal)) throw new HelmxError('permission_denied', `refusing to read Hub process /proc entry: ${rawPath}`, 403)
   assertNotAborted(signal)
 
@@ -157,7 +162,7 @@ async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: W
   const targetRealR = await env.canonicalPath(lexicalAbs, ctx)
   if (!targetRealR.ok) throw mapRemoteFileError(targetRealR.error, rawPath)
   const targetReal = targetRealR.value
-  const { insideCwd, workspacePath } = checkContainment(scope, targetReal, cwdReal, cwdNorm, lexicalShape)
+  const { insideCwd, workspacePath } = checkContainment(target, targetReal, cwdReal, cwdNorm, lexicalShape)
 
   const readerR = await env.openBinaryReader(targetReal, { noFollow: true }, ctx)
   if (!readerR.ok) throw mapRemoteFileError(readerR.error, rawPath)
@@ -219,7 +224,10 @@ async function accessWorkspaceFile(deps: ReadWorkspaceFileDeps, inspectOnly: boo
     throw new HelmxError('invalid_path', 'requested path must not resolve to conversation workspace root', 400)
   }
 
-  const target: WorkspaceReadTarget = { nodeId, cwd, rawPath, scope, cwdNorm, ...(lexicalAbs !== undefined ? { lexicalAbs } : {}), lexicalShape, signal }
+  const target: WorkspaceReadTarget = {
+    ...(deps.expectedResolvedPath !== undefined ? { expectedResolvedPath: deps.expectedResolvedPath } : {}),
+    nodeId, cwd, rawPath, scope, cwdNorm, ...(lexicalAbs !== undefined ? { lexicalAbs } : {}), lexicalShape, signal,
+  }
   return nodeId === 'local'
     ? readLocalWorkspaceFile(target, inspectOnly)
     : readRemoteWorkspaceFile(envFabric, target, inspectOnly)

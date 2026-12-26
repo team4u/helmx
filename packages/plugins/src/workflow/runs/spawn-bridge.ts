@@ -233,12 +233,12 @@ export async function invokeEngineAction(
     }
     return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
   }
-  const result = await run.pendingWork.track(host.invokeAction(
+  const result = await host.invokeAction(
     resolved.pluginId,
     resolved.actionId,
     input,
     compactObj({ conversationId: run.conversationId, signal: context.signal }),
-  ))
+  )
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
 }
 
@@ -547,7 +547,7 @@ export function buildEngineHost(
       compactObj({ executionInfo, model: resolvedModel, thinkingLevel: resolvedThinkingLevel, gate: gateResult })
 
     try {
-      const raw = await run.pendingWork.track(host.spawnAgent(proto))
+      const raw = await host.spawnAgent(proto)
       refreshResolvedModel()
       if (timeout?.signal.aborted) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
@@ -598,7 +598,7 @@ export function buildEngineHost(
     invokeAction: (actionId, input, context) => invokeEngineAction(host, redact, run, actionId, input, context),
     runNodeScript: async (req) => {
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
-      return run.pendingWork.track(runTargetNodeScript(
+      return runTargetNodeScript(
         compactObj({
           name: req.name,
           script: req.script,
@@ -611,8 +611,8 @@ export function buildEngineHost(
           redact,
           onOutput: req.onOutput,
         }),
-      ))
+      )
     },
-    loadWorkflow: (ref) => run.pendingWork.track(loadWorkflowRef(ref)),
+    loadWorkflow: loadWorkflowRef,
   })
 }

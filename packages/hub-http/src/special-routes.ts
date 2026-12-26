@@ -66,6 +66,15 @@ function decodeBase64Strict(value: string): Uint8Array {
   return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
 }
 
+// A direct navigation to a raw HTML file must never run as the Hub origin.
+function documentHeaders(mime: string, inline: boolean) {
+  const active = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml)(?:\s*;|$)/i.test(mime.trim())
+  return {
+    'x-content-type-options': 'nosniff',
+    ...(inline && active ? { 'content-security-policy': "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'" } : {}),
+  }
+}
+
 export async function handleArtifactsDomain(
   ctx: RouteContext,
   kernel: { readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata'> },
@@ -76,12 +85,14 @@ export async function handleArtifactsDomain(
   }
   const metadata = await kernel.artifacts.get(requireIdParam(ctx.segments[1], 'artifactId'))
   const buffer = await kernel.artifacts.readBufferForMetadata(metadata)
+  const inline = ctx.url.searchParams.get('inline') === '1'
   return new Response(buffer as unknown as BodyInit, {
     headers: {
       'content-type': metadata.mimeType,
       'content-length': String(buffer.byteLength),
       'cache-control': 'private, max-age=31536000, immutable',
-      'content-disposition': buildContentDisposition(metadata.name, ctx.url.searchParams.get('inline') === '1'),
+      'content-disposition': buildContentDisposition(metadata.name, inline),
+      ...documentHeaders(metadata.mimeType, inline),
     },
   })
 }
@@ -164,19 +175,25 @@ export async function getConversationFile(
     })
   }
   const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
-  const result = await kernel.conversations.readConversationFile(id, rawPath, { ...options, signal: ctx.request.signal })
+  const expected = ctx.url.searchParams.getAll('expectedResolvedPath')
+  const expectedResolvedPath = expected[0]
+  if (expectedResolvedPath !== undefined && (expected.length !== 1 || !isAbsoluteTargetPath(expectedResolvedPath) || expectedResolvedPath.includes('\0'))) {
+    throw new ValidationError('expectedResolvedPath must be a single absolute path')
+  }
+  const result = await kernel.conversations.readConversationFile(id, rawPath, {
+    ...options, signal: ctx.request.signal, ...(expectedResolvedPath !== undefined ? { expectedResolvedPath } : {}),
+  })
   return new Response(result.bytes as unknown as BodyInit, {
     headers: {
       'content-type': result.mimeType,
       'content-length': String(result.bytes.byteLength),
       'cache-control': 'private, no-store',
-      'x-content-type-options': 'nosniff',
+      ...documentHeaders(result.mimeType, inline),
       'content-disposition': buildContentDisposition(result.name, inline),
       'x-helmx-resolved-path': encodeURIComponent(result.resolvedPath),
       'x-helmx-inside-cwd': result.insideCwd ? '1' : '0',
       'access-control-expose-headers': 'x-helmx-resolved-path,x-helmx-inside-cwd,x-helmx-workspace-path',
       ...(result.insideCwd && result.workspacePath !== undefined ? { 'x-helmx-workspace-path': encodeURIComponent(result.workspacePath) } : {}),
-      ...(inline && (result.mimeType.startsWith('text/html') || result.mimeType.startsWith('image/svg+xml')) ? { 'content-security-policy': 'sandbox' } : {}),
     },
   })
 }

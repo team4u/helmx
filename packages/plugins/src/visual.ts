@@ -1,7 +1,7 @@
 import { s, type PluginDefinition } from '@helmx/protocol'
 import { cardPlugin } from './card-presentation.js'
-import { languages } from './visual/policy.js'
-import { validateVisual, visualReference } from './visual/validate.js'
+import { languages, presentationLanguages } from './visual/policy.js'
+import { validatePresentation, validateVisual, visualReference } from './visual/validate.js'
 
 const inputSchema = s.object({
   language: s.enum(languages),
@@ -30,15 +30,15 @@ export function createVisualPlugin(): PluginDefinition {
   return cardPlugin({
     name: { en: 'Visual Cards', 'zh-CN': '视觉卡片' },
     description: {
-      en: 'Show isolated HTML and SVG illustrations in replies. Enlarge, export or pin them to the workbench.',
-      'zh-CN': '在回答中隔离展示图文卡片、界面示意与 SVG 图解，可放大、导出或固定到工作台。',
+      en: 'Show static cards, SVG illustrations and interactive HTML demos in replies. Enlarge, export or pin them to the workbench.',
+      'zh-CN': '在回答中隔离展示静态卡片、SVG 图解和交互式 HTML 演示，可放大、导出或固定到工作台。',
     },
-    dir: 'visual', icon: 'layout-grid', languages, dependencies: ['parse5', 'css-tree'],
+    dir: 'visual', icon: 'layout-grid', languages: presentationLanguages, dependencies: ['parse5', 'css-tree'],
     block: { id: 'visual', component: 'VisualCodeBlock' },
     panel: { id: 'visual-cards', component: 'VisualWorkbenchPanel', order: 19 },
     presentation: {
-      tool: 'present_visual',
-      description: 'Check and present a static HTML fragment (visual) or standalone SVG illustration (svg). Load visual-cards first.',
+      tool: 'present_visual', validate: validatePresentation,
+      description: 'Check and present a static HTML fragment (visual), static SVG (svg) or small complete offline HTML demo (html-preview, inline JS only on user Run). Load visual-cards first. For large or final deliverables link a .html Artifact, or a ZIP with index.html for linked pages.',
     },
     validator: {
       id: 'validate', inputSchema, outputSchema, cli: 'Validate a visual or svg card',

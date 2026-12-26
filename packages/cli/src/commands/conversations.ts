@@ -111,11 +111,16 @@ const CONVERSATIONS_FILE_WATCH_COMMAND: CommandSpec = {
 const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   path: ['conversations', 'file'],
   description: 'Read a file in a conversation workspace (GET /api/conversations/:id/files/content)',
-  flags: [CURRENT_CONVERSATION_FLAG, { name: 'output', type: 'string', help: 'output file path (resolved against CLI caller cwd)' }],
+  flags: [CURRENT_CONVERSATION_FLAG,
+    { name: 'output', type: 'string', help: 'output file path (resolved against CLI caller cwd)' },
+    { name: 'expected-resolved-path', type: 'string', help: 'require this exact canonical path on the target node before opening' },
+  ],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
     const { id, filePath } = fileTarget(ctx)
-    await downloadOrReadText(ctx, `/api/conversations/${id}/files/content?path=${encodeURIComponent(filePath)}`, {
+    const expected = flagValue<string>(ctx.flags, 'expected-resolved-path')
+    const guard = expected === undefined ? '' : `&expectedResolvedPath=${encodeURIComponent(expected)}`
+    await downloadOrReadText(ctx, `/api/conversations/${id}/files/content?path=${encodeURIComponent(filePath)}${guard}`, {
       what: 'workspace file',
       isText: (ct) => {
         const base = ct.split(';', 1)[0]!.trim().toLowerCase()

@@ -48,7 +48,7 @@ import {
   WORKFLOW_TIMELINE_CAP,
 } from '../dsl/index.js'
 import { RunProgress } from '../dsl/progress.js'
-import { encodeBoundedJson, MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_WORKER_MESSAGE_BYTES, reserveRun, WorkflowBudgetError } from '../budgets.js'
+import { encodeBoundedJson, MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
 import { materializeWorkflowDateRules } from '../date-rules.js'
@@ -335,7 +335,7 @@ export class RunCoordinatorCore {
     }
   }
 
-  createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void): ActiveRun {
+  createActiveRun(header: RunHeader, detail: RunDetail): ActiveRun {
     const progress = progressOf(header, detail)
     const { nodes: _headerNodes, progress: _recentProgress, childConversationIds: _childIds, ...liveHeader } = header
     const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, snapshotSeq, subagentMeta: _execution, ...liveDetail } = detail
@@ -350,14 +350,12 @@ export class RunCoordinatorCore {
       abort: new AbortController(),
       header: liveHeader,
       detail: liveDetail,
-      releaseAdmission,
       done,
       resolveDone,
       phase: 'active',
       progress: new RunProgress(this.caps.timelineCap, { ...progress, nodes: progress.nodes?.map((node) => ({ ...node })) }),
       pendingAborts: new PendingTasks(),
       pendingExecs: new PendingTasks(),
-      pendingWork: new PendingTasks(),
       childConversations: new Set(childIdsOfHeader(header)),
       lastEventAt: now,
     }
@@ -365,18 +363,15 @@ export class RunCoordinatorCore {
 
   private resolveActiveDone(run: ActiveRun): void {
     if (this.live.get(run.runId) === run) this.live.delete(run.runId)
-    if (run.pendingWork.size === 0) run.releaseAdmission()
-    else void run.pendingWork.drain().then(run.releaseAdmission)
     run.resolveDone()
   }
 
   async registerAndPersistActiveRun(
     header: RunHeader,
     detail: RunDetail,
-    releaseAdmission: () => void,
     options?: { initialNode?: WorkflowNodeState; onRollback?: (headerSaved: boolean) => Promise<void> | void },
   ): Promise<ActiveRun> {
-    const run = this.createActiveRun(header, detail, releaseAdmission)
+    const run = this.createActiveRun(header, detail)
     if (options?.initialNode !== undefined) run.progress.setNode(0, options.initialNode)
     this.live.set(run.runId, run)
     try {
@@ -643,29 +638,6 @@ function validatePositiveCap(name: string, value: number): number {
     throw new HelmxError('validation_error', `WorkflowService ${name} 必须为正整数，实得 ${value}`, 400)
   }
   return value
-}
-
-interface RunAdmission {
-  reserve(): void
-  transfer(): () => void
-}
-
-/** Approval must not occupy a slot. Until registration, every failure releases it here. */
-async function withAdmission<T>(defer: boolean, launch: (admission: RunAdmission) => Promise<T>): Promise<T> {
-  let release = defer ? undefined : reserveRun()
-  const reserve = () => (release ??= reserveRun())
-  try {
-    return await launch({
-      reserve,
-      transfer() {
-        const lease = reserve()
-        release = undefined
-        return lease
-      },
-    })
-  } finally {
-    release?.()
-  }
 }
 
 interface WorkflowLaunchContext {
@@ -1026,20 +998,6 @@ export class WorkflowService {
 
   // ---- Launching DSL workflows & background subagents ----
 
-  async run(
-    request: WorkflowRunRequest,
-    context?: WorkflowLaunchContext,
-  ): Promise<WorkflowRunSummary> {
-    this.core.assertNotClosed()
-    await this.init()
-    const resumesSnapshot = request.resumeFromRunId !== undefined && request.args === undefined &&
-      request.name === undefined && request.script === undefined && request.scriptPath === undefined && request.skill === undefined
-    const canRequireApproval = !resumesSnapshot && (request.reference !== undefined || context?.turnReferences?.some(({ provider, id }) =>
-      provider === WORKFLOW_PLUGIN_ID && (request.name === undefined || id === request.name),
-    ) === true)
-    return withAdmission(canRequireApproval, (admission) => this.launchWorkflow(request, context, canRequireApproval, admission))
-  }
-
   private assertResumeAvailable(runId: string): void {
     if (this.core.live.get(runId)) {
       throw new HelmxError('conflict', `工作流 ${runId} 仍在运行中`, 409, { runId })
@@ -1055,12 +1013,12 @@ export class WorkflowService {
     }
   }
 
-  private async launchWorkflow(
+  async run(
     request: WorkflowRunRequest,
-    context: WorkflowLaunchContext | undefined,
-    canRequireApproval: boolean,
-    admission: RunAdmission,
+    context?: WorkflowLaunchContext,
   ): Promise<WorkflowRunSummary> {
+    this.core.assertNotClosed()
+    await this.init()
     encodeBoundedJson(request, 2 * MAX_WORKER_MESSAGE_BYTES, 'workflow request')
     const parentToolCallId = typeof context?.parentToolCallId === 'string' && context.parentToolCallId !== '' ? context.parentToolCallId : undefined
     if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
@@ -1137,7 +1095,7 @@ export class WorkflowService {
           explicitLabel,
           notifyParentOnSettle: context?.notifyParentOnSettle,
           hasSources: explicitSources.length > 0,
-        }, admission.transfer)
+        })
       }
     }
 
@@ -1325,7 +1283,9 @@ export class WorkflowService {
       }
     }
     const launchedName = savedName ?? meta?.name
-    const needsApproval = canRequireApproval && (request.reference !== undefined || context?.turnReferences?.some((ref) =>
+    const resumesSnapshot = request.resumeFromRunId !== undefined && request.args === undefined &&
+      request.name === undefined && request.script === undefined && request.scriptPath === undefined && request.skill === undefined
+    const needsApproval = !resumesSnapshot && (request.reference !== undefined || context?.turnReferences?.some((ref) =>
       ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName,
     ))
     let approvedSource = false
@@ -1421,7 +1381,6 @@ export class WorkflowService {
       this.core.assertNotClosed()
       if (conversationId !== undefined) this.core.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.core.cancellation.assertNotCancelling(carrierConversationId)
-      admission.reserve()
       let journal: { writer: JournalWriter; onRollback: (headerSaved: boolean) => Promise<void> } | undefined
       if (!isNodeRuntime) {
         mkdirSync(this.core.repo.runsDir(), { recursive: true })
@@ -1441,7 +1400,7 @@ export class WorkflowService {
           },
         }
       }
-      const run = await this.core.registerAndPersistActiveRun(header, detail, admission.transfer(), journal)
+      const run = await this.core.registerAndPersistActiveRun(header, detail, journal)
       const startedSummary = this.core.liveSummaryOf(run)
       if (journal !== undefined) this.core.emitEventSafe('workflow.updated', { run: startedSummary })
       // SSE publishes immediately. Internal listeners may wait for this run to settle.
@@ -1472,6 +1431,6 @@ export class WorkflowService {
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
     this.core.assertNotClosed()
     await this.init()
-    return withAdmission(false, (admission) => this.subagentDriver.launchBackgroundAgent(request, options, admission.transfer))
+    return this.subagentDriver.launchBackgroundAgent(request, options)
   }
 }

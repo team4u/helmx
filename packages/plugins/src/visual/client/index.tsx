@@ -9,9 +9,11 @@ import { copy as C } from './copy.ts'
 import { downloadCard } from './document.ts'
 import { Drawing, DrawingPreview } from './Drawing.tsx'
 import { Frame } from './Frame.tsx'
+import { HtmlPreview } from './HtmlPreview.tsx'
 import { newPin, parsePins, usePins, type Pin } from './pins.ts'
-import { VisualError, isVisualLanguage, languages } from '../policy.js'
-import { inspectCard, type CardSource } from '../sanitize.js'
+import { inspectHtmlPreview } from '../html-preview.js'
+import { VisualError, isVisualLanguage, presentationLanguages, type PresentationSource } from '../policy.js'
+import { inspectCard } from '../sanitize.js'
 import './styles.css'
 
 type Detail = Pick<ToolViewProps, 'detail'>
@@ -32,22 +34,27 @@ export function VisualCodeBlock({ language, code, conversationId, streaming, int
   const t = usePluginTranslator()
   const format = language.toLowerCase()
   if (!isVisualLanguage(format)) return <Source code={code} />
-  if (streaming) return <CodeBlockView.Pending label={t(format === 'svg' ? C.generatingSvg : C.generating)} title={pendingTitle(code)} />
+  if (streaming) {
+    const label = { visual: C.generating, svg: C.generatingSvg, 'html-preview': C.generatingHtml }[format]
+    return <CodeBlockView.Pending label={t(label)} title={pendingTitle(code)} />
+  }
   const block = { language: format, code, conversationId, readOnlyPreview } as const
   if (interrupted) return <CodeBlockView.Failure {...block} summary={t(C.interrupted)} diagnostic="unclosed_fence" />
-  return <CodeBlockView.Boundary {...block} key={`${conversationId}:${format}:${code}`}>
+  return <CodeBlockView.Boundary {...block} key={`${conversationId}:${format}:${!!readOnlyPreview}:${code}`}>
     <Card {...block} detail={detail} />
   </CodeBlockView.Boundary>
 }
 
-function Card({ language, code, conversationId, readOnlyPreview, panel, detail }: CardSource & Detail & {
+function Card({ language, code, conversationId, readOnlyPreview, panel, detail }: PresentationSource & Detail & {
   conversationId?: number; readOnlyPreview?: boolean; panel?: boolean
 }) {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const canPin = !readOnlyPreview && !panel && conversationId !== undefined
   const [pins, setPins] = usePins(canPin ? conversationId : undefined)
-  const { card, layout } = useMemo(() => inspectCard({ language, code }), [language, code])
+  const { card, layout } = useMemo(() => language === 'html-preview'
+    ? { card: inspectHtmlPreview(code), layout: { warnings: [] } }
+    : inspectCard({ language, code }), [language, code])
   const [view, setView] = useState<'source' | 'expanded' | 'layout' | null>(null)
   const [failed, setFailed] = useState(false)
   const onFailure = useCallback(() => { setFailed(true); setView(null) }, [])
@@ -56,9 +63,10 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
   const block = { language, code, conversationId, readOnlyPreview }
   if (card instanceof VisualError) {
     return <CodeBlockView.Failure {...block} summary={t(C[card.issue])}
-      diagnostic={[`L${card.line}:${card.column}`, card.code, t(C[card.issue]), card.detail, card.hint].filter(Boolean).join(' · ')} />
+      diagnostic={[card.line && `L${card.line}:${card.column}`, card.code, t(C[card.issue]), card.detail, card.hint].filter(Boolean).join(' · ')} />
   }
-  const title = card.title || t(C.preview)
+  const demo = card.language === 'html-preview'
+  const title = card.title || t(demo ? C.demo : C.preview)
   const existing = pins.find((p) => p.language === language && p.code === code)
   function pin() {
     const entry = existing ?? newPin({ language, code }, title)
@@ -72,7 +80,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
   const items = (
     <>
       <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
-      {!readOnlyPreview && <DropdownMenu.Item icon="layout" onSelect={() => setView('layout')}>{t({ en: 'Check layout', 'zh-CN': '检查布局' })}</DropdownMenu.Item>}
+      {!demo && !readOnlyPreview && <DropdownMenu.Item icon="layout" onSelect={() => setView('layout')}>{t({ en: 'Check layout', 'zh-CN': '检查布局' })}</DropdownMenu.Item>}
       {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
       <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
       <DropdownMenu.Item icon="copy" onSelect={() => {
@@ -80,11 +88,11 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
       }}>{t(C.copy)}</DropdownMenu.Item>
       {!readOnlyPreview && <DropdownMenu.Item icon="download" onSelect={() => {
         try { downloadCard(card, ctx.theme) } catch { ctx.notify(t(C.downloadError), 'error') }
-      }}>{t(C.download)} {language === 'svg' ? 'SVG' : 'HTML'}</DropdownMenu.Item>}
+      }}>{demo ? t(C.downloadHtml) : `${t(C.download)} ${language === 'svg' ? 'SVG' : 'HTML'}`}</DropdownMenu.Item>}
       {detail && <DropdownMenu.Item icon="info" onSelect={() => { if (trigger.current) detail.onOpen(trigger.current) }}>{detail.label}</DropdownMenu.Item>}
     </>
   )
-  const expanded = <Frame card={card} expanded onFailure={onFailure} />
+  const expanded = !demo && <Frame card={card} expanded onFailure={onFailure} />
   const menu = (
     <DropdownMenu>
       <DropdownMenu.Trigger asChild>
@@ -94,17 +102,23 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
     </DropdownMenu>
   )
   return (
-    <CardSurface className="visual-card" actions={menu}
+    <CardSurface className="visual-card" actions={demo ? undefined : menu}
       data-swipe-ignore="true" {...contextMenu.triggerProps}>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
-      {failed ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
-        retry={() => setFailed(false)} /> : <Drawing card={card} layout={layout} onFailure={onFailure} />}
-      {view === 'layout' && <DrawingPreview card={card} layout={layout} source={{ language, code, conversationId }} onClose={() => setView(null)} />}
+      {demo ? (
+        <HtmlPreview code={code} title={title} inlineMenu={menu} readOnlyPreview={readOnlyPreview} covered={view !== null} />
+      ) : failed ? (
+        <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
+          retry={() => setFailed(false)} />
+      ) : <Drawing card={card} layout={layout} onFailure={onFailure} />}
+      {!demo && view === 'layout' && <DrawingPreview card={card} layout={layout} source={{ language: card.language, code, conversationId }} onClose={() => setView(null)} />}
       {(view === 'expanded' || view === 'source') && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
           headerActions={<CopyButton text={code} label={t(C.copy)} responsiveLabel />}>
-          {view === 'source' ? <Source code={code} /> : card.size ? (
+          {view === 'source' ? <Source code={code} /> : demo ? (
+            <HtmlPreview code={code} title={title} readOnlyPreview={readOnlyPreview} />
+          ) : card.size ? (
             <ZoomPanStage intrinsicSize={card.size} aria-label={title} allowUpscale maxUpscale={Infinity} doubleTapToggleZoom showControls>
               {expanded}
             </ZoomPanStage>
@@ -147,5 +161,5 @@ export function VisualWorkbenchPanel({ conversation, params }: Partial<Workbench
 }
 
 export function CardAnswer(call: ToolViewProps) {
-  return <PresentedCard call={call} languages={languages} render={VisualCodeBlock} />
+  return <PresentedCard call={call} languages={presentationLanguages} render={VisualCodeBlock} />
 }

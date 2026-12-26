@@ -18,7 +18,7 @@ import {
   type RunDetail, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 
-import { MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES, MAX_JOURNAL_BYTES, MAX_PROCESS_RUNS, MAX_WORKER_MESSAGE_BYTES } from '../src/workflow/budgets.js'
+import { MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES, MAX_JOURNAL_BYTES, MAX_WORKER_MESSAGE_BYTES } from '../src/workflow/budgets.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "d" }\n`
 const makeParent = (id: number, cwd: string) => makeConversationSummary({ id, title: '测试父会话', cwd, createdAt: 0, updatedAt: 0 })
@@ -995,31 +995,23 @@ test('WorkflowService.collectRecoveryNodeIds returns only remote nodes for reatt
   assert.deepEqual([...on.collectRecoveryNodeIds()], [])
 })
 
-test('进程名额覆盖多个服务和后台子代理，拒绝排队并在执行结算后归还', async (t) => {
+test('多个会话的后台子代理与独立工作流可同时启动并分别结算', async (t) => {
   const hold = deferred<string>()
-  const a = makeEnv(t, async (request) => {
-    request.onResolved?.({ conversationId: 2 })
+  const env = makeEnv(t, async request => {
+    request.onResolved?.({ conversationId: request.parentConversationId + 100 })
     return hold.promise
   })
-  const b = makeEnv(t, async () => 'unused')
-  const runs: string[] = []
   try {
-    for (let i = 0; i < MAX_PROCESS_RUNS; i++) {
-      const { run } = await a.service.startBackgroundAgent({ parentConversationId: 1, prompt: 'hold' })
-      runs.push(run.id)
-    }
-    await assertRejectsCode(() => b.service.run({ script: `${META('capacity')}return 42` }), 'workflow_run_capacity', 429)
-    await assertRejectsCode(() => b.service.run({ nodeId: 'remote', scriptPath: '/repo/capacity.js' }), 'workflow_run_capacity', 429)
-    assert.deepEqual(b.service.listRuns(), [])
+    const runs = await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      env.service.startBackgroundAgent({ parentConversationId: index + 1, prompt: `task ${index}` })))
+    assert.equal(env.service.listActiveRuns().length, runs.length)
+    const workflow = await env.service.run({ script: `${META('independent')}return 42` })
+    assert.equal(await env.service.wait(workflow.id), 42)
+    assert.equal(env.service.listActiveRuns().length, runs.length)
     hold.resolve('done')
-    await Promise.all(runs.map((id) => a.service.wait(id)))
-    const run = await b.service.run({ script: `${META('capacity')}return 42` })
-    assert.equal(await b.service.wait(run.id), 42)
-  } finally {
-    hold.resolve('done')
-    await a.service.close()
-    await b.service.close()
-  }
+    await Promise.all(runs.map(({ run }) => env.service.wait(run.id)))
+    assert.deepEqual(env.service.listActiveRuns(), [])
+  } finally { hold.resolve('done') }
 })
 
 test('超限 action 保留失败终态，拒绝重新执行已产生副作用的调用', async (t) => {
@@ -1041,12 +1033,13 @@ test('超限 action 保留失败终态，拒绝重新执行已产生副作用的
   assert.equal(calls, 1)
 })
 
-test('恢复按创建顺序接纳，超额和超大历史显式收口并保留原始文件', async (t) => {
+test('恢复所有可续接运行，超大历史显式收口并保留原始文件', async (t) => {
   const dir = createTempDir(t, 'helmx-workflow-recovery-budget-')
   const kv = createMemoryKvStore<RunHeader>()
   const script = `${META('recover-budget')}await sleep(3600000)`
-  for (let i = MAX_PROCESS_RUNS; i >= 0; i--) {
-    seedRun(dir, kv, { runId: `wf_seed_${i}`, conversationId: 1, phase: 'suspended', status: 'running', createdAt: i + 1, script })
+  const ids = Array.from({ length: 10 }, (_, i) => `wf_seed_${i}`)
+  for (let i = ids.length - 1; i >= 0; i--) {
+    seedRun(dir, kv, { runId: ids[i]!, conversationId: 1, phase: 'suspended', status: 'running', createdAt: i + 1, script })
   }
   const { journalPath } = seedRun(dir, kv, { runId: 'wf_old_journal', conversationId: 1, status: 'running', createdAt: 0, script })
   truncateSync(journalPath, MAX_JOURNAL_BYTES + 1)
@@ -1057,8 +1050,7 @@ test('恢复按创建顺序接纳，超额和超大历史显式收口并保留�
   const service = openTestService(t, { dataDir: dir, host, kv })
   await service.prepareRecovery()
   await service.init()
-  assert.deepEqual(service.listActiveRuns().map(({ id }) => id).sort(), Array.from({ length: MAX_PROCESS_RUNS }, (_, i) => `wf_seed_${i}`))
-  assert.equal(service.getRun(`wf_seed_${MAX_PROCESS_RUNS}`).errorCode, 'workflow_recovery_capacity')
+  assert.deepEqual(service.listActiveRuns().map(({ id }) => id).sort(), ids)
   assert.equal(service.getRun('wf_old_journal').nonResumableCode, 'journal_read_failed')
   assert.match(service.getRun('wf_old_journal').error ?? '', /journal.*bytes/)
   assert.throws(() => service.getRun('wf_old_detail'), (error) => error instanceof HelmxError && error.code === 'workflow_detail_too_large')

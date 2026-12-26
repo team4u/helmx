@@ -646,7 +646,13 @@ export const MarkdownView = memo(function MarkdownView({
 
   const components = useMemo<Components>(() => {
     const wsCtx = conversationId !== undefined ? { conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces } : undefined
-    const openArtifact = (artifactId: string, event: MouseEvent<HTMLButtonElement>) => openArtifactPreview({ artifactId, ...previewIntent(event, mode), ...(conversationId !== undefined ? { conversationId } : {}) })
+    const openArtifact = (artifactId: string, event: MouseEvent<HTMLButtonElement>) => {
+      const body = event.currentTarget.closest('.msg-ai-body')
+      const links = body?.querySelectorAll<HTMLElement>('[data-preview-artifact]')
+      const siblings = links && links.length > 1 ? [...new Set(Array.from(links, link => link.dataset.previewArtifact!))] : undefined
+      openArtifactPreview({ artifactId, ...previewIntent(event, mode), ...(conversationId !== undefined ? { conversationId } : {}),
+        ...(siblings?.includes(artifactId) && siblings.length > 1 ? { siblings } : {}) })
+    }
 
     return {
       ...(hasBlockAccessory ? blockAccessoryComponents : {}),
@@ -677,7 +683,7 @@ export const MarkdownView = memo(function MarkdownView({
         if (desc.kind === 'artifact') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreviewArtifact')} onClick={(event) => openArtifact(desc.artifactId, event)}>
+              <button type="button" className="attachment-chip" data-preview-artifact={desc.artifactId} title={t('conv.attachment.clickToPreviewArtifact')} onClick={(event) => openArtifact(desc.artifactId, event)}>
                 <HelmxIcon name="file-text" size={11} /><span>{children}</span>
               </button>
             </InsideMarkdownLinkContext.Provider>
