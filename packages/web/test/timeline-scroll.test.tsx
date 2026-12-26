@@ -88,7 +88,7 @@ describe('timeline-scroll', () => {
     })
   })
 
-  test('等待更早一页期间继续向上读，前插时补偿当前行', async () => {
+  test.each(['wheel', 'pointer', 'none'])('等待更早一页期间继续向上读，前插后收到 %s 仍补偿当前行', async input => {
     const raf = installManualRaf()
     const current = [hEntry(10, '问题'), aEntry(11, '回答')]
     const page = await mountLivePaginated(makeConv(10), current, [hEntry(9, '早先'), ...current], undefined)
@@ -100,6 +100,8 @@ describe('timeline-scroll', () => {
       await actClick(page.host.querySelector('.timeline-load-older-btn'))
       page.mock.wheelTo(220)
       await act(async () => page.resolveOlder())
+      if (input === 'wheel') page.mock.wheelUp()
+      if (input === 'pointer') act(() => { page.scroller.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse' })) })
       raf.flush(3)
       assert.equal(page.mock.top(), 370)
     })
@@ -250,6 +252,22 @@ describe('timeline-scroll', () => {
     scroll.setHeight(640)
     observer.trigger()
     assert.equal(scroll.top(), 364)
+  })
+
+  test('滚动事件到来前的等高流式更新不能吞掉回到底部的位移', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10, { status: 'working' })
+    const entries = [hEntry(1, '问'), aEntry(2, '答')]
+    const geometry = await renderTimeline({ conv, entries })
+    exhaustInitial(raf)
+    geometry.wheelTo(600)
+    geometry.setTopSilent(1200)
+    await rerenderTimeline({ conv, entries, live: { conversationId: 10, text: '新的帧', tools: [], updatedAt: 5 } })
+    geometry.notifyScroll()
+    geometry.setHeight(2400)
+    innerRO().trigger()
+    assert.equal(geometry.top(), 1600)
+    assert.ok(geometry.scroller.hasAttribute('data-following-bottom'))
   })
 
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {

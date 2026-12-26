@@ -282,7 +282,7 @@ export function ConversationTimeline({
     const modelBoundary = modelBoundaries.get(item.key)
     return (
       <div
-        key={item.key}
+        key={item.key === view.initialLiveTurn ? 'initial-live' : item.key}
         {...wrapper}
         data-turn-key={item.key}
         data-turn-live={item.live || undefined}

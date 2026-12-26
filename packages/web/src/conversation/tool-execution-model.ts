@@ -3,7 +3,7 @@ import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { activityTarget, publicLine } from './conversation-activity-model.js'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { toolPlacement, toolPublicText, type ToolPlacement } from './tool-placement.js'
-import { isPendingTool, type FoldableStep, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import { hasPendingTool, type FoldableStep, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
 export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
@@ -32,7 +32,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const actions: AnswerBlock[] = []
   const last = turn.segments.findLast(block => block.kind !== 'text' || block.text.trim())
   const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
-  let hasOpenProcess = options.blocked === true
+  const hasOpenProcess = options.blocked === true || hasPendingTool(turn)
   let hasCard = false
 
   // A completed inline figure anchors adjacent prose when more tools follow. A suggestion never does.
@@ -51,7 +51,6 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
       pending.push(block)
       continue
     }
-    if (isPendingTool(block)) hasOpenProcess = true
     if (block.kind === 'tool' && (block.placement === 'answer' || block.placement === 'after-answer')) {
       hasCard = true
       if (block.placement === 'after-answer') actions.push(block)

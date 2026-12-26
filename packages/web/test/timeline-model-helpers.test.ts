@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive } from '@helmx/protocol'
 import {
+  isAssistantTurnBusy,
   buildActiveEntryIndex,
   projectTimeline,
   buildSettledTimelinePrefix,
@@ -17,6 +18,7 @@ import {
   type ToolTrace,
 } from '../src/conversation/timeline-model.js'
 
+import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
 import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 
 const trace = (overrides?: Partial<ToolTrace>): ToolTrace => ({ key: 'tool:1', toolName: 'bash', status: 'done', isError: false, ...overrides })
@@ -245,4 +247,16 @@ test('重试时复用正文和思考的序号，同一次重试的不同帧不�
   assert.ok(retry[0]?.kind === 'assistant' && retry[0].retryDurationMs === 12 && !retry[0].interrupted)
   assert.ok(snapshot[0]?.kind === 'assistant' && snapshot[0].interrupted)
   assert.deepEqual(projectTimeline(prefix), snapshot)
+})
+
+test('回执重复标记同一工具时不误配给另一工具，已结算的最终回复仍可见、可复制', () => {
+  const [turn] = buildTimelineItems([
+    assistantEntry(1, [toolCall('dup', 'read', {}), toolCall('dup', 'bash', {})]),
+    toolRes(2, 'dup', 'read', { text: 'one' }), toolRes(3, 'dup', 'read', { text: 'two' }),
+    aEntry(4, 'answer'),
+  ])
+  assert.ok(turn?.kind === 'assistant')
+  const view = presentAssistantTurn(turn)
+  assert.deepEqual(collectToolTraces([turn]).map(t => [t.toolName, t.resultText]), [['read', 'one'], ['bash', undefined], ['read', 'two']])
+  assert.deepEqual([view.copyText, view.answerState, isAssistantTurnBusy(turn, { id: 1, status: 'idle' })], ['answer', 'complete', false])
 })

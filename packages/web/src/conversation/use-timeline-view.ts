@@ -6,6 +6,25 @@ import { findLatestProcessTurnKey, presentAssistantTurn, type AssistantTurnPrese
 
 export type TimelineView = ReturnType<typeof useTimelineView>
 
+// Before the first history page arrives a live turn has no preceding input to key it by.
+// Bind that provisional mount once, without changing the persisted anchors or reusing IDs across turns.
+function useInitialLiveTurn(items: readonly TimelineItem[], id?: number) {
+  const [mount, setMount] = useState<{ id?: number; call?: string; turn?: string }>({ id })
+  if (mount.id !== id) { setMount({ id }); return }
+  if (mount.turn) return mount.turn
+  const first = items[0]
+  if (first?.kind === 'assistant' && first.live && !first.entryIds.length) {
+    const call = first.segments.find(s => s.kind === 'tool')?.tool.key
+    if (call !== mount.call) setMount({ id, call })
+    return first.key
+  }
+  if (mount.call) {
+    const tail = items.findLast(item => item.kind === 'assistant')
+    const matched = tail?.segments.some(s => s.kind === 'tool' && s.tool.key === mount.call)
+    setMount({ id, turn: matched ? tail?.key : undefined })
+  }
+}
+
 /** Sharing this view keeps the log, outline and scroll targets on the same side of a fork boundary. */
 export function useTimelineView(items: readonly TimelineItem[], conversation: ConversationSummary | undefined, options: {
   forkedFrom?: ConversationForkSource
@@ -27,6 +46,7 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
   const blocked = status === 'blocked' || (!tailTrimmed && (conversation?.pendingAskCount ?? 0) > 0)
   const failureId = status === 'error' ? conversation?.failureTaskId : undefined
 
+  const initialLiveTurn = useInitialLiveTurn(items, id)
   // Normalized history retains object identity across live frames. Do not keep trimmed turns alive.
   const [history] = useState(() => new WeakMap<AssistantTurn, AssistantTurnPresentation>())
   const view = useMemo(() => {
@@ -57,5 +77,5 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
       queuedCount: items.reduce((count, item) => isQueuedTimelineItem(item) ? count + 1 : count, 0),
     }
   }, [items, visibleItems, history, blocked, failureId, tailTrimmed])
-  return { ...view, items, visibleItems, forkPartition, canCollapseFork, isForkFolded, setForkCollapsed, tailTrimmed }
+  return { ...view, items, initialLiveTurn, visibleItems, forkPartition, canCollapseFork, isForkFolded, setForkCollapsed, tailTrimmed }
 }

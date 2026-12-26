@@ -522,11 +522,18 @@ export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
 
 export function isAssistantTurnBusy(turn: AssistantTurn, conversation: { id: number; status?: string }, options?: AssistantTurnBusyOptions): boolean {
   if (turn.live || (options?.isLatestTurn && (conversation.status === 'working' || conversation.status === 'blocked'))) return true
-  return turn.segments.some(segment => segment.kind === 'thinking' ? segment.thinking.active : isPendingTool(segment))
+  return hasPendingTool(turn) || turn.segments.some(segment => segment.kind === 'thinking' && segment.thinking.active)
 }
 
-export function isPendingTool(segment: AssistantSegment): boolean {
-  return segment.kind === 'tool' && (segment.tool.status === 'running' || segment.tool.status === 'unknown')
+// Missing receipts describe incomplete history. A later settled reply proves those calls no longer block it.
+export function hasPendingTool(turn: AssistantTurn): boolean {
+  let answered = false
+  for (let i = turn.segments.length - 1; i >= 0; i--) {
+    const segment = turn.segments[i]!
+    if (!turn.live && segment.kind === 'text' && !segment.interim && segment.text.trim()) answered = true
+    if (segment.kind === 'tool' && (segment.tool.status === 'running' || (!answered && segment.tool.status === 'unknown'))) return true
+  }
+  return false
 }
 
 export const toolStatusIcon = (tool: ToolTrace): string =>
@@ -596,7 +603,7 @@ function normalizeSegments(raw: readonly RawSegment[], live: boolean): Assistant
     if (segment.kind === 'thinking') {
       const key = `think:${thinkingIndex++}`
       // Flat snapshots have no content cursor. Only the last thought can still be active.
-      const active = live && (segment.live === 'generation' || (segment.live === 'flat' && segment === raw.at(-1) && !out.some(isPendingTool)))
+      const active = live && (segment.live === 'generation' || (segment.live === 'flat' && segment === raw.at(-1) && !out.some(s => s.kind === 'tool' && s.tool.status === 'running')))
       const thinking: ThinkingTrace = { key, text: segment.text, active }
       if (segment.responseDurationMs !== undefined) thinking.responseDurationMs = segment.responseDurationMs
       out.push({ kind: 'thinking', key, thinking })

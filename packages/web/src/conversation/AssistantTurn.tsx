@@ -61,11 +61,7 @@ export interface AssistantTurnViewProps {
   onRegenerate?: () => Promise<void>
 }
 
-export const AssistantTurnView = memo(function AssistantTurnView(props: AssistantTurnViewProps) {
-  return <AssistantTurnContent key={`${props.conversation.id}:${props.turn.key}`} {...props} />
-})
-
-function AssistantTurnContent({
+export const AssistantTurnView = memo(function AssistantTurnView({
   turn,
   presentation,
   conversation,
@@ -254,4 +250,4 @@ function AssistantTurnContent({
       </div>
     </TurnTouchedFilesContext.Provider>
   )
-}
+})

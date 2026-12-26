@@ -399,7 +399,12 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
 
 test.each(['live', 'archive'])('%s 同一内容位置先按最早插话时间划分工具，再按声明顺序输出；尾部越界仍可见', source => {
   const content = [{ type: 'text' as const, text: 'before' }, { type: 'text' as const, text: 'after' }]
-  const entries = [makeHuman(1, 'start'), makeHuman(2, 'later', {}, T0 + 500), makeHuman(3, 'earlier', {}, T0 + 200)]
+  // The kernel timestamps consumption on the user message. Input data records an earlier enqueue time.
+  const steer = (id: number, timestamp: number): ConversationEntry => ({
+    id, kind: 'helmx.input', data: { id: `in-${id}`, text: 'steer', origin: 'human', createdAt: T0 },
+    model: [{ role: 'user', content: 'steer', timestamp }],
+  })
+  const entries = [makeHuman(1, 'start'), steer(2, T0 + 500), steer(3, T0 + 200)]
   const trace: ExternalTurnTrace = {
     turnId: 't', steeredInputs: [2, 3].map(entryId => ({ entryId, afterContentIndex: 1 })),
     toolSteps: [

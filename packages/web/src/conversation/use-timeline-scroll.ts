@@ -23,6 +23,7 @@ type AnchorAlignment = 'start' | 'center' | number | AnswerPosition
 interface Viewport {
   mode: ScrollMode
   position: ScrollPosition
+  lastScroll?: ScrollPosition
   width: number
   reflow?: ReturnType<typeof captureReflowAnchor>
   write?: number
@@ -44,7 +45,8 @@ function cancelWrite(view: Viewport) {
 }
 
 function changeMode(view: Viewport, el: HTMLElement, mode: ScrollMode) {
-  cancelWrite(view)
+  // Reading input cancels navigation, but must not cancel compensation for a committed prepend.
+  if (!keepsReadingPosition(view.mode) || !keepsReadingPosition(mode)) cancelWrite(view)
   view.mode = mode
   view.locked = undefined
   if (!keepsReadingPosition(mode)) view.reflow = undefined
@@ -201,9 +203,11 @@ export function useTimelineScroll({
     if (scrolled && view.reflow && el.clientWidth !== view.width) return
     const position = { top: el.scrollTop, max: el.scrollHeight - el.clientHeight }
     if (scrolled && !el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) {
-      const next = modeAfterScroll(view.mode, view.position, position, tailTrimmed)
+      const next = modeAfterScroll(view.mode, view.lastScroll ?? view.position, position, tailTrimmed)
       if (next !== view.mode) changeMode(view, el, next)
     }
+    // A layout pass can observe a new scrollTop before the browser dispatches its scroll event.
+    if (scrolled || followsBottom(view.mode) || !view.lastScroll) view.lastScroll = position
     view.position = position
     const { mode } = view
     setBottom(prev => bottomIndicator(prev, mode, position.max - position.top, added))

@@ -13,7 +13,8 @@ export interface ResolvedSteeredAnchor { readonly afterContentIndex: number; rea
 const entryCreatedAtByItem = new WeakMap<TimelineItem, number>()
 
 export const recordItemCreatedAt = (item: TimelineItem, entry: ConversationEntry) => {
-  const ts = readPositiveTs(entry.createdAt)
+  const user = entry.model?.find(message => isJsonObject(message) && message.role === 'user')
+  const ts = readPositiveTs(isJsonObject(user) ? user.timestamp : undefined) ?? readPositiveTs(entry.createdAt)
   if (ts !== undefined) entryCreatedAtByItem.set(item, ts)
 }
 

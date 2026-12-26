@@ -534,6 +534,29 @@ test('同一时间线仅保留当前详情，跨回合重名步骤互不串用�
   })
 })
 
+test('先到的实时工具在历史补齐和结算后保留同一个详情，切换会话不沿用', async () => {
+  const live: ConversationLive = { conversationId: 17, updatedAt: 1, text: '', tools: [
+    { toolName: 'bash', callId: 'c', input: { command: 'echo hydration' }, status: 'running' },
+  ] }
+  const entries = [humanEntry(1, 'Start', { id: 'u' }), assistantEntry(2, [toolCall('c', 'bash', { command: 'echo hydration' })])]
+  const frame = (detailEntries: ConversationEntry[], running: boolean, id = 17) => <ConversationTimeline
+    conversation={makeConversation({ id, status: running ? 'working' : 'idle' })} detailEntries={detailEntries}
+    live={running ? live : undefined} onRequestEdit={() => {}} />
+  await withStoreRoot(store, frame([], true), async ({ host, rerender }) => {
+    await actClick(host.querySelector('.conv-activity-feed button'))
+    const dialog = findDetail()!
+    expectText(dialog, /echo hydration/)
+    await rerender(frame(entries, true))
+    assert.ok(findDetail() === dialog)
+    const settled = [...entries, toolRes(3, 'c', 'bash', { text: 'done here' })]
+    await rerender(frame(settled, false))
+    assert.ok(findDetail() === dialog)
+    expectText(dialog, /done here/)
+    await rerender(frame(settled, false, 18))
+    assert.ok(!findDetail())
+  })
+})
+
 test('合并预览仍按全部步骤翻页，前插步骤和预览移出后选中同一个调用', async () => {
   const read = (path: string): FoldableStep => ({ kind: 'tool', tool: trace({ key: path, toolName: 'read', input: { path }, resultText: `Contents of ${path}` }) })
   const steps = [read('a.ts'), read('b.ts')]
