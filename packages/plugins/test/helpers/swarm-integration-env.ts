@@ -1,6 +1,6 @@
 /** `builtin:swarm` 组合层集成测试共享环境基座。 */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll } from 'vitest'
@@ -14,7 +14,7 @@ import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createMentionsPlugin } from '../../src/mentions.js'
-import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc, type CollabGroupRecord } from '../../src/swarm.js'
+import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import { cleanupWorktreeLikeUser, createGitTemplate, fauxToolMsg, makeFauxProvider, openMinimalRuntime, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
@@ -131,19 +131,7 @@ export async function execDerivedTool<TOut>(kernel: KernelRuntime, toolName: str
   return { output: normalized.output.map((b) => b.text).join(''), structuredOutput: normalized.structuredOutput as TOut, presentationMeta: normalized.details ?? {} }
 }
 
-export const groupPaths = (dataDir: string, groupId: string) => {
-  const dir = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
-  return { dir, metaPath: join(dir, 'meta.json'), boardPath: join(dir, 'board.jsonl') }
-}
-
-export const readGroupMeta = (dataDir: string, groupId: string) =>
-  JSON.parse(readFileSync(groupPaths(dataDir, groupId).metaPath, 'utf8')) as CollabGroupRecord
-
-export function mutateGroupMeta(dataDir: string, groupId: string, mutate: (meta: CollabGroupRecord) => void) {
-  const meta = readGroupMeta(dataDir, groupId)
-  mutate(meta)
-  writeFileSync(groupPaths(dataDir, groupId).metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
-}
+export { readGroupMeta, mutateGroupMeta } from './swarm-storage.js'
 
 export const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
   (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')

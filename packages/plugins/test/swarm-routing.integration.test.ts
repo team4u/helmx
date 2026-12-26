@@ -11,7 +11,6 @@
  */
 import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -26,18 +25,13 @@ import { assertRejectsCode, cleanupWorktreeLikeUser, deferred, makeFauxProvider,
 import {
   WORKFLOW_ID, captureRequestMeta, createSwarmSquad, fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv, swarmGitTemplate,
   getBoardReportEntries, mutateGroupMeta,
-  execDerivedTool, getInputEntries, groupPaths, readGroupMeta, openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
+  execDerivedTool, getInputEntries, readGroupMeta, openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
 import { SWARM_PLUGIN_ID, SWARM_TOOL_NAMES, WORKER_TAG, type BoardPost, type CollabGroupRecord } from '../src/swarm.js'
 
 const CHAIN_WAIT_MS = 20_000
 
-const appendDiskPost = (dataDir: string, groupId: string, post: BoardPost) => {
-  const p = groupPaths(dataDir, groupId).boardPath
-  const posts = readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as BoardPost)
-  writeFileSync(p, `${[...posts, post].map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
-}
 const findInputData = async (kernel: KernelRuntime, convId: number, pred: (d: { id?: string; meta?: Record<string, unknown> }) => boolean, limit = 30) =>
   (await getInputEntries(kernel, convId, limit)).find((e) => typeof e.data === 'object' && e.data !== null && pred(e.data as { id?: string; meta?: Record<string, unknown> }))?.data as { id?: string; meta: Record<string, unknown> } | undefined
 
@@ -820,8 +814,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       verify: (app: Awaited<ReturnType<typeof openSwarmRuntime>>, text: string) => Promise<void>,
     ) => {
       const seq = readGroupMeta(env1.dataDir, groupId).headSeq + 1
-      appendDiskPost(env1.dataDir, groupId, { seq, groupId, to: ['coordinator'], resolvedTargets: ['coordinator'], createdAt: Date.now(), ...postSpec })
-      mutateGroupMeta(env1.dataDir, groupId, (m) => { m.headSeq = seq; mutateMeta(m, seq) })
+      const post = { seq, groupId, to: ['coordinator'], resolvedTargets: ['coordinator'], createdAt: Date.now(), ...postSpec }
+      mutateGroupMeta(env1.dataDir, groupId, (m) => { m.headSeq = seq; mutateMeta(m, seq) }, [post])
       const seen = deferred<string>()
       const faux = makeFauxProvider({ models: [{ id: 'faux-1' }] })
       faux.setResponses([(ctx) => { seen.resolve(JSON.stringify(ctx.messages)); return fauxAssistantMessage(reply) }])
@@ -926,17 +920,18 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
     const head = 220
     const body = '界<&!'.repeat(4096)
+    const posts: BoardPost[] = []
     for (let seq = 2; seq <= head; seq += 1) {
       const to = seq === head ? ['verifier', 'coordinator'] : ['verifier']
       const post: BoardPost = { seq, groupId, from: 'author', to, resolvedTargets: to, refs: [], body, createdAt: Date.now(),
         kind: seq === head ? 'handoff' : 'comment', wake: seq === head }
-      appendFileSync(groupPaths(env.dataDir, groupId).boardPath, `${JSON.stringify(post)}\n`)
+      posts.push(post)
     }
     mutateGroupMeta(env.dataDir, groupId, (meta) => {
       meta.headSeq = head; meta.coordinatorPendingSeq = head
       const member = meta.members[0]!
       member.pendingWakeupSeq = head; member.lastWakeTaskSeq = head
-    })
+    }, posts)
     setSwarmRoleResponses(env.faux, {
       verifier: [fauxBoardPost(['coordinator'], 'done', 'Large board verified.'), fauxAssistantMessage('Worker settled.')],
       coordinator: [fauxAssistantMessage('Coordinator settled.')],

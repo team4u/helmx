@@ -1,7 +1,7 @@
 /** `builtin:swarm` 协同黑板纯函数、插件定义、存储提交边界与自愈恢复单测（Unit 档）。 */
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { copyFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { readStoredGroup, withSwarmDb } from './helpers/swarm-storage.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary, type ToolViewProps } from '@helmx/protocol'
@@ -43,7 +43,7 @@ import {
   formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope, summarizeDelivery,
 } from '../src/swarm/board-router.js'
 import { classifyInflightIntent, classifyMemberDetailOutcome } from '../src/swarm/recovery.js'
-import { createBoardStorage, MAX_BOARD_PAGE_BYTES } from '../src/swarm/board-storage.js'
+import { MAX_BOARD_PAGE_BYTES } from '../src/swarm/board-storage.js'
 import { assertWorkerNodeId, lastAssistantText } from '../src/entry-text.js'
 
 const findIdleCatchupAnchorPost = (group: CollabGroupRecord, posts: BoardPost[]) => findIdleAnchor(group, posts.toReversed(),
@@ -334,51 +334,52 @@ test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill
   assertThrowsCode(() => assertCollabGroupRecord({ ...stallGroup, members: [{ ...stallMember, lastWakeCompletionSeq: -1 }] }), 'swarm_doc_corrupt')
 })
 
-test('swarm-unit7: streaming WAL recovery trims one tail and rejects committed gaps or malformed records', async (t) => {
-  const dir = useTempDir(t, 'helmx-swarm-wal-')
-  const path = join(dir, 'board.jsonl'), storage = createBoardStorage(join(dir, 'index.sqlite'))
-  try {
-    const groupId = 'grp_test_1'
-    const p1 = JSON.stringify(makePost(1, { body: '汉🙂'.repeat(12_000) }))
-    const p2 = JSON.stringify(makePost(2))
-    const p3 = JSON.stringify(makePost(3))
-    for (const [raw, head, expected] of [
-      [`${p1}\n${p2}\n`, 2, `${p1}\n${p2}\n`],
-      ['', 0, ''],
-      [`${p1}\n${p2}\n${p3}\n`, 2, `${p1}\n${p2}\n`],
-      [`${p1}\n{"seq":2`, 1, `${p1}\n`],
-    ] as const) {
-      writeFileSync(path, raw)
-      await storage.recover(groupId, head, path, () => {})
-      assert.equal(readFileSync(path, 'utf8'), expected)
-      assert.deepEqual(Array.from(storage.scan(groupId, head)).map((p) => p.seq), Array.from({ length: head }, (_, i) => i + 1))
-    }
-    for (const [raw, head] of [[`${p1}\n${p2}\n${p3}\n`, 1], [`${p1}\n${JSON.stringify(makePost(99))}\n`, 1], [`${p1}\n`, 2], [`{broken\n${p2}\n`, 2]] as const) {
-      writeFileSync(path, raw)
-      await assertRejectsCode(() => storage.recover(groupId, head, path, () => {}), 'swarm_doc_corrupt')
-    }
-  } finally { storage.close() }
+test('swarm-unit7: clean initialization permits unused caches but refuses historical group data without reading it', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-init-')
+  mkdirSync(join(dir, 'groups'))
+  for (const name of ['board-index.sqlite', 'group-catalog.sqlite']) writeFileSync(join(dir, name), 'unused cache')
+  const { runtime } = makeMockCollabRuntime(t, dir)
+  await runtime.loadAllFromDisk()
+  assert.deepEqual([...runtime.listGroups()], [])
+  await runtime.stopAndClear()
+  await runtime.loadAllFromDisk()
+  await runtime.stopAndClear()
+  for (const base of [dir, useTempDir(t, 'helmx-swarm-legacy-')]) {
+    mkdirSync(join(base, 'groups', 'grp_old'), { recursive: true })
+    writeFileSync(join(base, 'groups', 'grp_old', 'meta.json'), 'unreadable history')
+    const other = makeMockCollabRuntime(t, base).runtime
+    await assert.rejects(() => other.hydrateFromDisk(), /备份.*移出/)
+    assert.equal(existsSync(join(base, 'swarm.sqlite')), base === dir)
+  }
 })
 
-test('board checkpoint survives reopening and the committed WAL rebuilds a lost index', async (t) => {
-  const dir = useTempDir(t, 'helmx-board-index-')
-  const path = join(dir, 'board.jsonl'), index = join(dir, 'index.sqlite')
-  const post = makePost(1, { idempotencyKey: 'first' })
-  writeFileSync(path, `${JSON.stringify(post)}\n`)
-  const original = createBoardStorage(index)
-  try {
-    original.write(post)
-    await original.checkpoint(post.groupId, post.seq, path)
-  } finally { original.close() }
-  for (const discard of [false, true]) {
-    if (discard) unlinkSync(index)
-    const reopened = createBoardStorage(index)
-    try {
-      assert.deepEqual(reopened.findByKey(post.groupId, post.seq, 'first'), discard ? undefined : post)
-      await reopened.recover(post.groupId, post.seq, path, () => {})
-      assert.deepEqual(reopened.findByKey(post.groupId, post.seq, 'first'), post)
-      assert.deepEqual([...reopened.scan(post.groupId, post.seq)], [post])
-    } finally { reopened.close() }
+test('startup rejects missing, replaced, uninitialized, structurally damaged or incomplete databases before acquiring holds', async (t) => {
+  const empty = useTempDir(t, 'helmx-swarm-empty-')
+  const fresh = makeMockCollabRuntime(t, empty).runtime
+  await fresh.loadAllFromDisk()
+  await fresh.stopAndClear()
+  for (const damage of ['missing', 'zero', 'not sqlite', 'wrong schema', 'no marker', 'replaced', 'truncated groups', 'missing member', 'missing post', 'missing target', 'missing index']) {
+    const dir = useTempDir(t, 'helmx-swarm-damaged-'), path = join(dir, 'swarm.sqlite')
+    writeGroupFixture(dir, makeGroup({ headSeq: 1 }), [makePost(1)])
+    switch (damage) {
+      case 'missing': unlinkSync(path); break
+      case 'zero': writeFileSync(path, ''); break
+      case 'not sqlite': writeFileSync(path, 'not sqlite'); break
+      case 'no marker': unlinkSync(`${path}.id`); break
+      case 'replaced': copyFileSync(join(empty, 'swarm.sqlite'), path); break
+      case 'wrong schema': withSwarmDb(dir, (db) => db.exec('ALTER TABLE groups ADD COLUMN wrong TEXT')); break
+      case 'truncated groups': withSwarmDb(dir, (db) => db.exec('DELETE FROM groups')); break
+      case 'missing member': withSwarmDb(dir, (db) => db.exec("DELETE FROM members WHERE name = 'author'")); break
+      case 'missing post': withSwarmDb(dir, (db) => db.exec('DELETE FROM posts')); break
+      case 'missing target': withSwarmDb(dir, (db) => db.exec('DELETE FROM post_targets')); break
+      case 'missing index': withSwarmDb(dir, (db) => db.exec('DROP INDEX post_key')); break
+    }
+    let holds = 0
+    const { runtime } = makeMockCollabRuntime(t, dir, { host: { manageConversation: () => { holds += 1; return () => {} } } })
+    await assert.rejects(() => runtime.loadAllFromDisk(), /swarm.sqlite.*停止对账/, damage)
+    assert.equal(holds, 0)
+    assert.deepEqual([...runtime.activeGroups()], [])
+    if (damage === 'missing') assert.equal(existsSync(path), false)
   }
 })
 
@@ -841,7 +842,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.deepEqual(closed.retainedWorktrees.map((w) => [w.memberName, w.nodeId]).sort(), [['remote_a', 'remote-a'], ['remote_b', 'remote-b']])
 })
 
-test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback, <2MiB budget, projection decoupling, and paged history', async (t) => {
+test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, <2MiB budget, projection decoupling, and paged history', async (t) => {
   assert.equal(schemaProps(boardPostInputSchema)['body']!['maxLength'], MAX_BOARD_POST_BODY_CHARS)
 
   const hugePosts = Array.from({ length: 500 }, (_, i) =>
@@ -862,7 +863,6 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.ok(boundedDoc.posts.at(-1)!.body.length <= MAX_BOARD_VIEW_POST_BODY_CHARS + 16)
 
   const dataDir = useTempDir(t, 'helmx-swarm-store-opt-')
-  let failMetaWrites = false
   let throwInSessionDoc = false
   const submittedInputs: Array<{ id: number; text: string }> = []
   const sessionDocCalls: number[] = []
@@ -872,11 +872,6 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
       locks,
       onBoardViewSet: (cid) => { sessionDocCalls.push(cid); if (throwInSessionDoc) throw new Error('simulated sessionDoc 413') },
       host: {
-        atomicWriteFile: async (filePath: string, content: string) => {
-          if (failMetaWrites && filePath.endsWith('meta.json')) throw new Error('simulated meta.json ENOSPC')
-          mkdirSync(dirname(filePath), { recursive: true })
-          writeFileSync(filePath, content, 'utf8')
-        },
         deliverAgentReport: async (id: number, text: string) => { submittedInputs.push({ id, text }) },
         submitInputGuarded: async (req: { conversationId: number; text: string }) => {
           submittedInputs.push({ id: req.conversationId, text: req.text })
@@ -887,23 +882,9 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
 
   const store = makeRuntime()
   await store.loadAllFromDisk()
-  const created = await store.createGroup({ coordinatorConversationId: 101, title: 'Opt Group', objective: 'Test WAL rollback and race safety' })
+  const created = await store.createGroup({ coordinatorConversationId: 101, title: 'Opt Group', objective: 'Test race safety' })
   const { conversationId, name, profileId, nodeId, cwd, access, isolation } = makeMember({ name: 'author', conversationId: 201 })
   await store.addMemberWithBrief(created.id, { name, conversationId, profileId, nodeId, cwd, lifecycle: 'active', access, isolation, createdAt: 1001 }, 'initial brief')
-  const boardPath = join(dataDir, 'groups', created.id, 'board.jsonl')
-  const cleanBytes = Buffer.byteLength(readFileSync(boardPath, 'utf8'), 'utf8')
-
-  failMetaWrites = true
-  for (let i = 0; i < 2; i += 1) {
-    await assert.rejects(() => store.appendPost(created.id, { from: 'author', kind: 'comment', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, refs: [], body: `failed-post-${i}` }), /simulated meta\.json ENOSPC/)
-  }
-  assert.equal(Buffer.byteLength(readFileSync(boardPath, 'utf8'), 'utf8'), cleanBytes)
-  failMetaWrites = false
-
-  const restarted = makeRuntime()
-  await restarted.loadAllFromDisk()
-  assert.equal(restarted.getGroup(created.id)?.headSeq, 1)
-
   throwInSessionDoc = true
   sessionDocCalls.length = 0
   const inputsBefore = submittedInputs.length
@@ -926,9 +907,9 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.equal(Array.from(store.scanPosts(created.id)).length, 2)
 })
 
-test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll back WAL/holds, post-commit release failure keeps committed state, with clean restart', async (t) => {
+test('swarm-unit15b: commit boundary — pre-commit refusal & SQLite failure roll back rows and holds, post-commit release failure keeps committed state, with clean restart', async (t) => {
   const dataDir = useTempDir(t, 'helmx-swarm-commit-boundary-')
-  const faults = { metaWrite: false, manage: 'none' as 'none' | 'acquire' | 'release' }
+  const faults = { manage: 'none' as 'none' | 'acquire' | 'release' }
   const hiddenConvs = new Set<number>()
   const managed = new Set<number>()
   const reported: Array<{ title: string; detail: unknown }> = []
@@ -944,24 +925,14 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
           managed.add(id)
           return () => { if (faults.manage === 'release') throw new Error(`simulated release refusal #${id}`); managed.delete(id) }
         },
-        atomicWriteFile: async (filePath: string, content: string) => {
-          if (faults.metaWrite && filePath.endsWith('meta.json')) throw new Error('simulated meta.json ENOSPC')
-          mkdirSync(dirname(filePath), { recursive: true })
-          writeFileSync(filePath, content, 'utf8')
-        },
       },
     }).runtime
 
-  const readDisk = (id: string) => {
-    const dir = join(dataDir, 'groups', id)
-    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as Pick<CollabGroupRecord, 'headSeq' | 'members' | 'archivedMemberCount'>
-    const raw = existsSync(join(dir, 'board.jsonl')) ? readFileSync(join(dir, 'board.jsonl'), 'utf8') : ''
-    return { meta, lines: raw === '' ? [] : raw.replace(/\n$/, '').split('\n') }
-  }
   const assertDisk = (id: string, headSeq: number, members: number) => {
-    const { meta, lines } = readDisk(id)
-    assert.deepEqual([meta.headSeq, lines.length, meta.members.length], [headSeq, headSeq, members])
-    lines.forEach((line, i) => assert.equal(JSON.parse(line).seq, i + 1))
+    const meta = readStoredGroup(dataDir, id)
+    const seqs = withSwarmDb(dataDir, (db) => db.prepare('SELECT seq FROM posts WHERE group_id = ? ORDER BY seq').all(id))
+    assert.deepEqual([meta.headSeq, seqs.length, meta.members.length], [headSeq, headSeq, members])
+    seqs.forEach((row, i) => assert.equal(row.seq, i + 1))
   }
   const newMember = (name: string, conversationId: number, dispatchKey: string) => ({
     name, conversationId, profileId: 'assistant', nodeId: 'local', cwd: dataDir, lifecycle: 'active' as const,
@@ -978,7 +949,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   assertDisk(id, 1, 1)
   assert.ok(managed.has(201))
 
-  // A) Pre-commit protection refusal rolls back WAL + idempotent retry via dispatchKey
+  // A) Pre-commit protection refusal leaves no rows + idempotent retry via dispatchKey
   faults.manage = 'acquire'
   await assert.rejects(() => store.addMemberWithBrief(id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief'), /simulated manageConversation refusal #202/)
   assertDisk(id, 1, 1)
@@ -989,14 +960,17 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   assertDisk(id, 2, 2)
   assert.ok(managed.has(202))
 
-  // B) Meta write failure compensates hold & truncates WAL; idempotent retry commits once
-  faults.metaWrite = true
-  await assert.rejects(() => store.addMemberWithBrief(id, newMember('carol', 203, 'dk-carol'), 'carol brief'), /simulated meta\.json ENOSPC/)
+  // Fail after the group, member and post have been written in the transaction.
+  withSwarmDb(dataDir, (db) => db.exec(`CREATE TRIGGER reject_post AFTER INSERT ON posts
+    BEGIN SELECT RAISE(FAIL, 'post fault'); END`))
+  await assert.rejects(() => store.addMemberWithBrief(id, newMember('carol', 203, 'dk-carol'), 'carol brief'), /post fault/)
   assertDisk(id, 2, 2)
   assert.equal(managed.has(203), false)
-  await assert.rejects(() => store.appendPost(id, comment('retry-once', 'ik-1')), /simulated meta\.json ENOSPC/)
+  await assert.rejects(() => store.appendPost(id, comment('retry-once', 'ik-1')), /post fault/)
   assertDisk(id, 2, 2)
-  faults.metaWrite = false
+  assert.equal(store.findPostByKey(id, 'ik-1'), undefined)
+  assert.equal(store.getGroup(id)?.headSeq, 2)
+  withSwarmDb(dataDir, (db) => db.exec('DROP TRIGGER reject_post'))
   assert.equal((await store.appendPost(id, comment('retry-once', 'ik-1'))).seq, 3)
   assert.equal((await store.appendPost(id, comment('retry-once', 'ik-1'))).seq, 3)
   assertDisk(id, 3, 2)
@@ -1014,7 +988,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
     draft.updatedAt = 3000
   })
   assert.equal(store.findMember(store.getGroup(id)!, 'carol')?.lifecycle, 'archived')
-  assert.equal(readDisk(id).meta.archivedMemberCount, 1)
+  assert.equal(readStoredGroup(dataDir, id).archivedMemberCount, 1)
   assert.ok(reported.some((e) => e.title.includes('#203')))
   assert.equal((await store.appendPost(id, comment('still-committing', 'ik-2'))).seq, 5)
   assertDisk(id, 5, 2)
@@ -1033,6 +1007,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   await store.updateGroup(id, { title: 'Commit Boundary (repaired)' })
   assert.ok(managed.has(204))
 
+  await store.stopAndClear()
   const diagnostics: string[] = []
   const origErr = console.error
   console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(' ')) }
@@ -1041,6 +1016,9 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
     await restarted.loadAllFromDisk()
     assert.deepEqual([restarted.getGroup(id)?.headSeq, Array.from(restarted.scanPosts(id)).length], [6, 6])
     assert.equal(restarted.getGroup(id)?.members.map((m) => m.lifecycle).join(','), 'active,active,active')
+    assertDisk(id, 6, 3)
+    assert.equal((await restarted.appendPost(id, comment('retry-once', 'ik-1'))).seq, 3)
+    assert.equal(restarted.findMember(restarted.getGroup(id)!, 'carol')?.conversationId, 203)
     assertDisk(id, 6, 3)
   } finally {
     console.error = origErr
@@ -1259,13 +1237,11 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
   const gate2 = deferred<void>()
   const { runtime } = makeMockCollabRuntime(t, dir, {
     host: {
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
-      atomicWriteFile: async (filePath: string, content: string) => {
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => {
         writeCount += 1
         if (writeCount === 1) await gate1.promise
         if (writeCount === 2) await gate2.promise
-        mkdirSync(dirname(filePath), { recursive: true })
-        writeFileSync(filePath, content, 'utf8')
+        return fn()
       },
     },
   })
@@ -1883,24 +1859,23 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   )
   let active = false
   const managedIds: number[] = []
-  let lockCalls = 0
   const { runtime } = makeMockCollabRuntime(t, dir, {
     isActive: () => active,
     readConv: (id) => convs.get(id) as ConversationSummary | undefined,
     host: {
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => { lockCalls += 1; return fn() },
       manageConversation: (id: number) => { managedIds.push(id); return () => {} },
     },
   })
 
   await runtime.hydrateFromDisk()
-  assert.deepEqual([managedIds.length, lockCalls], [0, 5])
+  assert.equal(managedIds.length, 0)
+  const hydrated = runtime.getGroup('grp_idle_settled')
   assert.deepEqual([...runtime.collectRecoveryNodeIds()].sort(), [
     'node-coord-inflight', 'node-coord-pending', 'node-fallback', 'node-latch', 'node-live-override', 'node-nudge', 'node-unresolved',
   ])
   active = true
   await runtime.loadAllFromDisk()
-  assert.equal(lockCalls, 5)
+  assert.ok(runtime.getGroup('grp_idle_settled') === hydrated)
   assert.ok(managedIds.includes(201) && managedIds.includes(301))
   await runtime.stopAndClear()
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
@@ -2221,13 +2196,13 @@ test('group write admission rejects queued bytes and releases capacity after a b
   await runtime.stopAndClear()
 })
 
-test('startup streams a large inline archive and retains oversized historical post access without inflating pages', async (t) => {
+test('startup keeps a large archive paginated and reads UTF-8 post chunks within the byte budget', async (t) => {
   const dir = useTempDir(t, 'helmx-swarm-old-archive-')
   const id = 'grp_large_archive'
   const members = Array.from({ length: 220 }, (_, i) => makeMember({ name: `past_${i}`, conversationId: 100 + i,
     lifecycle: 'archived', archivedAt: 2000 + i, cwd: `/repo/${'x'.repeat(2500)}/["${i}"]`,
   }))
-  const giant = makePost(1, { groupId: id, body: '旧帖🙂<&'.repeat(30_000) })
+  const giant = makePost(1, { groupId: id, body: '帖子🙂<&'.repeat(8_000) })
   writeGroupFixture(dir, makeGroup({ id, status: 'closed', headSeq: 2, members }), [giant, makePost(2, { groupId: id })])
   const { runtime, fakeCtx, coordinator } = makeMockCollabRuntime(t, dir)
   await runtime.loadAllFromDisk()
@@ -2236,7 +2211,7 @@ test('startup streams a large inline archive and retains oversized historical po
   const handlers = createBoardHandlers(fakeCtx, coordinator)
   const page = await handlers.boardRead({ groupId: id, limit: 2 }, 100)
   assert.deepEqual(page.posts.map((p) => p.seq), [1, 2])
-  assert.deepEqual(page.excerptedSeqs, [1])
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= MAX_BOARD_PAGE_BYTES)
   let reconstructed = '', offset: number | undefined = 0
   while (offset !== undefined) {
     const result = await handlers.boardRead({ groupId: id, seqs: [1], postOffset: offset }, 100)
@@ -2285,23 +2260,75 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   await runtime.stopAndClear()
 })
 
-test('a committed close stays readable when the catalog write fails and is repaired on list', async (t) => {
-  const dir = useTempDir(t, 'helmx-swarm-catalog-repair-')
-  const { runtime } = makeMockCollabRuntime(t, dir)
-  const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Close with catalog failure' })
-  const catalog = new DatabaseSync(join(dir, 'group-catalog.sqlite'))
-  try {
-    catalog.exec(`CREATE TRIGGER reject_close BEFORE INSERT ON groups WHEN NEW.status = 'closed'
-      BEGIN SELECT RAISE(FAIL, 'test catalog write failure'); END`)
-    await runtime.updateGroupMeta(group.id, (draft) => { draft.status = 'closed'; draft.closedAt = Date.now() })
-    assert.equal(runtime.getGroup(group.id)?.status, 'closed')
-    assertThrowsCode(() => [...runtime.listGroups()], 'swarm_catalog_unavailable', 503)
-    catalog.exec('DROP TRIGGER reject_close')
-    assert.deepEqual([...runtime.listGroups()].map((item) => [item.id, item.status]), [[group.id, 'closed']])
-    assert.equal(runtime.getGroup(group.id)?.status, 'closed')
-  } finally {
-    catalog.close()
-  }
+test('archive and close failure leaves the active cache, worker protection and SQLite rows unchanged', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-archive-')
+  const holds = new Set<number>()
+  const { runtime } = makeMockCollabRuntime(t, dir, { host: { manageConversation: (id: number) => { holds.add(id); return () => holds.delete(id) } } })
+  const { id } = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Close' })
+  await runtime.addMemberWithBrief(id, makeMember(), 'brief', { wake: false })
+  await assertRejectsCode(() => runtime.updateGroupMeta(id, (draft) => { draft.members[0]!.conversationId = 12 }), 'swarm_member_conflict', 409)
+  assert.equal(runtime.getGroup(id)?.members[0]?.conversationId, 11)
+  const close = () => runtime.updateGroupMeta(id, (draft) => {
+    draft.status = 'closed'; draft.members[0]!.lifecycle = 'archived'
+  })
+  withSwarmDb(dir, (db) => db.exec(`CREATE TRIGGER reject_archive AFTER UPDATE ON members WHEN NEW.ordinal IS NOT NULL
+    BEGIN SELECT RAISE(ROLLBACK, 'archive failure'); END`))
+  await assert.rejects(close, /archive failure/)
+  assert.deepEqual([...holds, runtime.getGroup(id)?.status, readStoredGroup(dir, id).members.length], [11, 'active', 1])
+  withSwarmDb(dir, (db) => db.exec('DROP TRIGGER reject_archive'))
+  await close()
+  assert.deepEqual([holds.size, [...runtime.activeGroups()].length, runtime.getGroup(id)?.archivedMemberCount], [0, 0, 1])
+  assert.equal(runtime.findWorkerMember(11)?.member.lifecycle, 'archived')
+})
+
+test('peer breaker and original post commit once together, with redacted keys and delivery watermarks across restart', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-breaker-')
+  const group = makeGroup({ peerHopsSinceCoordinator: 16 })
+  writeGroupFixture(dir, group)
+  const { runtime } = makeMockCollabRuntime(t, dir, { host: { redact: (s: string) => s.replaceAll('secret', '[redacted]') } })
+  await runtime.loadAllFromDisk()
+  const send = () => runtime.appendPost(group.id, {
+    from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: true, kind: 'handoff', refs: [],
+    body: 'secret', idempotencyKey: 'request-secret-1', deferDelivery: true,
+  })
+  withSwarmDb(dir, (db) => db.exec(`CREATE TRIGGER reject_blocker BEFORE INSERT ON posts WHEN NEW.kind = 'blocker'
+    BEGIN SELECT RAISE(ABORT, 'blocker fault'); END`))
+  await assert.rejects(send, /blocker fault/)
+  assert.equal(runtime.findPostByKey(group.id, 'request-secret-1'), undefined)
+  assert.equal(runtime.getGroup(group.id)?.peerHopsSinceCoordinator, 16)
+  assert.equal(readStoredGroup(dir, group.id).headSeq, 0)
+  withSwarmDb(dir, (db) => db.exec('DROP TRIGGER reject_blocker'))
+  assert.equal((await send()).seq, 1)
+  await runtime.stopAndClear()
+  await runtime.loadAllFromDisk()
+  assert.equal((await send()).seq, 1)
+  const saved = runtime.getGroup(group.id)!
+  assert.deepEqual([saved.headSeq, saved.coordinatorPendingSeq, saved.members[1]?.pendingWakeupSeq, saved.peerHopsSinceCoordinator], [2, 2, 0, undefined])
+  const posts = [...runtime.scanPosts(group.id)]
+  assert.deepEqual(posts.map((p) => [p.seq, p.kind, p.refs]), [[1, 'handoff', []], [2, 'blocker', [1]]])
+  assert.equal(posts[0]?.idempotencyKey, 'request-[redacted]-1')
+  assert.equal(JSON.stringify(posts).includes('secret'), false)
+  assert.deepEqual([...runtime.scanPosts(group.id, { target: 'verifier', from: 'author', kind: 'handoff', seqs: [2, 1], descending: true })], [posts[0]])
+})
+
+test('board_post rechecks a recipient archived while worktree sampling is in flight', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-sampling-')
+  const started = deferred<void>(), resume = deferred<void>()
+  const group = makeGroup()
+  writeGroupFixture(dir, group)
+  const { runtime, fakeCtx, coordinator } = makeMockCollabRuntime(t, dir, { host: { invokeAction: async () => {
+    started.resolve(); await resume.promise
+    return { files: [], summary: { dirtyFileCount: 0, additions: 0, deletions: 0 } }
+  } } })
+  await runtime.loadAllFromDisk()
+  const handlers = createBoardHandlers(fakeCtx, coordinator)
+  const pending = handlers.boardPost({ to: ['verifier'], kind: 'handoff', body: 'review' }, 11)
+  await started.promise
+  try { await runtime.updateGroupMeta(group.id, (draft) => { draft.members[1]!.lifecycle = 'archived' }) }
+  finally { resume.resolve() }
+  await assertRejectsCode(() => pending, 'swarm_unknown_target', 404)
+  assert.equal(runtime.getGroup(group.id)?.headSeq, 0)
+  assert.deepEqual([...runtime.scanPosts(group.id)], [])
 })
 
 test('test harness: a runtime from makeMockCollabRuntime is stopped before its temp dir is removed', async (t) => {

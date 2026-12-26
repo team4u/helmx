@@ -1,8 +1,8 @@
 import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { writeGroupFixture } from './swarm-storage.js'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   compileAndImportPluginClient,
@@ -21,7 +21,7 @@ import {
 } from '../../src/swarm.js'
 
 /**
- * 协作组运行时持有 `board-index.sqlite` / `group-catalog.sqlite` 句柄，Windows 不删打开中的文件：
+ * 协作组运行时持有 `swarm.sqlite` 句柄，Windows 不删打开中的文件：
  * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
  * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
  */
@@ -61,12 +61,7 @@ export const makeMockConvSummary = (id: number, cwd = '/repo', over: Record<stri
   ...over,
 })
 
-export function writeGroupFixture(baseDir: string, group: CollabGroupRecord, posts: BoardPost[] = []): void {
-  const dir = join(baseDir, 'groups', group.id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(group, null, 2)}\n`, 'utf8')
-  writeFileSync(join(dir, 'board.jsonl'), posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '', 'utf8')
-}
+export { writeGroupFixture }
 
 export interface FakeSwarmCtxOptions {
   dataDir?: string
@@ -167,10 +162,6 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
         const run = (locks.get(lockPath) ?? Promise.resolve()).then(fn, fn)
         locks.set(lockPath, run.then(() => undefined, () => undefined))
         return run
-      },
-      atomicWriteFile: async (filePath: string, content: string) => {
-        mkdirSync(dirname(filePath), { recursive: true })
-        writeFileSync(filePath, content, 'utf8')
       },
       submitInput: async () => ({ submissionId: 'sub-faux' }),
       submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),

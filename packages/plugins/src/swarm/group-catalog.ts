@@ -1,95 +1,77 @@
-import { DatabaseSync } from 'node:sqlite'
-import type { CollabGroupRecord, GroupMemberState } from './contracts.js'
+import type { DatabaseSync } from 'node:sqlite'
+import { validateOrThrow } from '@helmx/protocol'
+import { assertCollabGroupRecord, memberStateSchema, swarmError, type CollabGroupRecord, type GroupMemberState } from './contracts.js'
 
 export const MAX_GROUP_META_BYTES = 512 * 1024
 export const ARCHIVED_MEMBER_PAGE_SIZE = 20
 
-/** Archive ordinals above the count in meta.json belong to a write that did not commit. */
-export function createGroupCatalog(path: string) {
-  const db = new DatabaseSync(path)
-  const schema = `
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = FULL;
-    PRAGMA cache_size = -1024;
-    PRAGMA temp_store = FILE;
-    BEGIN;
-    CREATE TABLE IF NOT EXISTS archived_members (
-      group_id TEXT NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL, conversation_id INTEGER NOT NULL,
-      json TEXT NOT NULL, PRIMARY KEY(group_id, ordinal)
-    ) WITHOUT ROWID;
-    CREATE TEMP TABLE loaded_members (
-      group_id TEXT NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL, conversation_id INTEGER NOT NULL,
-      json TEXT NOT NULL, PRIMARY KEY(group_id, ordinal), UNIQUE(group_id, name)
-    ) WITHOUT ROWID;
-    CREATE UNIQUE INDEX IF NOT EXISTS archived_member_name ON archived_members(group_id, name);
-    CREATE INDEX IF NOT EXISTS archived_by_conversation ON archived_members(conversation_id, group_id, ordinal);
-    CREATE TABLE IF NOT EXISTS groups (
-      id TEXT PRIMARY KEY, coordinator INTEGER NOT NULL, status TEXT NOT NULL,
-      created INTEGER NOT NULL, updated INTEGER NOT NULL, archived INTEGER NOT NULL, closed_json TEXT
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS groups_created ON groups(created DESC, id);
-    CREATE INDEX IF NOT EXISTS groups_updated ON groups(updated DESC, created DESC, id);
-    CREATE INDEX IF NOT EXISTS groups_by_coordinator ON groups(coordinator, updated DESC, created DESC, id);
-    COMMIT;
-  `
-  try { db.exec(schema) } catch (error) { db.close(); throw error }
-  const putGroup = db.prepare('INSERT OR REPLACE INTO groups VALUES (?, ?, ?, ?, ?, ?, ?)')
-  const trimArchive = db.prepare('DELETE FROM archived_members WHERE group_id = ? AND ordinal > ?')
-  const putLoaded = db.prepare('INSERT INTO loaded_members VALUES (?, ?, ?, ?, ?)')
-  const clearLoaded = db.prepare('DELETE FROM loaded_members WHERE group_id = ?')
-  const promoteLoaded = db.prepare('INSERT INTO archived_members SELECT * FROM loaded_members WHERE group_id = ?')
-  const putArchive = db.prepare('INSERT INTO archived_members VALUES (?, ?, ?, ?, ?)')
-  const getByName = db.prepare('SELECT json FROM archived_members WHERE group_id = ? AND name = ? AND ordinal <= ? LIMIT 1')
-  const getByConversation = db.prepare('SELECT json FROM archived_members WHERE group_id = ? AND conversation_id = ? AND ordinal <= ? LIMIT 1')
+export function createGroupCatalog(db: DatabaseSync) {
+  const existing = db.prepare('SELECT head, archived FROM groups WHERE id = ?')
+  const insert = db.prepare('INSERT INTO groups(id, json, active_count) VALUES (?, ?, ?)')
+  const update = db.prepare('UPDATE groups SET json = ?, active_count = ? WHERE id = ?')
+  const putMember = db.prepare(`INSERT INTO members(group_id, json, ordinal) VALUES (?, ?, ?)
+    ON CONFLICT(group_id, name) DO UPDATE SET json = excluded.json, ordinal = excluded.ordinal
+    WHERE members.ordinal IS NULL AND members.conversation_id = excluded.conversation_id AND members.json <> excluded.json`)
+  const unchanged = db.prepare('SELECT 1 FROM members WHERE group_id = ? AND name = ? AND ordinal IS NULL AND json = ?')
+  const activeCount = db.prepare('SELECT count(*) AS n FROM members WHERE group_id = ? AND ordinal IS NULL')
+  const getByName = db.prepare('SELECT json FROM members WHERE group_id = ? AND name = ? AND ordinal <= ?')
+  const getByConversation = db.prepare('SELECT json FROM members WHERE group_id = ? AND conversation_id = ? AND ordinal <= ?')
   const recentClosed = db.prepare(`SELECT id, coordinator, created, updated,
-    json_extract(closed_json, '$.title') AS title, json_extract(closed_json, '$.headSeq') AS head,
-    json_extract(closed_json, '$.closedAt') AS closed_at, json_extract(closed_json, '$.coordinatorDetached') AS detached
+    json_extract(json, '$.title') AS title, json_extract(json, '$.headSeq') AS head,
+    json_extract(json, '$.closedAt') AS closed_at, json_extract(json, '$.coordinatorDetached') AS detached
     FROM groups WHERE status = 'closed' ORDER BY updated DESC, created DESC, id LIMIT ?`)
-  const getClosed = db.prepare('SELECT closed_json FROM groups WHERE id = ?')
-  const page = db.prepare('SELECT json, ordinal FROM archived_members WHERE group_id = ? AND ordinal <= ? ORDER BY ordinal DESC LIMIT ?')
-  const archiveIds = db.prepare('SELECT conversation_id FROM archived_members WHERE group_id = ? AND ordinal <= ? ORDER BY ordinal')
+  const getClosed = db.prepare("SELECT json FROM groups WHERE id = ? AND status = 'closed'")
+  const getActive = db.prepare("SELECT json FROM groups WHERE status = 'active' ORDER BY id")
+  const activeMembers = db.prepare('SELECT json FROM members WHERE group_id = ? AND ordinal IS NULL ORDER BY member_id LIMIT 32')
+  const page = db.prepare('SELECT json, ordinal FROM members WHERE group_id = ? AND ordinal <= ? ORDER BY ordinal DESC LIMIT ?')
   const groupIds = db.prepare('SELECT id FROM groups ORDER BY created DESC, id')
   const groupIdsAfter = db.prepare('SELECT id FROM groups WHERE created < ? OR (created = ? AND id > ?) ORDER BY created DESC, id')
-  const groupIdsFor = db.prepare(`SELECT id FROM groups WHERE coordinator = ? OR id IN (
-    SELECT a.group_id FROM archived_members a JOIN groups g ON g.id = a.group_id
-    WHERE a.conversation_id = ? AND a.ordinal <= g.archived
+  const groupIdsFor = db.prepare(`SELECT id FROM groups WHERE id IN (
+    SELECT id FROM groups WHERE coordinator = ? UNION SELECT group_id FROM members WHERE conversation_id = ?
   ) ORDER BY updated DESC, created DESC, id`)
-  const nextRelated = db.prepare(`SELECT id FROM groups WHERE id > ? AND (coordinator = ? OR id IN (
-    SELECT a.group_id FROM archived_members a JOIN groups g ON g.id = a.group_id
-    WHERE a.conversation_id = ? AND a.ordinal <= g.archived AND a.group_id > ?
-  )) ORDER BY id LIMIT 1`)
+  const nextRelated = db.prepare(`SELECT id FROM groups WHERE coordinator = ? AND id > ?
+    UNION ALL SELECT group_id FROM members WHERE conversation_id = ? AND group_id > ? ORDER BY id LIMIT 1`)
   const closedIds = db.prepare("SELECT id FROM groups WHERE status = 'closed' AND id > ? ORDER BY id LIMIT 1")
-  const lastOrdinal = db.prepare('SELECT max(ordinal) AS ordinal FROM archived_members WHERE group_id = ? AND ordinal <= ?')
-  const memberOf = (row: Record<string, unknown> | undefined) => row ? JSON.parse(row.json as string) as GroupMemberState : undefined
+  const memberOf = (row: Record<string, unknown> | undefined) => {
+    if (!row) return undefined
+    const value = JSON.parse(row.json as string)
+    validateOrThrow(memberStateSchema, value, '协作组成员非法', 'swarm_doc_corrupt', 500)
+    return value as GroupMemberState
+  }
+  const decode = (json: string): CollabGroupRecord => {
+    const group = JSON.parse(json) as CollabGroupRecord
+    group.members = activeMembers.all(group.id).map((row) => JSON.parse(row.json as string))
+    return assertCollabGroupRecord(group)
+  }
   return {
-    resetGroups() { db.exec('DELETE FROM groups') },
-    stageArchive(groupId: string, count: number, members: readonly GroupMemberState[]) {
-      db.exec('BEGIN')
-      try {
-        trimArchive.run(groupId, count)
-        if ((lastOrdinal.get(groupId, count)?.ordinal ?? 0) !== count) throw new Error(`Missing archived members for swarm group ${groupId} at #${count}`)
-        for (const [i, m] of members.entries()) putArchive.run(groupId, count + i + 1, m.name, m.conversationId, JSON.stringify(m))
-        db.exec('COMMIT')
-      } catch (err) { db.exec('ROLLBACK'); throw err }
+    put(group: CollabGroupRecord, members: readonly GroupMemberState[], previousHead: number, previousCount: number) {
+      const { id, members: active, ...fields } = group
+      if (Buffer.byteLength(JSON.stringify(group)) > MAX_GROUP_META_BYTES) throw swarmError('swarm_meta_too_large', '协作组元数据超过 512 KiB', 413, { groupId: id })
+      const current = existing.get(id)
+      if ((current?.head ?? 0) !== previousHead || (current?.archived ?? 0) !== previousCount) {
+        throw swarmError('swarm_doc_corrupt', `协作组 '${id}' 黑板序号或归档计数不一致`, 500)
+      }
+      const json = JSON.stringify({ id, ...fields })
+      if (current) update.run(json, active.length, id)
+      else insert.run(id, json, active.length)
+      let ordinal = previousCount
+      for (const member of members) {
+        const archived = member.lifecycle === 'archived'
+        const payload = JSON.stringify(member)
+        const result = putMember.run(id, payload, archived ? ++ordinal : null)
+        if (!result.changes && (archived || !unchanged.get(id, member.name, payload))) {
+          throw swarmError('swarm_member_conflict', `协作组 '${id}' 成员 '${member.name}' 已归档或会话不一致`, 409)
+        }
+      }
+      if (activeCount.get(id)?.n !== active.length) throw swarmError('swarm_member_conflict', `协作组 '${id}' 活跃成员不一致`, 409)
+      return !current
     },
-    stageLoaded(groupId: string, count: number, members: readonly GroupMemberState[]) {
-      for (const [i, m] of members.entries()) putLoaded.run(groupId, count + i + 1, m.name, m.conversationId, JSON.stringify(m))
-    },
-    promoteLoaded(groupId: string) {
-      db.exec('BEGIN')
-      try {
-        trimArchive.run(groupId, 0)
-        promoteLoaded.run(groupId); clearLoaded.run(groupId)
-        db.exec('COMMIT')
-      } catch (err) { db.exec('ROLLBACK'); throw err }
-    },
-    put(group: CollabGroupRecord) {
-      putGroup.run(group.id, group.coordinatorConversationId, group.status, group.createdAt, group.updatedAt, group.archivedMemberCount ?? 0,
-        group.status === 'closed' ? JSON.stringify(group) : null)
+    *activeGroups() {
+      for (const row of getActive.iterate()) yield decode(row.json as string)
     },
     getClosed(id: string): CollabGroupRecord | undefined {
-      const json = getClosed.get(id)?.closed_json
-      return typeof json === 'string' ? JSON.parse(json) as CollabGroupRecord : undefined
+      const row = getClosed.get(id)
+      return row && decode(row.json as string)
     },
     recentClosedProjections(limit: number): CollabGroupRecord[] {
       return recentClosed.all(limit).map((row) => ({
@@ -114,6 +96,8 @@ export function createGroupCatalog(path: string) {
       return { members, next: undefined }
     },
     *archivedConversationIds(group: CollabGroupRecord) {
+      // Acknowledging errors can yield to another group between rows. Do not share that cursor.
+      const archiveIds = db.prepare('SELECT conversation_id FROM members WHERE group_id = ? AND ordinal <= ? ORDER BY ordinal')
       for (const row of archiveIds.iterate(group.id, group.archivedMemberCount ?? 0)) yield Number(row.conversation_id)
     },
     *ids(after?: CollabGroupRecord) {
@@ -121,9 +105,7 @@ export function createGroupCatalog(path: string) {
       for (const row of rows) yield row.id as string
     },
     *idsFor(id: number) { for (const row of groupIdsFor.iterate(id, id)) yield row.id as string },
-    nextRelatedId(id: number, after: string) { return nextRelated.get(after, id, id, after)?.id as string | undefined },
+    nextRelatedId(id: number, after: string) { return nextRelated.get(id, after, id, after)?.id as string | undefined },
     nextClosedId(after: string) { return closedIds.get(after)?.id as string | undefined },
-    remove(id: string) { db.prepare('DELETE FROM groups WHERE id = ?').run(id); trimArchive.run(id, 0) },
-    close() { db.close() },
   }
 }

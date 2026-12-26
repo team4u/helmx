@@ -2,13 +2,13 @@
  * End-to-end generic conversation deletion lifecycle tests across builtin plugins:
  * 1. Single-session private durable `ctx.sessionDoc` (`plan`, `steps`, `workflow/depth`) cascades atomically
  *    on conversation deletion even while those plugins are disabled.
- * 2. Multi-session `builtin:swarm` collaboration groups purge their disk directory and projections once
+ * 2. Multi-session `builtin:swarm` collaboration groups purge their SQLite rows and projections once
  *    coordinator and all member conversations are deleted (both live and after disabled-period reconcile).
  * 3. `builtin:workflow` terminal runs and `builtin:worktree` stale bindings/removed records reconcile
  *    orphans deleted while disabled without touching standalone runs or active worktrees.
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { swarmDir, withSwarmDb } from './helpers/swarm-storage.js'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -105,16 +105,20 @@ test('single-session durable sessionDoc (plan, steps, workflow/depth) cascades o
   assert.throws(() => kernel.plugins.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid))
 })
 
-test('builtin:swarm purges orphaned group directory once coordinator and all members are deleted (live and disabled-period reconcile)', async t => {
+test('builtin:swarm purges orphaned group rows once coordinator and all members are deleted (live and disabled-period reconcile)', async t => {
   const { kernel, faux, dataDir } = await openRuntime(t, createSwarmPlugin())
-  const groupDirOf = (groupId: string) => join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
+  const stored = (id: string) => withSwarmDb(swarmDir(dataDir), (db) => !!db.prepare('SELECT 1 FROM groups WHERE id = ?').get(id))
   const indexHas = (id: string) => {
     const index = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as { groups: Array<{ id: string }> }
     return index.groups.some(g => g.id === id)
   }
   const assertPurged = async (id: string) => {
-    await waitFor(() => !existsSync(groupDirOf(id)) && !indexHas(id))
-    assert.equal(existsSync(groupDirOf(id)), false)
+    await waitFor(() => !stored(id) && !indexHas(id))
+    withSwarmDb(swarmDir(dataDir), (db) => {
+      for (const table of ['members', 'posts', 'post_targets']) {
+        assert.equal(db.prepare(`SELECT 1 FROM ${table} WHERE group_id = ?`).get(id), undefined)
+      }
+    })
     assert.equal(indexHas(id), false)
   }
   const createGroup = async (name: string) => {
@@ -123,7 +127,7 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
     const { groupId } = await invoke('create_group', { title: `Group ${name}` }) as { groupId: string }
     const close = async () => {
       await invoke('close_group', { groupId, summary: `done ${name}` })
-      assert.equal(existsSync(groupDirOf(groupId)), true)
+      assert.equal(stored(groupId), true)
     }
     return { coord, groupId, invoke, close }
   }
@@ -142,7 +146,7 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
   await waitFor(() => {
     try { kernel.conversations.getConversation(workerConversationId); return false } catch { return true }
   })
-  assert.equal(existsSync(groupDirOf(a.groupId)), true)
+  assert.equal(stored(a.groupId), true)
   await kernel.conversations.deleteConversation(a.coord.id)
   await assertPurged(a.groupId)
 
@@ -151,7 +155,7 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
   await b.close()
   await kernel.plugins.disable(SWARM_PLUGIN_ID)
   await kernel.conversations.deleteConversation(b.coord.id)
-  assert.equal(existsSync(groupDirOf(b.groupId)), true, 'disabled plugin does not run live hooks')
+  assert.equal(stored(b.groupId), true, 'disabled plugin does not run live hooks')
   await kernel.plugins.enable(SWARM_PLUGIN_ID)
   await assertPurged(b.groupId)
 })

@@ -5,8 +5,8 @@
  * 3) 动态 nodeId/forkFrom/restrictToCwd、skills 白名单、有界索引懒加载与工具 presentationMeta 信封。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { readGroupMeta, swarmDir, writeGroupFixture } from './helpers/swarm-storage.js'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, test } from 'vitest'
@@ -524,12 +524,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(typeof liveAlpha.runDurationMs === 'number' && liveAlpha.runDurationMs >= 0 && (liveAlpha.turnCount ?? 0) >= 1)
       assert.ok(typeof liveBeta.runDurationMs === 'number' && (liveBeta.turnCount ?? 0) >= 1)
 
-      const metaPath = join(env.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-      type GroupMeta = { status: string; closedAt?: number; archivedMemberCount?: number; members: Array<{ name: string; lifecycle: string; runDurationMs?: number; turnCount?: number }> }
-      const readMeta = async () => JSON.parse(await readFile(metaPath, 'utf8')) as GroupMeta
+      const readMeta = () => readGroupMeta(env.dataDir, groupId)
 
       await env.archiveWorker({ groupId, name: 'alpha' }, coord.id)
-      const afterArchive = await readMeta()
+      const afterArchive = readMeta()
       assert.deepEqual([afterArchive.archivedMemberCount, afterArchive.members.map((m) => m.name)], [1, ['beta']])
       const { presentationMeta } = await dispatchAlpha()
       assert.deepEqual([presentationMeta.workerConversationId, presentationMeta.model, presentationMeta.effort], [dispAlpha.workerConversationId, 'faux/faux-1', 'low'])
@@ -537,7 +535,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.deepEqual({ lifecycle: metaAlpha.lifecycle, runDurationMs: metaAlpha.runDurationMs, turnCount: metaAlpha.turnCount }, { lifecycle: 'archived', runDurationMs: liveAlpha.runDurationMs, turnCount: liveAlpha.turnCount })
 
       await env.closeGroup({ groupId, summary: 'all timing solidified' }, coord.id)
-      const metaAfterClose = await readMeta()
+      const metaAfterClose = readMeta()
       assert.equal(metaAfterClose.status, 'closed')
       assert.equal(typeof metaAfterClose.closedAt, 'number')
       assert.deepEqual([metaAfterClose.archivedMemberCount, metaAfterClose.members], [2, []])
@@ -619,9 +617,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
           status: 'closed', headSeq: 0, members: [], coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
           createdAt: closedAt - i, updatedAt: closedAt, closedAt,
         }
-        const dir = join(env.dataDir, 'plugins', encodeURIComponent(SWARM_PLUGIN_ID), 'groups', record.id)
-        mkdirSync(dir)
-        writeFileSync(join(dir, 'meta.json'), JSON.stringify(record))
+        writeGroupFixture(swarmDir(env.dataDir), record)
       }
       await kernel.plugins.enable(SWARM_PLUGIN_ID)
       const indexedGroups = () => (kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc).groups
