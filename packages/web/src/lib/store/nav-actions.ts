@@ -414,7 +414,7 @@ export function createStoreNavActions(
       const { primaryTarget, rightFrame } = parsed
       const alias = primaryTarget.kind === 'assistant' || rightFrame?.kind === 'assistant' ? assistantTarget(store.getState()) : undefined
       store.pendingHistoryMode = null
-      if (alias?.kind === 'conversation') {
+      if (alias && alias.kind !== 'assistant') {
         store.pendingHistoryMode = 'replace'
         parsed = { ...parsed, primaryTarget: primaryTarget.kind === 'assistant' ? alias : primaryTarget,
           rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
@@ -430,7 +430,7 @@ export function createStoreNavActions(
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
         const home = defaultSpaceTarget('conversations', input)
-        if (home || store.getPrefsSlice().uiPreferences.assistantConversationId) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
+        if (home || store.getPrefsSlice().uiPreferences.assistantHomeConversationId) publicNavActions.openTarget({ kind: 'assistant' }, { history: 'replace' })
         return
       }
       store.pendingHistoryMode = 'replace'

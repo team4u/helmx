@@ -11,7 +11,7 @@ const UI_PREFERENCES_FLAGS: readonly FlagSpec[] = [
   { name: 'pin', type: 'string', repeated: true, help: 'pin a screen (`<pluginId>/<screenId>`) (repeatable)' },
   { name: 'unpin', type: 'string', repeated: true, help: 'unpin a screen (`<pluginId>/<screenId>`) (repeatable)' },
   { name: 'order', type: 'string', help: 'comma-separated pinned Activity Rail screen order (empty string clears)' },
-  { name: 'assistant', type: 'string', help: 'select the personal assistant conversation ID or none to unset' },
+  { name: 'assistant-home', type: 'string', help: 'default conversation ID for My assistant, or none to open the most recently updated personal conversation' },
   { name: 'reset', type: 'boolean', help: 'reset sidebar view preferences back to plugin defaults' },
 ]
 
@@ -22,11 +22,11 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
   const unpins = repeatedValues(ctx.flags, 'unpin')
   const orderFlag = flagValue<string>(ctx.flags, 'order')
   const reset = flagValue<boolean>(ctx.flags, 'reset') === true
-  const assistant = flagValue<string>(ctx.flags, 'assistant')
-  if (assistant !== undefined && assistant !== 'none' && !/^[1-9]\d*$/.test(assistant)) throw new CliError('--assistant requires a positive conversation ID or none', 'invalid_flag_value')
+  const assistant = flagValue<string>(ctx.flags, 'assistant-home')
+  if (assistant !== undefined && assistant !== 'none' && !/^[1-9]\d*$/.test(assistant)) throw new CliError('--assistant-home requires a positive conversation ID or none', 'invalid_flag_value')
   const hasPatch = assistant !== undefined || pins.length > 0 || unpins.length > 0 || orderFlag !== undefined
-  if (hasInput && (hasPatch || reset)) throw new CliError('--input cannot be combined with --assistant, --pin, --unpin, --order, or --reset', 'invalid_flag_value')
-  if (reset && hasPatch) throw new CliError('--reset cannot be combined with --assistant, --pin, --unpin, or --order', 'invalid_flag_value')
+  if (hasInput && (hasPatch || reset)) throw new CliError('--input cannot be combined with --assistant-home, --pin, --unpin, --order, or --reset', 'invalid_flag_value')
+  if (reset && hasPatch) throw new CliError('--reset cannot be combined with --assistant-home, --pin, --unpin, or --order', 'invalid_flag_value')
   const hub = await ctx.hub()
   if (!hasInput && !hasPatch && !reset) return printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_get'))
   let next: CoreRpcInput<'preferences.ui_update'>
@@ -35,8 +35,8 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
     const expected = await requestCoreRoute(hub, 'preferences.ui_get')
     const current = { ...expected }
     const views = reset ? createDefaultUiPreferences().sidebarViews : current.sidebarViews
-    if (assistant === 'none') delete current.assistantConversationId
-    else if (assistant !== undefined) current.assistantConversationId = Number(assistant)
+    if (assistant === 'none') delete current.assistantHomeConversationId
+    else if (assistant !== undefined) current.assistantHomeConversationId = Number(assistant)
     const pinnedOverrides = { ...views.pinnedOverrides }
     let pinnedOrder = [...views.pinnedOrder]
     for (const key of pins) { pinnedOverrides[key] = true; if (!pinnedOrder.includes(key)) pinnedOrder.push(key) }

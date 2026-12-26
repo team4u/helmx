@@ -40,7 +40,7 @@ export interface ConversationPaneActionsProps {
   menuGroups?: readonly (readonly ConversationMenuItem[])[]
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
-  onChangeAssistant?: () => void
+  onAssistantHistory?: () => void
   onNewThread: () => void; onOpenWorkbench?: () => void; onRestoreRightStage?: () => void
   onRequestReset: () => void; onRequestDelete: () => void
 }
@@ -48,7 +48,7 @@ export interface ConversationPaneActionsProps {
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, showOutline = true, timelineHasItems, workbench, menuGroups, moreOpen, onMoreOpenChange,
-  onChangeAssistant, runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
+  onAssistantHistory, runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -110,8 +110,8 @@ export function ConversationPaneActions({
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onNewThread() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="plus" size={13} />{t('conv.pane.newTopicCmd')}</span>
               </DropdownMenuItem>
-              {onChangeAssistant && <DropdownMenuItem icon="orbit" onSelect={() => { prepareDialog(); onChangeAssistant() }}>
-                {t('shell.assistant.change')}
+              {onAssistantHistory && <DropdownMenuItem icon="orbit" onSelect={() => { prepareDialog(); onAssistantHistory() }}>
+                {t('shell.assistant.history')}
               </DropdownMenuItem>}
               {!isSplit && <CompareConversationItem conversationId={conversation.id} onSelect={prepareDialog} />}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>

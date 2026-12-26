@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
 import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
 import { UiStateStore } from '@helmx/ui'
@@ -635,6 +635,6 @@ describe('agent-standby-commands', () => {
     await actKey(input, 'Enter'); await settle()
     assert.ok(readComposerText(input) === '/plan 帮我设计方案 ' && /@coder · 编码专员/.test(q('.composer-file-ref-chip')?.textContent ?? '') && state.createCalls.length === 0)
     await actKey(input, 'Enter'); await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', references: [coderRef] })
+    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, references: [coderRef] })
   })
 })

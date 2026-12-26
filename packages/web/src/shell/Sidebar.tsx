@@ -30,7 +30,10 @@ import {
   useWindowHeader,
   type OverlayLayer,
 } from '@helmx/ui'
-import { assistantConversationId } from '../assistant/personal.js'
+import { DEFAULT_PROFILE_ID } from '@helmx/protocol/browser'
+import { AssistantHistoryButton } from '../assistant/AssistantPicker.js'
+import { startNewTopic } from './contextual-new-topic.js'
+import { assistantHomeConversationId } from '../assistant/personal.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -446,9 +449,10 @@ export function Sidebar({
   const isQuickEntrySpace = !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
-  const assistantId = useHelmxSelector(assistantConversationId)
+  const assistantId = useHelmxSelector(assistantHomeConversationId)
   const assistant = useConversationSummary(assistantId)
-  const assistantActive = primaryTarget.kind === 'assistant' || primaryTarget.kind === 'conversation' && primaryTarget.conversationId === assistantId
+  const assistantActive = primaryTarget.kind === 'assistant' || (primaryTarget.kind === 'conversation' && primaryTarget.conversationId === assistantId)
+    || (!assistantId && primaryTarget.kind === 'agent' && !primaryTarget.draftScope && primaryTarget.profileId === DEFAULT_PROFILE_ID)
   const trees = useAttentionTrees()
   const assistantTree = useMemo(() => assistantId === undefined ? undefined : trees.find(tree => tree.root.id === assistantId), [trees, assistantId])
   const sidebarSlotCtx = useScreenSidebarSlot()
@@ -622,6 +626,9 @@ export function Sidebar({
               aggregate={assistantTree && { activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting) }}
               background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
           </Button>
+          <IconButton size="sm" icon="plus" label={t('shell.assistant.new')}
+            onClick={() => void startNewTopic(externalStore, { scope: null, profileId: DEFAULT_PROFILE_ID, panel: 'primary', onNavigate: handleNavigate })} />
+          <AssistantHistoryButton onNavigate={handleNavigate} />
           <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
             onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
           {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}

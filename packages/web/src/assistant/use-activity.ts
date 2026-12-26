@@ -18,7 +18,7 @@ function rememberRuns(previous: string[], keys: string[]) {
 }
 
 export function useActivity(activity: ConversationActivity) {
-  const { global, directoryIssue, trees, directories, pending, background, tracking, work, viewed } = activity
+  const { global, directoryIssue, trees, directories, pending, background, tracking, work, unavailable, viewed } = activity
   // Keep the actual reading target for receipts. Only the changes list spans all trees.
   const conversationId = activity.scope?.id
   const scope = global ? undefined : activity.scope
@@ -32,8 +32,8 @@ export function useActivity(activity: ConversationActivity) {
     const active = items.flatMap(item => item.source.id === conversationId && item.progressKey ? [item.progressKey] : []).slice(0, MAX_SEEN_RUNS)
     if (active.some(key => !seen.has(key))) setKeys(prev => rememberRuns(prev, active))
   }, [items, conversationId, viewed, seen, setKeys])
-  const count = items.reduce((n, item) => item.seen ? n : n + 1, 0)
-  return { items, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
+  const count = items.reduce((n, item) => item.seen ? n : n + 1, unavailable.length)
+  return { items, unavailable, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>

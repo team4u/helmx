@@ -5,7 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
-  CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
+  DEFAULT_PROFILE_ID, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   isPlainObject,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
@@ -499,7 +499,7 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
 
 export function standbyDraftKey(c: StandbyCoordinate): string {
   // A scoped target owns a single editor even when moved between panels.
-  const normalized: StandbyCoordinate = { panel: c.draftScope || c.purpose === PERSONAL_DRAFT_PURPOSE ? 'primary' : c.panel, profileId: c.profileId }
+  const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
   if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
   if (c.purpose !== undefined) normalized.purpose = c.purpose
   if (c.nodeId) normalized.nodeId = c.nodeId
@@ -868,8 +868,6 @@ export function buildStandbyCreateInit(
   return { profileId, ...envInit, ...(draft.model ? { model: draft.model } : {}) }
 }
 
-export const PERSONAL_DRAFT_PURPOSE = 'personal'
-
 export interface StandbySendDeps {
   action?: ConversationDraftAction
   assertIndependent: (conversationId: number) => Promise<void>
@@ -901,7 +899,7 @@ export async function executeStandbySend(
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
-  const independent = !scope && coordinate.purpose === PERSONAL_DRAFT_PURPOSE
+  const independent = !scope && !coordinate.purpose && profileId === DEFAULT_PROFILE_ID
   const key = standbyDraftKey(coordinate)
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()

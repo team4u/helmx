@@ -19,7 +19,6 @@ import {
 } from './helpers/standby-app-harness.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { AssistantStandby } = await import('../src/assistant/AssistantStandby.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
@@ -73,15 +72,14 @@ function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: strin
 
 test('personal retry checks server membership before reupload, retains the draft and submits with an independent guard after detach', async () => {
   installStandbyFetch()
-  const linked: Array<number | undefined> = []
   const store = makeTestStore({
-    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'assistant' },
+    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'agent', profileId: 'assistant' },
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
-    modelDefaults: { defaultModel: 'test/model' }, actionOverrides: { setAssistantConversation: id => { linked.push(id) } },
+    modelDefaults: { defaultModel: 'test/model' },
   })
-  mounted = await mountDomRoot(<HostStoreProviders value={store}><AssistantStandby /></HostStoreProviders>)
+  mounted = await mountDomRoot(<HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" /></HostStoreProviders>)
   const editor = await waitForComposerEditor(mounted.host)
-  const personal = standbyDraftKey({ panel: 'primary', profileId: 'assistant', purpose: 'personal' })
+  const personal = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
   const file = new File(['private'], 'private.txt', { type: 'text/plain' })
   await actType(editor, 'private draft')
   act(() => updateStandbyDraft(personal, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }))
@@ -99,13 +97,12 @@ test('personal retry checks server membership before reupload, retains the draft
   await waitForCondition(() => !!q('.agent-standby-error')?.textContent?.includes('belongs to a group'))
   assert.equal(state.uploadCalls.length, 1)
   assert.deepEqual(state.submitCalls, [])
-  assert.deepEqual(linked, [])
   assert.equal(getStandbyDraft(personal).text, 'private draft')
   assert.ok(getStandbyDraft(personal).localFiles[0]?.file === file)
   setMembership(false)
   await actClick(q('.agent-standby-error button'))
-  await waitForCondition(() => linked.length === 1)
-  assert.deepEqual(linked, [9])
+  await waitForCondition(() => state.submitCalls.length === 1)
+  assert.equal(store.getPrefsSlice().uiPreferences.assistantHomeConversationId, undefined)
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
   assert.equal(store.pendingHistoryMode, 'replace')
   assert.equal(state.createCalls.length, 1)
@@ -117,13 +114,12 @@ test('personal retry checks server membership before reupload, retains the draft
 
 test('assistant standby uses the full editor, keeps a private draft across panels and replaces only the split on first send', async () => {
   installStandbyFetch()
-  const linked: number[] = []
-  const store = makeTestStore({ profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'assistant' },
+  const store = makeTestStore({ profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'agent', profileId: 'assistant' },
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
-    modelDefaults: { defaultModel: 'test/model' }, actionOverrides: { setAssistantConversation: id => { if (id) linked.push(id) } } })
-  const regular = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    modelDefaults: { defaultModel: 'test/model' } })
+  const regular = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
   updateStandbyDraft(regular, { text: 'another topic' })
-  const view = (split: boolean) => <HostStoreProviders value={store}><AssistantStandby key={String(split)} isSplit={split} /></HostStoreProviders>
+  const view = (split: boolean) => <HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" key={String(split)} isSplit={split} /></HostStoreProviders>
   mounted = await mountDomRoot(view(false))
   assert.ok(mounted.host.querySelector('.agent-standby-pane .agent-standby-hero'))
   assert.ok(mounted.host.querySelector('.agent-standby-profile-trigger'))
@@ -134,13 +130,13 @@ test('assistant standby uses the full editor, keeps a private draft across panel
   assert.equal(state.createCalls.length, 0)
   act(() => {
     store.actions.openTarget('conversation:1')
-    store.actions.moveWorkspaceTabToRightStage('assistant')
+    store.actions.moveWorkspaceTabToRightStage('agent:assistant')
   })
   await mounted.rerender(view(true))
   assert.equal((await waitForComposerEditor(mounted.host)).value, 'my first task')
   await actClick(q('.btn-send'))
-  await waitForCondition(() => linked.length === 1)
-  assert.deepEqual(linked, [9])
+  await waitForCondition(() => state.submitCalls.length === 1)
+  assert.equal(store.getPrefsSlice().uiPreferences.assistantHomeConversationId, undefined)
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 9 }])
   assert.equal(getStandbyDraft(regular).text, 'another topic')

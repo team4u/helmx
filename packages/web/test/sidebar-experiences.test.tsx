@@ -127,11 +127,11 @@ test('独立会话与项目列表互斥，下钻不导航，项目名、项目�
   assert.ok(!container.querySelector('.sidebar-scope-tabs, .sidebar-directory-heading'))
 })
 
-test('主会话固定，最近仅列八条，搜索、当前会话和项目总览可到达范围内其余会话', async () => {
+test('置顶独立分组，最近仅列八条，搜索、当前会话和项目总览可到达范围内其余会话', async () => {
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' }, pluginDocs: { 'demo:teams/roster': {
-    ...directory, groups: [{ ...directory.groups[0], mainConversationId: 1 }], byConversation: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 'a'])),
+    ...directory, groups: [directory.groups[0]], byConversation: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 'a'])),
   } }, conversations: [
     conv({ id: 1, title: 'Design', pinned: true }), conv({ id: 13, title: 'Approval', parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
     ...Array.from({ length: 11 }, (_, i) => conv({ id: i + 2, title: `Build ${i + 2}` })), conv({ id: 20, title: 'Outside' }),
@@ -140,9 +140,9 @@ test('主会话固定，最近仅列八条，搜索、当前会话和项目总�
   await enter(container, 'a')
   const ids = [1, 2, 12, 11, 10, 9, 8, 7, 6, 5]
   assert.deepEqual(rootIds(container), ids)
-  const main = findRowByTitle(container, 'Design')
-  assert.ok(main.textContent?.includes('Main') && main.querySelector('.sidebar-pin-indicator'))
-  await actClick(main.querySelector('.nav-open'))
+  const pinned = findRowByTitle(container, 'Design')
+  assert.ok(pinned.querySelector('.sidebar-pin-indicator'))
+  await actClick(pinned.querySelector('.nav-open'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
   await actClick(container.querySelector('.sidebar-filter-toggle'))
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
@@ -174,15 +174,15 @@ test('主会话固定，最近仅列八条，搜索、当前会话和项目总�
   assert.deepEqual(rootIds(container), ids)
 })
 
-test('按根树统计两侧提醒，右侧对照不改变新话题范围，主会话必须是本项目可见根会话', async () => {
+test('按根树统计两侧提醒，右侧对照不改变新话题范围', async () => {
   const fixture = groupDirectoryFixture()
   const doc = fixture.pluginDocs['demo:teams/roster']
-  const directory = (mainConversationId: number) => ({
-    ...doc, groups: [{ ...doc.groups[0], mainConversationId }, doc.groups[1]],
+  const directory = {
+    ...doc,
     byConversation: { ...doc.byConversation, 3: 'a', 5: 'a', 11: 'a', 12: 'a' },
-  })
+  }
   const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES,
-    pluginDocs: { 'demo:teams/roster': directory(1) },
+    pluginDocs: { 'demo:teams/roster': directory },
     primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 2 }, focusedPanel: 'split',
     conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }),
       conv({ id: 12, parentConversationId: 1, pendingAskCount: 2 }), conv({ id: 2 }), conv({ id: 6, status: 'working' }),
@@ -201,11 +201,7 @@ test('按根树统计两侧提醒，右侧对照不改变新话题范围，主�
   assert.ok(groupRow(container, 'a'))
   await actClick(findRowByTitle(container, '会话 3').querySelector('.nav-open'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
-  for (const invalid of [2, 4, 11, 99]) {
-    await act(async () => { store.updateLive(state => ({ ...state, pluginDocs: { 'demo:teams/roster': directory(invalid) } })) })
-    assert.ok(!container.querySelector('.sidebar-overview-item')?.parentElement?.textContent?.includes('Main'))
-    assert.deepEqual(rootIds(container).sort(), [1, 3, 5])
-  }
+  assert.deepEqual(rootIds(container).sort(), [1, 3, 5])
   await actClick(tab(container, 0))
   await actClick(container.querySelector('.sidebar-new-topic-btn'))
   const target = store.getPrimaryTarget()
@@ -288,7 +284,7 @@ test('切换主标签与成员归属时跟随首页、待命与子会话，右�
   assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
 })
 
-test('侧栏保留并定位最近八条之外的主会话', async () => {
+test('侧栏保留并定位最近八条之外的当前会话', async () => {
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: Array.from({ length: 12 }, (_, index) => conv({ id: index + 1, updatedAt: index + 1 })),
   })

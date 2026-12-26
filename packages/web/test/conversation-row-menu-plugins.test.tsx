@@ -18,7 +18,7 @@ import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 const projects = 'builtin:projects'
-const directory = { revision: 1, groups: [{ id: 'a', label: 'Alpha', mainConversationId: 1 }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a' } }
+const directory = { revision: 1, groups: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a' } }
 const contributions = [
   [projects, 'composer.tsx', 'ProjectHeader'], [collaboration, 'tracking.tsx', 'TrackingHeader'], ['test:titles', 'title.tsx', 'Title'],
 ] as const
@@ -84,7 +84,7 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in workbench' }))
     await actPointerDown(more(2))
     assert.deepEqual([...h.listeners.values()], [2])
-    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Work history', 'Set as main conversation']) assert.ok(item(label), label)
+    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Work history', 'Remove from project']) assert.ok(item(label), label)
     assert.ok(item('Loading follow-up…')?.hasAttribute('data-disabled'))
     for (const [value, label] of trackingTransitions) {
       await h.update(value)
@@ -95,7 +95,7 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     }
     assert.deepEqual(h.calls, ['open', 'resolved', 'open', null].map(tracking => [collaboration, 'track', { conversationId: 2, tracking }, 2]))
     await h.disable(projects)
-    assert.ok(!item('Set as main conversation') && item('Work history'))
+    assert.ok(!item('Remove from project') && item('Work history'))
     await h.disable(collaboration)
     assert.ok(!item('Work history') && item('Archive conversation'))
     assert.equal(h.titleRenders(), 0)
@@ -139,14 +139,14 @@ test('a pending row write stays locked across reopening and releases its compone
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     await actPointerDown(more(1))
     assert.ok(!host.querySelector('.project-title-prefix, .project-overview-trigger'))
-    await choose('Unset main conversation')
+    await choose('Remove from project')
     assert.equal(h.listeners.size, 0)
     await rightClick(row(1))
-    assert.ok(item('Unset main conversation')?.hasAttribute('data-disabled'))
+    assert.ok(item('Remove from project')?.hasAttribute('data-disabled'))
     await act(async () => gate.resolve())
     await choose('Remove from project')
     assert.deepEqual(h.calls, [
-      [projects, 'set_main', { projectId: 'a', conversationId: null, expectedMainConversationId: 1 }, 1],
+      [projects, 'detach', { projectId: 'a', conversationId: 1 }, 1],
       [projects, 'detach', { projectId: 'a', conversationId: 1 }, 1],
     ])
     assert.ok(!host.querySelector('[data-plugin-id]'))
@@ -242,7 +242,7 @@ test('a failed header module offers diagnostics alongside working actions and re
     assert.match(h.store.getNotices().at(-1)?.body ?? '', /ProjectHeader/)
     seedPluginClientModule(projects, 'composer.tsx', projectClient)
     await rightClick(row(2))
-    await choose('Set as main conversation')
-    assert.deepEqual(h.calls, [[projects, 'set_main', { projectId: 'a', conversationId: 2, expectedMainConversationId: 1 }, 2]])
+    await choose('Remove from project')
+    assert.deepEqual(h.calls, [[projects, 'detach', { projectId: 'a', conversationId: 2 }, 2]])
   }, { tooltip: true })
 })

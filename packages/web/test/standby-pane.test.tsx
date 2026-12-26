@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e, useState } from 'react'
-import type { Profile } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type Profile } from '@helmx/protocol'
 import {
   actClick, actKey, actType, flushMacrotask, mockMatchMedia, mountDomRoot,
   resetHappyDom, stubScrollIntoView, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
@@ -451,6 +451,7 @@ describe('standby-pane UX', () => {
     await actClick(q<HTMLButtonElement>('.composer-file-ref-chip button:not(.composer-file-ref-preview)', root.host)!)
     assert.ok(qa('.composer-file-ref-chip', root.host).length === 0 && sendBtn.disabled)
 
+    const restore = stubFetch(async () => jsonOk(makeConversation(99)))
     const [origCreate, origSubmit] = [conversationsApi.create, conversationsApi.submitInput]
     const submitted: Array<{ text: string; references?: unknown[] }> = []
     conversationsApi.create = (async () => makeConversation(99, { title: 'Notes', cwd: '/repo', model: '', thinkingLevel: '', completionSeq: 0, createdAt: 0, updatedAt: 0 })) as unknown as typeof conversationsApi.create
@@ -459,9 +460,9 @@ describe('standby-pane UX', () => {
       await act(async () => { updateStandbyDraft(splitKey, { references: [overviewRef] }) })
       await actClick(sendBtn)
       await waitForCondition(() => openCalls.length === 1)
-      assert.deepEqual(submitted[0], { text: '', references: [overviewRef] })
+      assert.deepEqual(submitted[0], { text: '', references: [overviewRef], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
       assert.deepEqual(openCalls[0], { target: { kind: 'conversation', conversationId: 99 }, opts: { history: 'replace', tabMode: 'pinned', split: true, replaceTarget: { kind: 'agent', profileId: 'assistant' } } })
-    } finally { conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
+    } finally { restore(); conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
     cleanup()
 
     // @ completion reference capsule

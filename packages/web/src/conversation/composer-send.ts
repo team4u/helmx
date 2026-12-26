@@ -177,7 +177,7 @@ function createEditor(
     patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
       const current = read()
       const draft = mode === 'replace' ? { ...EMPTY_DRAFT, ...change } : patchComposerContent(current.draft, change)
-      // A linked assistant can become an ordinary tab while this draft is still open.
+      // A personal conversation may join a project while this draft is still open.
       if (!hasDraft(draft) && !uploadsInFlight(current)) {
         draft.groups = undefined
         draft.independent = undefined

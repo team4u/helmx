@@ -11,7 +11,6 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from 'react'
 import {
-  Badge,
   Button,
   createNavigableItemHandlers,
   EmptyState,
@@ -39,8 +38,7 @@ import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
-import { assistantConversationId } from '../assistant/personal.js'
-import { useAuthConnection, useHelmxSelector, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
@@ -58,7 +56,6 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
-import { SidebarGroupMainSetup } from './SidebarGroupMainSetup.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
@@ -335,12 +332,11 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
 })
 
 const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
-  card, main, tracking, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
+  card, tracking, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
   expanded, ctx, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
-  main: boolean
   tracking?: 'open' | 'resolved'
   visibleDescendants: ReadonlyArray<OverviewDescendant>
   descendantNavigation?: Parameters<typeof getConversationPresence>[0]
@@ -357,7 +353,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   renamePending: boolean
   locatedConversationId: number | null
 }): ReactNode {
-  const { t, locale } = useWebLocale()
+  const { t } = useWebLocale()
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, visibleDescendants)
 
@@ -579,7 +575,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             titleSlot={titleSlot}
             title={titleText}
             titleLeading={<>
-              {main && <Badge tone="accent" className="shrink-0"><HelmxIcon name="star" size={11} aria-hidden="true" />{locale === 'zh-CN' ? '主会话' : 'Main'}</Badge>}
               {tracking && <span className="sidebar-tracking" title={t(tracking === 'open' ? 'shell.sidebar.following' : 'shell.sidebar.resolved')}>
                 <HelmxIcon name={tracking === 'open' ? 'bookmark-plus' : 'check-circle'} size={12} />
               </span>}
@@ -722,12 +717,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const focusedTarget = activeTargetForPanel(primary, store.rightTarget, store.focusedPanel, store.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
-  const assistantId = useHelmxSelector(assistantConversationId)
-  const includeRoot = useMemo(() => {
-    const includes = conversationRootFilter(scope, directories)
-    if (!assistantId) return includes
-    return (root: ConversationSummary) => root.id !== assistantId && (!includes || includes(root))
-  }, [scope, directories, assistantId])
+  const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot, attention }),
     [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot, attention],
@@ -739,11 +729,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ ...store, sidebarItems: store.groupedUi.sidebarItems }, lastCreatedProfileId),
     [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale, lastCreatedProfileId])
   const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', scopeKey, tier: 'local' })
-  const mainConversationId = scope?.group.mainConversationId
   const workingSet = useMemo(() => buildSidebarGroupedWorkingSet({
-    mainConversationId, tracking, directories, cards: allCards, query: search, t,
+    tracking, directories, cards: allCards, query: search, t,
     retainedIds: renamingId === null ? activeConversationIds : new Set([...activeConversationIds, renamingId]),
-  }), [mainConversationId, tracking, directories, allCards, search, t, activeConversationIds, renamingId])
+  }), [tracking, directories, allCards, search, t, activeConversationIds, renamingId])
   const cardGroups = workingSet.groups
   const { entries, visibleByRoot, renderedRoots, workingIds } = useMemo(() => {
     const entries: ConversationRow[] = []
@@ -751,7 +740,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const renderedRoots: ConversationSummary[] = []
     const workingIds: number[] = []
     for (const group of cardGroups) {
-      if (group.kind !== 'main') entries.push({ key: group.key, group })
+      entries.push({ key: group.key, group })
       if (activeCollapsedKeys.has(group.key)) continue
       for (const card of group.cards) {
         const id = card.root.id
@@ -879,16 +868,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
-    ? primary.profileId : primaryId && (primaryId === assistantId || allCards.some(c => c.memberIds.includes(primaryId))) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
+    ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined
   const lastPrimary = useRef(followPrimary ? undefined : primaryId)
   useEffect(() => {
-    if (primaryId !== undefined && primaryId !== assistantId && lastPrimary.current !== primaryId) {
+    if (primaryId !== undefined && lastPrimary.current !== primaryId) {
       const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${primaryId}"]`)
       if (row) row.scrollIntoView?.({ block: 'nearest' })
       else listWindow.apiRef.current?.scrollToIndex(entries.findIndex(entry => entry.key === primaryId))
     }
     lastPrimary.current = primaryId
-  }, [primaryId, assistantId, entries, listWindow.apiRef])
+  }, [primaryId, entries, listWindow.apiRef])
 
   const handleLocateActive = () => {
     const res = resolveLocateConversationTarget({
@@ -947,7 +936,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
       <SidebarWorkingSetTreeItem
         key={card.root.id}
         card={card}
-        main={card.root.id === mainConversationId}
         tracking={tracking.get(card.root.id)}
         visibleDescendants={visibleDescendants}
         descendantNavigation={!listWindow.enabled && visibleDescendants.length > 0 ? store : undefined}
@@ -1032,7 +1020,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
                   onClick={() => { if (filterOpen) { setSearch(''); setSearchOpen(false) } else setSearchOpen(true) }}
                 />
               </Tooltip>
-              {focusedConversationId !== null && focusedConversationId !== assistantId && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
+              {focusedConversationId !== null && (!directories.length || allCards.some(c => c.memberIds.includes(focusedConversationId))) && (
                 <IconButton className="sidebar-header-icon-btn" data-sidebar-action="locate" size="sm" icon="arrow-down-to-line"
                   label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
               )}
@@ -1081,18 +1069,13 @@ export function SidebarConversationList({ store, background, viewedConversationI
           rowActionSelector={SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR}
           onKeyDown={event => { listWindow.onKeyDown(event); handleSidebarNavKeys(event) }}
         >
-          {scope && !scope.group.archived && !mainConversationId && !workingSet.searchActive && (
-            <SidebarGroupMainSetup scope={scope} onNavigate={onNavigate} />
-          )}
           {listWindow.enabled ? (
             <VirtualRows count={entries.length} threshold={0} scrollRef={rovingContainerRef} apiRef={listWindow.apiRef}
               getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${normalizedQuery}`}
               gap={2} estimateSize={estimateRow} renderRow={renderEntry} />
-          ) : cardGroups.map(group => group.kind === 'main'
-            ? group.cards.map(renderCard)
-            : renderSection(group, <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
-                {!activeCollapsedKeys.has(group.key) && group.cards.map(renderCard)}
-              </WorkingSetList>))}
+          ) : cardGroups.map(group => renderSection(group, <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
+            {!activeCollapsedKeys.has(group.key) && group.cards.map(renderCard)}
+          </WorkingSetList>))}
           {!cardGroups.length && (workingSet.searchActive
             ? <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
             : !workingSet.totalRootCount && <EmptyState compact className="sidebar-overview-empty" title={t('shell.sidebar.overviewEmpty')} />)}

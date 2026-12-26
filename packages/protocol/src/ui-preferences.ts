@@ -13,7 +13,8 @@ export interface SidebarViewsPreference {
 }
 
 export interface UiPreferences {
-  assistantConversationId?: number
+  /** Navigation only. Omit to open the most recently updated personal conversation. */
+  assistantHomeConversationId?: number
   sidebarViews: SidebarViewsPreference
 }
 
@@ -34,7 +35,7 @@ export const createDefaultUiPreferences = (): UiPreferences => ({ sidebarViews: 
 
 export function cloneUiPreferences(prefs: UiPreferences): UiPreferences {
   return {
-    ...(prefs.assistantConversationId !== undefined && { assistantConversationId: prefs.assistantConversationId }),
+    ...(prefs.assistantHomeConversationId !== undefined && { assistantHomeConversationId: prefs.assistantHomeConversationId }),
     sidebarViews: {
       pinnedOverrides: { ...prefs.sidebarViews.pinnedOverrides },
       pinnedOrder: [...prefs.sidebarViews.pinnedOrder],
@@ -47,9 +48,9 @@ export function parseUiPreferencesStrict(raw: unknown): UiPreferences {
     throw new HelmxError('validation_error', msg, 400)
   }
   if (!isPlainObject(raw)) fail('uiPreferences must be a plain object')
-  for (const key of Object.keys(raw)) if (key !== 'sidebarViews' && key !== 'assistantConversationId') fail(`unknown uiPreferences field "${key}"`)
-  const id = raw['assistantConversationId']
-  if (id !== undefined && (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)) fail('assistantConversationId must be a positive integer')
+  for (const key of Object.keys(raw)) if (key !== 'sidebarViews' && key !== 'assistantHomeConversationId') fail(`unknown uiPreferences field "${key}"`)
+  const id = raw['assistantHomeConversationId']
+  if (id !== undefined && (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)) fail('assistantHomeConversationId must be a positive integer')
   const sidebarRaw = raw['sidebarViews']
   if (!isPlainObject(sidebarRaw)) fail('uiPreferences.sidebarViews must be a plain object')
   for (const key of Object.keys(sidebarRaw)) {
@@ -80,7 +81,7 @@ export function parseUiPreferencesStrict(raw: unknown): UiPreferences {
     seenOrder.add(entry)
     pinnedOrder.push(entry)
   }
-  return { ...(id !== undefined && { assistantConversationId: id }), sidebarViews: { pinnedOverrides, pinnedOrder } }
+  return { ...(id !== undefined && { assistantHomeConversationId: id }), sidebarViews: { pinnedOverrides, pinnedOrder } }
 }
 
 export function parseUiPreferencesUpdate(input: unknown) {
@@ -94,7 +95,7 @@ export function parseUiPreferencesOrNull(raw: unknown): UiPreferences | null {
 }
 
 export function areUiPreferencesEqual(a: UiPreferences, b: UiPreferences): boolean {
-  if (a.assistantConversationId !== b.assistantConversationId) return false
+  if (a.assistantHomeConversationId !== b.assistantHomeConversationId) return false
   const [ao, bo] = [a.sidebarViews.pinnedOverrides, b.sidebarViews.pinnedOverrides]
   const aKeys = Object.keys(ao)
   if (aKeys.length !== Object.keys(bo).length) return false

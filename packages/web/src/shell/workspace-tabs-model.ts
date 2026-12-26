@@ -836,7 +836,7 @@ function previewFamilyOfTabKey(key: string, catalog: WorkspaceTabsCatalog): stri
 export function reconcileWorkspaceTabKeys(
   state: WorkspaceTabsControllerState,
   screens: ScreenEntries,
-  assistant?: Extract<ResolvedTarget, { kind: 'conversation' }>,
+  assistant?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' }>,
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
   const rekeyed = new Map<string, string>()
   if ((!screens.length && !assistant) || !state.strip.tabs.length) return { state, rekeyed }
@@ -856,8 +856,8 @@ export function reconcileWorkspaceTabKeys(
   const mru = normalizeTabMru(state.strip.mru.map(remap), keys)
   const remappedActive = remap(state.strip.activeKey)
   const targetByKey = remapRecordKeys(state.targetByKey, rekeyed)
-  const linked = rekeyed.get('assistant')
-  if (linked && assistant && targetByKey[linked]?.kind !== 'conversation') targetByKey[linked] = assistant
+  const destination = rekeyed.get('assistant')
+  if (destination && assistant) targetByKey[destination] = assistant
   const activeKey = keys.has(remappedActive) ? remappedActive : (mru[0] ?? nextTabs[0]?.key ?? '')
   return {
     state: {

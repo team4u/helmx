@@ -16,7 +16,7 @@ const { App } = await import('../src/App.js')
 const e = React.createElement
 const encoder = new TextEncoder()
 
-const CONV_ROOT = makeConversation(1, { title: '根会话', cwd: '/root/code/helm', model: 'test/model', thinkingLevel: '', completionSeq: 1, createdAt: 1, updatedAt: 1 })
+const CONV_ROOT = makeConversation(1, { profileId: 'coder', title: '根会话', cwd: '/root/code/helm', model: 'test/model', thinkingLevel: '', completionSeq: 1, createdAt: 1, updatedAt: 1 })
 const snapshotOf = (conversations: Array<typeof CONV_ROOT>) => makeSnapshot({ bootId: 'test-boot', seq: 1, conversations })
 
 function stubHomeFetch(opts: {
@@ -76,7 +76,7 @@ function resetEmptyHash(): void {
 
 test.each([
   ['存在可见根会话', [CONV_ROOT]],
-  ['无会话时落到首个可用角色', []],
+  ['无会话时使用助手角色', []],
 ])('空 Hash 首页落地（%s）：replace 落到对话空间个人助手且不新增历史项', async (_label, convs) => {
   const restore = stubHomeFetch({ snapshotPayload: snapshotOf(convs) })
   try {
@@ -84,15 +84,15 @@ test.each([
     const histBoot = window.history.length
     await withProbeApp(async (app) => {
       await app.waitFor(allReady)
-      await app.waitFor((o) => o.primaryTarget.kind === 'assistant')
-      assert.ok(window.location.hash === '#/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
+      await app.waitFor((o) => o.primaryTarget.kind === 'agent')
+      assert.ok(window.location.hash === '#/a/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
     })
   } finally { restore() }
 })
 
-test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('已关联助手从 %s 恢复真实会话和分屏，不增加历史', async (hash) => {
-  const snapshot = snapshotOf([CONV_ROOT])
-  onTestFinished(stubHomeFetch({ snapshotPayload: { ...snapshot, uiPreferences: { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, assistantConversationId: 1 } } }))
+test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('设置默认助手后从 %s 恢复真实会话和分屏，不增加历史', async (hash) => {
+  const snapshot = snapshotOf([makeConversation(1), makeConversation(2, { updatedAt: 99 })])
+  onTestFinished(stubHomeFetch({ snapshotPayload: { ...snapshot, uiPreferences: { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, assistantHomeConversationId: 1 } } }))
   resetEmptyHash()
   window.history.replaceState(null, '', hash)
   const history = window.history.length
@@ -102,6 +102,19 @@ test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=
     await app.waitFor(() => window.location.hash === expected)
     assert.equal(window.history.length, history)
     assert.equal(app.probe().primaryTarget.kind, hash.startsWith('#/overview') ? 'overview' : 'conversation')
+  })
+})
+
+test.each(['#/assistant?right=overview', '#/overview?right=assistant'])('无有效个人历史时 %s 归一为标准助手待命页', async hash => {
+  onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]), profilesResponse: async () => [{ id: 'coder' }, { id: 'assistant' }] }))
+  resetEmptyHash()
+  window.history.replaceState(null, '', hash)
+  const history = window.history.length
+  await withProbeApp(async app => {
+    const expected = hash.replace('assistant', hash.startsWith('#/overview') ? 'a%2Fassistant' : 'a/assistant')
+    await app.waitFor(allReady)
+    assert.equal(window.location.hash, expected)
+    assert.equal(window.history.length, history)
   })
 })
 
@@ -163,10 +176,10 @@ test('取消落地：就绪前已有导航优先；慢资产阻塞 assetsLoaded 
   delayAssets('models')
   const histBoot = window.history.length
   await withProbeApp(async (app) => {
-    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'assistant')
+    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'agent')
     await settle(25)
     const cur = app.probe()
-    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'assistant' && window.location.hash === '#/assistant' && cur.historyLength === histBoot)
+    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'agent' && window.location.hash === '#/a/assistant' && cur.historyLength === histBoot)
   })
 })
 
@@ -181,7 +194,7 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
       assert.equal(sawProfileCenter, false)
       await act(async () => { profGate.resolve() })
       await waitForCondition(() => host.querySelector('.agent-standby-pane') !== null, 10_000, 15)
-      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/assistant')
+      assert.ok(!sawProfileCenter && host.querySelector('.home-landing-skeleton') === null && window.location.hash === '#/a/assistant')
     } finally { obs.disconnect() }
   })
 

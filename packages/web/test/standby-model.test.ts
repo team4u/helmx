@@ -46,6 +46,7 @@ const makeFile = (name: string, text = 'x') => new File([text], name, { type: 't
 
 const assistant = { panel: 'primary', profileId: 'assistant' } as const
 const key = standbyDraftKey(assistant)
+const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
 const files = (...names: string[]) => admitStandbyFiles(getStandbyDraft(key), names.map(name => makeFile(name)), enT).draft
 
 function scenario(coordinate: StandbyCoordinate = assistant) {
@@ -75,7 +76,7 @@ describe('standby-model', () => {
   afterEach(() => resetStandbyDrafts())
 
   test('personal draft checks every upload and final submission, retaining both attachment kinds on rejection', async () => {
-    const target = { ...assistant, purpose: 'personal' }
+    const target = assistant
     const id = standbyDraftKey(target)
     const s = scenario(target)
     const { draft } = admitStandbyFiles(getStandbyDraft(id), [makeFile('a.txt'), makeFile('b.txt')], enT)
@@ -128,9 +129,11 @@ describe('standby-model', () => {
       assert.equal(s.draft().conversationId, 9)
       updateStandbyDraft(key, { uploaded: [{ artifactId: 'only-9', name: 'old.txt', size: 1, mimeType: 'text/plain' }] })
     })
-    s.submit.mockReturnValueOnce(submitted.promise)
+    const started = deferred<void>()
+    s.submit.mockImplementationOnce(() => { started.resolve(); return submitted.promise })
     const retry = s.send('sent')
-    assert.deepEqual(s.submits[1], [9, { text: 'sent once', references: [sent] }])
+    await started.promise
+    assert.deepEqual(s.submits[1], [9, { meta, text: 'sent once', references: [sent] }])
     validated.resolve()
     await drop
     if (added) updateStandbyDraft(key, { localFiles: files('new.txt').localFiles, references: [sent, fresh] })
@@ -139,7 +142,7 @@ describe('standby-model', () => {
     assert.deepEqual([s.draft().text, s.draft().uploaded, s.draft().conversationId], ['', [], undefined])
     if (added) {
       await s.send('sent')
-      assert.deepEqual(s.submits[2], [10, { text: '', attachments: ['art-1'], references: [fresh] }])
+      assert.deepEqual(s.submits[2], [10, { meta, text: '', attachments: ['art-1'], references: [fresh] }])
     } else {
       await s.send('invalid')
       assert.deepEqual(s.navigateToConversation.mock.calls, [[9]])
@@ -162,7 +165,7 @@ describe('standby-model', () => {
     await full.send('sent')
     assert.deepEqual(full.patchThinkingLevel.mock.calls, [[9, 'high']])
     assert.deepEqual(full.upload.mock.calls.map(([id, file]) => [id, file.name]), [[9, 'a.txt'], [9, 'b.txt']])
-    assert.deepEqual(full.submits, [[9, { text: '带附件', attachments: ['art-1', 'art-2'] }]])
+    assert.deepEqual(full.submits, [[9, { meta, text: '带附件', attachments: ['art-1', 'art-2'] }]])
     assert.deepEqual(full.navigateToConversation.mock.calls, [[9]])
     const order = [full.create, full.patchThinkingLevel, full.upload, full.submit].flatMap(fn => fn.mock.invocationCallOrder)
     assert.deepEqual(order, [...order].sort((a, b) => a - b))
@@ -184,7 +187,7 @@ describe('standby-model', () => {
     await s.send('sent')
     assert.deepEqual(s.creates, [[{ profileId: 'assistant', nodeId: 'local' }]])
     assert.deepEqual(s.patchThinkingLevel.mock.calls, [])
-    assert.deepEqual(s.submits, [[9, { text }]])
+    assert.deepEqual(s.submits, [[9, { meta, text }]])
     assert.deepEqual(s.navigateToConversation.mock.calls, viewing ? [[9]] : [])
     assert.deepEqual(s.notifySentInBackground.mock.calls, viewing ? [] : [[9]])
   })
@@ -195,7 +198,7 @@ describe('standby-model', () => {
     await s.send('sent')
     assert.deepEqual(s.creates, [[{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }]])
     assert.deepEqual(s.patchThinkingLevel.mock.calls, [[9, 'low']])
-    assert.deepEqual(s.submits, [[9, { text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' }]])
+    assert.deepEqual(s.submits, [[9, { meta, text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' }]])
   })
 
   test('scoped send resolves manual edits before route and model defaults, then rechecks metadata after creation', async () => {
@@ -262,7 +265,7 @@ describe('standby-model', () => {
     await s.send('sent')
     assert.deepEqual(s.upload.mock.calls.map(([, file]) => file.name), ['a.txt', 'b.txt', 'b.txt'])
     assert.equal(s.creates.length, 1)
-    assert.deepEqual(s.submits, [[9, { text: '部分上传失败', attachments: ['art-1', 'art-2'], references: [reference] }]])
+    assert.deepEqual(s.submits, [[9, { meta, text: '部分上传失败', attachments: ['art-1', 'art-2'], references: [reference] }]])
   })
 
   test('已加载目录缺失默认模型时首发被阻止，单轮覆盖后可发', async () => {
@@ -400,7 +403,7 @@ describe('standby-model', () => {
     assert.deepEqual(standbyDirtyDraftKeys(), [pKey])
     const mLog = scenario(assistant)
     await mLog.send('sent')
-    assert.deepEqual(mLog.submits[0]?.[1].meta, { 'builtin:plan': { mode: 'planning' } })
+    assert.deepEqual(mLog.submits[0]?.[1].meta, { ...meta, 'builtin:plan': { mode: 'planning' } })
     assert.equal(getStandbyDraft(pKey).inputMeta, undefined)
 
     // transferStandbyDraftOnProfileSwitch: none cases
@@ -647,7 +650,7 @@ test.each(['create', 'submit'] as const)('%s 返回时同坐标已有新草稿�
   try {
     await pending
     assert.deepEqual([s.draft().text, s.draft().sending, s.draft().conversationId], ['new', false, undefined])
-    assert.deepEqual(s.submits, step === 'create' ? [] : [[9, { text: 'first' }]])
+    assert.deepEqual(s.submits, step === 'create' ? [] : [[9, { meta, text: 'first' }]])
     assert.deepEqual(s.navigateToConversation.mock.calls, [])
   } finally { resetStandbyDrafts() }
 })

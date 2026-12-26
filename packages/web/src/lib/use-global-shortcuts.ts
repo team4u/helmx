@@ -226,7 +226,6 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         if (claimScreenShortcut('toggle-profile-picker')) { consume(); return }
         const focus = resolveCommandFocus(store)
         const { frame } = focus
-        if (frame.kind === 'assistant' && dispatch({ panel: focus.panel, action: 'toggle-profile-picker' }, true).defaultPrevented) { consume(); return }
         if (overlayRightOpen ? frame.kind === 'screen' : frame.kind !== 'agent' && hasDialogOpen()) return
         consume()
         const profiles = store.getProfilesSlice().profiles

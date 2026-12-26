@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type ConversationSummary, type Profile, type PromptTemplate } from '@helmx/protocol'
 import { actClick, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
@@ -15,7 +15,7 @@ import { setComposerSelection, waitForComposerEditor } from './helpers/composer-
 
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
-const { conversationsApi } = await import('../src/lib/api.js')
+const { coreRpc, conversationsApi } = await import('../src/lib/api.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/conversation-stores.js')
 
@@ -43,9 +43,9 @@ function autoSendSpy(id: (index: number) => string) {
 }
 
 describe('prompt template autoSend', () => {
-  afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
+  afterEach(() => { vi.restoreAllMocks(); resetStandbyDrafts(); resetHappyDom() })
 
-  test('linking and unlinking a conversation keeps the editor and never replays an auto-send starter', async () => {
+  test('changing the default conversation keeps the editor and never replays an auto-send starter', async () => {
     const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
     const { submit, submits } = autoSendSpy(i => `starter-${i}`)
     const conv = makeConv(42, { profileId: 'assistant' })
@@ -59,7 +59,7 @@ describe('prompt template autoSend', () => {
         const editor = await waitForComposerEditor(host)
         await actClick(await findByRole(host, 'button', { name: /Instant/ }))
         await waitForCondition(() => submits.length === 1)
-        act(() => store.applyServerUiPreferences({ ...prefs, assistantConversationId: 42 }))
+        act(() => store.applyServerUiPreferences({ ...prefs, assistantHomeConversationId: 42 }))
         act(() => store.actions.openTarget('assistant'))
         act(() => store.applyServerUiPreferences(prefs))
         assert.equal(submits.length, 1)
@@ -142,6 +142,7 @@ describe('prompt template autoSend', () => {
   })
 
   test('AgentStandbyPane auto-sends pinned autoSend chip with references/model preset, and skips send when zero models available', async () => {
+    vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConv(901))
     const create = vi.fn<typeof conversationsApi.create>(async () => makeConv(901))
     const { submit, submits } = autoSendSpy(() => 'sub-standby')
     const profile: Profile = {
@@ -164,7 +165,7 @@ describe('prompt template autoSend', () => {
           if (models.length) {
             await waitForCondition(() => submits.length === 1)
             assert.deepEqual(submits[0], [901, {
-              text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
+              meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
               references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }],
             }])
           } else {

@@ -1,11 +1,13 @@
 /** Agent standby pane: first send persists the conversation. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ConversationScopeTarget } from '@helmx/protocol/browser'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
 } from '@helmx/ui'
 import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
+import { AssistantHistoryButton } from '../assistant/AssistantPicker.js'
+import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
@@ -62,7 +64,6 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
-  header?: ReactNode
   purpose?: { key: string; action?: ConversationDraftAction; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
@@ -79,7 +80,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
   )
 }
 
-function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, header, embedded = false }: AgentStandbyPaneProps) {
+function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
   const displayModel = useModelDisplay()
@@ -211,13 +212,14 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
     [embedded, isMobile],
   )
 
+  const personal = !draftScope && !purpose && profileId === DEFAULT_PROFILE_ID
   const headerRef = useWindowHeader<HTMLElement>()
   const pinnedStarters = !embedded && profile ? selectEmptyPinnedStarters(profile.starters) : []
   const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
     <div ref={paneRef} inert={restoringTemplate} className={embedded ? 'agent-standby-embedded' : 'helmx-pane agent-standby-pane'} data-agent={profileId}>
-      {header ?? (!embedded && (
+      {!embedded && (
         <header ref={headerRef} className="pane-topbar conversation-topbar">
           <div className="pane-title-group">
             {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
@@ -226,14 +228,15 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
               <span className="pane-cwd-subtitle"><span className="env-subtitle-full">{t('composer.standby.introHint')}</span></span>
             )}
           </div>
-          {hostNavigation.trailing !== undefined || (!isSplit && hostTopbarTrailing != null) ? (
+          {personal || hostNavigation.trailing !== undefined || (!isSplit && hostTopbarTrailing != null) ? (
             <div className="pane-actions">
+              {personal && <><ChangesButton /><AssistantHistoryButton isSplit={isSplit} /></>}
               {hostNavigation.trailing}
               {!isSplit && hostTopbarTrailing}
             </div>
           ) : null}
         </header>
-      ))}
+      )}
       <div className="agent-standby-body">
         {otherEditor ? (
           <div className="timeline-empty-state">

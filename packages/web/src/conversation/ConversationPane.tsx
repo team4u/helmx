@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
-import { AssistantPicker } from '../assistant/AssistantStandby.js'
-import { assistantConversationId } from '../assistant/personal.js'
+import { AssistantPicker } from '../assistant/AssistantPicker.js'
+import { canUseAssistant } from '../assistant/personal.js'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { ConversationAttentionHost } from '../overview/ConversationAttentionHost.js'
 import { useThreadView } from './conversation-pane/thread-view.js'
@@ -66,7 +66,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
   const hostNavigation = useScreenTopbarNavigation()
 
   const conversation = summary ?? detail
-  const assistant = useHelmxSelector(state => assistantConversationId(state) === conversationId)
+  const assistant = useHelmxSelector(state => canUseAssistant(state, conversationId))
   const [choosing, setChoosing] = useState(false)
   if (choosing && !assistant) setChoosing(false)
   const threads = useThreadView(conversation, staged, !!isSplit)
@@ -218,7 +218,7 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, stag
         {(!isSplit || assistant) && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
       </div>
       <ConversationPaneActions
-        onChangeAssistant={assistant ? () => setChoosing(true) : undefined}
+        onAssistantHistory={assistant ? () => setChoosing(true) : undefined}
         showOutline={!showMap}
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}

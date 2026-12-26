@@ -1,5 +1,5 @@
 import { isPlainObject, isValidCoreOwnerId, type AskSpec, type ConversationSummary, type ConversationTrackingDoc } from '@helmx/protocol/browser'
-import { assistantConversationId } from '../assistant/personal.js'
+import { canUseAssistant } from '../assistant/personal.js'
 import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
 import type { AttentionTreeAggregate } from '../shell/attention-model.js'
@@ -46,24 +46,32 @@ interface WorkInputs {
 }
 
 export function globalWork(state: HelmxZustandState, conversationId?: number) {
-  return conversationId === undefined || assistantConversationId(state) === conversationId
+  return conversationId === undefined || canUseAssistant(state, conversationId)
 }
 
 /** Only the provider can bind work to a request or transfer its recipient. Never guess from a waiting worker. */
 export function trackedWork(store: HelmxExternalStore, { docs, trees, directories, asks, active, conversationId, global }: WorkInputs) {
   const result = new Map<string, TrackedWork>()
+  const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
   let roots: Map<number, AttentionTreeAggregate> | undefined
   for (const [docKey, doc] of Object.entries(docs)) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation) || !Array.isArray(doc.work)) continue
     for (const work of doc.work) {
       if (!isWork(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
-      // A scoped work item can lose its main conversation without closing. Only its worker remains bound.
-      const owner = work.ownerConversationId ?? (work.scope ? undefined : work.sourceConversationId)
+      const owner = work.ownerConversationId
       const targetId = work.targetConversationId
       if (!global && conversationId !== owner && conversationId !== targetId) continue
       roots ??= new Map(trees.map(tree => [tree.root.id, tree]))
       const tree = roots.get(targetId)
-      if (!tree) continue
+      const key = JSON.stringify([docKey, work.workId])
+      if (!tree) {
+        // A missing execution can still have a result to review. Never expose a stale request or link.
+        if (global && !store.getConversationSummary(targetId) && ['blocked', 'uncertain', 'review'].includes(work.phase)) {
+          const { workId, title, targetConversationId, phase, updatedAt } = work
+          unavailable.set(key, { key, workId, title, targetConversationId, phase, updatedAt })
+        }
+        continue
+      }
       const scope = work.scope
       if (scope && !directories.some(d => {
         const group = d.groups.get(scope.id)
@@ -75,21 +83,21 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
       if (!source) continue
       const ask = ref && asks.get(source.id)?.find(a => a.status === 'pending' && a.conversationId === source.id && a.id === ref.askId)
       if (ref && (!ask || ask.ownerPluginId && !isValidCoreOwnerId(ask.ownerPluginId) && !active.has(ask.ownerPluginId))) continue
-      const key = JSON.stringify([docKey, work.workId])
       if (!result.has(key)) result.set(key, {
         key, workId: work.workId, title: work.title, phase: work.phase, updatedAt: work.updatedAt, target: tree.root, source, ask,
         isCurrent: () => {
-          const current = currentWork(store, docKey, conversationId)?.find(item => item.key === key)
+          const current = currentWork(store, docKey, conversationId)?.work.find(item => item.key === key)
           return !!ask && !!current?.ask && current.target.id === targetId && askDraftKey(current.ask) === askDraftKey(ask)
         },
       })
     }
   }
-  return Array.from(result.values()).sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+  const newest = (a: { updatedAt: number; key: string }, b: { updatedAt: number; key: string }) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
+  return { work: Array.from(result.values()).sort(newest), unavailable: Array.from(unavailable.values()).sort(newest) }
 }
 
 // A directory or provider can change between pointer-down and React committing the next render.
-function currentWork(store: HelmxExternalStore, docKey: string, conversationId?: number): TrackedWork[] | undefined {
+function currentWork(store: HelmxExternalStore, docKey: string, conversationId?: number) {
   const state = store.getState()
   const { auth, live, groupedUi } = state
   if (!auth.authenticated || !auth.sseConnected) return

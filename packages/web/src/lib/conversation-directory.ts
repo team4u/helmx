@@ -7,7 +7,6 @@ export interface ConversationGroup {
   nodeId?: string
   cwd?: string
   archived?: boolean
-  mainConversationId?: number
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -15,7 +14,6 @@ const nonBlank = (value: unknown): value is string => typeof value === 'string' 
 const isGroup = (value: unknown): value is ConversationGroup => isRecord(value) && nonBlank(value.id) && nonBlank(value.label)
   && ['profileId', 'nodeId', 'cwd'].every((field) => value[field] === undefined || nonBlank(value[field]))
   && (value.archived === undefined || typeof value.archived === 'boolean')
-  && (value.mainConversationId === undefined || (Number.isSafeInteger(value.mainConversationId) && Number(value.mainConversationId) > 0))
 
 interface GroupDirectory {
   groups: ReadonlyMap<string, ConversationGroup>

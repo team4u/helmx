@@ -39,7 +39,7 @@ test('isConversationPinnable, isConversationRenamable, and pinning in quick acce
   assert.equal(statusWs.groups[1]?.cards.length, 8)
 })
 
-test('sidebar promotes main, pinned and active trees before splitting quiet roots by follow-up', () => {
+test('sidebar promotes pinned and active trees before splitting quiet roots by follow-up', () => {
   const tracking = new Map<number, 'open' | 'resolved'>([
     [1, 'resolved'], [2, 'open'], [3, 'resolved'], [4, 'open'], [5, 'resolved'], [6, 'open'], [7, 'resolved'], [8, 'open'],
   ])
@@ -53,15 +53,15 @@ test('sidebar promotes main, pinned and active trees before splitting quiet root
     ],
     background: new Map(), profiles: PROFILES, plugins: [], t: enT,
   })
-  const input = { cards, mainConversationId: 1, tracking, t: (key: string) => key }
+  const input = { cards, tracking, t: (key: string) => key }
   const ws = buildSidebarGroupedWorkingSet(input)
   assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-    ['main', [1]], ['pinned', [2]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
+    ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
     ['bucket:running', [5]], ['bucket:following', [6, 8]], ['bucket:quiet', [11, 10, 9]], ['bucket:resolved', [7]],
   ])
   assert.deepEqual(ws.groups.slice(-3).map(g => g.label), ['shell.sidebar.following', 'shell.sidebar.recent', 'shell.sidebar.resolved'])
   assert.equal(ws.totalRootCount, 11)
-  assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['resolved', 'open', 'resolved', 'open', 'resolved'])
+  assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['open', 'resolved', 'open', 'resolved', 'open'])
   const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
   assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.root.id), [11, 10, 9])
 })

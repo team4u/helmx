@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, EmptyState, List, LoadingState, ModalDialog, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
+import { Badge, Button, EmptyState, List, ListRow, LoadingState, ModalDialog, useIsomorphicLayoutEffect, VirtualRows } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
@@ -64,7 +64,7 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const { t } = useWebLocale()
   const copy = useActivityCopy()
-  const { scope, items, directoryIssue } = activity
+  const { scope, items, unavailable, directoryIssue } = activity
   const read = useMarkRead(activity)
   const scopeName = scope && (scope.project?.group?.label || scope.conversation?.title || `#${scope.id}`)
   const title = scopeName ? `${copy.changes} · ${scopeName}` : copy.changes
@@ -113,7 +113,18 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
     {read.error && <p role="alert">{read.error}</p>}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    {!directoryIssue && !items.length && <EmptyState compact title={copy.quiet} />}
+    {!directoryIssue && !items.length && !unavailable.length && <EmptyState compact title={copy.quiet} />}
+    {!!unavailable.length && <section>
+      <h3>{copy.unavailable} <span>{unavailable.length}</span></h3>
+      <List label={copy.unavailable} density="compact">
+        <VirtualRows count={unavailable.length} getKey={i => unavailable[i]!.key} estimateSize={() => 60} anchorKey={copy.unavailable}
+          renderRow={i => {
+            const row = unavailable[i]!
+            return <ListRow title={row.title} description={`${row.workId} · #${row.targetConversationId}`}
+              trailing={<Badge tone="warn">{row.phase === 'blocked' ? copy.interrupted : copy.phases[row.phase]}</Badge>} />
+          }} />
+      </List>
+    </section>}
     {groups.map(([label, rows]) => <section key={label}>
       <h3>{label} <span>{rows.length}</span></h3>
       <ActivityList title={label} assistantId={activity.assistantId} items={rows} onLeave={close} previews={previews} expanded={expanded} pinned={rows === pending ? pinned : undefined} onExpand={setSelected} />

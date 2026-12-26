@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
+import { deferred } from './helpers/fixtures.js'
 import { screenNavPair } from './helpers/shell-catalog.js'
 import * as React from 'react'
 import { UiStateStore } from '@helmx/ui'
@@ -121,17 +122,17 @@ test('assistant selection is independent of sidebar preferences and survives ser
     saved.push(body)
     return jsonOk(body)
   }, async () => {
-    store.actions.setAssistantConversation(7)
+    store.actions.setAssistantHomeConversation(7)
     await flushMicrotasks()
     store.actions.updateSidebarViewsPreference({ pinnedOverrides: { 'plugin/screen': true }, pinnedOrder: [] })
     await flushMicrotasks()
     store.actions.resetSidebarViewsPreference()
     await flushMicrotasks()
-    assert.deepEqual(saved.map(p => p.assistantConversationId), [7, 7, 7])
-    assert.equal(loadCachedUiPreferences(store.uiState).assistantConversationId, 7)
-    store.actions.setAssistantConversation(undefined)
+    assert.deepEqual(saved.map(p => p.assistantHomeConversationId), [7, 7, 7])
+    assert.equal(loadCachedUiPreferences(store.uiState).assistantHomeConversationId, 7)
+    store.actions.setAssistantHomeConversation(undefined)
     await flushMicrotasks()
-    assert.equal(saved.at(-1)?.assistantConversationId, undefined)
+    assert.equal(saved.at(-1)?.assistantHomeConversationId, undefined)
   })
 })
 
@@ -183,20 +184,44 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
   })
 })
 
-
-test('a stale link restores the winning server snapshot without submitting coalesced edits against a different assistant', async () => {
+test('a stale default edit restores the winning server snapshot without submitting coalesced edits against a different assistant', async () => {
   const store = makeTestStore()
   activeStore = store
-  const current = { ...store.getPrefsSlice().uiPreferences, assistantConversationId: 19 }
+  const current = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 19 }
   const calls: unknown[] = []
   await withFetchStub(async (_, init) => {
     calls.push(JSON.parse(String(init?.body)))
     return jsonOk({ error: { code: 'ui_preferences_conflict', message: 'Changed', details: { current } } }, 409)
   }, async () => {
-    store.actions.setAssistantConversation(8)
+    store.actions.setAssistantHomeConversation(8)
     store.actions.updateSidebarViewsPreference({ pinnedOrder: ['plugin/screen'], pinnedOverrides: {} })
     await flushMicrotasks()
     assert.equal(calls.length, 1)
     assert.deepEqual(store.getPrefsSlice().uiPreferences, current)
+  })
+})
+
+test('a newer SSE default wins over the delayed PUT response and cancels queued stale edits', async () => {
+  const store = makeTestStore()
+  activeStore = store
+  const pending = deferred<void>()
+  const current = { ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 17 }
+  const remote = { ...current, assistantHomeConversationId: 18 }
+  let writes = 0
+  await withFetchStub(async () => {
+    writes++
+    await pending.promise
+    return jsonOk(current)
+  }, async () => {
+    store.actions.setAssistantHomeConversation(17)
+    store.applyServerUiPreferences(current)
+    store.actions.setAssistantHomeConversation(19)
+    store.applyServerUiPreferences(remote)
+    pending.resolve()
+    await flushMicrotasks()
+    assert.equal(writes, 1)
+    assert.deepEqual(store.getPrefsSlice().uiPreferences, remote)
+    assert.deepEqual(loadCachedUiPreferences(store.uiState), remote)
+    assert.ok(store.getNotices().some(n => n.level === 'warning'))
   })
 })

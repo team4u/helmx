@@ -19,8 +19,7 @@ import type {
   UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, parseUiPreferencesStrict, resolveLocalizedText } from '@helmx/protocol/browser'
-import { canUseAssistant } from '../assistant/personal.js'
+import { areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts, resetRecoverableDrafts, resetStandbyDrafts } from '../conversation/conversation-stores.js'
@@ -198,7 +197,7 @@ export class HelmxExternalStore {
       setLocalePreference: this.setLocalePreference,
       setQuietNotify: this.setQuietNotify,
       updateSidebarViewsPreference: this.updateSidebarViewsPreference,
-      setAssistantConversation: this.setAssistantConversation,
+      setAssistantHomeConversation: this.setAssistantHomeConversation,
       resetSidebarViewsPreference: this.resetSidebarViewsPreference,
       checkAuth: this.checkAuth,
       onAuthenticated: this.onAuthenticated,
@@ -464,7 +463,7 @@ export class HelmxExternalStore {
   }
 
   private commitUiPreferences(uiPreferences: UiPreferences): void {
-    if (this.getPrefsSlice().uiPreferences.assistantConversationId !== uiPreferences.assistantConversationId) this.assistantRevision++
+    if (this.getPrefsSlice().uiPreferences.assistantHomeConversationId !== uiPreferences.assistantHomeConversationId) this.assistantRevision++
     saveCachedUiPreferences(this.uiState, uiPreferences)
     this.patchPrefs({ uiPreferences })
   }
@@ -482,32 +481,9 @@ export class HelmxExternalStore {
 
   getAssistantRevision = () => this.assistantRevision
 
-  // First sends may outlive the standby editor and SSE can lag behind another browser.
-  // Check the server again before an automatic link, including changes during the read.
-  async linkNewAssistant(id: number, revision: number): Promise<void> {
-    const epoch = this.uiPrefsEpoch
-    const active = () => !this.disposed && epoch === this.uiPrefsEpoch && this.getAuthenticated()
-    const unchanged = () => active() && this.getAuthSlice().sseConnected && revision === this.assistantRevision &&
-      this.getPrefsSlice().uiPreferences.assistantConversationId === undefined
-    const warn = (err?: unknown) => {
-      if (active()) this.pushNotice({ type: 'notification', level: 'warning', target: { kind: 'conversation', conversationId: id },
-        title: this.ttInternal('shell.assistant.unbound', { id }), ...(err !== undefined && { body: errorText(err) }) })
-    }
-    if (!unchanged()) return warn()
-    try {
-      const before = this.getPrefsSlice().uiPreferences
-      const latest = parseUiPreferencesStrict(await coreRpc.call('preferences.ui_get'))
-      if (!unchanged()) return warn()
-      if (latest.assistantConversationId !== undefined || before === this.getPrefsSlice().uiPreferences) this.applyServerUiPreferences(latest)
-      if (latest.assistantConversationId !== undefined || !unchanged()) return warn()
-      if (this.getConversationSummary(id) && !canUseAssistant(this.getState(), id)) return warn(this.ttInternal('shell.assistant.unavailable'))
-      this.actions.setAssistantConversation(id)
-    } catch (err) { warn(err) }
-  }
-
-  setAssistantConversation = (id: number | undefined): void => {
+  setAssistantHomeConversation = (id: number | undefined): void => {
     const { sidebarViews } = this.getPrefsSlice().uiPreferences
-    this.saveUiPreferences({ sidebarViews, ...(id !== undefined && { assistantConversationId: id }) })
+    this.saveUiPreferences({ sidebarViews, ...(id !== undefined && { assistantHomeConversationId: id }) })
   }
 
   private saveUiPreferences(prefs: UiPreferences): void {
@@ -531,6 +507,15 @@ export class HelmxExternalStore {
         try {
           const saved = cloneUiPreferences(await coreRpc.call('preferences.ui_update', { ...target, expected }))
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
+          // Another device can commit after this PUT and reach us via SSE before its HTTP response.
+          if (expected !== this.serverUiPreferences && !areUiPreferencesEqual(this.serverUiPreferences, saved)) {
+            if (this.uiPrefsPendingNext !== null) {
+              this.uiPrefsPendingNext = null
+              this.pushNotice({ type: 'notification', level: 'warning', title: this.ttInternal('shell.preferences.changed') })
+            }
+            this.commitUiPreferences(cloneUiPreferences(this.serverUiPreferences))
+            continue
+          }
           this.serverUiPreferences = saved
           if (this.uiPrefsPendingNext === null) this.commitUiPreferences(saved)
         } catch (err) {

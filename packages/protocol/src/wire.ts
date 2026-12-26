@@ -60,6 +60,6 @@ const SIDEBAR_VIEWS_PREFERENCE_SCHEMA = s.object({
 })
 
 export const UI_PREFERENCES_SCHEMA = s.object({
-  assistantConversationId: field.optPosInt,
+  assistantHomeConversationId: field.optPosInt,
   sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA,
 })

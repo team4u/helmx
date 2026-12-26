@@ -23,12 +23,12 @@ const approval = makeAsk({ id: 'send', conversationId: 4, title: 'Send quote?', 
   decisions: [{ value: 'approve', label: 'Send now', validateAnswers: true }] })
 const question = makeAsk({ id: 'month', conversationId: 5, ownerPluginId: 'core:ask_user', title: 'Choose month', kind: 'question', createdAt: 100, expectedStateSeq: 42,
   inputSchema: { type: 'object', additionalProperties: false, required: ['month'], properties: { month: { type: 'string', enum: ['May', 'June'] } } } })
-const quote: Work = { workId: 'mail', sourceConversationId: 1, targetConversationId: 2, phase: 'waiting', title: 'Quote', updatedAt: 20,
+const quote: Work = { workId: 'mail', sourceConversationId: 1, ownerConversationId: 1, targetConversationId: 2, phase: 'waiting', title: 'Quote', updatedAt: 20,
   ask: { conversationId: 4, askId: approval.id } }
 const bill: Work = { ...quote, workId: 'bill', title: 'Refund', targetConversationId: 5, updatedAt: 100,
   ask: { conversationId: 5, askId: question.id } }
 const scope = { pluginId: 'directory', id: 'alpine' }
-const directory = { revision: 1, groups: [{ id: 'alpine', label: 'Alpine', mainConversationId: 1 }], byConversation: { 1: 'alpine', 2: 'alpine', 6: 'alpine' } }
+const directory = { revision: 1, groups: [{ id: 'alpine', label: 'Alpine' }], byConversation: { 1: 'alpine', 2: 'alpine', 6: 'alpine' } }
 function setup(work: Work[], project = false) {
   return makeTestStore({
     plugins: [makePlugin({ id: 'tasks' }), makePlugin({ id: 'directory' })],
@@ -37,8 +37,8 @@ function setup(work: Work[], project = false) {
       { pluginId: 'directory', surface: 'sidebar.item', spec: { id: 'groups', label: 'Projects', target: 'screen:directory/list', conversationGroups: { doc: 'all', label: 'Project', groupParam: 'group' } } },
     ],
     pluginDocs: { 'tasks/live': { byConversation: {}, work }, 'directory/all': project ? directory : { ...directory, byConversation: {} } },
-    conversations: [makeConversation(1), makeConversation(2), makeConversation(3, { parentConversationId: 2 }),
-      makeConversation(4, { parentConversationId: 3, ownedBy: 'helmx' }), makeConversation(5), makeConversation(6), makeConversation(7)],
+    conversations: [makeConversation(1, { profileId: 'coder' }), makeConversation(2, { profileId: 'coder' }), makeConversation(3, { parentConversationId: 2 }),
+      makeConversation(4, { parentConversationId: 3, ownedBy: 'helmx' }), makeConversation(5), makeConversation(6, { profileId: 'coder' }), makeConversation(7)],
     pendingAsks: [question, approval, makeAsk({ id: 'other', conversationId: 4, title: 'Unrelated' })],
   })
 }
@@ -127,10 +127,10 @@ test('missing, wrong-worker, stale and unrelated ask links cannot surface a form
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: {}, work: [quote] } } })))
     await rerender(hostFor(6))
     assert.ok(!host.querySelector('.work-ask-toggle'))
-    act(() => store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantConversationId: 6 }))
+    await rerender(hostFor(7))
     assert.match(toggle(host).textContent!, /Quote/)
-    act(() => store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantConversationId: 7 }))
-    assert.ok(!host.querySelector('.work-ask-toggle'))
+    act(() => store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantHomeConversationId: 7 }))
+    assert.match(toggle(host).textContent!, /Quote/)
     await rerender(hostFor(6, true))
     assert.match(toggle(host).textContent!, /Quote/)
     assert.equal(changes(host).title, 'Changes only · 3 pending, 3 changes in total')
@@ -211,4 +211,28 @@ test('marking an unread completion read keeps its open review visible without co
     assert.match(dialog().textContent!, /Quote.*Awaiting review/)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 1)
   }))
+})
+
+test('work without an explicit owner never falls back to the source, and a deleted execution remains in global changes', async () => {
+  const unassigned = { ...quote, ownerConversationId: undefined }
+  const store = setup([unassigned])
+  await withStoreRoot(store, hostFor(1), async ({ host, rerender }) => {
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+    assert.equal(changes(host).title, 'Changes only · 0 pending, 0 changes in total')
+    await rerender(hostFor(7))
+    assert.match(toggle(host).textContent!, /Quote/)
+    act(() => store.updateLive(s => ({ ...s, pendingAsks: [], conversations: s.conversations.filter(c => ![2, 3, 4].includes(c.id)),
+      pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: {}, work: [
+        { ...unassigned, phase: 'blocked', scope }, { ...unassigned, phase: 'blocked', scope },
+        { ...bill, workId: 'result', targetConversationId: 22, phase: 'review', ask: undefined },
+      ] } },
+    })))
+    assert.ok(!host.querySelector('.work-ask-toggle'))
+    assert.equal(changes(host).title, 'Changes only · 0 pending, 2 changes in total')
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Execution conversation unavailable.*Refund.*#22.*Awaiting review.*Quote.*#2.*Work interrupted/)
+    assert.ok(!dialog().querySelector('form, [role="listitem"] button'))
+    act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: {}, work: [] } } })))
+    assert.match(dialog().textContent!, /No new updates/)
+  })
 })

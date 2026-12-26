@@ -27,7 +27,7 @@ import {
   TooltipProvider,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
-import { AssistantStandby } from './assistant/AssistantStandby.js'
+import { AssistantShortcut } from './assistant/AssistantShortcut.js'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
@@ -163,7 +163,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   const { panel, ...tabOptions } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
-    case 'assistant': return <AssistantStandby {...splitProps} />
+    case 'assistant': return <AssistantShortcut {...splitProps} />
     case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (

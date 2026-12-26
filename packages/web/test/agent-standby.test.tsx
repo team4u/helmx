@@ -4,6 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
+import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { DEFAULT_UI_STATE_MAX_SCOPES, UiStateStore } from '@helmx/ui'
 import { COMPOSER_DRAFT_KEY, getStandbyDraft, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey } from '../src/conversation/conversation-stores.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
@@ -366,7 +367,7 @@ describe('agent-standby', () => {
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
       { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },
       [{ id: 9, body: { thinkingLevel: 'low' } }],
-      { text: '单轮模型首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
+      { text: '单轮模型首发', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
   })
 })

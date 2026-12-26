@@ -26,7 +26,7 @@ export function useConversationActivity(conversationId?: number) {
   const connected = useSseConnected()
   const plugins = usePlugins()
   const global = useHelmxSelector(s => globalWork(s, conversationId))
-  const work = useMemo(() => !store || !authenticated || !connected || directoryIssue ? [] : trackedWork(store, {
+  const { work, unavailable } = useMemo(() => !store || !authenticated || !connected || directoryIssue ? { work: [], unavailable: [] } : trackedWork(store, {
     docs: trackingDocs, trees, directories, asks, conversationId, global, active: collectEnabledPluginIds(plugins),
   }), [store, authenticated, connected, directoryIssue, trackingDocs, trees, directories, asks, conversationId, global, plugins])
   const pending = useMemo(() => {
@@ -40,8 +40,8 @@ export function useConversationActivity(conversationId?: number) {
       return items
     }
   }, [asks, attention])
-  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready: ready && !pendingBadgeDocs.size }),
-    [scope, global, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready, pendingBadgeDocs])
+  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, pending, background, tracking, work, unavailable, viewed, ready: ready && !pendingBadgeDocs.size }),
+    [scope, global, directories, directoryIssue, trees, pending, background, tracking, work, unavailable, viewed, ready, pendingBadgeDocs])
 }
 
 export type ConversationActivity = ReturnType<typeof useConversationActivity>

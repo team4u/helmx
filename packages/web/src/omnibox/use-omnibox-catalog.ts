@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { assistantConversationId } from '../assistant/personal.js'
+import { assistantHomeConversationId } from '../assistant/personal.js'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay } from '@helmx/ui'
 import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
@@ -196,10 +196,10 @@ export function useOmniboxCatalog({
   const openTargetRaw = useCallback((target: string) => actions.openTarget(target), [actions.openTarget])
   const { openWorkspaceTabKeys, reopenableWorkspaceTab } = useWorkspaceTabHistory(workspaceTabs)
 
-  const assistantId = useHelmxSelector(s => s.auth.sseConnected ? assistantConversationId(s) : undefined)
+  const assistantId = useHelmxSelector(assistantHomeConversationId)
   const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
-    activeTarget, activePanel, activeSurface, activeConversation, assistantConversationId: assistantId, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activeSurface, activeConversation, assistantHomeConversationId: assistantId, workbenchOpen, rightOpen, rightLocked,
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, displayModel, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },

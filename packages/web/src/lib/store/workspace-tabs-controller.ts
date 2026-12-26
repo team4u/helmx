@@ -639,23 +639,23 @@ export class StoreWorkspaceTabsController {
 
   // The snapshot and group directories can arrive after the hash or a restored scene.
   // Reassign existing slots in place so a background shortcut never takes focus.
-  private resolveAssistantShortcut(prev: HelmxZustandState, current: HelmxZustandState, tabs: WorkspaceTabsControllerState, rightChanged: boolean) {
-    if (current.homeLandingPending || !current.prefs.uiPreferences.assistantConversationId) return
-    const linked = assistantTarget(current)
-    if (linked.kind !== 'conversation') return
-    const { primaryTarget, rightTarget, rightLocked } = this.state.nav
+  private resolveAssistantShortcut(current: HelmxZustandState, tabs: WorkspaceTabsControllerState) {
+    if (current.homeLandingPending || !current.auth.sseConnected) return
+    const { primaryTarget, rightTarget, rightLocked, rightStage } = this.state.nav
     const primary = primaryTarget.kind === 'assistant'
-    const previous = assistantTarget(prev)
-    if (!primary && !tabs.targetByKey.assistant && !rightChanged && !prev.homeLandingPending &&
-        previous.kind === 'conversation' && previous.conversationId === linked.conversationId) return
+    const pending = (stage: RightStageState) => stage.tabs.some(frame => frame.kind === 'assistant')
+    if (!primary && !tabs.targetByKey.assistant && !pending(rightStage) &&
+        !Array.from(this.tabs.owner.memory.values()).some(entry => pending(entry.stage))) return
+    const destination = assistantTarget(current)
+    if (destination.kind === 'assistant') return
 
     if (primary || rightTarget?.kind === 'assistant') this.store.pendingHistoryMode = 'replace'
-    this.mapStages(stage => stage.tabs.some(frame => frame.kind === 'assistant')
-      ? remapFrames(stage, frame => frame.kind === 'assistant' ? linked : frame).stage : stage)
+    this.mapStages(stage => pending(stage)
+      ? remapFrames(stage, frame => frame.kind === 'assistant' ? destination : frame).stage : stage)
     if (primary) {
-      const key = this.tabKeyOf(linked)
+      const key = this.tabKeyOf(destination)
       const saved = !rightLocked && this.tabs.owner.memory.get(key)
-      const patch: NavigationChange = { primaryTarget: linked }
+      const patch: NavigationChange = { primaryTarget: destination }
       if (saved) {
         this.forgetTabRightStage(key)
         // Keep the live selection (including an explicit right= link) and the real tab's other editors.
@@ -677,12 +677,12 @@ export class StoreWorkspaceTabsController {
       }
       this.store.patchNav(patch)
     }
-    if (!rightLocked && (primary || rightTarget?.kind === 'assistant') && isSameResolvedTarget(this.state.nav.primaryTarget, linked)) {
+    if (!rightLocked && (primary || rightTarget?.kind === 'assistant') && isSameResolvedTarget(this.state.nav.primaryTarget, destination)) {
       const { rightStage } = this.state.nav
-      const unique = excludePrimaryTargetFrame(rightStage, linked, { protectedKeys: this.getRightStageDirtyKeys() })
+      const unique = excludePrimaryTargetFrame(rightStage, destination, { protectedKeys: this.getRightStageDirtyKeys() })
       if (unique !== rightStage) this.store.patchNav({ rightStage: unique })
     }
-    return linked
+    return destination
   }
 
   reconcileFromStates(prev: HelmxZustandState, current: HelmxZustandState): void {
@@ -727,9 +727,9 @@ export class StoreWorkspaceTabsController {
         if (loaded.strip.tabs.length > 0 || loaded.recentlyClosed.length > 0) next = loaded
       }
 
-      const linked = this.resolveAssistantShortcut(prev, current, next, rightStageChanged)
-      if (screensChanged || linked && next.targetByKey.assistant) {
-        const preRekey = reconcileWorkspaceTabKeys(next, screens, linked)
+      const destination = this.resolveAssistantShortcut(current, next)
+      if (screensChanged || destination && next.targetByKey.assistant) {
+        const preRekey = reconcileWorkspaceTabKeys(next, screens, destination)
         if (preRekey.rekeyed.size > 0) {
           next = preRekey.state
           this.tabs.rekey(preRekey.rekeyed)
