@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, type ContextReference, type ConversationInit, type PluginKvHandle, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
 import type { WorkChange } from './work-contracts.js'
 import type { WorkWait } from './work-wait.js'
-import { dispatchRoute, type DispatchIdentity, type DispatchList, type ReportOutput } from './dispatch-actions.js'
+import { dispatchRoute, type DispatchList, type ReportOutput } from './dispatch-actions.js'
 import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
@@ -10,7 +10,7 @@ export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration
 export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; error?: string }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
-export type Report = ReportOutput & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
+export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId'> & {
   title: string
   updatedAt: number
@@ -29,6 +29,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   takeover?: number
   stopping?: { revision: number; cancel: boolean; error?: string }
   sourceScope?: DraftScope
+  creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
   progressDue?: number
   fingerprint: string
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
@@ -38,9 +39,10 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   reports: Report[]
 }
 type Row = Omit<Dispatch, 'reports'>
-export type Draft = Omit<Row, 'targetConversationId'>
+export type Draft = Omit<Row, 'targetConversationId' | 'environment'>
+type Creation = Draft & { tag: string; environment: { profileId: string; nodeId: string; cwd?: string } }
 
-export function identity(task: DispatchIdentity): DispatchIdentity {
+export function identity(task: Dispatch) {
   const { dispatchId, ...route } = dispatchRoute(task)
   return { dispatchId, ...route, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
@@ -52,7 +54,7 @@ export const unfinished = (task: Dispatch) => !task.decision && task.state !== '
 
 export const active = (task: Dispatch) => task.state === 'pending' && !task.paused && !task.stopping && status(task) !== 'result'
 export function reportHistory({ batchKey:_batch, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
-export function reportView(report: Report): ReportOutput {
+export function reportView(report: Report) {
   const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
   return view
 }
@@ -69,7 +71,7 @@ function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
 // Separate rows keep a long series of blockers below the per-value KV limit. The report
 // itself is the state transition and the delivery intent, so neither can be lost alone.
 export function createLedger(ctx: HelmxPluginContext) {
-  const tasks = ctx.kv<Row | (Draft & { tag: string })>('dispatches')
+  const tasks = ctx.kv<Row | Creation>('dispatches')
   const reports = ctx.kv<Report>('dispatch-reports')
   const commands = ctx.kv<WorkCommand>('work-commands')
   const open = new Set<Dispatch>()
@@ -106,21 +108,25 @@ export function createLedger(ctx: HelmxPluginContext) {
   const reportKey = (r: Report) => `${r.dispatchId}:${r.reportId}`
   // Creation has no host requestId. A unique tag bridges the crash window before
   // createConversation returns the peer id. It never grants membership on its own.
-  function recoverCreation({ tag, ...draft }: Draft & { tag: string }) {
+  function recoverCreation({ tag, environment, ...draft }: Creation) {
     const peers = ctx.host.listConversations({ tag, level: 'top', ownedBy: 'human' }).filter(c => c.tags.includes(tag))
     if (peers.length > 1) throw new HelmxError('dispatch_ambiguous', `Multiple conversations for ${draft.dispatchId}`, 409)
     if (!peers[0]) { tasks.delete(draft.dispatchId); return }
-    const row = { ...draft, targetConversationId: peers[0].id }
+    const peer = peers[0]
+    const row = { ...draft, environment: { ...environment, cwd: environment.cwd ?? peer.cwd }, targetConversationId: peer.id }
     tasks.set(draft.dispatchId, row)
     index({ ...row, reports: [] })
   }
-  async function createPeer(draft: Draft, init: ConversationInit, assertSource: () => void) {
-    const intent = { ...draft, tag: `collaboration-${randomUUID()}` }
+  async function createPeer(draft: Draft, init: ConversationInit, checkCreation: () => void) {
+    const intent: Creation = {
+      ...draft, tag: `collaboration-${randomUUID()}`,
+      environment: { profileId: init.profileId!, nodeId: init.nodeId!, ...(init.cwd !== undefined && { cwd: init.cwd }) },
+    }
     tasks.set(draft.dispatchId, intent)
     await tasks.flush()
     try {
       // The provider may have changed during peer resolution or while the intent was flushed.
-      assertSource()
+      checkCreation()
       return await ctx.host.createConversation({ ...init, tags: [intent.tag] })
     } catch (error) { recoverCreation(intent); await tasks.flush(); throw error }
   }
@@ -144,8 +150,9 @@ export function createLedger(ctx: HelmxPluginContext) {
     for (const task of records.values()) if (task.lastCommand && !commands.get(task.lastCommand.key)) commands.set(task.lastCommand.key, task.lastCommand)
     for (const { key } of entries(commands)) if (!records.has(key.slice(0, 32))) commands.delete(key)
   }
+  const reportOrder = (a: Report, b: Report) => a.createdAt - b.createdAt || a.revision - b.revision
   function history(task: Dispatch) {
-    return Array.from(entries(reports, `${task.dispatchId}:`), e => e.value).sort((a, b) => a.createdAt - b.createdAt)
+    return Array.from(entries(reports, `${task.dispatchId}:`), e => e.value).sort(reportOrder)
   }
   function changes(task: Dispatch) {
     return Array.from(entries(commands, `${task.dispatchId}:`), e => e.value.change).sort((a,b) => a.revision - b.revision || a.createdAt - b.createdAt)
@@ -156,7 +163,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   // Only the delivery backlog and the newest report belong in the working set.
   function rememberReport(task: Dispatch, report: Report) {
     if (!task.reports.includes(report)) task.reports.push(report)
-    task.reports.sort((a, b) => a.createdAt - b.createdAt)
+    task.reports.sort(reportOrder)
     const last = latestReport(task)
     task.reports = task.reports.filter(r => r === last || r.delivery === 'pending')
     if (task.reports.some(r => r.delivery === 'pending')) outbox.add(task)

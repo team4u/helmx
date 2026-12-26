@@ -243,6 +243,23 @@ test('scope provider serializes peer membership and omits project knowledge from
   assert.ok(!('instructions' in projection) && !('resources' in projection))
 })
 
+test('派工绑定已落盘而回执丢失，用户移出空会话后重启不能自动拉回，仍可手动加入', async t => {
+  const h = await setup(t)
+  const { id: projectId } = await h.create('A')
+  const scope = h.host.consumeCapability<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID)[0]!.impl
+  await scope.exclusive(() => scope.attach(projectId, 1))
+  await h.host.disable('test:collaboration')
+  const target = { projectId, conversationId: 1 }
+  await h.act('detach', target)
+  await h.host.dispose()
+  const restarted = await setup(t, { kv: h.kv, sessionDocs: h.sessionDocs })
+  const next = restarted.host.consumeCapability<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID)[0]!.impl
+  await assertRejectsCode(() => next.exclusive(() => next.attach(projectId, 1)), 'dispatch_scope_changed')
+  assert.equal(next.resolve(1), undefined)
+  await restarted.act('attach', target)
+  assert.equal(next.resolve(1)?.id, projectId)
+})
+
 test('first input accepts only a strict scope for the receiving root, stays idempotent and blocks stale, archived or conflicting scopes', async t => {
   const h = await setup(t)
   const a = await h.create('A'), b = await h.create('B')

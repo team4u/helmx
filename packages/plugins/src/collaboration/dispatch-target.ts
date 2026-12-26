@@ -1,6 +1,6 @@
 import { posix, win32 } from 'node:path'
 import {
-  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle, pickDefinedFields,
+  DEFAULT_PROFILE_ID, FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, isConversationArchived, assertProfileId, deriveConversationTitle, pickDefinedFields,
   type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
@@ -8,8 +8,71 @@ import {
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
 } from '../contracts.js'
 import { assertProfileActive } from '../shared-helpers.js'
-import type { CollaborationScope } from './contracts.js'
+import { hiddenMembership, scopeProvider, type CollaborationScope } from './contracts.js'
+import { keyOf, type Dispatch } from './dispatch-ledger.js'
 import type { DispatchInput } from './dispatch-actions.js'
+import { topLevel } from './member.js'
+
+export const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
+
+export function assertActive(conversation: ConversationSummary) {
+  if (isConversationArchived(conversation)) throw new HelmxError('conversation_archived', `Restore conversation #${conversation.id} before dispatching`, 409)
+}
+
+export function assertFreshPeer(peer: ConversationSummary) {
+  if (peer.ownedBy !== 'human' || peer.forkedFrom || peer.lastEntryId || peer.completionSeq || peer.pendingAskCount || peer.status !== 'idle') {
+    throw new HelmxError('dispatch_target_changed', 'The reserved conversation is no longer fresh. Review it before dispatching.', 409)
+  }
+}
+
+export function projectDefaults(scope: CollaborationScope, workspaceId?: string) {
+  const id = workspaceId ?? scope.defaultWorkspaceId
+  const workspace = scope.workspaces.find(w => w.id === id)
+  return keyOf(scope.defaultProfileId ?? DEFAULT_PROFILE_ID, id, workspace?.nodeId, workspace?.cwd)
+}
+
+// A retry keeps its reserved peer, even if the project has since chosen a main.
+export function selectTarget(
+  ctx: HelmxPluginContext, input: DispatchInput, previous: Dispatch | undefined,
+  provider: ReturnType<typeof scopeProvider>, origin: CollaborationScope | undefined,
+) {
+  const requested = input.targetScope
+  const directory = provider?.impl
+  if (requested && requested.pluginId !== provider?.pluginId) throw scopeChanged()
+  const project = requested && directory?.get(requested.id)
+  if (requested && project?.id !== requested.id) throw scopeChanged()
+  const byProject = !!project && input.targetConversationId === undefined
+  const selectMain = byProject && input.targetMode !== 'new' && !previous?.creation
+  const main = selectMain ? project.mainConversationId : undefined
+  if (project?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
+  if (input.targetMode === 'main' && main === undefined) {
+    throw new HelmxError('dispatch_main_missing', 'Choose a project main or use targetMode new', 409)
+  }
+  const id = previous?.targetConversationId ?? input.targetConversationId ?? main
+  const existing = id === undefined ? undefined : topLevel(ctx, id)
+  const member = existing && directory?.resolve(existing.id)
+  const destination = project ?? (input.targetConversationId === undefined ? origin : member)
+  if (member?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
+  if (existing) {
+    assertActive(existing)
+    if (selectMain && existing.id !== main) throw scopeChanged()
+    if (!directory && hiddenMembership(ctx, existing.id)) throw scopeChanged()
+    if (member?.id !== destination?.id && !(previous?.creation?.bindingPending && !member)) throw scopeChanged()
+  }
+  const defaults = byProject && (!existing || previous?.creation) ? projectDefaults(project, input.workspaceId) : undefined
+  if (previous?.creation && defaults !== previous.creation.projectDefaults) throw scopeChanged()
+  function checkDestination(targetId?: number) {
+    const current = requested ? directory?.get(requested.id) : destination
+    if (destination && (current?.id !== destination.id || current.archived)) throw scopeChanged()
+    if (current && defaults && projectDefaults(current, input.workspaceId) !== defaults) throw scopeChanged()
+    if (selectMain && current?.mainConversationId !== main) throw scopeChanged()
+    if (targetId !== undefined) {
+      const actual = directory?.resolve(targetId)
+      if (actual?.archived || actual?.id !== destination?.id || (!directory && hiddenMembership(ctx, targetId))) throw scopeChanged()
+    }
+  }
+  return { existing, destination, defaults, checkDestination }
+}
 
 export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number) {
   for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
@@ -51,7 +114,11 @@ export async function resolvePeer(
   const workspaceId = existing || explicit ? undefined : input.workspaceId ?? scope?.defaultWorkspaceId
   const workspace = scope?.workspaces.find(w => w.id === workspaceId)
   if (workspaceId !== undefined && !workspace) throw new HelmxError('validation_error', `Unknown scope workspace ${workspaceId}`, 400)
-  const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? source.profileId
+  const projectCreation = !!input.targetScope && !existing
+  if (projectCreation && (explicit || input.profileId !== undefined)) {
+    throw new HelmxError('validation_error', 'Project dispatch uses its configured profile and workspace. Select a project workspace with workspaceId.', 400)
+  }
+  const profileId = existing?.profileId ?? input.profileId ?? scope?.defaultProfileId ?? (projectCreation ? DEFAULT_PROFILE_ID : source.profileId)
   assertProfileId(profileId)
   const { host } = ctx
   const profile = await host.profiles.get(profileId)
@@ -59,11 +126,26 @@ export async function resolvePeer(
   assertProfileActive(host, profile)
   const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
   if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
+  assertProfileActive(host, parent)
   if (input.isolation === 'worktree') {
     if (parent.restrictToCwd || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
     host.prepareAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {})
   }
-  const location = existing ?? workspace ?? inheritedLocation(ctx, source, profile, input)
+  const init = {
+    ownedBy: 'human' as const, profileId, title: input.title?.trim() || deriveConversationTitle(input.text),
+    ...pickDefinedFields(input, 'model'),
+  }
+  // resolveSpawnTarget inherits the sender's cwd. A project without a workspace uses
+  // the same defaults as a fresh top-level conversation, never the sender's checkout.
+  const projectNode = profile.nodeId ?? 'local'
+  if (projectCreation && !workspace && !profile.cwd) {
+    assertOnline(ctx, projectNode)
+    if (projectNode !== 'local') throw new HelmxError('validation_error', 'Configure a project workspace or profile cwd for the remote node', 400)
+    if (parent.restrictToCwd) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)
+    signal?.throwIfAborted()
+    return create({ ...init, nodeId: projectNode })
+  }
+  const location = existing ?? workspace ?? (projectCreation ? { nodeId: projectNode, cwd: profile.cwd } : inheritedLocation(ctx, source, profile, input))
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
     parentConversationId: source.id, profileId,
     requestNodeId: location ? location.nodeId ?? 'local' : input.nodeId, requestCwd: location?.cwd ?? input.cwd,
@@ -80,10 +162,7 @@ export async function resolvePeer(
     return existing
   }
   signal?.throwIfAborted()
-  return create({
-    ownedBy: 'human', profileId, nodeId, cwd, title: input.title?.trim() || deriveConversationTitle(input.text),
-    ...pickDefinedFields(input, 'model'),
-  })
+  return create({ ...init, nodeId, cwd })
 }
 
 export async function isolatePeer(ctx: HelmxPluginContext, peer: ConversationSummary, signal?: AbortSignal) {

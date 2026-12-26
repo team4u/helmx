@@ -56,6 +56,7 @@ export interface ScopeProvider {
   rootScopeId(conversationId: number): string | undefined
   resolve(conversationId: number): CollaborationScope | undefined
   get(id: string): CollaborationScope | undefined
+  /** Bind a newly created peer under exclusive(), without reclaiming a detached conversation. */
   attach(id: string, conversationId: number): Promise<void>
   exclusive<T>(fn: () => Promise<T>): Promise<T>
   /** Only visible directory updates can change a previously selected recipient. */
