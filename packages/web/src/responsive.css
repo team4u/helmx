@@ -87,7 +87,18 @@
     .mobile-sidebar-close { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; max-width: none; margin-right: -8px; padding: 0; }
     .rail-btn { width: 38px; height: 38px; }
     .activity-rail-footer { align-self: stretch; border-top: 1px solid var(--border); padding-top: 8px; }
-    .helmx-panes > .helmx-pane > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar { padding-left: max(48px, calc(env(safe-area-inset-left) + 44px)); }
+    .helmx-panes > .helmx-pane > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar {
+      --mobile-nav-end: max(48px, calc(env(safe-area-inset-left) + 44px));
+      padding-left: var(--mobile-nav-end);
+      @container (max-width: 500px) {
+        /* Only the title row shares space with the fixed navigation button. */
+        &.conversation-topbar:has(.conversation-thread-switch) {
+          --row-inset: max(12px, env(safe-area-inset-left));
+          padding-left: var(--row-inset);
+          > .pane-title-group { margin-left: calc(var(--mobile-nav-end) - var(--row-inset)); }
+        }
+      }
+    }
     .helmx-panes > .helmx-pane:first-child > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar { min-height: max(calc(46px + env(safe-area-inset-top)), var(--helmx-window-header-min-height, 0px)); height: calc(46px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); padding-right: max(12px, env(safe-area-inset-right)); }
     .helmx-sidebar { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
     .workspace-header > .global-notice:first-child { padding-left: max(48px, calc(env(safe-area-inset-left) + 44px)); }
