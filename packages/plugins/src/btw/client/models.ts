@@ -101,10 +101,13 @@ export function parseBtwJoinReportEntry(entry: TimelineRendererProps['entry']): 
   const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
   const turns = Array.isArray(meta?.['turns']) ? meta['turns'].filter((v): v is BtwTurn =>
     isPlainObject(v) && isPositiveSafeInt(v['id']) && typeof v['question'] === 'string' && typeof v['answer'] === 'string') : []
+  const fromProfileId = trimmedStr(meta, 'fromProfileId')
+  const btwConversationId = meta && isPositiveSafeInt(meta['btwConversationId']) ? meta['btwConversationId'] : undefined
+  const source = fromProfileId ? `@${fromProfileId}` : btwConversationId ? `#${btwConversationId}` : undefined
+  const question = turns.find(turn => turn.question.trim())?.question
   return {
-    fromProfileId: trimmedStr(meta, 'fromProfileId'),
-    btwConversationId: meta && isPositiveSafeInt(meta['btwConversationId']) ? meta['btwConversationId'] : undefined,
+    fromProfileId, btwConversationId,
     note: trimmedStr(meta, 'note'), turns,
-    summary: truncateEllipsis(collapseSingleLine(trimmedStr(meta, 'summary') ?? ''), 180),
+    summary: truncateEllipsis(collapseSingleLine([source, question].filter(Boolean).join(' · ')), 80),
   }
 }
