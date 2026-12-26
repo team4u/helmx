@@ -1,4 +1,3 @@
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   HelmxError,
   assertSafeSkillRelativePath,
@@ -39,15 +38,19 @@ import {
   type NodeSkillsHostPort,
 } from './node-skills.js'
 
-export interface ScopedSkillServiceDeps {
+export interface ScopedSkillServiceDeps extends NodeSkillsHostPort {
   readonly skills: Pick<SkillReader, 'dataSkillRoot' | 'scanDataSkills' | 'scanExternalSkills'>
   readonly profiles: Pick<ProfileReader, 'get'>
   readonly getConversation: (conversationId: number) => ConversationSummary
-  readonly executionEnv: (nodeId: string, cwd: string) => ExecutionEnv
-  readonly redact: (text: string) => string
   readonly isNodeRegistered: (nodeId: string) => boolean
-  readonly isNodeOnline: (nodeId: string) => boolean
   readonly listPlugins: () => ReadonlyArray<PluginSummary>
+}
+
+interface Scope {
+  nodeId: string
+  cwd?: string
+  restrictToCwd: boolean
+  profile?: Profile
 }
 
 type Candidate = HubSkillCandidate | NodeSkillEntry
@@ -77,15 +80,7 @@ function assertValidCwd(nodeId: string, cwd: unknown, strictMessage: boolean): s
 }
 
 export class ScopedSkillService {
-  private readonly nodeHost: NodeSkillsHostPort
-
-  constructor(private readonly deps: ScopedSkillServiceDeps) {
-    this.nodeHost = {
-      executionEnv: (nodeId, cwd) => this.deps.executionEnv(nodeId, cwd),
-      redact: (text) => this.deps.redact(text),
-      nodeIpc: { isOnline: (nodeId) => this.deps.isNodeOnline(nodeId) },
-    }
-  }
+  constructor(private readonly deps: ScopedSkillServiceDeps) {}
 
   private activePluginIds(): Set<string> {
     return new Set(this.deps.listPlugins().filter(isPluginSummaryActive).map((p) => p.id))
@@ -133,23 +128,24 @@ export class ScopedSkillService {
     return profile
   }
 
-  private async listScope(nodeId: string, cwd: string, restrictToCwd: boolean, skillId?: string) {
+  private async listScope({ nodeId, cwd = '', restrictToCwd }: Scope, skillId?: string) {
     const local = nodeId === 'local'
     let hubDataRoot: string | undefined
     // A failed root probe is reported by the authoritative data scan below.
     if (local) try { hubDataRoot = this.deps.skills.dataSkillRoot() } catch { /* reported below */ }
-    const node = await scanNodeSkillEntries(this.nodeHost, nodeId, cwd, { restrictToCwd, ...(skillId !== undefined ? { skillId } : {}), ...(hubDataRoot ? { hubDataRoot } : {}) })
+    const node = await scanNodeSkillEntries(this.deps, nodeId, cwd, { restrictToCwd, ...(skillId !== undefined ? { skillId } : {}), ...(hubDataRoot ? { hubDataRoot } : {}) })
     const active = this.activePluginIds()
     const hub = this.deps.skills.scanDataSkills((owner) => isSkillOwnerActive(owner, active))
     const blocked = (directory: string) => hub.blockedDirectories.some((dir) => isPathWithin(directory, dir))
     const dataRoot = hub.root
-    const scannedData = dataRoot !== undefined && node.items.some((item) => 'reuseHubData' in item && sameCanonicalPath(item.reuseHubData.realRoot, dataRoot))
+    let scannedData = false
     const nodeCandidates = node.items.flatMap((item): ScanItem[] => {
       if ('reuseHubData' in item) {
         const { kind, path: rootPath, sourceRoot = rootPath, realRoot } = item.reuseHubData
-        if (hub.root === undefined || !sameCanonicalPath(realRoot, hub.root)) {
+        if (dataRoot === undefined || !sameCanonicalPath(realRoot, dataRoot)) {
           return [{ message: 'Hub skill root changed during discovery', error: { code: 'skill_discovery_failed', status: 502 } }]
         }
+        scannedData = true
         const rules = pathRulesForShape(targetPathShape(sourceRoot))
         return hub.custom.map((entry) => {
           if (!('summary' in entry)) return entry
@@ -170,30 +166,43 @@ export class ScopedSkillService {
     return { items, active, inactive: hub.inactive, ...rankSkillCandidates(candidates) }
   }
 
-  private async summarize(candidate: Candidate, nodeId: string, cwd: string): Promise<{ references: string[]; truncated?: boolean }> {
-    return 'listReferences' in candidate ? { references: candidate.listReferences() }
-      : listNodeSkillReferences(this.nodeHost, nodeId, cwd, candidate)
-  }
-
-  private async catalog(nodeId: string, cwd: string, restrictToCwd: boolean, profile?: Profile): Promise<ScopedSkillCatalog> {
-    const { items, active, winners, shadows } = await this.listScope(nodeId, cwd, restrictToCwd)
-    const redact = this.deps.redact
+  private async visibleScope(scope: Scope, surface: 'catalog' | 'kit') {
+    const { nodeId, cwd = '', profile } = scope
+    const { items, active, winners, shadows } = await this.listScope(scope)
+    // A partial scan can hide a kit or select another bundle. Catalogs instead expose diagnostics.
+    if (surface === 'kit') this.assertDiscovery(items)
     const issues = items.filter((item): item is SkillScanIssue => 'message' in item)
-    const visible = [...winners.values()].filter(({ summary }) => profile === undefined || isSkillAvailable(summary, profile, active))
-    const skills: SkillSummary[] = []
-    visible.sort((a, b) => a.summary.id.localeCompare(b.summary.id))
-    for (let start = 0; start < visible.length; start += NODE_SKILL_SCAN_CONCURRENCY) {
-      const batch = visible.slice(start, start + NODE_SKILL_SCAN_CONCURRENCY)
-      skills.push(...await Promise.all(batch.map(async (candidate) => {
-        const { summary } = candidate
-        let references: string[] = []
-        try {
-          const indexed = await this.summarize(candidate, nodeId, cwd)
+    const visible = [...winners.values()]
+      .filter(({ summary }) => !profile || isSkillAvailable(summary, profile, active))
+      .sort((a, b) => a.summary.id.localeCompare(b.summary.id))
+    const summarize = async (candidate: Candidate): Promise<SkillSummary> => {
+      const { summary } = candidate
+      let references: string[] = []
+      try {
+        if ('listReferences' in candidate) references = candidate.listReferences()
+        else {
+          const indexed = await listNodeSkillReferences(this.deps, nodeId, cwd, candidate)
           references = indexed.references
           if (indexed.truncated) issues.push({ message: `节点技能 ${summary.id} 的引用列表超过上限` })
-        } catch (err) { issues.push({ message: errorMessageOf(err), error: { code: 'skill_read_failed', status: 502 } }) }
-        return redactSkillSummary({ ...summary, references, ...(shadows.has(summary.id) ? { shadowed: shadows.get(summary.id)! } : {}) }, redact)
-      })))
+        }
+      } catch (err) {
+        if (surface === 'kit') throw err
+        issues.push({ message: errorMessageOf(err), error: { code: 'skill_read_failed', status: 502 } })
+      }
+      const shadowed = shadows.get(summary.id)
+      return { ...summary, references, ...(shadowed ? { shadowed } : {}) }
+    }
+    return { visible, shadows, summarize, issues }
+  }
+
+  private async catalog(scope: Scope): Promise<ScopedSkillCatalog> {
+    const { nodeId, cwd = '' } = scope
+    const { visible, shadows, summarize, issues } = await this.visibleScope(scope, 'catalog')
+    const redact = this.deps.redact
+    const skills: SkillSummary[] = []
+    for (let start = 0; start < visible.length; start += NODE_SKILL_SCAN_CONCURRENCY) {
+      const batch = visible.slice(start, start + NODE_SKILL_SCAN_CONCURRENCY)
+      skills.push(...await Promise.all(batch.map(async (entry) => redactSkillSummary(await summarize(entry), redact))))
     }
     const visibleIds = new Set(visible.map(({ summary }) => summary.id))
     const shadowedIds = (node: boolean) => [...shadows].filter(([id, origins]) => visibleIds.has(id) &&
@@ -210,7 +219,7 @@ export class ScopedSkillService {
   }
 
   async listHub(): Promise<SkillSummary[]> {
-    const { skills, nodeUnavailable } = await this.catalog('local', '', false)
+    const { skills, nodeUnavailable } = await this.catalog({ nodeId: 'local', restrictToCwd: false })
     if (nodeUnavailable !== undefined) throw new HelmxError('skill_discovery_failed', nodeUnavailable, 502)
     return skills
   }
@@ -235,56 +244,35 @@ export class ScopedSkillService {
   }
 
   async listCatalog(input: SkillScopeTarget, callerConversationId?: number): Promise<ScopedSkillCatalog> {
-    const { nodeId, cwd = '', restrictToCwd, profile } = await this.resolveScope(input, callerConversationId)
-    return this.catalog(nodeId, cwd, restrictToCwd, profile)
+    return this.catalog(await this.resolveScope(input, callerConversationId))
+  }
+
+  private async hubScope(caller?: number): Promise<Scope> {
+    const profile = caller === undefined ? undefined : await this.getProfile(this.deps.getConversation(caller).profileId)
+    return { nodeId: 'local', restrictToCwd: false, profile: profile?.restrictToCwd === true ? profile : undefined }
   }
 
   async listKitSkills(scope: KitSyncScope, conversationId?: number): Promise<Array<{
     summary: SkillSummary; directory?: string; readRemoteFile?: (path: string) => Promise<string>
   }>> {
     const unscoped = scope.nodeId === undefined && scope.conversationId === undefined && scope.cwd === undefined
-    const caller = unscoped && conversationId !== undefined ? await this.getProfile(this.deps.getConversation(conversationId).profileId) : undefined
-    const target = unscoped ? { nodeId: 'local', cwd: '', restrictToCwd: false, profile: caller?.restrictToCwd === true ? caller : undefined }
-      : await this.resolveScope(scope, conversationId)
-    const { nodeId, cwd = '', restrictToCwd, profile } = target
-    const { items, active, winners, shadows } = await this.listScope(nodeId, cwd, restrictToCwd)
-    // A partial scan can hide a kit or pick a different bundle for the same ID.
-    this.assertDiscovery(items)
-    const eligible = [...winners.values()].filter(({ summary }) => profile === undefined || isSkillAvailable(summary, profile, active))
-    return Promise.all(eligible.sort((a, b) => a.summary.id.localeCompare(b.summary.id)).map(async (candidate) => {
-      const { summary, directory } = candidate
-      const { references } = await this.summarize(candidate, nodeId, cwd)
-      return {
-        summary: { ...summary, references, ...(shadows.has(summary.id) ? { shadowed: shadows.get(summary.id)! } : {}) },
-        ...('readFile' in candidate || nodeId === 'local' ? { directory }
-          : { readRemoteFile: (path: string) => readRemoteKitFile(this.nodeHost, nodeId, cwd, directory, path) }),
-      }
+    const target = unscoped ? await this.hubScope(conversationId) : await this.resolveScope(scope, conversationId)
+    const { nodeId, cwd = '' } = target
+    const { visible, summarize } = await this.visibleScope(target, 'kit')
+    return Promise.all(visible.map(async (candidate) => {
+      const { directory } = candidate
+      const summary = await summarize(candidate)
+      if ('readFile' in candidate || nodeId === 'local') return { summary, directory }
+      return { summary, readRemoteFile: (path: string) => readRemoteKitFile(this.deps, nodeId, cwd, directory, path) }
     }))
   }
 
   async readHubForCaller(skillId: string, path: string | undefined, conversationId?: number): Promise<{ text: string }> {
-    const profile = conversationId !== undefined ? await this.getProfile(this.deps.getConversation(conversationId).profileId) : undefined
-    return this.readResolvedSkillFile({
-      skillId, nodeId: 'local', cwd: '', ...(path !== undefined ? { path } : {}),
-      authorize: (skill, active) => {
-        if (profile?.restrictToCwd === true && !isSkillAvailable(skill, profile, active)) {
-          throw new HelmxError('skill_not_available', `skill '${skillId}' is unavailable for profile '${profile.id}'`, 403)
-        }
-      },
-    })
+    return this.readResolvedSkillFile(await this.hubScope(conversationId), { skillId, path }, 'scoped')
   }
 
   async readScoped(input: SkillScopeTarget & { skillId: string; path?: string }, callerConversationId?: number): Promise<{ text: string }> {
-    const { nodeId, cwd = '', restrictToCwd, profile } = await this.resolveScope(input, callerConversationId)
-    const { text } = await this.readResolvedSkillFile({
-      skillId: input.skillId, path: input.path ?? 'SKILL.md', nodeId, cwd, restrictToCwd,
-      authorize: (skill, active) => {
-        if (profile !== undefined && !isSkillAvailable(skill, profile, active)) {
-          throw new HelmxError('skill_not_available', `skill '${input.skillId}' is unavailable for profile '${profile.id}'`, 403)
-        }
-      },
-    })
-    return { text }
+    return this.readResolvedSkillFile(await this.resolveScope(input, callerConversationId), input, 'scoped')
   }
 
   async listAvailableForConversation(
@@ -295,7 +283,7 @@ export class ScopedSkillService {
       throw new HelmxError('profile_not_found', `conversation-bound profile '${profileId}' does not exist (the skill catalog cannot be filtered by Profile)`, 500, { profileId })
     }
     const nodeId = conversation.nodeId ?? 'local'
-    const scoped = await this.catalog(nodeId, conversation.cwd, profile.restrictToCwd === true, profile)
+    const scoped = await this.catalog({ nodeId, cwd: conversation.cwd, restrictToCwd: profile.restrictToCwd === true, profile })
     return {
       available: scoped.skills,
       ...(scoped.nodeUnavailable !== undefined ? { nodeUnavailable: scoped.nodeUnavailable } : {}),
@@ -303,23 +291,7 @@ export class ScopedSkillService {
   }
 
   async loadSkillForConversation(conversationId: number, input: { skillId: string; path?: string }): Promise<{ text: string; references?: string[] }> {
-    const conv = this.deps.getConversation(conversationId)
-    const profile = await this.getProfile(conv.profileId)
-    return this.readResolvedSkillFile({
-      skillId: input.skillId,
-      ...(input.path !== undefined ? { path: input.path } : {}),
-      nodeId: conv.nodeId,
-      cwd: conv.cwd,
-      restrictToCwd: profile.restrictToCwd === true,
-      includeReferences: input.path === undefined || input.path === 'SKILL.md',
-      authorize: (skill, active) => {
-        if (isSkillAvailable(skill, profile, active)) return
-        throw new HelmxError('skill_not_available', `skill '${input.skillId}' is unavailable for profile '${conv.profileId}' (not whitelisted, or its managing plugin is disabled); adjust the profile skills config to use it`, 403, {
-          skillId: input.skillId, profileId: conv.profileId,
-          ...(skill.managedByPlugin !== undefined ? { managedByPlugin: skill.managedByPlugin } : {}),
-        })
-      },
-    })
+    return this.readResolvedSkillFile(await this.resolveScope({ conversationId }), input, 'load')
   }
 
   private assertDiscovery(items: readonly ScanItem[], skillId?: string, winner?: Candidate): void {
@@ -360,22 +332,34 @@ export class ScopedSkillService {
     }
   }
 
-  private async readResolvedSkillFile(params: {
-    skillId: string; path?: string; nodeId: string | undefined; cwd: string
-    restrictToCwd?: boolean; includeReferences?: boolean; authorize?: (skill: SkillSummary, active: ReadonlySet<string>) => void
-  }): Promise<{ text: string; references?: string[] }> {
-    const { skillId, cwd } = params
-    const nodeId = params.nodeId ?? 'local'
-    const path = params.path ?? 'SKILL.md'
+  private async readResolvedSkillFile(
+    scope: Scope, input: { skillId: string; path?: string }, surface: 'load' | 'host' | 'scoped',
+  ): Promise<{ text: string; references?: string[] }> {
+    const { nodeId, cwd = '', profile } = scope
+    const { skillId } = input
+    const path = input.path ?? 'SKILL.md'
+    const includeReferences = surface === 'load' && path === 'SKILL.md'
     const redact = this.deps.redact
     const safeId = redact(skillId), safePath = redact(path)
     const details = { skillId: safeId, path: safePath, nodeId }
     try { assertSkillId(skillId); assertSafeSkillRelativePath(path.endsWith('/') ? path.slice(0, -1) : path) } catch (err) {
       throw new HelmxError('validation_error', redact(errorMessageOf(err)), 400, details)
     }
-    const { items, active, winners, inactive } = await this.listScope(nodeId, cwd, params.restrictToCwd === true, skillId)
+    const { items, active, winners, inactive } = await this.listScope(scope, skillId)
     const entry = winners.get(skillId)
-    params.authorize?.(entry?.summary ?? { id: skillId, name: skillId, references: [] }, active)
+    const skill = entry?.summary ?? { id: skillId, name: skillId, references: [] }
+    const owner = skill.managedByPlugin
+    const ownerInfo = owner === undefined ? {} : { managedByPlugin: owner }
+    if (profile && !isSkillAvailable(skill, profile, active)) {
+      const message = `skill '${skillId}' is unavailable for profile '${profile.id}'`
+      if (surface === 'scoped') throw new HelmxError('skill_not_available', message, 403)
+      const hint = surface === 'load' ? '; adjust the profile skills config to use it' : ''
+      throw new HelmxError('skill_not_available', `${message} (not whitelisted, or its managing plugin is disabled)${hint}`, 403,
+        { skillId, profileId: profile.id, ...ownerInfo })
+    }
+    if (!profile && surface === 'host' && !isSkillOwnerActive(owner, active)) {
+      throw new HelmxError('skill_not_available', `skill '${skillId}' is unavailable because its managing plugin '${owner ?? 'unknown'}' is disabled`, 403, { skillId, ...ownerInfo })
+    }
     this.assertDiscovery(items, skillId, entry)
     const missing = () => new HelmxError('not_found', `skill file not found: ${safeId}/${safePath}`, 404, details)
     if (entry === undefined) {
@@ -383,9 +367,9 @@ export class ScopedSkillService {
       if (owner !== undefined) throw new HelmxError('skill_not_available', `skill '${safeId}' is unavailable because its managing plugin '${redact(owner)}' is disabled`, 403, details)
       throw missing()
     }
-    if (!('readFile' in entry)) return readSelectedNodeSkill(this.nodeHost, nodeId, cwd, entry, path, params.includeReferences)
+    if (!('readFile' in entry)) return readSelectedNodeSkill(this.deps, nodeId, cwd, entry, path, includeReferences)
     if (path === 'SKILL.md') {
-      const references = params.includeReferences === true ? entry.listReferences() : []
+      const references = includeReferences === true ? entry.listReferences() : []
       return { text: entry.text, ...(references.length > 0 ? { references } : {}) }
     }
     const expanded = expandSkillDirectoryPrefix(entry.listReferences(), path)
@@ -440,21 +424,8 @@ export class ScopedSkillService {
         profile = await this.deps.profiles.get(trimmed)
         if (!profile) throw new HelmxError('profile_not_found', `profile '${trimmed}' does not exist`, 404, { profileId: trimmed })
       }
-      return (await this.readResolvedSkillFile({
-        skillId, ...(normalizedPath !== undefined ? { path: normalizedPath } : {}), nodeId, cwd, restrictToCwd: profile?.restrictToCwd === true,
-        authorize: (skill, active) => {
-          if (profile !== undefined) {
-            if (isSkillAvailable(skill, profile, active)) return
-            throw new HelmxError('skill_not_available', `skill '${skillId}' is unavailable for profile '${profile.id}' (not whitelisted, or its managing plugin is disabled)`, 403, {
-              skillId, profileId: profile.id, ...(skill.managedByPlugin !== undefined ? { managedByPlugin: skill.managedByPlugin } : {}),
-            })
-          }
-          if (isSkillOwnerActive(skill.managedByPlugin, active)) return
-          throw new HelmxError('skill_not_available', `skill '${skillId}' is unavailable because its managing plugin '${skill.managedByPlugin ?? 'unknown'}' is disabled`, 403, {
-            skillId, ...(skill.managedByPlugin !== undefined ? { managedByPlugin: skill.managedByPlugin } : {}),
-          })
-        },
-      })).text
+      const scope = { nodeId, cwd, profile, restrictToCwd: profile?.restrictToCwd === true }
+      return (await this.readResolvedSkillFile(scope, { skillId, path: effectivePath }, 'host')).text
     } catch (err) {
       if (err instanceof HelmxError) throw err
       if (err instanceof FileNotFoundError) throw new HelmxError('not_found', `skill file not found: ${skillId}/${effectivePath}`, 404, { skillId, path: effectivePath })

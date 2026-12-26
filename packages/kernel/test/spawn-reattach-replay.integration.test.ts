@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
-import type { AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
+import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { withResource, fauxToolMsg, createBarrier, useTempDir as allocTempDir } from './helpers.js'
 import { closeWhileGated, openTestRuntime, openRuntime } from './helpers/runtime-fixture.js'
@@ -198,31 +198,39 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     additionalProperties: false,
   } as Record<string, unknown>
 
-  async function runCloseAndReattachScenario(opts: {
-    prefix: string
+  async function resumePaused(opts: {
+    scenario: string
     pluginId: string
     toolName: string
-    firstResponses: FauxResponseStep[]
+    callId: string
+    beforePause?: FauxResponseStep
     secondResponses: FauxResponseStep[]
-    spawnReq: Pick<AgentSpawnRequest, 'prompt' | 'requestId' | 'schema' | 'gate'>
-    reattachBeforeStart?: boolean
-    setupDir?: (dir: string) => { cwd: string }
+    prompt: string
+    requestId: string
+    expected: { status: string; count: number }
+    inputs: number
+    gateBeforeStart?: boolean
   }) {
-    const dir = allocTempDir(t, opts.prefix)
-    const extraReq = opts.setupDir?.(dir) ?? {}
+    const dir = allocTempDir(t, `helmx-reattach-close-${opts.scenario}-`)
+    const { requestId, prompt, toolName, pluginId } = opts
+    const work = join(dir, 'work-1')
+    const request = { parentConversationId: 1, prompt, requestId, schema, ...(opts.gateBeforeStart ? { gate: 'test -f gate-ok.txt' } : {}) }
+    if (opts.gateBeforeStart) {
+      mkdirSync(work, { recursive: true })
+      writeFileSync(join(work, 'gate-ok.txt'), 'ok\n', 'utf8')
+    }
     const r1 = await openTestRuntime(t, { dir, autoResume: false })
     const pause = createBarrier(t)
-    await registerTool(r1, opts.pluginId, [{
-      name: opts.toolName, replay: 'safe',
+    await registerTool(r1, pluginId, [{
+      name: toolName, replay: 'safe',
       execute: async () => { await pause.wait(); return 'paused' },
     }])
     await r1.start()
-    r1.__faux.setResponses(opts.firstResponses)
+    const pauseCall = fauxToolMsg(toolName, {}, { id: opts.callId })
+    r1.__faux.setResponses(opts.beforePause ? [opts.beforePause, pauseCall] : [pauseCall])
     let childId = 0
     const spawn1 = r1.agentSpawn.spawnAgent({
-      parentConversationId: 1,
-      ...opts.spawnReq,
-      ...extraReq,
+      ...request, ...(opts.gateBeforeStart ? { cwd: work } : {}),
       onResolved: (info: AgentExecutionInfo) => { childId = info.conversationId ?? 0 },
     }).catch(() => undefined)
     await pause.entered
@@ -232,88 +240,60 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
 
     const r2 = await openTestRuntime(t, { dir, autoResume: false })
     r2.__faux.setResponses(opts.secondResponses)
-    await registerTool(r2, opts.pluginId, [{ name: opts.toolName, replay: 'safe', execute: () => 'resumed_ok' }])
+    await registerTool(r2, pluginId, [{ name: toolName, replay: 'safe', execute: () => 'resumed_ok' }])
     let resolved: AgentExecutionInfo | undefined
     let gateRes: AgentGateResult | undefined
     const doReattach = () =>
       r2.agentSpawn.spawnAgent({
-        parentConversationId: 1,
-        ...opts.spawnReq,
+        ...request,
         reattach: { conversationId: childId },
         onResolved: (info: AgentExecutionInfo) => { resolved = info },
         onGateResult: (g: AgentGateResult) => { gateRes = g },
       })
-    let result: unknown
-    if (opts.reattachBeforeStart) {
-      const p = doReattach()
-      await r2.start()
-      result = await p
-    } else {
-      await r2.start()
-      result = await doReattach()
+    const early = opts.gateBeforeStart ? doReattach() : undefined
+    await r2.start()
+    assert.deepEqual(await (early ?? doReattach()), opts.expected)
+    assert.equal(resolved?.conversationId, childId)
+    assert.equal(await countUserEntries(r2, childId), opts.inputs)
+    assert.equal(r2.conversations.listConversations().length, 2)
+    if (opts.gateBeforeStart) {
+      assert.equal(resolved?.effectiveCwd, work)
+      assert.equal(gateRes?.ok, true)
     }
-    return { dir, r2, childId, result, resolved, gateRes }
+    return r2
   }
 
-  // Scenario 1: schema + gate, reattach attached before start().
-  const s1 = await runCloseAndReattachScenario({
-    prefix: 'helmx-reattach-close-schema-',
-    pluginId: 'test:pause-helper',
-    toolName: 'safe_pause',
-    firstResponses: [fauxToolMsg('safe_pause', {}, { id: 'p1' })],
+  await resumePaused({
+    scenario: 'schema', pluginId: 'test:pause-helper', toolName: 'safe_pause', callId: 'p1',
+    prompt: 'produce structured status', requestId: 'req-close-schema-1', gateBeforeStart: true,
     secondResponses: [
       fauxToolMsg('register_structured_output', { output: { status: 'resumed', count: 7 } }),
       fauxAssistantMessage('structured submission completed'),
     ],
-    spawnReq: { prompt: 'produce structured status', requestId: 'req-close-schema-1', schema, gate: 'test -f gate-ok.txt' },
-    reattachBeforeStart: true,
-    setupDir: (dir) => {
-      const work = join(dir, 'work-1')
-      mkdirSync(work, { recursive: true })
-      writeFileSync(join(work, 'gate-ok.txt'), 'ok\n', 'utf8')
-      return { cwd: work }
-    },
+    expected: { status: 'resumed', count: 7 }, inputs: 1,
   })
-  assert.deepEqual(s1.result, { status: 'resumed', count: 7 })
-  assert.equal(s1.resolved?.conversationId, s1.childId)
-  assert.equal(s1.resolved?.effectiveCwd, join(s1.dir, 'work-1'))
-  assert.equal(s1.gateRes?.ok, true)
-  assert.equal(await countUserEntries(s1.r2, s1.childId), 1)
-  assert.equal(s1.r2.conversations.listConversations().length, 2)
 
-  // Scenario 2: pre-crash register_structured_output backfill skips second :schema-heal turn.
-  const s2 = await runCloseAndReattachScenario({
-    prefix: 'helmx-reattach-close-prefilled-',
-    pluginId: 'test:prefill-pause',
-    toolName: 'after_structured_pause',
-    firstResponses: [
-      fauxToolMsg('register_structured_output', { output: { status: 'pre-crash', count: 9 } }),
-      fauxToolMsg('after_structured_pause', {}, { id: 'p2' }),
-    ],
+  // A pre-crash structured result must skip the :schema-heal turn.
+  const prefilled = await resumePaused({
+    scenario: 'prefilled', pluginId: 'test:prefill-pause', toolName: 'after_structured_pause', callId: 'p2',
+    prompt: 'submit structured output first', requestId: 'req-prefilled-1',
+    beforePause: fauxToolMsg('register_structured_output', { output: { status: 'pre-crash', count: 9 } }),
     secondResponses: [fauxAssistantMessage('closing plain text without re-calling')],
-    spawnReq: { prompt: 'submit structured output first', requestId: 'req-prefilled-1', schema },
+    expected: { status: 'pre-crash', count: 9 }, inputs: 1,
   })
-  assert.deepEqual(s2.result, { status: 'pre-crash', count: 9 })
-  assert.equal(s2.r2.__faux.state.callCount, 1)
-  assert.equal(await countUserEntries(s2.r2, s2.childId), 1)
+  assert.equal(prefilled.__faux.state.callCount, 1)
 
-  // Scenario 3: interrupted during :schema-heal follow-up turn; idempotent dedup (exactly 2 user entries).
-  const s3 = await runCloseAndReattachScenario({
-    prefix: 'helmx-reattach-close-heal-',
-    pluginId: 'test:heal-pause',
-    toolName: 'heal_pause',
-    firstResponses: [
-      fauxAssistantMessage('forgot structured tool on first turn'),
-      fauxToolMsg('heal_pause', {}, { id: 'hp1' }),
-    ],
+  // An interrupted :schema-heal must reuse its second input.
+  await resumePaused({
+    scenario: 'heal', pluginId: 'test:heal-pause', toolName: 'heal_pause', callId: 'hp1',
+    prompt: 'output structured JSON', requestId: 'req-heal-close',
+    beforePause: fauxAssistantMessage('forgot structured tool on first turn'),
     secondResponses: [
       fauxToolMsg('register_structured_output', { output: { status: 'healed', count: 2 } }),
       fauxAssistantMessage('done after heal'),
     ],
-    spawnReq: { prompt: 'output structured JSON', requestId: 'req-heal-close', schema },
+    expected: { status: 'healed', count: 2 }, inputs: 2,
   })
-  assert.deepEqual(s3.result, { status: 'healed', count: 2 })
-  assert.equal(await countUserEntries(s3.r2, s3.childId), 2)
 
   // Scenario 4: already-settled plain text turn before close() reads persisted text, preserves title, runs gate with 0 model calls.
   const dir4 = allocTempDir(t, 'helmx-reattach-close-plain-')

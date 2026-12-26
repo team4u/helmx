@@ -102,50 +102,34 @@ describe('spawn schema: full JSON Schema validation', () => {
 })
 
 describe('spawn abort: signal wired to SDK', () => {
-  it('pre-aborted signal rejects without child creation; mid-run abort leaves zero live tasks', async (t) => {
+  for (const via of ['signal', 'child']) it(`aborts the in-flight task via ${via} and releases SDK tasks`, async (t) => {
     const th = await useNativeSpawnEnv(t)
-
-    const pre = new AbortController()
-    pre.abort()
-    await rejectsCode(th.run({ parentConversationId: 1, prompt: 'x', signal: pre.signal }), 'aborted')
-    assert.equal(th.sessions.size, 0)
-
+    if (via === 'signal') {
+      await rejectsCode(th.run({ parentConversationId: 1, prompt: 'x', signal: AbortSignal.abort() }), 'aborted')
+      assert.equal(th.sessions.size, 0)
+    }
     const delayed = createBarrier()
     th.faux.setResponses([() => delayed.wait().then(() => fauxAssistantMessage('delayed'))])
     const mid = new AbortController()
-    const promise = th.run({ parentConversationId: 1, prompt: 'slow task', agentId: 'slow-1', signal: mid.signal })
-    await delayed.entered
-    mid.abort()
-    delayed.release()
-    await rejectsCode(promise, 'aborted')
-
-    const childId = th.sessions.get('slow-1')!
-    const conv = await th.harness.conversation(childId as never, BACKGROUND_CONTEXT)
-    assert.ok(conv)
-    await conv.waitForIdle(BACKGROUND_CONTEXT)
-    const inspect = await th.harness.inspect(BACKGROUND_CONTEXT)
-    assert.equal(inspect.tasks.filter((tk) => tk.state.kind === 'running' || tk.state.kind === 'waiting').length, 0)
-  })
-
-  it('direct child conversation.abort settles with HelmxError aborted (499) instead of subagent_failed', async (t) => {
-    const th = await useNativeSpawnEnv(t)
+    const agentId = via === 'signal' ? 'slow-1' : 'direct-abort-1'
     let childId: number | undefined
-    const delayed = createBarrier()
-    th.faux.setResponses([() => delayed.wait().then(() => fauxAssistantMessage('delayed'))])
     const promise = th.run({
-      parentConversationId: 1,
-      prompt: 'direct child abort task',
-      agentId: 'direct-abort-1',
+      parentConversationId: 1, agentId, prompt: via === 'signal' ? 'slow task' : 'direct child abort task',
+      ...(via === 'signal' ? { signal: mid.signal } : {}),
       onResolved: (info) => { childId = info.conversationId },
     })
     await delayed.entered
     assert.ok(childId !== undefined)
     const conv = await th.harness.conversation(childId as never, BACKGROUND_CONTEXT)
     assert.ok(conv)
-    const abortPromise = conv.abort(BACKGROUND_CONTEXT)
+    const abort = via === 'signal' ? mid.abort() : conv.abort(BACKGROUND_CONTEXT)
     delayed.release()
-    await abortPromise
+    await abort
     await rejectsCode(promise, 'aborted', 499)
+    assert.equal(th.sessions.get(agentId), childId)
+    await conv.waitForIdle(BACKGROUND_CONTEXT)
+    const inspect = await th.harness.inspect(BACKGROUND_CONTEXT)
+    assert.equal(inspect.tasks.filter((tk) => tk.state.kind === 'running' || tk.state.kind === 'waiting').length, 0)
   })
 })
 

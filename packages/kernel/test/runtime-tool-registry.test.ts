@@ -144,14 +144,15 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     assert.deepEqual(calledWith, { param: 123 })
     assert.deepEqual(res.output, [{ type: 'text', text: 'normal-output' }])
 
-    const ac1 = new AbortController()
-    const w1 = wrapToolExecute(async () => { ac1.abort(); return { output: [{ type: 'text', text: 'late-ok' }] } })
-    await assert.rejects(() => w1({} as never, { callId: 'c1' } as never, { abortSignal: ac1.signal }), (e: unknown) => e instanceof DOMException && e.name === 'AbortError')
-
-    const ac2 = new AbortController()
-    const reason = new Error('kernel closing')
-    const w2 = wrapToolExecute(async () => { ac2.abort(reason); return { output: [{ type: 'text', text: 'late-err' }], isError: true } })
-    await assert.rejects(() => w2({} as never, { callId: 'c2' } as never, { abortSignal: ac2.signal }), (e: unknown) => e === reason)
+    for (const [callId, reason, output] of [['c1', undefined, 'late-ok'], ['c2', new Error('kernel closing'), 'late-err']] as const) {
+      const ac = new AbortController()
+      const wrapped = wrapToolExecute(async () => {
+        ac.abort(reason)
+        return { output: [{ type: 'text', text: output }], ...(reason ? { isError: true } : {}) }
+      })
+      await assert.rejects(wrapped({}, { callId }, { abortSignal: ac.signal }), (e: unknown) =>
+        reason ? e === reason : e instanceof DOMException && e.name === 'AbortError')
+    }
   })
 
   it('installKernelTools: registers 9 core tools, load_skill/run_action/describe, and replay safety boundaries', async () => {
@@ -201,6 +202,14 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
 
     // run_action execute & describe (including out-of-scope no-leak & disabled plugin)
     const runAction = getRunAction()
+    const description = async (actionId: string, expectedError?: string) => {
+      const result = await runAction.execute({ actionId, describe: true }, CONV1, {})
+      assert.equal(invokedAction, undefined)
+      assert.equal(result.isError, expectedError ? true : undefined)
+      const text = result.output[0]!.text
+      if (expectedError) assert.ok(text.includes(expectedError) && !text.includes('deep'), text)
+      return text
+    }
     const badId = await runAction.execute({ actionId: 'no-dot' }, CONV1, {})
     assert.ok(badId.isError === true && badId.output[0]!.text.includes('invalid action ID'))
 
@@ -210,23 +219,13 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     assert.ok(okRes.output[0]!.text.includes('[REDACTED]') && !okRes.output[0]!.text.includes('secret'))
 
     invokedAction = undefined
-    const descRes = await runAction.execute({ actionId: 'demo.test', describe: true }, CONV1, {})
-    assert.equal(descRes.isError, undefined)
-    assert.equal(invokedAction, undefined)
-    const parsed = JSON.parse(descRes.output[0]!.text) as ActionManifest
-    assert.deepEqual([parsed.pluginId, parsed.id, parsed.inputSchema, parsed.outputSchema], ['demo', 'test', demoManifest.inputSchema, demoManifest.outputSchema])
-
-    const unknown = await runAction.execute({ actionId: 'demo.missing', describe: true }, CONV1, {})
-    assert.ok(unknown.isError === true && unknown.output[0]!.text.includes('does not declare action'))
-
+    assert.deepEqual(JSON.parse(await description('demo.test')), demoManifest)
+    await description('demo.missing', 'does not declare action')
     conversationTags = ['beta']
-    const scopedOut = await runAction.execute({ actionId: 'demo.test', describe: true }, CONV1, {})
-    assert.ok(scopedOut.isError === true && scopedOut.output[0]!.text.includes('scope') && !scopedOut.output[0]!.text.includes('deep'))
-
+    await description('demo.test', 'scope')
     conversationTags = ['alpha']
     listedActions = []
-    const disabled = await runAction.execute({ actionId: 'demo.test', describe: true }, CONV1, {})
-    assert.ok(disabled.isError === true && disabled.output[0]!.text.includes('does not declare action'))
+    await description('demo.test', 'does not declare action')
   })
 
   it('run_action discover: discovers public in-scope actions, filters, and rejects mutually exclusive/malformed args', async () => {
@@ -710,27 +709,25 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     const metaSchema: JsonSchema = { type: 'object', properties: { ok: { type: 'boolean' }, status: { type: 'string' }, tag: { type: 'string' } }, required: ['ok', 'status', 'tag'], additionalProperties: false }
     const cap = new CapabilityRegistry(), tracker = new PluginTaskTracker(), fakeConv = makeConv(1)
     const execOpts = { tracker, isPluginRegistered: () => true, assertActive: () => {}, getConversation: () => fakeConv }
-    let behavior: 'abort_after_fallback' | 'normal' | 'throw_error' | 'invalid_fallback_abort' = 'abort_after_fallback'
-    let ac = new AbortController()
+    const aborted = { ok: false, status: 'aborted' }
+    const completed = { ok: true, status: 'completed', tag: 'ok' }
+    const unused = { output: 'should not leak', presentationMeta: { ...aborted, tag: 'leaked' } }
+    const cases = [
+      ['c-abort-1', { output: 'fallback SECRET coord', presentationMeta: { ...aborted, tag: 'tag:SECRET' } }, 'overridden'],
+      ['c-normal-1', unused, 'normal done'],
+      ['c-err-1', unused, 'throw'],
+      ['c-bad-fb', { output: 'fallback before invalid meta', presentationMeta: { wrongKey: 123 } }, 'aborted'],
+    ] as const
+    let ac: AbortController
     cap.registerTool('demo', {
       name: 'abort_meta_tool', description: 'abort fallback', inputSchema: { type: 'object', properties: {} }, presentationMetaSchema: metaSchema,
       async execute(_input, ctx) {
-        if (behavior === 'abort_after_fallback') {
-          ctx.setAbortFallback?.({ output: 'fallback SECRET coord', presentationMeta: { ok: false, status: 'aborted', tag: 'tag:SECRET' } })
-          ac.abort()
-          return { output: 'overridden' }
-        }
-        if (behavior === 'normal') {
-          ctx.setAbortFallback?.({ output: 'should not leak', presentationMeta: { ok: false, status: 'aborted', tag: 'leaked' } })
-          return { output: 'normal done', presentationMeta: { ok: true, status: 'completed', tag: 'ok' } }
-        }
-        if (behavior === 'throw_error') {
-          ctx.setAbortFallback?.({ output: 'should not leak', presentationMeta: { ok: false, status: 'aborted', tag: 'leaked' } })
-          throw new Error('non-abort failure')
-        }
-        ctx.setAbortFallback?.({ output: 'fallback before invalid meta', presentationMeta: { wrongKey: 123 } })
+        const [, fallback, output] = cases.find(([id]) => id === ctx.callId)!
+        ctx.setAbortFallback?.(fallback)
+        if (output === 'throw') throw new Error('non-abort failure')
+        if (output === 'normal done') return { output, presentationMeta: completed }
         ac.abort()
-        return { output: 'aborted' }
+        return { output }
       },
     })
 
@@ -749,24 +746,20 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     const runTool = (callId: string) => tool.execute({}, { conversationId: 1, callId } as never, { abortSignal: ac.signal } as never)
     const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError'
 
-    await assert.rejects(() => runTool('c-abort-1'), isAbort)
-    const merged = await callAfter('c-abort-1')
-    assert.deepEqual(merged, { isError: true, diagnostics: rawAbort.diagnostics, output: [{ type: 'text', text: 'fallback [REDACTED] coord' }], details: { ok: false, status: 'aborted', tag: 'tag:[REDACTED]' } })
-    const second = await callAfter('c-abort-1')
-    assert.deepEqual([second['details'], second['output']], [undefined, []])
-
-    behavior = 'normal'; ac = new AbortController()
-    assert.deepEqual((await runTool('c-normal-1')).details, { ok: true, status: 'completed', tag: 'ok' })
-    assert.equal((await callAfter('c-normal-1'))['details'], undefined)
-
-    behavior = 'throw_error'; ac = new AbortController()
-    await assert.rejects(() => runTool('c-err-1'), /non-abort failure/)
-    assert.equal((await callAfter('c-err-1'))['details'], undefined)
-
-    behavior = 'invalid_fallback_abort'; ac = new AbortController()
-    await assert.rejects(() => runTool('c-bad-fb'), isAbort)
-    const badFb = await callAfter('c-bad-fb')
-    assert.deepEqual([badFb['isError'], badFb['diagnostics'], badFb['details'], badFb['output']], [true, rawAbort.diagnostics, undefined, []])
+    for (const [id, , outcome] of cases) {
+      ac = new AbortController()
+      if (outcome === 'normal done') assert.deepEqual((await runTool(id)).details, { ok: true, status: 'completed', tag: 'ok' })
+      else if (outcome === 'throw') await assert.rejects(() => runTool(id), /non-abort failure/)
+      else await assert.rejects(() => runTool(id), isAbort)
+      if (id === 'c-abort-1') {
+        assert.deepEqual(await callAfter(id), {
+          isError: true, diagnostics: rawAbort.diagnostics, output: [{ type: 'text', text: 'fallback [REDACTED] coord' }],
+          details: { ok: false, status: 'aborted', tag: 'tag:[REDACTED]' },
+        })
+      }
+      const after = await callAfter(id)
+      assert.deepEqual([after.isError, after.diagnostics, after.details, after.output], [true, rawAbort.diagnostics, undefined, []], id)
+    }
   })
 
   it('run_action invokes CONVERSATION_ACTION_GUARD_CAPABILITY_ID providers, skips discover/describe, and falls back without prepareAction', async () => {

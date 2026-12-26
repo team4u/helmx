@@ -68,32 +68,27 @@ export function resolveInheritedModelOverride(requestModel: string | undefined, 
 
 export function selectCleanForkAnchorEntryId(view: ForkAnchorContextView): number | undefined {
   const len = Math.min(view.entries.length, view.contributions.length)
-  if (len <= 0) return undefined
-  const flat: Array<{ entryIdx: number; msg: ForkAnchorContextMessage }> = []
-  for (let i = 0; i < len; i += 1) {
-    for (const msg of view.contributions[i] ?? []) { if (msg && typeof msg === 'object') flat.push({ entryIdx: i, msg }) }
-  }
-  let lastAsstIdx = -1, lastAsstEntry = -1
-  for (let k = flat.length - 1; k >= 0; k -= 1) {
-    if (flat[k]!.msg.role === 'assistant') { lastAsstIdx = k; lastAsstEntry = flat[k]!.entryIdx; break }
-  }
-  let cutIndex = len
-  if (lastAsstIdx >= 0) {
-    const content = flat[lastAsstIdx]!.msg.content
-    const callIds = new Set<string>()
-    for (const b of Array.isArray(content) ? content : []) {
-      if (b && typeof b === 'object' && (b as { type?: unknown }).type === 'toolCall' && typeof (b as { id?: unknown }).id === 'string') {
-        callIds.add((b as { id: string }).id)
-      }
-    }
-    if (callIds.size > 0) {
-      const resolvedIds = new Set(
-        flat.slice(lastAsstIdx + 1).filter((it) => it.msg.role === 'toolResult' && typeof it.msg.toolCallId === 'string').map((it) => it.msg.toolCallId!),
-      )
-      for (const id of callIds) { if (!resolvedIds.has(id)) { cutIndex = lastAsstEntry; break } }
+  // Only results after the last assistant message can settle its calls. Cut at the
+  // entry boundary even if that entry also contributed earlier messages.
+  let firstNonSystem = len
+  let lastAssistant = len
+  const pending = new Set<string>()
+  for (let i = 0; i < len; i++) {
+    for (const msg of view.contributions[i] ?? []) {
+      if (!msg || typeof msg !== 'object') continue
+      if (msg.role !== 'system' && firstNonSystem === len) firstNonSystem = i
+      if (msg.role === 'assistant') {
+        lastAssistant = i
+        pending.clear()
+        if (!Array.isArray(msg.content)) continue
+        for (const block of msg.content) {
+          if (block && typeof block === 'object' && block.type === 'toolCall' && typeof block.id === 'string') pending.add(block.id)
+        }
+      } else if (msg.role === 'toolResult' && typeof msg.toolCallId === 'string') pending.delete(msg.toolCallId)
     }
   }
-  if (cutIndex <= 0 || !flat.some((it) => it.entryIdx < cutIndex && it.msg.role !== 'system')) return undefined
+  const cutIndex = pending.size ? lastAssistant : len
+  if (firstNonSystem >= cutIndex) return undefined
   const rawId = view.entries[cutIndex - 1]!.id
   const entryId = typeof rawId === 'number' ? rawId : typeof rawId === 'string' && /^\d+$/.test(rawId) ? Number(rawId) : Number.NaN
   return Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined

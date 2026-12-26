@@ -14,8 +14,6 @@
 import { isAbsoluteTargetPath, normalizeTargetPath, targetPathShape, type TargetPlatform } from '@helmx/protocol'
 import { posix, win32 } from 'node:path'
 
-/** Windows drive prefix (case-insensitive): `C:` / `c:`, etc. */
-const WINDOWS_DRIVE = /^[A-Za-z]:/
 /** Windows drive-relative path (`C:rel` or bare `C:`): depends on per-drive process cwd and is rejected on target. */
 const WINDOWS_DRIVE_RELATIVE = /^[A-Za-z]:($|[^\\/])/
 
@@ -43,7 +41,7 @@ export function resolveTargetPath(
   base: string,
   platform?: TargetPlatform,
 ): { ok: true; abs: string } | { ok: false; reason: string } {
-  if (WINDOWS_DRIVE.test(raw) && WINDOWS_DRIVE_RELATIVE.test(raw)) {
+  if (WINDOWS_DRIVE_RELATIVE.test(raw)) {
     return { ok: false, reason: `Drive-relative path depends on per-process cwd and is rejected: ${raw}` }
   }
   if (platform === 'win32') {

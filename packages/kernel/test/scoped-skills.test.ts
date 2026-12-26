@@ -508,24 +508,33 @@ test('ScopedSkillService.readForHost (conversation & standalone scopes) and load
   env.conversations.set(1, makeConv(1, { cwd: ws, profileId: 'assistant' }))
   env.conversations.set(2, makeConv(2, { cwd: ws, profileId: 'restricted' }))
 
-  assert.equal(await scoped.readForHost('tier-hub', 'workflows/run.js', { conversationId: 1 }), 'return "hub"')
-  assert.equal(await scoped.readForHost('tier-agents', 'workflows/run.js', { conversationId: 1 }), 'return "ws-shad"')
-  assert.equal(await scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 1 }), 'return "node"')
-  await assertRejectsCode(() => scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 2 }), 'skill_not_available', 403)
-  await assertRejectsCode(() => scoped.readForHost('plugin-owned', 'workflows/task.js', { conversationId: 1 }), 'skill_not_available', 403)
-  await assertRejectsCode(() => scoped.readForHost('tier-hub', 'workflows/missing.js', { conversationId: 1 }), 'not_found', 404)
-  for (const [id, p, sc] of [['tier-hub', 'workflows/run.js', { conversationId: 1, nodeId: 'local' }], ['../bad', 'workflows/run.js', { conversationId: 1 }], ['tier-hub', '../escape.js', { conversationId: 1 }]] as const) {
-    await assertRejectsCode(() => scoped.readForHost(id, p, sc), 'validation_error', 400)
+  const conv = { conversationId: 1 }
+  const limited = { profileId: 'restricted' }
+  const standalone = env.scopedSkills
+  for (const [service, skill, file, scope, expected] of [
+    [scoped, 'tier-hub', 'run', conv, 'hub'],
+    [scoped, 'tier-agents', 'run', conv, 'ws-shad'],
+    [scoped, 'tier-node', 'check', conv, 'node'],
+    [standalone, 'tier-hub', 'run', undefined, 'hub'],
+    [standalone, 'tier-node', 'check', { cwd: ws }, 'node'],
+    [standalone, 'tier-hub', 'run', limited, 'hub'],
+  ] as const) {
+    assert.equal(await service.readForHost(skill, `workflows/${file}.js`, scope), `return "${expected}"`)
   }
-
-  // Standalone scope
-  assert.equal(await env.scopedSkills.readForHost('tier-hub', 'workflows/run.js'), 'return "hub"')
-  assert.equal(await env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: ws }), 'return "node"')
-  assert.equal(await env.scopedSkills.readForHost('tier-hub', 'workflows/run.js', { profileId: 'restricted' }), 'return "hub"')
-  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: ws, profileId: 'restricted' }), 'skill_not_available', 403)
-  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-hub', 'workflows/run.js', { profileId: 'missing' }), 'profile_not_found', 404)
-  await assertRejectsCode(() => env.scopedSkills.readForHost('plugin-owned', 'workflows/task.js'), 'skill_not_available', 403)
-  await assertRejectsCode(() => env.scopedSkills.readForHost('tier-node', 'workflows/check.js', { cwd: 'relative/ws' }), 'validation_error', 400)
+  for (const [service, skill, path, scope, code, status] of [
+    [scoped, 'tier-node', 'workflows/check.js', { conversationId: 2 }, 'skill_not_available', 403],
+    [scoped, 'plugin-owned', 'workflows/task.js', conv, 'skill_not_available', 403],
+    [scoped, 'tier-hub', 'workflows/missing.js', conv, 'not_found', 404],
+    [scoped, 'tier-hub', 'workflows/run.js', { ...conv, nodeId: 'local' }, 'validation_error', 400],
+    [scoped, '../bad', 'workflows/run.js', conv, 'validation_error', 400],
+    [scoped, 'tier-hub', '../escape.js', conv, 'validation_error', 400],
+    [standalone, 'tier-node', 'workflows/check.js', { ...limited, cwd: ws }, 'skill_not_available', 403],
+    [standalone, 'tier-hub', 'workflows/run.js', { profileId: 'missing' }, 'profile_not_found', 404],
+    [standalone, 'plugin-owned', 'workflows/task.js', undefined, 'skill_not_available', 403],
+    [standalone, 'tier-node', 'workflows/check.js', { cwd: 'relative/ws' }, 'validation_error', 400],
+  ] as const) {
+    await assertRejectsCode(() => service.readForHost(skill, path, scope), code, status)
+  }
   const offEnv = await createSkillEnv(t, { online: () => false })
   await assertRejectsCode(() => offEnv.scopedSkills.readForHost('tier-node', 'workflows/check.js', { nodeId: 'remote-1', cwd: ws }), 'node_offline', 409)
 

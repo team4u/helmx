@@ -26,7 +26,7 @@
 
 import { HelmxError } from '@helmx/protocol'
 
-interface SpawnTargetChainInput {
+export interface SpawnCoordinates {
   /** Explicit target node requested by caller (highest precedence; `'local'` overrides remote parent/Profile). */
   requestNodeId?: string
   /** Target node explicitly declared by Profile (defaults to inheriting parent conversation). */
@@ -39,10 +39,13 @@ interface SpawnTargetChainInput {
   profileCwd?: string
   /** Parent conversation's cwd snapshot. */
   parentCwd?: string
-  /** Host default cwd (tail of the cwd fallback chain, used only when target node is `'local'`). */
-  defaultCwd: string
   /** Whether this is a same-Profile fork (if true, parent conversation nodeId/cwd take precedence over Profile defaults). */
   forkSameProfile?: boolean
+}
+
+interface SpawnTargetChainInput extends SpawnCoordinates {
+  /** Host default cwd (tail of the cwd fallback chain, used only when target node is `'local'`). */
+  defaultCwd: string
   /** Whether `profileId` names a plugin-managed external runtime (`<namespace>:<kind>`), omitting Profile references in diagnostics. */
   isExternalRuntime?: boolean
   /** Platform normalization closure: `normalize(rawCwd, nodeId) -> normalizedCwd` (throws if invalid). */
@@ -67,33 +70,30 @@ export function resolveSpawnTargetNodeId(
     : (profileNodeId ?? parentNodeId ?? 'local')
 }
 
+/** The entry guard and execution must agree on which cwd sources belong to this node. */
+export function spawnSources(input: SpawnCoordinates) {
+  const { profileNodeId, parentNodeId, forkSameProfile, requestNodeId } = input
+  const nodeId = resolveSpawnTargetNodeId(profileNodeId, parentNodeId, forkSameProfile, requestNodeId)
+  return {
+    nodeId,
+    usableProfileCwd: profileNodeId === undefined || profileNodeId === nodeId ? input.profileCwd : undefined,
+    usableParentCwd: (parentNodeId ?? 'local') === nodeId ? input.parentCwd : undefined,
+  }
+}
+
 /** Full chain resolution: node + cross-node cwd isolation + platform-normalized source cwd. */
 export function resolveSpawnTargetChain(input: SpawnTargetChainInput): SpawnTargetChain {
-  const nodeId = resolveSpawnTargetNodeId(
-    input.profileNodeId,
-    input.parentNodeId,
-    input.forkSameProfile,
-    input.requestNodeId,
-  )
-  const usableProfileCwd =
-    input.profileNodeId === undefined || input.profileNodeId === nodeId ? input.profileCwd : undefined
-  const usableParentCwd = (input.parentNodeId ?? 'local') === nodeId ? input.parentCwd : undefined
+  const { nodeId, usableProfileCwd, usableParentCwd } = spawnSources(input)
   const fallbackDefaultCwd = nodeId === 'local' ? input.defaultCwd : undefined
   const rawCwd =
     input.forkSameProfile === true
       ? (input.requestCwd ?? usableParentCwd ?? usableProfileCwd ?? fallbackDefaultCwd)
       : (input.requestCwd ?? usableProfileCwd ?? usableParentCwd ?? fallbackDefaultCwd)
   if (rawCwd === undefined) {
-    const message =
-      input.isExternalRuntime === true
-        ? `spawn targets remote node '${nodeId}' without a cwd (request.cwd, runtime default cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`
-        : `spawn targets remote node '${nodeId}' without a cwd (request.cwd, compatible Profile.cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`
-    throw new HelmxError(
-      'validation_error',
-      message,
-      400,
-      { nodeId },
-    )
+    const source = input.isExternalRuntime ? 'runtime default cwd' : 'compatible Profile.cwd'
+    throw new HelmxError('validation_error',
+      `spawn targets remote node '${nodeId}' without a cwd (request.cwd, ${source}, and same-node parent cwd are all unavailable; specify cwd explicitly)`,
+      400, { nodeId })
   }
   return { nodeId, sourceCwd: input.normalize(rawCwd, nodeId) }
 }

@@ -10,14 +10,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createSpawnTargetStub } from './helpers/spawn-fixture.js'
 
+const externalParent = { cwd: '/workspace/repo', nodeId: 'local', profileId: 'assistant' }
+const externalTarget = (platforms: Record<string, string>, restricted = false, defaultCwd?: string) =>
+  createSpawnTargetStub({ parent: externalParent, platforms, hubPlatform: 'linux', restricted, defaultCwd })
+
 test('resolveSpawnTarget skips readProfile for <namespace>:<kind> external runtimes and resolves worktree target', async () => {
-  const { resolve, readProfileCalls } = createSpawnTargetStub({
-    parent: { cwd: '/workspace/repo', nodeId: 'local', profileId: 'assistant' },
-    platforms: { 'gpu-1': 'linux', 'win-build': 'win32' },
-    hubPlatform: 'linux',
-    restricted: false,
-    defaultCwd: '/tmp/helmx-default',
-  })
+  const { resolve, readProfileCalls } = externalTarget({ 'gpu-1': 'linux', 'win-build': 'win32' }, false, '/tmp/helmx-default')
 
   for (const [profileId, request, nodeId, sourceCwd] of [
     ['custom:runner', {}, 'local', '/workspace/repo'],
@@ -35,12 +33,7 @@ test('resolveSpawnTarget skips readProfile for <namespace>:<kind> external runti
 })
 
 test('resolveSpawnTarget strictly enforces parent Profile.restrictToCwd for external runtimes', async () => {
-  const { resolve, readProfileCalls } = createSpawnTargetStub({
-    parent: { cwd: '/workspace/repo', nodeId: 'local', profileId: 'assistant' },
-    platforms: { 'gpu-1': 'linux' },
-    hubPlatform: 'linux',
-    restricted: true,
-  })
+  const { resolve, readProfileCalls } = externalTarget({ 'gpu-1': 'linux' }, true)
 
   assert.deepEqual(
     await resolve({ parentConversationId: 1, profileId: 'acp:agy', requestNodeId: 'local', requestCwd: '/workspace/repo/packages/app' }),
@@ -58,12 +51,7 @@ test('resolveSpawnTarget strictly enforces parent Profile.restrictToCwd for exte
 })
 
 test('resolveSpawnTarget remote missing-cwd error omits Profile.cwd for external runtimes and keeps it for native profiles', async () => {
-  const { resolve } = createSpawnTargetStub({
-    parent: { cwd: '/workspace/repo', nodeId: 'local', profileId: 'assistant' },
-    platforms: { code2: 'linux' },
-    hubPlatform: 'linux',
-    restricted: false,
-  })
+  const { resolve } = externalTarget({ code2: 'linux' })
 
   for (const [profileId, hint] of [['acp:code2-agy', 'runtime default cwd'], ['assistant', 'compatible Profile.cwd']] as const) {
     const err = await rejectsCode(resolve({ parentConversationId: 1, profileId, requestNodeId: 'code2' }), 'validation_error', 400, hint)

@@ -1,20 +1,19 @@
 import { randomBytes } from 'node:crypto'
 import { HelmxError, type NodeUpgradeCheckInput, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol'
 import { HelmxUpgradeBusyError, type NodeControlPort, type NodeMetadata } from '@helmx/envfabric'
-import type { ExecutionTargetPort } from '../execution-ports.js'
+import type { NodeCredentialPort } from '../../platform-ports.js'
 import { isStrictSemVer, normalizeExplicitVersion, rpcFailureToHelmxError, safeJson, unwrapUpgradeCheckRpc, validateUpgradeResult } from '../semver.js'
 
 export interface NodeUpgradeHost {
-  readonly envFabric: ExecutionTargetPort
   readonly nodeControl: NodeControlPort
-  readonly hasNode: (nodeId: string) => boolean
+  readonly nodeCredentials: Pick<NodeCredentialPort, 'has'>
   readonly nodeUpgradeTimeoutMs: number
-  readonly assertWritable: () => void
+  readonly assertWritable?: () => void
 }
 
 function requireUpgradableNode(host: NodeUpgradeHost, nodeId: string): NodeMetadata {
   if (nodeId === 'local') throw new HelmxError('cannot_upgrade_local', 'local runs in-process with Hub; upgrade Hub to upgrade local', 400, { nodeId })
-  if (!host.hasNode(nodeId)) throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
+  if (!host.nodeCredentials.has(nodeId)) throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
   const node = host.nodeControl.get(nodeId)
   if (!node) throw new HelmxError('node_offline', `node offline: ${nodeId}`, 409, { nodeId })
   return node
@@ -34,7 +33,7 @@ export async function checkNodeUpgrade(host: NodeUpgradeHost, nodeId: string, in
 export async function upgradeNode(
   host: NodeUpgradeHost, nodeId: string, input: { targetVersion?: string; registryUrl?: string; force?: boolean } = {},
 ): Promise<NodeUpgradeResult> {
-  host.assertWritable()
+  host.assertWritable?.()
   const node = requireUpgradableNode(host, nodeId)
   if (node.installMode === 'source') {
     throw new HelmxError('node_upgrade_source_mode', `node ${nodeId} is running in source/link mode (source_mode); npm self-upgrade is not supported — update the source repository and restart helmx-node manually`, 501, { nodeId, installMode: 'source', reason: 'source_mode' })

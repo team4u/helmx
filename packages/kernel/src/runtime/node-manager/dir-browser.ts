@@ -106,8 +106,18 @@ export async function listNodeDirectories(
   const effectiveShape = platform ?? targetPathShape(dirPath) ?? 'posix'
   const rules = pathRulesForShape(effectiveShape)
   const dirs: NodeDirectoryEntry[] = [], files: NodeDirectoryEntry[] = []
-  const symlinks: Array<{ name: string; path: string }> = []
-  let truncated = false, filesOverflowed = false, scannedCount = 0
+  const symlinks: NodeDirectoryEntry[] = []
+  let truncated = false, scannedCount = 0, filesOverflowed = false
+  // A full file list must not stop the scan; later directories take priority.
+  const add = (entry: NodeDirectoryEntry, kind: string) => {
+    if (kind === 'directory') {
+      if (dirs.length >= MAX_DIR_ENTRIES) truncated = true
+      else dirs.push(includeFiles ? { ...entry, kind } : entry)
+    } else if (includeFiles && kind === 'file') {
+      if (files.length >= MAX_DIR_ENTRIES) filesOverflowed = true
+      else files.push({ ...entry, kind })
+    }
+  }
 
   let reader: Awaited<ReturnType<typeof env.openDirReader>>
   try { reader = await env.openDirReader(dirPath, ctx) } catch (error) { throw mapUnexpectedError(error, nodeId, dirPath, signal) }
@@ -123,16 +133,10 @@ export async function listNodeDirectories(
       for (const entry of batch.value.entries) {
         if (!entry.name || entry.name === '.' || entry.name === '..') continue
         if (++scannedCount > MAX_SCAN_ENTRIES) { truncated = true; break }
-        const entryPath = stripNonRootTrailingSep(rules.join(dirPath, entry.name), effectiveShape)
-        if (entry.kind === 'directory') {
-          if (dirs.length >= MAX_DIR_ENTRIES) { truncated = true; break }
-          dirs.push({ name: entry.name, path: entryPath, ...(includeFiles ? { kind: 'directory' as const } : {}) })
-        } else if (includeFiles && entry.kind === 'file') {
-          if (files.length >= MAX_DIR_ENTRIES) filesOverflowed = true
-          else files.push({ name: entry.name, path: entryPath, kind: 'file' })
-        } else if (entry.kind === 'symlink') {
-          symlinks.push({ name: entry.name, path: entryPath })
-        }
+        const item = { name: entry.name, path: stripNonRootTrailingSep(rules.join(dirPath, entry.name), effectiveShape) }
+        if (entry.kind === 'symlink') symlinks.push(item)
+        else add(item, entry.kind)
+        if (truncated) break
       }
       done = batch.value.done
     }
@@ -145,7 +149,7 @@ export async function listNodeDirectories(
   if (symlinks.length > 0 && dirs.length < MAX_DIR_ENTRIES) {
     const probes = symlinks.slice(0, MAX_SYMLINK_PROBES)
     if (symlinks.length > MAX_SYMLINK_PROBES) truncated = true
-    const resolved = new Array<NodeDirectoryEntry | undefined>(probes.length)
+    const kinds = new Array<string | undefined>(probes.length)
     let next = 0
     await Promise.all(
       Array.from({ length: Math.min(SYMLINK_PROBE_CONCURRENCY, probes.length) }, async () => {
@@ -157,11 +161,7 @@ export async function listNodeDirectories(
             if (!canon.ok) { if (canon.error.code === 'aborted') throw mapFileError(canon.error, nodeId, sym.path); continue }
             const info = await env.fileInfo(canon.value, ctx)
             if (!info.ok) { if (info.error.code === 'aborted') throw mapFileError(info.error, nodeId, sym.path); continue }
-            if (info.value.kind === 'directory') {
-              resolved[i] = { name: sym.name, path: sym.path, ...(includeFiles ? { kind: 'directory' as const } : {}), isSymlink: true }
-            } else if (includeFiles && info.value.kind === 'file') {
-              resolved[i] = { name: sym.name, path: sym.path, kind: 'file', isSymlink: true }
-            }
+            kinds[i] = info.value.kind
           } catch (error) {
             if (error instanceof HelmxError && error.code === 'aborted') throw error
             if (signal?.aborted) throw new HelmxError('aborted', 'directory listing cancelled', 499, { nodeId, path: dirPath })
@@ -169,25 +169,15 @@ export async function listNodeDirectories(
         }
       }),
     )
-    for (const symEntry of resolved) {
-      if (!symEntry) continue
-      if (symEntry.kind === 'file') {
-        if (files.length >= MAX_DIR_ENTRIES) filesOverflowed = true
-        else files.push(symEntry)
-      } else if (dirs.length >= MAX_DIR_ENTRIES) truncated = true
-      else dirs.push(symEntry)
+    for (const [i, kind] of kinds.entries()) {
+      if (kind) add({ ...probes[i]!, isSymlink: true }, kind)
     }
   } else if (symlinks.length > 0) truncated = true
 
-  dirs.sort(compareEntries)
-  let entries: NodeDirectoryEntry[]
-  if (!includeFiles) entries = dirs
-  else {
-    files.sort(compareEntries)
-    const keptFiles = files.slice(0, Math.max(0, MAX_DIR_ENTRIES - dirs.length))
-    if (filesOverflowed || keptFiles.length < files.length) truncated = true
-    entries = [...dirs, ...keptFiles]
-  }
+  // Preserve the first 1,000 encountered files before sorting, as for directories.
+  const room = MAX_DIR_ENTRIES - dirs.length
+  if (filesOverflowed || files.length > room) truncated = true
+  const entries = dirs.sort(compareEntries).concat(files.sort(compareEntries).slice(0, room))
   const rawParent = stripNonRootTrailingSep(rules.dirname(dirPath), effectiveShape)
   return {
     nodeId, ...(platform !== undefined ? { platform } : {}),

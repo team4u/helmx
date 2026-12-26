@@ -47,6 +47,9 @@ describe('selectCleanForkAnchorEntryId pure boundary cases', () => {
       ['single entry closed', { entries: ids(1, 2), contributions: [[u()], [call('tc-1'), res('tc-1')]] }, 2],
       ['single entry partially closed', { entries: ids(1, 2), contributions: [[u()], [call('tc-1', 'tc-2'), res('tc-1')]] }, 1],
       ['prior closed then dangling', { entries: ids(1, 2, 3), contributions: [[u()], [call('tc-1'), res('tc-1')], [call('tc-2')]] }, 2],
+      ['later assistant supersedes old pending calls', { entries: ids(1, 2), contributions: [[call('old')], [call('new'), res('new')]] }, 2],
+      ['result before last call does not settle it', { entries: ids(1, 2), contributions: [[u()], [res('same'), call('same')]] }, 1],
+      ['cut removes whole entry', { entries: ids(1), contributions: [[u(), call('pending')]] }, undefined],
       ['truncate leaves system only', { entries: ids(1, 2), contributions: [[sys()], [call('tc-1')]] }, undefined],
     ]
     for (const [label, view, expected] of cases) {
@@ -376,40 +379,31 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     await submitAndWait(kernel.conversations, 1, 'seed')
     const emptyConv = await kernel.conversations.createConversation({ cwd: dir })
 
-    const transforms: Record<string, (req: Record<string, unknown>) => Record<string, unknown>> = {
-      'bad-type': (r) => ({ ...r, fork: 'yes' }),
-      'bad-node-type': (r) => ({ ...r, nodeId: 123 }),
-      'bad-node-syntax': (r) => ({ ...r, nodeId: '../bad' }),
-      'bad-agent-type-tier': (r) => ({ ...r, agentType: 'tier/reviewer' }),
-      'flip-to-empty': (r) => ({ ...r, fork: true }),
-      'flip-to-external-agent': (r) => ({ ...r, fork: true, agentType: 'external:agy' }),
-      'retarget-empty-parent': (r) => ({ ...r, parentConversationId: emptyConv.id }),
-    }
-    let mode = 'bad-type'
+    let patch: Record<string, unknown> = {}
     let downstreamHits = 0
     await kernel.plugins.register(makeTestPlugin('test:transform-upstream', (ctx) => {
-      ctx.hook.onAgentSpawn((req) => ({ action: 'transform', value: transforms[mode]!(req as unknown as Record<string, unknown>) as never }), { priority: 250 })
+      ctx.hook.onAgentSpawn((req) => ({ action: 'transform', value: { ...req, ...patch } }), { priority: 250 })
       ctx.hook.onAgentSpawn(() => { downstreamHits += 1; return { action: 'continue' } }, { priority: 100 })
     }), { enabled: true })
 
     const callsBefore = faux.state.callCount
-    for (const m of ['bad-type', 'bad-node-type']) {
-      mode = m
-      await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: m }), 'invalid_hook_result')
+    for (const [prompt, input, transform, code, status] of [
+      ['bad-type', {}, { fork: 'yes' }, 'invalid_hook_result'],
+      ['bad-node-type', {}, { nodeId: 123 }, 'invalid_hook_result'],
+      ['bad-node-syntax', {}, { nodeId: '../bad' }, 'validation_error', 400],
+      ['bad-agent-type-tier', {}, { agentType: 'tier/reviewer' }, 'validation_error', 400],
+      ['flip-to-empty', { parentConversationId: emptyConv.id }, { fork: true }, 'fork_empty_history', 409],
+      ['flip-to-external-agent', {}, { fork: true, agentType: 'external:agy' }, 'unsupported_runtime', 400],
+      ['retarget-empty-parent', { fork: true }, { parentConversationId: emptyConv.id }, 'fork_empty_history', 409],
+    ] as const) {
+      patch = transform
+      const err = await rejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt, ...input }), code, status)
+      if (code === 'invalid_hook_result') assert.equal(downstreamHits, 0)
+      if (prompt === 'bad-agent-type-tier') {
+        assert.ok(err.message.includes('tier/reviewer'))
+        assert.ok(err.message.includes('model'))
+      }
     }
-    assert.equal(downstreamHits, 0)
-
-    mode = 'bad-node-syntax'
-    await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: mode }), 'validation_error', 400)
-    mode = 'bad-agent-type-tier'
-    const tierErr = await rejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: mode }), 'validation_error', 400, 'tier/reviewer')
-    assert.ok(tierErr.message.includes('model'))
-    mode = 'flip-to-empty'
-    await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: emptyConv.id, prompt: mode }), 'fork_empty_history', 409)
-    mode = 'flip-to-external-agent'
-    await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: mode }), 'unsupported_runtime', 400)
-    mode = 'retarget-empty-parent'
-    await assertRejectsCode(() => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, fork: true, prompt: mode }), 'fork_empty_history', 409)
     assert.equal(faux.state.callCount, callsBefore)
   })
 })

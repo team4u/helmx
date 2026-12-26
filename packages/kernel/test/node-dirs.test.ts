@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { lstat, mkdir, opendir, readdir, symlink, writeFile } from 'node:fs/promises'
@@ -7,25 +8,13 @@ import type { DirReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/
 import { FileError, err, ok } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
-import type { ExecutionTargetPort } from '@helmx/kernel'
+import { makePlatformFabric } from './helpers/tool-fixture.js'
 import { handleApi, type CoreRoutesTarget } from '@helmx/hub-http'
 import { listNodeDirectories } from '../src/runtime/node-manager/dir-browser.js'
 import { useTempDir } from './helpers.js'
 
-function makeStubEnvFabric(opts: {
-  online?: boolean
-  platform?: string
-  env?: Partial<ExecutionEnv>
-  onEnvFor?: (nodeId: string, cwd: string) => void
-}): ExecutionTargetPort {
-  return {
-    isOnline: (nodeId: string) => (nodeId === 'local' ? true : opts.online === true),
-    nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : opts.platform),
-    envFor: (nodeId: string, cwd: string) => {
-      opts.onEnvFor?.(nodeId, cwd)
-      return opts.env as ExecutionEnv
-    },
-  } as unknown as ExecutionTargetPort
+function directoryPort(env: Partial<ExecutionEnv>, platform: string) {
+  return { envFabric: makePlatformFabric({ env, platform }), defaultCwd: '/hub', hasNode: () => true }
 }
 
 function oneShotReader(entries: FileInfo[], onClose?: () => void): DirReader {
@@ -91,24 +80,20 @@ test('listNodeDirectories (local): sorting, symlinks, default home, root parent:
   await writeFile(join(tolWork, 'DumpStack.log.tmp'), '', 'utf8')
   await writeFile(join(tolWork, 'notes.txt'), 'hello', 'utf8')
   const errno = (code: string, target: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: lstat '${target}'`), { code, path: target })
-  const tolDeps = {
-    envFabric: makeStubEnvFabric({
-      env: createLocalExecutionEnv({
-        cwd: root,
-        dirScanIo: {
-          opendir,
-          readdir: (target) => readdir(target, { withFileTypes: true }),
-          lstat: async (target) => {
-            if (basename(target) === 'DumpStack.log.tmp') throw errno('EINVAL', target)
-            if (basename(target) === 'locked-dir') throw errno('EACCES', target)
-            return lstat(target)
-          },
-        },
-      }),
-    }),
-    defaultCwd: root,
-    hasNode: () => false,
-  }
+  const local = createLocalExecutionEnv({
+    cwd: root,
+    dirScanIo: {
+      opendir,
+      readdir: (target) => readdir(target, { withFileTypes: true }),
+      lstat: async (target) => {
+        if (basename(target) === 'DumpStack.log.tmp') throw errno('EINVAL', target)
+        if (basename(target) === 'locked-dir') throw errno('EACCES', target)
+        return lstat(target)
+      },
+    },
+  })
+  t.onTestFinished(() => local.cleanup(BACKGROUND_CONTEXT))
+  const tolDeps = { ...deps, envFabric: makePlatformFabric({ env: local }) }
   const tolListing = await listNodeDirectories(tolDeps, 'local', { path: tolWork })
   assert.deepEqual(tolListing.entries.map((e) => ({ name: e.name, path: e.path })), [
     { name: 'dir-a', path: join(tolWork, 'dir-a') },
@@ -119,52 +104,51 @@ test('listNodeDirectories (local): sorting, symlinks, default home, root parent:
 
 test('listNodeDirectories (remote & includeFiles): 404/409, win32/UNC roots, truncation, and dirs-first priority', async (t) => {
   let envForCalled = false
-  const offlineFabric = makeStubEnvFabric({ online: false, onEnvFor: () => { envForCalled = true } })
-  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => false }, 'gpu-1'), isHelmxError('not_found', 404))
-  await assert.rejects(() => listNodeDirectories({ envFabric: offlineFabric, defaultCwd: '/hub', hasNode: () => true }, 'gpu-1'), isHelmxError('node_offline', 409))
+  const envFabric = {
+    ...makePlatformFabric({ online: false }),
+    envFor: () => { envForCalled = true; throw new Error('offline environment accessed') },
+  }
+  for (const [registered, code, status] of [[false, 'not_found', 404], [true, 'node_offline', 409]] as const) {
+    const deps = { envFabric, defaultCwd: '/hub', hasNode: () => registered }
+    await assert.rejects(() => listNodeDirectories(deps, 'gpu-1'), isHelmxError(code, status))
+  }
   assert.equal(envForCalled, false)
 
   let readerClosedCount = 0
-  const winFabric = makeStubEnvFabric({
-    online: true,
-    platform: 'win32',
-    env: {
-      absolutePath: async (p: string): Promise<Result<string, FileError>> => ok(p === '~' ? 'C:\\Users\\alice' : p),
-      openDirReader: async (dirPath: string) => ok(oneShotReader(
-        dirPath === 'C:\\Users\\alice'
-          ? [
-              { name: 'Projects', path: 'C:\\Users\\alice\\Projects', kind: 'directory', size: 0, mtimeMs: 0 },
-              { name: 'notes.md', path: 'C:\\Users\\alice\\notes.md', kind: 'file', size: 10, mtimeMs: 0 },
-            ]
-          : [],
-        () => { readerClosedCount += 1 },
-      )),
-      canonicalPath: async (p: string) => err(new FileError('not_found', 'none', p)),
-      fileInfo: async (p: string) => err(new FileError('not_found', 'none', p)),
-    },
-  })
-  const winHome = await listNodeDirectories({ envFabric: winFabric, defaultCwd: '/hub', hasNode: () => true }, 'win-box')
+  const win = directoryPort({
+    absolutePath: async (p: string): Promise<Result<string, FileError>> => ok(p === '~' ? 'C:\\Users\\alice' : p),
+    openDirReader: async (dirPath: string) => ok(oneShotReader(
+      dirPath === 'C:\\Users\\alice'
+        ? [
+            { name: 'Projects', path: 'C:\\Users\\alice\\Projects', kind: 'directory', size: 0, mtimeMs: 0 },
+            { name: 'notes.md', path: 'C:\\Users\\alice\\notes.md', kind: 'file', size: 10, mtimeMs: 0 },
+          ]
+        : [],
+      () => { readerClosedCount += 1 },
+    )),
+    canonicalPath: async (p: string) => err(new FileError('not_found', 'none', p)),
+    fileInfo: async (p: string) => err(new FileError('not_found', 'none', p)),
+  }, 'win32')
+  const winHome = await listNodeDirectories(win, 'win-box')
   assert.equal(winHome.platform, 'win32')
   assert.equal(winHome.home, 'C:\\Users\\alice')
   assert.equal(winHome.parent, 'C:\\Users')
   assert.deepEqual(winHome.entries, [{ name: 'Projects', path: 'C:\\Users\\alice\\Projects' }])
 
-  const winDriveRoot = await listNodeDirectories({ envFabric: winFabric, defaultCwd: '/hub', hasNode: () => true }, 'win-box', { path: 'c:/' })
-  assert.equal(winDriveRoot.path, 'C:\\')
-  assert.equal(winDriveRoot.parent, null)
-
-  const winUncRoot = await listNodeDirectories({ envFabric: winFabric, defaultCwd: '/hub', hasNode: () => true }, 'win-box', { path: '\\\\srv\\share' })
-  assert.equal(winUncRoot.path, '\\\\srv\\share\\')
-  assert.equal(winUncRoot.parent, null)
+  for (const [path, expected] of [['c:/', 'C:\\'], ['\\\\srv\\share', '\\\\srv\\share\\']] as const) {
+    const root = await listNodeDirectories(win, 'win-box', { path })
+    assert.equal(root.path, expected)
+    assert.equal(root.parent, null)
+  }
   assert.equal(readerClosedCount, 3)
 
   // Truncation cap (> 1000 dirs)
   const manyDirs: FileInfo[] = Array.from({ length: 1200 }, (_, i) => ({ name: `dir-${i}`, path: `/many/dir-${i}`, kind: 'directory', size: 0, mtimeMs: 0 }))
-  const posixFabric = makeStubEnvFabric({
-    online: true, platform: 'linux',
-    env: { absolutePath: async () => ok('/home/bob'), openDirReader: async () => ok(oneShotReader(manyDirs)) },
-  })
-  const trunc = await listNodeDirectories({ envFabric: posixFabric, defaultCwd: '/hub', hasNode: () => true }, 'linux-box', { path: '/many/' })
+  const many = directoryPort({
+    absolutePath: async () => ok('/home/bob'),
+    openDirReader: async () => ok(oneShotReader(manyDirs)),
+  }, 'linux')
+  const trunc = await listNodeDirectories(many, 'linux-box', { path: '/many/' })
   assert.equal(trunc.path, '/many')
   assert.equal(trunc.parent, '/')
   assert.equal(trunc.truncated, true)
@@ -185,7 +169,9 @@ test('listNodeDirectories (remote & includeFiles): 404/409, win32/UNC roots, tru
   await symlink(realFile, join(work, 'link-file.json'))
   await symlink(join(root, 'does-not-exist'), join(work, 'broken-link'))
 
-  const localDeps = { envFabric: makeStubEnvFabric({ env: createLocalExecutionEnv({ cwd: root }) }), defaultCwd: root, hasNode: () => false }
+  const local = createLocalExecutionEnv({ cwd: root })
+  t.onTestFinished(() => local.cleanup(BACKGROUND_CONTEXT))
+  const localDeps = { envFabric: makePlatformFabric({ env: local }), defaultCwd: root, hasNode: () => false }
   assert.deepEqual((await listNodeDirectories(localDeps, 'local', { path: work })).entries.map((e) => e.name), ['link-dir', 'sub-a', 'sub-b'])
   const withFiles = await listNodeDirectories(localDeps, 'local', { path: work, includeFiles: true })
   assert.deepEqual(
@@ -208,16 +194,13 @@ test('listNodeDirectories (remote & includeFiles): 404/409, win32/UNC roots, tru
     }),
     ...['dir-c', 'dir-a', 'dir-b'].map((name) => ({ name, path: `/heavy/${name}`, kind: 'directory' as const, size: 0, mtimeMs: 0 })),
   ]
-  const heavyFabric = makeStubEnvFabric({
-    online: true, platform: 'linux',
-    env: {
-      absolutePath: async (p: string) => ok(p),
-      openDirReader: async (p: string) => (p === '/heavy' ? ok(oneShotReader(heavyEntries)) : err(new FileError('not_found', 'missing', p))),
-      canonicalPath: async (p: string) => err(new FileError('not_found', 'none', p)),
-      fileInfo: async (p: string) => err(new FileError('not_found', 'none', p)),
-    },
-  })
-  const heavyRes = await listNodeDirectories({ envFabric: heavyFabric, defaultCwd: '/hub', hasNode: () => true }, 'linux-box', { path: '/heavy', includeFiles: true })
+  const heavy = directoryPort({
+    absolutePath: async (p: string) => ok(p),
+    openDirReader: async (p: string) => (p === '/heavy' ? ok(oneShotReader(heavyEntries)) : err(new FileError('not_found', 'missing', p))),
+    canonicalPath: async (p: string) => err(new FileError('not_found', 'none', p)),
+    fileInfo: async (p: string) => err(new FileError('not_found', 'none', p)),
+  }, 'linux')
+  const heavyRes = await listNodeDirectories(heavy, 'linux-box', { path: '/heavy', includeFiles: true })
   assert.equal(heavyRes.truncated, true)
   assert.equal(heavyRes.entries.length, 1000)
   assert.deepEqual(heavyRes.entries.slice(0, 4).map((e) => ({ name: e.name, kind: e.kind })), [
