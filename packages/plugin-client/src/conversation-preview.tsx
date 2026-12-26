@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Dialog, DialogTitle, MobileSheet, ModalDialog, SegmentedControl } from '@helmx/ui'
+import { ModalDialog, SegmentedControl } from '@helmx/ui'
 import { usePluginClientHost } from './host-port.js'
 import { usePluginLocale } from './i18n.js'
 
@@ -40,10 +40,7 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}
   </>
-  return mobile ? <Dialog open onOpenChange={open => { if (!open && !closeDisabled) onClose() }}>
-    <MobileSheet className={creating ? undefined : 'conversation-preview'} heading={<><DialogTitle className={creating ? undefined : 'sr-only'}>{title}</DialogTitle>{controls}</>}
-      headerActions={actions}>{body}</MobileSheet>
-  </Dialog> : <ModalDialog open dockable closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
+  return <ModalDialog open dockable sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
     className={creating ? undefined : 'conversation-preview'} title={creating ? title : <span className="sr-only">{title}</span>}
     windowTitle={title} titleExtra={controls} headerActions={actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
 }

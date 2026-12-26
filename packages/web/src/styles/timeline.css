@@ -231,17 +231,12 @@
   .turn-touched-file-chip { height: auto; min-height: var(--control-h-md); padding-inline: 10px; }
 }
 /* 由同一个正文区承担桌面与窄栏的滚动和键盘焦点。 */
-.turn-touched-sheet > .helmx-mobile-sheet-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .turn-touched-viewer-modal.helmx-modal-lg { max-width: 1040px; }
-.turn-touched-sheet .turn-touched-viewer-body { padding: 8px 8px max(8px, env(safe-area-inset-bottom)); }
+.turn-touched-sheet.helmx-mobile-sheet .turn-touched-viewer-body { padding: 8px; }
 .turn-touched-viewer-body { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
 .turn-touched-viewer-body:focus-visible { outline: none; box-shadow: inset 2px 0 0 0 var(--border-focus); }
 .turn-touched-diff-step { display: flex; flex-direction: column; gap: 4px; }
 .turn-touched-diff-step-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-muted); }
-@media (min-width: 861px) {
-  .helmx-mobile-sheet-backdrop:has(> .turn-touched-sheet) { justify-content: flex-end; padding-block-end: 0; }
-  .turn-touched-sheet { width: 100%; max-width: 560px; max-height: 88dvh; border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: var(--shadow-sheet); }
-}
 .turn-touched-viewer-title { display: block; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
 .turn-touched-viewer-pos { flex-shrink: 0; min-width: 3ch; text-align: center; font-size: 11px; color: var(--fg-muted); }
 .turn-touched-viewer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }

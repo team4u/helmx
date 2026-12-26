@@ -11,6 +11,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
 import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { DiscardChangesDialog } from '../ui/ResourceEditorDialogs.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import {
   buildProviderSetupSteps, isProviderFilterEligible, listProviderDefaultCandidates,
@@ -76,8 +77,9 @@ export function ModelDetailDialog({
   providerRef.current = provider
 
   const [draft, setDraft] = useState<ProviderDraft>(() => toInitialDraft(provider, isNewCustom))
+  const baseline = useRef(draft)
   const [asyncState, setAsyncState] = useState<ProviderAsyncState>(INITIAL_ASYNC)
-  const [confirmDialog, setConfirmDialog] = useState<'none' | 'credential' | 'gateway'>('none')
+  const [confirmDialog, setConfirmDialog] = useState<'none' | 'credential' | 'gateway' | 'discard'>('none')
   const [catalogView, setCatalogView] = useState({ filter: '', expanded: false })
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [selectedDefaultId, setSelectedDefaultId] = useState('')
@@ -91,9 +93,19 @@ export function ModelDetailDialog({
   useIsomorphicLayoutEffect(() => {
     setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
     if (!open) return
-    setDraft(toInitialDraft(providerRef.current, isNewCustom))
+    baseline.current = toInitialDraft(providerRef.current, isNewCustom)
+    setDraft(baseline.current)
     setCatalogView({ filter: '', expanded: false })
   }, [open, provider?.id, isNewCustom, initialSuccess])
+
+  const requestClose = () => {
+    const saved = baseline.current
+    const edited = draft.apiKey !== saved.apiKey || draft.baseUrl !== saved.baseUrl || draft.customId !== saved.customId ||
+      draft.customLabel !== saved.customLabel || draft.customProtocol !== saved.customProtocol || draft.customModelsText !== saved.customModelsText ||
+      draft.models.some((model, index) => model.enabled !== saved.models[index]?.enabled)
+    if (edited) setConfirmDialog('discard')
+    else onClose()
+  }
 
   const runOp = (kind: ProviderBusyFlag, task: (current: () => boolean) => Promise<void>) =>
     execute(kind, async (current) => {
@@ -164,6 +176,7 @@ export function ModelDetailDialog({
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
         await actions?.refreshAssets?.()
       } else return
+      if (isCurrent()) baseline.current = draft
       reportSuccess(isCurrent, t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }))
     })
   }
@@ -177,7 +190,10 @@ export function ModelDetailDialog({
     }
     await runOp('deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
-      if (isCurrent()) patchDraft({ apiKey: '' })
+      if (isCurrent()) {
+        baseline.current = { ...baseline.current, apiKey: '' }
+        patchDraft({ apiKey: '' })
+      }
       await actions?.refreshAssets?.()
       reportSuccess(isCurrent, t('models.notice.secretDeleted', { name: provider.name }))
       if (isCurrent()) setConfirmDialog('none')
@@ -221,8 +237,8 @@ export function ModelDetailDialog({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
-        open={open} inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
+      <ModalDialog size="lg"
+        open={open} inline={inline} closeWatcher={false} onClose={requestClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { if (!pending.has('saving') && (isNewCustom || provider !== null)) void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (
@@ -407,8 +423,9 @@ export function ModelDetailDialog({
         )}
       </ModalDialog>
 
+      <DiscardChangesDialog open={confirmDialog === 'discard'} inline={inline} onCancel={() => setConfirmDialog('none')} onDiscard={onClose} />
       <ConfirmDialog
-        open={confirmDialog !== 'none'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}
+        open={confirmDialog === 'gateway' || confirmDialog === 'credential'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}
         title={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmTitle' : 'models.confirm.title')}
         description={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmBody' : 'models.confirm.body', { name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider') })}
         confirmText={t('common.confirmDeletion')} cancelText={t('common.cancel')} danger inline={inline}

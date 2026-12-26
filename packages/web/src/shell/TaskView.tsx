@@ -362,7 +362,7 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
   </div>
   return (
     <>
-      <ModalDialog open onClose={onClose} inline={inline} portalContainer={portalContainer} size="lg" fullscreenOnMobile
+      <ModalDialog open onClose={onClose} inline={inline} portalContainer={portalContainer} size="lg"
         title={t('shell.tasks.title')} titleExtra={header} headerActions={menu} toolbar={toolbar} initialFocus="container"
         onEscapeKeyDown={(event) => {
           if (selection && !picker) { event.preventDefault(); setSelection(null) }

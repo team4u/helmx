@@ -102,7 +102,7 @@ function BtwJoinButton({ conversationId, crossProfileId, disabled }: { conversat
     <Button variant="secondary" size="xs" icon="corner-down-left" pending={list.pending} disabled={disabled || list.pending} onClick={open}>
       {t(BTW_COPY.joinBtn)}
     </Button>
-    {turns && <ModalDialog open fullscreenOnMobile title={t(BTW_COPY.joinTitle)} description={t(BTW_COPY.joinDescription)}
+    {turns && <ModalDialog open title={t(BTW_COPY.joinTitle)} description={t(BTW_COPY.joinDescription)}
       titleExtra={crossProfileId && <Badge tone="accent" mono>{`@${crossProfileId}`}</Badge>}
       onClose={() => setTurns(undefined)} closeDisabled={join.pending} onSubmit={canSubmit ? submit : undefined}
       footer={<>

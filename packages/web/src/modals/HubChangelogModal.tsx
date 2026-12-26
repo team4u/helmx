@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Badge, Callout, LoadingState, ModalDialog, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, coreRpc } from '../lib/api.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownView } from '../conversation/MarkdownView.js'
 
 interface ChangelogResponse {
@@ -30,7 +29,6 @@ export function HubChangelogModal({
   from, windowId, onWindowModeChange, onClose, inline = false,
 }: HubChangelogModalProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobileViewport()
   const [state, setState] = useState<LoadState>({ phase: 'loading' })
 
   useEffect(() => {
@@ -51,7 +49,7 @@ export function HubChangelogModal({
   return (
     <ModalDialog
       open dockable windowId={windowId} onWindowModeChange={onWindowModeChange}
-      inline={inline} onClose={onClose} size={isMobile ? 'fullscreen' : 'lg'}
+      inline={inline} onClose={onClose} size="lg"
       icon="file-text" title={t('shell.hubChangelog.title')}
       closeLabel={t('shell.hubChangelog.closeTitle')}
       className="hub-changelog-modal" bodyClassName="hub-changelog-body"

@@ -9,7 +9,7 @@ import { clearOmniboxQueryHistory } from '../omnibox/query-history.js'
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
 import { PluginClientHostBridge } from './plugin-host-bridge.js'
-import { isDocumentModal, PreviewHistoryContext } from './preview-model.js'
+import { PreviewHistoryContext } from './preview-model.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
   HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
@@ -18,7 +18,7 @@ import {
 } from './store-context.js'
 import { applyDocumentLocale } from './theme-preferences.js'
 import { modalConversationId } from './types.js'
-import { formatLocationHash, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory, SYMMETRIC_BACK_FALLBACK_MS, type WorkspaceLocationState } from './url-hash-model.js'
+import { persistedModal, formatLocationHash, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory, SYMMETRIC_BACK_FALLBACK_MS, type WorkspaceLocationState } from './url-hash-model.js'
 import { useGlobalShortcuts } from './use-global-shortcuts.js'
 import { useSseEvents } from './use-sse-events.js'
 import { useUnreadSync } from './use-unread-sync.js'
@@ -44,7 +44,7 @@ function readPreviewHistory() {
   return {
     depth,
     chain: typeof chain === 'string' ? chain : undefined,
-    back: previousHash !== null && isDocumentModal(parseLocationHash(previousHash).activeModal),
+    back: previousHash !== null && !!persistedModal(parseLocationHash(previousHash).activeModal),
   }
 }
 
@@ -132,8 +132,8 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
     const nextHash = formatLocationHash(next)
     const override = store.pendingHistoryMode
     if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
-      const previous = isDocumentModal(from.activeModal) ? readPreviewHistory() : null
-      const preview = isDocumentModal(next.activeModal) ? {
+      const previous = persistedModal(from.activeModal) ? readPreviewHistory() : null
+      const preview = persistedModal(next.activeModal) ? {
         helmxPreviewDepth: (previous?.depth ?? 0) + 1,
         helmxPreviewChain: previous?.chain ?? `${Date.now()}:${++previewChainSeq.current}`,
       } : undefined
@@ -219,7 +219,7 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
     if (pendingBackRef.current) { pendingBackRef.current.superseded = true; return }
     if (nextHash === window.location.hash) { store.lastSyncedLocation = locationState; store.pendingHistoryMode = null; return }
     const from = store.lastSyncedLocation
-    const leavingReader = isDocumentModal(from.activeModal) && locationState.activeModal === null && store.pendingHistoryMode !== 'replace'
+    const leavingReader = !!persistedModal(from.activeModal) && locationState.activeModal === null && store.pendingHistoryMode !== 'replace'
     const steps = leavingReader ? readPreviewDepth() : 0
     const sourceHash = formatLocationHash({ ...from, activeModal: null })
     if (leavingReader && steps === 0) store.pendingHistoryMode = 'replace'

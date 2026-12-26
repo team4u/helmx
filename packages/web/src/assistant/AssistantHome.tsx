@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Button, Callout, Dialog, DialogTitle, EmptyState, HelmxIcon, IconButton, List, ListRow, LoadingState, MobileSheet,
+  Button, Callout, EmptyState, HelmxIcon, IconButton, List, ListRow, LoadingState,
   ModalDialog, SearchBox, Stack, useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader,
 } from '@helmx/ui'
 import { PERSONAL_DRAFT_PURPOSE } from '../conversation/conversation-stores.js'
 import { EmbeddedDraft } from '../conversation/GroupComposerHost.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useSseConnected, useStoreActions, useUiPreferences } from '../lib/store-context.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { isIndependent } from '../overview/conversation-groups.js'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
@@ -18,7 +17,6 @@ import { canLinkAssistant, canUseAssistant } from './personal.js'
 
 function AssistantPicker({ close }: { close: () => void }) {
   const { t } = useWebLocale()
-  const mobile = useIsMobileViewport()
   const { assistantConversationId } = useUiPreferences()
   const store = useHelmxExternalStore()
   const { setAssistantConversation, pushNotice } = useStoreActions()
@@ -51,8 +49,7 @@ function AssistantPicker({ close }: { close: () => void }) {
       </>}
     {assistantConversationId && <Button size="sm" disabled={!connected} onClick={() => choose()}>{t('shell.assistant.unset')}</Button>}
   </Stack>
-  return mobile ? <Dialog open onOpenChange={open => { if (!open) close() }}><MobileSheet heading={<DialogTitle>{title}</DialogTitle>}>{body}</MobileSheet></Dialog>
-    : <ModalDialog open title={title} onClose={close} size="sm" allowDock={false} allowMinimize={false}>{body}</ModalDialog>
+  return <ModalDialog open title={title} onClose={close} size="sm">{body}</ModalDialog>
 }
 
 export function AssistantHeader({ conversation, isSplit }: { conversation?: ConversationSummary; isSplit?: boolean }) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import { asRecord, formatErrorMessage, isPosInt, PluginQueryState, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
-import { Button, Callout, Checkbox, ConfirmDialog, Dialog, DialogTitle, Field, MobileSheet, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
+import { Button, Callout, Checkbox, ConfirmDialog, Field, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
 import { useConversationLink, useText } from './model.ts'
 import { useConclusion } from './use-conclusion.ts'
 import { ArtifactChoices } from './choices.tsx'
@@ -251,9 +251,8 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
     {(action.error || invalid) && <Callout tone="err">{action.error || t('Could not verify the destination.', '无法核对带回目标。')}</Callout>}
   </Stack>
   return <>
-    {mobile ? <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
-      <MobileSheet heading={<DialogTitle>{title}</DialogTitle>} footer={footer}>{body}</MobileSheet>
-    </Dialog> : <ModalDialog open title={title} initialFocus={saved ? 'container' : 'first-field'} closeDisabled={busy} onClose={dismiss} onSubmit={submit} footer={footer}>{body}</ModalDialog>}
+    <ModalDialog open sheet={mobile} title={title} initialFocus={mobile || saved ? 'container' : 'first-field'}
+      closeDisabled={busy} onClose={dismiss} onSubmit={mobile ? undefined : submit} footer={footer}>{body}</ModalDialog>
     {confirm && <ConfirmDialog open title={confirm === 'close' ? t('Close and keep this draft?', '保留草稿并关闭？') : t('Replace the text with this reply?', '用这条回答替换当前内容？')}
       confirmText={confirm === 'close' ? t('Keep draft', '保留草稿') : t('Replace', '替换')} cancelText={t('Keep editing', '继续编辑')}
       onOpenChange={open => { if (!open) setConfirm(undefined) }} onConfirm={() => { if (confirm === 'close') close(); else update(confirm) }} />}

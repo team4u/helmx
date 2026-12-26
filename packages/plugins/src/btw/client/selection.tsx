@@ -34,7 +34,7 @@ function QuestionDialog({ conversationId, text, expectedScope, sourceIssue, labe
     setMissing(false)
     void run(BTW_ACTION_ASK, { conversationId, expectedScope, question: question.trim(), keepOpen: true, wait: false })
   }
-  return <ModalDialog open fullscreenOnMobile title={label} initialFocus="first-field" onClose={() => close()} closeDisabled={pending}
+  return <ModalDialog open title={label} initialFocus="first-field" onClose={() => close()} closeDisabled={pending}
     description={zh ? '在临时会话中提问，回答不会写入原会话。' : 'Ask in a temporary conversation. The answer stays out of the original conversation.'}
     onSubmit={canAsk ? ask : undefined} footer={<>
       <Button size="sm" variant="ghost" disabled={pending} onClick={() => close()}>{zh ? '取消' : 'Cancel'}</Button>

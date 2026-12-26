@@ -38,7 +38,7 @@ export function TierDetailDialog({
   const canSave = !busy && (mode === 'create' || dirty)
 
   return (
-    <ModalDialog size="lg" fullscreenOnMobile
+    <ModalDialog size="lg"
       open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
       onSubmit={!missingTarget && canSave ? onSave : undefined}
       className="tiers-dialog-shell" bodyClassName="tiers-dialog"

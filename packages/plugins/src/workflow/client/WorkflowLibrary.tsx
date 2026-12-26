@@ -143,7 +143,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   ]
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field"
         onSubmit={drawerTab === 'run' && !runCtl.pending && !bindPending ? (draft.mode === 'conversation' ? handleBindNewConversation : handleRun) : undefined}
         className="wf-lib-dialog" title={item.name} meta={item.path ?? item.name} closeLabel={t(COPY.close)}

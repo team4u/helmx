@@ -190,7 +190,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open inline={inline} closeWatcher={false} onClose={onClose} className="wf-lib-dialog wf-run-dialog" title={title} meta={runId} closeLabel={t(COPY.close)}
         titleExtra={
           <>

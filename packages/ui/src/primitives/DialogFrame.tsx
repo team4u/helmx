@@ -142,6 +142,8 @@ export const {
 } = dialogParts(RadixAlertDialog)
 
 export interface ModalShellProps {
+  /** Also use the bottom sheet for a compact source pane on a wider viewport. */
+  sheet?: boolean
   title: ReactNode
   icon?: string | ReactNode
   titleExtra?: ReactNode
@@ -159,6 +161,7 @@ export interface ModalShellProps {
 }
 
 export function ModalShell({
+  sheet,
   title,
   icon,
   titleExtra,
@@ -185,6 +188,7 @@ export function ModalShell({
         ref={headerRef}
         className={joinClass(
           'helmx-modal-header',
+          sheet && 'helmx-mobile-sheet-header',
           hasDetails ? 'helmx-modal-header-has-desc' : undefined,
           hasHeaderTools ? 'helmx-modal-header-has-tools' : undefined,
           hasHeaderChrome ? 'helmx-modal-header-has-actions' : undefined,
@@ -216,11 +220,11 @@ export function ModalShell({
       </div>
       {hasRenderable(toolbar) && <div className="helmx-modal-toolbar">{toolbar}</div>}
       {hasRenderable(children) && (
-        <div className={joinClass('helmx-modal-body', flushBody ? 'helmx-modal-body-flush' : undefined, bodyClassName)}>
+        <div className={joinClass('helmx-modal-body', sheet && 'helmx-mobile-sheet-body', flushBody ? 'helmx-modal-body-flush' : undefined, bodyClassName)}>
           {children}
         </div>
       )}
-      {hasRenderable(footer) && <div className="helmx-modal-footer">{footer}</div>}
+      {hasRenderable(footer) && <div className={joinClass('helmx-modal-footer', sheet && 'helmx-mobile-sheet-footer')}>{footer}</div>}
     </>
   )
 }

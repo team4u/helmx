@@ -3,8 +3,6 @@ import { createPortal } from 'react-dom'
 import { UiScope } from '../UiScope.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { IconButton } from './Button.js'
-import { Dialog, DialogTitle } from './Dialog.js'
-import { MobileSheet } from './MobileSheet.js'
 import { ModalDialog } from './ModalDialog.js'
 import { isPlainNavKey } from './roving-nav.js'
 import { FloatingPortalContainerContext } from './floating-portal-container.js'
@@ -33,7 +31,7 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
     if (typeof window === 'undefined') return false
     const row = trigger.closest<HTMLElement>('.helmx-timeline-row-container')
     const width = row?.parentElement?.clientWidth || row?.clientWidth || trigger.parentElement?.clientWidth || 0
-    return (width > 0 && width <= 520) || window.matchMedia?.('(max-width: 680px)').matches === true
+    return width > 0 && width <= 520
   })
   const bodyRef = useRef<HTMLDivElement>(null)
   const attachBody = useCallback((body: HTMLDivElement | null) => {
@@ -80,17 +78,10 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
 
   return (
     <div onKeyDown={navigation !== undefined ? onKeyDown : undefined}>
-      {compact ? (
-        <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-          <MobileSheet className="helmx-timeline-detail" overlayClassName="helmx-timeline-detail-backdrop" heading={<>{icon}<DialogTitle>{titleText}</DialogTitle>{meta}</>} headerActions={headerActions}>
-            {body}
-          </MobileSheet>
-        </Dialog>
-      ) : (
-        <ModalDialog open dockable allowDock={false} allowMinimize={false} onClose={onClose} className="helmx-timeline-detail" size="lg" title={titleText} icon={icon} titleExtra={meta} headerActions={headerActions}>
-          {body}
-        </ModalDialog>
-      )}
+      <ModalDialog open sheet={compact} dockable allowDock={false} allowMinimize={false} onClose={onClose}
+        className="helmx-timeline-detail" size="lg" title={titleText} icon={icon} titleExtra={meta} headerActions={headerActions}>
+        {body}
+      </ModalDialog>
     </div>
   )
 }

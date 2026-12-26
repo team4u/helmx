@@ -264,7 +264,7 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
 
 ## 3. Centered `ModalDialog` Form
 
-Pair with `useScreenDialog` for Hash navigation and set `closeWatcher={false}` for routed dialogs. Use `fullscreenOnMobile` and `size="lg"` for this form. Icon-free headers: create shows `"New <Entity>"`, edit title + status `<Badge>` + `<MonoId>`. `md (32px)` fields (`Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`), `Mod+Enter` submit, dirty-state gating, left-danger / right-cancel / rightmost-primary footer.
+Pair with `useScreenDialog` for Hash navigation and set `closeWatcher={false}` for routed dialogs. Use `size="lg"` for this form. It becomes a bottom sheet on phones. Icon-free headers: create shows `"New <Entity>"`, edit title + status `<Badge>` + `<MonoId>`. `md (32px)` fields (`Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`), `Mod+Enter` submit, dirty-state gating, left-danger / right-cancel / rightmost-primary footer.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -287,7 +287,7 @@ export function TierFormDialog({
 
   return (
     <ModalDialog
-      size="lg" fullscreenOnMobile closeWatcher={false}
+      size="lg" closeWatcher={false}
       initialFocus="first-field" onSubmit={canSave ? onSave : undefined}
       open={open}
       onClose={onClose}

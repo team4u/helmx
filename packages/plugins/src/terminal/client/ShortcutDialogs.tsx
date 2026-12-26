@@ -396,7 +396,7 @@ function ShortcutForm({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} onClose={onClose} inline={inline} closeWatcher={false}
         title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
         initialFocus={isEditing ? 'first-field' : 'container'}

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
-  Button, Callout, Dialog, DialogTitle, EmptyState, IconButton, LoadingState, MobileSheet, PaneToolbar,
+  Button, Callout, EmptyState, IconButton, LoadingState, ModalDialog, PaneToolbar,
   Popover, PopoverAnchor, PopoverContent, PopoverPortal, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
@@ -54,7 +54,7 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
     if (!note || !prose) return
     const target = resolveNoteDocumentTarget(prose, note, anchor, revision)
     setMissingAnchor(target === undefined)
-    const scroller = prose.closest<HTMLElement>('.notes-link-preview-scroll, .helmx-mobile-sheet-body')
+    const scroller = prose.closest<HTMLElement>('.notes-link-preview-scroll')
     if (target && scroller) scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12
   }, [note])
 
@@ -93,17 +93,19 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
         resolveImage={resolveImage} onLinkClick={clickLink} /> : <EmptyState compact title={t(NOTES_COPY.emptyBody)} />}
     </div>
   const titleText = <span className="truncate" title={title}>{title}</span>
-  const restoreLinkFocus = () => onReturnFocus(request.link)
+  const reader = <div ref={request.mobile ? setOutlinePortal : undefined} className="notes-link-preview-scroll" tabIndex={0} role="region" aria-label={title}>{body}</div>
+  const onCloseAutoFocus = (event: Event) => {
+    event.preventDefault()
+    if (returnFocus.current) onReturnFocus(request.link)
+  }
 
   if (request.mobile) {
     return (
-      <Dialog open onOpenChange={(next) => { if (!next) { returnFocus.current = true; onClose() } }}>
-        <MobileSheet ref={setOutlinePortal} className="notes-link-preview-sheet"
-          heading={<DialogTitle className="helmx-modal-title truncate" title={title}>{title}</DialogTitle>} portalContainer={portalContainer} headerActions={actions}
-          onCloseAutoFocus={(event) => { event.preventDefault(); if (returnFocus.current) restoreLinkFocus() }}>
-          {body}
-        </MobileSheet>
-      </Dialog>
+      <ModalDialog open sheet dockable allowDock={false} allowMinimize={false} flushBody size="lg"
+        className="notes-link-preview-sheet" portalContainer={portalContainer} title={titleText} headerActions={actions}
+        onClose={() => { returnFocus.current = true; onClose() }} onCloseAutoFocus={onCloseAutoFocus}>
+        {reader}
+      </ModalDialog>
     )
   }
   return (
@@ -112,7 +114,7 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
       <PopoverPortal container={portalContainer ?? undefined}>
         <PopoverContent ref={setDesktopContent} tabIndex={-1} className="notes-link-preview" aria-label={title} align="start" side="bottom" sideOffset={7}
           onOpenAutoFocus={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => { event.preventDefault(); if (returnFocus.current) restoreLinkFocus() }}
+          onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={() => { returnFocus.current = true }}
           onInteractOutside={(event) => { if (event.target === request.link || (event.target instanceof Node && request.link.contains(event.target))) event.preventDefault() }}
           onPointerEnter={onEnter}
@@ -123,7 +125,7 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
             {actions}
             <IconButton size="sm" icon="x" label={t(NOTES_COPY.closePreview)} onClick={() => { returnFocus.current = true; onClose() }} />
           </>} />
-          <div className="notes-link-preview-scroll" tabIndex={0} role="region" aria-label={title}>{body}</div>
+          {reader}
         </PopoverContent>
       </PopoverPortal>
     </Popover>

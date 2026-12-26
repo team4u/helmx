@@ -7,7 +7,6 @@ import {
   useProfilesSlice, useSkills, useSseConnected, useStoreActions,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { skillsApi } from './skill-center-model.js'
 import { parseSkillReadResult, readScopedSkillFile, type ScopedSkillTransport } from './skill-scope-api.js'
 import { conversationSkillScope, skillCenterTarget } from './skill-scope-model.js'
@@ -25,7 +24,6 @@ export function SkillPreviewModal({
   skillId, conversationId, windowId, onWindowModeChange, onClose, inline = false, catalogTransport, readTransport,
 }: SkillPreviewModalProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobileViewport()
   const hubSkills = useSkills()
   const { assetsLoaded } = useProfilesSlice()
   const conversations = useConversations()
@@ -82,7 +80,7 @@ export function SkillPreviewModal({
     <ModalDialog
       open dockable closeWatcher={false} windowId={windowId} windowTitle={displayTitle}
       onWindowModeChange={(mode) => { windowModeRef.current = mode; onWindowModeChange?.(mode) }}
-      inline={inline} onClose={onClose} size={isMobile ? 'fullscreen' : 'lg'} flushBody
+      inline={inline} onClose={onClose} size="lg" flushBody
       icon="sparkles" className="skill-preview-modal"
       title={<span className="preview-modal-title" title={displayTitle}>{displayTitle}</span>}
       titleExtra={<><SkillSourceBadgeView skill={skill} /><MonoId value={skill?.id ?? skillId} /></>}

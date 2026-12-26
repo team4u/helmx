@@ -66,24 +66,26 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 - **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。
 - **文本选区浮动操作栏标准（`<SelectionAskBar>` + `useSelectionAsk`）**：所有只读正文、Markdown / 文件 / 产物预览面及 Git 变更 Diff 视图的划词问 AI 交互统一使用 `@helmx/ui` 的 **`<SelectionAskBar>` + `useSelectionAsk`**（**严禁在正文顶部插入会顶动排版的文档流选区通栏条**）。桌面端以 Quiet Surface 浮层（`28px sm` 单一 `primary` `sparkles`「问 AI」按钮）锚定在首个可见选区行片段上方（贴顶自动下翻、按实测尺寸防视口溢出、鼠标拖拽期抑制闪现、祖先滚动自动收起、按下保选区不丢、栈感知 `Esc` 在不误关外层 `<ModalDialog>` 且不抢上层 Popover/Menu/分屏的前提下收起并清选区）；触屏或 `<= 680px` 视口自动切换为底部居中停靠（`'bottom-dock'`）配 `sm` `ghost` `×` 关闭钮及 150ms 防抖。
-- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen`与启用 `fullscreenOnMobile` 的 `.helmx-modal` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
-- **业务详情与表单**统一使用居中的 `<ModalDialog fullscreenOnMobile>`。短表单和简单详情用默认的 `md`（600px），复杂表单和阅读面用 `lg`（960px）。视口宽度不超过 680px 时铺满视口，跨断点时保留同一份表单。标题区可用 `titleExtra`、`meta` 和 `headerDetails`，正文独立滚动，`footer` 固定在正文下方。表单字段使用 32px 控件，页脚使用 28px 按钮。管理目录留在 `<Screen>` 或 `<MasterDetail>`。
+- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
+- **业务详情、表单与独立选择器**统一使用 `<ModalDialog>`。短表单和简单详情用默认的 `md`（600px），复杂表单和阅读面用 `lg`（960px）。桌面默认居中。视口宽度不超过 680px 时自动采用 `MobileSheet` 的底部布局。短内容按需收高，长内容最多占 `88dvh`，跨断点保留表单与阅读状态。标题区可用 `titleExtra`、`meta` 和 `headerDetails`，正文独立滚动，`footer` 固定在正文下方。表单字段使用 32px 控件，页脚使用 28px 按钮。管理目录留在 `<Screen>` 或 `<MasterDetail>`。
 - **动态标签栏**。`TabStrip` 统一渲染一个「更多」。`renderMenuItems` 提供目标标签操作，`containerMenuItems` 提供容器操作，批量关闭由组件排在最后。右键和 `Shift+F10` 仅作用于目标标签及其相对位置。布局切换等直接操作放 `beforeMenu`，窗口控制放 `trailing`。
 - **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
 - **全局通知区**。窗口顶部由 `WorkspaceHeader` 统一排布，工作区标签栏与系统按钮共享首行。连接状态、前端刷新、Hub 升级和升级结果统一进入标签栏下方的 `GlobalNotices`。没有标签栏时，通知区从窗口控件底边以下开始。通知区同时显示一条，优先级依次为连接状态、切换中或异常、前端刷新、升级结果、待升级。低优先级通知继续跟踪状态。通知条使用浅色背景和底部分隔线，可关闭的通知提供带可访问名称的 `×`，窄屏可换行。局部业务反馈由所属页面承载。
 
 - **浮动提示**。与回答后的讨论建议共用 `<ActionCard>`，由宿主管理弹出位置、队列和关闭行为。桌面在可见顶部工具栏下方靠右，手机在工具栏下方居中。同一动作从不同入口执行时使用相同的结果反馈。普通成功用一句话显示对象或数量。提交、排队与处理中用信息级别。警告写明部分失败或跳过的原因，错误保留可用的诊断。弹窗保持打开时，在弹窗内显示操作结果，表单校验错误优先就地显示。操作完成后关闭弹窗时，可以用全局提示展示结果。简短反馈用随内容收宽的单行胶囊，正文、多个动作和警错用紧凑卡片。桌面默认显示两条，手机显示一条。「还有 N 条」依次查看其余提示。全局提示在普通模态打开期间保留在原队列中，暂停显示、操作、读屏播报和计时。移动导航抽屉、窄屏右侧舞台可在自身位于模态栈顶时承载提示。模态退出后，提示恢复显示并继续累计剩余时间。提示排队、裁出滚动区、悬停、聚焦或执行动作时也暂停计时。限时撤销和需要处理的警错先于普通反馈。
 
-### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
+### 3.2 响应式与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 
-`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`600px`，默认）、`lg`（`960px`）、`fullscreen`（铺满应用可用区域）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。文件 / 产物预览工具条按 `PaneToolbar` P0–P3 收纳：模式切换与大纲为 `start`，复制 / 引用 / 下载 / 插件槽 / 返回 / `[N]` 内联，次级动作（刷新文件）进「更多」菜单，文件体积不再常驻为徽标（折进标题与下载按钮 `title`），状态徽标（工作区外 / 节点 / 行范围 / 同步失败）留在 `meta` 按需退行；无工具条的弹窗（图片等）头部同样只留状态徽标；产物拖拽手柄为「引用」按钮 `draggable`。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时按能力提供下列窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
+`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`600px`，默认）、`lg`（`960px`）、`fullscreen`（铺满应用可用区域）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。文件 / 产物预览工具条按 `PaneToolbar` P0–P3 收纳：模式切换与大纲为 `start`，复制 / 引用 / 下载 / 插件槽 / 返回 / `[N]` 内联，次级动作（刷新文件）进「更多」菜单，文件体积不再常驻为徽标（折进标题与下载按钮 `title`），状态徽标（工作区外 / 节点 / 行范围 / 同步失败）留在 `meta` 按需退行；无工具条的弹窗（图片等）头部同样只留状态徽标；产物拖拽手柄为「引用」按钮 `draggable`。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，按能力提供下列窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
 
 - **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
 - **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。打开另一个悬浮窗时，原窗口自动最小化。窗口没有遮罩，不占右侧停靠位。窄屏与移动端不提供悬浮窗入口，需要同时看几个任务时走标签组。
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，显示标题和状态灯，支持多窗口挂起、点击恢复和桌面端向上拖出；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 
-文件和产物预览使用 `dockable allowDock={false}`，标题栏提供「在工作台打开」。工具详情使用 `TimelineDetail`，桌面提供全屏操作，窄栏使用 `MobileSheet`。
+文件和产物预览使用 `dockable allowDock={false}`，标题栏提供「在工作台打开」。工具详情使用 `TimelineDetail`。工具与变更详情在窄栏传 `sheet`，即使桌面视口较宽也从底部打开。
+
+手机端点击遮罩、右上角关闭按钮或从标题栏非交互区域下滑可关闭弹层。路由和本地弹窗分别沿用原有的返回处理。阅读预览可主动展开全屏并原位还原。图片灯箱、放大的表格和沉浸式画布可直接用 `size="fullscreen"`。`ConfirmDialog` 保持居中。标签切换等依赖自定义头部、搜索区或触发器的导航弹层继续使用 `MobileSheet`，沿用 860px 导航断点。
 
 弹窗按导航归属分为四类。
 
@@ -118,7 +120,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 ## 5. 响应式断点、触控规范与 `:hover` 门禁
 
 1. **核心布局断点与容器查询优先原则**：
-   - **`<= 680px`（`COMPACT_MOBILE_MAX_WIDTH`）**：紧凑移动端与窄容器统一阈值（`@container (max-width: 680px)` 优先、`@media (max-width: 680px)` 兜底），详情抽屉与对话框贴边全宽，`Kbd` 按键提示自动隐藏。
+   - **`<= 680px`（`COMPACT_MOBILE_MAX_WIDTH`）**：紧凑移动端与窄容器统一阈值（`@container (max-width: 680px)` 优先、`@media (max-width: 680px)` 兜底），普通弹窗从底部全宽打开，`Kbd` 按键提示自动隐藏。
    - **`<= 860px`**：主导航侧栏收起为 off-canvas 抽屉遮罩层。
    - **`>= 1024px`（`RIGHT_STAGE_INLINE_MIN_WIDTH`）**：右侧统一舞台切换为非模态内联分栏（`.helmx-right-pane`），工作台与会话视图均按容器查询 `@container` 随实际分配宽度自适应排版；`< 1024px` 时统一降级为单层叠加对话框（`.right-stage-overlay-dialog`）。
 2. **统一紧凑工具条与响应式控件标准（`<PaneToolbar>`、P0–P3 收缩优先级）**：

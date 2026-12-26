@@ -26,7 +26,7 @@ export function ShortcutsModal({ onClose, inline = false }: ShortcutsModalProps)
 
   return (
     <ModalDialog
-      open inline={inline} onClose={onClose} size="md" icon="terminal"
+      open dockable allowDock={false} allowMinimize={false} inline={inline} onClose={onClose} size="md" icon="terminal"
       title={t('modals.shortcuts.title')} closeLabel={t('modals.shortcuts.closeTitle')}
       className="shortcuts-modal" bodyClassName="shortcuts-modal-body" aria-label={t('modals.shortcuts.title')}
     >

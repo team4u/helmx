@@ -91,7 +91,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   }
   const remove = t('Remove resource', '移除资料')
   const isDefault = !!original && original.id === base.defaultWorkspaceId
-  return <ModalDialog open fullscreenOnMobile closeWatcher={false} initialFocus="first-field" onClose={close} closeDisabled={action.pending}
+  return <ModalDialog open closeWatcher={false} initialFocus="first-field" onClose={close} closeDisabled={action.pending}
     title={original?.name ?? t('Add resource', '添加资料')} onSubmit={valid ? submit : undefined}
     footer={<>
       {original && <Button variant="danger" size="sm" disabled={action.pending} onClick={() => setRemoving(true)}>{remove}</Button>}
@@ -145,7 +145,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   const limit = 200
   const query = usePluginQuery<ReadResourceResult>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
-  return <ModalDialog open fullscreenOnMobile size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
+  return <ModalDialog open size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}
     footer={<>
       {data && <span className="tabular-nums">{data.totalLines ? `${offset}–${(data.nextOffset ?? data.totalLines + 1) - 1} / ` : ''}{data.totalLines}</span>}

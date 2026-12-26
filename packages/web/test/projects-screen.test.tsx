@@ -403,7 +403,7 @@ test('mobile deep link opens a name-only create dialog and replaces its hash wit
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const h = setup('zh-CN', noMain)
   await h.withMount(<Page />, async ({ container }) => {
-    assert.ok(dialog().closest('.helmx-modal-backdrop-mobile-fullscreen'))
+    assert.ok(dialog().matches('.helmx-mobile-sheet'))
     assert.equal(dialog().querySelectorAll('input, textarea, [role="combobox"]').length, 1)
     const input = mustQuery<HTMLInputElement>(dialog(), 'input')
     await actType(input, '  ')

@@ -12,8 +12,6 @@
 .helmx-mobile-sheet .conversation-preview-draft { padding: 6px; }
 .conversation-preview.helmx-modal-lg { height: 85dvh; }
 .conversation-preview.helmx-mobile-sheet { height: 88dvh; }
-.conversation-preview .helmx-mobile-sheet-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.conversation-preview .helmx-mobile-sheet-heading { flex-wrap: wrap; }
 .conversation-preview .helmx-modal-title:has(.sr-only) { position: absolute; }
 .conversation-preview-chat:not([hidden]) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .conversation-preview-files { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--modal-body-pad); }

@@ -142,7 +142,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={onClose} className="wf-lib-dialog"
         onSubmit={drawerTab === 'config' && !saveCtl.pending && !deleteCtl.pending ? handleSave : undefined}
         title={isCreate ? t(COPY.presetsNewTitle) : preset.name}

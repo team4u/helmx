@@ -368,7 +368,7 @@ export function PreviewShell({
             if ('handleWindowModeChange' in preview) preview.handleWindowModeChange(mode)
             else modal.onWindowModeChange?.(mode)
           }}
-          size={isMobile ? 'fullscreen' : 'lg'}
+          size="lg"
           flushBody
           icon="file-text"
           title={<span className="preview-modal-title" title={titleWithSize}>{title}</span>}

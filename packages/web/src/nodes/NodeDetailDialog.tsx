@@ -129,7 +129,7 @@ export function NodeDetailDialog({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={() => { if (!deleting) onClose() }} title={displayName}
         titleExtra={
           <>

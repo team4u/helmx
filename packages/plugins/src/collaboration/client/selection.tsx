@@ -119,7 +119,7 @@ function DispatchDialog({ heading, conversationId, entryId, text, expectedScope,
     }
     void action.run('dispatch', { sourceConversationId: conversationId, expectedScope, placement: 'inline', ...anchor, ...request.current })
   }
-  return <ModalDialog open fullscreenOnMobile title={heading} initialFocus="first-field" onClose={() => close()}
+  return <ModalDialog open title={heading} initialFocus="first-field" onClose={() => close()}
     closeDisabled={action.pending} onSubmit={canSubmit ? submit : undefined}
     description={t('A new conversation will receive only these instructions. Your draft stays here.', '新会话只会收到这份工作要求。原草稿会保留。')}
     footer={<>

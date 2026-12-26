@@ -114,7 +114,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
       {!demo && view === 'layout' && <DrawingPreview card={card} layout={layout} source={{ language: card.language, code, conversationId }} onClose={() => setView(null)} />}
       {(view === 'expanded' || view === 'source') && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
-          size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
+          size={view === 'source' ? 'lg' : 'fullscreen'} flushBody
           headerActions={<CopyButton text={code} label={t(C.copy)} responsiveLabel />}>
           {view === 'source' ? <Source code={code} /> : demo ? (
             <HtmlPreview code={code} title={title} readOnlyPreview={readOnlyPreview} />

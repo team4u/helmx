@@ -68,7 +68,7 @@ export function PluginDetailDialog({
 
   return (
     <>
-      <ModalDialog size="lg" fullscreenOnMobile
+      <ModalDialog size="lg"
         open={open} inline={inline} closeWatcher={false} onClose={onClose} title={pluginTitle}
         onSubmit={() => {
           if (ops.editingSource) {

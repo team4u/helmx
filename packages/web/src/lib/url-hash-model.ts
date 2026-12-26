@@ -234,7 +234,7 @@ function readLocation(target: ResolvedTarget | null, params: URLSearchParams): W
   return { primaryTarget: primary, rightFrame, activeModal: parseActiveModal(params) }
 }
 
-const normalizeModal = (m: ActiveModal): PersistedModal | null =>
+export const persistedModal = (m: ActiveModal): PersistedModal | null =>
   !m || m.kind === 'command-palette' || m.kind === 'shortcuts' || m.kind === 'hub-changelog' ? null : m
 
 export function formatLocationHash(state: WorkspaceLocationState): string {
@@ -249,7 +249,7 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     query.push(['right', formatRightFrameToken(norm)])
     if (norm.kind === 'screen' || norm.kind === 'overview' || norm.kind === 'workbench') query.push(...formatScreenParams(norm, SPLIT_SCREEN_PARAM_PREFIX))
   }
-  const modal = normalizeModal(state.activeModal)
+  const modal = persistedModal(state.activeModal)
   if (modal) {
     query.push(['modal', MODAL_KIND_TO_KEY[modal.kind]])
     if (modal.kind === 'workspace-file') {
@@ -278,8 +278,8 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
       (a.primaryTarget.entryId !== b.primaryTarget.entryId || a.primaryTarget.view !== b.primaryTarget.view)) return false
   if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
   if (a.rightFrame && b.rightFrame && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) return false
-  const ma = normalizeModal(a.activeModal)
-  const mb = normalizeModal(b.activeModal)
+  const ma = persistedModal(a.activeModal)
+  const mb = persistedModal(b.activeModal)
   return (ma === null) === (mb === null) && (!ma || !mb || isSamePersistedModal(ma, mb))
 }
 
@@ -297,8 +297,8 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
     (!isSameResolvedTarget(prev.primaryTarget, next.primaryTarget) && primarySlotKey(prev.primaryTarget) !== primarySlotKey(next.primaryTarget)) ||
     shouldPushRightStageFrameHistory(prev.rightFrame, next.rightFrame)
   ) return true
-  const pm = normalizeModal(prev.activeModal)
-  const nm = normalizeModal(next.activeModal)
+  const pm = persistedModal(prev.activeModal)
+  const nm = persistedModal(next.activeModal)
   if ((pm === null) !== (nm === null)) return true
   return pm !== null && nm !== null && !isSamePersistedModal(pm, nm)
 }

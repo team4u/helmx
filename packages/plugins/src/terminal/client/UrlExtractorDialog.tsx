@@ -64,7 +64,7 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
   }
 
   return (
-    <ModalDialog size="md" fullscreenOnMobile
+    <ModalDialog size="md"
       open={open} onClose={onClose} inline={inline}
       title={t(TERMINAL_COPY.extractedLinksTitle)}
       titleExtra={urls.length > 0 ? <Badge tone="neutral">{urls.length}</Badge> : undefined}

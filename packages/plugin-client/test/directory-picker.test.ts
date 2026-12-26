@@ -15,7 +15,7 @@ import {
 import { resolveInitialDirectoryProbe } from '../src/ui/directory-picker-model.js'
 import {
   actClick, actKey, actRender, actType, e, flushMacrotask, makeDirListing, makeStubHostPort,
-  mustQuery, resetHappyDom, waitForCondition, withHost, withMountedRoot,
+  mockMatchMedia, mustQuery, resetHappyDom, waitForCondition, withHost, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -298,5 +298,28 @@ test('DirectoryPickerModal ignores a late node response and reports a missing ma
     await actKey(input, 'Enter')
     assert.match(mustQuery(host, '.callout-text[role="alert"]').textContent ?? '', /Missing file/)
     assert.deepEqual(paths, ['old:/work', 'new:/work', 'new:/missing/file'])
+  })
+})
+
+test('a narrow file picker opens without focusing the keyboard and clears the filter before dismissal', async t => {
+  const media = mockMatchMedia(query => query.includes('max-width: 680px'), { innerWidth: 390 })
+  t.onTestFinished(media.restore)
+  let closed = false
+  await withMountedRoot(e(DirectoryPickerModal, {
+    open: true, inline: true, nodeId: 'local', mode: 'file', initialPath: '/srv',
+    listDirs: async () => makeDirListing('/srv', [{ name: 'readme.md', path: '/srv/readme.md', kind: 'file' }]),
+    onClose: () => { closed = true }, onSelect() {},
+  }), async ({ host }) => {
+    const dialog = mustQuery(host, '.dir-picker-modal')
+    const search = mustQuery<HTMLInputElement>(dialog, '.dir-picker-search input')
+    assert.ok(document.activeElement === dialog)
+    await actClick(mustQuery(dialog, '.helmx-list-row-trigger'))
+    await actType(search, 'missing')
+    assert.ok(!dialog.querySelector('.helmx-list-row-trigger'))
+    await actKey(search, 'Escape')
+    assert.ok(!closed && search.value === '' && dialog.querySelector('.helmx-list-row-trigger'))
+    assert.equal(mustQuery(dialog, '.dir-picker-footer-path').textContent, '/srv/readme.md')
+    await actKey(search, 'Escape')
+    assert.ok(closed)
   })
 })

@@ -48,7 +48,7 @@ export function SkillDetailDialog({
   }
 
   return (
-    <ModalDialog size="lg" fullscreenOnMobile
+    <ModalDialog size="lg" dockable allowDock={false} allowMinimize={false}
       open={open} inline={inline} closeWatcher={false} onClose={onClose} className="skill-detail-dialog" bodyClassName="skill-detail-dialog-body"
       title={skill?.name || skill?.id || t('skills.drawer.detailsFallback')}
       titleExtra={skill || kitBadge ? (
