@@ -176,7 +176,7 @@ function ViewNavGroup({
           <SidebarPaneTag paneTag={presence.paneTag} />
           {badge && !badge.dot && badge.count > 0 && <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">{sidebarBadgeCountLabel(badge.count)}</Badge>}
           {badge?.dot && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="sidebar-view-badge-dot" />}
-          <SidebarOpenMenu label={t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')} onOpen={openSplit} />
+          <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />
         </span>
       </div>
     )
@@ -319,7 +319,7 @@ function ActivityRail({
               onNavigate?.()
             })
             return (
-              <Tooltip content={store.primaryTarget.kind === 'group' ? `${entryLabel} · ${t('shell.sidebar.openInGroup')} (Shift)` : t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })} side="right" key={entry.key}>
+              <Tooltip content={t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })} side="right" key={entry.key}>
                 <button
                   type="button"
                   className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}${!entryActive && matchesSplit ? ' rail-btn-split' : ''}`}
@@ -369,7 +369,7 @@ function SettingsNavGroup({
     <div ref={navKeys.containerRef} className="sidebar-group settings-nav" onFocusCapture={navKeys.onFocusCapture} onKeyDown={navKeys.onKeyDown}>
       {CENTER_TARGETS.map((key) => {
         const presence = resolveSidebarTargetPresence(store, (target) => target.kind === key)
-        const openSplit = store.primaryTarget.kind === 'group' ? undefined : () => { store.openTarget({ kind: key }, { split: true }); onNavigate?.() }
+        const openSplit = () => { store.openTarget({ kind: key }, { split: true }); onNavigate?.() }
         const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
           (pinned) => { openSidebarTarget({ kind: key }, pinned ? { tabMode: 'pinned' } : undefined); onNavigate?.() },
           openSplit,
@@ -382,7 +382,7 @@ function SettingsNavGroup({
             </button>
             <span className="nav-item-meta">
               <SidebarPaneTag paneTag={presence.paneTag} />
-              {openSplit && <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />}
+              <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />
             </span>
           </div>
         )

@@ -6,7 +6,6 @@ import {
 } from '../conversation/conversation-stores.js'
 import { isWorkbenchPanelVisible, WORKBENCH_ARTIFACTS_TAB_ID } from '../conversation/workbench-model.js'
 import { hasAnyOpenOverlay } from '../shell/shortcuts-model.js'
-import { hasVisibleOverlayElement } from './dom-visibility.js'
 import type { HelmxExternalStore, HelmxZustandState } from './helmx-store.js'
 import { activeRightStageFrame, resolveRightWorkbenchConversationId, rightStageFrameKey } from './right-stage-model.js'
 import { isInlineRightStageViewport, matchesUiScope, RIGHT_STAGE_INLINE_MIN_WIDTH } from './types.js'
@@ -37,9 +36,8 @@ function rightStageDirty({ nav, rightTabMeta }: HelmxZustandState): boolean {
 }
 
 export function canCompareConversations(state: HelmxZustandState, inline = isInlineRightStageViewport()): boolean {
-  const { nav, readingPaneTarget, floatingPages } = state
-  return inline && !nav.rightMaximized && !nav.focusMode && !nav.rightLocked && !nav.activeModal && nav.primaryTarget.kind !== 'group'
-    && !readingPaneTarget && !floatingPages.some(page => page.mode !== 'minimized') && !rightStageDirty(state)
+  const { nav } = state
+  return inline && !nav.rightMaximized && !nav.focusMode && !nav.rightLocked && !nav.activeModal && !rightStageDirty(state)
 }
 
 /** Reuse the editor holding the draft even if it now prevents opening new comparisons. */
@@ -67,8 +65,7 @@ export function createWorkbenchNavigation(store: HelmxExternalStore): BindNaviga
     listeners.add(listener)
     if (!release) {
       const unsubscribe = store.zustand.subscribe((next, prev) => {
-        if (next.nav !== prev.nav || next.rightTabMeta !== prev.rightTabMeta || next.readingPaneTarget !== prev.readingPaneTarget
-          || next.floatingPages !== prev.floatingPages) notify()
+        if (next.nav !== prev.nav || next.rightTabMeta !== prev.rightTabMeta) notify()
       })
       const viewport = subscribeMediaQuery(`(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`, notify)
       const composer = subscribeComposerDirty(notify)
@@ -104,7 +101,6 @@ function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversat
     const { primary, canCompare, nav } = read()
     if (tab === undefined || !primary || !canCompare || conversationId === undefined || nav.restoredRightStage || nav.rightStage.tabs.length
       || store.isDisposed() || !store.getAuthenticated() || hasAnyOpenOverlay(nav.activeModal, false)) return false
-    if (typeof document !== 'undefined' && hasVisibleOverlayElement(document, '[data-window-mode="docked"]')) return false
     const conversation = store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
     const dirty = getComposerDirtySummary()
     const { strip } = store.getWorkspaceTabs()
@@ -117,7 +113,7 @@ function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversat
 
   function toggle(): void {
     const { active, matches, primary, nav, frame } = read()
-    if (tab === undefined || conversationId === undefined || store.isDisposed() || nav.primaryTarget.kind === 'group' || nav.activeModal) return
+    if (tab === undefined || conversationId === undefined || store.isDisposed() || nav.activeModal) return
     const fromRightConversation = nav.rightOpen && frame?.kind === 'conversation' && frame.conversationId === conversationId
     if (!primary && !fromRightConversation && !(isSplit && active)) return
     if (active) return store.actions.collapseRightStage()

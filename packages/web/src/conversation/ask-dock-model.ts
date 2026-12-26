@@ -12,7 +12,7 @@ import type { AskDisplayField, AskDisplaySpec } from './ask-dock/schema-model.js
 import { ApiClientError, coreRpc } from '../lib/api.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
-import { focusedPaneShortcutScope, PaneShortcutContext } from '../lib/pane-shortcuts.js'
+import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
@@ -294,7 +294,6 @@ export type AskCardSubmission = ReturnType<typeof useAskCardSubmission>
 export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded }: {
   ask: AskSpec; drafts: AskDrafts; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void
 }) {
-  const externalStore = useContext(HelmxExternalStoreContext)
   const paneId = useContext(PaneShortcutContext)
   const draft = drafts.get(ask)
   const state = useStore(draft)
@@ -306,8 +305,7 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
     draft.setState({ submitting: kind, error: null, fieldErrors: {} })
     try {
       await req()
-      const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
-      if (!hasNextPendingAsk && scope?.id === paneId && (hadFocus || document.activeElement === document.body || document.activeElement === null)) onFocusReturn?.()
+      if (!hasNextPendingAsk && paneId === undefined && (hadFocus || document.activeElement === document.body || document.activeElement === null)) onFocusReturn?.()
     } catch (err) {
       const c = err as { status?: unknown; code?: unknown } | null
       const conflict = kind === 'answer' && c?.status === 409 && (c.code === 'ask_state_conflict' || c.code === 'ask_already_settled')
@@ -316,7 +314,7 @@ export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, 
     } finally {
       draft.setState({ submitting: null })
     }
-  }, [ask, drafts, draft, externalStore, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
+  }, [ask, drafts, draft, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
 
   const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
     return runRequest(
@@ -403,11 +401,8 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
     if (formEl === null || formEl.closest('[aria-hidden="true"]') !== null ||
       !isElementVisibleInDocument(formEl, { checkInert: true, checkVisibilityStyle: true })) return false
     if ((externalStore?.getActiveModal() ?? null) !== null || hasAnyOpenOverlay(null, false)) return false
-    if (externalStore === null) return paneId === undefined
-    const scope = focusedPaneShortcutScope(externalStore)
-    if (scope || paneId !== undefined) {
-      return scope?.id === paneId && scope?.target.kind === 'conversation' && scope.target.conversationId === hostConversationId
-    }
+    if (paneId !== undefined) return false
+    if (externalStore === null) return true
     const rightOpen = externalStore.getRightOpen()
     const activeRight = activeRightStageFrame(externalStore.getRightStage())
     if (rightOpen && !isInlineRightStageViewport()) {

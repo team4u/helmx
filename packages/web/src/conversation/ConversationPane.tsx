@@ -1,6 +1,5 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
@@ -41,13 +40,12 @@ import { useWorkbenchTabs } from './workbench-hooks.js'
 export interface ConversationPaneProps {
   conversationId: number
   isSplit?: boolean
-  onOpenPaneWorkbench?: () => void
   staged?: boolean
   initialEntryId?: number
   assistantHome?: boolean
 }
 
-export function ConversationPane({ conversationId, initialEntryId, isSplit, onOpenPaneWorkbench, staged = true, assistantHome = false }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, initialEntryId, isSplit, staged = true, assistantHome = false }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -172,10 +170,9 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, onOp
   const profile = profiles.find((p) => p.id === conversation.profileId)
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
 
-  const useGlobalWorkbench = onOpenPaneWorkbench === undefined && !isSplit
-  const activeFrame = useGlobalWorkbench && rightOpen ? activeRightStageFrame(rightStage) : undefined
+  const activeFrame = !isSplit && rightOpen ? activeRightStageFrame(rightStage) : undefined
   const workbenchActive = activeFrame?.kind === 'workbench' && (activeFrame.conversationId ?? primaryConversationId) === conversationId
-  const restoreRightStage = useGlobalWorkbench && (mobile || focusMode) && !rightOpen && rightStage.tabs.length > 0
+  const restoreRightStage = !isSplit && (mobile || focusMode) && !rightOpen && rightStage.tabs.length > 0
   const toggleWorkbench = (): void => {
     if (workbenchActive) {
       const returnKey = findRightWorkbenchReturnKey(rightStage, conversationId, primaryConversationId)
@@ -217,18 +214,18 @@ export function ConversationPane({ conversationId, initialEntryId, isSplit, onOp
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
         archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
         outline={outline} timelineHasItems={view.visibleItems.length > 0}
-        workbench={{ tabs: workbenchTabs, active: useGlobalWorkbench ? workbenchActive : undefined }}
+        workbench={{ tabs: workbenchTabs, active: isSplit ? undefined : workbenchActive }}
         onRestoreRightStage={restoreRightStage ? expandRightStage : undefined}
         menuGroups={menuGroups} moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
         onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-        onNewThread={startNewThread} onOpenWorkbench={onOpenPaneWorkbench ?? (useGlobalWorkbench ? toggleWorkbench : undefined)}
+        onNewThread={startNewThread} onOpenWorkbench={isSplit ? undefined : toggleWorkbench}
         onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
       />
     </header>
   )
   const pane = (
     <div className={assistantHome ? 'helmx-pane assistant-home' : 'helmx-pane'} data-conversation-staged={staged ? 'true' : 'false'}>
-      {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
+      {header}
       <ConversationVisibilityContext.Provider value={visibility}>
         {entryError && <Callout tone="warn">{t(entryError === 'missing' ? 'shell.nav.searchEntryGone' : 'shell.history.entryLoadFailed')}</Callout>}
         {assistantHome && <AssistantActivity />}

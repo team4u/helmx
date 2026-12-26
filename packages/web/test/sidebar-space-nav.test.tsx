@@ -27,7 +27,6 @@ function describeTarget(t: ResolvedTarget): string {
     case 'screen': return `views/${t.pluginId}/${t.screenId}`
     case 'assistant': return 'assistant'
     case 'overview': return 'overview'
-    case 'group': return `group/${t.groupId}`
     case 'profiles': return t.profileId ? `settings/profiles/${t.profileId}` : 'settings/profiles'
     case 'models': return t.providerId ? `settings/models/${t.providerId}` : 'settings/models'
     case 'skills': return t.skillId ? `settings/skills/${t.skillId}` : 'settings/skills'

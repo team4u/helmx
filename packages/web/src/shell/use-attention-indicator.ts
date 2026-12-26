@@ -86,12 +86,9 @@ export function useActivityBackground() {
 }
 
 export function useReadingTargets(includeCollapsed = false) {
-  const location = useLocationTargets()
-  const reading = useHelmxSelector((s) => s.readingPaneTarget)
+  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
   const stage = useRightStage()
-  const primaryTarget = reading ?? location.primaryTarget
-  const rightTarget = reading ? null : location.rightTarget
-  const rightStage = !reading && (includeCollapsed || location.rightOpen) ? stage : undefined
+  const rightStage = includeCollapsed || rightOpen ? stage : undefined
   return useMemo(() => ({ primaryTarget, rightTarget, rightStage }), [primaryTarget, rightTarget, rightStage])
 }
 

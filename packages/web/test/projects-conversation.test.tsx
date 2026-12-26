@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
-import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -123,17 +122,6 @@ test('the header menu links only to the verified main conversation in the same p
     assert.ok(!menuItem('Open main conversation'))
     await replace({ ...alpha, archived: true })
     assert.ok(!menuItem('Open main conversation'))
-  })
-})
-
-test('a tiled conversation keeps its project navigation outside the global right stage', async () => {
-  const { store, targets } = setup()
-  await withStoreRoot(store, <PaneShortcutContext.Provider value="tile"><ConversationPane conversationId={2}/></PaneShortcutContext.Provider>, async ({ host }) => {
-    const trigger = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-    assert.equal(trigger.title, 'Alpha · Project home')
-    await actClick(trigger)
-    assert.deepEqual(targets, [['screen:builtin:projects/projects?projectId=alpha&tab=home', undefined]])
-    assert.ok(!store.getNavSlice().rightOpen)
   })
 })
 

@@ -4,7 +4,6 @@ import { coreRpc } from '../lib/api.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
 import { readGroupDirectory } from '../lib/conversation-directory.js'
 import { useHelmxSelector } from '../lib/store-context.js'
-import { usePaneHost } from '../shell/pane-host.js'
 
 export function canLinkAssistant(c?: ConversationSummary) {
   return c !== undefined && !c.hasGroupMembership && c.parentConversationId === undefined && c.ownedBy !== 'helmx' && !isConversationArchived(c)
@@ -29,12 +28,11 @@ export async function assertAssistantTarget(store: HelmxExternalStore | null, id
   }
 }
 
-/** Reuse the actual conversation window and its draft. A floating or split editor keeps ownership. */
+/** Reuse the actual conversation window and its draft. A split editor keeps ownership. */
 export function useAssistantWindow(active: boolean) {
-  const { placements } = usePaneHost()
   return useHelmxSelector(s => {
     const id = active && s.prefs.uiPreferences.assistantConversationId
-    if (!id || !canUseAssistant(s, id) || placements.has(`c/${id}`)) return null
+    if (!id || !canUseAssistant(s, id)) return null
     if (s.nav.rightStage.tabs.some(tab => tab.kind === 'conversation' && tab.conversationId === id)) return null
     return id
   })

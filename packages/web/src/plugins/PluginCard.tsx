@@ -7,7 +7,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatVersionTag } from '../centers/center-utils.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
-import { useHelmxSelector, useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-context.js'
+import { useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-context.js'
 import { getPluginDescription, listPluginScreens, type PluginScreenRef } from './plugin-card-model.js'
 import { isPluginFailed } from './plugin-center-model.js'
 
@@ -18,7 +18,6 @@ export function PluginScreenActions({ screen, title, cardName }: {
 }) {
   const { t } = useWebLocale()
   const actions = useOptionalStoreActions()
-  const inGroup = useHelmxSelector((state) => state.nav.primaryTarget.kind === 'group', () => false)
   if (!actions) return null
   const target = { kind: 'screen' as const, pluginId: screen.pluginId, screenId: screen.screenId }
   const card = cardName !== undefined
@@ -45,7 +44,7 @@ export function PluginScreenActions({ screen, title, cardName }: {
         <DropdownMenuPortal>
           <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
             <DropdownMenuItem icon="panel-right" onSelect={() => actions.openTarget(target, { split: true })}>
-              {t(inGroup ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')}
+              {t('shell.sidebar.openInRightSplit')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenuPortal>

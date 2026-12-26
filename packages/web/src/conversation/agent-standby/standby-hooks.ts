@@ -5,7 +5,7 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * send path, draft actions, profile/env navigation, and attachment items.
  * Pure .ts module (Fast Refresh safe).
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
@@ -17,7 +17,6 @@ import { assertAssistantTarget } from '../../assistant/personal.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { resolveVisiblePanel } from '../../lib/panel-focus.js'
-import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
 import { errorText } from '../../lib/error-text.js'
 import { draftGroup } from '../../lib/conversation-directory.js'
@@ -111,8 +110,6 @@ export interface StandbyFocusInput {
 export function useStandbyFocus(input: StandbyFocusInput): void {
   const { panel, embedded, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
-  const externalStore = useHelmxExternalStore()
-  const paneId = useContext(PaneShortcutContext)
   const activeModal = useActiveModal()
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobileViewport()
@@ -130,10 +127,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     const el = textareaRef.current
     const ctx = { panel, focusedPanel, rightOpen, rightMaximized, rightOverlayOpen, activeModal, isMobile, sending }
     if (!el || !el.isConnected || el.disabled || ctx.sending) return false
-    const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
-    if (scope?.id !== paneId) return false
-    const focusContext = scope ? { ...ctx, focusedPanel: 'primary' as const, rightOpen: false, rightMaximized: false, rightOverlayOpen: false } : ctx
-    if (!shouldAutoFocusStandbyTextarea({ ...focusContext, explicitFocus: req !== null && req.explicit, textarea: el, paneEl: paneRef.current })) return false
+    if (!shouldAutoFocusStandbyTextarea({ ...ctx, explicitFocus: req !== null && req.explicit, textarea: el, paneEl: paneRef.current })) return false
     el.focus({ preventScroll: true })
     if (typeof document !== 'undefined' && document.activeElement !== el) return false
     if (req?.caret !== undefined) {
@@ -302,12 +296,11 @@ export function useStandbySend(input: {
   const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
   const { active } = useScreenTabHost()
-  const paneId = useContext(PaneShortcutContext)
   const generation = useRef(0)
   useIsomorphicLayoutEffect(() => {
     // A hidden Activity can reappear with the same target before the request settles.
     return () => { generation.current += 1 }
-  }, [active, draftKey, embedded, isSplit, paneId])
+  }, [active, draftKey, embedded, isSplit])
 
   const send = (): Promise<StandbySendResult> => {
     const origin = store?.getNavSlice()
@@ -318,7 +311,6 @@ export function useStandbySend(input: {
         const nav = store.getNavSlice()
         if (!active || generation.current !== started || !isSameResolvedTarget(origin.primaryTarget, nav.primaryTarget)) return null
         if (!isElementVisibleInDocument(paneRef?.current ?? null, { checkInert: true, checkVisibilityStyle: true })) return null
-        if (focusedPaneShortcutScope(store)?.id !== paneId) return null
         const rightFocused = resolveVisiblePanel(nav) === 'split'
         if (isSplit) return rightFocused && isSameResolvedTarget(origin.rightTarget, nav.rightTarget) ? 'split' : null
         return rightFocused ? null : 'primary'

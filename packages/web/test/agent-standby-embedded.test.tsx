@@ -12,7 +12,6 @@ import { actClick, actType, mockMatchMedia, mountDomRoot, waitForCondition, type
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { AgentTarget } from '../src/lib/target-path-model.js'
-import { bindPaneShortcutScope, PaneShortcutContext } from '../src/lib/pane-shortcuts.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import {
@@ -228,25 +227,6 @@ test('explicit profile selection from an embed transfers the scoped draft and ke
   assert.equal(store.pendingHistoryMode, 'push')
 
   assert.equal(getStandbyFocusRequest()?.profileId, 'coder')
-})
-
-test('a delayed first send leaves a newly focused tiled pane in place', async () => {
-  const { store, root, view } = await mountProject()
-  const bind = (id: string) => bindPaneShortcutScope(store, { id, target: project, close() {} })
-  let release = bind('a')
-  try {
-    await root.rerender(<PaneShortcutContext.Provider value="a">{view()}</PaneShortcutContext.Provider>)
-    const gate = state.createGate = makeGate()
-    await actType(await waitForComposerEditor(root.host), 'background')
-    await actClick(q('.btn-send'))
-    await waitForCondition(() => state.createCalls.length === 1)
-    release()
-    release = bind('b')
-    await act(async () => { gate.resolve() })
-    await waitForCondition(() => state.submitCalls.length === 1 && !getStandbyDraft(key).sending)
-    assert.deepEqual(store.getPrimaryTarget(), project)
-    assert.ok(hasNotice(store, 'Sent and conversation created'))
-  } finally { release() }
 })
 
 test('an overlay project sends into the visible right panel after a deep link', async () => {

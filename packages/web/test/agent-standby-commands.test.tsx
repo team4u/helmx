@@ -218,38 +218,6 @@ describe('agent-standby-commands', () => {
     })
   })
 
-  test('desktop swap moves scoped text, files and the send lock with the editor and replaces only its destination', async () => {
-    seedTeams()
-    const a = { ...alphaTarget, nodeId: 'remote-1', cwd: '/base' }
-    const b = { ...a, draftScope: { pluginId: 'team', id: 'beta' } }
-    const store = await mountStandbyPane(a, { rightTarget: b })
-    const editor = (panel: string) => q<HTMLTextAreaElement>(`[data-helmx-panel="${panel}"] ${MAIN_SEL}`)!
-    const swap = async () => act(async () => { store.actions.swapPrimaryAndRightTarget() })
-    typeText(editor('primary'), 'alpha draft')
-    typeText(editor('split'), 'beta draft')
-    await dispatchFileInput([new File(['hi'], 'alpha.txt', { type: 'text/plain' })])
-    await swap()
-    assert.deepEqual(store.getRightTarget(), a)
-    assert.equal(editor('split').value, 'alpha draft')
-    assert.equal(editor('primary').value, 'beta draft')
-    assert.ok(q('[data-helmx-panel="split"] .attachment-chip')?.textContent?.includes('alpha.txt'))
-    assert.ok(!q('[data-helmx-panel="primary"] .attachment-chip'))
-    await swap()
-    state.uploadGate = makeGate()
-    await actKey(editor('primary'), 'Enter')
-    await waitForCondition(() => state.uploadStarted)
-    await swap()
-    assert.ok(editor('split').readOnly && !editor('primary').readOnly)
-    await actKey(editor('split'), 'Enter')
-    await act(async () => { state.uploadGate!.resolve() })
-    await waitForCondition(() => state.submitCalls.length === 1)
-    assert.equal(state.createCalls.length, 1)
-    assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', attachments: ['art-1'], meta: { team: { scopeId: 'alpha' } } })
-    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 9 })
-    assert.deepEqual(store.getPrimaryTarget(), b)
-    assert.equal(editor('primary').value, 'beta draft')
-  })
-
   test('opening the same scoped target in a locked split never mounts a second composer', async () => {
     seedTeams()
     const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: alphaTarget, rightLocked: true })

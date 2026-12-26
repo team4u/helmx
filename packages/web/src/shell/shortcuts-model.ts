@@ -12,7 +12,7 @@ import {
 import type { HelmxShortcutEventDetail } from '@helmx/plugin-client'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { createWebTranslator, type WebMessageKey, type WebMessageTranslator } from '../i18n/catalog.js'
-import { isActiveOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget, RightStageFrame } from '../lib/types.js'
@@ -62,8 +62,8 @@ export interface BuildShortcutCatalogInput {
   t?: WebMessageTranslator
 }
 export interface SymbolShortcutMatchOptions { blockProcessKeyCode?: boolean }
-export type FocusRegionKind = 'sidebar' | 'primary' | 'split' | 'docked' | 'minimized-bar'
-export interface FocusRegionEntry { readonly kind: FocusRegionKind; readonly element: HTMLElement; readonly panel?: FocusedPanel; readonly paneId?: string }
+export type FocusRegionKind = 'sidebar' | 'primary' | 'split' | 'suspended-previews'
+export interface FocusRegionEntry { readonly kind: FocusRegionKind; readonly element: HTMLElement; readonly panel?: FocusedPanel }
 export type PanelSearchFocusTarget =
   | { readonly kind: 'input'; readonly element: HTMLInputElement }
   | { readonly kind: 'toggle-button'; readonly element: HTMLButtonElement }
@@ -73,12 +73,7 @@ const OVERLAY_SELECTOR =
 const REGION_TABBABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), summary, [contenteditable="true"], [contenteditable=""], [tabindex]:not([tabindex="-1"])'
 
-const FLOATING_PANE_SELECTOR = '[data-pane-id^="float:"]'
-const isFloatingPaneDialog = (el: Element): boolean =>
-  el.matches('[role="dialog"]:not([aria-modal="true"])') &&
-  (el.matches(FLOATING_PANE_SELECTOR) || el.querySelector(FLOATING_PANE_SELECTOR) !== null)
-const hasVisibleOverlay = (sel: string): boolean => typeof document !== 'undefined' &&
-  Array.from(document.querySelectorAll(sel)).some((el) => !isFloatingPaneDialog(el) && isActiveOverlayElement(el))
+const hasVisibleOverlay = (sel: string): boolean => typeof document !== 'undefined' && hasVisibleOverlayElement(document, sel)
 const isHtmlEl = (t: EventTarget | null): t is HTMLElement => typeof HTMLElement !== 'undefined' && t instanceof HTMLElement
 
 export const getStoredSidebarCollapsed = (): boolean => { const s = readStorageItem(SIDEBAR_COLLAPSED_STORAGE_KEY); return s === '1' || s === 'true' }
@@ -107,7 +102,6 @@ export const hasAnyOpenOverlay = (activeModal: ActiveModal, drawerOpen: boolean)
   activeModal !== null || drawerOpen || hasVisibleOverlay(OVERLAY_SELECTOR)
 
 export const isInlineInputEscapeTarget = (t: EventTarget | null): boolean => isHtmlEl(t) && t.closest('.pane-topbar input') !== null
-export const isDockedWindowEscapeTarget = (t: EventTarget | null): boolean => isHtmlEl(t) && t.closest('.helmx-modal-docked, [role="complementary"][data-window-mode="docked"]') !== null
 export const isRightStageEditableTarget = (t: EventTarget | null): boolean => isEditableShortcutTarget(t) && isHtmlEl(t) && t.closest('[data-helmx-panel="split"], .helmx-right-pane') !== null
 
 const isEnabledCE = (el: Element | null): boolean => { const a = el?.getAttribute('contenteditable'); return a != null && a.trim().toLowerCase() !== 'false' }
@@ -183,33 +177,24 @@ function findFirstVisibleMatching(container: HTMLElement, selector: string): HTM
 
 export function collectVisibleFocusRegions(doc: Document = document): FocusRegionEntry[] {
   const regions: FocusRegionEntry[] = []
-  const seen = new Set<HTMLElement>()
-  const push = (entry: FocusRegionEntry | null) => {
-    if (entry && !seen.has(entry.element) && isRegionVisible(entry.element)) { seen.add(entry.element); regions.push(entry) }
-  }
   const sidebar = doc.querySelector<HTMLElement>('aside.helmx-sidebar')
-  if (sidebar) push({ kind: 'sidebar', element: sidebar })
-  const pushPanels = (selector: string, panel: FocusedPanel): void => {
-    for (const element of doc.querySelectorAll<HTMLElement>(selector)) {
-      const paneId = element.dataset.paneId
-      push({ kind: panel, panel, element, ...(paneId !== undefined ? { paneId } : {}) })
+  if (sidebar && isRegionVisible(sidebar)) regions.push({ kind: 'sidebar', element: sidebar })
+  for (const panel of ['primary', 'split'] as const) {
+    for (const element of doc.querySelectorAll<HTMLElement>(`[data-helmx-panel="${panel}"]`)) {
+      if (isRegionVisible(element)) regions.push({ kind: panel, panel, element })
     }
   }
-  pushPanels(`[data-helmx-panel="primary"]:not(${FLOATING_PANE_SELECTOR})`, 'primary')
-  pushPanels('[data-helmx-panel="split"]', 'split')
-  pushPanels(`[data-helmx-panel="primary"]${FLOATING_PANE_SELECTOR}`, 'primary')
-  for (const d of doc.querySelectorAll<HTMLElement>('.helmx-modal-docked[data-window-mode="docked"], [role="complementary"].helmx-modal-docked')) push({ kind: 'docked', element: d })
-  const bar = doc.querySelector<HTMLElement>('.helmx-modal-minimized-bar')
-  if (bar) push({ kind: 'minimized-bar', element: bar })
+  const bar = doc.querySelector<HTMLElement>('.helmx-suspended-previews:not(:empty)')
+  if (bar && isRegionVisible(bar)) regions.push({ kind: 'suspended-previews', element: bar })
   return regions
 }
 
-export function findFocusRegionIndex(regions: ReadonlyArray<FocusRegionEntry>, active: Element | null, paneId?: string): number {
+export function findFocusRegionIndex(regions: ReadonlyArray<FocusRegionEntry>, active: Element | null): number {
   for (let el = active; el !== null; el = el.parentElement) {
     const index = regions.findIndex((region) => region.element === el)
     if (index !== -1) return index
   }
-  return paneId === undefined ? -1 : regions.findIndex((region) => region.paneId === paneId)
+  return -1
 }
 
 export function focusVisibleElementInContainer(container: HTMLElement, options?: { preferSelector?: string }): HTMLElement | null {
@@ -230,14 +215,13 @@ export function focusElementInRegion(region: FocusRegionEntry): HTMLElement | nu
     }
     return focusVisibleElementInContainer(region.element, { preferSelector: '.activity-rail [tabindex="0"], .activity-rail [aria-current="page"], .activity-rail [aria-pressed="true"]' })
   }
-  if (region.kind === 'docked') return focusVisibleElementInContainer(region.element, { preferSelector: '.preview-modal-body[tabindex="0"], .skill-reader-scroll[tabindex="0"]' })
-  if (region.kind === 'minimized-bar') return focusVisibleElementInContainer(region.element, { preferSelector: '.helmx-modal-minimized-restore' })
+  if (region.kind === 'suspended-previews') return focusVisibleElementInContainer(region.element, { preferSelector: '[data-resume-preview]' })
   return focusVisibleElementInContainer(region.element)
 }
 
-export function findActivePanelSearchTarget(panel: FocusedPanel, doc: Document = document, paneId?: string): PanelSearchFocusTarget | null {
+export function findActivePanelSearchTarget(panel: FocusedPanel, doc: Document = document): PanelSearchFocusTarget | null {
   const pane = Array.from(doc.querySelectorAll<HTMLElement>(`[data-helmx-panel="${panel}"]`))
-    .find((el) => el.dataset.paneId === paneId && isRegionVisible(el))
+    .find(isRegionVisible)
   if (pane) {
     const el = findFirstVisibleMatching(pane, '.screen-toolbar .search-box input:not([disabled]), .search-box-toolbar input:not([disabled])') ?? findFirstVisibleMatching(pane, '.search-box input:not([disabled])')
     if (el instanceof HTMLInputElement) return { kind: 'input', element: el }
@@ -246,7 +230,6 @@ export function findActivePanelSearchTarget(panel: FocusedPanel, doc: Document =
     const toggle = findFirstVisibleMatching(pane, '.screen-toolbar [data-search-toggle]:not([disabled])')
     if (toggle instanceof HTMLButtonElement) return { kind: 'toggle-button', element: toggle }
   }
-  if (paneId !== undefined) return null
   const sidebar = doc.querySelector<HTMLElement>('aside.helmx-sidebar')
   if (sidebar && isRegionVisible(sidebar)) {
     const input = findFirstVisibleMatching(sidebar, '.sidebar-search-input:not([disabled]), .sidebar-search input:not([disabled]), .search-box input:not([disabled])')

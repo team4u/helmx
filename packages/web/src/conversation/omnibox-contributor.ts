@@ -1,4 +1,3 @@
-import { isPaneGroupTab } from '../shell/pane-actions.js'
 import { resolveLocalizedText, type ConversationSummary, type SearchHit } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope } from '../lib/types.js'
@@ -104,7 +103,7 @@ const dispatchShortcut = (detail: HelmxShortcutDetail) => {
 }
 
 function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { activeTarget, activePanel, activePaneId, activeConversation, activeSurface, groupedUi, plugins, locale, t } = ctx
+  const { activeTarget, activePanel, activeConversation, activeSurface, groupedUi, plugins, locale, t } = ctx
   const items: OmniboxItem[] = []
   if (activeTarget.kind === 'conversation' || activeTarget.kind === 'agent') {
     items.push(omniboxCommandItem({
@@ -114,7 +113,7 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
       intent: {
         type: 'run', skipCloseAutoFocus: true,
         run: () => {
-          const run = () => dispatchShortcut({ action: 'focus-composer', panel: activePanel, ...(activePaneId ? { paneId: activePaneId } : {}) })
+          const run = () => dispatchShortcut({ action: 'focus-composer', panel: activePanel })
           if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
           else setTimeout(run, 0)
         },
@@ -153,14 +152,14 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
 }
 
 function buildConversationContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { activeTarget, activePanel, activePaneId, activeConversation, activeSurface, workbenchOpen, setWorkbenchOpen, t } = ctx
+  const { activeTarget, activePanel, activeConversation, activeSurface, workbenchOpen, setWorkbenchOpen, t } = ctx
   const list: OmniboxItem[] = []
   if (activeTarget.kind === 'conversation' || activeTarget.kind === 'agent') {
     list.push(omniboxCommandItem({
       id: 'builtin:toggle-model-picker', group: 'context', title: t('modals.palette.cmd.toggleModelPicker'), shortcut: 'Ctrl+L', icon: 'sparkles', emptyStateVisible: true,
       affinity: { surfaces: ['conversation', 'agent'], ...(activeConversation ? { conversationId: activeConversation.id } : {}), ...(activeSurface.profileId ? { profileId: activeSurface.profileId } : {}) },
       search: { primary: [t('modals.palette.cmd.toggleModelPicker'), 'Switch current model', '切换当前模型'], aliases: ['model', 'picker', 'switch model', '模型', '切换模型'] },
-      intent: { type: 'run', skipCloseAutoFocus: true, run: () => dispatchShortcut({ action: 'toggle-model-picker', panel: activePanel, ...(activePaneId ? { paneId: activePaneId } : {}) }) },
+      intent: { type: 'run', skipCloseAutoFocus: true, run: () => dispatchShortcut({ action: 'toggle-model-picker', panel: activePanel }) },
     }))
   }
   if (activeTarget.kind === 'conversation') {
@@ -168,10 +167,10 @@ function buildConversationContextCommands(ctx: OmniboxDomainBuildContext): Omnib
       id: 'builtin:toggle-process-groups', group: 'context', title: t('modals.palette.cmd.toggleProcessGroups'), shortcut: 'Ctrl+O', icon: 'list-tree', emptyStateVisible: true,
       affinity: { surfaces: ['conversation'], conversationId: activeTarget.conversationId },
       search: { primary: [t('modals.palette.cmd.toggleProcessGroups'), 'Expand / collapse recent process steps', '展开 / 收起最近过程步骤'], aliases: ['process', 'thinking', 'tools', 'collapse', 'expand', '过程', '思考', '工具', '收起', '展开'] },
-      intent: { type: 'run', run: () => dispatchShortcut({ action: 'toggle-process-groups', panel: activePanel, ...(activePaneId ? { paneId: activePaneId } : {}) }) },
+      intent: { type: 'run', run: () => dispatchShortcut({ action: 'toggle-process-groups', panel: activePanel }) },
     }))
   }
-  if (!isPaneGroupTab(ctx.workspaceTabs?.strip.activeKey ?? '') && (activeTarget.kind === 'conversation' || workbenchOpen)) {
+  if (activeTarget.kind === 'conversation' || workbenchOpen) {
     const wbTitle = t(workbenchOpen ? 'modals.palette.cmd.closeWorkbench' : 'modals.palette.cmd.openWorkbench')
     list.push(omniboxCommandItem({
       id: 'builtin:toggle-workbench', group: 'context', title: wbTitle, shortcut: formatModShortcut('J'), icon: 'panel-right', emptyStateVisible: true,
