@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { bottomIndicator, CAUGHT_UP, modeAfterScroll, timelineUpdate, type TimelineSnapshot } from '../src/conversation/timeline-scroll-model.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { bottomIndicator, CAUGHT_UP, nextScrollMode, timelineUpdate, type ScrollMode, type ScrollPosition, type TimelineSnapshot } from '../src/conversation/timeline-scroll-model.js'
+
+const modeAfterScroll = (mode: ScrollMode, previous: ScrollPosition, position: ScrollPosition, tailTrimmed: boolean) =>
+  nextScrollMode(mode, { type: 'scroll', previous, position, tailTrimmed })
 
 const bottom = { top: 1000, max: 1000 }
 const history = { top: 300, max: 1000 }
@@ -17,22 +21,47 @@ test('主动暂停、恢复和定位不因滚动事件吸底，只有自由阅�
   assert.equal(modeAfterScroll('following', bottom, history, false), 'reading')
 })
 
+const previous: TimelineSnapshot = {
+  detailEntries: [{ id: 2, kind: 'pi.assistant' }], visibleItems: [], status: 'working', compacting: false,
+  tailTrimmed: false, ready: true, readingActive: true, sendingPending: false, latestEntryId: 2, lastReset: 0,
+}
+
 test('前插和尾部分片重排不产生未读，流式变化只点亮提示，后续消息再计数', () => {
-  const previous: TimelineSnapshot = {
-    detailEntries: [{ id: 2, kind: 'pi.assistant' }], visibleItems: [], lastHumanKey: undefined,
-    contentFingerprint: 'running', renderedTailFingerprint: 'partial',
-  }
   const prepended: TimelineSnapshot = {
-    ...previous, detailEntries: [{ id: 1, kind: 'pi.user' }, ...previous.detailEntries], renderedTailFingerprint: 'complete',
+    ...previous, detailEntries: [{ id: 1, kind: 'pi.user' }, ...previous.detailEntries],
   }
-  const reader = { mode: 'reading', readingActive: true, tailTrimmed: false, sendingPending: false } as const
-  assert.equal(timelineUpdate(previous, prepended, reader), undefined)
-  const streaming = timelineUpdate(prepended, { ...prepended, contentFingerprint: 'settled' }, reader)
-  assert.equal(streaming, 0)
+  assert.equal(timelineUpdate(previous, prepended, 'reading'), undefined)
+  const streaming = timelineUpdate(prepended, { ...prepended, status: 'idle' }, 'reading')
+  assert.deepEqual(streaming, { added: 0 })
   assert.equal(bottomIndicator(CAUGHT_UP, 'reading', 240).visible, false)
-  const activity = bottomIndicator(CAUGHT_UP, 'reading', 240, streaming)
+  const activity = bottomIndicator(CAUGHT_UP, 'reading', 240, streaming.added)
   assert.deepEqual(activity, { visible: true, unread: 0 })
   const messages = bottomIndicator(activity, 'reading', 80, 2)
   assert.deepEqual(messages, { visible: true, unread: 2 })
   assert.deepEqual(bottomIndicator(messages, 'reading', 32), CAUGHT_UP)
+})
+
+test('翻到历史窗口、补读更新和补齐到尾部均不产生新消息或触发跟随', () => {
+  const detailEntries = [...previous.detailEntries, { kind: 'helmx.input' as const, id: 3, data: { text: '新问题', origin: 'human' } }]
+  const visibleItems = buildTimelineItems(detailEntries)
+  const next = { ...previous, readingActive: false, detailEntries, visibleItems, lastHumanKey: visibleItems.at(-1)!.key }
+  const trimmed = { ...previous, tailTrimmed: true }
+  assert.equal(timelineUpdate(previous, next, 'reading'), 'follow')
+  assert.deepEqual(timelineUpdate(previous, { ...next, readingActive: true }, 'reading'), { added: 1 })
+  assert.equal(timelineUpdate(previous, { ...next, tailTrimmed: true }, 'reading'), undefined)
+  assert.equal(timelineUpdate(trimmed, { ...next, tailTrimmed: true }, 'reading'), undefined)
+  assert.equal(timelineUpdate(trimmed, next, 'reading'), undefined)
+  assert.equal(timelineUpdate(trimmed, { ...trimmed, lastReset: 4 }, 'reading'), 'reload')
+})
+
+test('等长实时帧、外部执行记录和持久化尾部增长均点亮未读，历史重建保持安静', () => {
+  const live = { conversationId: 10, updatedAt: 3, text: '甲', tools: [] }
+  const turn = { kind: 'assistant' as const, entryIds: [2], key: 'turn', live: true, segments: [] }
+  const start = { ...previous, live, visibleItems: [turn] }
+  const projection = { ...start, visibleItems: [{ ...turn }] }
+  assert.deepEqual(timelineUpdate(start, { ...start, live: { ...live, text: '乙' } }, 'reading'), { added: 0 })
+  assert.deepEqual(timelineUpdate(start, projection, 'paused'), { added: 0 })
+  assert.equal(timelineUpdate(start, { ...projection, detailEntries: [...start.detailEntries] }, 'reading'), undefined)
+  assert.equal(timelineUpdate(start, { ...projection, detailEntries: [{ id: 1, kind: 'pi.user' }, ...start.detailEntries] }, 'reading'), undefined)
+  assert.deepEqual(timelineUpdate(start, { ...projection, detailEntries: [...start.detailEntries, { id: 3, kind: 'pi.assistant' }] }, 'reading'), { added: 0 })
 })

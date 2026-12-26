@@ -31,22 +31,22 @@ test('captureTimelineScrollAnchor & restoreTimelineScrollAnchor (residual, detac
   const w1 = spyScrollTop(sc1, 0)
   let anchorTop = 100
   vis.getBoundingClientRect = () => makeRect({ top: anchorTop, height: 40 })
-  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100 })
+  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100, viewportTop: 100 })
   assert.deepEqual(w1, [])
   anchorTop = 145
-  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100 })
+  restoreTimelineScrollAnchor(sc1, { element: vis, top: 100, viewportTop: 100 })
   assert.deepEqual(w1, [45])
 
   // 3. Ignores truly detached; recovers remounted turn via data-turn-tail-id + bottom
   const sc2 = document.createElement('div'), detached = document.createElement('div'), remounted = document.createElement('div')
   const w2 = spyScrollTop(sc2, 200)
   detached.getBoundingClientRect = () => makeRect({ top: 200, height: 40 })
-  restoreTimelineScrollAnchor(sc2, { element: detached, top: 100 })
+  restoreTimelineScrollAnchor(sc2, { element: detached, viewportTop: 0, top: 100 })
   assert.equal(w2.length, 0)
   remounted.dataset.entryId = '10'; remounted.dataset.turnTailId = '25'
   remounted.getBoundingClientRect = () => makeRect({ top: 90, height: 290 })
   sc2.append(remounted)
-  restoreTimelineScrollAnchor(sc2, { element: detached, top: 150, bottom: 260, entryId: '20', turnTailId: '25' })
+  restoreTimelineScrollAnchor(sc2, { element: detached, viewportTop: 0, top: 150, bottom: 260, entryId: '20', turnTailId: '25' })
   assert.deepEqual(w2, [320])
 
   // 4. Connected SSE tail growth stays stable; headless mega-turn head prepend compensates bottom
@@ -57,17 +57,29 @@ test('captureTimelineScrollAnchor & restoreTimelineScrollAnchor (residual, detac
   let rect = makeRect({ top: 120, height: 300 })
   turn.getBoundingClientRect = () => rect
   turn.dataset.turnTailId = '22'
-  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
+  restoreTimelineScrollAnchor(sc3, { element: turn, viewportTop: 0, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
   turn.dataset.turnTailId = '21'
-  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
+  restoreTimelineScrollAnchor(sc3, { element: turn, viewportTop: 0, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
   assert.deepEqual(w3, [])
 
   turn.dataset.entryId = '11'; turn.dataset.turnTailId = '21'
   rect = makeRect({ top: 150, height: 230 })
-  restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
+  restoreTimelineScrollAnchor(sc3, { element: turn, viewportTop: 0, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
   assert.deepEqual(w3, [420])
 })
 
+
+test('前插补偿使用相对视口的位移，忽略整个会话窗格的平移', () => {
+  const scroller = document.createElement('div'), row = document.createElement('div')
+  scroller.append(row)
+  document.body.append(scroller)
+  const writes = spyScrollTop(scroller, 130)
+  scroller.getBoundingClientRect = () => makeRect({ top: 180, height: 400 })
+  row.getBoundingClientRect = () => makeRect({ top: 310, height: 200 })
+  restoreTimelineScrollAnchor(scroller, { element: row, top: 130, viewportTop: 100 })
+  assert.deepEqual(writes, [230])
+  scroller.remove()
+})
 
 test('a width change preserves the visible paragraph or the location within one long block', () => {
   const scroller = document.createElement('div'), row = document.createElement('div'), paragraph = document.createElement('p')
