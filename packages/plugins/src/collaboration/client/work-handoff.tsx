@@ -1,3 +1,4 @@
+import type { DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
 import { isConversationArchived, PluginQueryState, useConversations, usePluginDocState } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, Field, Select, Stack, ToolDetailText } from '@helmx/ui'
@@ -8,7 +9,7 @@ import { currentReport, phaseStatus, workMeta, workParticipants, type WorkView }
 
 type Props = {
   task: Request; work?: WorkView; ownerIssue?: string; pending: boolean; error?: string
-  submit: (id: number) => void; close: () => void
+  submit: (id: number, scope: DraftScope | null) => void; close: () => void
 }
 
 export function WorkHandoff(props: Props) {
@@ -20,10 +21,10 @@ export function WorkHandoff(props: Props) {
 function ScopedPicker({ binding, ...props }: Props & { binding: ScopeDirectory }) {
   const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
   if (directory.status !== 'ready' || !directory.data) return <PluginQueryState query={directory} />
-  return <Picker {...props} directory={directory.data} />
+  return <Picker {...props} directory={directory.data} pluginId={binding.pluginId} />
 }
 
-function Picker({ task, work, directory, ownerIssue, pending, error, submit, close }: Props & { directory?: Directory }) {
+function Picker({ task, work, directory, pluginId, ownerIssue, pending, error, submit, close }: Props & { directory?: Directory; pluginId?: string }) {
   const t = useText()
   const [selection, select] = useState('')
   const [reviewing, review] = useState(false)
@@ -36,7 +37,8 @@ function Picker({ task, work, directory, ownerIssue, pending, error, submit, clo
     const group = project && groups.get(project)
     if ((project || c.hasGroupMembership) && (!group || group.archived)) return []
     const label = [`#${c.id}`, c.title, c.profileId, group ? group.label : t('Independent', '独立会话')].filter(Boolean).join(' · ')
-    return [{ id: c.id, value: JSON.stringify([c.id, project, label]), label }]
+    const scope = project && pluginId ? { pluginId, id: project } : null
+    return [{ id: c.id, scope, value: JSON.stringify([c.id, scope, label]), label }]
   })
   // A renamed, moved or archived destination must be selected again, even if its ID survives.
   const target = options.find(o => o.value === selection)
@@ -55,7 +57,7 @@ function Picker({ task, work, directory, ownerIssue, pending, error, submit, clo
     {reviewing && target && <ConfirmDialog open title={t('Confirm handoff', '确认交接')} confirmText={t('Confirm handoff', '确认交接')}
       description={t('The new owner will receive future reports and can accept or cancel this work. The worker stays the same.',
         '后续回报将发给新负责会话，由它验收或取消工作。执行会话不变。')}
-      onOpenChange={review} pending={pending} onConfirm={() => submit(target.id)}>
+      onOpenChange={review} pending={pending} onConfirm={() => submit(target.id, target.scope)}>
       <Stack gap="sm">
         <strong>{title}</strong><ToolDetailText text={target.label} />
         <ToolDetailText text={[workMeta(work ?? task, t, owner?.title), ownerIssue].filter(Boolean).join(' · ')} />

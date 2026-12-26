@@ -308,7 +308,7 @@ test('委托执行会话删除后保留未知回执，负责人只可查证，�
     await conversations.waitForIdle(worker)
     const transfer = () => plugins.invokeAction(owner, 'work_update', {
       workId: dispatchId, requestId: 'transfer', expectedRevision: 1, operation: 'takeover',
-      expectedOwnerConversationId: source, conversationId: other,
+      expectedOwnerConversationId: source, conversationId: other, expectedOwnerVersion: 0, expectedOwnerScope: null,
     }, {}, { surface: 'http', authKind: 'user' })
     const pending = plugins.invokeAction(owner, 'work_effect', { ...draft, workId: dispatchId }, { conversationId: worker }) as Promise<Result>
     await waitFor(() => asks.listPendingByConversation(worker).length === 1)

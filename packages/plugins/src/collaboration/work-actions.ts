@@ -17,7 +17,7 @@ import {
 } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined, isConsultation } from '../shared-helpers.js'
-import { hiddenMembership, scopeProvider } from './contracts.js'
+import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
 import { active, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
 import { caller, topLevel } from './member.js'
 import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
@@ -51,7 +51,7 @@ export function registerWorkActions(
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
     changed(id: string): void
     allowed(task: Dispatch): boolean
-    ownerBinding(id: number): Dispatch['takeover']
+    ownerBinding(id: number): Omit<NonNullable<Dispatch['takeover']>, 'version'> | undefined
     pendingEffect(id: string): boolean
     track(task: Dispatch, admitted?: boolean): Promise<void>
     drain(task: Dispatch): Promise<void>
@@ -304,6 +304,9 @@ export function registerWorkActions(
       text,
       'reportId' in input && input.reportId,
       takeover && input.expectedOwnerConversationId,
+      takeover && input.expectedOwnerVersion,
+      takeover && input.expectedOwnerScope?.pluginId,
+      takeover && input.expectedOwnerScope?.id,
       'wait' in input && input.wait,
     )
     const cached = ledger.command(key)
@@ -325,7 +328,9 @@ export function registerWorkActions(
     }
     if (takeover) {
       if (t.takeover?.scope && !scopeProvider(ctx, t.takeover.scope.pluginId)) throw invalidWork('Cannot verify current ownership')
-      if (input.expectedOwnerConversationId !== (owner ?? null)) throw invalidWork('Work owner changed. Refresh before taking over.', 'work_owner_conflict')
+      const version = t.takeover?.version ?? 0
+      if (input.expectedOwnerConversationId !== (owner ?? null) || input.expectedOwnerVersion !== version)
+        throw invalidWork('Work owner changed. Refresh before taking over.', 'work_owner_conflict')
       if (owns) throw invalidWork('This conversation already owns the work')
       const binding = ports.ownerBinding(actor)
       if (!binding) {
@@ -334,7 +339,9 @@ export function registerWorkActions(
       if ((t.state !== 'pending' && getConversationOrUndefined(host, t.targetConversationId)) || t.wake || ports.pendingEffect(t.dispatchId)) {
         throw invalidWork('Resolve outstanding receipts before transferring responsibility')
       }
-      t.takeover = binding
+      if (!sameScope(binding.scope, input.expectedOwnerScope))
+        throw invalidWork('The selected conversation changed projects. Review its new scope.', 'work_owner_conflict')
+      t.takeover = { ...binding, version: version + 1 }
     } else if (operation === 'accept') {
       const report = latestReport(t)
       if (
@@ -442,7 +449,7 @@ export function registerWorkActions(
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. Only a user can transfer ownership with takeover. Set conversationId to the new owner and expectedOwnerConversationId to the current owner or null if unassigned. Use a stable requestId.',
+      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. Only a user can transfer ownership with takeover. Pin the current owner with expectedOwnerConversationId (null if unassigned) and expectedOwnerVersion. Set conversationId and expectedOwnerScope (null if independent) for the new owner. Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workView,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),

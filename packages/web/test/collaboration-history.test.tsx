@@ -93,25 +93,25 @@ const reportId = 'c'.repeat(32)
 const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 'run-42' }]
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
-  const state = { phase: 'review', ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
+  const state = { phase: 'review', ownerVersion: 0, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, unavailable: [] as string[] }
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
-      const { ownerConversationId, phase, revision, reports } = state
-      const work = { ...task, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId,
+      const { ownerConversationId, ownerVersion, phase, revision, reports } = state
+      const work = { ...task, workId: task.dispatchId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
         reportId, next: 'owner', updatedAt: 40 }
       if (action === 'work') return { total: input.workId ? 1 : 11, unavailable: state.unavailable, items: input.workId || input.offset ? [work]
         : Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })) }
       if (action === 'dispatches') {
         assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
-        return { total: 1, dispatches: [{ ...task, ownerConversationId, revision, phase, reports,
+        return { total: 1, dispatches: [{ ...task, ownerConversationId, ownerVersion, revision, phase, reports,
           changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
       }
       assert.equal(action, 'work_update')
       if (state.fail) throw new Error('Lost response')
       if (input.operation === 'accept') state.phase = 'completed'
-      if (input.operation === 'takeover') state.ownerConversationId = Number(input.conversationId)
-      return { ...work, phase: state.phase, ownerConversationId: state.ownerConversationId }
+      if (input.operation === 'takeover') { state.ownerConversationId = Number(input.conversationId); state.ownerVersion++ }
+      return { ...work, phase: state.phase, ownerConversationId: state.ownerConversationId, ownerVersion: state.ownerVersion }
     } })
   const writes = () => h.logs.actions.filter(a => a.actionId === 'work_update').map(a => a.input)
   const open = async () => {
@@ -261,7 +261,7 @@ test('handoff explicitly targets an independent assistant, preserves the origina
     assert.deepEqual(h.writes()[1], h.writes()[0])
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 4, operation: 'takeover', expectedOwnerConversationId: 1, expectedRevision: 2 })
+    assert.deepEqual(write, { workId: task.dispatchId, conversationId: 4, operation: 'takeover', expectedOwnerConversationId: 1, expectedRevision: 2, expectedOwnerVersion: 0, expectedOwnerScope: null })
     assert.match(dialog().textContent!, /Owner #4 · Planning.*Requested by #1 · Worker #2/)
     assert.doesNotMatch(dialog().textContent!, /Accept delivery/)
     assert.deepEqual(h.logs.submissions, [])
@@ -288,7 +288,7 @@ for (const owner of [undefined, 1]) test(`the worker can assign an interrupted j
     await actClick(buttonByText(confirm(), 'Confirm handoff'))
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
-    assert.deepEqual(write, { workId: task.dispatchId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, conversationId: 3 })
+    assert.deepEqual(write, { workId: task.dispatchId, operation: 'takeover', expectedRevision: 2, expectedOwnerConversationId: owner ?? null, expectedOwnerVersion: 0, expectedOwnerScope: null, conversationId: 3 })
     assert.deepEqual(h.logs.submissions, [])
   })
 })
@@ -322,10 +322,28 @@ test('a second explicit handoff after ownership returns to the sender is a new r
     await actClick(buttonByText(confirm(), 'Confirm handoff'))
     assert.match(dialog().textContent!, /Rev 2 · Owner #3/)
     h.state.ownerConversationId = 1
+    h.state.ownerVersion++
     await act(async () => h.publishDoc('revision', { revision: 2 }))
     await reviewHandoff('Hand off', /#3 ·/)
     await actClick(buttonByText(confirm(), 'Confirm handoff'))
     assert.equal(h.writes().length, 2)
     assert.notEqual(h.writes()[0]!.requestId, h.writes()[1]!.requestId)
+    assert.equal(h.writes()[1]!.expectedOwnerVersion, 2)
+  })
+})
+
+test('a transferred worker cannot edit requirements and a handoff pins the selected project', async () => {
+  const h = historyFixture()
+  h.state.ownerVersion = 1
+  h.state.ownerConversationId = 3
+  h.publishDoc('scope-directory', { pluginId: scope.pluginId, doc: 'directory' })
+  h.publishDoc('directory', { groups: [{ id: scope.id, label: 'Design' }], byConversation: { 1: scope.id } }, scope.pluginId)
+  await h.withMount(h.view(2), async () => {
+    await h.open()
+    assert.ok(!dialog().querySelector('[aria-label="Work actions"]'))
+    await reviewHandoff('Hand off', /#1 .*Design/)
+    await actClick(buttonByText(confirm(), 'Confirm handoff'))
+    assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
+    assert.equal(h.writes()[0]?.expectedOwnerVersion, 1)
   })
 })

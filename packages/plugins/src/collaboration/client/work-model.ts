@@ -39,7 +39,7 @@ export function matchesWork(task: Request, work: WorkView) {
   return task.dispatchId === work.workId && task.sourceConversationId === work.sourceConversationId
     && task.targetConversationId === work.targetConversationId && task.revision === work.revision
     // Ownership can change without a new revision.
-    && task.ownerConversationId === work.ownerConversationId
+    && task.ownerConversationId === work.ownerConversationId && task.ownerVersion === work.ownerVersion
     && sameScope(task.scope, work.scope) && sameScope(task.targetScope, work.targetScope)
 }
 

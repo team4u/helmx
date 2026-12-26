@@ -111,11 +111,21 @@ export function createWorkIndex(
     if (latestReport(task)?.kind === 'result') return 'review'
     return options.blocked(task) ? 'blocked' : 'active'
   }
+  function ownership(task: Dispatch) {
+    const ownerConversationId = ownerOf(task)
+    const ownerScope = task.takeover ? task.takeover.scope : task.scope ?? task.sourceScope
+    return {
+      ownerVersion: task.takeover?.version ?? 0,
+      ...(ownerConversationId && { ownerConversationId }),
+      ...(ownerConversationId && ownerScope && { ownerScope }),
+    }
+  }
   function view(task: Dispatch, runs?: ConversationExecution[]): WorkView {
     const { dispatchId: workId, title, revision, targetConversationId, sourceConversationId, waiting } = task
     const executions = runs ?? workExecutions(ctx, new Set([targetConversationId])).get(workId) ?? []
     const report = latestReport(task)
-    const ownerConversationId = ownerOf(task)
+    const responsible = ownership(task)
+    const { ownerConversationId } = responsible
     const ask = question(task, executions)
     const interrupted = unfinished(task) && !available(targetConversationId) && report?.kind !== 'result'
     const unavailable = unfinished(task) && (!options.allowed(task) || interrupted)
@@ -148,7 +158,7 @@ export function createWorkIndex(
       phase,
       next,
       ...pickDefinedFields(task, 'local', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
-      ...(ownerConversationId && { ownerConversationId }),
+      ...responsible,
       summary: compactOneLine(host.redact(detail), 220) ?? title,
       updatedAt: Math.max(task.updatedAt, report?.createdAt ?? 0),
       ...(report && { reportId: report.reportId, delivery: report.delivery }),
@@ -265,5 +275,5 @@ export function createWorkIndex(
       asks.clear()
     },
   })
-  return { view, query, context, ownerOf, resolve, check, binding, boundTask }
+  return { view, query, context, ownership, ownerOf, resolve, check, binding, boundTask }
 }

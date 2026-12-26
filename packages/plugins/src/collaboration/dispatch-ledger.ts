@@ -12,7 +12,7 @@ export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'w
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
 export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
-export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId'> & {
+export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId' | 'ownerVersion' | 'ownerScope'> & {
   title: string
   updatedAt: number
   parentSources?: number[]
@@ -28,7 +28,7 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'sta
   waiting?: { wait: WorkWait; since: number }
   wake?: Wake
   nudged?: number
-  takeover?: { conversationId: number; scope?: DraftScope }
+  takeover?: { conversationId: number; scope?: DraftScope; version: number }
   stopping?: { revision: number; cancel: boolean; error?: string }
   creation?: { bindingPending?: true; projectDefaults?: string; workspaceId?: string }
   progressDue?: number

@@ -1,5 +1,5 @@
 import { s, type Infer } from '@helmx/protocol'
-import { cid, scopeSchema } from './contracts.js'
+import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
 export const workId = s.string({ pattern: '^[a-f0-9]{32}$' })
 export const workText = s.string({ pattern: /\S/, maxLength: 32000 })
@@ -16,9 +16,11 @@ export const workChange = s.object({
   actor: cid,
   inputIds: s.optional(s.array(s.string())),
 })
+const ownerVersion = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
+const ownership = { ownerConversationId: conversationId, ownerVersion, ownerScope: s.optional(scopeSchema) }
 export const workDetail = {
   ...workIdentity,
-  ownerConversationId: conversationId,
+  ...ownership,
   phase: s.optional(phase),
   changes: s.optional(s.array(workChange)),
   sourceScope: s.optional(scopeSchema),
@@ -42,7 +44,7 @@ export const workView = s.object({
   workId,
   sourceConversationId: cid,
   targetConversationId: cid,
-  ownerConversationId: conversationId,
+  ...ownership,
   title: s.string(),
   summary: s.string(),
   phase,
@@ -83,10 +85,14 @@ export const workUpdate = s.object({
   text: s.optional(workText),
   reportId: s.optional(workId),
   expectedOwnerConversationId: s.optional(s.nullable(cid)),
+  expectedOwnerVersion: s.optional(ownerVersion),
+  expectedOwnerScope: expectedScopeSchema,
 }, {
   oneOf: [
-    { properties: { operation: { const: 'takeover' } }, required: ['conversationId', 'expectedOwnerConversationId'] },
-    { properties: { operation: { not: { const: 'takeover' } } }, not: { required: ['expectedOwnerConversationId'] } },
+    { properties: { operation: { const: 'takeover' } }, required: ['conversationId', 'expectedOwnerConversationId', 'expectedOwnerVersion', 'expectedOwnerScope'] },
+    { properties: { operation: { not: { const: 'takeover' } } }, not: { anyOf: [
+      { required: ['expectedOwnerConversationId'] }, { required: ['expectedOwnerVersion'] }, { required: ['expectedOwnerScope'] },
+    ] } },
   ],
 })
 export type WorkView = Infer<typeof workView>

@@ -125,9 +125,10 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
       ...h, coordination,
-      takeover: (workId: string, conversationId: number, expectedOwnerConversationId: number | null, requestId = 'transfer') =>
+      takeover: (workId: string, conversationId: number, expectedOwnerConversationId: number | null, requestId = 'transfer', expectedOwnerVersion = 0) =>
         h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
-          workId, operation: 'takeover', conversationId, expectedOwnerConversationId, expectedRevision: 1, requestId,
+          workId, operation: 'takeover', conversationId, expectedOwnerConversationId, expectedOwnerVersion, expectedRevision: 1, requestId,
+          expectedOwnerScope: withScope && members.has(conversationId) ? { pluginId: scope.pluginId, id: members.get(conversationId)!.id } : null,
         }, {}, { surface: 'http', authKind: 'user' }) as Promise<WorkView>,
       work: (action: string, input: object, id = 1) => invoke(`work_${action}`,input,id) as Promise<WorkView>,
       query: (input: object = {}, id = 1) => invoke('work',input,id) as Promise<{items:WorkView[]; total:number; unavailable:string[]}>,
@@ -1535,7 +1536,7 @@ dispatchTest('人工交接校验来源项目、接手身份和双重预期，竞
   const transfer = (params: object, authKind: 'user' | 'process' = 'user') =>
     h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', params, {}, { surface: 'http', authKind })
   await assertRejectsCode(() => transfer(input), 'validation_error')
-  const command = { ...input, expectedOwnerConversationId: 1 }
+  const command = { ...input, expectedOwnerConversationId: 1, expectedOwnerVersion: 0, expectedOwnerScope: scope }
   await assertRejectsCode(() => transfer(command, 'process'), 'forbidden', 403)
   await assertRejectsCode(() => h.work('update', command, 3), 'forbidden', 403)
   await assertRejectsCode(() => transfer({ ...command, expectedRevision: 2 }), 'work_revision_conflict')
@@ -1584,6 +1585,31 @@ dispatchTest('交接后原发起人可以迁出或删除，后续回报、控制
   assert.equal((await next.accept(workId, report.reportId, 3)).phase, 'completed')
 })
 
+dispatchTest('接管拒绝确认后迁移的目标和责任人往返后迟到的确认，重启不丢责任版本', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const stale = { operation: 'takeover', workId, requestId: 'stale', conversationId: 5, expectedOwnerScope: null,
+    expectedOwnerVersion: 0, expectedOwnerConversationId: 1, expectedRevision: 1 }
+  const transfer = () => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', stale, {}, { surface: 'http', authKind: 'user' })
+  otherProject(f)
+  await assertRejectsCode(transfer, 'work_owner_conflict')
+  f.members.delete(5)
+  const first = await h.takeover(workId, 3, 1)
+  assert.equal(first.ownerVersion, 1)
+  assert.deepEqual(first.ownerScope, scope)
+  const restored = await h.takeover(workId, 1, 3, 'return', 1)
+  assert.equal(restored.ownerVersion, 2)
+  assert.equal(restored.revision, 1)
+  await assertRejectsCode(transfer, 'work_owner_conflict')
+  const next = await f.restart(h)
+  assert.equal((await next.list()).dispatches[0]?.ownerVersion, 2)
+  await assertRejectsCode(() => next.takeover(workId, 5, 1), 'work_owner_conflict')
+  const assigned = await next.takeover(workId, 5, 1, 'current', 2)
+  assert.equal(assigned.ownerScope, undefined)
+  assert.equal(assigned.ownerVersion, 3)
+  await next.report(workId, 'finished')
+  assert.equal((await next.list({ preview: true, orderBy: 'resultAt' })).dispatches[0]?.ownerConversationId, 5)
+})
+
 dispatchTest('交接明确选择其他项目或独立会话，接手方迁出后不再投递也不继承其权限', async ({ h, f }) => {
   const { dispatchId: workId } = await h.dispatch()
   otherProject(f)
@@ -1596,7 +1622,7 @@ dispatchTest('交接明确选择其他项目或独立会话，接手方迁出后
   assert.equal(report.delivery, 'stored')
   assert.equal(report.next, 'user')
   await assertRejectsCode(() => next.accept(workId, report.reportId, 5), 'conversation_scope_violation')
-  const current = await next.takeover(workId, 5, null, 'independent')
+  const current = await next.takeover(workId, 5, null, 'independent', 1)
   assert.equal(current.ownerConversationId, 5)
   assert.equal((await next.accept(workId, report.reportId, 5)).phase, 'completed')
   assert.deepEqual(f.sent.map(d => d.id), [2, 5])
@@ -1618,7 +1644,7 @@ dispatchTest('交接后负责人归档或删除均等待接管，原发起人不
   assert.equal(item.ownerConversationId, undefined)
   assert.equal(item.phase, 'review')
   await assertRejectsCode(() => next.takeover(workId, 1, 3), 'work_owner_conflict')
-  await next.takeover(workId, 1, null)
+  await next.takeover(workId, 1, null, 'restore', 1)
   await next.accept(workId, report.reportId)
   assert.deepEqual(f.sent.map(d => d.id), [2])
 })
@@ -1662,7 +1688,7 @@ dispatchTest('交接后原发起人和现任负责人均不能作为回派目标
   await h.takeover(workId, 3, 1)
   const back = (targetConversationId: number) => h.dispatch({ ...request, targetConversationId }, 2)
   for (const id of [1, 3]) await assertRejectsCode(() => back(id), 'work_cycle', 409)
-  await h.takeover(workId, 2, 3)
+  await h.takeover(workId, 2, 3, 'second', 1)
   await assertRejectsCode(() => back(1), 'work_cycle', 409)
   const local = await h.work('create', { title: 'middle', text: 'middle', requestId: 'local', parentWorkId: workId }, 2)
   const child = await h.dispatch({ ...request, targetConversationId: 3, parentWorkId: local.workId }, 2)

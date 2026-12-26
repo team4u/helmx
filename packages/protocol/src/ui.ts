@@ -220,6 +220,9 @@ export interface ConversationTrackingDoc {
     updatedAt: number
     ask?: { conversationId: number; askId: string }
     scope?: DraftScope
+    sourceScope?: DraftScope
+    targetScope?: DraftScope
+    ownerScope?: DraftScope
   }>
 }
 

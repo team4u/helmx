@@ -1,3 +1,4 @@
+import type { DraftScope } from '@helmx/protocol/browser'
 import { useRef, useState } from 'react'
 import { truncateText, usePluginAction } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Field, IconButton, ModalDialog, Stack, Textarea } from '@helmx/ui'
@@ -21,7 +22,7 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
   const [text, setText] = useState('')
   const request = useRef<{ body: string; id: string } | undefined>(undefined)
   const action = usePluginAction<WorkView>({ notifyError: true, onSuccess() { request.current = undefined; setSelected(undefined); refresh() } })
-  const { revision: expectedRevision, phase, ownerConversationId: owner } = item
+  const { revision: expectedRevision, phase, ownerConversationId: owner, ownerVersion } = item
   const workId = 'workId' in item ? item.workId : item.dispatchId
   const responsible = owner === conversationId
   const worker = conversationId === item.targetConversationId
@@ -30,7 +31,7 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     && (!('workId' in item) || (item.reportId === report.reportId && item.delivery !== 'pending' && !item.runIds?.length))
   const closed = phase === 'completed' || phase === 'cancelled' || (!phase && 'status' in item && (item.status === 'closed' || item.status === 'failed'))
   const operations: Operation[] = []
-  const handedOff = detail?.changes?.some(change => change.operation === 'takeover')
+  const handedOff = ownerVersion > 0
   if (!closed && (responsible || (worker && !handedOff))) {
     if (responsible && review) operations.push('accept')
     if (phase === 'paused') operations.push('resume')
@@ -47,15 +48,15 @@ export function WorkActions({ item, conversationId, ready, refresh, report, deta
     takeover: !owner || ownerIssue ? t('Assign owner', '指定接管会话') : t('Hand off', '交接工作'),
   }
   // A confirmation or draft belongs to the version the reader actually saw.
-  const key = JSON.stringify([conversationId, workId, expectedRevision, owner, ownerIssue, phase, report?.reportId, report?.delivery, 'workId' in item && item.runIds])
+  const key = JSON.stringify([conversationId, workId, expectedRevision, owner, ownerVersion, ownerIssue, phase, report?.reportId, report?.delivery, 'workId' in item && item.runIds])
   const operation = selected?.operation
   const current = ready && selected?.key === key && operation && (operation === 'takeover' ? !!handoff : operations.includes(operation))
   const picking = operation === 'takeover' && !!current
   const choose = (operation: Operation) => { setText(''); action.clearError(); setSelected({ operation, key }) }
-  const send = (actor: number) => {
+  const send = (actor: number, expectedOwnerScope?: DraftScope | null) => {
     if (!current || action.pending || !operation || (operation === 'amend' && !text.trim())) return
     const input = { conversationId: actor, workId, expectedRevision, operation,
-      ...(operation === 'takeover' && { expectedOwnerConversationId: owner ?? null }),
+      ...(operation === 'takeover' && { expectedOwnerConversationId: owner ?? null, expectedOwnerVersion: ownerVersion, expectedOwnerScope }),
       ...(operation === 'amend' && { text: text.trim() }), ...(operation === 'accept' && { reportId: report!.reportId }) }
     const body = JSON.stringify(input)
     if (body !== request.current?.body) request.current = { body, id: `work-${crypto.getRandomValues(new Uint32Array(4)).join('-')}` }

@@ -618,7 +618,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         const view = {
           ...identity(task), revision: task.revision, text:task.text, createdAt:task.createdAt,
           ...pickDefinedFields(task,'local','parentWorkId','decision','sourceScope','targetScope','placement','sourceEntryId','independent','submissionId','turnEnded','error'),
-          ...(executions && { changes: ledger.changes(task), ...pickDefinedFields(index.view(task, executions.get(task.dispatchId) ?? []), 'ownerConversationId', 'phase') }),
+          ...(executions ? { changes: ledger.changes(task), ...pickDefinedFields(index.view(task, executions.get(task.dispatchId) ?? []),
+            'ownerConversationId', 'ownerVersion', 'ownerScope', 'phase') } : index.ownership(task)),
         }
         const history = (results ? task.reports.slice(-1) : ledger.history(task)).map(report => ({
           ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),
@@ -870,7 +871,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       const runs = workExecutions(ctx,new Set(items.map(t => t.targetConversationId)))
       return items.map(t => {
         const {workId,title,sourceConversationId,targetConversationId,phase,updatedAt,...rest} = index.view(t,runs.get(t.dispatchId) ?? [])
-        return {workId,title,sourceConversationId,targetConversationId,phase,updatedAt,...pickDefinedFields(rest,'ownerConversationId','ask','scope')}
+        return {workId,title,sourceConversationId,targetConversationId,phase,updatedAt,...pickDefinedFields(rest,'ownerConversationId','ask','scope','sourceScope','targetScope','ownerScope')}
       })
     },
     pending(id) {

@@ -29,7 +29,7 @@
 
 | 要做的事 | 调用与约束 |
 | --- | --- |
-| 修订、暂停、恢复、取消、接管 | `work_update` 带 `workId`、`expectedRevision`、`requestId` 和 `operation`。操作分别是 `amend`、`pause`、`resume`、`cancel`、`takeover`。修订必填 `text`。接管须由用户明确操作。暂停和取消沿工作关联检查子工作、工作流、子代理和协作组。 |
+| 修订、暂停、恢复、取消、接管 | `work_update` 带 `workId`、`expectedRevision`、`requestId` 和 `operation`。操作分别是 `amend`、`pause`、`resume`、`cancel`、`takeover`。修订必填 `text`。接管须由用户明确操作，带上当前的 `expectedOwnerConversationId`（无人负责填 `null`）和 `expectedOwnerVersion`，以及接手方的 `conversationId` 与 `expectedOwnerScope`（独立会话填 `null`）。交接只推进 `ownerVersion`，不改变工作要求版本。暂停和取消沿工作关联检查子工作、工作流、子代理和协作组。 |
 | 等待条件 | `work_wait` 带工作标识、版本、请求号和 `wait`。可等待 `at` 指定时刻、`online` 节点上线、`work` 全部依赖验收、`ask` 原请求结算、`message` 用户输入、`attachment` 用户附件，或 `trigger` 对应的 cron 或 webhook 投递。`check` 到点只提醒核查一次。所有时间使用 Unix 毫秒，`timeoutAt` 可选。 |
 | 交付和验收 | `report` 带 `revision` 和结果或阻塞说明。`evidence` 可引用已核实的消息、产物和运行。`work_update` 的 `accept` 必须给出当前 `reportId`。未送达、相关执行未结束或结果未知时不能验收。 |
 | 控制打扰 | 内部回报可以静默唤醒负责人。忙碌期间积压的交付可合并处理。`work_publish` 仅让当前关联审核回合的最终答复可见。静默成功保留可回查的历史，不产生完成提醒。失败、待答和混入用户输入的回合照常处理。 |
