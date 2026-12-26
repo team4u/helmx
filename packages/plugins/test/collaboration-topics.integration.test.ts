@@ -75,6 +75,11 @@ test('only placed references link peers, preserve verified call anchors, and exp
   const sourceEntryId = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!.id
   const anchor = { sourceEntryId, sourceCallId }
   const { reference } = await offer(anchor)
+  const resolve = (extra = {}) => plugins.invokeAction(work, 'discussion_source', { conversationId: source, sourceEntryId, expectedScope: null, ...extra })
+  const { suggestions: _suggestions, ...expected } = await offer({ sourceEntryId })
+  assert.deepEqual(await resolve(), expected)
+  await assertRejectsCode(() => resolve({ sourceEntryId: 999999 }), 'not_found')
+  await assertRejectsCode(() => resolve({ expectedScope: { pluginId: projects, id: 'other' } }), 'discussion_source_changed')
   assert.equal(reference.target, `conversation:${source}?entry=${anchor.sourceEntryId}`)
   assert.deepEqual((await offer({ sourceCallId })).reference, reference)
   await assertRejectsCode(() => offer({ sourceEntryId: 999999 }), 'not_found')

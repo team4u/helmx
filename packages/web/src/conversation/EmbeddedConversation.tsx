@@ -1,6 +1,8 @@
-import { useId } from 'react'
-import { PaneShortcutContext, PluginClientContext } from '@helmx/plugin-client'
-import { ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext } from '@helmx/ui'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { PaneShortcutContext, PluginClientContext, type ConversationDraftProps } from '@helmx/plugin-client'
+import { ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
+import { AgentStandbyPane } from './AgentStandbyPane.js'
+import { clearStandbyDraft, getStandbyDraft, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft, useStandbyDraft } from './conversation-stores.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 
@@ -22,4 +24,32 @@ export function EmbeddedConversation({ conversationId, entryId, staged }: { conv
       </UiStateScopeContext.Provider>
     </UiScopeContext.Provider>
   </PluginClientContext.Provider>
+}
+
+/** Keep the draft outside the responsive dialog so switching shells never replaces the user's edits. */
+export function ConversationDraft({ initial, onAccepted, children }: ConversationDraftProps) {
+  const purpose = useId()
+  const store = useUiStateStore()
+  const [selection, select] = useState<{ profileId: string; nodeId?: string; cwd?: string }>()
+  const address = selection ?? initial
+  const draftScope = initial?.draftScope
+  const key = address && standbyDraftKey({ panel: 'primary', ...address, draftScope, purpose })
+  const { sending } = useStandbyDraft(key ?? '')
+  const initialized = useRef(false)
+  useLayoutEffect(() => {
+    if (initialized.current || !initial || !key) return
+    initialized.current = true
+    updateStandbyDraft(key, { text: initial.text, references: initial.references, uneditedPrefill: true })
+  }, [key, initial])
+  useKeepAliveCleanup(() => {
+    initialized.current = false
+    if (!key || getStandbyDraft(key).sending) return
+    clearStandbyDraft(key)
+    store?.evictScope(standbyDraftScopeKey(key))
+  })
+  const editor = address && <AgentStandbyPane embedded profileId={address.profileId} nodeId={address.nodeId} cwd={address.cwd}
+    draftScope={draftScope} purpose={{ key: purpose, isDialogOpen: () => initialized.current, onAccepted,
+      select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
+    }} />
+  return children(editor, sending)
 }

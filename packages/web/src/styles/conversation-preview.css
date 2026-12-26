@@ -9,6 +9,7 @@
 .conversation-preview-key { flex-shrink: 0; color: var(--fg-muted); font-size: 10.5px; }
 .conversation-preview-value { flex: 1; min-width: 0; color: var(--fg-secondary); }
 
+.helmx-mobile-sheet .conversation-preview-draft { padding: 6px; }
 .conversation-preview.helmx-modal-lg { height: 85dvh; }
 .conversation-preview.helmx-mobile-sheet { height: 88dvh; }
 .conversation-preview .helmx-mobile-sheet-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
