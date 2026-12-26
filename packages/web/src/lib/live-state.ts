@@ -60,8 +60,16 @@ export const sortNodes = (list: NodeInfo[]): NodeInfo[] =>
   [...list].sort((a, b) => Number(b.id === 'local') - Number(a.id === 'local') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 
 const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => [...list.filter((v) => v.id !== item.id), item]
-const omit = <T>(record: Record<string, T>, key: string): Record<string, T> =>
-  Object.hasOwn(record, key) ? Object.fromEntries(Object.entries(record).filter(([k]) => k !== key)) : record
+// Keep unaffected maps referentially stable across snapshots, event frames and cache eviction.
+export function withoutKeys<K extends string | number, T>(source: Record<K, T>, keys: Iterable<K>): Record<K, T> {
+  let next: Record<K, T> | undefined
+  for (const key of keys) {
+    if (!Object.hasOwn(source, key)) continue
+    next ??= { ...source }
+    delete next[key]
+  }
+  return next ?? source
+}
 
 export function sameClientHashes(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
   if (a === b) return true
@@ -114,14 +122,10 @@ export function extractDocErrorPluginId(key: string): string | undefined {
 
 export function omitPluginDocLoadErrors(prev: Record<string, string>, pluginIds: ReadonlySet<string>): Record<string, string> {
   if (pluginIds.size === 0) return prev
-  let changed = false
-  const next: Record<string, string> = {}
-  for (const [k, v] of Object.entries(prev)) {
-    const pid = extractDocErrorPluginId(k)
-    if (pid !== undefined && pluginIds.has(pid)) changed = true
-    else next[k] = v
-  }
-  return changed ? next : prev
+  return withoutKeys(prev, Object.keys(prev).filter(key => {
+    const id = extractDocErrorPluginId(key)
+    return id !== undefined && pluginIds.has(id)
+  }))
 }
 
 export interface ReconcilePluginsResult {
@@ -131,55 +135,41 @@ export interface ReconcilePluginsResult {
 }
 
 export function reconcilePluginsState(state: LiveState, nextPlugins: readonly PluginSummary[]): ReconcilePluginsResult {
-  const prevById = new Map(state.plugins.map((p) => [p.id, p]))
-  const nextById = new Map<string, PluginSummary>()
-  const merged = nextPlugins.map((incoming) => {
-    const local = prevById.get(incoming.id)
-    const resolved = local && sameJsonValue(local, incoming) ? local : incoming
-    nextById.set(resolved.id, resolved)
-    return resolved
-  })
-  const activeNextIds = new Set<string>()
+  const previous = new Map(state.plugins.map(p => [p.id, p]))
   const inactivePluginIds = new Set<string>()
   const invalidatedDocPluginIds = new Set<string>()
-
-  for (const p of merged) {
-    if (isPluginSummaryActive(p)) {
-      activeNextIds.add(p.id)
-      const prev = prevById.get(p.id)
-      const keep = prev && isPluginSummaryActive(prev) && (prev === p || (sameClientHashes(prev.clientHashes, p.clientHashes) && sameNonConfigPluginMetadata(prev, p)))
-      if (!keep) invalidatedDocPluginIds.add(p.id)
-    } else {
-      inactivePluginIds.add(p.id); invalidatedDocPluginIds.add(p.id)
-    }
+  const markInactive = (id: string) => {
+    inactivePluginIds.add(id)
+    invalidatedDocPluginIds.add(id)
   }
-  for (const prev of state.plugins) if (!nextById.has(prev.id)) { inactivePluginIds.add(prev.id); invalidatedDocPluginIds.add(prev.id) }
-
-  const keepUi = state.uiContributions.filter((item) => {
-    if (activeNextIds.has(item.pluginId)) return true
-    inactivePluginIds.add(item.pluginId); invalidatedDocPluginIds.add(item.pluginId)
-    return false
+  const active = new Set<string>()
+  const merged = nextPlugins.map(incoming => {
+    const old = previous.get(incoming.id)
+    const plugin = old && sameJsonValue(old, incoming) ? old : incoming
+    if (isPluginSummaryActive(plugin)) {
+      active.add(plugin.id)
+      if (!old || !isPluginSummaryActive(old) || (old !== plugin &&
+        (!sameClientHashes(old.clientHashes, plugin.clientHashes) || !sameNonConfigPluginMetadata(old, plugin)))) {
+        invalidatedDocPluginIds.add(plugin.id)
+      }
+    } else markInactive(plugin.id)
+    return plugin
   })
-  const uiChanged = keepUi.length !== state.uiContributions.length
-
-  let docsChanged = false
-  const nextDocs: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(state.pluginDocs)) {
-    const slash = k.lastIndexOf('/')
-    const pid = slash > 0 ? k.slice(0, slash) : ''
-    if (!pid || !activeNextIds.has(pid)) {
-      if (pid) { inactivePluginIds.add(pid); invalidatedDocPluginIds.add(pid) }
-      docsChanged = true
-      continue
-    }
-    if (invalidatedDocPluginIds.has(pid)) { docsChanged = true; continue }
-    nextDocs[k] = v
+  const isInactive = (id: string) => {
+    if (active.has(id)) return false
+    markInactive(id)
+    return true
   }
-  const pluginsChanged = merged.length !== state.plugins.length || merged.some((p, i) => p !== state.plugins[i])
-  const nextState = pluginsChanged || uiChanged || docsChanged
-    ? { ...state, ...(pluginsChanged ? { plugins: merged } : {}), ...(uiChanged ? { uiContributions: keepUi } : {}), ...(docsChanged ? { pluginDocs: nextDocs } : {}) }
-    : state
-  return { state: nextState, inactivePluginIds, invalidatedDocPluginIds }
+  for (const plugin of state.plugins) isInactive(plugin.id)
+  const ui = state.uiContributions.filter(item => !isInactive(item.pluginId))
+  const pluginDocs = withoutKeys(state.pluginDocs, Object.keys(state.pluginDocs).filter(key => {
+    const id = key.slice(0, Math.max(0, key.lastIndexOf('/')))
+    return !id || isInactive(id) || invalidatedDocPluginIds.has(id)
+  }))
+  const plugins = merged.length === state.plugins.length && merged.every((p, i) => p === state.plugins[i]) ? state.plugins : merged
+  const uiContributions = ui.length === state.uiContributions.length ? state.uiContributions : ui
+  const unchanged = plugins === state.plugins && uiContributions === state.uiContributions && pluginDocs === state.pluginDocs
+  return { state: unchanged ? state : { ...state, plugins, uiContributions, pluginDocs }, inactivePluginIds, invalidatedDocPluginIds }
 }
 
 function isLiveShape(value: unknown): value is ConversationLive {
@@ -214,11 +204,7 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
     (snapshot.conversationLives !== undefined && !Array.isArray(snapshot.conversationLives)) ||
     (snapshot.pluginDocs !== undefined && !Array.isArray(snapshot.pluginDocs))
   ) throw new Error('Invalid kernel live snapshot format')
-  const conversationLives: Record<number, ConversationLive> = {}
-  for (const live of snapshot.conversationLives ?? []) {
-    if (!isLiveShape(live)) throw new Error('Invalid kernel live snapshot format')
-    conversationLives[live.conversationId] = live
-  }
+  const conversationLives = indexLives(snapshot.conversationLives ?? [], 'Invalid kernel live snapshot format')
   const conversationDetails: Record<number, ConversationDetail> = {}
   const previousById = conversationIndex(previous.conversations)
   const conversations = snapshot.conversations.map((conv) => {
@@ -262,13 +248,6 @@ export interface MergeConversationDetailOptions {
 const compareEntries = (a: ConversationEntry, b: ConversationEntry): number => a.id - b.id
 
 const sortEntries = (entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] => [...entries].sort(compareEntries)
-
-const omitPendingOverflow = (overflow: ReadonlySet<number>, id: number): ReadonlySet<number> => {
-  if (!overflow.has(id)) return overflow
-  const next = new Set(overflow)
-  next.delete(id)
-  return next
-}
 
 export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, opts: MergeConversationDetailOptions = {}): LiveState {
   const olderPage = opts.olderPage === true
@@ -320,12 +299,10 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   const windowState: EntryWindowState = { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: fit.newerTrimmed || newerCursor !== undefined, overflow: fit.overflow }
   const withWindow = withEntryWindow(candidate, windowState)
   const nextDetail = current && nextEntries === current.entries && isStructurallyEqual(current, withWindow) ? current : withWindow
-  const hadPending = Object.hasOwn(state.pendingEntries, String(detail.id))
-  if (conversations === state.conversations && !hadPending && !pendingOverflow && nextDetail === current) return state
+  const cleared = clearPendingEntries(state, detail.id)
+  if (conversations === state.conversations && nextDetail === current) return cleared
   return {
-    ...state, conversations,
-    pendingEntries: hadPending ? omit(state.pendingEntries, String(detail.id)) : state.pendingEntries,
-    pendingEntryOverflow: omitPendingOverflow(state.pendingEntryOverflow, detail.id),
+    ...cleared, conversations,
     conversationDetails: nextDetail === current ? state.conversationDetails : { ...state.conversationDetails, [detail.id]: nextDetail },
   }
 }
@@ -376,33 +353,18 @@ export function applyConversationEntry(state: LiveState, conversationId: number,
   return pending === existing ? state : { ...state, pendingEntries: { ...state.pendingEntries, [conversationId]: pending } }
 }
 
-export const clearPendingEntries = (state: LiveState, id: number): LiveState => {
-  const hadPending = Object.hasOwn(state.pendingEntries, id)
-  const hadOverflow = state.pendingEntryOverflow.has(id)
-  if (!hadPending && !hadOverflow) return state
-  return { ...state, ...(hadPending ? { pendingEntries: omit(state.pendingEntries, String(id)) } : {}), ...(hadOverflow ? { pendingEntryOverflow: omitPendingOverflow(state.pendingEntryOverflow, id) } : {}) }
+function discardEntries(state: LiveState, ids: readonly number[], evict: boolean): LiveState {
+  const conversationDetails = evict ? withoutKeys(state.conversationDetails, ids) : state.conversationDetails
+  const pendingEntries = withoutKeys(state.pendingEntries, ids)
+  const overflow = state.pendingEntryOverflow
+  const pendingEntryOverflow = ids.some(id => overflow.has(id)) ? new Set(overflow) : undefined
+  if (!pendingEntryOverflow && conversationDetails === state.conversationDetails && pendingEntries === state.pendingEntries) return state
+  if (pendingEntryOverflow) for (const id of ids) pendingEntryOverflow.delete(id)
+  return { ...state, conversationDetails, pendingEntries, pendingEntryOverflow: pendingEntryOverflow ?? overflow }
 }
 
-export function evictConversationDetails(state: LiveState, conversationIds: Iterable<number>): LiveState {
-  const drop = new Set<number>()
-  for (const id of conversationIds) if (Object.hasOwn(state.conversationDetails, id) || Object.hasOwn(state.pendingEntries, id) || state.pendingEntryOverflow.has(id)) drop.add(id)
-  if (drop.size === 0) return state
-  const filterNum = <T>(src: Record<number, T>): { next: Record<number, T>; changed: boolean } => {
-    const next: Record<number, T> = {}
-    let changed = false
-    for (const [k, v] of Object.entries(src)) { const n = Number(k); if (drop.has(n)) changed = true; else next[n] = v }
-    return { next, changed }
-  }
-  const d = filterNum(state.conversationDetails)
-  const p = filterNum(state.pendingEntries)
-  const overflow = [...drop].reduce((set, id) => omitPendingOverflow(set, id), state.pendingEntryOverflow)
-  return {
-    ...state,
-    ...(d.changed ? { conversationDetails: d.next } : {}),
-    ...(p.changed ? { pendingEntries: p.next } : {}),
-    ...(overflow !== state.pendingEntryOverflow ? { pendingEntryOverflow: overflow } : {}),
-  }
-}
+export const clearPendingEntries = (state: LiveState, id: number): LiveState => discardEntries(state, [id], false)
+export const evictConversationDetails = (state: LiveState, ids: Iterable<number>): LiveState => discardEntries(state, [...ids], true)
 
 export function applyTransientLiveFrame(state: LiveState, frame: HelmxTransientLiveFrame): LiveState {
   if (!frame || typeof frame !== 'object' || !isLiveShape((frame as { live?: unknown }).live)) throw new Error('Invalid transient conversation.live frame format')
@@ -422,9 +384,13 @@ export function parseResumedConversationLives(frame: HelmxResumedFrame): Record<
   if (!frame || typeof frame !== 'object') throw new Error('Invalid kernel live resumed format')
   if (frame.conversationLives === undefined) return null
   if (!Array.isArray(frame.conversationLives)) throw new Error('Invalid kernel live resumed format')
+  return indexLives(frame.conversationLives, 'Invalid kernel live resumed format')
+}
+
+function indexLives(items: readonly ConversationLive[], error: string) {
   const lives: Record<number, ConversationLive> = {}
-  for (const live of frame.conversationLives) {
-    if (!isLiveShape(live)) throw new Error('Invalid kernel live resumed format')
+  for (const live of items) {
+    if (!isLiveShape(live)) throw new Error(error)
     lives[live.conversationId] = live
   }
   return lives
@@ -433,7 +399,7 @@ export function parseResumedConversationLives(frame: HelmxResumedFrame): Record<
 export const applyResumedConversationLives = (state: LiveState, conversationLives: Record<number, ConversationLive>): LiveState =>
   Object.keys(conversationLives).length === 0 && Object.keys(state.conversationLives).length === 0 ? state : { ...state, conversationLives }
 
-export interface ApplyEventOptions { readonly pendingDetailIds?: ReadonlySet<number> }
+export interface ApplyEventOptions { readonly pendingDetailIds?: Pick<ReadonlySet<number>, 'has'> }
 
 export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?: ApplyEventOptions): LiveState {
   if (!Number.isSafeInteger(frame.seq) || !frame.event || typeof frame.event.type !== 'string') throw new Error('Invalid live event format')
@@ -457,7 +423,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
           const live = state.conversationLives[conv.id]
           next.conversationLives = live && (live.queuedInputs?.length ?? 0) > 0
             ? { ...state.conversationLives, [conv.id]: queueOnlyLive(live) }
-            : omit(state.conversationLives, String(conv.id))
+            : withoutKeys(state.conversationLives, [conv.id])
         }
       }
       break
@@ -465,11 +431,9 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
       if ('conversationId' in event) {
         const id = event.conversationId
         next.conversations = changeSummary(state.conversations, id)
-        next.conversationDetails = omit(state.conversationDetails, String(id))
-        next.pendingEntries = omit(state.pendingEntries, String(id))
-        next.pendingEntryOverflow = omitPendingOverflow(state.pendingEntryOverflow, id)
-        next.conversationLives = omit(state.conversationLives, String(id))
-        next.pendingAsks = state.pendingAsks.filter((a) => a.conversationId !== id)
+        next.conversationLives = withoutKeys(state.conversationLives, [id])
+        next.pendingAsks = state.pendingAsks.filter(a => a.conversationId !== id)
+        return evictConversationDetails(next, [id])
       }
       break
     case 'conversation.entry':

@@ -3,7 +3,7 @@ import type { ArtifactsSyncWatermark } from './sync-watermarks.js'
 export const FAILED_DOC_RETRY_COOLDOWN_MS = 30_000
 export const isAbortError = (err: unknown): boolean => err !== null && typeof err === 'object' && (err as { name?: string }).name === 'AbortError'
 
-export function parseConversationDetailKey(key: string): number | undefined {
+function parseConversationDetailKey(key: string): number | undefined {
   if (!key.startsWith('conversation:')) return undefined
   const raw = key.slice('conversation:'.length)
   if (!/^[1-9]\d*$/.test(raw)) return undefined
@@ -13,25 +13,21 @@ export function parseConversationDetailKey(key: string): number | undefined {
 
 export interface ControlledRequestContext { signal: AbortSignal; isStale: () => boolean; release: () => void }
 export interface ControlledRequestOptions<T> { key: string; onStart?: () => void; onError?: (err: unknown) => void; exec: (ctx: ControlledRequestContext) => Promise<T | undefined> }
-export interface ArtifactsInFlightMeta { active: boolean; watermark: ArtifactsSyncWatermark | undefined }
+interface PendingRequest { controller: AbortController; task?: Promise<unknown> }
+interface ArtifactRead { dirty: boolean; watermark?: ArtifactsSyncWatermark }
 
 export class StoreRequestManager {
   sessionEpoch = 0
-  readonly inFlight = new Map<string, Promise<unknown>>()
-  readonly inFlightControllers = new Map<string, AbortController>()
-  readonly requestEpochs = new Map<string, number>()
-  readonly failedDocs = new Map<string, number>()
+  private readonly pending = new Map<string, PendingRequest>()
+  private readonly failedDocs = new Map<string, number>()
   failedDocRetryCooldownMs = FAILED_DOC_RETRY_COOLDOWN_MS
-  readonly pluginEpoch = new Map<string, number>()
   readonly artifactsWatermarks = new Map<number, ArtifactsSyncWatermark>()
-  readonly artifactsInFlight = new Map<number, ArtifactsInFlightMeta>()
-  readonly dirtyArtifacts = new Set<number>()
+  readonly artifactsInFlight = new Map<number, ArtifactRead>()
   readonly prevVisibleConversationIds = new Set<number>()
-  readonly loadingDetailIds = new Set<number>()
+  readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void
-  assetGeneration = 0
-  assetsController: AbortController | null = null
-  readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private assetsController?: AbortController
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>()
 
   delay = (fn: () => void, ms: number): void => {
     const timer = setTimeout(() => { this.timers.delete(timer); fn() }, ms)
@@ -50,100 +46,98 @@ export class StoreRequestManager {
 
   invalidatePluginDocRequests(pluginId: string): void {
     const prefix = `doc:${pluginId}/`
-    this.pluginEpoch.set(pluginId, (this.pluginEpoch.get(pluginId) ?? 0) + 1)
     for (const k of [...this.failedDocs.keys()]) if (k.startsWith(prefix)) this.failedDocs.delete(k)
-    for (const k of [...this.inFlight.keys()]) if (k.startsWith(prefix)) this.abortRequestKey(k)
+    for (const k of [...this.pending.keys()]) if (k.startsWith(prefix)) this.abortRequestKey(k)
   }
 
-  private abortEveryKey(): void { for (const k of [...this.inFlight.keys()]) this.abortRequestKey(k) }
+  inFlight(key: string) { return this.pending.get(key)?.task }
 
-  abortRequestKey = (key: string): void => {
-    this.requestEpochs.set(key, (this.requestEpochs.get(key) ?? 0) + 1)
-    if (key.startsWith('artifacts:')) {
-      const id = Number(key.slice(10))
-      if (Number.isInteger(id)) { this.artifactsInFlight.delete(id); this.dirtyArtifacts.delete(id) }
-    }
-    const detailId = parseConversationDetailKey(key)
-    const ctrl = this.inFlightControllers.get(key)
-    if (ctrl) { this.inFlightControllers.delete(key); ctrl.abort() }
-    this.inFlight.delete(key)
-    if (detailId !== undefined) { this.loadingDetailIds.delete(detailId); this.onDetailLoadCleared?.(detailId) }
+  abortRequestKey(key: string): void {
+    if (key.startsWith('artifacts:')) this.artifactsInFlight.delete(Number(key.slice(10)))
+    const current = this.pending.get(key)
+    this.pending.delete(key)
+    if (current?.task) current.controller.abort()
+    const id = parseConversationDetailKey(key)
+    if (id !== undefined && !this.loadingDetailIds.has(id)) this.onDetailLoadCleared?.(id)
   }
 
-  abortAllInFlight = (): void => { this.abortEveryKey(); this.assetsController?.abort(); this.assetsController = null }
-
-  beginAssetRefresh(): { generation: number; controller: AbortController } {
-    const generation = ++this.assetGeneration
-    this.assetsController?.abort()
-    const controller = new AbortController()
-    this.assetsController = controller
-    return { generation, controller }
+  beginAssetRefresh(): AbortController {
+    const previous = this.assetsController
+    const current = this.assetsController = new AbortController()
+    previous?.abort()
+    return current
   }
 
-  finishAssetRefresh(controller: AbortController): void { if (this.assetsController === controller) this.assetsController = null }
+  finishAssetRefresh(controller: AbortController): void {
+    if (this.assetsController === controller) this.assetsController = undefined
+  }
+
+  abortConversation(id: number): string[] {
+    const keys = [`conversation:${id}`, `history:${id}`, `artifacts:${id}`]
+    for (const key of keys) this.abortRequestKey(key)
+    return keys
+  }
 
   syncVisibleConversations(nextVisible: Set<number>): void {
     for (const id of this.prevVisibleConversationIds) {
-      if (!nextVisible.has(id)) {
-        this.abortRequestKey(`conversation:${id}`)
-        this.abortRequestKey(`history:${id}`)
-        this.abortRequestKey(`artifacts:${id}`)
-      }
+      if (!nextVisible.has(id)) this.abortConversation(id)
     }
     this.prevVisibleConversationIds.clear()
     for (const id of nextVisible) this.prevVisibleConversationIds.add(id)
   }
 
-  runControlled<T>(opts: ControlledRequestOptions<T>): Promise<T | undefined> {
-    const { key, onStart, onError, exec } = opts
-    const existing = this.inFlight.get(key)
+  runControlled<T>({ key, onStart, onError, exec }: ControlledRequestOptions<T>): Promise<T | undefined> {
+    const existing = this.inFlight(key)
     if (existing) return existing as Promise<T | undefined>
-    onStart?.()
-    const detailId = parseConversationDetailKey(key)
-    const epoch = this.sessionEpoch
-    const reqEpoch = (this.requestEpochs.get(key) ?? 0) + 1
-    this.requestEpochs.set(key, reqEpoch)
-    const controller = new AbortController()
-    this.inFlightControllers.set(key, controller)
-    if (detailId !== undefined) this.loadingDetailIds.add(detailId)
-
-    const isStale = (): boolean => this.sessionEpoch !== epoch || controller.signal.aborted || this.requestEpochs.get(key) !== reqEpoch
-    let task!: Promise<T | undefined>
-    const release = (): void => {
-      const ownsCtrl = this.inFlightControllers.get(key) === controller
-      const ownsTask = this.inFlight.get(key) === task
-      if (ownsCtrl) this.inFlightControllers.delete(key)
-      if (ownsTask) this.inFlight.delete(key)
-      if (detailId !== undefined && (ownsTask || (ownsCtrl && !this.inFlight.has(key)))) this.loadingDetailIds.delete(detailId)
-    }
-
-    task = (async (): Promise<T | undefined> => {
+    const request: PendingRequest = { controller: new AbortController() }
+    const { signal } = request.controller
+    const isStale = () => this.pending.get(key) !== request
+    // A detail merge may open another page synchronously. Keep ownership until settlement,
+    // but let that new read replace us as soon as the caller releases the slot.
+    const release = () => { request.task = undefined }
+    const run = async () => {
       try {
-        const value = await exec({ signal: controller.signal, isStale, release })
-        const stale = isStale()
+        onStart?.()
+        if (isStale()) return
+        const value = await exec({ signal, isStale, release })
+        return isStale() ? undefined : value
+      } catch (error) {
         release()
-        if (detailId !== undefined && stale && !this.loadingDetailIds.has(detailId)) this.onDetailLoadCleared?.(detailId)
-        return stale ? undefined : value
-      } catch (error: unknown) {
-        release()
-        if (detailId !== undefined && !this.loadingDetailIds.has(detailId)) this.onDetailLoadCleared?.(detailId)
-        if (isAbortError(error) || isStale()) return undefined
-        onError?.(error)
+        const id = parseConversationDetailKey(key)
+        if (id !== undefined && !this.loadingDetailIds.has(id)) this.onDetailLoadCleared?.(id)
+        if (!isAbortError(error) && !isStale()) onError?.(error)
         return undefined
+      } finally {
+        if (!isStale()) this.pending.delete(key)
       }
-    })()
-    this.inFlight.set(key, task)
+    }
+    // Publish the promise before calling any hook, including a reentrant onStart.
+    let start!: () => void
+    const task = new Promise<T | undefined>(resolve => { start = () => resolve(run()) })
+    request.task = task
+    this.pending.set(key, request)
+    start()
     return task
   }
 
-  resetOnSnapshot(): void { this.sessionEpoch++; this.abortEveryKey(); this.loadingDetailIds.clear(); this.failedDocs.clear() }
-  resetOnLogout(): void {
-    this.sessionEpoch++; this.abortAllInFlight(); this.inFlight.clear(); this.loadingDetailIds.clear(); this.failedDocs.clear()
-    this.artifactsWatermarks.clear(); this.artifactsInFlight.clear(); this.dirtyArtifacts.clear(); this.prevVisibleConversationIds.clear(); this.assetGeneration++
+  resetOnSnapshot(): void {
+    this.sessionEpoch++
+    for (const key of [...this.pending.keys()]) this.abortRequestKey(key)
+    this.failedDocs.clear()
+    this.artifactsInFlight.clear()
   }
+
+  resetOnLogout(): void {
+    this.resetOnSnapshot()
+    this.assetsController?.abort()
+    this.assetsController = undefined
+    this.artifactsWatermarks.clear()
+    this.prevVisibleConversationIds.clear()
+  }
+
   dispose(): void {
-    this.sessionEpoch++; this.abortAllInFlight(); this.loadingDetailIds.clear(); this.artifactsInFlight.clear(); this.dirtyArtifacts.clear()
-    for (const t of this.timers) clearTimeout(t)
+    this.resetOnLogout()
+    for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
   }
 }

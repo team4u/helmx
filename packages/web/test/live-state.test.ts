@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, HelmxSnapshot, NodeInfo } from '@helmx/protocol'
+import { StoreRequestManager } from '../src/lib/request-manager.js'
 import { deferred } from '@helmx/test-kit'
 import {
   applyConversationEntry,
@@ -35,6 +36,37 @@ const queuedLive: ConversationLive = {
   conversationId: 1, text: '', tools: [], updatedAt: 50,
   queuedInputs: [{ id: 'req-1', submissionId: 12, text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
 }
+
+test('request ownership survives synchronous failure, re-entry and a late release after replacement', async () => {
+  const requests = new StoreRequestManager()
+  const key = 'conversation:41'
+  const errors: unknown[] = []
+  const failed = new Error('sync')
+  await requests.runControlled({ key, exec: () => { throw failed }, onError: error => errors.push(error) })
+  assert.deepEqual(errors, [failed])
+  const again = () => requests.runControlled({ key, exec: async () => 'new' })
+  assert.equal(await again(), 'new')
+
+  const gate = deferred<string>()
+  let nested: Promise<string | undefined> | undefined
+  const first = requests.runControlled({ key, onStart: () => { nested = again() }, exec: () => gate.promise })
+  assert.ok(nested === first)
+  requests.abortRequestKey(key)
+  const second = deferred<string>()
+  const current = requests.runControlled({ key, exec: () => second.promise })
+  gate.resolve('old')
+  assert.equal(await first, undefined)
+  assert.ok(again() === current)
+  second.resolve('latest')
+  assert.equal(await current, 'latest')
+
+  const released = requests.runControlled({ key, exec: async ({ release }) => {
+    release()
+    await again()
+    return 'released'
+  } })
+  assert.equal(await released, undefined)
+})
 
 test('SseParser：分段 CRLF、多 data 行、注释、200 chunk 线性拼接与超 4 MiB 上限抛错', () => {
   const msgs: Array<{ event: string; data: string }> = []
