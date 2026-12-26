@@ -99,7 +99,7 @@ export interface TimelineDetailRowProps extends Omit<TimelineRowProps, 'detail' 
 }
 
 interface DetailGroup {
-  register: (id: string, button: HTMLButtonElement | null) => void
+  register: (id: string, button: HTMLButtonElement | null, title: string) => void
   open: (id: string, trigger: HTMLButtonElement) => void
   close: () => void
   selected?: string
@@ -114,11 +114,11 @@ export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInsp
   nextLabel: string
   onInspect?: () => void
 }) {
-  const [buttons] = useState(() => new Map<string, HTMLButtonElement>())
+  const [buttons] = useState(() => new Map<string, { button: HTMLButtonElement; title: string }>())
   const [selection, select] = useState<{ id: string; trigger: HTMLButtonElement } | null>(null)
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null)
-  const register = useCallback((id: string, button: HTMLButtonElement | null) => {
-    if (button) buttons.set(id, button)
+  const register = useCallback((id: string, button: HTMLButtonElement | null, title: string) => {
+    if (button) buttons.set(id, { button, title })
     else buttons.delete(id)
     select(current => current && { ...current })
   }, [buttons])
@@ -129,9 +129,9 @@ export function TimelineDetailGroup({ children, previousLabel, nextLabel, onInsp
   const close = useCallback(() => select(null), [])
   const selected = selection?.id
   const group = useMemo(() => ({ register, open, close, selected, outlet }), [register, open, close, selected, outlet])
-  const rows = selection ? [...buttons.entries()]
-    .filter(([, button]) => !button.closest('[hidden]'))
-    .sort(([, a], [, b]) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : []
+  const rows = useMemo(() => selection ? [...buttons.entries()]
+    .filter(([, row]) => !row.button.closest('[hidden]'))
+    .sort(([, a], [, b]) => a.button.compareDocumentPosition(b.button) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : [], [buttons, selection])
   const index = rows.findIndex(([id]) => id === selected)
   const active = rows[index]?.[1]
   useIsomorphicLayoutEffect(() => { if (selection && !active) close() }, [selection, active, close])
@@ -152,8 +152,8 @@ export function TimelineDetailRow({ detailTitle, children, ...row }: TimelineDet
   const id = useId()
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
   const register = group?.register
-  const attach = useCallback((button: HTMLButtonElement | null) => register?.(id, button), [register, id])
   const title = detailTitle ?? row.title
+  const attach = useCallback((button: HTMLButtonElement | null) => register?.(id, button, title), [register, id, title])
   const close = group?.close ?? (() => setTrigger(null))
   const body = () => typeof children === 'function' ? children(close) : children
   return <>

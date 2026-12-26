@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import { Badge, Button, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
+import { Badge, Button, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineDetailGroup, TimelineDetailRow, TimelineRow, TimelineRowAction } from '../src/index.js'
 import { childClasses, actClick, actRender, mockMatchMedia, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 import { place, scroller } from './helpers/disclosure.js'
@@ -264,4 +264,22 @@ test.each(revealCases)('TimelineRow disclosure reveal: $name', async ({ height, 
   } finally {
     if (media) media.restore()
   }
+})
+
+test('TimelineDetailGroup follows mounted message order, refreshes the active title and drops removed content', async () => {
+  const render = (titles: Record<string, string>) => <TimelineDetailGroup previousLabel="Previous" nextLabel="Next">
+    {Object.entries(titles).map(([id, title]) => <TimelineDetailRow key={id} title={title}>Body {id}</TimelineDetailRow>)}
+  </TimelineDetailGroup>
+  await withMountedRoot(render({ b: 'Checking' }), async ({ host, rerender }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document.body, '.helmx-timeline-detail')
+    await rerender(render({ b: 'Blocked' }))
+    assert.match(dialog.textContent ?? '', /Blocked.*Body b/)
+    await rerender(render({ a: 'Earlier', b: 'Blocked', c: 'Later' }))
+    assert.match(dialog.textContent ?? '', /2\/3.*Body b/)
+    await actClick(mustQuery(dialog, '[aria-label="Previous"]'))
+    assert.match(dialog.textContent ?? '', /Earlier.*1\/3.*Body a/)
+    await rerender(render({ b: 'Blocked', c: 'Later' }))
+    assert.ok(!document.querySelector('.helmx-timeline-detail'))
+  })
 })
