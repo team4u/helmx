@@ -1491,7 +1491,7 @@ describe('builtin:terminal client frontend', () => {
         agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: 9000 } }),
       makeTerminalViewItem({ id: 'term-idle-shell', cwd: '/workspace/docs', title: 'docs-claude', presetId: 'claude', createdAt: 1200, attachedClients: 0, lastActivityAt: 3000 }),
     ]
-    const harness = createHarness({ docs: makeScreenDocs(items), onAction: (id) => id === 'list' ? { items } : { ok: true } })
+    const harness = createHarness({ docs: makeScreenDocs(items, 'pending'), onAction: (id) => id === 'list' ? { items } : { ok: true } })
     await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
       assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
@@ -2257,7 +2257,7 @@ describe('builtin:terminal client frontend', () => {
     const harness = createHarness({
       locale: 'en',
       nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'gpu-01', kind: 'byom', hostname: 'gpu-01', online: true }],
-      docs: makeScreenDocs(items),
+      docs: makeScreenDocs(items, 'pending'),
       onAction: async (actionId) => {
         if (actionId === 'list') return { items }
         if (actionId === 'prune_exited') return { closedIds: ['t_exit0'], tombstonedIds: [], skippedCount: 2 }
@@ -3109,7 +3109,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     ]
     const harness = createHarness({
       nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'code2', kind: 'byom', hostname: 'code2', online: true }],
-      docs: makeScreenDocs(runtimeItems.map((item) => ({ ...item, attachedClients: 0 }))),
+      docs: makeScreenDocs(runtimeItems, 'pending'),
       onAction: async (id) => id === 'list' ? { items: runtimeItems } : { ok: true },
     })
     await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {

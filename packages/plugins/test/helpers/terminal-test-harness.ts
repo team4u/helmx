@@ -88,9 +88,9 @@ export function patchDescriptors(patches: Array<[object, string, PropertyDescrip
 // without a signal exercise the interval before the first summary arrives.
 export function makeScreenDocs(rows: readonly (Partial<TerminalListItem> & {
   signalKind?: TerminalListItem['agentSignal']['kind']
-})[]): Record<string, unknown> {
+})[], summaryState: 'ready' | 'pending' = 'ready'): Record<string, unknown> {
   const sessions = rows.map((row) => toPublicSession(makeTerminalSession(row)))
-  const summary = projectTerminalSummary(rows.flatMap((row, index) => {
+  const summary = projectTerminalSummary(summaryState === 'pending' ? [] : rows.flatMap((row, index) => {
     const signalKind = row.signalKind ?? row.agentSignal?.kind
     if (!signalKind) return []
     const { id, title } = sessions[index]!
