@@ -78,7 +78,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 `<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`600px`，默认）、`lg`（`960px`）、`fullscreen`（铺满应用可用区域）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。文件 / 产物预览工具条按 `PaneToolbar` P0–P3 收纳：模式切换与大纲为 `start`，复制 / 引用 / 下载 / 插件槽 / 返回 / `[N]` 内联，次级动作（刷新文件）进「更多」菜单，文件体积不再常驻为徽标（折进标题与下载按钮 `title`），状态徽标（工作区外 / 节点 / 行范围 / 同步失败）留在 `meta` 按需退行；无工具条的弹窗（图片等）头部同样只留状态徽标；产物拖拽手柄为「引用」按钮 `draggable`。
 
-阅读预览支持原位全屏和还原，保持同一实例的阅读位置、缩放和平移状态。手机上还可快速收起预览再恢复。HTML 预览一旦离屏就撤销脚本运行授权，恢复时先显示静态内容。
+阅读预览通过 `allowFullscreen` 原位全屏和还原，保持同一实例的阅读位置、缩放和平移状态。`mobilePreview` 允许在宽度不超过 860px 时挂起预览，之后可在任意宽度恢复。路由管理的预览使用 `suspended` 与 `onSuspendedChange` 同步状态。HTML 预览一旦离屏就撤销脚本运行授权，恢复时先显示静态内容。
 
 「在工作台打开」是文件和产物预览的专用操作，不属于通用弹窗控件。工具详情使用 `TimelineDetail`。工具与变更详情在窄栏传 `sheet`，即使桌面视口较宽也从底部打开。
 

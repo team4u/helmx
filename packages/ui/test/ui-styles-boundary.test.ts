@@ -38,7 +38,7 @@ const UI_HOST_EXPORTS = [
   'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useTopOverlayContent', 'useDialogFocusReturn',
   'OverlayLayerContext', 'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
   'findTopOpenPopper', 'dispatchCloseWatcherEscape', 'useCloseWatcher',
-  'FloatingPortalContainerHost', 'WindowViewportProvider', 'useWindowHeader',
+  'FloatingPortalContainerContext', 'FloatingPortalContainerHost', 'WindowViewportProvider', 'useWindowHeader',
   'MobilePreviewProvider', 'MobilePreviewBar',
   'MarkdownEditorHostContext', 'MarkdownEditorHostProvider', 'useMarkdownEditorHost',
   'scrollListItemIntoView', 'useListHoverGuard', 'useHorizontalOverflow', 'DISCLOSURE_SCROLLING_ATTR',
