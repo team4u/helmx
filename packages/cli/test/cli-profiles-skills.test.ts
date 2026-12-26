@@ -15,7 +15,7 @@ const EXISTING_WORKER = {
 }
 
 test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge update, --input semantics, validation, and --help', async (t) => {
-  const { hub, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
+  const { hub, ok, json, rejectJson, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/profiles': (body) => ({ body }),
     'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
     'PUT /api/profiles/worker': (body) => ({ body }),
@@ -30,16 +30,13 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
   assert.deepEqual(await json(['profiles', 'create', 'reader', '--restrict-to-cwd']), { id: 'reader', restrictToCwd: true })
 
   // Every semantic update keeps the bindings and strips system, including explicit false and [].
-  const bindings = {
-    id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium',
-    nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'], runtime: EXISTING_WORKER.runtime,
-  }
+  const { system: _system, skills, ...bindings } = EXISTING_WORKER
   for (const [args, patch] of [
     [['--skills', '["git-commit"]'], { skills: ['git-commit'] }],
     [['--skills', '[]'], { skills: [] }],
     [['--all-skills'], {}],
-    [['--restrict-to-cwd'], { skills: EXISTING_WORKER.skills, restrictToCwd: true }],
-    [['--restrict-to-cwd=false'], { skills: EXISTING_WORKER.skills, restrictToCwd: false }],
+    [['--restrict-to-cwd'], { skills, restrictToCwd: true }],
+    [['--restrict-to-cwd=false'], { skills, restrictToCwd: false }],
   ] as const) {
     const body = await requestBody(['profiles', 'update', 'worker', ...args])
     assert.deepEqual(body, { ...bindings, ...patch })
@@ -60,16 +57,14 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
   assert.equal('skills' in (lastHit()?.body as Record<string, unknown>), false)
 
   // Local validation guards (zero Hub calls)
-  const hitsBeforeBad = hub.hits.length
-  for (const [argv, code] of [
-    [['profiles', 'create', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
-    [['profiles', 'update', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
-    [['profiles', 'create', 'x', '--skills', '[1,2]'], 'invalid_flag_value'],
-    [['profiles', 'create', 'x', '--skills', '["a",1]'], 'invalid_flag_value'],
-    [['profiles', 'create', 'x', '--skills', '"git-commit"'], 'invalid_flag_value'],
-    [['profiles', 'update', 'x', '--skills', '{"a":1}'], 'invalid_flag_value'],
-  ] as const) await fail(argv, code)
-  assert.equal(hub.hits.length, hitsBeforeBad)
+  await rejectJson(['profiles'], [
+    [['create', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
+    [['update', 'x', '--skills', '["a"]', '--all-skills'], 'conflicting_flags'],
+    [['create', 'x', '--skills', '[1,2]'], 'invalid_flag_value'],
+    [['create', 'x', '--skills', '["a",1]'], 'invalid_flag_value'],
+    [['create', 'x', '--skills', '"git-commit"'], 'invalid_flag_value'],
+    [['update', 'x', '--skills', '{"a":1}'], 'invalid_flag_value'],
+  ])
 
   // --help output
   assertMatches((await ok(['profiles', 'create', '--help'])).out, [/--skills <json>/, /--all-skills\[=true\|false\]/, /mutually exclusive/])

@@ -3,7 +3,7 @@
  * Shared by both dynamic plugin actions (`actions.ts`) and static core operations (`commands/from-operations.ts`).
  */
 import { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, isJsonObject, type CoreOperationPositionalSpec, type JsonSchema } from '@helmx/protocol'
-import { booleanPositionalHint, parseStrictDecimalNumber, type FlagSpec } from './args.js'
+import { booleanPositionalHint, parseValue, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import { assertNoExtraPositionals, readJsonFileOrStdin, readLocalTextFile, requirePositional, resolveConversationTarget, type CommandContext } from './commands/shared.js'
 
@@ -33,27 +33,6 @@ export function flagTypeOf(schema: unknown): FlagSpec['type'] | undefined {
   return 'json'
 }
 
-export function coercePositionalValue(raw: string, field: string, schema: unknown): unknown {
-  const type = flagTypeOf(schema)
-  if (type === 'number') return parseStrictDecimalNumber(raw, `positional argument <${field}> (schema type number/integer)`)
-  if (type === 'boolean') {
-    if (raw === 'true') return true
-    if (raw === 'false') return false
-    throw new CliError(`positional argument <${field}> requires true/false (schema type boolean), got "${raw}"`, 'invalid_flag_value')
-  }
-  if (type === 'json') {
-    try {
-      return JSON.parse(raw)
-    } catch (err) {
-      throw new CliError(
-        `positional argument <${field}> requires valid JSON (schema type object/array/untyped): ${err instanceof Error ? err.message : String(err)}`,
-        'invalid_flag_value',
-      )
-    }
-  }
-  return raw
-}
-
 export type PositionalCoercers = Readonly<Record<string, (raw: string, pos: CoreOperationPositionalSpec, ctx: CommandContext) => unknown>>
 
 export async function applyPositionals(
@@ -79,7 +58,7 @@ export async function applyPositionals(
     if (file !== undefined) value = file
     else if (coerce) value = coerce(raw, pos, ctx)
     else if ('current' in options && options.current) value = resolveConversationTarget(ctx.flags, raw, ctx.env)
-    else value = coercePositionalValue(raw, label, properties[field])
+    else value = parseValue(raw, flagTypeOf(properties[field]) ?? 'string', `positional argument <${label}>`, true)
     if (input[field] !== undefined) {
       const flag = action ? `--${kebabCase(field)}` : 'flag'
       throw new CliError(`field "${field}" specified by both ${flag} and positional <${label}>: provide only one`, 'conflicting_positional')

@@ -1,4 +1,5 @@
 /** Hub process lifecycle owned by the launcher (detached start, verified stop, lifecycle lock). */
+import { pickDefinedFields } from '@helmx/protocol'
 import { access } from 'node:fs/promises'
 import { assertInstallIsolation } from '@helmx/env-io/hub-payload'
 import type { ChildProcess } from 'node:child_process'
@@ -7,12 +8,12 @@ import {
   killChildProcessTree, killProcessTree, readLogTailBounded, spawnDetachedHubRelease,
   stopHubViaControlChannel, waitForPidExit, withCrossProcessFileLock,
   hubPidPath, hubLogPath, hubLifecycleLockPath,
-  persistableLaunchConfig, readLaunchConfig, readHubPidRecord, readProcessStartTime,
-  removeHubPidRecordIfMatch, resolveEffectiveLaunchConfig, writeLaunchConfig, writeHubPidRecord,
+  persistableLaunchConfig, readHubPidRecord, readProcessStartTime,
+  removeHubPidRecordIfMatch, writeLaunchConfig, writeHubPidRecord,
   type HubPidRecord, type LaunchConfig,
 } from '@helmx/env-io'
-import { DEFAULTS, defaultHubDataDir } from './layout.js'
-import { hubHealthUrl, probeHubHealth, type HubHealthStatus } from './health.js'
+import { DEFAULTS, defaultHubDataDir, launchConfig } from './layout.js'
+import { hubHealthUrl, probeHubHealth } from './health.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
 import { readCurrentEntry } from './current.js'
 
@@ -24,16 +25,6 @@ export interface StartHubOptions {
   pollMs?: number
   fetchFn?: typeof fetch
   onSpawn?: (child: ChildProcess) => void
-}
-
-export interface StartHubResult {
-  pid: number
-  version: string
-  entryPath: string
-  url: string
-  logPath: string
-  logStartOffset: number
-  health: HubHealthStatus | null
 }
 
 export interface StopHubOptions {
@@ -49,20 +40,15 @@ export interface StopHubResult {
   cleanedStalePid: boolean
 }
 
-export interface TerminateHubOptions {
-  stopTimeoutMs: number
-  escalationWaitMs: number
-  beforeEscalate?: () => Promise<boolean>
-}
+export const stopBudgets = (opts?: StopHubOptions) => ({
+  stopTimeoutMs: opts?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
+  escalationWaitMs: opts?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+})
+
+type TerminateHubOptions = ReturnType<typeof stopBudgets> & { beforeEscalate?: () => Promise<boolean> }
 
 export interface GracefulStopResult extends StopHubResult {
   via: 'control-channel' | 'pid-proof'
-}
-
-export interface RunningHubInfo {
-  record: HubPidRecord
-  alive: boolean
-  health: HubHealthStatus | null
 }
 
 const notRunning = (cleanedStalePid: boolean): StopHubResult => ({ wasRunning: false, escalated: false, cleanedStalePid })
@@ -120,7 +106,7 @@ async function assertNoLiveHub(root: string, io: LauncherIo, fetchFn: typeof fet
   )
 }
 
-export async function startHubLocked(root: string, io: LauncherIo, options: StartHubOptions): Promise<StartHubResult> {
+export async function startHubLocked(root: string, io: LauncherIo, options: StartHubOptions) {
   const isAlive = isAliveOf(io)
   await assertNoLiveHub(root, io, options.fetchFn)
   const current = await readCurrentEntry(root)
@@ -129,7 +115,7 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
   } catch {
     throw new Error(`current.json (version ${current.version}) points to a missing entry (${current.entryPath}): staged release may be corrupted; fix current.json or re-run the update instead of guessing another entry`)
   }
-  const config = resolveEffectiveLaunchConfig({ flags: options.flags, env: io.env, saved: await readLaunchConfig(root) })
+  const config = await launchConfig(root, io.env, options.flags)
   assertInstallIsolation(root, config.dataDir, io.env)
 
   const spawned = await spawnDetachedHubRelease({
@@ -150,8 +136,7 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
       version: current.version,
       entryPath: current.entryPath,
       port: config.port,
-      ...(config.host !== undefined ? { host: config.host } : {}),
-      ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
+      ...pickDefinedFields(config, 'host', 'dataDir'),
       startedAt: new Date().toISOString(),
       ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
     })
@@ -168,7 +153,7 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
   }
 }
 
-export const startHub = (root: string, io: LauncherIo, options: StartHubOptions): Promise<StartHubResult> =>
+export const startHub = (root: string, io: LauncherIo, options: StartHubOptions) =>
   withLifecycleLock(root, () => startHubLocked(root, io, options))
 
 async function stopVerifiedHub(root: string, record: HubPidRecord, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
@@ -180,24 +165,20 @@ async function stopVerifiedHub(root: string, record: HubPidRecord, io: LauncherI
       'hub_identity_unverifiable',
     )
   }
-  const current = await readProcessStartTime(record.pid)
-  if (current === null || current !== record.startTime) {
-    throw new UsageError(`pid ${record.pid} no longer matches the recorded process start time (recorded ${record.startTime}, current ${current ?? 'unavailable'}): remove ${pidPath} after verifying`, 'hub_identity_unverifiable')
+  const verify = async (escalating = false) => {
+    const current = await readProcessStartTime(record.pid)
+    if (current === record.startTime) return true
+    if (escalating && current === null) {
+      if (!isAlive(record.pid)) return false
+      throw new UsageError(`pid ${record.pid} cannot be verified before escalation (recorded ${record.startTime}, current unavailable): remove ${pidPath} after verifying`, 'hub_identity_unverifiable')
+    }
+    const phase = escalating ? ' before escalation' : ''
+    throw new UsageError(`pid ${record.pid} no longer matches the recorded process start time${phase} (recorded ${record.startTime}, current ${current ?? 'unavailable'}): remove ${pidPath} after verifying`, 'hub_identity_unverifiable')
   }
+  await verify()
   const escalated = await terminateHubPid(root, record.pid, isAlive, {
-    stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
-    escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
-    beforeEscalate: async () => {
-      const rechecked = await readProcessStartTime(record.pid)
-      if (rechecked === null) {
-        if (!isAlive(record.pid)) return false
-        throw new UsageError(`pid ${record.pid} cannot be verified before escalation (recorded ${record.startTime}, current unavailable): remove ${pidPath} after verifying`, 'hub_identity_unverifiable')
-      }
-      if (rechecked !== record.startTime) {
-        throw new UsageError(`pid ${record.pid} no longer matches the recorded process start time before escalation (recorded ${record.startTime}, current ${rechecked}): remove ${pidPath} after verifying`, 'hub_identity_unverifiable')
-      }
-      return true
-    },
+    ...stopBudgets(options),
+    beforeEscalate: () => verify(true),
   })
   await removeHubPidRecordIfMatch(root, record)
   return { wasRunning: true, pid: record.pid, escalated, cleanedStalePid: false }
@@ -212,15 +193,14 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
   const isAlive = isAliveOf(io)
   const { record, cleanedStalePid } = await settleRecordedHub(root, isAlive)
   if (!record) return { ...notRunning(cleanedStalePid), via: 'pid-proof' }
-  const dataDir = record.dataDir ?? resolveEffectiveLaunchConfig({ env: io.env, saved: await readLaunchConfig(root) }).dataDir ?? defaultHubDataDir(io.env)
+  const dataDir = record.dataDir ?? (await launchConfig(root, io.env)).dataDir ?? defaultHubDataDir(io.env)
   let controlOutcome: Awaited<ReturnType<typeof stopHubViaControlChannel>>
   try {
     controlOutcome = await stopHubViaControlChannel({
       dataDir,
       pid: record.pid,
       ...(record.startTime !== undefined ? { expectedStartTime: record.startTime } : {}),
-      stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
-      escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+      ...stopBudgets(options),
       escalateOnTimeout: true,
       isAlive,
     })
@@ -240,7 +220,7 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
 export const stopHubGraceful = (root: string, io: LauncherIo, options?: StopHubOptions): Promise<GracefulStopResult> =>
   withLifecycleLock(root, () => stopHubGracefulLocked(root, io, options))
 
-export async function readRunningHub(root: string, io: LauncherIo, fetchFn?: typeof fetch): Promise<RunningHubInfo | null> {
+export async function readRunningHub(root: string, io: LauncherIo, fetchFn?: typeof fetch) {
   const record = await readHubPidRecord(root)
   if (!record) return null
   const alive = isAliveOf(io)(record.pid)

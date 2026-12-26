@@ -35,10 +35,13 @@ export const CURRENT_CONVERSATION_FLAG: FlagSpec = {
 
 export const errMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+export const isPositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
 export function parsePositiveInt(raw: string, what: string, code = 'invalid_id'): number {
   const trimmed = raw.trim()
   const n = /^\d+$/.test(trimmed) ? Number(trimmed) : 0
-  if (!Number.isSafeInteger(n) || n <= 0) throw new CliError(`${what} must be a positive integer, got "${raw}"`, code)
+  if (!isPositiveInt(n)) throw new CliError(`${what} must be a positive integer, got "${raw}"`, code)
   return n
 }
 
@@ -94,7 +97,7 @@ export function resolveConversationFlag(flags: Map<string, unknown>, env: NodeJS
   if (hasConv && useCurrent) throw new CliError('--conversation and --current are mutually exclusive', 'conflicting_flags')
   if (hasConv) {
     const val = flags.get('conversation')
-    if (validateExplicit && (typeof val !== 'number' || !Number.isSafeInteger(val) || val <= 0)) {
+    if (validateExplicit && !isPositiveInt(val)) {
       throw new CliError('--conversation must be a positive integer conversation ID', 'invalid_flag_value')
     }
     return val as number
@@ -110,7 +113,7 @@ export function assertNotSelfTarget(
 ): void {
   if (env['HELMX_ENV'] !== '1') return
   const selfId = Number(env['HELMX_CONVERSATION_ID'])
-  if (Number.isSafeInteger(selfId) && selfId > 0 && targetIds.includes(selfId)) throw new CliError(messageFor(selfId), code)
+  if (isPositiveInt(selfId) && targetIds.includes(selfId)) throw new CliError(messageFor(selfId), code)
 }
 
 export function assertResponseSchema<T>(schema: JsonSchema, value: unknown, message: string): T {

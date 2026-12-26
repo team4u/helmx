@@ -1,9 +1,9 @@
 /** Server-persisted UI preference commands: `helmx preferences ui`. */
-import { createDefaultUiPreferences, parseUiPreferencesStrict, PREFERENCE_CORE_OPERATIONS, type UiPreferences } from '@helmx/protocol'
+import { createDefaultUiPreferences, parseUiPreferencesStrict, type UiPreferences } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
-import type { CommandContext, CommandSpec } from './shared.js'
+import { type OperationCommands, requestCoreRoute } from './from-operations.js'
+import type { CommandContext } from './shared.js'
 import { assertNoExtraPositionals, parseStringListFlag, printResult, repeatedValues, requireJsonInput } from './shared.js'
 
 const UI_PREFERENCES_FLAGS: readonly FlagSpec[] = [
@@ -43,10 +43,6 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
   printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_update', { ...next }))
 }
 
-export function preferencesCommands(): CommandSpec[] {
-  return commandsFromOperations(PREFERENCE_CORE_OPERATIONS, {
-    customHandlers: {
-      'preferences ui': { description: 'Read or update server-persisted UI preferences (GET/PUT /api/preferences/ui)', flags: UI_PREFERENCES_FLAGS, run: runPreferencesUi },
-    },
-  })
-}
+export const preferences = {
+  'preferences.ui_get': { description: 'Read or update server-persisted UI preferences (GET/PUT /api/preferences/ui)', flags: UI_PREFERENCES_FLAGS, run: runPreferencesUi },
+} satisfies OperationCommands

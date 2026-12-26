@@ -1,10 +1,10 @@
 /** Model commands: list / default / providers / refresh / filter / test. */
-import { MODEL_CORE_OPERATIONS, type ModelDefaultsUpdateInput, type ModelProviderSummary } from '@helmx/protocol'
+import { type ModelDefaultsUpdateInput, type ModelProviderSummary } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
-import type { CommandContext, CommandSpec } from './shared.js'
+import { type OperationCommands, requestCoreRoute } from './from-operations.js'
+import type { CommandContext } from './shared.js'
 import { assertNoExtraPositionals, parseStringListFlag, printResult, repeatedValues } from './shared.js'
 
 const DEFAULT_FLAGS: readonly FlagSpec[] = [
@@ -60,49 +60,44 @@ async function runModelsFilter(ctx: CommandContext): Promise<void> {
   printResult(ctx, await requestCoreRoute(hub, 'models.filter', { ...(provider !== undefined ? { provider } : {}), disabledModels: clear ? [] : disable }))
 }
 
-export function modelsCommands(): CommandSpec[] {
-  return commandsFromOperations(MODEL_CORE_OPERATIONS, {
-    'models.refresh': {
-      extraFlags: [{ name: 'providers', type: 'string', help: 'comma-separated list or JSON array of provider IDs (mutually exclusive with --provider)' }],
-      mutuallyExclusive: [['provider', 'providers']],
-      validateInput: (input, ctx) => {
-        const provider = flagValue<string>(ctx.flags, 'provider')
-        const providersRaw = flagValue<string>(ctx.flags, 'providers')
-        if (provider !== undefined && !provider.trim()) throw new CliError('--provider must be a non-empty string', 'invalid_flag_value')
-        return {
-          ...(provider !== undefined ? { provider: provider.trim() } : {}),
-          ...(providersRaw !== undefined ? { providers: parseStringListFlag(providersRaw, 'providers', { strictNonEmpty: true }) } : {}),
-          ...(input['force'] !== undefined ? { force: input['force'] } : {}),
-        }
-      },
+export const models = {
+  'models.refresh': {
+    extraFlags: [{ name: 'providers', type: 'string', help: 'comma-separated list or JSON array of provider IDs (mutually exclusive with --provider)' }],
+    mutuallyExclusive: [['provider', 'providers']],
+    validateInput: (input, { flags }) => {
+      const provider = flagValue<string>(flags, 'provider')
+      if (provider !== undefined && !provider.trim()) throw new CliError('--provider must be a non-empty string', 'invalid_flag_value')
+      const fields: Record<string, unknown> = {}
+      if (provider !== undefined) fields.provider = provider.trim()
+      if (flags.has('providers')) fields.providers = parseStringListFlag(flags.get('providers'), 'providers', { strictNonEmpty: true })
+      if (input.force !== undefined) fields.force = input.force
+      return fields
     },
-    'models.list': { formatHuman: (ctx, result) => printResult(ctx, result.models) },
-    'models.providers': {
-      formatHuman: formatTableHuman<ModelProviderSummary>([
-        { label: 'id', value: (p) => p.id },
-        { label: 'name', value: (p) => p.name },
-        { label: 'models', value: (p) => String(p.modelCount) },
-        { label: 'auth', value: (p) => p.authMethods.map((m) => m.label || m.type).join(', ') },
-        { label: 'dynamic', value: (p) => (p.dynamic === true ? 'yes' : 'no') },
-      ]),
+  },
+  'models.list': { formatHuman: (ctx, result) => printResult(ctx, result.models) },
+  'models.providers': {
+    formatHuman: formatTableHuman<ModelProviderSummary>([
+      'id',
+      'name',
+      ['models', (p) => String(p.modelCount)],
+      ['auth', (p) => p.authMethods.map((m) => m.label || m.type).join(', ')],
+      ['dynamic', (p) => (p.dynamic === true ? 'yes' : 'no')],
+    ]),
+  },
+  'models.test': {
+    formatHuman: (ctx, r) => {
+      printResult(
+        ctx,
+        [
+          `provider: ${r.provider} (${r.protocol})`,
+          `status: ${r.status} | ok: ${r.ok} | reachable: ${r.reachable} | auth: ${r.authenticated === null ? 'n/a' : r.authenticated} | latency: ${r.latencyMs}ms`,
+          ...(r.modelCount !== undefined ? [`models: ${r.modelCount}`] : []),
+          ...(r.matchedConfiguredModels !== undefined && r.configuredModelCount !== undefined ? [`configured matched: ${r.matchedConfiguredModels}/${r.configuredModelCount}`] : []),
+          `message: ${r.message}`,
+        ].join('\n'),
+      )
     },
-    'models.test': {
-      formatHuman: (ctx, r) => {
-        printResult(
-          ctx,
-          [
-            `provider: ${r.provider} (${r.protocol})`,
-            `status: ${r.status} | ok: ${r.ok} | reachable: ${r.reachable} | auth: ${r.authenticated === null ? 'n/a' : r.authenticated} | latency: ${r.latencyMs}ms`,
-            ...(r.modelCount !== undefined ? [`models: ${r.modelCount}`] : []),
-            ...(r.matchedConfiguredModels !== undefined && r.configuredModelCount !== undefined ? [`configured matched: ${r.matchedConfiguredModels}/${r.configuredModelCount}`] : []),
-            `message: ${r.message}`,
-          ].join('\n'),
-        )
-      },
-    },
-    customHandlers: {
-      'models default': { description: 'View or set global default model, per-model thinking defaults, and compaction model', flags: DEFAULT_FLAGS, run: runModelsDefault },
-      'models filter': { description: 'View or set disabled models (GET/PUT /api/models/filter)', flags: FILTER_FLAGS, run: runModelsFilter },
-    },
-  })
-}
+  },
+  'models.default': { description: 'View or set global default model, per-model thinking defaults, and compaction model', flags: DEFAULT_FLAGS, run: runModelsDefault },
+  'models.filter': { description: 'View or set disabled models (GET/PUT /api/models/filter)', flags: FILTER_FLAGS, run: runModelsFilter },
+} satisfies OperationCommands

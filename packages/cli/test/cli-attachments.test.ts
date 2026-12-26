@@ -6,11 +6,11 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { openMockHubCli } from './helpers/cli-harness.js'
+import { openMockHubCli, pipedStdin } from './helpers/cli-harness.js'
 
 test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-type/--current, local errors, and 413', async (t) => {
   const content = Buffer.from('# title\ncontent line', 'utf8')
-  const { dir, ok, json, run, lastHit } = await openMockHubCli(t, {
+  const { dir, ok, json, humanError, rejectLocal, lastHit } = await openMockHubCli(t, {
     'POST /api/conversations/3/artifacts': (_b, req) => ({
       status: 201,
       body: { id: req.headers['x-artifact-filename'] === 'output.png' ? 'art-img-99' : 'art-1', conversationId: 3, kind: 'upload', name: decodeURIComponent(String(req.headers['x-artifact-filename'] ?? '')), size: content.byteLength, mimeType: 'text/markdown', createdAt: 1 },
@@ -43,25 +43,19 @@ test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-t
   assert.equal(lastHit()?.headers['x-artifact-filename'], 'renamed.bin')
   assert.equal(lastHit()?.headers['x-artifact-mime-type'], 'application/x-thing')
 
-  for (const [argv, errNeedle] of [
-    [['artifacts', 'put', path.join(dir, 'nope.bin'), '1'], 'failed to read upload file'],
-    [['artifacts', 'put', dir, '1'], 'is not a regular file'],
-    [['artifacts', 'put', txtFile, '1', 'junk'], 'unexpected positional argument'],
-  ] as const) {
-    const r = await run(argv)
-    assert.equal(r.code, 1)
-    assert.ok(r.err.includes(errNeedle), r.err)
-  }
+  await rejectLocal([
+    [[path.join(dir, 'nope.bin'), '1'], /failed to read upload file/],
+    [[dir, '1'], /is not a regular file/],
+    [[txtFile, '1', 'junk'], /unexpected positional argument/],
+  ], ['artifacts', 'put'])
 
   const bigFile = path.join(dir, 'big.bin')
   await fsp.writeFile(bigFile, Buffer.alloc(1024))
-  const tooBig = await run(['artifacts', 'put', bigFile, '1'])
-  assert.equal(tooBig.code, 1)
-  assert.ok(tooBig.err.includes('artifact size exceeds 15 MiB limit'))
+  await humanError(['artifacts', 'put', bigFile, '1'], /artifact size exceeds 15 MiB limit/)
 })
 
 test('send --attach, --references/--references-file, and conversations rewrite', async (t) => {
-  const { dir, jsonRequest, run } = await openMockHubCli(t, {
+  const { dir, jsonRequest, writes, rejectLocal, humanError } = await openMockHubCli(t, {
     'POST /api/conversations/5/rewrite': () => ({ status: 202, body: { status: 'accepted', submissionId: 1 } }),
     'POST /api/conversations/5/input': () => ({ status: 202, body: { submissionId: 's-1' } }),
   })
@@ -69,27 +63,19 @@ test('send --attach, --references/--references-file, and conversations rewrite',
   const refsFile = path.join(dir, 'refs.json')
   await fsp.writeFile(refsFile, JSON.stringify(refs))
 
-  const cases = [
+  await writes(['send', '5'], 'POST', '/api/conversations/5/input', [
     [['inspect', '--attach', 'art-a, art-b ,,art-c'], { text: 'inspect', attachments: ['art-a', 'art-b', 'art-c'] }],
     [['without attachment', '--attach', ' , ,'], { text: 'without attachment' }],
     [['--references', JSON.stringify(refs)], { text: '', references: refs }],
     [['check this', '--references-file', refsFile], { text: 'check this', references: refs }],
-    [['--references-file', '-'], { text: '', references: refs }, { stdin: { isTTY: false, readAll: async () => JSON.stringify(refs) } }],
-  ] as const
-  for (const [args, body, options] of cases) {
-    await jsonRequest(['send', '5', ...args], { method: 'POST', path: '/api/conversations/5/input', body }, options)
-  }
-
-  for (const [argv, needle] of [
-    [['send', '5', 'hi', '--references', '[]', '--references-file', refsFile], 'mutually exclusive'],
-    [['send', '5', 'hi', '--references', '{"provider":"core:workspace"}'], '--references must be a JSON array'],
-    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '0'], '/entryId must be'],
-    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '-4'], '/entryId must be'],
-    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '2.5'], '/entryId must be'],
-  ] as const) {
-    const r = await run(argv)
-    assert.equal(r.code, 1)
-    assert.ok(r.err.includes(needle), r.err)
+    [['--references-file', '-'], { text: '', references: refs }, { stdin: pipedStdin(JSON.stringify(refs)) }],
+  ])
+  await rejectLocal([
+    [['--references', '[]', '--references-file', refsFile], /mutually exclusive/],
+    [['--references', '{"provider":"core:workspace"}'], /--references must be a JSON array/],
+  ], ['send', '5', 'hi'])
+  for (const id of ['0', '-4', '2.5']) {
+    await humanError(['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', id], /\/entryId must be/)
   }
 
   await jsonRequest(['conversations', 'rewrite', '5', '--text', 'rewrite message', '--entry-id', '12', '--expected-state-seq', '3'], {
@@ -99,7 +85,7 @@ test('send --attach, --references/--references-file, and conversations rewrite',
 })
 
 test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => {
-  const { ok, jsonRequest, run, lastHit } = await openMockHubCli(t, {
+  const { ok, jsonRequest, humanError, lastHit } = await openMockHubCli(t, {
     'POST /api/conversations/6/withdraw': () => ({ body: { status: 'withdrawn' } }),
     'POST /api/conversations/6/promote': () => ({ body: { status: 'promoted' } }),
     'POST /api/conversations/9/reset': () => ({ body: { id: 9, status: 'idle' } }),
@@ -119,13 +105,9 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
     await jsonRequest(['conversations', verb, '--current', '--submission-id', '8'], {
       method: 'POST', path, body: { submissionId: 8 },
     }, { extraEnv: { HELMX_CONVERSATION_ID: '6' } })
-    const miss = await run(['conversations', verb, '6'])
-    assert.equal(miss.code, 1)
-    assert.ok(miss.err.includes('missing required option --submission-id'))
+    await humanError(['conversations', verb, '6'], /missing required option --submission-id/)
     for (const bad of ['0', '1.5', '-2']) {
-      const r = await run(['conversations', verb, '6', '--submission-id', bad])
-      assert.equal(r.code, 1)
-      assert.ok(r.err.includes('--submission-id must be a positive integer'))
+      await humanError(['conversations', verb, '6', '--submission-id', bad], /--submission-id must be a positive integer/)
     }
   }
 
@@ -145,9 +127,7 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
     if (verb === 'compact') assert.equal(result.taskId, 77)
   }
   for (const bad of ['0', '-2', '1.5']) {
-    const r = await run(['conversations', 'fork', '4', '--entry-id', bad])
-    assert.equal(r.code, 1)
-    assert.ok(r.err.includes('--entry-id must be a positive integer'))
+    await humanError(['conversations', 'fork', '4', '--entry-id', bad], /--entry-id must be a positive integer/)
   }
 
   // continue

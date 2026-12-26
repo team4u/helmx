@@ -33,7 +33,7 @@ function triggersManifests(): ActionManifest[] {
       cli: { command: ['webhook', 'create'] },
     }),
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'webhook_delete', inputSchema: idSchema, cli: { command: ['webhook', 'delete'] } }),
-  ] as unknown as ActionManifest[]
+  ]
 }
 
 function openTriggersCli(t: CleanupRegistrar, respond?: (actionId: string, body: unknown) => { status?: number; body?: unknown }, env?: NodeJS.ProcessEnv) {

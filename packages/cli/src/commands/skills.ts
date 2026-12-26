@@ -7,8 +7,8 @@ import {
   assertSkillId,
   compareCodeUnit,
   formatSkillOrigin,
+  pickDefinedFields,
   isPlainObject,
-  SKILL_CORE_OPERATIONS,
   SKILL_KIT_PLUGIN_MODES,
   type SkillKitExportPluginInput,
   type SkillKitPluginExportMode,
@@ -20,8 +20,8 @@ import {
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { printText } from '../output.js'
-import { commandsFromOperations, operation, requestCoreRoute } from './from-operations.js'
-import type { CommandContext, CommandSpec } from './shared.js'
+import { type OperationCommands, operation, requestCoreRoute } from './from-operations.js'
+import type { CommandContext } from './shared.js'
 import {
   assertNoExtraPositionals,
   assertResponseSchema,
@@ -174,189 +174,182 @@ function printSkillCatalog(ctx: CommandContext, skills: SkillSummary[]): void {
   }
 }
 
-export function skillsCommands(): CommandSpec[] {
-  return commandsFromOperations(SKILL_CORE_OPERATIONS, {
-    'skills.kits_export': {
-      positional: '<outDir>',
-      flagAliases: { profiles: 'profile', templates: 'template', plugins: 'plugin', includeReferencedSkills: 'with-skills' },
-      extraFlags: [
-        { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/export; semantic flags merge on top' },
-        { name: 'skill-id', type: 'string', required: false, help: 'exported skill ID (defaults to basename of <outDir>)' },
-        { name: 'profile', type: 'string', repeated: true, help: 'profile ID to export (repeatable)' },
-        { name: 'template', type: 'string', repeated: true, help: 'global prompt template ID to export (repeatable)' },
-        { name: 'plugin', type: 'string', repeated: true, help: 'external plugin as <id[:bundle|source|reference][=remoteSource]> (repeatable)' },
-      ],
-      parsePositionals: (_input, ctx) => {
-        const outDirRaw = requirePositional(ctx.positionals, 0, 'outDir')
-        assertNoExtraPositionals(ctx.positionals, 1)
-        assertSafeLocalOutDir(resolve(ctx.cwd, outDirRaw))
-      },
-      skipSchemaValidation: true,
-      validateInput: (_input, ctx) => {
-        const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
-        const body = readInputBaseObject(ctx.flags)
-        body['skillId'] = flagValue<string>(ctx.flags, 'skill-id') ?? body['skillId'] ?? basename(targetDir)
-        if (typeof body['skillId'] !== 'string') throw new CliError('skillId must be a valid skill identifier string', 'invalid_flag_value')
-        try { assertSkillId(body['skillId']) } catch (err) {
-          throw new CliError(`invalid skillId "${body['skillId']}" (pass --skill-id <valid-id>): ${errMessage(err)}`, 'invalid_flag_value')
-        }
-        for (const key of ['name', 'description', 'version'] as const) {
-          const val = flagValue<string>(ctx.flags, key)
-          if (val !== undefined) body[key] = val
-        }
-        for (const [flag, key] of [['profile', 'profiles'], ['template', 'templates']] as const) {
-          const vals = repeatedValues(ctx.flags, flag)
-          if (vals.length > 0) body[key] = vals
-        }
-        const plugins = repeatedValues(ctx.flags, 'plugin')
-        if (plugins.length > 0) body['plugins'] = plugins.map(parseExportPluginFlag)
-        if (ctx.flags.get('with-skills') === true) body['includeReferencedSkills'] = true
-        if (ctx.flags.get('allow-suspected-secrets') === true) body['allowSuspectedSecrets'] = true
-        return body
-      },
-      validateResponse: (raw) => {
-        if (
-          !isPlainObject(raw) || !isPlainObject(raw['files']) || Object.values(raw['files']).some((v) => typeof v !== 'string') ||
-          typeof raw['totalBytes'] !== 'number' || !Number.isInteger(raw['totalBytes']) || raw['totalBytes'] < 0 ||
-          !Array.isArray(raw['warnings']) || raw['warnings'].some((w) => typeof w !== 'string')
-        ) {
-          throw new CliError('skills export-kit endpoint returned an invalid response', 'invalid_response')
-        }
-      },
-      formatResult: async (ctx, exported, input) => {
-        const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
-        const files = await writeExportedKitFilesAtomically(targetDir, exported.files)
-        if (ctx.json) {
-          return printResult(ctx, { outDir: targetDir, skillId: input['skillId'], files, fileCount: files.length, totalBytes: exported.totalBytes, warnings: exported.warnings })
-        }
-        printText(ctx.io, `Exported skill kit '${String(input['skillId'])}' to ${targetDir} (${files.length} files, ${exported.totalBytes} bytes)`)
-        for (const warning of exported.warnings) printText(ctx.io, `warning: ${warning}`)
-      },
-    },
-    'skills.read': {
-      flagAliases: { nodeId: 'node' },
-      extraFlags: SKILL_SCOPE_FLAGS,
-      skipSchemaValidation: true,
-      validateInput: async (input, ctx) => ({
-        id: input['id'],
-        ...(input['path'] !== undefined ? { path: input['path'] } : {}),
-        ...resolveSkillScope(ctx.flags, ctx.env),
-      }),
-      validateResponse: 'Hub returned an invalid skills read response (expected { text })',
-      formatHuman: (ctx, res) => printPlainText(ctx, res.text),
-    },
-    'skills.kits_status': {
-      flagAliases: { nodeId: 'node' },
-      extraFlags: SKILL_SCOPE_FLAGS,
-      skipSchemaValidation: true,
-      validateInput: async (_input, ctx) => ({ ...resolveSkillScope(ctx.flags, ctx.env) }),
-      validateResponse: (res) => {
-        const kits = isPlainObject(res) && Array.isArray(res['kits']) ? res['kits'] : undefined
-        if (
-          !kits ||
-          kits.some(
-            (k) =>
-              !isPlainObject(k) || typeof k['skillId'] !== 'string' || typeof k['status'] !== 'string' ||
-              !Array.isArray(k['profiles']) || !Array.isArray(k['templates']) || !Array.isArray(k['plugins']),
-          )
-        ) {
-          throw new CliError('skills kits endpoint returned an invalid response (expected { kits: [...] })', 'invalid_response')
-        }
-      },
-      formatHuman: (ctx, raw) => {
-        const { kits } = raw
-        if (kits.length === 0) printText(ctx.io, 'No companion skill kits found.')
-        else for (const kit of kits) printText(ctx.io, formatKitSummaryLine(kit))
-      },
-    },
-    'skills.kits_record': {
-      flagAliases: { nodeId: 'node', profiles: 'profile', templates: 'template', plugins: 'plugin' },
-      extraFlags: [
-        { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/:id/record; semantic flags merge on top' },
-        { name: 'profile', type: 'string', repeated: true, help: 'profile ID(s) to record (repeatable)' },
-        { name: 'template', type: 'string', repeated: true, help: 'template ID(s) to record (repeatable)' },
-        { name: 'plugin', type: 'string', repeated: true, help: 'plugin ID(s) to record (repeatable)' },
-        ...SKILL_SCOPE_FLAGS,
-      ],
-      skipSchemaValidation: true,
-      validateInput: async (input, ctx) => {
-        const body = readInputBaseObject(ctx.flags)
-        Object.assign(body, resolveSkillScope(ctx.flags, ctx.env))
-        if (ctx.flags.get('remove') === true) body['remove'] = true
-        for (const [flag, key] of [['profile', 'profiles'], ['template', 'templates'], ['plugin', 'plugins']] as const) {
-          const vals = repeatedValues(ctx.flags, flag)
-          if (vals.length > 0) body[key] = vals
-        }
-        return { ...body, id: input['id'] }
-      },
-    },
-    'skills.save': {
-      extraFlags: [
-        { name: 'input', type: 'json', help: 'Skill bundle JSON ({ skillMd, references? }); semantic flags merge on top' },
-        { name: 'skill-md', type: 'string', required: false, help: 'full UTF-8 SKILL.md document text (mutually exclusive with --skill-md-file)' },
-        { name: 'skill-md-file', type: 'string', help: 'read SKILL.md text from local UTF-8 file (mutually exclusive with --skill-md)' },
-        { name: 'reference-file', type: 'string', repeated: true, help: 'load reference file as <relPath>=<localPath> (repeatable)' },
-      ],
-      mutuallyExclusive: [['skill-md', 'skill-md-file']],
-      skipSchemaValidation: true,
-      validateInput: async (input, ctx) => {
-        const body = readInputBaseObject(ctx.flags)
-        if (body['references'] !== undefined) body['references'] = validateReferencesMap(body['references'], '--input.references')
-        const inline = flagValue<string>(ctx.flags, 'skill-md')
-        const file = flagValue<string>(ctx.flags, 'skill-md-file')
-        if (inline !== undefined) body['skillMd'] = inline
-        else if (file !== undefined) body['skillMd'] = await readLocalTextFile(ctx, 'skill-md-file', file)
-        if (ctx.flags.has('references')) body['references'] = validateReferencesMap(ctx.flags.get('references'), '--references')
-        const refFiles = repeatedValues(ctx.flags, 'reference-file')
-        if (refFiles.length > 0) {
-          const merged: Record<string, string> = { ...((body['references'] as Record<string, string> | undefined) ?? {}) }
-          for (const spec of refFiles) {
-            const eq = spec.indexOf('=')
-            const relPath = eq > 0 ? spec.slice(0, eq).trim() : ''
-            const localPath = eq > 0 ? spec.slice(eq + 1).trim() : ''
-            if (!relPath || !localPath) {
-              throw new CliError(`--reference-file expects non-empty <relPath>=<localPath>, got "${spec}"`, 'invalid_flag_value')
-            }
-            merged[relPath] = await readLocalTextFile(ctx, 'reference-file', localPath)
-          }
-          body['references'] = merged
-        }
-        if (typeof body['skillMd'] !== 'string' || body['skillMd'].trim() === '') {
-          throw new CliError('missing required SKILL.md content: pass --skill-md, --skill-md-file, or --input', 'missing_required_flag')
-        }
-        return { ...body, id: input['id'] }
-      },
-    },
-    customHandlers: {
-      'skills list': {
-        description: 'List available skills: Hub global catalog (GET /api/skills); --current or --node [--cwd] scope to a node and optional workspace',
-        flags: [{ name: 'q', type: 'string', help: 'filter skills by case-insensitive keywords' }, ...SKILL_SCOPE_FLAGS],
-        async run(ctx: CommandContext) {
-          assertNoExtraPositionals(ctx.positionals, 0)
-          const q = flagValue<string>(ctx.flags, 'q')
-          if (q !== undefined && q.trim() === '') throw new CliError('--q must be a non-empty string', 'invalid_flag_value')
-          const hub = await ctx.hub()
-          const scope = resolveSkillScope(ctx.flags, ctx.env)
-          if (!scope) {
-            const skills = await requestCoreRoute(hub, 'skills.list', { q })
-            return ctx.json ? printResult(ctx, skills) : printSkillCatalog(ctx, skills)
-          }
-          const result = assertResponseSchema<ScopedSkillCatalog>(
-            operation('skills.catalog').outputSchema,
-            await requestCoreRoute(hub, 'skills.catalog', { ...scope, q }),
-            'scoped skill catalog endpoint returned an invalid response',
-          )
-          if (ctx.json) return printResult(ctx, result)
-          printText(ctx.io, result.cwd !== undefined ? `scope: node=${result.nodeId} cwd=${result.cwd}` : `scope: node=${result.nodeId}`)
-          printSkillCatalog(ctx, result.skills)
-          const shadowed = [...new Set([...(result.shadowedHubSkillIds ?? []), ...result.shadowedNodeSkillIds])].sort()
-          if (shadowed.length > 0) printText(ctx.io, `skill entries shadowed by higher-priority sources: ${shadowed.join(', ')}`)
-          for (const diagnostic of result.diagnostics ?? []) {
-            if (!result.nodeUnavailable?.includes(diagnostic)) printText(ctx.io, `skill discovery: ${diagnostic}`)
-          }
-          if (result.nodeUnavailable !== undefined) printText(ctx.io, `node skill library unavailable: ${result.nodeUnavailable}`)
-        },
-      },
-    },
-  })
+const scopedSkill = {
+  flagAliases: { nodeId: 'node' },
+  extraFlags: SKILL_SCOPE_FLAGS,
+  skipSchemaValidation: true,
+  validateInput: (input: Record<string, unknown>, ctx: CommandContext) => ({
+    ...pickDefinedFields(input, 'id', 'path'), ...resolveSkillScope(ctx.flags, ctx.env),
+  }),
 }
+
+const kitAliases = { profiles: 'profile', templates: 'template', plugins: 'plugin' }
+
+function bindKitItems(body: Record<string, unknown>, ctx: CommandContext, exporting: boolean) {
+  for (const [field, flag] of Object.entries(kitAliases)) {
+    const items = repeatedValues(ctx.flags, flag)
+    if (items.length) body[field] = exporting && field === 'plugins' ? items.map(parseExportPluginFlag) : items
+  }
+}
+
+export const skills = {
+  'skills.kits_export': {
+    positional: '<outDir>',
+    flagAliases: { ...kitAliases, includeReferencedSkills: 'with-skills' },
+    extraFlags: [
+      { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/export; semantic flags merge on top' },
+      { name: 'skill-id', type: 'string', required: false, help: 'exported skill ID (defaults to basename of <outDir>)' },
+      { name: 'profile', type: 'string', repeated: true, help: 'profile ID to export (repeatable)' },
+      { name: 'template', type: 'string', repeated: true, help: 'global prompt template ID to export (repeatable)' },
+      { name: 'plugin', type: 'string', repeated: true, help: 'external plugin as <id[:bundle|source|reference][=remoteSource]> (repeatable)' },
+    ],
+    parsePositionals: (_input, ctx) => {
+      const outDirRaw = requirePositional(ctx.positionals, 0, 'outDir')
+      assertNoExtraPositionals(ctx.positionals, 1)
+      assertSafeLocalOutDir(resolve(ctx.cwd, outDirRaw))
+    },
+    skipSchemaValidation: true,
+    validateInput: (input, ctx) => {
+      const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
+      const body = readInputBaseObject(ctx.flags)
+      body['skillId'] = flagValue<string>(ctx.flags, 'skill-id') ?? body['skillId'] ?? basename(targetDir)
+      if (typeof body['skillId'] !== 'string') throw new CliError('skillId must be a valid skill identifier string', 'invalid_flag_value')
+      try { assertSkillId(body['skillId']) } catch (err) {
+        throw new CliError(`invalid skillId "${body['skillId']}" (pass --skill-id <valid-id>): ${errMessage(err)}`, 'invalid_flag_value')
+      }
+      Object.assign(body, pickDefinedFields(input, 'name', 'description', 'version'))
+      bindKitItems(body, ctx, true)
+      if (ctx.flags.get('with-skills') === true) body['includeReferencedSkills'] = true
+      if (ctx.flags.get('allow-suspected-secrets') === true) body['allowSuspectedSecrets'] = true
+      return body
+    },
+    validateResponse: (raw) => {
+      if (
+        !isPlainObject(raw) || !isPlainObject(raw['files']) || Object.values(raw['files']).some((v) => typeof v !== 'string') ||
+        typeof raw['totalBytes'] !== 'number' || !Number.isInteger(raw['totalBytes']) || raw['totalBytes'] < 0 ||
+        !Array.isArray(raw['warnings']) || raw['warnings'].some((w) => typeof w !== 'string')
+      ) {
+        throw new CliError('skills export-kit endpoint returned an invalid response', 'invalid_response')
+      }
+    },
+    formatResult: async (ctx, exported, input) => {
+      const targetDir = resolve(ctx.cwd, ctx.positionals[0]!)
+      const files = await writeExportedKitFilesAtomically(targetDir, exported.files)
+      if (ctx.json) {
+        return printResult(ctx, { outDir: targetDir, skillId: input['skillId'], files, fileCount: files.length, totalBytes: exported.totalBytes, warnings: exported.warnings })
+      }
+      printText(ctx.io, `Exported skill kit '${String(input['skillId'])}' to ${targetDir} (${files.length} files, ${exported.totalBytes} bytes)`)
+      for (const warning of exported.warnings) printText(ctx.io, `warning: ${warning}`)
+    },
+  },
+  'skills.read': {
+    ...scopedSkill,
+    validateResponse: 'Hub returned an invalid skills read response (expected { text })',
+    formatHuman: (ctx, res) => printPlainText(ctx, res.text),
+  },
+  'skills.kits_status': {
+    ...scopedSkill,
+    validateResponse: (res) => {
+      const kits = isPlainObject(res) && Array.isArray(res['kits']) ? res['kits'] : undefined
+      if (
+        !kits ||
+        kits.some(
+          (k) =>
+            !isPlainObject(k) || typeof k['skillId'] !== 'string' || typeof k['status'] !== 'string' ||
+            !Array.isArray(k['profiles']) || !Array.isArray(k['templates']) || !Array.isArray(k['plugins']),
+        )
+      ) {
+        throw new CliError('skills kits endpoint returned an invalid response (expected { kits: [...] })', 'invalid_response')
+      }
+    },
+    formatHuman: (ctx, raw) => {
+      const { kits } = raw
+      if (kits.length === 0) printText(ctx.io, 'No companion skill kits found.')
+      else for (const kit of kits) printText(ctx.io, formatKitSummaryLine(kit))
+    },
+  },
+  'skills.kits_record': {
+    flagAliases: { nodeId: 'node', ...kitAliases },
+    extraFlags: [
+      { name: 'input', type: 'json', help: 'Raw JSON body for POST /api/skills/kits/:id/record; semantic flags merge on top' },
+      { name: 'profile', type: 'string', repeated: true, help: 'profile ID(s) to record (repeatable)' },
+      { name: 'template', type: 'string', repeated: true, help: 'template ID(s) to record (repeatable)' },
+      { name: 'plugin', type: 'string', repeated: true, help: 'plugin ID(s) to record (repeatable)' },
+      ...SKILL_SCOPE_FLAGS,
+    ],
+    skipSchemaValidation: true,
+    validateInput: async (input, ctx) => {
+      const body = readInputBaseObject(ctx.flags)
+      Object.assign(body, resolveSkillScope(ctx.flags, ctx.env))
+      if (ctx.flags.get('remove') === true) body['remove'] = true
+      bindKitItems(body, ctx, false)
+      return { ...body, id: input['id'] }
+    },
+  },
+  'skills.save': {
+    extraFlags: [
+      { name: 'input', type: 'json', help: 'Skill bundle JSON ({ skillMd, references? }); semantic flags merge on top' },
+      { name: 'skill-md', type: 'string', required: false, help: 'full UTF-8 SKILL.md document text (mutually exclusive with --skill-md-file)' },
+      { name: 'skill-md-file', type: 'string', help: 'read SKILL.md text from local UTF-8 file (mutually exclusive with --skill-md)' },
+      { name: 'reference-file', type: 'string', repeated: true, help: 'load reference file as <relPath>=<localPath> (repeatable)' },
+    ],
+    mutuallyExclusive: [['skill-md', 'skill-md-file']],
+    skipSchemaValidation: true,
+    validateInput: async (input, ctx) => {
+      const body = readInputBaseObject(ctx.flags)
+      if (body['references'] !== undefined) body['references'] = validateReferencesMap(body['references'], '--input.references')
+      const inline = flagValue<string>(ctx.flags, 'skill-md')
+      const file = flagValue<string>(ctx.flags, 'skill-md-file')
+      if (inline !== undefined) body['skillMd'] = inline
+      else if (file !== undefined) body['skillMd'] = await readLocalTextFile(ctx, 'skill-md-file', file)
+      if (ctx.flags.has('references')) body['references'] = validateReferencesMap(ctx.flags.get('references'), '--references')
+      const refFiles = repeatedValues(ctx.flags, 'reference-file')
+      if (refFiles.length > 0) {
+        const merged: Record<string, string> = { ...((body['references'] as Record<string, string> | undefined) ?? {}) }
+        for (const spec of refFiles) {
+          const eq = spec.indexOf('=')
+          const relPath = eq > 0 ? spec.slice(0, eq).trim() : ''
+          const localPath = eq > 0 ? spec.slice(eq + 1).trim() : ''
+          if (!relPath || !localPath) {
+            throw new CliError(`--reference-file expects non-empty <relPath>=<localPath>, got "${spec}"`, 'invalid_flag_value')
+          }
+          merged[relPath] = await readLocalTextFile(ctx, 'reference-file', localPath)
+        }
+        body['references'] = merged
+      }
+      if (typeof body['skillMd'] !== 'string' || body['skillMd'].trim() === '') {
+        throw new CliError('missing required SKILL.md content: pass --skill-md, --skill-md-file, or --input', 'missing_required_flag')
+      }
+      return { ...body, id: input['id'] }
+    },
+  },
+  'skills.list': {
+    description: 'List available skills: Hub global catalog (GET /api/skills); --current or --node [--cwd] scope to a node and optional workspace',
+    flags: [{ name: 'q', type: 'string', help: 'filter skills by case-insensitive keywords' }, ...SKILL_SCOPE_FLAGS],
+    async run(ctx: CommandContext) {
+      assertNoExtraPositionals(ctx.positionals, 0)
+      const q = flagValue<string>(ctx.flags, 'q')
+      if (q !== undefined && q.trim() === '') throw new CliError('--q must be a non-empty string', 'invalid_flag_value')
+      const hub = await ctx.hub()
+      const scope = resolveSkillScope(ctx.flags, ctx.env)
+      if (!scope) {
+        const skills = await requestCoreRoute(hub, 'skills.list', { q })
+        return ctx.json ? printResult(ctx, skills) : printSkillCatalog(ctx, skills)
+      }
+      const result = assertResponseSchema<ScopedSkillCatalog>(
+        operation('skills.catalog').outputSchema,
+        await requestCoreRoute(hub, 'skills.catalog', { ...scope, q }),
+        'scoped skill catalog endpoint returned an invalid response',
+      )
+      if (ctx.json) return printResult(ctx, result)
+      printText(ctx.io, result.cwd !== undefined ? `scope: node=${result.nodeId} cwd=${result.cwd}` : `scope: node=${result.nodeId}`)
+      printSkillCatalog(ctx, result.skills)
+      const shadowed = [...new Set([...(result.shadowedHubSkillIds ?? []), ...result.shadowedNodeSkillIds])].sort()
+      if (shadowed.length > 0) printText(ctx.io, `skill entries shadowed by higher-priority sources: ${shadowed.join(', ')}`)
+      for (const diagnostic of result.diagnostics ?? []) {
+        if (!result.nodeUnavailable?.includes(diagnostic)) printText(ctx.io, `skill discovery: ${diagnostic}`)
+      }
+      if (result.nodeUnavailable !== undefined) printText(ctx.io, `node skill library unavailable: ${result.nodeUnavailable}`)
+    },
+  },
+} satisfies OperationCommands

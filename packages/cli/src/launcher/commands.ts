@@ -1,12 +1,11 @@
 /** Launcher commands: check / update / start / stop / restart + local Hub snapshot. */
 import { pickDefinedFields } from '@helmx/protocol'
 import {
-  assertDistTag, hubLogPath, hubPidPath, readCurrentRelease, readBlockedRelease, readLaunchConfig,
-  resolveEffectiveLaunchConfig, type LaunchConfig,
+  assertDistTag, hubLogPath, hubPidPath, readCurrentRelease, readBlockedRelease, type LaunchConfig,
 } from '@helmx/env-io'
 import { resolveRegistryUrlForEnv } from '@helmx/env-io/hub-payload'
 import { printSuccess } from '../output.js'
-import { resolvePayloadPackageName } from './layout.js'
+import { launchConfig, resolvePayloadPackageName } from './layout.js'
 import { readRunningHub, stopHubGraceful, type GracefulStopResult } from './process.js'
 import { checkHubUpgrade, performHubUpdate, type UpdateSource } from './update.js'
 import { launchHub, runHubForeground } from './run.js'
@@ -100,24 +99,15 @@ export async function cmdRestart(ctx: CommandContext, flags: CommandFlags): Prom
   return startDetached(ctx, flags, await stopHubGraceful(ctx.root, ctx.io))
 }
 
-export interface LocalHubSnapshot {
-  installRoot: string
-  current: { version: string; updatedAt: string } | null
-  running: { pid: number; version: string; port: number; alive: boolean; healthy: boolean; startedAt: string } | null
-  blocked: { version: string; reason: string; at: string } | null
-  launch: { port: number; host?: string; dataDir?: string }
-  pidFile: string
-  logFile: string
-}
+export type LocalHubSnapshot = Awaited<ReturnType<typeof readLocalHubSnapshot>>
 
-export async function readLocalHubSnapshot(ctx: CommandContext): Promise<LocalHubSnapshot> {
-  const [current, running, saved, blocked] = await Promise.all([
+export async function readLocalHubSnapshot(ctx: CommandContext) {
+  const [current, running, effective, blocked] = await Promise.all([
     readCurrentRelease(ctx.root),
     readRunningHub(ctx.root, ctx.io, ctx.fetchFn),
-    readLaunchConfig(ctx.root),
+    launchConfig(ctx.root, ctx.io.env),
     readBlockedRelease(ctx.root),
   ])
-  const effective = resolveEffectiveLaunchConfig({ env: ctx.io.env, saved })
   return {
     installRoot: ctx.root,
     current: current ? { version: current.version, updatedAt: current.updatedAt } : null,

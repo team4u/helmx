@@ -12,6 +12,7 @@ import { booleanPositionalHint, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
+import { CommandRegistry } from './commands/registry.js'
 import type { CommandSpec } from './commands/index.js'
 import { resolveConversationTarget } from './commands/shared.js'
 import { printValue } from './output.js'
@@ -40,25 +41,31 @@ function extractResponsePath(value: unknown, segments: readonly string[]): unkno
 const isValidCommandSegment = (seg: unknown): seg is string =>
   typeof seg === 'string' && seg.length > 0 && !seg.startsWith('-') && !seg.includes(' ') && !seg.includes('/') && !seg.includes(':')
 
+export function actionPath(manifest: ActionManifest) {
+  if (manifest.cli?.hidden === true || manifest.visibility === 'ui' || manifest.visibility === 'internal') return undefined
+  if (isCoreNamespace(manifest.pluginId)) return manifest.cli?.command?.length ? manifest.cli.command : undefined
+  return manifest.cli?.command ?? [stripBuiltinNamespace(manifest.pluginId), manifest.id]
+}
+
 export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
   if (!manifest || typeof manifest !== 'object' || typeof manifest.pluginId !== 'string' || !manifest.pluginId || typeof manifest.id !== 'string' || !manifest.id) {
     throw new CliError('action manifest must be an object with non-empty pluginId and id', 'invalid_manifest')
   }
-  if (manifest.visibility !== undefined && manifest.visibility !== 'public' && manifest.visibility !== 'ui' && manifest.visibility !== 'internal') {
-    throw new CliError(`action ${manifest.pluginId}.${manifest.id} has invalid visibility "${String(manifest.visibility)}"`, 'invalid_manifest')
+  const { pluginId, id: actionId, visibility } = manifest
+  const subject = `action ${pluginId}.${actionId}`
+  if (visibility !== undefined && visibility !== 'public' && visibility !== 'ui' && visibility !== 'internal') {
+    throw new CliError(`${subject} has invalid visibility "${String(visibility)}"`, 'invalid_manifest')
   }
-  if (isCoreNamespace(manifest.pluginId)) {
-    throw new CliError(`action ${manifest.pluginId}.${manifest.id} belongs to reserved core:* namespace and is served by static core CLI commands`, 'core_action')
+  if (isCoreNamespace(pluginId)) {
+    throw new CliError(`${subject} belongs to reserved core:* namespace and is served by static core CLI commands`, 'core_action')
   }
-  if (manifest.cli?.hidden === true || manifest.visibility === 'ui' || manifest.visibility === 'internal') {
-    throw new CliError('hidden', 'hidden_action')
-  }
-  const segments = manifest.cli?.command ?? [stripBuiltinNamespace(manifest.pluginId), manifest.id]
-  if (segments.length === 0) throw new CliError(`action ${manifest.pluginId}.${manifest.id} has an empty cli.command path`, 'invalid_command_path')
+  const segments = actionPath(manifest)
+  if (!segments) throw new CliError('hidden', 'hidden_action')
+  if (segments.length === 0) throw new CliError(`${subject} has an empty cli.command path`, 'invalid_command_path')
   for (const seg of segments) {
     if (!isValidCommandSegment(seg)) {
       throw new CliError(
-        `action ${manifest.pluginId}.${manifest.id} has invalid cli.command segment "${String(seg)}" (must be non-empty, without spaces/slashes/colons, and not start with '-')`,
+        `${subject} has invalid cli.command segment "${String(seg)}" (must be non-empty, without spaces/slashes/colons, and not start with '-')`,
         'invalid_command_path',
       )
     }
@@ -67,7 +74,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
     manifest.cli,
     manifest.inputSchema,
     {
-      subject: `action ${manifest.pluginId}.${manifest.id}`,
+      subject,
       fail: (message) => { throw new CliError(message, 'invalid_action_manifest') },
       requireSchemaObjectType: false,
       requirePropertiesForPositional: false,
@@ -87,7 +94,6 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
   const inputHelp = skipped.length > 0
     ? `full input JSON; properties ${skipped.map((s) => `"${s}"`).join(', ')} have no standalone flags (name collision) and must be passed via --input`
     : 'full input JSON (mutually exclusive with property flags and positionals)'
-  const { pluginId, id: actionId } = manifest
   return {
     path: segments,
     description: `${manifest.cli?.description ?? manifest.description} (plugin action ${pluginId}.${actionId})`,
@@ -100,24 +106,16 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
     positional: formatPositionalSynopsis(positionals),
     async run(ctx) {
       let input: unknown
-      if (ctx.flags.has('input')) {
-        if (ctx.positionals.length > 0) {
-          throw new CliError(
-            `unexpected positional argument(s): ${ctx.positionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(ctx.positionals)}`,
-            'unexpected_positional',
-          )
-        }
-        for (const flag of inputFlags) {
-          if (ctx.flags.has(flag.name)) throw new CliError(`--input and property flag --${flag.name} are mutually exclusive`, 'conflicting_flags')
-        }
+      const raw = ctx.flags.has('input')
+      if (ctx.positionals.length && (raw || !positionals.length)) {
+        const reason = raw ? 'this command takes no positionals when using --input' : 'this action accepts no positionals; use --flag or --input'
+        throw new CliError(`unexpected positional argument(s): ${ctx.positionals.join(' ')} (${reason})${booleanPositionalHint(ctx.positionals)}`, 'unexpected_positional')
+      }
+      if (raw) {
+        const conflict = inputFlags.find(flag => ctx.flags.has(flag.name))
+        if (conflict) throw new CliError(`--input and property flag --${conflict.name} are mutually exclusive`, 'conflicting_flags')
         input = ctx.flags.get('input')
       } else {
-        if (positionals.length === 0 && ctx.positionals.length > 0) {
-          throw new CliError(
-            `unexpected positional argument(s): ${ctx.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(ctx.positionals)}`,
-            'unexpected_positional',
-          )
-        }
         const obj: Record<string, unknown> = Object.create(null)
         await bindings.apply(ctx, obj, DYNAMIC_META_FLAGS)
         await applyPositionals(ctx, obj, properties, positionals, { action: `${pluginId}.${actionId}` })
@@ -142,10 +140,7 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
       }
       const resultOnly = resultExtract !== undefined && ctx.flags.get('result-only') === true
       if (resultOnly && resultExtract.requiresFlag !== undefined) {
-        const reqVal = input && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, resultExtract.requiresFlag)
-          ? (input as Record<string, unknown>)[resultExtract.requiresFlag]
-          : undefined
-        if (reqVal !== true) throw new CliError(`--result-only requires --${kebabCase(resultExtract.requiresFlag)}`, 'missing_required_flag')
+        if (extractResponsePath(input, [resultExtract.requiresFlag]) !== true) throw new CliError(`--result-only requires --${kebabCase(resultExtract.requiresFlag)}`, 'missing_required_flag')
       }
       const body: Record<string, unknown> = { input }
       if (ctx.flags.get('current') === true) body.conversationId = resolveConversationTarget(ctx.flags, undefined, ctx.env)
@@ -214,28 +209,15 @@ export function warnSkippedActions(io: Pick<Io, 'err'>, json: boolean, skipped: 
 export const findSkippedInvocation = (skipped: readonly SkippedAction[], tokens: readonly string[]): SkippedAction | undefined =>
   skipped.find((e) => e.path !== undefined && e.path.length > 0 && e.path.length <= tokens.length && e.path.every((seg, i) => tokens[i] === seg))
 
-export function assertNoConflict(existingPaths: readonly (readonly string[])[], candidate: readonly string[]): void {
-  const joined = candidate.join(' ')
-  for (const existing of existingPaths) {
-    const other = existing.join(' ')
-    if (other === joined) throw new CliError(`plugin action command "helmx ${joined}" conflicts with existing command`, 'command_conflict')
-    const minLen = Math.min(existing.length, candidate.length)
-    if (minLen > 0 && existing.slice(0, minLen).join(' ') === candidate.slice(0, minLen).join(' ')) {
-      throw new CliError(`plugin action command "helmx ${joined}" has a path prefix conflict with existing command "helmx ${other}"`, 'command_conflict')
-    }
-  }
-}
-
 export interface DynamicRegistry {
-  commands: CommandSpec[]
+  table: CommandRegistry
   skipped: SkippedAction[]
 }
 
-export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (readonly string[])[]): Promise<DynamicRegistry> {
+export async function loadDynamicCommands(hub: HubClient, core: CommandRegistry): Promise<DynamicRegistry> {
   const manifests = await hub.get<ActionManifest[]>('/api/actions')
   if (!Array.isArray(manifests)) throw new CliError('GET /api/actions response must be an array', 'invalid_response')
-  const taken: (readonly string[])[] = [...corePaths]
-  const commands: CommandSpec[] = []
+  const registry = new CommandRegistry()
   const skipped: SkippedAction[] = []
   for (const manifest of manifests) {
     let dyn: CommandSpec
@@ -249,9 +231,7 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
       }
       throw err
     }
-    assertNoConflict(taken, dyn.path)
-    taken.push(dyn.path)
-    commands.push(dyn)
+    registry.add(dyn, core)
   }
-  return { commands, skipped }
+  return { table: registry, skipped }
 }

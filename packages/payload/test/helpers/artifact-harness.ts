@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import net from 'node:net';
@@ -31,7 +31,23 @@ export interface PayloadManifest {
   nodeEngines: string; entries: Record<string, string>; entryChecksums: Record<string, string>;
 }
 
-export const readJson = <T = Record<string, any>>(file: string): T => JSON.parse(readFileSync(file, 'utf-8')) as T;
+interface PackageMetadata {
+  name: string;
+  version: string;
+  type: string;
+  private?: boolean;
+  license: string;
+  repository: { url: string; directory: string };
+  publishConfig: { access: string };
+  engines: { node: string };
+  files: string[];
+  bin: Record<string, string>;
+  dependencies: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  overrides?: Record<string, string>;
+}
+
+export const readJson = <T = PackageMetadata>(file: string): T => JSON.parse(readFileSync(file, 'utf-8')) as T;
 export const sha256 = (input: string | Buffer) => createHash('sha256').update(Buffer.isBuffer(input) ? input : readFileSync(input)).digest('hex');
 export const isExcludedRuntimeDistFile = (rel: string): boolean => /\.(?:js\.map|d\.ts|d\.ts\.map|gz)$/.test(rel);
 
@@ -48,19 +64,31 @@ export function envWithoutNodePath(extra: Record<string, string | undefined> = {
   return env;
 }
 
-export function runCommand(cmd: string, args: string[], cwd: string, timeout: number, extraEnv: Record<string, string> = {}) {
+// Long npm installs and updates must leave the Vitest worker free to service its RPC channel.
+export function capture(cmd: string, args: string[], cwd: string, timeout: number, env: NodeJS.ProcessEnv) {
+  return new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = execFile(cmd, args, { cwd, timeout, env, encoding: 'utf8' }, (error, stdout, stderr) => {
+      const status = error ? error.code : 0;
+      if (error?.killed || typeof status !== 'number') return reject(error);
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin?.end();
+  });
+}
+
+export async function runCommand(cmd: string, args: string[], cwd: string, timeout: number, env?: NodeJS.ProcessEnv, expected = 0) {
   const { HELMX_CLEAN_DIST: _ambientCleanDist, ...baseEnv } = process.env;
-  const res = spawnSync(cmd, args, { cwd, timeout, encoding: 'utf8', env: { ...baseEnv, ...extraEnv } });
-  assert.equal(res.status, 0, `command failed: ${cmd} ${args.join(' ')} (cwd=${cwd})\nstdout: ${res.stdout ?? ''}\nstderr: ${res.stderr ?? ''}`);
-  return res;
+  const result = await capture(cmd, args, cwd, timeout, env ?? baseEnv);
+  assert.equal(result.status, expected, `command failed: ${cmd} ${args.join(' ')} (cwd=${cwd})\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  return result;
 }
 
 export const spawnNode = (args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv; timeout?: number }) =>
-  spawnSync(process.execPath, args, { encoding: 'utf8', timeout: opts.timeout ?? 50_000, cwd: opts.cwd, env: opts.env });
+  capture(process.execPath, args, opts.cwd, opts.timeout ?? 50_000, opts.env ?? process.env);
 
-export function extractTar(tgz: string, dest: string, cwd: string, timeout = 30_000): void {
+export async function extractTar(tgz: string, dest: string, cwd: string, timeout = 30_000) {
   mkdirSync(dest, { recursive: true });
-  runCommand('tar', ['-xzf', tgz, '-C', dest, '--strip-components=1'], cwd, timeout);
+  await runCommand('tar', ['-xzf', tgz, '-C', dest, '--strip-components=1'], cwd, timeout);
 }
 
 export const tgzCache = new Map<string, { members: string[]; files: Map<string, Buffer> }>();
@@ -99,21 +127,21 @@ export function manifestEntryBytes(rel: string): Buffer {
   return tarMemberBytes(path.join(stagingDir, `${pkg}.tgz`), `package/${parts.join('/')}`);
 }
 
-export function packArtifact(srcDir: string, outsideRoot: string): string {
+export async function packArtifact(srcDir: string, outsideRoot: string) {
   const packDir = path.join(outsideRoot, 'pack');
   mkdirSync(packDir, { recursive: true });
-  const packInfo = JSON.parse(runCommand('npm', ['pack', '--json', '--pack-destination', packDir], srcDir, 120_000).stdout) as Array<{ filename: string }>;
+  const packInfo = JSON.parse((await runCommand('npm', ['pack', '--json', '--pack-destination', packDir], srcDir, 120_000)).stdout) as Array<{ filename: string }>;
   assert.equal(packInfo.length, 1, `expected a single tarball: ${JSON.stringify(packInfo)}`);
   const tgz = path.join(packDir, packInfo[0]!.filename);
   assert.ok(existsSync(tgz));
   return tgz;
 }
 
-export function assertTarballLayout(
+export async function assertTarballLayout(
   tgz: string, cwd: string, requiredMembers: string[],
   opts: { forbidNodeModules?: boolean; checkNoDotDot?: boolean; minMembers?: number } = {},
-): string[] {
-  const members = runCommand('tar', ['-tzf', tgz], cwd, 30_000).stdout.split('\n').filter(Boolean);
+) {
+  const members = (await runCommand('tar', ['-tzf', tgz], cwd, 30_000)).stdout.split('\n').filter(Boolean);
   if (opts.minMembers !== undefined) assert.ok(members.length > opts.minMembers, `too few tarball members: ${members.length}`);
   for (const m of members) {
     assert.ok(m.startsWith('package/'), `tarball member escapes package/ prefix: ${m}`);
@@ -124,9 +152,9 @@ export function assertTarballLayout(
   return members;
 }
 
-export function installGlobalTarball(tgz: string, outsideRoot: string, bundle: Bundle) {
+export async function installGlobalTarball(tgz: string, outsideRoot: string, bundle: Bundle) {
   const prefix = path.join(outsideRoot, 'global-prefix');
-  runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, bundle.timeout);
+  await runCommand('npm', ['install', '-g', tgz, '--prefix', prefix, '--no-audit', '--no-fund'], outsideRoot, bundle.timeout);
   const binPath = path.join(prefix, 'bin', bundle.bin);
   assert.ok(existsSync(binPath), `npm install -g must create ${bundle.bin} bin link under ${prefix}/bin`);
   return { binPath, installed: path.join(prefix, 'lib', 'node_modules', ...bundle.name.split('/')) };
@@ -139,16 +167,16 @@ export function assertSingleFileArtifactPkg(artifact: Bundle) {
   const bundle = readFileSync(path.join(dir, entryRel), 'utf-8');
   assert.ok(bundle.startsWith('#!/usr/bin/env node') && !/workspace:/.test(bundle), 'bundle must keep shebang and avoid workspace: specifiers');
   for (const match of bundle.matchAll(/import\(\s*['"](@helmx\/[^'"]+)['"]/g)) assert.fail(`dynamic workspace import: ${match[1]}`);
-  assert.deepEqual((pkg.files as string[]).slice().sort(), bundleFiles(artifact));
-  for (const file of pkg.files as string[]) assert.ok(existsSync(path.join(dir, file)), `files whitelist entry missing: ${file}`);
+  assert.deepEqual(pkg.files.slice().sort(), bundleFiles(artifact));
+  for (const file of pkg.files) assert.ok(existsSync(path.join(dir, file)), `files whitelist entry missing: ${file}`);
   return pkg;
 }
 
-export function verifyGlobalTarballInstall(outsideRoot: string, bundle: Bundle) {
-  const tgz = packArtifact(bundle.dir, outsideRoot);
+export async function verifyGlobalTarballInstall(outsideRoot: string, bundle: Bundle) {
+  const tgz = await packArtifact(bundle.dir, outsideRoot);
   const files = ['package.json', ...bundleFiles(bundle)].map(file => `package/${file}`);
-  assertTarballLayout(tgz, outsideRoot, files, { forbidNodeModules: true });
-  const { binPath, installed } = installGlobalTarball(tgz, outsideRoot, bundle);
+  await assertTarballLayout(tgz, outsideRoot, files, { forbidNodeModules: true });
+  const { binPath, installed } = await installGlobalTarball(tgz, outsideRoot, bundle);
   assert.ok(existsSync(path.join(installed, bundle.entry)));
   const modules = path.join(installed, 'node_modules');
   const env = envWithoutNodePath({ HELMX_DATA_DIR: path.join(outsideRoot, 'data') });
@@ -161,8 +189,7 @@ export function verifyGlobalTarballInstall(outsideRoot: string, bundle: Bundle) 
       assert.equal(readJson(path.join(modules, name, 'package.json')).version, spec);
     }
   }
-  const res = spawnSync(binPath, ['--help'], { cwd: outsideRoot, encoding: 'utf8', timeout: 50_000, env });
-  assert.equal(res.status, 0, res.stderr);
+  const res = await runCommand(binPath, ['--help'], outsideRoot, 50_000, env);
   assert.match(res.stdout, bundle.usage);
 }
 

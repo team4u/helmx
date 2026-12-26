@@ -3,17 +3,10 @@
  * record in `@helmx/env-io` ({version, updatedAt, entries}) is the single source of truth; the Hub launcher's only
  * contract on top is the `entryPath` entry (absolute path to the committed payload `start.mjs`).
  */
-import { readCurrentRelease, requireReleaseEntry, type CurrentReleaseRecord } from '@helmx/env-io';
+import { readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { UsageError } from './io.js';
 
-export interface HubCurrentRelease {
-  version: string;
-  entryPath: string;
-  /** Verbatim engine record (used for verbatim rollback restore). */
-  record: CurrentReleaseRecord;
-}
-
-export async function readCurrentEntry(root: string): Promise<HubCurrentRelease> {
+export async function readCurrentEntry(root: string) {
   const record = await readCurrentRelease(root);
   if (record === null) {
     throw new UsageError(

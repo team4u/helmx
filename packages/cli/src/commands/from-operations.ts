@@ -8,8 +8,6 @@ import {
   CORE_OPERATIONS,
   formatValidationIssues,
   pickDefinedFields,
-  type CoreCliCommandPath,
-  type CoreHttpRequestTarget,
   type CoreHttpRouteKey,
   type CoreRpcInput,
   type CoreRpcOutput,
@@ -57,12 +55,11 @@ interface CommandOptions<Result> {
   readonly formatResult?: (ctx: CommandContext, result: Result, input: Input) => Promise<void | number> | void | number
 }
 
-type CustomCommand = Pick<CommandSpec, 'run'> & Partial<Omit<CommandSpec, 'path' | 'run'>>
-export type CommandsFromOperationsOptions<TOps extends readonly CoreOperationSpec[]> =
-  { [K in CoreOperationKey<TOps>]?: CommandOptions<K extends CoreHttpRouteKey ? CoreRpcOutput<K> : unknown> } & {
-    readonly customHandlers?: Partial<Record<CoreCliCommandPath, CustomCommand>>
-    readonly extraCommands?: readonly CommandSpec[]
-  }
+type CustomCommand = Omit<CommandSpec, 'path'>
+type Overrides<TOps extends readonly CoreOperationSpec[]> = {
+  [K in CoreOperationKey<TOps>]?: CustomCommand | CommandOptions<K extends CoreHttpRouteKey ? CoreRpcOutput<K> : unknown>
+}
+export type OperationCommands = Overrides<typeof CORE_OPERATIONS>
 
 function operationFlags(spec: CoreOperationSpec, options: Pick<CommandOptions<unknown>, 'flagAliases' | 'omitFlags'> = {}) {
   return compileInputFlags(spec.inputSchema, spec.cli.jsonFileFields, {
@@ -84,27 +81,21 @@ export function schemaFlag(spec: CoreOperationSpec, name: string, overrides: Pic
   return { ...base, ...pickDefinedFields(overrides, 'help', 'required') }
 }
 
-const missingCliPathParam = (field: string): never => {
-  throw new CliError(`missing required path parameter ${field}`, 'missing_id')
-}
+type RequestOptions = { readonly timeoutMs?: number; readonly auth?: false | 'optional' }
 
-function shouldWait(spec: CoreOperationSpec, input: Readonly<Record<string, unknown>>): boolean {
-  return spec.cli.waitForReply === true && input.wait === true
-}
-
-function requestTarget(spec: CoreOperationSpec, input: Readonly<Record<string, unknown>>): CoreHttpRequestTarget {
-  return buildCoreHttpRequestTarget(
+function requestTarget(spec: CoreOperationSpec, input: Input) {
+  const wait = spec.cli.waitForReply && input.wait === true
+  const { method, path, body } = buildCoreHttpRequestTarget(
     { ...spec.http, ...spec.cli.http },
-    spec.cli.waitForReply ? { ...input, wait: shouldWait(spec, input) ? 1 : undefined } : input,
-    missingCliPathParam,
+    spec.cli.waitForReply ? { ...input, wait: wait ? 1 : undefined } : input,
+    field => { throw new CliError(`missing required path parameter ${field}`, 'missing_id') },
   )
+  return { method, path, body, timeoutMs: wait ? 0 : spec.cli.timeoutMs }
 }
 
 export function operation<K extends CoreHttpRouteKey>(key: K) {
   return CORE_OPERATIONS.find((op): op is Extract<typeof op, { key: K }> => op.key === key)!
 }
-
-type RequestOptions = { readonly timeoutMs?: number; readonly auth?: false | 'optional' }
 
 export function requestCoreRoute<K extends CoreHttpRouteKey>(
   hub: HubClient,
@@ -117,28 +108,26 @@ export function requestCoreRoute<K extends CoreHttpRouteKey>(
   return hub.request<CoreRpcOutput<K>>(method, path, { body, ...opts })
 }
 
-function resolveFinalFlags(
-  spec: CoreOperationSpec,
-  schemaFlags: readonly FlagSpec[],
-  extraFlags: readonly FlagSpec[],
-  helpOverrides: Readonly<Record<string, string>> | undefined,
-  order: readonly string[] | undefined,
-): { flags: FlagSpec[]; overriddenNames: Set<string> } {
-  const flags = new Map(schemaFlags.map(flag => [flag.name, flag]))
+function buildStandardCommand<Result>(spec: CoreOperationSpec, options: CommandOptions<Result> = {}): CommandSpec {
+  const positionals = spec.cli.positional ?? []
+  const current = positionals.length === 1 && positionals[0]?.field === 'conversationId' && !positionals[0].required
+  const bindings = operationFlags(spec, options)
+  const flags = new Map(bindings.flags.map(flag => [flag.name, flag]))
   const overriddenNames = new Set<string>()
-  for (const flag of extraFlags) {
+  const extra = [...(current ? [CURRENT_CONVERSATION_FLAG] : []), ...bindings.fileFlags, ...(options.extraFlags ?? [])]
+  for (const flag of extra) {
     if (flags.has(flag.name)) overriddenNames.add(flag.name)
     flags.set(flag.name, flag)
   }
   const available = () => [...flags.keys()].join(', ') || '(none)'
-  for (const [name, help] of Object.entries(helpOverrides ?? {})) {
+  for (const [name, help] of Object.entries(options.flagHelp ?? {})) {
     const flag = flags.get(name)
     if (!flag) throw new CliError(`flagHelp["${spec.key}"].${name} does not match any generated flag (available: ${available()})`, 'command_table_conflict')
     const { help: _previous, ...rest } = flag
     if (help !== undefined) flags.set(name, help === '' ? rest : { ...rest, help })
   }
   const ordered = new Map<string, FlagSpec>()
-  for (const name of order ?? []) {
+  for (const name of options.flagOrder ?? []) {
     const flag = flags.get(name)
     if (!flag || ordered.has(name)) {
       throw new CliError(`flagOrder["${spec.key}"] contains unknown or duplicate flag "${name}" (available: ${available()})`, 'command_table_conflict')
@@ -146,21 +135,6 @@ function resolveFinalFlags(
     ordered.set(name, flag)
   }
   for (const [name, flag] of flags) ordered.set(name, flag)
-  return { flags: [...ordered.values()], overriddenNames }
-}
-
-function buildStandardCommand<Result>(
-  spec: CoreOperationSpec,
-  options: CommandOptions<Result> = {},
-): CommandSpec {
-  const positionals = spec.cli.positional ?? []
-  const isCurrentTarget = positionals.length === 1 && positionals[0]?.field === 'conversationId' && !positionals[0].required
-  const bindings = operationFlags(spec, options)
-  const { flags: finalFlags, overriddenNames } = resolveFinalFlags(
-    spec, bindings.flags,
-    [...(isCurrentTarget ? [CURRENT_CONVERSATION_FLAG] : []), ...bindings.fileFlags, ...(options.extraFlags ?? [])],
-    options.flagHelp, options.flagOrder,
-  )
   const positionalSynopsis = options.positional ?? formatPositionalSynopsis(spec.cli.positional)
   const exclusivePairs = options.mutuallyExclusive
   const schemaValidator = options.skipSchemaValidation ? undefined : compileValidator(spec.inputSchema)
@@ -168,15 +142,15 @@ function buildStandardCommand<Result>(
   return {
     path: [...spec.cli.command],
     description: options.description ?? `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
-    ...(finalFlags.length > 0 ? { flags: finalFlags } : {}),
+    ...(ordered.size ? { flags: [...ordered.values()] } : {}),
     ...(positionalSynopsis !== undefined ? { positional: positionalSynopsis } : {}),
     async run(ctx: CommandContext) {
       if (exclusivePairs) assertMutuallyExclusive(ctx.flags, exclusivePairs)
       const input: Record<string, unknown> = {}
       await bindings.apply(ctx, input, overriddenNames)
       if (options.parsePositionals) options.parsePositionals(input, ctx)
-      else await applyPositionals(ctx, input, bindings.properties, positionals, { current: isCurrentTarget, coerce: options.coercePositionals })
-      if (isCurrentTarget && input['conversationId'] === undefined) {
+      else await applyPositionals(ctx, input, bindings.properties, positionals, { current, coerce: options.coercePositionals })
+      if (current && input['conversationId'] === undefined) {
         input['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
       }
 
@@ -184,17 +158,12 @@ function buildStandardCommand<Result>(
       if (schemaValidator !== undefined && !schemaValidator.check(validatedInput)) {
         throw new CliError(formatValidationIssues(schemaValidator.errors(validatedInput)), 'invalid_flag_value')
       }
-      const { method, path, body } = requestTarget(spec, validatedInput)
+      const { method, path, body, timeoutMs } = requestTarget(spec, validatedInput)
       let result: Result
       try {
-        result = await (await ctx.hub()).request<Result>(method, path, {
-          body,
-          timeoutMs: shouldWait(spec, validatedInput) ? 0 : spec.cli.timeoutMs,
-          auth: options.auth,
-        })
+        result = await (await ctx.hub()).request<Result>(method, path, { body, timeoutMs, auth: options.auth })
       } catch (err) {
-        const onError = options.onError
-        throw onError ? onError(err, validatedInput, ctx) : err
+        throw options.onError ? options.onError(err, validatedInput, ctx) : err
       }
 
       const respCheck = options.validateResponse
@@ -210,33 +179,23 @@ function buildStandardCommand<Result>(
 
 export function commandsFromOperations<const TOps extends readonly CoreOperationSpec[]>(
   operations: TOps,
-  options: CommandsFromOperationsOptions<TOps> = {},
+  options: Overrides<TOps> = {},
 ): CommandSpec[] {
-  const commands: CommandSpec[] = []
-  const seenShared = new Set<string>()
+  const commands = new Map<string, CommandSpec>()
+  const shared = new Set<string>()
   for (const spec of operations) {
-    const cmdPath = spec.cli.command.join(' ')
-    const custom = options.customHandlers?.[cmdPath as CoreCliCommandPath]
-    const shared = spec.cli.sharedCommand === true
-    if (shared) {
-      if (seenShared.has(cmdPath)) continue
-      seenShared.add(cmdPath)
-      if (!custom) throw new CliError(`shared core CLI command "helmx ${cmdPath}" requires an entry in customHandlers`, 'command_table_conflict')
+    const path = spec.cli.command
+    const key = path.join(' ')
+    const override = options[spec.key as CoreOperationKey<TOps>]
+    if (spec.cli.sharedCommand) {
+      shared.add(key)
+      if (!override) continue
     }
-    if (!custom) {
-      commands.push(buildStandardCommand(spec, options[spec.key as CoreOperationKey<TOps>]))
-      continue
-    }
-    const flags = custom.flags ?? (shared ? undefined : schemaFlagsForOperation(spec))
-    const positional = custom.positional ?? (shared ? undefined : formatPositionalSynopsis(spec.cli.positional))
-    commands.push({
-      path: [...spec.cli.command],
-      description: custom.description ?? spec.cli.description ?? spec.description,
-      ...(flags !== undefined && (shared || flags.length > 0) ? { flags } : {}),
-      ...(positional !== undefined ? { positional } : {}),
-      run: custom.run,
-    })
+    if (commands.has(key)) throw new CliError(`duplicate command handler for "helmx ${key}"`, 'command_table_conflict')
+    commands.set(key, override && 'run' in override ? { path, ...override } : buildStandardCommand(spec, override))
   }
-  if (options.extraCommands) commands.push(...options.extraCommands)
-  return commands
+  for (const key of shared) {
+    if (!commands.has(key)) throw new CliError(`shared core CLI command "helmx ${key}" requires a handler`, 'command_table_conflict')
+  }
+  return [...commands.values()]
 }

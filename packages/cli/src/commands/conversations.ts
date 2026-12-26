@@ -1,6 +1,5 @@
 /** Conversation commands: CRUD, turn/context lifecycle, file download, and SSE watchers. */
 import {
-  CONVERSATION_CORE_OPERATIONS,
   isConversationFileWatchFrame,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
@@ -14,11 +13,11 @@ import { runWithSignalAbort } from '../stream.js'
 import { CliError, describeError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming, projectConversationForHuman } from '../timing.js'
-import { conversationsWatchCommand, eventsWatchCommand } from './conversations-watch.js'
-import { commandsFromOperations, operation, requestCoreRoute, schemaFlagsForOperation, type CommandsFromOperationsOptions } from './from-operations.js'
+import { type OperationCommands, operation, requestCoreRoute, schemaFlagsForOperation } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
+  isPositiveInt,
   assertNotSelfTarget,
   coerceTags,
   coerceMetaFlag,
@@ -35,16 +34,6 @@ import {
 } from './shared.js'
 
 const SEND_PROPERTIES = REQUEST_SCHEMAS.conversationInput.properties
-
-const TURN_OP_KEYS = new Set<string>([
-  'conversations.send', 'conversations.rewrite', 'conversations.continue', 'conversations.withdraw', 'conversations.promote',
-  'conversations.abort', 'conversations.reset', 'conversations.compact', 'conversations.fork',
-])
-const CONVERSATION_OPS = CONVERSATION_CORE_OPERATIONS.filter(
-  (op) => op.key !== 'conversations.search' && op.key !== 'conversations.artifacts_list',
-)
-const TURN_OPS = CONVERSATION_OPS.filter((op) => TURN_OP_KEYS.has(op.key))
-const CRUD_OPS = CONVERSATION_OPS.filter((op) => !TURN_OP_KEYS.has(op.key))
 
 const failCli = (message: string, code: string): never => { throw new CliError(message, code) }
 
@@ -68,7 +57,7 @@ function parseOptionalConvAndRequiredArg(
 
 function validateSubmissionId(input: Record<string, unknown>): Record<string, unknown> {
   const id = input['submissionId']
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+  if (!isPositiveInt(id)) {
     throw new CliError('--submission-id must be a positive integer', 'invalid_flag_value')
   }
   return input
@@ -142,28 +131,31 @@ const nullableModelFlags = [
   { name: 'thinking', type: 'string', help: 'Thinking level or null to inherit the default' },
 ] as const
 
-function readNullableModelFlags(ctx: CommandContext): Record<string, string | null> {
-  const model = flagValue<string>(ctx.flags, 'model')
-  const thinkingLevel = flagValue<string>(ctx.flags, 'thinking')
-  return {
-    ...(model !== undefined ? { model: model === 'null' ? null : model } : {}),
-    ...(thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel === 'null' ? null : thinkingLevel } : {}),
+function bindModel(input: Record<string, unknown>, { flags }: CommandContext) {
+  for (const [flag, field] of [['model', 'model'], ['thinking', 'thinkingLevel']] as const) {
+    if (flags.has(flag)) input[field] = flags.get(flag) === 'null' ? null : flags.get(flag)
   }
+  return input
+}
+
+function bindTags(input: Record<string, unknown>, { flags }: CommandContext) {
+  if (flags.has('tags')) input.tags = coerceTags(flags.get('tags'))
+  return input
 }
 
 const formatConversationList = formatTableHuman<ConversationSummary>(() => {
   const nowMs = Date.now()
   return [
-    { label: 'id', value: (c) => String(c.id) },
-    { label: 'status', value: (c) => c.status ?? '' },
-    { label: 'timing', value: (c) => formatConversationTiming(c, nowMs) },
-    { label: 'profile', value: (c) => c.profileId ?? '' },
-    { label: 'node', value: (c) => c.nodeId ?? 'local' },
-    { label: 'title', value: (c) => c.title ?? '' },
+    ['id', (c) => String(c.id)],
+    ['status', c => c.status ?? ''],
+    ['timing', (c) => formatConversationTiming(c, nowMs)],
+    ['profile', (c) => c.profileId ?? ''],
+    ['node', (c) => c.nodeId ?? 'local'],
+    ['title', c => c.title ?? ''],
   ]
 })
 
-const CONVERSATIONS_CONFIG = {
+export const conversations = {
   'conversations.entry': {
     description: 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
     extraFlags: [CURRENT_CONVERSATION_FLAG],
@@ -188,7 +180,7 @@ const CONVERSATIONS_CONFIG = {
   'conversations.update': {
     extraFlags: [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
     validateInput: (input, ctx) => {
-      const next = { ...input, ...readNullableModelFlags(ctx), ...(ctx.flags.has('tags') ? { tags: coerceTags(ctx.flags.get('tags')) } : {}) }
+      const next = bindTags(bindModel(input, ctx), ctx)
       if (!Object.keys(next).some((k) => k !== 'conversationId')) {
         throw new CliError('no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)', 'missing_update_fields')
       }
@@ -200,7 +192,7 @@ const CONVERSATIONS_CONFIG = {
     extraFlags: [nullableModelFlags[0]],
     validateInput: (input, ctx) => ({
       ...input,
-      ...validateConversationRuntimeModelInput({ ...input, ...readNullableModelFlags(ctx) }, failCli),
+      ...validateConversationRuntimeModelInput(bindModel(input, ctx), failCli),
     }),
     formatHuman: printConversationRecord,
   },
@@ -214,7 +206,7 @@ const CONVERSATIONS_CONFIG = {
     },
     validateInput: (input) => {
       const entryId = input['entryId']
-      if (entryId !== undefined && (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId <= 0)) {
+      if (entryId !== undefined && !isPositiveInt(entryId)) {
         throw new CliError('--entry-id must be a positive integer', 'invalid_flag_value')
       }
       return input
@@ -249,8 +241,7 @@ const CONVERSATIONS_CONFIG = {
   },
   'conversations.create': {
     extraFlags: [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
-    validateInput: (input, ctx) =>
-      ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
+    validateInput: bindTags,
     formatHuman: printConversationRecord,
   },
   'conversations.send': {
@@ -273,12 +264,11 @@ const CONVERSATIONS_CONFIG = {
     },
     skipSchemaValidation: true,
     validateInput: (input, ctx) => {
-      const next: Record<string, unknown> = { ...input }
       const model = flagValue<string>(ctx.flags, 'model')
       if (model !== undefined) {
         const trimmed = model.trim()
         if (!REQUEST_SCHEMA_PATTERNS.modelRef.test(trimmed)) throw new CliError(`--model expects provider/model or tier/<id>, got "${model}"`, 'invalid_flag_value')
-        next['model'] = trimmed
+        input['model'] = trimmed
       }
       for (const [field, flag] of [
         ['thinkingLevel', 'thinking'], ['whenBusy', 'when-busy'], ['whenPendingAsk', 'when-pending-ask'],
@@ -287,25 +277,21 @@ const CONVERSATIONS_CONFIG = {
       }
       if (input.modelScope !== undefined) {
         validateEnum(input.modelScope, SEND_PROPERTIES.modelScope.enum, 'model-scope')
-        if (next['model'] === undefined && next['thinkingLevel'] === undefined) {
+        if (input['model'] === undefined && input['thinkingLevel'] === undefined) {
           throw new CliError('--model-scope requires --model or --thinking', 'invalid_flag_value')
         }
       }
-      if (ctx.flags.has('meta')) next['meta'] = coerceMetaFlag(ctx.flags.get('meta'), 'meta')
+      if (ctx.flags.has('meta')) input['meta'] = coerceMetaFlag(ctx.flags.get('meta'), 'meta')
       const attachRaw = flagValue<string>(ctx.flags, 'attach')
       if (attachRaw !== undefined) {
         const ids = parseStringListFlag(attachRaw, 'attach', { allowJson: false })
-        if (ids.length > 0) next['attachments'] = ids
+        if (ids.length > 0) input['attachments'] = ids
       }
-      if (input['references'] !== undefined) {
-        if (!Array.isArray(input['references'])) {
-          throw new CliError(ctx.flags.has('references-file') ? '--references-file must contain a JSON array' : '--references must be a JSON array', 'invalid_flag_value')
-        }
-        next['references'] = input['references']
+      if (input.references !== undefined && !Array.isArray(input.references)) {
+        throw new CliError(ctx.flags.has('references-file') ? '--references-file must contain a JSON array' : '--references must be a JSON array', 'invalid_flag_value')
       }
-      const hasContext = (Array.isArray(next['references']) && next['references'].length > 0) || (Array.isArray(next['attachments']) && next['attachments'].length > 0)
-      next['text'] = input['text'] ?? (hasContext ? '' : requirePositional(ctx.positionals, ctx.flags.get('current') === true ? 0 : 1, 'text', 'missing_text'))
-      return next
+      const hasContext = (Array.isArray(input['references']) && input['references'].length > 0) || (Array.isArray(input['attachments']) && input['attachments'].length > 0)
+      input['text'] = input['text'] ?? (hasContext ? '' : requirePositional(ctx.positionals, ctx.flags.get('current') === true ? 0 : 1, 'text', 'missing_text'))
     },
     formatHuman: printTurnWaitOrSubmissionResult,
   },
@@ -319,49 +305,38 @@ const CONVERSATIONS_CONFIG = {
       if (page.nextCursor !== undefined) ctx.io.out(`more: --cursor ${page.nextCursor}\n`)
     },
   },
-  customHandlers: {
-    'conversations delete': {
-      description: 'Delete one or more conversations (POST /api/conversations/bulk-delete)',
-      flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(operation('conversations.bulk_delete'))],
-      positional: '[id...]',
-      async run(ctx) {
-        const ids = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
-        assertNotSelfTarget(
-          ctx.env,
-          ids,
-          'self_delete_forbidden',
-          (selfId) =>
-            `refusing to delete conversation #${selfId}: it is the conversation executing this command (the turn would be aborted mid-delete); delete it from the Web UI or a human terminal, or unset HELMX_ENV if this really is an interactive terminal`,
-        )
-        const expectedArchived = flagValue<boolean>(ctx.flags, 'expected-archived')
-        const hub = await ctx.hub()
-        const result = await runConversationBulkDelete(ids, batch =>
-          requestCoreRoute(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
-        if (result.interruption) {
-          const { unknownIds, skippedIds, cause } = result.interruption
-          const { message, code, exitCode, details } = describeError(cause)
-          throw new CliError(`${message} (deleted ${result.deleted.length}, failed ${result.failures.length}, unknown ${unknownIds.length}, skipped ${skippedIds.length})`,
-            code, exitCode, { deleted: result.deleted, failures: result.failures, unknownIds, skippedIds, details })
-        }
-        if (ctx.json) ctx.io.out(`${JSON.stringify(result)}\n`)
-        else {
-          for (const id of result.deleted) ctx.io.out(`#${id} deleted\n`)
-          for (const f of result.failures) ctx.io.err(`#${f.id} failed [${f.code}]: ${f.message}\n`)
-          ctx.io.out(`deleted ${result.deleted.length}, failed ${result.failures.length}\n`)
-        }
-        return result.failures.length > 0 ? 1 : 0
-      },
+  'conversations.bulk_delete': {
+    description: 'Delete one or more conversations (POST /api/conversations/bulk-delete)',
+    flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(operation('conversations.bulk_delete'))],
+    positional: '[id...]',
+    async run(ctx) {
+      const ids = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
+      assertNotSelfTarget(
+        ctx.env,
+        ids,
+        'self_delete_forbidden',
+        (selfId) =>
+          `refusing to delete conversation #${selfId}: it is the conversation executing this command (the turn would be aborted mid-delete); delete it from the Web UI or a human terminal, or unset HELMX_ENV if this really is an interactive terminal`,
+      )
+      const expectedArchived = flagValue<boolean>(ctx.flags, 'expected-archived')
+      const hub = await ctx.hub()
+      const result = await runConversationBulkDelete(ids, batch =>
+        requestCoreRoute(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
+      if (result.interruption) {
+        const { unknownIds, skippedIds, cause } = result.interruption
+        const { message, code, exitCode, details } = describeError(cause)
+        throw new CliError(`${message} (deleted ${result.deleted.length}, failed ${result.failures.length}, unknown ${unknownIds.length}, skipped ${skippedIds.length})`,
+          code, exitCode, { deleted: result.deleted, failures: result.failures, unknownIds, skippedIds, details })
+      }
+      if (ctx.json) ctx.io.out(`${JSON.stringify(result)}\n`)
+      else {
+        for (const id of result.deleted) ctx.io.out(`#${id} deleted\n`)
+        for (const f of result.failures) ctx.io.err(`#${f.id} failed [${f.code}]: ${f.message}\n`)
+        ctx.io.out(`deleted ${result.deleted.length}, failed ${result.failures.length}\n`)
+      }
+      return result.failures.length > 0 ? 1 : 0
     },
   },
-} satisfies CommandsFromOperationsOptions<typeof CONVERSATION_OPS>
+} satisfies OperationCommands
 
-export function conversationsCommands(): CommandSpec[] {
-  return [
-    ...commandsFromOperations(TURN_OPS, CONVERSATIONS_CONFIG),
-    eventsWatchCommand(),
-    ...commandsFromOperations(CRUD_OPS, CONVERSATIONS_CONFIG),
-    CONVERSATIONS_FILE_COMMAND,
-    CONVERSATIONS_FILE_WATCH_COMMAND,
-    conversationsWatchCommand(),
-  ]
-}
+export const conversationFiles = [CONVERSATIONS_FILE_COMMAND, CONVERSATIONS_FILE_WATCH_COMMAND]

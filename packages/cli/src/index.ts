@@ -4,9 +4,9 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { parseFlags, type FlagSpec } from './args.js'
+import { scanArgs } from './args.js'
 import type { CommandSpec } from './commands/index.js'
-import { coreCommands } from './commands/index.js'
+import { coreRegistry } from './commands/index.js'
 import { describeSkippedAction, findSkippedInvocation, loadDynamicCommands, warnSkippedActions, type DynamicRegistry } from './actions.js'
 import { HubClient, resolveEndpoint } from './hub-client.js'
 import { buildIo, type Io, type RunCliOptions } from './options.js'
@@ -85,69 +85,10 @@ function printHelp(io: Io, core: readonly CommandSpec[], dynamic: readonly Comma
   for (const d of diagnostics) io.err(`helmx: ${d}\n`)
 }
 
-const commandsUnderPrefix = (commands: readonly CommandSpec[], prefix: readonly string[]): CommandSpec[] =>
-  prefix.length === 0 ? [] : commands.filter((c) => c.path.length > prefix.length && prefix.every((seg, i) => c.path[i] === seg))
-
 function printGroupHelp(io: Io, prefix: readonly string[], members: readonly CommandSpec[]): void {
   io.out(`helmx ${prefix.join(' ')} — subcommands:\n\n`)
   formatCompactCommandList(io, members)
   io.out(`\nRun "helmx ${prefix.join(' ')} <subcommand> --help" for full flag details.\n`)
-}
-
-function extractLeadingGlobals(argv: readonly string[]): { rest: string[]; json: boolean; help: boolean } {
-  let json = false
-  let help = false
-  let i = 0
-  while (i < argv.length) {
-    if (argv[i] === '--json') json = true
-    else if (argv[i] === '--help' || argv[i] === '-h') help = true
-    else break
-    i += 1
-  }
-  return { rest: argv.slice(i), json, help }
-}
-
-function extractCommandGlobals(args: readonly string[], specs: readonly FlagSpec[]): { rest: string[]; json: boolean; help: boolean } {
-  const valueByName = new Set(specs.filter((s) => s.type !== 'boolean').map((s) => s.name))
-  const valueByShort = new Set(specs.filter((s) => s.type !== 'boolean' && s.short).map((s) => s.short!))
-  const rest: string[] = []
-  let json = false
-  let help = false
-  for (let i = 0; i < args.length; i++) {
-    const token = args[i]!
-    if (token === '--') { rest.push(...args.slice(i)); break }
-    if (token === '--json') { json = true; continue }
-    if (token === '--help' || token === '-h') { help = true; continue }
-    rest.push(token)
-    const takesNext =
-      (token.startsWith('--') && !token.includes('=') && valueByName.has(token.slice(2))) ||
-      (token.startsWith('-') && !token.startsWith('--') && token.length === 2 && valueByShort.has(token.slice(1)))
-    if (takesNext && i + 1 < args.length && args[i + 1] !== '--') {
-      rest.push(args[i + 1]!)
-      i += 1
-    }
-  }
-  return { rest, json, help }
-}
-
-const isOptionLike = (token: string): boolean => token.startsWith('-') && token !== '-' && token !== '--'
-
-// Both registries reject duplicate paths and prefixes, so at most one command matches.
-const matchCommand = (commands: readonly CommandSpec[], tokens: readonly string[]) =>
-  commands.find(cmd => cmd.path.every((segment, i) => tokens[i] === segment))
-
-function longestPrefix(commands: readonly CommandSpec[], tokens: readonly string[]): readonly string[] | undefined {
-  let best: readonly string[] | undefined
-  let length = 0
-  for (const { path } of commands) {
-    let i = 0
-    while (i < path.length && path[i] === tokens[i]) i++
-    if (i > length) {
-      best = path
-      length = i
-    }
-  }
-  return best
 }
 
 function printCommandDetail(io: Io, cmd: CommandSpec): void {
@@ -172,13 +113,14 @@ async function hubFromEnv(env: NodeJS.ProcessEnv, dataDir: string, io: Io): Prom
 
 export async function runCli(argv: readonly string[] = [], options: RunCliOptions = {}): Promise<number> {
   const io = buildIo(options)
-  const leading = extractLeadingGlobals(argv)
+  const leading = scanArgs(argv, 'leading')
   const emitError = (err: unknown, useJson: boolean): number => {
     const described = describeError(err)
     io.err(useJson ? `${JSON.stringify(errorEnvelope(described))}\n` : formatHumanError(described))
     return described.exitCode
   }
-  const core = coreCommands()
+  const table = coreRegistry()
+  const core = table.commands
   const { env } = io
   const dataDir = dataDirFor(env)
   let client: HubClient | undefined
@@ -188,8 +130,7 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
   }
 
   async function execute(cmd: CommandSpec, dynamic?: DynamicRegistry, corePartial?: readonly string[]): Promise<number> {
-    const specs = cmd.flags ?? []
-    const { rest, json, help } = extractCommandGlobals(leading.rest.slice(cmd.path.length), specs)
+    const { parse, json, help } = scanArgs(leading.rest.slice(cmd.path.length), cmd.flags ?? [])
     const effectiveJson = leading.json || json
     const effectiveHelp = leading.help || help
     if (dynamic && !effectiveHelp) warnSkippedActions(io, effectiveJson, dynamic.skipped)
@@ -202,21 +143,21 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     if (effectiveHelp) { printCommandDetail(io, cmd); return 0 }
     try {
       // Plugin fields can also arrive via --input, a file or positionals. Check them after binding.
-      const parsed = parseFlags(specs, rest, !dynamic)
+      const parsed = parse(!dynamic)
       return (await cmd.run({ io, env, dataDir, cwd: options.cwd ?? process.cwd(), hub, json: effectiveJson, ...parsed })) ?? 0
     } catch (err) {
       return emitError(err, effectiveJson)
     }
   }
 
-  const coreMatched = matchCommand(core, leading.rest)
+  const { command: coreMatched, partial } = table.lookup(leading.rest)
   if (coreMatched) return execute(coreMatched)
 
-  const fallback = extractCommandGlobals(leading.rest, [])
+  const fallback = scanArgs(leading.rest, 'fallback')
   const fallbackJson = leading.json || fallback.json
   const fallbackHelp = !leading.rest.length || leading.help || fallback.help
-  const nonOptionTokens = fallback.rest.filter((t) => !isOptionLike(t))
-  const coreGroupMembers = commandsUnderPrefix(core, nonOptionTokens)
+  const nonOptionTokens = fallback.rest.filter(t => !t.startsWith('-') || t === '-' || t === '--')
+  const coreGroupMembers = table.lookup(nonOptionTokens).group
   if (fallbackHelp && coreGroupMembers.length > 0) { printGroupHelp(io, nonOptionTokens, coreGroupMembers); return 0 }
 
   const missingSubcommandErr = (prefix: readonly string[], members: readonly CommandSpec[]): CliError => {
@@ -226,24 +167,23 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
 
   let registry: DynamicRegistry
   try {
-    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), core.map(cmd => cmd.path))
+    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), table)
   } catch (err) {
     if (fallbackHelp) { printHelp(io, core, [], [`dynamic plugin commands unavailable: ${describeError(err).message}`]); return 0 }
     return emitError(coreGroupMembers.length > 0 ? missingSubcommandErr(nonOptionTokens, coreGroupMembers) : err, fallbackJson)
   }
 
-  const dynamicSpecs = registry.commands
-  const matched = matchCommand(dynamicSpecs, leading.rest)
-  if (matched) return execute(matched, registry, longestPrefix(core, leading.rest))
+  const matched = registry.table.lookup(leading.rest).command
+  if (matched) return execute(matched, registry, partial?.path)
+  const dynGroup = registry.table.lookup(nonOptionTokens).group
 
   if (fallbackHelp) {
-    const dynGroup = commandsUnderPrefix(dynamicSpecs, nonOptionTokens)
     if (dynGroup.length > 0) { printGroupHelp(io, nonOptionTokens, dynGroup); return 0 }
-    printHelp(io, core, dynamicSpecs, registry.skipped.map(describeSkippedAction))
+    printHelp(io, core, registry.table.commands, registry.skipped.map(describeSkippedAction))
     return 0
   }
 
-  const groupMembers = [...coreGroupMembers, ...commandsUnderPrefix(dynamicSpecs, nonOptionTokens)]
+  const groupMembers = [...coreGroupMembers, ...dynGroup]
   const skippedHit = groupMembers.length === 0 ? findSkippedInvocation(registry.skipped, nonOptionTokens) : undefined
   if (!skippedHit) warnSkippedActions(io, fallbackJson, registry.skipped)
   if (groupMembers.length > 0) return emitError(missingSubcommandErr(nonOptionTokens, groupMembers), fallbackJson)

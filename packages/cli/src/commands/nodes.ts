@@ -1,6 +1,5 @@
 /** Compute node management commands: list / endpoints / dirs / issue / remove / upgrade / forward*. */
 import {
-  NODE_CORE_OPERATIONS,
   formatHubListenSummary,
   isPlainObject,
   isValidForwardId,
@@ -14,7 +13,7 @@ import { CliError } from '../errors.js'
 import type { Io } from '../options.js'
 import { formatTableHuman, printTableColumns, printText } from '../output.js'
 import { runWithSignalAbort, type StreamRunResult } from '../stream.js'
-import { commandsFromOperations, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
+import { type OperationCommands, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertArrayResponse, assertNoExtraPositionals, errMessage, printResult, requirePositional } from './shared.js'
 
@@ -234,99 +233,90 @@ const assertValidForwardId = (input: Record<string, unknown>): void => {
   if (!isValidForwardId(input['id'])) throw new CliError('forwardId must be in fwd-<uuid> format', 'invalid_id')
 }
 
-export function nodesCommands(): CommandSpec[] {
-  return commandsFromOperations(NODE_CORE_OPERATIONS, {
-    'nodes.forward_inspect': {
-      validateInput: assertValidForwardId,
-      formatHuman: (ctx, f) => {
-        printText(
-          ctx.io,
-          [
-            `Forward ${f.forwardId}`,
-            `Listening ${f.listenHost}:${f.listenPort} -> node ${f.nodeId} ${f.targetHost}:${f.targetPort}`,
-            `Active connections ${f.activeConnections} (total ${f.totalConnections})`,
-            ...(f.lastError !== undefined ? [`Last error ${f.lastError}`] : []),
-          ].join('\n'),
-        )
-      },
+export const nodes = {
+  'nodes.forward_inspect': {
+    validateInput: assertValidForwardId,
+    formatHuman: (ctx, f) => {
+      printText(
+        ctx.io,
+        [
+          `Forward ${f.forwardId}`,
+          `Listening ${f.listenHost}:${f.listenPort} -> node ${f.nodeId} ${f.targetHost}:${f.targetPort}`,
+          `Active connections ${f.activeConnections} (total ${f.totalConnections})`,
+          ...(f.lastError !== undefined ? [`Last error ${f.lastError}`] : []),
+        ].join('\n'),
+      )
     },
-    'nodes.forward_stop': { validateInput: assertValidForwardId },
-    'nodes.list': {
-      validateResponse: (v) => assertArrayResponse(v, 'Hub node list must be an array'),
-      formatHuman: formatTableHuman<NodeInfo>([
-        { label: 'id', value: (n) => n.id },
-        { label: 'kind', value: (n) => n.kind },
-        { label: 'online', value: (n) => String(n.online) },
-        { label: 'version', value: (n) => n.version ?? '' },
-        { label: 'hostname', value: (n) => n.hostname ?? '' },
-        { label: 'platform', value: (n) => n.platform ?? '' },
-        { label: 'health', value: formatNodeHealth },
-      ]),
+  },
+  'nodes.forward_stop': { validateInput: assertValidForwardId },
+  'nodes.list': {
+    validateResponse: (v) => assertArrayResponse(v, 'Hub node list must be an array'),
+    formatHuman: formatTableHuman<NodeInfo>([
+      'id', 'kind',
+      ['online', n => String(n.online)],
+      ['version', n => n.version ?? ''],
+      ['hostname', n => n.hostname ?? ''],
+      ['platform', n => n.platform ?? ''],
+      ['health', formatNodeHealth],
+    ]),
+  },
+  'nodes.endpoints': {
+    validateResponse: (v) => {
+      if (!isPlainObject(v) || typeof v['listenHost'] !== 'string' || typeof v['listenPort'] !== 'number' || !Array.isArray(v['endpoints'])) {
+        throw new CliError('Hub endpoints response is invalid', 'invalid_response')
+      }
     },
-    'nodes.endpoints': {
-      validateResponse: (v) => {
-        if (!isPlainObject(v) || typeof v['listenHost'] !== 'string' || typeof v['listenPort'] !== 'number' || !Array.isArray(v['endpoints'])) {
-          throw new CliError('Hub endpoints response is invalid', 'invalid_response')
-        }
-      },
-      formatHuman: (ctx, info) => {
-        printText(ctx.io, `Listening on ${formatHubListenSummary(info)}${info.loopbackOnly ? ' (loopback only)' : ''}`)
-        printTableColumns(ctx.io, info.endpoints, [
-          { label: 'url', value: (ep) => ep.url },
-          { label: 'kind', value: (ep) => ep.kind },
-          { label: 'interface', value: (ep) => ep.interface ?? '' },
-          { label: 'host', value: (ep) => ep.host },
-        ])
-      },
+    formatHuman: (ctx, info) => {
+      printText(ctx.io, `Listening on ${formatHubListenSummary(info)}${info.loopbackOnly ? ' (loopback only)' : ''}`)
+      printTableColumns(ctx.io, info.endpoints, ['url', 'kind', ['interface', ep => ep.interface ?? ''], 'host'])
     },
-    'nodes.dirs': {
-      validateResponse: (v) => {
-        if (!isPlainObject(v) || typeof v['nodeId'] !== 'string' || typeof v['path'] !== 'string' || (v['parent'] !== null && typeof v['parent'] !== 'string') || !Array.isArray(v['entries']) || typeof v['truncated'] !== 'boolean') {
-          throw new CliError('Hub directory listing response is invalid', 'invalid_response')
-        }
-      },
-      formatHuman: (ctx, listing, input) => {
-        printText(ctx.io, `${listing.nodeId}:${listing.path}${listing.truncated ? ' (truncated)' : ''}`)
-        if (listing.entries.length === 0) printText(ctx.io, input['includeFiles'] === true ? '  (empty)' : '  (no subdirectories)')
-        else for (const e of listing.entries) printText(ctx.io, `  ${e.name}${e.kind === 'file' ? '' : '/'}${e.isSymlink ? ' @' : ''}`)
-      },
+  },
+  'nodes.dirs': {
+    validateResponse: (v) => {
+      if (!isPlainObject(v) || typeof v['nodeId'] !== 'string' || typeof v['path'] !== 'string' || (v['parent'] !== null && typeof v['parent'] !== 'string') || !Array.isArray(v['entries']) || typeof v['truncated'] !== 'boolean') {
+        throw new CliError('Hub directory listing response is invalid', 'invalid_response')
+      }
     },
-    'nodes.issue': {
-      validateResponse: (v, input) => {
-        const issued = v as Partial<NodeIssuedToken> | null | undefined
-        if (!issued || typeof issued !== 'object' || issued.nodeId !== input['nodeId'] || typeof issued.token !== 'string' || !issued.token.startsWith(`${String(input['nodeId'])}:`)) {
-          throw new CliError('Hub issue response is missing a valid node token', 'invalid_response')
-        }
-      },
-      formatHuman: (ctx, result) => printIssuedToken(ctx.io, result),
+    formatHuman: (ctx, listing, input) => {
+      printText(ctx.io, `${listing.nodeId}:${listing.path}${listing.truncated ? ' (truncated)' : ''}`)
+      if (listing.entries.length === 0) printText(ctx.io, input['includeFiles'] === true ? '  (empty)' : '  (no subdirectories)')
+      else for (const e of listing.entries) printText(ctx.io, `  ${e.name}${e.kind === 'file' ? '' : '/'}${e.isSymlink ? ' @' : ''}`)
     },
-    'nodes.forwards': {
-      validateResponse: (v) => assertArrayResponse(v, 'Hub forward list must be an array'),
-      formatHuman: formatTableHuman<NodeForwardSession>([
-        { label: 'forwardId', value: (f) => f.forwardId },
-        { label: 'node', value: (f) => f.nodeId },
-        { label: 'listen', value: (f) => f.listenHost },
-        { label: 'port', value: (f) => String(f.listenPort) },
-        { label: 'target', value: (f) => f.targetHost },
-        { label: 'port', value: (f) => String(f.targetPort) },
-        { label: 'active', value: (f) => String(f.activeConnections) },
-      ]),
+  },
+  'nodes.issue': {
+    validateResponse: (v, input) => {
+      const issued = v as Partial<NodeIssuedToken> | null | undefined
+      if (!issued || typeof issued !== 'object' || issued.nodeId !== input['nodeId'] || typeof issued.token !== 'string' || !issued.token.startsWith(`${String(input['nodeId'])}:`)) {
+        throw new CliError('Hub issue response is missing a valid node token', 'invalid_response')
+      }
     },
-    'nodes.auto_upgrade_retry': {
-      validateResponse: (v) => {
-        const au = isPlainObject(v) && v['ok'] === true && isPlainObject(v['autoUpgrade']) ? v['autoUpgrade'] : undefined
-        if (!au || typeof au['status'] !== 'string' || typeof au['targetVersion'] !== 'string') {
-          throw new CliError('Hub auto-upgrade retry response is invalid', 'invalid_response')
-        }
-      },
-      formatHuman: (ctx, result, input) => {
-        const s = result.autoUpgrade
-        printText(ctx.io, [`Node ${String(input['id'])} auto-upgrade retry: ${s.status} (target ${s.targetVersion})`, ...(s.reason ? [s.reason] : [])].join('\n'))
-      },
+    formatHuman: (ctx, result) => printIssuedToken(ctx.io, result),
+  },
+  'nodes.forwards': {
+    validateResponse: (v) => assertArrayResponse(v, 'Hub forward list must be an array'),
+    formatHuman: formatTableHuman<NodeForwardSession>([
+      'forwardId',
+      ['node', (f) => f.nodeId],
+      ['listen', (f) => f.listenHost],
+      ['port', (f) => String(f.listenPort)],
+      ['target', (f) => f.targetHost],
+      ['port', (f) => String(f.targetPort)],
+      ['active', (f) => String(f.activeConnections)],
+    ]),
+  },
+  'nodes.auto_upgrade_retry': {
+    validateResponse: (v) => {
+      const au = isPlainObject(v) && v['ok'] === true && isPlainObject(v['autoUpgrade']) ? v['autoUpgrade'] : undefined
+      if (!au || typeof au['status'] !== 'string' || typeof au['targetVersion'] !== 'string') {
+        throw new CliError('Hub auto-upgrade retry response is invalid', 'invalid_response')
+      }
     },
-    customHandlers: {
-      'nodes upgrade': { description: 'Check or execute a node upgrade (GET/POST /api/nodes/:id/upgrade)', flags: UPGRADE_FLAGS, positional: '[<nodeId>]', run: runNodesUpgrade },
+    formatHuman: (ctx, result, input) => {
+      const s = result.autoUpgrade
+      printText(ctx.io, [`Node ${String(input['id'])} auto-upgrade retry: ${s.status} (target ${s.targetVersion})`, ...(s.reason ? [s.reason] : [])].join('\n'))
     },
-    extraCommands: [NODE_FORWARD_COMMAND],
-  })
-}
+  },
+  'nodes.upgrade': { description: 'Check or execute a node upgrade (GET/POST /api/nodes/:id/upgrade)', flags: UPGRADE_FLAGS, positional: '[<nodeId>]', run: runNodesUpgrade },
+} satisfies OperationCommands
+
+export const nodesLocal = [NODE_FORWARD_COMMAND]
