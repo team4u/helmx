@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, onTestFinished } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
@@ -10,7 +10,7 @@ import { deferred, makeConversation, makeSnapshot } from './helpers/fixtures.js'
 import { controlledEventStream, eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 import { withLiveStore } from './helpers/live-store-harness.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
-import type { ResolvedTarget } from '../src/lib/types.js'
+import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 
 const { App } = await import('../src/App.js')
 const e = React.createElement
@@ -40,38 +40,33 @@ function stubHomeFetch(opts: {
   })
 }
 
-interface Observed { target: string; authenticated: boolean; profilesLoaded: boolean; assetsLoaded: boolean; sseConnected: boolean; historyLength: number }
-
-function describeTarget(t: ResolvedTarget): string {
-  switch (t.kind) {
-    case 'conversation': return `c/${t.conversationId}`
-    case 'agent': return `a/${t.profileId}`
-    case 'screen': return `views/${t.pluginId}/${t.screenId}`
-    case 'overview': return 'overview'
-    case 'group': return `group/${t.groupId}`
-    case 'profiles': return t.profileId ? `settings/profiles/${t.profileId}` : 'settings/profiles'
-    case 'models': return t.providerId ? `settings/models/${t.providerId}` : 'settings/models'
-    case 'skills': return t.skillId ? `settings/skills/${t.skillId}` : 'settings/skills'
-    case 'nodes': return t.nodeId ? `settings/nodes/${t.nodeId}` : 'settings/nodes'
-    case 'plugins': return t.pluginId ? `settings/plugins/${t.pluginId}` : 'settings/plugins'
-  }
-}
-
+type Observed = Pick<HelmxStoreValue, 'authenticated' | 'profilesLoaded' | 'assetsLoaded' | 'sseConnected' | 'primaryTarget'> & { historyLength: number }
 const allReady = (o: Observed) => o.authenticated && o.assetsLoaded && o.sseConnected
 
-async function withProbeApp(fn: (ctx: { probe: () => Observed; openTarget: (t: ResolvedTarget) => void; waitFor: (p: (o: Observed) => boolean) => Promise<void> }) => Promise<void>): Promise<void> {
-  let observed: Observed = { target: '', authenticated: false, profilesLoaded: false, assetsLoaded: false, sseConnected: false, historyLength: 0 }
-  await withLiveStore(({ store }) => fn({
-    probe: () => observed,
-    openTarget: (target) => store().openTarget(target),
-    waitFor: (pred) => waitForCondition(() => pred(observed), 15_000, 15),
-  }), { onRender: (store) => {
-    observed = {
-      target: describeTarget(store.primaryTarget), historyLength: window.history.length,
-      authenticated: store.authenticated, profilesLoaded: store.profilesLoaded,
-      assetsLoaded: store.assetsLoaded, sseConnected: store.sseConnected,
-    }
-  } })
+async function withProbeApp(fn: (ctx: { probe: () => Observed; openTarget: (t: ResolvedTarget) => void; waitFor: (p: (o: Observed) => boolean) => Promise<void> }) => Promise<void>) {
+  let historyLength = window.history.length
+  return withLiveStore(({ store }) => {
+    const probe = () => ({ ...store(), historyLength })
+    return fn({
+      probe,
+      openTarget: target => store().openTarget(target),
+      waitFor: pred => waitForCondition(() => pred(probe()), 15_000, 15),
+    })
+  }, { onRender: () => { historyLength = window.history.length } })
+}
+
+function delayAssets(asset: 'profiles' | 'models') {
+  const gate = deferred<void>()
+  const restore = stubHomeFetch({
+    snapshotPayload: snapshotOf([CONV_ROOT]),
+    [asset + 'Response']: async () => {
+      await gate.promise
+      return asset === 'profiles' ? [{ id: 'assistant', name: 'Assistant' }] : []
+    },
+  })
+  onTestFinished(() => { gate.resolve(); restore() })
+  resetEmptyHash()
+  return gate
 }
 
 function resetEmptyHash(): void {
@@ -89,8 +84,8 @@ test.each([
     const histBoot = window.history.length
     await withProbeApp(async (app) => {
       await app.waitFor(allReady)
-      await app.waitFor((o) => o.target === 'a/assistant')
-      assert.ok(app.probe().target === 'a/assistant' && window.location.hash === '#/a/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
+      await app.waitFor((o) => o.primaryTarget.kind === 'agent' && o.primaryTarget.profileId === 'assistant')
+      assert.ok(window.location.hash === '#/a/assistant' && app.probe().historyLength === histBoot && window.history.length === histBoot)
     })
   } finally { restore() }
 })
@@ -100,14 +95,14 @@ test('显式主屏目标与弹窗深链入口均不触发首页落地', async (t
   window.history.replaceState(null, '', '#/settings/profiles')
   await withProbeApp(async (app) => {
     await app.waitFor(allReady); await settle(25)
-    assert.ok(app.probe().target === 'settings/profiles' && window.location.hash === '#/settings/profiles')
+    assert.ok(app.probe().primaryTarget.kind === 'profiles' && window.location.hash === '#/settings/profiles')
   })
 
   window.history.replaceState(null, '', '#/?modal=artifact&id=abc')
   await withProbeApp(async (app) => {
     await app.waitFor(allReady); await settle(25)
     const params = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
-    assert.ok(app.probe().target === 'settings/profiles' && params.get('modal') === 'artifact' && params.get('id') === 'abc' && window.location.hash !== '#/overview')
+    assert.ok(app.probe().primaryTarget.kind === 'profiles' && params.get('modal') === 'artifact' && params.get('id') === 'abc' && window.location.hash !== '#/overview')
   })
 })
 
@@ -122,11 +117,10 @@ test('地址栏写回只在认证后发生；登出复位到角色中心且不�
     await act(async () => { authGate.resolve({ configured: true, authenticated: true }) })
     await app.waitFor(allReady)
     await app.waitFor(() => window.location.hash === '#/settings/profiles')
-    assert.ok(app.probe().target === 'settings/profiles' && window.history.length === histBoot)
+    assert.ok(app.probe().primaryTarget.kind === 'profiles' && window.history.length === histBoot)
   })
 
-  const restore2 = stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.onTestFinished(restore2)
+  t.onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) }))
   window.history.replaceState(null, '', '#/c/1')
   await withProbeApp(async (app) => {
     await app.waitFor(allReady); await settle(25)
@@ -140,38 +134,29 @@ test('地址栏写回只在认证后发生；登出复位到角色中心且不�
   })
 })
 
-test('取消落地：就绪前已有导航优先；慢资产阻塞 assetsLoaded 时 profilesLoaded 就绪即完成落地', async (t) => {
-  const profGate = deferred<void>()
-  const r1 = stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]), profilesResponse: async () => { await profGate.promise; return [{ id: 'assistant', name: 'Assistant' }] } })
-  t.onTestFinished(() => { profGate.resolve(); r1() })
-  resetEmptyHash()
+test('取消落地：就绪前已有导航优先；慢资产阻塞 assetsLoaded 时 profilesLoaded 就绪即完成落地', async () => {
+  const profGate = delayAssets('profiles')
   await withProbeApp(async (app) => {
     await act(async () => { app.openTarget({ kind: 'models' }) })
-    await app.waitFor((o) => o.target === 'settings/models' && o.authenticated && o.sseConnected)
+    await app.waitFor((o) => o.primaryTarget.kind === 'models' && o.authenticated && o.sseConnected)
     await app.waitFor(() => window.location.hash === '#/settings/models')
     await act(async () => { profGate.resolve() })
     await app.waitFor(allReady); await settle(25)
-    assert.ok(app.probe().target === 'settings/models' && window.location.hash === '#/settings/models')
+    assert.ok(app.probe().primaryTarget.kind === 'models' && window.location.hash === '#/settings/models')
   })
 
-  const modelsGate = deferred<void>()
-  const r2 = stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]), modelsResponse: async () => { await modelsGate.promise; return [] } })
-  t.onTestFinished(() => { modelsGate.resolve(); r2() })
-  resetEmptyHash()
+  delayAssets('models')
   const histBoot = window.history.length
   await withProbeApp(async (app) => {
-    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.target === 'a/assistant')
+    await app.waitFor((o) => o.authenticated && o.profilesLoaded && o.sseConnected && o.primaryTarget.kind === 'agent' && o.primaryTarget.profileId === 'assistant')
     await settle(25)
     const cur = app.probe()
-    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.target === 'a/assistant' && window.location.hash === '#/a/assistant' && cur.historyLength === histBoot)
+    assert.ok(cur.profilesLoaded && !cur.assetsLoaded && cur.primaryTarget.kind === 'agent' && cur.primaryTarget.profileId === 'assistant' && window.location.hash === '#/a/assistant' && cur.historyLength === histBoot)
   })
 })
 
 test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜底、懒加载中心路由与连接横幅防抖', async (t) => {
-  const profGate = deferred<void>()
-  const r1 = stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]), profilesResponse: async () => { await profGate.promise; return [{ id: 'assistant', name: 'Assistant' }] } })
-  t.onTestFinished(() => { profGate.resolve(); r1() })
-  resetEmptyHash()
+  const profGate = delayAssets('profiles')
   let sawProfileCenter = false
   await withMountedRoot(e(App), async ({ host }) => {
     const obs = new MutationObserver(() => { if (host.textContent?.includes('Agent Profile Center')) sawProfileCenter = true })
@@ -193,8 +178,7 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
     assert.ok(host.querySelector('.home-landing-skeleton') === null)
   })
 
-  const r3 = stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.onTestFinished(r3)
+  t.onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) }))
   window.history.replaceState(null, '', '#/settings/models')
   await withMountedRoot(e(App), async ({ host }) => {
     await waitForCondition(() => host.textContent?.includes('Models & Credentials Center') === true, 10_000, 20)

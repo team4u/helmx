@@ -11,7 +11,7 @@ import {
   excludePrimaryTargetFrame, isActiveRightWorkbench, isDuplicateOfPrimaryTarget,
   isOpeningCenterDrawer, isSkillsScopeChanged, MAX_REMEMBERED_TAB_RIGHT_STAGES, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
   MAX_RIGHT_STAGE_TABS, openRightStageTab, parsePluginWorkbenchTab, pinRightStageTab,
-  pruneConversationFromRightStageMemory, pruneRightStageFrames, rekeyRightStageDocFrames, removeConversationFromRightStage,
+  mapRememberedStages, pruneRightStageFrames, rekeyRightStageDocFrames, removeConversationFromRightStage,
   reorderRightStageTab, replaceActiveRightWorkbenchTab, replaceRightFrameParams, replaceRightStageTab,
   resolveRightWorkbenchConversationId, rightStageActiveAsResolvedTarget, rightStageFrameAsResolvedTarget,
   rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory,
@@ -24,6 +24,13 @@ import {
 } from '../src/conversation/right-stage-view-model.js'
 
 const keysOf = (stage: typeof EMPTY_RIGHT_STAGE) => stage.tabs.map(rightStageFrameKey)
+
+test('closing the active frame promotes only its MRU source, not its strip neighbour', () => {
+  const tabs = [1, 2, 3, 4].map(conversationId => ({ kind: 'conversation' as const, conversationId }))
+  const stage = { tabs, activeKey: 'c:1', mru: ['c:1', 'c:4', 'c:3', 'c:2'] }
+  assert.deepEqual(closeRightStageTab(stage, 'c:1').mru, ['c:4', 'c:3', 'c:2'])
+  assert.deepEqual(closeRightStageTabSet(stage, new Set(['c:1']), 'c:3').mru, ['c:3', 'c:4', 'c:2'])
+})
 
 test('帧键映射 + 页签打开/预览/固定/激活/关闭 + 容量淘汰 + 原地更新/投影/保活/移除', () => {
   const keyCases: Array<[RightStageFrame, string]> = [
@@ -154,41 +161,37 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
   setRememberedTabRightStage(mem, 'settings:models', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), false, true, 2, ['file:1:README.md'])
   assert.ok(!mem.has('screen:builtin:notes/library') && mem.has('c/1') && mem.get('settings:models')?.maximized)
 
-  pruneConversationFromRightStageMemory(mem, 2)
+  mapRememberedStages(mem, stage => removeConversationFromRightStage(stage, 2), key => key === 'c/2')
   const afterPrune = mem.get('c/1')
   assert.equal(afterPrune?.collapsed, true)
   assert.deepEqual(keysOf(afterPrune!.stage), ['wb:1:artifacts', 'file:1:README.md'])
   setRememberedTabRightStage(mem, 'c/1', EMPTY_RIGHT_STAGE, false, false, 2)
   assert.equal(mem.get('c/1'), undefined)
 
-  // Duplicate & exclude checks across all 5 primary kinds
-  const dupCases: Array<[RightStageFrame, Parameters<typeof isDuplicateOfPrimaryTarget>[1], boolean]> = [
-    [{ kind: 'workbench', conversationId: 1, tab: 'artifacts' }, c1, false],
-    [{ kind: 'file', conversationId: 1, path: 'README.md' }, c1, false],
-    [{ kind: 'artifact', artifactId: 'a1', conversationId: 1 }, c1, false],
-    [c1, c1, true], [c2, c1, false],
-    [{ kind: 'overview' }, { kind: 'overview' }, true],
-    [{ kind: 'overview', params: { bucket: 'running' } }, { kind: 'overview' }, false],
-    [{ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } }, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } }, true],
-    [{ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'b.md' } }, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } }, false],
-    [pItem, pItem, true], [pItem, pList, false],
-    [{ kind: 'agent', profileId: 'coder' }, { kind: 'agent', profileId: 'coder' }, true],
-    [{ kind: 'agent', profileId: 'coder', cwd: '/b' }, { kind: 'agent', profileId: 'coder', cwd: '/a' }, false],
-  ]
-  for (const [frame, primary, exp] of dupCases) assert.equal(isDuplicateOfPrimaryTarget(frame, primary), exp)
-
+  // Duplicate & exclude checks across all 5 primary kinds. Expected keys come
+  // from the route examples, independent of the key builder under test.
+  const note = (note: string) => ({ kind: 'screen' as const, pluginId: 'builtin:notes', screenId: 'library', params: { note } })
+  const overview = { kind: 'overview' } as const
+  const agent = { kind: 'agent', profileId: 'coder' } as const
+  const frames = [wb, note('a.md'), pItem, overview, agent]
+  const multi = frames.reduce((stage, frame) => openRightStageTab(stage, frame), EMPTY_RIGHT_STAGE)
+  const keys = ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview', 'a:coder']
+  for (const [index, primary] of frames.entries()) {
+    if (primary.kind === 'workbench') continue
+    assert.ok(isDuplicateOfPrimaryTarget(primary, primary))
+    assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, primary)), keys.filter((_, i) => i !== index))
+  }
+  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, note('b.md'))), keys)
+  assert.ok(isDuplicateOfPrimaryTarget(c1, c1))
   assert.deepEqual(keysOf(excludePrimaryTargetFrame(openRightStageTab(remembered, c1), c1)), ['wb:1:artifacts', 'c:2', 'file:1:README.md'])
-  let multi = openRightStageTab(EMPTY_RIGHT_STAGE, wb)
-  for (const f of [
-    { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } },
-    pItem, { kind: 'overview' }, { kind: 'agent', profileId: 'coder' },
-  ] as RightStageFrame[]) multi = openRightStageTab(multi, f)
-
-  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } })), ['wb:primary:artifacts', 'settings:plugins', 'overview', 'a:coder'])
-  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'b.md' } })), ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview', 'a:coder'])
-  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, pItem)), ['wb:primary:artifacts', 'views:builtin:notes/library', 'overview', 'a:coder'])
-  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, { kind: 'overview' })), ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'a:coder'])
-  assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, { kind: 'agent', profileId: 'coder' })), ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview'])
+  for (const [frame, primary] of [
+    [{ kind: 'workbench', conversationId: 1, tab: 'artifacts' }, c1],
+    [{ kind: 'file', conversationId: 1, path: 'README.md' }, c1],
+    [{ kind: 'artifact', artifactId: 'a1', conversationId: 1 }, c1],
+    [c2, c1], [pItem, pList], [note('b.md'), note('a.md')],
+    [{ ...overview, params: { bucket: 'running' } }, overview],
+    [{ ...agent, cwd: '/b' }, { ...agent, cwd: '/a' }],
+  ] as const) assert.equal(isDuplicateOfPrimaryTarget(frame, primary), false)
 
   assert.deepEqual(parsePluginWorkbenchTab('plugin:builtin:changes/diff'), { pluginId: 'builtin:changes', panelId: 'diff' })
   assert.equal(parsePluginWorkbenchTab('artifacts'), null)

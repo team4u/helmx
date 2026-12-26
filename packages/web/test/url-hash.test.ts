@@ -11,6 +11,7 @@ import {
   shouldPushLocationHistory,
   type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
+import { formatTargetValue, parseTargetValue } from '../src/lib/target-path-model.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 
 const conv = (conversationId: number, patch: Partial<WorkspaceLocationState> = {}): WorkspaceLocationState => ({
@@ -21,44 +22,63 @@ const primary = (primaryTarget: ResolvedTarget, patch: Partial<WorkspaceLocation
 })
 const roundtrip = (state: WorkspaceLocationState): WorkspaceLocationState => parseLocationHash(formatLocationHash(state))
 
-const settingsRoutes: Array<[string, ResolvedTarget]> = [
-  ['#/settings/models', { kind: 'models' }],
-  ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }],
-  ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
+// The same route examples exercise the bare path, the browser hash, and the
+// declarative API (including whitespace around an alias). Each target is literal.
+const routes: Array<[string, ResolvedTarget, ...string[]]> = [
+  ['#/c/42', { kind: 'conversation', conversationId: 42 }, 'conversation:42'],
+  ['#/a/assistant', { kind: 'agent', profileId: 'assistant' }, 'agent:assistant'],
+  ['#/overview', { kind: 'overview' }, 'overview', 'overview?'],
+  ['#/views/builtin:workflow/runs', { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs' }],
+  ['#/settings/plugins/foo%20bar', { kind: 'plugins', pluginId: 'foo bar' }, 'plugins:foo%20bar'],
+  ['#/settings/profiles/coder', { kind: 'profiles', profileId: 'coder' }, 'profiles:coder'],
+  ['#/settings/models', { kind: 'models' }, 'models'],
+  ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }, 'models:anthropic'],
+  ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }, 'models:anthropic/defaults'],
   ['#/settings/models/deepseek', { kind: 'models', providerId: 'deepseek' }],
   ['#/settings/models/deepseek/defaults', { kind: 'models', providerId: 'deepseek', tab: 'defaults' }],
-  ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
+  ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }, 'models:defaults'],
   ['#/settings/models/openai', { kind: 'models', providerId: 'openai' }],
-  ['#/settings/nodes', { kind: 'nodes' }],
+  ['#/settings/nodes', { kind: 'nodes' }, 'nodes'],
   ['#/settings/nodes/gpu-box', { kind: 'nodes', nodeId: 'gpu-box' }],
   ['#/settings/nodes/gpu-server', { kind: 'nodes', nodeId: 'gpu-server' }],
   ['#/settings/nodes/gpu-server-1', { kind: 'nodes', nodeId: 'gpu-server-1' }],
-  ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }],
-  ['#/settings/plugins', { kind: 'plugins' }],
+  ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }, 'nodes:local'],
+  ['#/settings/plugins', { kind: 'plugins' }, 'plugins', 'plugins:'],
   ['#/settings/plugins/builtin:herdr', { kind: 'plugins', pluginId: 'builtin:herdr' }],
-  ['#/settings/plugins/builtin:workflow', { kind: 'plugins', pluginId: 'builtin:workflow' }],
-  ['#/settings/plugins/core', { kind: 'plugins', tab: 'core' }],
+  ['#/settings/plugins/builtin:workflow', { kind: 'plugins', pluginId: 'builtin:workflow' }, 'plugins:builtin:workflow'],
+  ['#/settings/plugins/core', { kind: 'plugins', tab: 'core' }, 'plugins:core'],
   ['#/settings/plugins/core/core:conversations', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations' }],
-  ['#/settings/plugins/core/core:conversations/search', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }],
-  ['#/settings/plugins/core/core:host', { kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
+  ['#/settings/plugins/core/core:conversations/search', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }, 'plugins:core/core:conversations/search', 'plugins:core:conversations/search'],
+  ['#/settings/plugins/core/core:host', { kind: 'plugins', tab: 'core', coreOwner: 'core:host' }, 'plugins:core/core:host', 'plugins:core:host'],
   ['#/settings/plugins/custom-tool', { kind: 'plugins', pluginId: 'custom-tool' }],
-  ['#/settings/profiles', { kind: 'profiles' }],
+  ['#/settings/profiles', { kind: 'profiles' }, 'profiles'],
   ['#/settings/profiles/assistant', { kind: 'profiles', profileId: 'assistant' }],
   ['#/settings/profiles/superagent', { kind: 'profiles', profileId: 'superagent' }],
   ['#/settings/profiles/team%2Falpha', { kind: 'profiles', profileId: 'team/alpha' }],
-  ['#/settings/profiles/templates', { kind: 'profiles', tab: 'templates' }],
-  ['#/settings/profiles/templates/code-review', { kind: 'profiles', tab: 'templates', templateId: 'code-review' }],
+  ['#/settings/profiles/templates', { kind: 'profiles', tab: 'templates' }, 'profiles:templates'],
+  ['#/settings/profiles/templates/code-review', { kind: 'profiles', tab: 'templates', templateId: 'code-review' }, 'profiles:templates/code-review'],
   ['#/settings/profiles/templates/new', { kind: 'profiles', tab: 'templates', templateId: 'new' }],
   ['#/settings/profiles/watchdog', { kind: 'profiles', profileId: 'watchdog' }],
   ['#/settings/profiles/worker:analysis', { kind: 'profiles', profileId: 'worker:analysis' }],
-  ['#/settings/skills', { kind: 'skills' }],
+  ['#/settings/skills', { kind: 'skills' }, 'skills'],
   ['#/settings/skills/deploy-runbook?node=code2', { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'code2' }],
   ['#/settings/skills/git-commit', { kind: 'skills', skillId: 'git-commit' }],
-  ['#/settings/skills/helmx-cli', { kind: 'skills', skillId: 'helmx-cli' }],
+  ['#/settings/skills/helmx-cli', { kind: 'skills', skillId: 'helmx-cli' }, 'skills:helmx-cli'],
   ['#/settings/skills?node=remote-1', { kind: 'skills', nodeId: 'remote-1' }],
 ]
 
-test.each(settingsRoutes)('设置中心深链 %s 的目标、规范编码与往返一致', (hash, target) => {
+test.each(routes)('深链 %s 的路径、目标与规范编码一致', (hash, target, ...aliases) => {
+  if (!hash.includes('?')) {
+    const path = hash.slice(2)
+    assert.equal(formatTargetValue(target), path)
+    assert.deepEqual(parseTargetValue(path), target)
+  }
+  for (const alias of aliases) {
+    const resolved = resolveTargetString(alias, [])
+    assert.deepEqual(resolved, target, alias)
+    assert.deepEqual(resolveTargetString(`  ${alias}  `, []), target, alias)
+    assert.deepEqual(roundtrip(primary(resolved!)).primaryTarget, target, alias)
+  }
   const parsed = parseLocationHash(hash)
   assert.deepEqual(parsed, primary(target))
   assert.equal(formatLocationHash(primary(target)), hash)
@@ -81,7 +101,6 @@ test('设置中心与右侧会话、产物弹窗独立编码', () => {
 })
 
 test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格式防御', () => {
-  assert.deepEqual(parseLocationHash('#/c/42'), conv(42))
   for (const raw of ['', '#', '#/']) assert.deepEqual(parseLocationHash(raw), primary({ kind: 'profiles' }))
 
   // 主屏解析表
@@ -97,7 +116,6 @@ test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格
     ['#/settings/skills?node=code2&cwd=%2Fignored', { kind: 'skills', nodeId: 'code2' }],
     ['#/settings/plugins/builtin%3Aherdr', { kind: 'plugins', pluginId: 'builtin:herdr' }],
     ['#/settings/plugins?p=builtin:workflow', { kind: 'plugins' }],
-    ['#/a/assistant', { kind: 'agent', profileId: 'assistant' }],
     ['#/a/builtin:herdr', { kind: 'agent', profileId: 'builtin:herdr' }],
     ['#/a/builtin%3Aherdr', { kind: 'agent', profileId: 'builtin:herdr' }],
     ['#/a/team%2Falpha', { kind: 'agent', profileId: 'team/alpha' }],
@@ -471,17 +489,9 @@ test('resolveTargetString & parseScreenTargetQuery: 声明式目标与严格查�
     assert.equal(resolveTargetString(bad, []), null, bad)
   }
   assert.deepEqual([parseScreenTargetQuery(''), parseScreenTargetQuery('k=%E0%A4%A'), parseScreenTargetQuery('b=2&a=1')], [undefined, null, { a: '1', b: '2' }])
-  assert.deepEqual(resolveTargetString('overview', []), { kind: 'overview' })
-  assert.deepEqual(resolveTargetString('overview?', []), { kind: 'overview' })
   assert.deepEqual(resolveTargetString('overview?bucket=needs_attention&q=deploy', []), { kind: 'overview', params: { bucket: 'needs_attention', q: 'deploy' } })
-  assert.deepEqual(resolveTargetString('profiles:templates', []), { kind: 'profiles', tab: 'templates' })
-  assert.deepEqual(resolveTargetString('profiles:templates/code-review', []), { kind: 'profiles', tab: 'templates', templateId: 'code-review' })
-  assert.deepEqual(resolveTargetString('agent:assistant', []), { kind: 'agent', profileId: 'assistant' })
-
   for (const spec of [
-    'overview?bucket=archived', 'models:defaults', 'models:anthropic', 'profiles:coder', 'skills:helmx-cli',
-    'nodes:local', 'plugins:builtin:workflow', 'plugins:core', 'plugins:core/core:host/info',
-    'screen:builtin:workflow/runs?tab=active', 'agent:coder', 'conversation:42',
+    'overview?bucket=archived', 'plugins:core/core:host/info', 'screen:builtin:workflow/runs?tab=active', 'agent:coder',
   ]) {
     const target = resolveTargetString(spec, [])
     assert.ok(target !== null, spec)

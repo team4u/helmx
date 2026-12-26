@@ -259,13 +259,14 @@ describe('workspace pane ownership', () => {
     assert.equal(input.value, 'right draft')
   })
 
-  test('a group waiting for confirmation rechecks an earlier pane that became dirty', async () => {
+  test.each(['clean', 'dirty'])('a group waiting for confirmation rechecks an earlier %s editor after typing', async initial => {
     await doAndSettle(() => panes.create([doc('first'), doc('wait')]), () => !!q('.workspace-pane-slot [data-document="wait"]'))
     const group = currentGroup()
+    const input = q<HTMLInputElement>('[data-document="first"]')!
+    if (initial === 'dirty') await actType(input, 'first draft')
     const answer = deferred<boolean>()
     deferredClose = () => answer.promise
     await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`), () => requests.includes('wait'))
-    const input = q<HTMLInputElement>('[data-document="first"]')!
     await actType(input, 'late edit')
     await doAndSettle(() => answer.resolve(true))
     assert.equal(currentGroup().id, group.id)
