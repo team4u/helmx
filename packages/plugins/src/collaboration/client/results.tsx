@@ -14,7 +14,7 @@ type Props = {
   route?: { item?: string; open: (item: string) => void; close: () => void }
 }
 type Directory = { revision: number; byConversation: Record<string, string> }
-type Request = DispatchList['dispatches'][number] & { ownerScope?: DraftScope }
+type Request = DispatchList['dispatches'][number]
 type Selection = Pick<Request, 'dispatchId' | 'targetConversationId'>
 type View = Selection | 'all'
 type Cursor = { createdAt: number; dispatchId: string }

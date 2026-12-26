@@ -14,11 +14,7 @@ import type { PendingRequests } from './tree-attention.js'
 import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
 
-type Work = NonNullable<ConversationTrackingDoc['work']>[number] & {
-  sourceScope?: DraftScope
-  targetScope?: DraftScope
-  ownerScope?: DraftScope
-}
+type Work = NonNullable<ConversationTrackingDoc['work']>[number]
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0
 const text = (value: unknown) => typeof value === 'string' && !!value.trim()
 function isWork(row: unknown): row is Work {
