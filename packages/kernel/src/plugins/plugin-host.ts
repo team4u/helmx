@@ -54,6 +54,7 @@ import {
   CapabilityRegistry,
   allowsAction,
   assertActionPolicy,
+  assertScopeAllows,
   parseQualifiedActionId,
   type ActionCallerIdentity,
   type CapabilityDescriptor,
@@ -592,15 +593,15 @@ export class PluginHost {
   }
 
   assertConversationActionGuard(input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]): void {
+    // Process routes can check discovery and admission without invoking the action registry.
+    const binding = this.capabilityRegistry.getActionBinding(input.pluginId, input.actionId);
+    const qualifiedId = `${input.pluginId}.${input.actionId}`;
+    assertScopeAllows(input.pluginId, `Action ${qualifiedId}`, binding?.scope, input.conversationId, id => this.options.host.getConversation(id));
     for (const p of this.consumeCapability<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
       if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
     }
-    // Process routes may call this guard without going through the action registry.
     const policy = this.toolPolicy(input.conversationId);
-    if (policy) {
-      const binding = this.capabilityRegistry.getActionBinding(input.pluginId, input.actionId);
-      assertActionPolicy(policy, binding ?? input, input.conversationId, `${input.pluginId}.${input.actionId}`);
-    }
+    if (policy) assertActionPolicy(policy, binding ?? input, input.conversationId, qualifiedId);
   }
 
   prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean } {

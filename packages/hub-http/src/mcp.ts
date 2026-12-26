@@ -11,13 +11,12 @@ import {
   resolveMcpToolProjection,
   safeResultText,
   type ActionManifest,
-  type CoreOperationSpec,
   type JsonSchema,
 } from '@helmx/protocol'
 import { compactActionSignature, hubVersion, isPermanentlyForbiddenScopedAction } from '@helmx/kernel'
-import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
+import { CORE_OPERATION_BY_ACTION } from './core-operation-router.js'
 import { DEFAULT_MAX_BODY_BYTES, errorResponse, jsonOk, readJsonValue, routeNotFound, type JsonRedactor, type RouteContext } from './http-utils.js'
-import { invokeHttpAction, type PluginRoutesTarget } from './plugin-routes.js'
+import { canDiscoverAction, invokeHttpAction, processActionMeta, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessRequestAuth, assertScopedProcessActionAllowed, checkConversationGuard, isScopedProcessToken } from './process-auth.js'
 
 export { MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME }
@@ -49,11 +48,6 @@ const rpcOk = (r: JsonRedactor | undefined, id: JsonRpcId, result: unknown) => j
 const rpcErr = (r: JsonRedactor | undefined, id: JsonRpcId, code: number, message: string, status = 200) =>
   jsonOk(r, { jsonrpc: '2.0', id, error: { code, message } }, { status })
 
-function guardAction(m: ActionManifest, op?: CoreOperationSpec) {
-  const idempotent = m.idempotent === true || (op !== undefined && coreIsIdempotent(op))
-  return { pluginId: m.pluginId, actionId: m.id, idempotent }
-}
-
 /** Discovery hides writes blocked by a live guard. Execution still resolves their
  * static names and rechecks the guard to return the actual denial to the caller. */
 async function permittedActions(ctx: RouteContext, kernel: McpRoutesTarget, forCall: boolean) {
@@ -67,12 +61,7 @@ async function permittedActions(ctx: RouteContext, kernel: McpRoutesTarget, forC
   const compare = (a: ActionManifest, b: ActionManifest) => compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`)
   // Preserve the order in which each surface consults the live guard.
   if (forCall) callable.sort(compare)
-  const discoverable = callable.filter(action => {
-    try {
-      checkConversationGuard(ctx, kernel, guardAction(action, CORE_OPERATION_BY_ACTION.get(`${action.pluginId}:${action.id}`)))
-      return true
-    } catch (err) { if (err instanceof HelmxError) return false; throw err }
-  })
+  const discoverable = callable.filter(action => canDiscoverAction(ctx, kernel, action))
   if (!forCall) discoverable.sort(compare)
   return { discoverable, callable }
 }
@@ -103,7 +92,7 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
     if (ctx.authKind === 'process') {
       assertScopedProcessActionAllowed(ctx, pluginId, actionId)
       const op = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
-      const action = guardAction(m, op)
+      const action = processActionMeta(m)
       await assertProcessRequestAuth(ctx, op?.http.processAuth ?? 'allow', action)
       if (!ctx.assertProcessAuth) checkConversationGuard(ctx, kernel, action)
     }

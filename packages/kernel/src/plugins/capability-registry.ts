@@ -137,7 +137,7 @@ function cloneDescriptorList(list: ReadonlyArray<CapabilityDescriptor>): Capabil
   }));
 }
 
-function assertScopeAllows(
+export function assertScopeAllows(
   pluginId: string, what: string, scope: ConversationScope | undefined,
   conversationId: number | undefined, getConversation: (id: number) => ConversationSummary,
 ): void {
@@ -259,9 +259,9 @@ export class CapabilityRegistry {
     for (const { manifest } of this.actions.entriesOf(pluginId).values()) if (manifest.toolName) names.push(manifest.toolName);
     return names;
   }
-  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility; toolName?: string } | undefined {
+  getActionBinding(pluginId: string, actionId: string): { idempotent: boolean; readOnly: boolean; visibility: PluginActionVisibility; toolName?: string; scope?: ConversationScope } | undefined {
     const entry = this.actions.get(pluginId, actionId)?.manifest;
-    return entry && { ...actionFlags(entry), visibility: entry.visibility, ...pickDefinedFields(entry, 'toolName') };
+    return entry && { ...actionFlags(entry), visibility: entry.visibility, ...pickDefinedFields(entry, 'toolName', 'scope') };
   }
   listActions(activePluginIds: Iterable<string>): ActionManifest[] { return this.actions.listManifests(activePluginIds); }
   listRoutes(activePluginIds: Iterable<string>): PluginRouteEntry[] { return this.routes.list(activePluginIds); }

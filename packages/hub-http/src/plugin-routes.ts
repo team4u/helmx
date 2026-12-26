@@ -4,7 +4,7 @@
  * plus `/api/actions` manifest listing and invocation.
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
+import { HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type ActionManifest, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
 import { MAX_ARTIFACT_BYTES, parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
 import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import {
@@ -23,7 +23,7 @@ import {
   type JsonRedactor,
   type RouteContext,
 } from './http-utils.js'
-import { assertProcessRequestAuth, assertScopedProcessActionAllowed, isActionAllowedByProcessScope, isScopedProcessToken } from './process-auth.js'
+import { assertProcessRequestAuth, assertScopedProcessActionAllowed, checkConversationGuard, isActionAllowedByProcessScope, isScopedProcessToken } from './process-auth.js'
 import { sessionDocEventsResponse } from './special-routes.js'
 
 export type PluginRoutesHost = Pick<
@@ -91,14 +91,33 @@ async function readActionRequest(request: Request) {
   return { ...envelope, files }
 }
 
+export function processActionMeta(action: ActionManifest) {
+  const op = CORE_OPERATION_BY_ACTION.get(`${action.pluginId}:${action.id}`)
+  return { pluginId: action.pluginId, actionId: action.id, idempotent: action.idempotent === true || (op !== undefined && coreIsIdempotent(op)) }
+}
+
+/** HTTP catalogs and MCP descriptions expose the same live process permissions. */
+export function canDiscoverAction(ctx: RouteContext, kernel: Pick<PluginRoutesTarget, 'plugins'>, action: ActionManifest) {
+  if (ctx.authKind !== 'process') return true
+  const op = CORE_OPERATION_BY_ACTION.get(`${action.pluginId}:${action.id}`)
+  if (op?.http.processAuth === 'forbid' || !isActionAllowedByProcessScope(ctx.processScope, action.pluginId, action.id)) return false
+  try {
+    checkConversationGuard(ctx, kernel, processActionMeta(action))
+    return true
+  } catch (err) {
+    if (err instanceof HelmxError && err.status === 403) return false
+    throw err
+  }
+}
+
 export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<PluginRoutesTarget, 'plugins'>, redactor: JsonRedactor | undefined): Promise<Response> {
   const { method, segments } = ctx
   const [, second, third, fourth] = segments
   if (second === undefined && method === 'GET') {
-    const actions = await kernel.plugins.listActions(ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined)
-    return jsonOk(redactor, ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
-      ? actions.filter((a) => a.visibility === 'public' && isActionAllowedByProcessScope(ctx.processScope, a.pluginId, a.id))
-      : actions.filter((a) => a.visibility !== 'internal'))
+    const actions = await kernel.plugins.listActions()
+    const scoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
+    return jsonOk(redactor, actions.filter(action =>
+      (scoped ? action.visibility === 'public' : action.visibility !== 'internal') && canDiscoverAction(ctx, kernel, action)))
   }
   const pluginId = requireIdParam(second ?? '', 'pluginId')
   const actionId = requireIdParam(third ?? '', 'actionId')
