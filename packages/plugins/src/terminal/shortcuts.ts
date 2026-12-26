@@ -12,6 +12,8 @@ export const TERMINAL_SHORTCUTS = {
 export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 export const MAX_KEYBINDING_STEPS = 32
 export const MAX_STEP_TEXT_LENGTH = 4000
+export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const KEYBINDING_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 
 // Single source of truth for named keys: [key, chordLabel, displayLabel, ansi, browserKey?]
 export const BASE_KEY_SPECS: ReadonlyArray<readonly [string, string | null, string, string, string?]> = [
@@ -28,27 +30,17 @@ export const FN_SEQS = [
   '\x1b[18~', '\x1b[19~', '\x1b[20~', '\x1b[21~', '\x1b[23~', '\x1b[24~',
 ] as const
 
-/** Strict allowlist of named keys permitted in `terminal.send` (`keys`) and WS `{ type: 'keys' }`. */
-export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = new Set([
-  ...BASE_KEY_SPECS.map(([key]) => key),
-  ...FN_SEQS.map((_, index) => `F${index + 1}`),
-  ...Array.from({ length: 26 }, (_, index) => String.fromCharCode(97 + index)).flatMap((key) => [`C-${key}`, `M-${key}`]),
-])
-
-export const isAllowedNamedKey = (key: string): boolean => ALLOWED_NAMED_KEYS.has(key)
-
-const NAMED_KEY_ANSI_MAP: Readonly<Record<string, string>> = Object.fromEntries([
-  ...BASE_KEY_SPECS.map(([k, , , ansi]) => [k, ansi]), ...FN_SEQS.map((seq, i) => [`F${i + 1}`, seq]),
-])
-export function encodeNamedKeyToAnsi(key: string): string | null {
-  if (!isAllowedNamedKey(key)) return null
-  if (Object.hasOwn(NAMED_KEY_ANSI_MAP, key)) return NAMED_KEY_ANSI_MAP[key]!
-  if (key.length === 3) {
-    const code = key.charCodeAt(2)
-    if (code >= 97 && code <= 122) return key.startsWith('C-') ? String.fromCharCode(code - 96) : key.startsWith('M-') ? `\x1b${key[2]!}` : null
-  }
-  return null
+// Both terminal.send and the browser use the exact same set of encodable named keys.
+const namedKeySequences = new Map(BASE_KEY_SPECS.map(([key, , , ansi]) => [key, ansi]))
+FN_SEQS.forEach((sequence, i) => namedKeySequences.set(`F${i + 1}`, sequence))
+for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
+  namedKeySequences.set(`C-${letter}`, String.fromCharCode(letter.charCodeAt(0) - 96))
+  namedKeySequences.set(`M-${letter}`, `\x1b${letter}`)
 }
+export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = new Set(namedKeySequences.keys())
+export const isAllowedNamedKey = (key: string): boolean => namedKeySequences.has(key)
+export const encodeNamedKeyToAnsi = (key: string): string | null => namedKeySequences.get(key) ?? null
+
 const delay40: TerminalKeybindingStep = { kind: 'delay', value: '40', delayMs: 40 }
 export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Object.freeze([
   Object.freeze({ id: 'kb-shift-tab', label: 'Shift+Tab', icon: 'zap', steps: [{ kind: 'key' as const, value: 'BTab' }], showInDesktop: true, builtin: true }),

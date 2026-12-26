@@ -15,7 +15,7 @@ import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
   mustQuery, setNativeControlValue as sharedSetNativeControlValue, stubResizeObserver,
 } from '@helmx/test-kit/dom'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, parseOrThrow, type Schema } from '@helmx/protocol'
 import type { NodeInfo, PluginClientContext as PluginClientContextType, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { ScreenHostContext, UiLocaleProvider, UiScope, UiStateProvider, UiStateScope, UiStateStore, resolveLocalizedText, type HelmxLocale, type ScreenHostState } from '@helmx/ui'
 import { createPluginClientContext, PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
@@ -28,7 +28,11 @@ import type {
   TerminalPresetsDoc, TerminalServerControlMessage, TerminalSession, TerminalSessionsDoc, TerminalSummaryDoc,
 } from '../../src/terminal/contracts.js'
 import { projectTerminalSummary } from '../../src/terminal/state-machine.js'
-import { TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, toPublicSession } from '../../src/terminal/contracts.js'
+import {
+  CREATE_INPUT_SCHEMA, DUPLICATE_INPUT_SCHEMA, PROBE_NODE_INPUT_SCHEMA, PRESET_MODELS_INPUT_SCHEMA,
+  PRESET_SAVE_INPUT_SCHEMA, PREFERENCES_SAVE_INPUT_SCHEMA, LIST_WORKSPACE_FILES_INPUT_SCHEMA,
+  TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, toPublicSession,
+} from '../../src/terminal/contracts.js'
 import { NodeProbe } from '../../src/terminal/node-probe-cache.js'
 import { BUILTIN_TERMINAL_PRESETS } from '../../src/terminal/presets.js'
 import type { NodeTerminalRuntimeContext } from '../../src/terminal/multiplexer-adapter.js'
@@ -132,6 +136,14 @@ export class FakeChannelClient implements TerminalChannelClient {
     this.#onClose?.(code, reason)
   }
   bufferedAmount(): number { return this.mockBufferedAmount }
+  static async connect(attach: (client: FakeChannelClient) => void, timeoutMs?: number) {
+    const client = new FakeChannelClient()
+    attach(client)
+    await waitForCondition(() => client.ready, timeoutMs)
+    return client
+  }
+  get ready() { return this.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') }
+  desynced(reason: string) { return this.jsonMessages.some((m) => m.type === 'desynced' && m.reason === reason) }
   concatBinaryUtf8(): string {
     return utf8Decoder.decode(Buffer.concat(this.binaryChunks))
   }
@@ -160,6 +172,9 @@ export class FakePipeHandle implements TerminalPipeHandle {
         onCommand?.(line, this)
       }
     })
+  }
+  commands(prefix: string, since = 0): string[] {
+    return this.writtenCommands.slice(since).filter((cmd) => cmd.startsWith(prefix))
   }
   pushStdout(textOrBytes: string | Uint8Array): void { this.stdout.write(typeof textOrBytes === 'string' ? Buffer.from(textOrBytes, 'utf8') : Buffer.from(textOrBytes)) }
   emitExited(exitCode: number | null = 0, signal: string | null = null): void {
@@ -388,7 +403,17 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}) {
     ...(opts.readTextFileTail ? { readTextFileTail: opts.readTextFileTail } : {}),
     ...(opts.redactText ? { redactText: opts.redactText } : {}),
   }
-  return { provider, pipes, pipesBySession, lastPipe: () => pipes[pipes.length - 1], openCalls, execCalls }
+  const lastPipe = () => pipes.at(-1)
+  async function withActor<T>(options: Parameters<typeof makeTestActor>[1], run: (actor: TerminalActor, pipe: FakePipeHandle) => Promise<T>) {
+    const actor = makeTestActor(provider, options)
+    try {
+      await actor.attach()
+      return await run(actor, lastPipe()!)
+    } finally { actor.dispose() }
+  }
+  const executions = (command: string, subcommand: string) => execCalls.filter((c) => c.command === command && c.args.includes(subcommand))
+  return { provider, pipes, pipesBySession, lastPipe, openCalls, execCalls, executions, withActor }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +434,18 @@ export class FakeTerminalWs implements WebSocketLike {
   send(data: string | ArrayBuffer | Uint8Array): void { this.sent.push(data) }
   close(code?: number, reason?: string): void { this.readyState = 3; this.closedWith = { code, reason } }
   emitOpen(): void { this.readyState = 1; this.onopen?.({}) }
+  authenticate(ready = false): void {
+    this.emitOpen()
+    this.emitJson({ type: 'ok' })
+    if (ready) this.emitJson({ type: 'status', phase: 'ready' })
+  }
+  frames(type: string): Record<string, unknown>[] {
+    return this.sent.filter((f): f is string => typeof f === 'string')
+      .map((f) => JSON.parse(f) as Record<string, unknown>).filter((m) => m['type'] === type)
+  }
+  get dataFrames(): string[] {
+    return this.frames('data').map((m) => m['data']).filter((data): data is string => typeof data === 'string')
+  }
   emitJson(obj: unknown): void { this.onmessage?.({ data: JSON.stringify(obj) }) }
   emitBinary(bytes: Uint8Array): void { this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }) }
   emitClose(code = 1006, reason = ''): void { this.readyState = 3; this.onclose?.({ code, reason }) }
@@ -434,6 +471,7 @@ const NOOP_DISPOSABLE = { dispose: () => {} }
 export class FakeTerminal {
   cols = 80; rows = 24
   options: Record<string, unknown>
+  get theme() { return this.options['theme'] as import('@xterm/xterm').ITheme }
   textarea: HTMLTextAreaElement | null = null
   mountedInto: HTMLElement | null = null
   written: Array<string | Uint8Array> = []
@@ -567,8 +605,18 @@ export function createFakeXtermAddonConstructors(options?: { propose?: FitDimens
   }
 }
 
+const readInput = <T>(schema: Schema<T>) => (input: unknown): T => parseOrThrow(schema, input, 'Invalid terminal action input')
+const actionInputs = {
+  create: readInput(CREATE_INPUT_SCHEMA), duplicate: readInput(DUPLICATE_INPUT_SCHEMA),
+  probe_node: readInput(PROBE_NODE_INPUT_SCHEMA), preset_models: readInput(PRESET_MODELS_INPUT_SCHEMA),
+  preset_save: readInput(PRESET_SAVE_INPUT_SCHEMA), preferences_save: readInput(PREFERENCES_SAVE_INPUT_SCHEMA),
+  list_workspace_files: readInput(LIST_WORKSPACE_FILES_INPUT_SCHEMA),
+}
+type ActionInputs = { [K in keyof typeof actionInputs]: ReturnType<typeof actionInputs[K]> }
+
 export interface TerminalHostHarness {
   ctx: PluginClientContextType; hostPort: PluginClientHostPort; uiStore: UiStateStore; locale: HelmxLocale
+  inputs: <K extends keyof ActionInputs>(actionId: K) => ActionInputs[K][]
   actionCalls: Array<{ actionId: string; input: unknown; pluginId?: string }>
   openScreenCalls: string[]; openSplitCalls: string[]
   standbyCalls: Array<{ profileId: string; options: unknown }>; closeScreenCalls: string[]
@@ -579,6 +627,7 @@ export interface TerminalHostHarness {
 export interface TerminalHostHarnessOptions {
   locale?: HelmxLocale; theme?: 'light' | 'dark'; docs?: Record<string, unknown>
   nodes?: NodeInfo[]; profiles?: Profile[]; plugins?: PluginSummary[]; defaultActionMocks?: boolean
+  onProbe?: (input: ActionInputs['probe_node']) => unknown
   onAction?: (actionId: string, input: unknown, pluginId?: string) => unknown | Promise<unknown>
 }
 
@@ -589,6 +638,18 @@ const TERMINAL_OPTIONAL_HOST_CAPS = new Set([
   'getServerNow', 'getModels', 'subscribeModels', 'refreshModels', 'retryPluginDoc', 'retainSessionDoc',
   'retrySessionDoc', 'requestPluginChannelTicket', 'openWorkspaceFile', 'openWorkbench',
 ])
+
+export function readyTmuxProbe(nodeId: string, ids: Array<'shell' | 'agy' | 'claude' | 'codex'> = ['shell'], codexAvailable = false) {
+  const names = { shell: 'Shell', agy: 'Agy', claude: 'Claude Code', codex: 'Codex' }
+  return {
+    nodeId, online: true,
+    capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'ready', available: true, version: 'tmux 3.5a' },
+    presets: ids.map((id) => ({
+      id, name: names[id], builtin: true, ...(id === 'shell' ? {} : { probeBinary: id }),
+      available: id === 'codex' ? codexAvailable : id !== 'claude',
+    })),
+  }
+}
 
 export function createTerminalHostPort(options?: TerminalHostHarnessOptions): TerminalHostHarness {
   const locale = options?.locale ?? 'zh-CN'
@@ -608,25 +669,23 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     screens: [],
   }
   const actionCalls: TerminalHostHarness['actionCalls'] = []
+  const readers: { [K in keyof ActionInputs]: (value: unknown) => ActionInputs[K] } = actionInputs
+  const inputs = <K extends keyof ActionInputs>(id: K) => actionCalls
+    .filter((call) => call.actionId === id && call.pluginId === undefined)
+    .map(({ input }) => readers[id](input))
   const openScreenCalls: string[] = []; const openSplitCalls: string[] = []
   const standbyCalls: TerminalHostHarness['standbyCalls'] = []
   const closeScreenCalls: string[] = []; const notifications: TerminalHostHarness['notifications'] = []
 
   const invokeAction = async (actionId: string, input: unknown, pluginId?: string): Promise<unknown> => {
     actionCalls.push({ actionId, input, ...(pluginId ? { pluginId } : {}) })
+    if (actionId === 'probe_node' && options?.onProbe) {
+      return options.onProbe(readers.probe_node(input))
+    }
     if (options?.onAction) return await options.onAction(actionId, input, pluginId)
     if (options?.defaultActionMocks === false) return { ok: true }
     if (actionId === 'probe_node') {
-      return {
-        nodeId: (input as { nodeId?: string })?.nodeId ?? 'local', online: true,
-        capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'ready', available: true, version: 'tmux 3.5a' },
-        presets: [
-          { id: 'shell', name: 'Shell', available: true, builtin: true },
-          { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },
-          { id: 'claude', name: 'Claude Code', probeBinary: 'claude', available: false, builtin: true },
-          { id: 'codex', name: 'Codex', probeBinary: 'codex', available: false, builtin: true },
-        ],
-      }
+      return readyTmuxProbe((input as { nodeId?: string })?.nodeId ?? 'local', ['shell', 'agy', 'claude', 'codex'])
     }
     if (actionId === 'preset_models') {
       const pid = (input as { presetId?: string })?.presetId ?? 'agy'
@@ -667,7 +726,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
 
   const ctx = createPluginClientContext(hostPort, TERMINAL_PLUGIN_ID, undefined)
   const uiStore = new UiStateStore({ localStorage: null, sessionStorage: null })
-  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications, setDoc }
+  return { ctx, hostPort, uiStore, locale, actionCalls, inputs, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications, setDoc }
 }
 
 export async function mountTerminalTestUi(
@@ -718,11 +777,19 @@ export const offlineWs = {
   requestTicket: async () => { throw Object.assign(new Error('offline-test'), { status: 409 }) },
 } satisfies Partial<TerminalWsClientOptions>
 
+export function socketFactory(sockets: FakeTerminalWs[]) {
+  return (url: string) => {
+    const ws = new FakeTerminalWs(url)
+    sockets.push(ws)
+    return ws
+  }
+}
+
 export function makeWsOptions(opts?: { ticket?: string; sockets?: FakeTerminalWs[] } & Partial<TerminalWsClientOptions>): { sockets: FakeTerminalWs[]; wsOptionsOverride: Partial<TerminalWsClientOptions> } {
   const { ticket = 'tkt-test', sockets = [], ...extra } = opts ?? {}
   return {
     sockets,
-    wsOptionsOverride: { requestTicket: async () => ticket, webSocketFactory: (url) => { const ws = new FakeTerminalWs(url); sockets.push(ws); return ws }, ...extra },
+    wsOptionsOverride: { requestTicket: async () => ticket, webSocketFactory: socketFactory(sockets), ...extra },
   }
 }
 
@@ -730,12 +797,13 @@ export function makeViewportFixture(options?: Parameters<typeof makeWsOptions>[0
   return { ...createFakeXtermAddonConstructors(), ...makeWsOptions(options) }
 }
 
-export function makeTouchEvent(type: string, touches: Array<{ clientX: number; clientY: number }>, changedTouches = touches): TouchEvent {
-  const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
-  const toPts = (pts: Array<{ clientX: number; clientY: number }>) => pts.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY }))
-  Object.defineProperty(ev, 'touches', { value: toPts(touches) })
-  Object.defineProperty(ev, 'changedTouches', { value: toPts(changedTouches) })
-  return ev
+export function dispatchTouch(target: EventTarget, type: 'touchstart' | 'touchmove' | 'touchend', clientX: number, clientY: number) {
+  const points = [{ clientX, clientY, screenX: clientX, screenY: clientY }]
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : points })
+  Object.defineProperty(event, 'changedTouches', { value: points.map((point) => ({ ...point })) })
+  target.dispatchEvent(event)
+  return event
 }
 
 export async function actFlush(ms = 0): Promise<void> { if (ms > 0) await domHarness.flushMacrotask(ms); else await domHarness.flushAct(1) }

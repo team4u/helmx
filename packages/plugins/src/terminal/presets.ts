@@ -4,6 +4,7 @@
  */
 import {
   HelmxError,
+  omitUndefined,
   isAbsoluteTargetPath,
   normalizeTargetPath,
   targetPathShape,
@@ -13,11 +14,11 @@ import {
   WINDOWS_UNC_ABSOLUTE_RE, WINDOWS_UNC_SHARE_ROOT_RE, isWindowsRootPath,
   stripNonRootTrailingSep, terminalFolderName, terminalPathBasename,
 } from './terminal-paths.js'
+import { PROCESS_SCOPE_PATTERN, KEYBINDING_ICON_PATTERN, cloneDefaultKeybindings } from './shortcuts.js'
 import { PROBE_BINARY_PATTERN, STATUS_STRATEGY_VALUES } from './terminal-values.js'
 import { hasControlChar } from '../shared-helpers.js'
 import {
   DEFAULT_MOBILE_TOOLBAR_IDS,
-  DEFAULT_TERMINAL_KEYBINDINGS,
   ENV_KEY_PATTERN,
   MAX_ARGS_COUNT,
   MAX_ARG_LENGTH,
@@ -57,10 +58,8 @@ export { isWindowsRootPath, normalizeWorkspaceCwd } from './terminal-paths.js'
 export type { PresetSaveInput, TerminalPreferencesSaveInput } from './contracts.js'
 
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
-const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const MODEL_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9-]{0,31}$/
 const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
-const KEYBINDING_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
 const MAX_PRESET_MODELS = 64
 const STATUS_STRATEGIES: ReadonlySet<string> = new Set(STATUS_STRATEGY_VALUES)
@@ -83,12 +82,8 @@ function assertValidDelayMs(delayMs: unknown, label: string): number {
   return delayMs
 }
 
-function cloneLaunchConfig({ command, args, env }: TerminalLaunchConfig): TerminalLaunchConfig {
-  return {
-    ...(command !== undefined ? { command } : {}),
-    ...(args !== undefined ? { args: [...args] } : {}),
-    ...(env !== undefined ? { env: { ...env } } : {}),
-  }
+export function cloneLaunchConfig({ command, args, env }: TerminalLaunchConfig = {}): TerminalLaunchConfig {
+  return omitUndefined({ command, args: args === undefined ? undefined : [...args], env: env === undefined ? undefined : { ...env } })
 }
 
 // ---------------------------------------------------------------------------
@@ -177,10 +172,7 @@ export function validateCommandAndArgs(
       return arg
     })
   }
-  return {
-    ...(command !== undefined ? { command } : {}),
-    ...(validatedArgs !== undefined ? { args: validatedArgs } : {}),
-  }
+  return omitUndefined({ command, args: validatedArgs })
 }
 
 export function validateEnvMap(env: Record<string, string> | undefined): Record<string, string> | undefined {
@@ -298,21 +290,10 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
       if (!seen.has(optId)) { seen.add(optId); models.push({ id: optId, label: optLabel }) }
     }
   }
-  return {
-    id, name,
-    ...(icon !== undefined ? { icon } : {}),
-    ...(command !== undefined ? { command } : {}),
-    ...(args !== undefined ? { args } : {}),
-    ...(env !== undefined ? { env } : {}),
-    ...(probeBinary !== undefined ? { probeBinary } : {}),
-    ...(statusStrategy !== undefined ? { statusStrategy } : {}),
-    ...(blockedPatterns !== undefined ? { blockedPatterns } : {}),
-    ...(workingPatterns !== undefined ? { workingPatterns } : {}),
-    ...(modelFlag !== undefined ? { modelFlag } : {}),
-    ...(defaultModel !== undefined ? { defaultModel } : {}),
-    ...(models !== undefined ? { models } : {}),
-    builtin: isBuiltinPreset(id),
-  }
+  return omitUndefined({
+    id, name, icon, command, args, env, probeBinary, statusStrategy, blockedPatterns, workingPatterns,
+    modelFlag, defaultModel, models, builtin: isBuiltinPreset(id),
+  })
 }
 
 export function mergePresets(doc: TerminalPresetsDoc, launch?: Readonly<Record<string, TerminalLaunchConfig>>): TerminalPreset[] {
@@ -383,21 +364,17 @@ export function pruneSessionLaunch(launch: TerminalLaunchDoc, keep: ReadonlySet<
 // Server-synced preferences validation & sanitization
 // ---------------------------------------------------------------------------
 
-function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
-  return {
-    id: kb.id, label: kb.label,
-    ...(kb.icon !== undefined ? { icon: kb.icon } : {}),
-    steps: kb.steps.map((st) => ({ kind: st.kind, value: st.value, ...(st.delayMs !== undefined ? { delayMs: st.delayMs } : {}) })),
-    ...(kb.showInDesktop !== undefined ? { showInDesktop: kb.showInDesktop } : {}),
-    ...(kb.processes !== undefined && kb.processes.length > 0 ? { processes: [...kb.processes] } : {}),
-    ...(kb.target !== undefined ? { target: kb.target } : {}),
-    ...(kb.builtin !== undefined ? { builtin: kb.builtin } : {}),
-  }
+function cloneKeybinding({ id, label, icon, steps, showInDesktop, processes, target, builtin }: TerminalKeybinding): TerminalKeybinding {
+  return omitUndefined({
+    id, label, icon,
+    steps: steps.map(({ kind, value, delayMs }) => omitUndefined({ kind, value, delayMs })),
+    showInDesktop, processes: processes?.length ? [...processes] : undefined, target, builtin,
+  })
 }
 
 export function normalizePreferencesDoc(raw: TerminalPreferencesDoc | undefined): TerminalPreferencesDoc {
   return {
-    keybindings: Array.isArray(raw?.keybindings) ? raw.keybindings.map(cloneKeybinding) : DEFAULT_TERMINAL_KEYBINDINGS.map(cloneKeybinding),
+    keybindings: Array.isArray(raw?.keybindings) ? raw.keybindings.map(cloneKeybinding) : cloneDefaultKeybindings(),
     mobileToolbarIds: Array.isArray(raw?.mobileToolbarIds) ? [...raw.mobileToolbarIds] : [...DEFAULT_MOBILE_TOOLBAR_IDS],
     updatedAt: typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
   }
@@ -428,14 +405,12 @@ function validateUniqueIdList(raw: readonly string[], field: string, maxCount: n
   if (!Array.isArray(raw)) throw validationError(`${field} must be an array of strings`)
   if (raw.length > maxCount) throw validationError(`${field} exceeds maximum count of ${maxCount}`)
   const seen = new Set<string>()
-  const result: string[] = []
   for (let i = 0; i < raw.length; i += 1) {
     const entry = raw[i]
     if (typeof entry !== 'string' || !pattern.test(entry.trim())) throw validationError(`Invalid ${field}[${i}] value '${String(entry)}'`)
-    const id = entry.trim()
-    if (!seen.has(id)) { seen.add(id); result.push(id) }
+    seen.add(entry.trim())
   }
-  return result
+  return [...seen]
 }
 
 export function validateKeybindingsList(raw: readonly TerminalKeybindingInput[]): TerminalKeybinding[] {
@@ -470,29 +445,24 @@ export function validateKeybindingsList(raw: readonly TerminalKeybindingInput[])
         throw validationError(`keybindings[${i}].processes must be an array of at most 16 process names`)
       }
       const seenProc = new Set<string>()
-      const validProc: string[] = []
       for (const rawProc of item.processes) {
         const norm = typeof rawProc === 'string' ? terminalPathBasename(rawProc.trim()).toLowerCase() : ''
         if (!PROCESS_SCOPE_PATTERN.test(norm)) {
           throw validationError(`keybindings[${i}].processes contains invalid process name '${String(rawProc)}'`)
         }
-        if (!seenProc.has(norm)) { seenProc.add(norm); validProc.push(norm) }
+        seenProc.add(norm)
       }
-      if (validProc.length > 0) processes = validProc
+      if (seenProc.size) processes = [...seenProc]
     }
-    let target: 'terminal' | 'sendbox' | undefined
-    if (item.target !== undefined) {
-      if (item.target !== 'terminal' && item.target !== 'sendbox') throw validationError(`keybindings[${i}].target must be 'terminal' or 'sendbox'`)
-      target = item.target
+    const { target } = item
+    if (target !== undefined && target !== 'terminal' && target !== 'sendbox') {
+      throw validationError(`keybindings[${i}].target must be 'terminal' or 'sendbox'`)
     }
-    result.push({
-      id, label, steps,
-      ...(icon !== undefined ? { icon } : {}),
-      ...(typeof item.showInDesktop === 'boolean' ? { showInDesktop: item.showInDesktop } : {}),
-      ...(processes !== undefined ? { processes } : {}),
-      ...(target !== undefined ? { target } : {}),
-      ...(typeof item.builtin === 'boolean' ? { builtin: item.builtin } : {}),
-    })
+    result.push(omitUndefined({
+      id, label, steps, icon, processes, target,
+      showInDesktop: typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined,
+      builtin: typeof item.builtin === 'boolean' ? item.builtin : undefined,
+    }))
   }
   return result
 }
@@ -505,41 +475,32 @@ export function applyPreferencesSave(
   input: TerminalPreferencesSaveInput,
   nowMs: number,
 ): TerminalPreferencesDoc {
-  const hasFull = input.keybindings !== undefined
-  const hasInc = input.upsertKeybindings !== undefined || input.removeKeybindingIds !== undefined
-  if (hasFull && hasInc) {
+  const { keybindings, upsertKeybindings, removeKeybindingIds, mobileToolbarIds } = input
+  const incremental = upsertKeybindings !== undefined || removeKeybindingIds !== undefined
+  if (keybindings !== undefined && incremental) {
     throw validationError('keybindings cannot be combined with upsertKeybindings or removeKeybindingIds; use either full replacement or incremental patch fields')
   }
-  const base = normalizePreferencesDoc(current)
-  let nextKeybindings = base.keybindings
-  let prunedToolbarIds: Set<string> | undefined
-  if (hasFull) {
-    nextKeybindings = validateKeybindingsList(input.keybindings!)
-  } else if (hasInc) {
-    const removeIds = new Set(input.removeKeybindingIds !== undefined ? validateUniqueIdList(input.removeKeybindingIds, 'removeKeybindingIds', MAX_KEYBINDINGS, KEYBINDING_ID_PATTERN) : [])
-    const upserts = input.upsertKeybindings !== undefined ? validateKeybindingsList(input.upsertKeybindings) : []
-    const upsertMap = new Map(upserts.map((kb) => [kb.id, kb]))
-    const merged: TerminalKeybinding[] = []
-    const seen = new Set<string>()
-    for (const existing of base.keybindings) {
-      if (removeIds.has(existing.id) && !upsertMap.has(existing.id)) continue
-      merged.push(upsertMap.get(existing.id) ?? existing)
-      seen.add(existing.id)
-    }
-    for (const item of upserts) if (!seen.has(item.id)) { merged.push(item); seen.add(item.id) }
-    if (merged.length > MAX_KEYBINDINGS) throw validationError(`keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`)
-    nextKeybindings = merged
-    if (removeIds.size > 0 && input.mobileToolbarIds === undefined) {
-      prunedToolbarIds = new Set<string>()
-      for (const id of removeIds) if (!seen.has(id)) prunedToolbarIds.add(`kb:${id}`)
+  const next = normalizePreferencesDoc(current)
+  if (keybindings !== undefined) next.keybindings = validateKeybindingsList(keybindings)
+  if (incremental) {
+    const removed = new Set(removeKeybindingIds === undefined ? [] :
+      validateUniqueIdList(removeKeybindingIds, 'removeKeybindingIds', MAX_KEYBINDINGS, KEYBINDING_ID_PATTERN))
+    const upserts = upsertKeybindings === undefined ? [] : validateKeybindingsList(upsertKeybindings)
+    // An upsert wins over a simultaneous removal and keeps the existing slot and toolbar pin.
+    const replacements = new Map(upserts.map((item) => [item.id, item]))
+    for (const id of replacements.keys()) removed.delete(id)
+    const existing = new Set(next.keybindings.map((item) => item.id))
+    next.keybindings = next.keybindings.filter((item) => !removed.has(item.id)).map((item) => replacements.get(item.id) ?? item)
+    next.keybindings.push(...upserts.filter((item) => !existing.has(item.id)))
+    if (next.keybindings.length > MAX_KEYBINDINGS) throw validationError(`keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`)
+    if (mobileToolbarIds === undefined && removed.size) {
+      const unpinned = new Set([...removed].map((id) => `kb:${id}`))
+      next.mobileToolbarIds = next.mobileToolbarIds.filter((id) => !unpinned.has(id))
     }
   }
-  const nextMobileToolbarIds = input.mobileToolbarIds !== undefined
-    ? validateMobileToolbarIds(input.mobileToolbarIds)
-    : prunedToolbarIds && prunedToolbarIds.size > 0
-      ? base.mobileToolbarIds.filter((entry) => !prunedToolbarIds.has(entry))
-      : base.mobileToolbarIds
-  return { keybindings: nextKeybindings, mobileToolbarIds: nextMobileToolbarIds, updatedAt: nowMs }
+  if (mobileToolbarIds !== undefined) next.mobileToolbarIds = validateMobileToolbarIds(mobileToolbarIds)
+  next.updatedAt = nowMs
+  return next
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 import './terminal-input.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import {
-  Button, EmptyState, HelmxIcon, IconButton, SegmentedControl, ToggleChip, ToggleChipGroup,
+  Button, EmptyState, HelmxIcon, IconButton, SegmentedControl,
   useIsomorphicLayoutEffect, useKeepAliveBoundary, usePersistedState, type HelmxIconName, type LocalizedText,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
@@ -16,8 +16,7 @@ import {
   INITIAL_MOBILE_MODIFIERS, MOBILE_DECK_CONTROL_KEYS, MOBILE_DECK_FN_KEYS, MOBILE_DECK_NAV_KEYS,
   MOBILE_DECK_SYMBOL_KEYS, MODIFIER_DOUBLE_TAP_MS, TERMINAL_INPUT_COPY,
   advanceMobileModifierMode, applyMobileModifiersToInput, consumeOneShotModifiers,
-  formatKeybindingStepsSummary,
-  hasActiveMobileModifier, isShortcutSummaryRedundant, parseMobileDeckTab,
+  hasActiveMobileModifier, parseMobileDeckTab,
   partitionKeybindingsByProcess, resolveMobileToolbarItem, syncXtermTextareaMobileLock,
   type MobileBottomPanel, type MobileDeckKeySpec, type MobileDeckTab,
   type MobileModifierMode, type MobileModifierName, type MobileModifierState,
@@ -27,6 +26,7 @@ import {
 import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
 import { useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
+import { KeybindingChipList, ProcessSwitcher } from './shortcut-shared.tsx'
 import { SendBox } from './SendBox.tsx'
 
 export interface MobileShortcutDeckProps {
@@ -91,7 +91,6 @@ export function MobileShortcutDeck({
   const t = usePluginTranslator()
   const [showAll, setShowAll] = useState(false)
   const displayed = showAll && allKeybindings !== undefined ? allKeybindings : keybindings
-  const autoLabel = processContext?.detectedProcess ? `${t(TERMINAL_INPUT_COPY.kbProcessAutoChip)} (${processContext.detectedProcess})` : t(TERMINAL_INPUT_COPY.kbProcessAutoChip)
 
   const renderFnKey = (spec: MobileDeckKeySpec, extraClass?: string): ReactNode => (
     <button key={spec.id} type="button" disabled={disabled} className={`term-deck-fn-key${extraClass ? ` ${extraClass}` : ''}`} data-testid={`terminal-deck-fn-${spec.id}`} {...NO_FOCUS_EVENT_HANDLERS} onClick={() => onSendDeckKey?.(spec.sequence, spec.direct)}>
@@ -153,32 +152,12 @@ export function MobileShortcutDeck({
         </div>
       ) : (
         <div className="term-shortcut-deck-body">
-          {availableProcesses.length > 0 ? (
-            <div className="term-process-scope-bar term-process-scope-bar--deck" data-testid="terminal-mobile-process-switcher" onMouseDown={preventFocusEvent}>
-              <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
-                <ToggleChip size="xs" selected={!showAll && (processContext?.mode ?? 'auto') === 'auto'} data-testid="terminal-mobile-process-chip-auto" onClick={() => { setShowAll(false); onProcessOverrideChange?.(null) }}>{autoLabel}</ToggleChip>
-                {availableProcesses.map((proc) => (
-                  <ToggleChip key={proc} size="xs" mono selected={!showAll && processContext?.mode === 'manual' && processContext.effectiveProcess === proc} data-testid={`terminal-mobile-process-chip-${proc}`} onClick={() => { setShowAll(false); onProcessOverrideChange?.(proc) }}>{proc}</ToggleChip>
-                ))}
-                <ToggleChip size="xs" selected={showAll} data-testid="terminal-mobile-process-chip-all" onClick={() => setShowAll(true)}>{t(TERMINAL_INPUT_COPY.kbProcessAllChip)}</ToggleChip>
-              </ToggleChipGroup>
-            </div>
-          ) : null}
+          <ProcessSwitcher mobile processes={availableProcesses} context={processContext} showAll={showAll}
+            setShowAll={setShowAll} onChange={onProcessOverrideChange} />
           {displayed.length === 0 ? (
             <EmptyState compact icon="zap" title={t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)} action={onOpenManage ? <Button variant="secondary" size="xs" onClick={onOpenManage}>{t(TERMINAL_INPUT_COPY.shortcutDeckManage)}</Button> : undefined} />
           ) : (
-            <div className="term-shortcut-deck-grid" data-testid="terminal-shortcut-deck-grid">
-              {displayed.map((kb) => {
-                const isRunning = runningId === kb.id
-                const summary = formatKeybindingStepsSummary(kb.steps)
-                return (
-                  <button key={kb.id} type="button" disabled={disabled} title={isShortcutSummaryRedundant(kb.label, summary) ? kb.label : `${kb.label} — ${summary}`} className={`term-shortcut-deck-item${isRunning ? ' term-shortcut-deck-item--running' : ''}`} data-testid={`terminal-shortcut-deck-item-${kb.id}`} {...NO_FOCUS_EVENT_HANDLERS} onClick={() => onRunKeybinding(kb)}>
-                    {isRunning ? <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin shrink-0" /> : null}
-                    <span className="truncate">{kb.label}</span>
-                  </button>
-                )
-              })}
-            </div>
+            <KeybindingChipList variant="deck" items={displayed} runningId={runningId} disabled={disabled} onSelect={onRunKeybinding} />
           )}
         </div>
       )}

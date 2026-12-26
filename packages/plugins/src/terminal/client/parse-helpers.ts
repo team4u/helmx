@@ -40,30 +40,17 @@ export const readEnum = <T extends string>(rec: Record<string, unknown>, key: st
 export const readOptEnum = <T extends string>(rec: Record<string, unknown>, key: string, allowed: ReadonlySet<T>): T | undefined =>
   readEnumValue(rec[key], allowed)
 
-export function readUniqueStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
-  const v = rec[key]
-  if (!Array.isArray(v)) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of v) {
-    if (typeof item !== 'string') continue
-    const t = item.trim()
-    if (t === '' || seen.has(t)) continue
-    seen.add(t)
-    out.push(t)
-    if (maxItems !== undefined && out.length >= maxItems) break
+export function readUniqueStringList(rec: Record<string, unknown>, key: string, maxItems = Infinity): string[] {
+  const values = rec[key]
+  if (!Array.isArray(values)) return []
+  const unique = new Set<string>()
+  for (const value of values) {
+    const item = typeof value === 'string' ? value.trim() : ''
+    if (!item) continue
+    unique.add(item)
+    if (unique.size >= maxItems) break
   }
-  return out
-}
-
-export const opt = <K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> =>
-  value !== undefined ? ({ [key]: value } as Record<K, V>) : {}
-
-/** Strip `undefined` entries from an object so optional keys stay omitted. */
-export function compactObj<T extends Record<string, unknown>>(obj: T): T {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
-  return out as T
+  return [...unique]
 }
 
 /** True when `el` is connected and not hidden by `hidden`, `inert`, `aria-hidden`, or CSS display/visibility. */

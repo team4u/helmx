@@ -21,7 +21,6 @@ import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
   FakeChannelClient, isHelmxErr, withManager,
   createMemoryDoc,
-  createTestTerminalManager,
   makeFakeTmuxProvider,
   makeTestActor,
   tmuxPaneMetaLine,
@@ -81,12 +80,13 @@ const winPipe = { paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }
 
 function makeWinProvider({ nodeId = winWork.nodeId, getProbe = makeWinProbeJson, psmuxBins = [], ...opts }:
   FakeTmuxProviderOptions & { nodeId?: string; getProbe?: () => string | Promise<string>; psmuxBins?: string[] } = {}) {
-  return makeFakeTmuxProvider({
+  const node = makeFakeTmuxProvider({
     nodes: { [nodeId]: { id: nodeId, online: true, platform: 'win32' } },
     paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 120, height: 32, fgCmd: 'pwsh.exe', title: 'pwsh' }),
     windows: { binaries: new Set([WIN_PSMUX_EXE, ...psmuxBins]), probe: () => getProbe() },
     ...opts,
   })
+  return { ...node, psmux: (cmd: string) => node.executions(WIN_PSMUX_EXE, cmd) }
 }
 
 function makeWinActor(
@@ -174,7 +174,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
   it('creates Windows psmux sessions with detached+unsetEnv+sequential stamping, Ctrl+C routing, rollback & redacted startup-log diagnostics', async () => {
     let failMode: 'none' | 'stamp' | 'spawn' = 'none'
-    const { provider, execCalls, openCalls, lastPipe } = makeWinProvider({
+    const { provider, psmux, openCalls, lastPipe } = makeWinProvider({
       readTextFileTail: async (nid, dir, file) => {
         assert.deepEqual([nid, dir, file], ['win-1', WIN_DATA_DIR, 'server-startup.log'])
         return 'ERROR ConPTY spawn failed with token=SUPER_SECRET_WIN_TOKEN'
@@ -199,7 +199,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(created.deduplicated, false)
       assert.equal(created.item.title, 'Shell (app)')
 
-      const ns = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))!
+      const ns = psmux('new-session')[0]!
       assert.equal(ns.options?.detached, true)
       assert.equal(ns.options?.cwd, 'C:\\work\\app')
       assert.deepEqual(ns.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
@@ -209,7 +209,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(ns.args[ns.args.indexOf('-f') + 1], WIN_CONFIG_PATH)
       assert.equal(ns.args.includes(';'), false)
 
-      const stamps = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('set-option'))
+      const stamps = psmux('set-option')
       assert.equal(stamps.length, 3)
       for (const s of stamps) {
         assert.equal(s.args.includes(';'), false)
@@ -238,7 +238,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       const countBefore = sessionsDoc.get().items.length
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\app' }), isHelmxErr('terminal_create_failed', 500))
       assert.equal(sessionsDoc.get().items.length, countBefore)
-      const kill = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('kill-session'))!
+      const kill = psmux('kill-session')[0]!
       assert.equal(kill.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
       assert.deepEqual(kill.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
 
@@ -304,9 +304,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         const item = manager.list({ nodeId: 'win-1' }).items.find((x) => x.id === created.item.id)
         return openAttempts >= 2 && item?.processState === 'running' && item.errorMessage === undefined
       }, 2_000)
-      const client = new FakeChannelClient()
-      manager.attachClient(created.item.id, client)
-      await waitForCondition(() => client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'), 2_000)
+      await FakeChannelClient.connect((client) => manager.attachClient(created.item.id, client), 2_000)
     })
 
     // Permanent version/capability error does NOT retry
@@ -453,7 +451,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
   it('routes psmux clear() via CLI exec, enforces control timeout circuit breaker, and classifies list-sessions empty vs error', async () => {
     // 1. CLI clear-history
-    const { provider: clearProv, execCalls: clearExecs, lastPipe } = makeWinProvider()
+    const { provider: clearProv, psmux: clearExecs, lastPipe } = makeWinProvider()
     await withManager(clearProv, { ownerId: 'winclear01' }, async ({ manager }) => {
       const created = await manager.create(winWork)
       const pipe = lastPipe()!
@@ -462,7 +460,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.deepEqual([res.clearedHistory, res.alternateScreen], [true, false])
       assert.equal(pipe.writtenCommands.some((l) => l.includes('clear-history')), false)
       assert.equal(pipe.writtenCommands.includes('send-keys -t %1 C-l'), true)
-      const ce = clearExecs.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('clear-history'))!
+      const ce = clearExecs('clear-history')[0]!
       assert.deepEqual(ce.args, ['-L', 'helmx-winclear01', '-f', 'NUL', 'clear-history', '-t', created.item.tmuxSessionName])
       assert.deepEqual([ce.options?.cwd, ce.options?.env?.['PSMUX_DATA_DIR'], ce.options?.env?.['PSMUX_NO_WARM'], ce.options?.unsetEnv], [WIN_DATA_DIR, WIN_DATA_DIR, '1', PSMUX_DEFAULT_UNSET_ENV])
     })
@@ -489,7 +487,6 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
     // 3. list-sessions empty vs real error tombstone lifecycle
     let listMode: 'empty' | 'error' = 'empty'
-    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
     const { provider: listProv } = makeWinProvider({
       onExec: (_nid, cmd, args) => {
         if (cmd === WIN_PSMUX_EXE && args.includes('list-sessions')) {
@@ -500,7 +497,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withManager(listProv, { ownerId: 'winlist01', sessionsDoc }, async ({ manager }) => {
+    await withManager(listProv, { ownerId: 'winlist01' }, async ({ manager, sessionsDoc }) => {
       const first = await manager.create(winWork)
       listMode = 'empty'
       const closedEmpty = await manager.close({ id: first.item.id })
@@ -519,9 +516,8 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
   })
 
   it('restarts Windows .cmd/.ps1 presets via respawn-pane -k and reconciles live sessions after Hub restart', async () => {
-    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
     const remoteAlive = new Map<string, { sessionName: string; ownerId: string; terminalId: string }>()
-    const { provider, execCalls, openCalls } = makeWinProvider({
+    const { provider, psmux, openCalls } = makeWinProvider({
       onExec: (_nid, cmd, args) => {
         if (cmd === WIN_PSMUX_EXE && args.includes('list-sessions')) {
           if (remoteAlive.size === 0) return { stdout: '', stderr: `no server running on ${WIN_DATA_DIR} (-L helmx-winrec01)`, exitCode: 1 }
@@ -531,14 +527,14 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
 
-    await withManager(provider, { ownerId: 'winrec01', sessionsDoc }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
+    await withManager(provider, { ownerId: 'winrec01' }, async ({ manager, ...docs }) => {
       const claude = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'claude' })
       const agy = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'agy' })
       remoteAlive.set(claude.item.id, { sessionName: claude.item.tmuxSessionName, ownerId: claude.item.ownerId, terminalId: claude.item.id })
 
       assert.equal((await manager.restart({ id: claude.item.id })).item.generation, 2)
       assert.equal((await manager.restart({ id: agy.item.id })).item.generation, 2)
-      const respawns = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane'))
+      const respawns = psmux('respawn-pane')
       assert.equal(respawns.length, 2)
       assert.deepEqual([respawns[0]!.options?.detached, respawns[0]!.options?.env?.['PSMUX_DATA_DIR'], respawns[0]!.options?.unsetEnv], [true, WIN_DATA_DIR, PSMUX_DEFAULT_UNSET_ENV])
       assert.deepEqual(respawns[0]!.args.slice(respawns[0]!.args.indexOf('--')), ['--', WIN_CLAUDE_CMD])
@@ -546,7 +542,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
 
       const openBefore = openCalls.length
-      await withManager(provider, { identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc }, async ({ manager: m2 }) => {
+      await withManager(provider, docs, async ({ manager: m2 }) => {
         await m2.reconcile('win-1')
         const listed = m2.list({ nodeId: 'win-1' }).items
         assert.equal(listed.find((x) => x.id === claude.item.id)?.processState, 'running')
@@ -561,7 +557,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
   it('enforces Windows cwd canonicalization, junction-root consistency, and missing-canonicalizePath fail-closed (501)', async () => {
     // 1. Unrestricted invalid / missing / junction resolution
     const canonCalls: string[] = []
-    const { provider, execCalls } = makeWinProvider({
+    const { provider, psmux } = makeWinProvider({
       canonicalizePath: async (nid, p) => {
         canonCalls.push(p)
         if (p.toLowerCase().includes('missing-dir')) throw new HelmxError('not_found', `not found on ${nid}`, 404)
@@ -575,17 +571,17 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       }
       assert.equal(canonCalls.length, 0)
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\missing-dir' }), isHelmxErr('not_found', 404))
-      assert.equal(execCalls.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')), false)
+      assert.equal(psmux('new-session').length > 0, false)
 
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\junction-app' })
       assert.deepEqual([created.item.cwd, created.item.title, sessionsDoc.get().items[0]?.cwd], ['D:\\RealProjects\\AppTarget', 'Shell (AppTarget)', 'D:\\RealProjects\\AppTarget'])
-      const spawn = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))!
+      const spawn = psmux('new-session')[0]!
       assert.deepEqual([spawn.options?.cwd, spawn.args[spawn.args.indexOf('-c') + 1]], ['D:\\RealProjects\\AppTarget', 'D:\\RealProjects\\AppTarget'])
     })
 
     // 2. Restricted cross-drive junction root: single canonicalization, lexical list/send/restart, escape blocked
     const jCalls: string[] = []
-    const { provider: jProv, execCalls: jExecs } = makeWinProvider({
+    const { provider: jProv, psmux: jExecs } = makeWinProvider({
       canonicalizePath: async (_nid, p) => {
         jCalls.push(p)
         const low = p.toLowerCase()
@@ -599,17 +595,17 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     await withManager(jProv, { ownerId: 'winjunc02' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'c:/links/proj//sub/' }, rScope)
       assert.deepEqual(jCalls, ['C:\\links\\proj', 'C:\\links\\proj\\sub'])
-      const sp = jExecs.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))!
+      const sp = jExecs('new-session')[0]!
       assert.deepEqual([sp.options?.cwd, sp.args[sp.args.indexOf('-c') + 1], created.item.cwd], ['D:\\Actual\\Proj\\sub', 'D:\\Actual\\Proj\\sub', 'C:\\links\\proj\\sub'])
       assert.equal(manager.list(undefined, rScope).items[0]!.id, created.item.id)
       assert.equal((await manager.send({ id: created.item.id, text: 'echo ok' }, rScope)).id, created.item.id)
       assert.equal((await manager.restart({ id: created.item.id }, rScope)).item.generation, 2)
-      const rp = jExecs.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane'))!
+      const rp = jExecs('respawn-pane')[0]!
       assert.deepEqual([rp.options?.cwd, rp.args[rp.args.indexOf('-c') + 1]], ['D:\\Actual\\Proj\\sub', 'D:\\Actual\\Proj\\sub'])
 
-      const beforeEsc = jExecs.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length
+      const beforeEsc = jExecs('new-session').length
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'c:/links/proj//escape/' }, rScope), isHelmxErr('path_outside_workspace', 403))
-      assert.equal(jExecs.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length, beforeEsc)
+      assert.equal(jExecs('new-session').length, beforeEsc)
 
       // Trailing raw control chars fail closed before canonicalizePath
       const beforeCtrl = jCalls.length
@@ -620,11 +616,11 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     })
 
     // 3. Missing canonicalizePath -> 501 not_supported
-    const { provider: noCanonProv, execCalls: noCanonExecs } = makeWinProvider({ canonicalizePath: null })
+    const { provider: noCanonProv, psmux: noCanonExecs } = makeWinProvider({ canonicalizePath: null })
     await withManager(noCanonProv, { ownerId: 'winnocanon' }, async ({ manager }) => {
       await assert.rejects(manager.create(winWork), isHelmxErr('not_supported', 501))
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\sub' }, { restricted: true, conversationNodeId: 'win-1', conversationCwd: 'C:\\work', platform: 'win32' }), isHelmxErr('not_supported', 501))
-      assert.equal(noCanonExecs.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')), false)
+      assert.equal(noCanonExecs('new-session').length > 0, false)
     })
   })
 
@@ -714,7 +710,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withManager(prov3, { ownerId: 'winstamp01', sessionsDoc: sDoc3 }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
+    await withManager(prov3, { ownerId: 'winstamp01', sessionsDoc: sDoc3 }, async ({ manager, ...docs }) => {
       const cp = manager.create(winWork)
       await stamp.wait()
       p3 = INCOMPATIBLE_PROBE
@@ -730,7 +726,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.create(winWork)
       await manager.stop()
 
-      await withManager(prov3, { identityDoc, sessionsDoc: sDoc3, presetsDoc, launchDoc, summaryDoc }, async ({ manager: mRec }) => {
+      await withManager(prov3, docs, async ({ manager: mRec }) => {
         const before = opens3.length
         holdRecOpen = true
         const recP = mRec.reconcile('win-1')
@@ -748,7 +744,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     const canonicalize = barrier<string>()
     const respawn = barrier<TerminalExecResult>()
     let phase: 'create' | 'canonicalize' | 'respawn' = 'create'
-    const { provider: prov4, execCalls: execs4 } = makeWinProvider({
+    const { provider: prov4, psmux: execs4 } = makeWinProvider({
       getProbe: () => p4,
       canonicalizePath: async (_nid, target) => phase === 'canonicalize' ? canonicalize.block() : `\\\\?\\${target}`,
       onExec: (_nid, cmd, args) => cmd === WIN_PSMUX_EXE && args.includes('respawn-pane') && phase === 'respawn' ? respawn.block() : undefined,
@@ -768,7 +764,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         await gate.wait()
         p4 = INCOMPATIBLE_PROBE
         await manager.probeNode(winRefresh)
-        const count = () => execs4.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes(nextCommand)).length
+        const count = () => execs4(nextCommand).length
         const before = count()
         if (boundary === 'canonicalize') gate.resume('\\\\?\\C:\\work')
         else gate.resume({ stdout: '', stderr: "can't find session", exitCode: 1 })

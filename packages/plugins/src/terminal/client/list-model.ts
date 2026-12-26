@@ -2,59 +2,41 @@
  * Pure grouping, filtering, and presentation helpers shared by the terminal sidebar
  * and `TerminalOverviewStage` (Fast Refresh safe — pure TS, no JSX).
  */
-import { resolveTerminalStatus } from '../terminal-status.js'
 import { formatProjectPathLabel, normalizeProjectPathKey, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
 import {
-  TERMINAL_COPY, formatRelativeActivityTime, resolveTerminalRecencyTimestamp, resolveTerminalStatusPresentation,
-  sortTerminalsByCreatedAt, type TerminalListItem, type TerminalOverviewStatusFilter, type TerminalStatusPresentation,
+  TERMINAL_COPY, TERMINAL_STATUS_FILTERS, statusForItem, formatRelativeActivityTime, resolveTerminalRecencyTimestamp, resolveTerminalStatusPresentation,
+  type TerminalListItem, type TerminalOverviewStatusFilter, type TerminalPreset, sortTerminalsByCreatedAt,
 } from './types.ts'
 
 export type TerminalGroupBy = 'status' | 'project' | 'node'
-export type TerminalStatusBucket = 'attention' | 'running' | 'unread' | 'idle' | 'exited'
+export type TerminalStatusBucket = Exclude<TerminalOverviewStatusFilter, 'all'>
 export interface TerminalCreateSeed { nodeId?: string; cwd?: string }
 export interface TerminalGroupSection {
   key: string; kind: TerminalGroupBy; label: string; title?: string; bucket?: TerminalStatusBucket
   nodeId?: string; nodeOnline?: boolean; projectKey?: string; monoTitle?: boolean; items: TerminalListItem[]; createSeed?: TerminalCreateSeed
 }
-export interface TerminalStatusCounts { all: number; attention: number; running: number; unread: number; idle: number; exited: number }
-export interface TerminalProjectOption { key: string; label: string; count: number }
-export interface TerminalNodeOption { nodeId: string; label: string; count: number }
+type TerminalStatusCounts = Record<TerminalOverviewStatusFilter, number>
+export const statusFilters = Object.keys(TERMINAL_STATUS_FILTERS) as TerminalOverviewStatusFilter[]
+const buckets = statusFilters.filter((value) => value !== 'all')
 
 const VALID_GROUP_BY: ReadonlySet<string> = new Set<TerminalGroupBy>(['status', 'project', 'node'])
 const NO_PROJECT_KEY = '__none__'
-const STATUS_BUCKET_PRIORITY: Record<TerminalStatusBucket, number> = { attention: 0, running: 1, unread: 2, idle: 3, exited: 4 }
-const STATUS_SECTION_ORDER: ReadonlyArray<readonly [TerminalStatusBucket, keyof typeof TERMINAL_COPY]> = [
-  ['attention', 'sectionAttention'], ['running', 'sectionRunning'], ['unread', 'sectionUnread'], ['idle', 'sectionIdle'], ['exited', 'sectionExited'],
-]
-
 export const parsePersistedTerminalGroupBy = (raw: unknown): TerminalGroupBy | undefined =>
   typeof raw === 'string' && VALID_GROUP_BY.has(raw) ? (raw as TerminalGroupBy) : undefined
-
-const statusForItem = (item: TerminalListItem) => resolveTerminalStatus({ ...item, signalKind: item.agentSignal.kind })
 
 const isErrorStatus = (status: ReturnType<typeof statusForItem>): boolean =>
   status === 'offline' || status === 'error' || status === 'exit-failed'
 
-export function resolveTerminalStatusBucket(item: TerminalListItem): TerminalStatusBucket {
-  const status = statusForItem(item)
+export const resolveTerminalStatusBucket = (item: TerminalListItem) => statusBucket(statusForItem(item))
+
+function statusBucket(status: ReturnType<typeof statusForItem>): TerminalStatusBucket {
   if (isErrorStatus(status) || status === 'blocked') return 'attention'
   if (status === 'starting' || status === 'working') return 'running'
   if (status === 'done' || status === 'exit-ok') return 'unread'
   return status === 'exited' ? 'exited' : 'idle'
 }
 
-export function isTerminalEmphasized(item: TerminalListItem): boolean {
-  const b = resolveTerminalStatusBucket(item)
-  return b === 'attention' || b === 'running' || b === 'unread'
-}
-
 export const resolveTerminalProjectKey = (item: Pick<TerminalListItem, 'cwd'>): string => normalizeProjectPathKey(item.cwd)
-
-export function collectTerminalProjectKeys(items: readonly TerminalListItem[]): string[] {
-  const keys = new Set<string>()
-  for (const item of items) { const k = resolveTerminalProjectKey(item); if (k !== '') keys.add(k) }
-  return Array.from(keys)
-}
 
 export const resolveTerminalProjectLabel = (projectKey: string, allProjectKeys: readonly string[], locale: HelmxLocale): string =>
   projectKey === '' ? resolveLocalizedText(TERMINAL_COPY.noProject, locale) : formatProjectPathLabel(projectKey, allProjectKeys)
@@ -77,9 +59,6 @@ export function computeTerminalStatusCounts(items: readonly TerminalListItem[]):
   return counts
 }
 
-export const matchesTerminalStatusFilter = (item: TerminalListItem, statusFilter: TerminalOverviewStatusFilter): boolean =>
-  statusFilter === 'all' || resolveTerminalStatusBucket(item) === statusFilter
-
 export function matchesTerminalSearch(
   item: TerminalListItem,
   query: string,
@@ -95,78 +74,91 @@ export function matchesTerminalSearch(
   ].some((f) => f !== undefined && f.toLowerCase().includes(q))
 }
 
-export const shouldShowTerminalOverviewSectionHeaders = (filter: {
-  groupBy: TerminalGroupBy; statusFilter: TerminalOverviewStatusFilter; nodeFilter: string; projectFilter: string
-}): boolean =>
-  !(
-    (filter.groupBy === 'status' && filter.statusFilter !== 'all') ||
-    (filter.groupBy === 'node' && filter.nodeFilter !== 'all') ||
-    (filter.groupBy === 'project' && filter.projectFilter !== 'all')
-  )
+export const matchesScope = (item: TerminalListItem, node: string, project: string): boolean =>
+  (node === 'all' || node === item.nodeId) && (project === 'all' || project === resolveTerminalProjectKey(item))
 
 const compareNodeIds = (a: string, b: string): number => (a === 'local' ? -1 : b === 'local' ? 1 : a.localeCompare(b))
 
-export function buildTerminalProjectOptions(items: readonly TerminalListItem[], locale: HelmxLocale): TerminalProjectOption[] {
-  const counts = new Map<string, number>()
-  for (const item of items) { const k = resolveTerminalProjectKey(item); if (k !== '') counts.set(k, (counts.get(k) ?? 0) + 1) }
-  const allKeys = Array.from(counts.keys())
-  return allKeys
-    .map((key) => ({ key, label: resolveTerminalProjectLabel(key, allKeys, locale), count: counts.get(key) ?? 0 }))
-    .sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key))
+export interface TerminalCollection {
+  items: readonly TerminalListItem[]
+  presets: readonly TerminalPreset[]
+  nodeNames: ReadonlyMap<string, string>
+  nodeOnlineMap?: ReadonlyMap<string, boolean>
+  groupBy: TerminalGroupBy
+  searchQuery: string
+  collapsedGroups: Readonly<Record<string, boolean>>
+  onToggleGroup: (groupKey: string) => void
 }
 
-export function buildTerminalNodeOptions(items: readonly TerminalListItem[], nodeNames: ReadonlyMap<string, string>, locale: HelmxLocale): TerminalNodeOption[] {
-  const counts = new Map<string, number>()
-  for (const item of items) counts.set(item.nodeId, (counts.get(item.nodeId) ?? 0) + 1)
-  const localFallback = resolveLocalizedText(TERMINAL_COPY.localNode, locale)
-  return Array.from(counts.entries())
-    .sort(([a], [b]) => compareNodeIds(a, b))
-    .map(([nodeId, count]) => ({ nodeId, label: nodeNames.get(nodeId) ?? (nodeId === 'local' ? localFallback : nodeId), count }))
+const projectKeys = (items: readonly TerminalListItem[]) => [...new Set(items.map(resolveTerminalProjectKey).filter(Boolean))]
+const nodeLabel = (names: ReadonlyMap<string, string>, id: string, locale: HelmxLocale) =>
+  names.get(id) ?? (id === 'local' ? resolveLocalizedText(TERMINAL_COPY.localNode, locale) : id)
+
+export function terminalFilterOptions(items: readonly TerminalListItem[], names: ReadonlyMap<string, string>, locale: HelmxLocale) {
+  const keys = projectKeys(items)
+  const projectOptions = keys.map((value) => ({ value, label: resolveTerminalProjectLabel(value, keys, locale) }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value))
+  const nodeOptions = [...new Set(items.map((i) => i.nodeId))].sort(compareNodeIds).map((value) => ({ value, label: nodeLabel(names, value, locale) }))
+  return { nodeOptions, projectOptions }
 }
 
-function groupIntoMap<K>(items: readonly TerminalListItem[], keyOf: (item: TerminalListItem) => K): Map<K, TerminalListItem[]> {
-  const map = new Map<K, TerminalListItem[]>()
-  for (const item of items) {
-    const k = keyOf(item)
-    const list = map.get(k)
-    if (list) list.push(item)
-    else map.set(k, [item])
+export function buildTerminalCollection(
+  { items, presets, nodeNames, nodeOnlineMap, groupBy, searchQuery }: TerminalCollection,
+  locale: HelmxLocale, node = 'all', project = 'all', status: TerminalOverviewStatusFilter = 'all',
+) {
+  const presetNameById = new Map(presets.map((p) => [p.id, p.name]))
+  const allProjectKeys = projectKeys(items)
+  const filtered = sortTerminalsByCreatedAt(items.filter((item) => matchesScope(item, node, project) &&
+    (status === 'all' || resolveTerminalStatusBucket(item) === status) && matchesTerminalSearch(item, searchQuery, nodeNames, presetNameById)))
+  const showSectionHeaders = { status, node, project }[groupBy] === 'all'
+  const labels = { locale, nodeNames, allProjectKeys, presetNameById }
+  return {
+    filtered, showSectionHeaders, searchActive: searchQuery.trim() !== '',
+    groups: showSectionHeaders ? groupTerminalItems(labels, filtered, groupBy, nodeOnlineMap) : [],
+    display: (item: TerminalListItem, now: number) => resolveTerminalItemDisplay(item, labels, now),
   }
-  return map
 }
 
-export function groupTerminalItems(opts: {
-  items: readonly TerminalListItem[]; groupBy: TerminalGroupBy; nodeNames: ReadonlyMap<string, string>
-  nodeOnlineMap?: ReadonlyMap<string, boolean>; locale: HelmxLocale; allProjectKeys?: readonly string[]
-}): TerminalGroupSection[] {
-  const { items, groupBy, nodeNames, nodeOnlineMap, locale } = opts
-  const sorted = sortTerminalsByCreatedAt(items)
+interface TerminalLabels {
+  locale: HelmxLocale
+  nodeNames: ReadonlyMap<string, string>
+  allProjectKeys: readonly string[]
+  presetNameById: ReadonlyMap<string, string>
+}
+
+function groupTerminalItems(
+  { locale, nodeNames, allProjectKeys }: TerminalLabels, sorted: readonly TerminalListItem[], groupBy: TerminalGroupBy, nodeOnlineMap?: ReadonlyMap<string, boolean>,
+): TerminalGroupSection[] {
   if (sorted.length === 0) return []
+  const grouped = new Map<string, TerminalListItem[]>()
+  for (const item of sorted) {
+    const key = groupBy === 'status' ? resolveTerminalStatusBucket(item) : groupBy === 'node' ? item.nodeId : resolveTerminalProjectKey(item)
+    const rows = grouped.get(key)
+    if (rows) rows.push(item)
+    else grouped.set(key, [item])
+  }
   if (groupBy === 'status') {
-    const buckets = groupIntoMap(sorted, resolveTerminalStatusBucket)
-    return STATUS_SECTION_ORDER.flatMap(([bucket, copyKey]) => {
-      const groupItems = buckets.get(bucket)
+    return buckets.flatMap((bucket) => {
+      const groupItems = grouped.get(bucket)
       return groupItems?.length
-        ? [{ key: `status:${bucket}`, kind: 'status' as const, bucket, label: resolveLocalizedText(TERMINAL_COPY[copyKey], locale), items: groupItems }]
+        ? [{ key: `status:${bucket}`, kind: 'status' as const, bucket, label: resolveLocalizedText(TERMINAL_STATUS_FILTERS[bucket], locale), items: groupItems }]
         : []
     })
   }
   if (groupBy === 'node') {
-    const localFallback = resolveLocalizedText(TERMINAL_COPY.localNode, locale)
-    return Array.from(groupIntoMap(sorted, (i) => i.nodeId).entries())
+    return [...grouped]
       .sort(([a], [b]) => compareNodeIds(a, b))
       .map(([nodeId, groupItems]) => {
-        const label = nodeNames.get(nodeId) ?? (nodeId === 'local' ? localFallback : nodeId)
+        const label = nodeLabel(nodeNames, nodeId, locale)
         return {
-          key: `node:${nodeId}`, kind: 'node', nodeId, nodeOnline: nodeOnlineMap ? nodeOnlineMap.get(nodeId) !== false : true,
+          key: `node:${nodeId}`, kind: 'node', nodeId, nodeOnline: nodeOnlineMap?.get(nodeId) !== false,
           label, monoTitle: nodeId !== 'local' && label === nodeId, items: groupItems, createSeed: { nodeId },
         }
       })
   }
-  const allProjectKeys = opts.allProjectKeys ?? collectTerminalProjectKeys(sorted)
-  const prio = (list: readonly TerminalListItem[]): number => Math.min(...list.map((i) => STATUS_BUCKET_PRIORITY[resolveTerminalStatusBucket(i)]))
+  const prio = (list: readonly TerminalListItem[]): number => Math.min(...list.map((i) => buckets.indexOf(resolveTerminalStatusBucket(i))))
   const latest = (list: readonly TerminalListItem[]): number => Math.max(0, ...list.map((i) => i.createdAt))
-  return Array.from(groupIntoMap(sorted, resolveTerminalProjectKey).entries())
+  return [...grouped]
     .sort(([a, itemsA], [b, itemsB]) => (a === '' && b !== '' ? 1 : b === '' && a !== '' ? -1 : prio(itemsA) - prio(itemsB) || latest(itemsB) - latest(itemsA) || a.localeCompare(b)))
     .map(([projectKey, groupItems]) => {
       const distinctNodes = new Set(groupItems.map((i) => i.nodeId))
@@ -188,26 +180,18 @@ export function resolveTerminalContextSummary(item: TerminalListItem): string | 
   return item.processState === 'error' && err ? err : undefined
 }
 
-export interface TerminalItemDisplay {
-  status: TerminalStatusPresentation; bucket: TerminalStatusBucket; isAttention: boolean; isErrorTone: boolean
-  presetName: string; nodeLabel: string; projectKey: string; projectLabel: string
-  summaryText: string | undefined; recencyTs: number; relativeTime: string
-}
-
-/** Shared display derivation for both `TerminalSidebar` rows and `TerminalOverviewStage` cards. */
-export function resolveTerminalItemDisplay(
-  item: TerminalListItem,
-  opts: { locale: HelmxLocale; now: number; localNodeLabel: string; nodeNames: ReadonlyMap<string, string>; presetNameById: ReadonlyMap<string, string>; allProjectKeys: readonly string[] },
-): TerminalItemDisplay {
-  const bucket = resolveTerminalStatusBucket(item)
+function resolveTerminalItemDisplay(item: TerminalListItem, labels: TerminalLabels, now: number) {
+  const { locale, nodeNames, presetNameById, allProjectKeys } = labels
+  const status = statusForItem(item)
+  const bucket = statusBucket(status)
   const projectKey = resolveTerminalProjectKey(item)
   const recencyTs = resolveTerminalRecencyTimestamp(item)
   return {
-    status: resolveTerminalStatusPresentation(item, opts.locale),
-    bucket, isAttention: bucket === 'attention', isErrorTone: isErrorStatus(statusForItem(item)),
-    presetName: opts.presetNameById.get(item.presetId) ?? item.presetId,
-    nodeLabel: opts.nodeNames.get(item.nodeId) ?? (item.nodeId === 'local' ? opts.localNodeLabel : item.nodeId),
-    projectKey, projectLabel: projectKey !== '' ? resolveTerminalProjectLabel(projectKey, opts.allProjectKeys, opts.locale) : '',
-    summaryText: resolveTerminalContextSummary(item), recencyTs, relativeTime: formatRelativeActivityTime(recencyTs, opts.locale, opts.now),
+    status: resolveTerminalStatusPresentation(item, locale, status),
+    bucket, isAttention: bucket === 'attention', isErrorTone: isErrorStatus(status), quiet: bucket === 'idle' || bucket === 'exited',
+    presetName: presetNameById.get(item.presetId) ?? item.presetId,
+    nodeLabel: nodeLabel(nodeNames, item.nodeId, locale),
+    projectKey, projectLabel: projectKey !== '' ? resolveTerminalProjectLabel(projectKey, allProjectKeys, locale) : '',
+    summaryText: resolveTerminalContextSummary(item), recencyTs, relativeTime: formatRelativeActivityTime(recencyTs, locale, now),
   }
 }

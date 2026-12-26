@@ -10,32 +10,20 @@ import {
   TriageCard, TriageCardGrid, TriageProjectPill, useArrowItemNavigation,
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
-import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginTranslator } from '@helmx/plugin-client'
 import {
-  TERMINAL_COPY, formatAttachedClientsCount, sortTerminalsByCreatedAt,
-  type TerminalListItem, type TerminalOverviewStatusFilter, type TerminalPreset,
+  TERMINAL_COPY, formatAttachedClientsCount,
+  type TerminalListItem, type TerminalOverviewStatusFilter,
 } from './types.ts'
-import {
-  collectTerminalProjectKeys, groupTerminalItems, isTerminalEmphasized, matchesTerminalSearch,
-  matchesTerminalStatusFilter, resolveTerminalItemDisplay, resolveTerminalProjectKey,
-  shouldShowTerminalOverviewSectionHeaders, type TerminalGroupBy, type TerminalStatusBucket,
-} from './list-model.ts'
-import { type TerminalItemActions, useNowTick, useTerminalItemMenus } from './live-docs.ts'
+import type { TerminalCollection, TerminalStatusBucket } from './list-model.ts'
+import { type TerminalItemActions, useTerminalCollection, useTerminalItemMenus } from './live-docs.ts'
 import { TerminalActionMenu, TerminalContextMenu, TerminalStatusLight } from './terminal-actions.tsx'
 
-export interface TerminalOverviewStageProps extends TerminalItemActions {
-  items: readonly TerminalListItem[]
-  presets: readonly TerminalPreset[]
-  nodeNames: ReadonlyMap<string, string>
-  nodeOnlineMap?: ReadonlyMap<string, boolean>
-  groupBy: TerminalGroupBy
-  collapsedGroups: Readonly<Record<string, boolean>>
-  onToggleGroup: (groupKey: string) => void
+export interface TerminalOverviewStageProps extends TerminalItemActions, TerminalCollection {
   selectedNodeFilter: string
   selectedProjectFilter: string
   onSelectProjectFilter?: (projectKey: string) => void
   statusFilter: TerminalOverviewStatusFilter
-  searchQuery: string
   onSelectTerminal: (id: string) => void
   onPruneExited?: () => void
   pruningExited?: boolean
@@ -53,39 +41,19 @@ function formatFullTimestampTitle(ts: number): string {
 
 export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactNode {
   const {
-    items, presets, nodeNames, nodeOnlineMap, groupBy, collapsedGroups, onToggleGroup,
-    selectedNodeFilter, selectedProjectFilter, onSelectProjectFilter, statusFilter, searchQuery,
+    items, groupBy, collapsedGroups, onToggleGroup,
+    selectedNodeFilter, selectedProjectFilter, onSelectProjectFilter, statusFilter,
     onSelectTerminal, onOpenSplitTerminal, onPruneExited, pruningExited = false, onResetFilters,
   } = props
-  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const sectionIdPrefix = useId()
-  const now = useNowTick()
+  const { filtered: filteredItems, locale, display, groups, showSectionHeaders, searchActive } =
+    useTerminalCollection(props, selectedNodeFilter, selectedProjectFilter, statusFilter)
 
-  const presetNameById = useMemo(() => new Map(presets.map((p) => [p.id, p.name])), [presets])
-  const allProjectKeys = useMemo(() => collectTerminalProjectKeys(items), [items])
-
-  const filteredItems = useMemo(
-    () => sortTerminalsByCreatedAt(items.filter((item) =>
-      (selectedNodeFilter === 'all' || item.nodeId === selectedNodeFilter) &&
-      (selectedProjectFilter === 'all' || resolveTerminalProjectKey(item) === selectedProjectFilter) &&
-      matchesTerminalStatusFilter(item, statusFilter) &&
-      matchesTerminalSearch(item, searchQuery, nodeNames, presetNameById),
-    )),
-    [items, selectedNodeFilter, selectedProjectFilter, statusFilter, searchQuery, nodeNames, presetNameById],
-  )
-
+  // Pruning is node-wide even when project and search filters hide exited terminals.
   const exitedCountInScope = useMemo(
     () => items.filter((i) => (selectedNodeFilter === 'all' || i.nodeId === selectedNodeFilter) && i.processState === 'exited').length,
     [items, selectedNodeFilter],
-  )
-
-  const showSectionHeaders = shouldShowTerminalOverviewSectionHeaders({
-    groupBy, statusFilter, nodeFilter: selectedNodeFilter, projectFilter: selectedProjectFilter,
-  })
-  const groups = useMemo(
-    () => (showSectionHeaders ? groupTerminalItems({ items: filteredItems, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys }) : []),
-    [showSectionHeaders, filteredItems, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys],
   )
 
   const menus = useTerminalItemMenus(props, 'terminal-overview', TRIAGE_CARD_TRIGGER_SELECTOR, filteredItems)
@@ -104,12 +72,10 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
     </Button>
   ) : null
 
-  const hasSearchActive = searchQuery.trim() !== ''
   const showProjectPill = groupBy !== 'project' && selectedProjectFilter === 'all'
-  const localNodeLabel = t(TERMINAL_COPY.localNode)
 
   const renderCard = (item: TerminalListItem): ReactNode => {
-    const d = resolveTerminalItemDisplay(item, { locale, now, localNodeLabel, nodeNames, presetNameById, allProjectKeys })
+    const d = display(item)
     const subParts: ReactNode[] = [
       d.presetName ? <span key="preset" className="term-overview-card-sub-preset">{d.presetName}</span> : null,
       item.model ? <span key="model" className="term-overview-card-sub-model mono" title={item.model}>{item.model}</span> : null,
@@ -122,7 +88,7 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
     const cardTone: TriageCardTone = d.isErrorTone ? 'danger' : d.isAttention ? 'attention' : d.bucket === 'running' ? 'running' : 'default'
     return (
       <TriageCard
-        key={item.id} tone={cardTone} quiet={!isTerminalEmphasized(item)}
+        key={item.id} tone={cardTone} quiet={d.quiet}
         data-testid="terminal-overview-card" data-terminal-id={item.id}
         title={item.title} titleTitle={item.title}
         onActivate={() => onSelectTerminal(item.id)}
@@ -160,7 +126,7 @@ export function TerminalOverviewStage(props: TerminalOverviewStageProps): ReactN
                   key={group.key}
                   className={`term-overview-section term-overview-section-${group.kind}${group.bucket ? ` term-overview-section-${group.bucket}` : ''}`}
                   data-group-key={group.key} headingId={`${sectionIdPrefix}-${group.key}`}
-                  collapsible open={hasSearchActive || collapsedGroups[group.key] !== true} onOpenChange={() => onToggleGroup(group.key)}
+                  collapsible open={searchActive || collapsedGroups[group.key] !== true} onOpenChange={() => onToggleGroup(group.key)}
                   rule leading={bucketTone ? <StatusLight tone={bucketTone} size="sm" decorative /> : undefined}
                   title={group.label} titleClassName={group.monoTitle ? 'mono' : undefined} count={group.items.length}
                   titleExtra={group.kind === 'status' && group.bucket === 'exited' ? (pruneExitedButton ?? undefined) : undefined}
