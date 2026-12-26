@@ -1,49 +1,20 @@
-/**
- * Timeline normalization, helpers and types (plain .ts, zero React/DOM deps).
- * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
- */
-import { isQuiet } from '../lib/quiet-turn.js'
-import { omitUndefined, pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
-import type {
-  ContextReference,
-  ConversationAttachmentRef,
-  ConversationEntry,
-  TimelineRendererProps,
-  ConversationInputChannel,
-  ConversationLive,
-  QueuedConversationInput,
-  ExternalTurnToolStep,
-  ExternalTurnTrace,
-  InputOrigin,
-  TimelineRendererSpec,
-  TimelineToolCallSummary,
-  ToolResultTruncation,
-  ToolViewProps,
-  ToolViewSpec,
-  WhenBusy,
-} from '@helmx/protocol/browser'
+/** Assemble the stable history once, then project the open turn and queued inputs per frame. */
 import {
-  indexSettledTraces, isAssistantMessage, isFailedMsg, liftLiveSteers, readPositiveTs, recordItemCreatedAt, resolveSteeredAnchors, scheduleTrace,
-  type ResolvedSteeredAnchor, type SteeredTimelineItem,
-} from './timeline-trace-order.js'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { normalizeContextReference } from './context-references.js'
+  isJsonObject, omitUndefined, TURN_FAILURE_ENTRY_KIND, type ContextReference, type ConversationAttachmentRef,
+  type ConversationEntry, type ConversationInputChannel, type ConversationLive, type ExternalTurnTrace,
+  type InputOrigin, type TimelineRendererProps, type ToolResultTruncation,
+} from '@helmx/protocol/browser'
+import { isQuiet } from '../lib/quiet-turn.js'
+import { filterRewoundEntries, readPositiveTs } from './timeline-entries.js'
+import { extractUserMessageText, inputItem, parseHelmxInputData } from './timeline-input.js'
+import { parseAssistantModelIdentity, type AssistantModelIdentity } from './timeline-model-identity.js'
+import {
+  buildToolViewIndex, matchSortedTimelineRenderer, sortByPriorityDescStable,
+  type QualifiedRenderer, type QualifiedToolView, type ToolViewLookup,
+} from './timeline-plugins.js'
+import { indexSettledTraces, steerPlacementTime, type SteeredTimelineItem } from './timeline-trace-order.js'
+import { emitTurn, HistoryTurn, projectTail, type TurnFacts } from './timeline-turn.js'
 
-export type { ToolResultTruncation }
-
-export interface QualifiedRenderer { pluginId: string; spec: TimelineRendererSpec }
-export interface QualifiedToolView { pluginId: string; spec: ToolViewSpec }
-export interface HelmxInputData {
-  id?: string
-  text: string
-  origin: InputOrigin
-  whenBusy?: WhenBusy
-  createdAt?: number
-  meta?: Record<string, unknown>
-  attachments?: ConversationAttachmentRef[]
-  references?: ContextReference[]
-  channel?: ConversationInputChannel
-}
 export type ToolTraceStatus = 'running' | 'done' | 'error' | 'unknown'
 export interface ToolTrace {
   key: string
@@ -70,7 +41,6 @@ export interface ThinkingTrace {
   active?: boolean
   responseDurationMs?: number
 }
-export type FoldableStep = { kind: 'thinking'; thinking: ThinkingTrace } | { kind: 'tool'; tool: ToolTrace }
 export interface TurnFailureAttempt {
   readonly key: string
   readonly taskId?: number
@@ -92,10 +62,9 @@ export interface AssistantResponse {
 }
 export type AssistantSegment =
   | { kind: 'text'; key: string; text: string; response: AssistantResponse }
-  | (FoldableStep & { key: string })
+  | { kind: 'thinking'; key: string; thinking: ThinkingTrace }
+  | { kind: 'tool'; key: string; tool: ToolTrace }
   | TurnFailureSegment
-export interface AssistantModelIdentity { provider: string; model: string; thinkingLevel?: string }
-export interface AssistantModelBoundaryInfo { readonly model: AssistantModelIdentity; readonly label: string }
 export interface AssistantTurn {
   kind: 'assistant'
   key: string
@@ -159,14 +128,6 @@ export interface PluginCardItem {
   queuedTruncated?: true
 }
 export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | AssistantTurn
-export interface EditRequestTarget {
-  text: string
-  withdrawn?: true
-  entryId?: number
-  truncated?: true
-  attachments?: ConversationAttachmentRef[]
-  references?: ContextReference[]
-}
 export interface ExternalTurnTracesInput {
   readonly settled?: ReadonlyArray<ExternalTurnTrace>
   readonly live?: ExternalTurnTrace | null
@@ -180,920 +141,15 @@ export interface BuildTimelineOptions {
   toolViews?: ReadonlyArray<QualifiedToolView>
   externalTraces?: ExternalTurnTracesInput
 }
-export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
-export interface AssistantTurnBusyOptions { isLatestTurn?: boolean }
 export interface SettledTimelinePrefix {
   readonly items: TimelineItem[]
-  readonly tail: TurnAcc | null
+  readonly tail: TurnFacts | null
+  readonly steerTimes: ReadonlyMap<number, number>
   readonly seenInputIds: ReadonlySet<string>
   readonly usedTraces: ReadonlySet<ExternalTurnTrace>
   readonly traces?: readonly ExternalTurnTrace[]
   readonly renderers?: readonly QualifiedRenderer[]
   readonly lookupToolView?: ToolViewLookup
-}
-
-// ============================================================================
-// Pure Helpers & Matchers
-// ============================================================================
-const SPILL_ID_RE = /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/
-const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
-
-const isSafePositiveInt = (v: number): boolean => Number.isSafeInteger(v) && v > 0
-const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
-const readNonNegMs = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
-const mapToolViewStatus = (s: ToolTrace['status']): 'running' | 'error' | 'done' => (s === 'running' ? 'running' : s === 'error' ? 'error' : 'done')
-
-export const shouldClampSettledHumanText = (text: string): boolean => text.length > 900 || text.split('\n').length > 14
-export const isStringRecord = isJsonObject
-export const isPlainRecord = isPlainObject
-export const isQueuedTimelineItem = (item: TimelineItem): boolean =>
-  (item.kind === 'human' || item.kind === 'plugin-card') && item.queuedMode !== undefined
-export const humanItemEntryKind = (item: HumanInputItem): string => (item.fallback ? 'pi.user' : 'helmx.input')
-export const sameAssistantModelIdentity = (a: AssistantModelIdentity, b: AssistantModelIdentity): boolean =>
-  a.provider === b.provider && a.model === b.model
-
-export function readResultTruncation(message: unknown): ToolResultTruncation | undefined {
-  if (!isStringRecord(message) || message['truncated'] !== true) return undefined
-  const totalChars = readNonNegMs(message['totalChars'])
-  const totalLines = readNonNegMs(message['totalLines'])
-  return { truncated: true, ...(totalChars !== undefined ? { totalChars } : {}), ...(totalLines !== undefined ? { totalLines } : {}) }
-}
-
-export function filterRewoundEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
-  const rewindIds = new Set<number>()
-  const ranges: Array<readonly [number, number]> = []
-  for (const entry of entries) {
-    if (entry.kind !== 'helmx.rewind') continue
-    rewindIds.add(entry.id)
-    const data = isStringRecord(entry.data) ? entry.data : undefined
-    const markerId = entry.id
-    const fromId = Number(data?.fromEntryId)
-    const throughId = Number(data?.throughEntryId)
-    if (isSafePositiveInt(fromId) && isSafePositiveInt(throughId) && throughId >= fromId && isSafePositiveInt(markerId) && markerId > throughId) {
-      ranges.push([fromId, throughId])
-    }
-  }
-  if (rewindIds.size === 0) return [...entries]
-  return entries.filter((e) => {
-    if (rewindIds.has(e.id)) return false
-    if (ranges.length === 0) return true
-    const id = e.id
-    return !Number.isFinite(id) || !ranges.some(([from, through]) => id >= from && id <= through)
-  })
-}
-
-export function parseInputChannel(raw: unknown): ConversationInputChannel | undefined {
-  if (!isStringRecord(raw)) return undefined
-  const pluginId = nonEmptyString(raw.pluginId)
-  if (!pluginId) return undefined
-  const externalMessageId = nonEmptyString(raw.externalMessageId)
-  const externalThreadId = nonEmptyString(raw.externalThreadId)
-  const senderName = nonEmptyString(raw.senderName)
-  return {
-    pluginId,
-    ...(externalMessageId ? { externalMessageId } : {}),
-    ...(externalThreadId ? { externalThreadId } : {}),
-    ...(senderName ? { senderName } : {}),
-  }
-}
-
-export function parseContextReferences(raw: unknown): ContextReference[] {
-  return Array.isArray(raw) ? raw.map(normalizeContextReference).filter((r): r is ContextReference => r !== null) : []
-}
-
-export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
-  if (!isStringRecord(data) || typeof data.text !== 'string') return undefined
-  const origin: InputOrigin = data.origin === 'agent' || data.origin === 'trigger' ? data.origin : 'human'
-  const attachments = Array.isArray(data.attachments)
-    ? data.attachments.filter((a): a is ConversationAttachmentRef => isStringRecord(a) && typeof a.id === 'string')
-    : []
-  const references = parseContextReferences(data.references)
-  const channel = parseInputChannel(data.channel)
-  return {
-    ...(typeof data.id === 'string' && data.id !== '' ? { id: data.id } : {}),
-    text: data.text,
-    origin,
-    ...(data.whenBusy === 'steer' || data.whenBusy === 'followUp' || data.whenBusy === 'reject' ? { whenBusy: data.whenBusy } : {}),
-    ...(typeof data.createdAt === 'number' && Number.isFinite(data.createdAt) ? { createdAt: data.createdAt } : {}),
-    ...(isStringRecord(data.meta) ? { meta: data.meta } : {}),
-    ...(attachments.length > 0 ? { attachments } : {}),
-    ...(references.length > 0 ? { references } : {}),
-    ...(channel !== undefined ? { channel } : {}),
-  }
-}
-
-export function contentTextOf(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  let text = ''
-  for (const b of content) if (isStringRecord(b) && b.type === 'text' && typeof b.text === 'string') text += b.text
-  return text
-}
-
-export function extractUserMessageText(entry: { model?: unknown }): string {
-  if (!Array.isArray(entry.model)) return ''
-  let text = ''
-  for (const m of entry.model) if (isStringRecord(m) && m.role === 'user') text += contentTextOf(m.content)
-  return text
-}
-
-export function editableInputTarget(entry: ConversationEntry): EditRequestTarget | undefined {
-  const entryId = entry.id
-  if (!isSafePositiveInt(entryId)) return undefined
-  const truncated = isStringRecord(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}
-  if (entry.kind === 'helmx.input') {
-    const data = parseHelmxInputData(entry.data)
-    if (!data || data.origin !== 'human') return undefined
-    if (data.text.trim() === '' && !data.attachments?.length && !data.references?.length && !truncated.truncated) return undefined
-    return {
-      text: data.text, entryId, ...truncated,
-      ...(data.attachments?.length ? { attachments: data.attachments } : {}),
-      ...(data.references?.length ? { references: data.references } : {}),
-    }
-  }
-  if (entry.kind !== 'pi.user') return undefined
-  const text = extractUserMessageText(entry)
-  return text.trim() !== '' ? { text, entryId, ...truncated } : undefined
-}
-
-export function lastEditableHumanInput(
-  entries: ReadonlyArray<ConversationEntry>,
-  options?: { readonly afterEntryId?: number },
-): EditRequestTarget | undefined {
-  const active = filterRewoundEntries(entries)
-  const afterId = options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId) ? options.afterEntryId : undefined
-  for (let i = active.length - 1; i >= 0; i--) {
-    const entry = active[i]!
-    if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
-    const numericId = entry.id
-    if (afterId !== undefined && isSafePositiveInt(numericId) && numericId <= afterId) return undefined
-    const target = editableInputTarget(entry)
-    if (target !== undefined) return target
-  }
-  return undefined
-}
-
-export function sortByPriorityDescStable<T extends { spec: { priority?: number } }>(items: ReadonlyArray<T>): T[] {
-  return [...items].sort((a, b) => (b.spec.priority ?? 0) - (a.spec.priority ?? 0))
-}
-
-function matchSortedTimelineRenderer(entry: TimelineRendererProps['entry'], sorted: ReadonlyArray<QualifiedRenderer> | undefined): QualifiedRenderer | undefined {
-  if (!sorted?.length) return undefined
-  const data = isStringRecord(entry.data) ? entry.data : undefined
-  const meta = data && isStringRecord(data.meta) ? data.meta : undefined
-  const metaR = typeof meta?.renderer === 'string' ? meta.renderer : undefined
-  const ownR = typeof data?.renderer === 'string' ? data.renderer : undefined
-  return sorted.find((r) => {
-    const kinds = r.spec.kinds
-    if (kinds !== undefined && (!Array.isArray(kinds) || !kinds.includes(entry.kind))) return false
-    const want = r.spec.matchMeta?.renderer
-    return want === undefined || metaR === want || ownR === want
-  })
-}
-
-export const matchTimelineRenderer = (entry: ConversationEntry, renderers: ReadonlyArray<QualifiedRenderer> | undefined): QualifiedRenderer | undefined =>
-  renderers?.length ? matchSortedTimelineRenderer(entry, sortByPriorityDescStable(renderers)) : undefined
-
-const MCP_TOOL_PREFIX = 'mcp__helmx__'
-const ACTION_TOOLS = new Set(['run_action', MCP_META_TOOL_NAME, MCP_TOOL_PREFIX + MCP_META_TOOL_NAME])
-export const isActionTool = (name: string) => ACTION_TOOLS.has(name)
-type ToolViewLookup = (toolName: string, input: unknown) => QualifiedToolView | undefined
-
-function actionEnvelope(toolName: string, input: unknown) {
-  if (isActionTool(toolName) && isPlainRecord(input) && input.describe !== true && input.discover !== true && typeof input.actionId === 'string') {
-    return { actionId: input.actionId, input: input.input }
-  }
-}
-
-function buildToolViewIndex(toolViews: ReadonlyArray<QualifiedToolView> | undefined): ToolViewLookup | undefined {
-  if (!toolViews?.length) return undefined
-  // Both indexes use the same rank so ties across name and action matches respect declaration order.
-  const sorted = sortByPriorityDescStable(toolViews)
-  const byName = new Map<string, number>()
-  const byAction = new Map<string, number>()
-  for (const [rank, { pluginId, spec }] of sorted.entries()) {
-    if (!Array.isArray(spec.toolNames)) continue
-    for (const name of spec.toolNames) {
-      if (!byName.has(name)) byName.set(name, rank)
-      if (spec.actionId && !byName.has(MCP_TOOL_PREFIX + name)) byName.set(MCP_TOOL_PREFIX + name, rank)
-    }
-    if (spec.actionId) {
-      const qualified = `${pluginId}.${spec.actionId}`
-      if (!byAction.has(qualified)) byAction.set(qualified, rank)
-    }
-  }
-  return (toolName, input) => {
-    let rank = byName.get(toolName)
-    const envelope = actionEnvelope(toolName, input)
-    if (envelope) {
-      const actionRank = byAction.get(envelope.actionId)
-      if (actionRank !== undefined && (rank === undefined || actionRank < rank)) rank = actionRank
-    }
-    return rank === undefined ? undefined : sorted[rank]
-  }
-}
-
-export const findToolView = (toolName: string, toolViews: ReadonlyArray<QualifiedToolView> | undefined, input?: unknown): QualifiedToolView | undefined =>
-  buildToolViewIndex(toolViews)?.(toolName, input)
-
-/** Direct tools may have an ordinary argument named input. Only unwrap a matched action envelope. */
-export function actionToolInput(tool: ToolTrace): unknown {
-  const actionId = tool.toolView?.spec.actionId
-  if (!actionId || !isActionTool(tool.toolName)) return tool.input
-  const envelope = actionEnvelope(tool.toolName, tool.input)
-  return envelope?.actionId === `${tool.toolView?.pluginId}.${actionId}` ? envelope.input : undefined
-}
-
-export const detectArtifactRef = (text: string | undefined): string | undefined =>
-  typeof text === 'string' && text !== '' ? (SPILL_ID_RE.exec(text)?.[1] ?? ART_REF_RE.exec(text)?.[0]) : undefined
-
-const normalizeThinkingLevel = (v: unknown): string | undefined => {
-  const s = nonEmptyString(v)?.trim()
-  return s && s.toLowerCase() !== 'off' ? s : undefined
-}
-
-export function parseAssistantModelIdentity(entry: ConversationEntry): AssistantModelIdentity | undefined {
-  if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model) || entry.model.length === 0) return undefined
-  const msg = entry.model.find(isAssistantMessage)
-  if (!msg) return undefined
-  const provider = nonEmptyString(msg.provider)
-  const model = nonEmptyString(msg.model)
-  if (!provider || !model) return undefined
-  const thinkingLevel = normalizeThinkingLevel(msg.thinkingLevel) ?? normalizeThinkingLevel(msg.providerThinkingLevel)
-  return { provider, model, ...(thinkingLevel ? { thinkingLevel } : {}) }
-}
-
-export function parseLiveModelIdentity(live: ConversationLive | undefined): AssistantModelIdentity | undefined {
-  const raw = live?.generation?.model
-  if (!isStringRecord(raw)) return undefined
-  const provider = nonEmptyString(raw.provider)?.trim()
-  const model = nonEmptyString(raw.model)?.trim()
-  if (!provider || !model) return undefined
-  const thinkingLevel = normalizeThinkingLevel(raw.thinkingLevel)
-  return { provider, model, ...(thinkingLevel ? { thinkingLevel } : {}) }
-}
-
-const assistantModelRef = ({ provider, model }: AssistantModelIdentity): string => `${provider}/${model}`
-
-export function assistantModelShortLabel(identity: AssistantModelIdentity, display: ModelDisplayResolver = formatModelDisplay): string {
-  return display(assistantModelRef(identity)).label ?? formatModelShortName(identity.model)
-}
-
-export function assistantModelBoundaryLabel(next: AssistantModelIdentity, prev?: AssistantModelIdentity, display: ModelDisplayResolver = formatModelDisplay): string {
-  const nextShort = assistantModelShortLabel(next, display)
-  if (!prev) return nextShort
-  const sameShort = assistantModelShortLabel(prev, display) === nextShort
-  const { label, title } = display(assistantModelRef(next))
-  if (label) return sameShort ? title : label
-  if (sameShort && next.model === nextShort) return title
-  if (prev.provider !== next.provider && (sameShort || next.model.includes('/'))) return title
-  return sameShort ? next.model : nextShort
-}
-
-export function assistantModelFullLabel(identity: AssistantModelIdentity, t: WebMessageTranslator, display: ModelDisplayResolver = formatModelDisplay): string {
-  const base = display(assistantModelRef(identity)).title
-  return identity.thinkingLevel ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel }) : base
-}
-
-export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>, display?: ModelDisplayResolver): Map<string, AssistantModelBoundaryInfo> {
-  const out = new Map<string, AssistantModelBoundaryInfo>()
-  let prev: AssistantTurn | undefined
-  for (const item of items) {
-    if (item.kind === 'divider') { prev = undefined; continue }
-    if (item.kind !== 'assistant') continue
-    if (prev?.model && item.model && !sameAssistantModelIdentity(prev.model, item.model)) {
-      out.set(item.key, { model: item.model, label: assistantModelBoundaryLabel(item.model, prev.model, display) })
-    }
-    prev = item
-  }
-  return out
-}
-
-export function* turnTools(segments: readonly AssistantSegment[]) {
-  for (const segment of segments) {
-    if (segment.kind === 'tool') yield segment.tool
-  }
-}
-
-export function collectToolCallsByName(items: ReadonlyArray<TimelineItem>): Map<string, TimelineToolCallSummary[]> {
-  const byName = new Map<string, TimelineToolCallSummary[]>()
-  let index = 0
-  const push = (tool: ToolTrace) => {
-    if (!tool.callId || !tool.toolName) return
-    const summary: TimelineToolCallSummary = {
-      callId: tool.callId,
-      toolName: tool.toolName,
-      index: index++,
-      status: mapToolViewStatus(tool.status),
-      ...(tool.input !== undefined ? { input: tool.input } : {}),
-      ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
-    }
-    const list = byName.get(tool.toolName)
-    if (list) list.push(summary)
-    else byName.set(tool.toolName, [summary])
-  }
-  for (const item of items) {
-    if (item.kind !== 'assistant') continue
-    for (const tool of turnTools(item.segments)) push(tool)
-  }
-  return byName
-}
-
-export function lastHumanTextOf(items: ReadonlyArray<TimelineItem>): string | undefined {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!
-    if (item.kind === 'human' && item.text.trim() !== '') return item.text
-  }
-  return undefined
-}
-
-export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
-  const lines = text.split('\n')
-  if (text.length <= 600 && lines.length <= 8) return { collapsed: false, preview: text }
-  const preview = lines.slice(0, 6).join('\n').slice(0, 240)
-  return { collapsed: true, preview: preview.length < text.length ? `${preview}…` : preview }
-}
-
-export function isAssistantTurnBusy(turn: AssistantTurn, conversation: { id: number; status?: string }, options?: AssistantTurnBusyOptions): boolean {
-  if (turn.live || (options?.isLatestTurn && (conversation.status === 'working' || conversation.status === 'blocked'))) return true
-  return hasPendingTool(turn) || turn.segments.some(segment => segment.kind === 'thinking' && segment.thinking.active)
-}
-
-// Missing receipts describe incomplete history. A later settled reply proves those calls no longer block it.
-export function hasPendingTool(turn: AssistantTurn): boolean {
-  let answered = false
-  for (let i = turn.segments.length - 1; i >= 0; i--) {
-    const segment = turn.segments[i]!
-    if (segment.kind === 'text' && segment.response.state === 'settled' && segment.text.trim()) answered = true
-    if (segment.kind === 'tool' && (segment.tool.status === 'running' || (!answered && segment.tool.status === 'unknown'))) return true
-  }
-  return false
-}
-
-export const toolStatusIcon = (tool: ToolTrace): string =>
-  tool.status === 'running' ? 'loader' : tool.isError ? 'x' : tool.status === 'done' ? 'check' : 'circle'
-
-export function buildToolViewProps(tool: ToolTrace, conversationId: number): ToolViewProps {
-  return {
-    callId: tool.callId ?? '',
-    toolName: tool.toolName,
-    status: mapToolViewStatus(tool.status),
-    ...(tool.resultText !== undefined ? { result: tool.resultText } : {}),
-    isError: tool.isError,
-    ...pickDefinedFields(tool, 'input', 'resultTruncation', 'presentationMeta', 'startedAt', 'durationMs', 'artifactRef', 'inputEntryId'),
-    conversationId,
-  }
-}
-
-export const buildActiveEntryIndex = (entries: ReadonlyArray<ConversationEntry>): Map<number, ConversationEntry> =>
-  new Map(filterRewoundEntries(entries).map((e) => [e.id, e]))
-
-export function resolveAssistantAnchorEntry(entryIds: ReadonlyArray<number>, entriesById: ReadonlyMap<number, ConversationEntry>): ConversationEntry | undefined {
-  let lastAssistant: ConversationEntry | undefined
-  let lastTextEntry: ConversationEntry | undefined
-  for (const id of entryIds) {
-    const entry = entriesById.get(id)
-    if (entry?.kind !== 'pi.assistant') continue
-    lastAssistant = entry
-    if (
-      Array.isArray(entry.model) &&
-      entry.model.some((m) => isStringRecord(m) && m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => isStringRecord(b) && b.type === 'text' && typeof b.text === 'string' && b.text !== ''))
-    ) lastTextEntry = entry
-  }
-  return lastTextEntry ?? lastAssistant
-}
-
-export function unionDurationMs(intervals: ReadonlyArray<readonly [number, number]>): number | undefined {
-  const valid = intervals.filter(([s, e]) => typeof s === 'number' && typeof e === 'number' && Number.isFinite(s) && Number.isFinite(e) && e > s)
-  if (valid.length === 0) return undefined
-  valid.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  let total = 0
-  let [curS, curE] = valid[0]!
-  for (let i = 1; i < valid.length; i++) {
-    const [ns, ne] = valid[i]!
-    if (ns <= curE) curE = Math.max(curE, ne)
-    else { total += curE - curS; curS = ns; curE = ne }
-  }
-  total += curE - curS
-  return total > 0 ? total : undefined
-}
-
-// ============================================================================
-// Stable record identity
-// ============================================================================
-type RawThinking = { kind: 'thinking'; text: string; response: AssistantResponse; live?: 'generation' | 'flat'; responseDurationMs?: number }
-type RawSegment =
-  | RawThinking
-  | { kind: 'text'; text: string; response: AssistantResponse }
-  | { kind: 'tool'; tool: ToolTrace }
-  | TurnFailureSegment
-
-function failedOutput(segment: TurnRawItem): boolean {
-  return (segment.kind === 'text' || segment.kind === 'thinking') && segment.response.state === 'failed'
-}
-
-// History IDs differ from live frame IDs. Text and thinking retain their ordinal within the turn.
-function normalizeSegments(raw: readonly RawSegment[], live: boolean): AssistantSegment[] {
-  const out: AssistantSegment[] = []
-  let textIndex = 0, thinkingIndex = 0
-  for (const segment of raw) {
-    if (segment.kind === 'thinking') {
-      const key = `think:${thinkingIndex++}`
-      // Flat snapshots have no content cursor. Only the last thought can still be active.
-      const active = live && (segment.live === 'generation' || (segment.live === 'flat' && segment === raw.at(-1) && !out.some(s => s.kind === 'tool' && s.tool.status === 'running')))
-      const thinking: ThinkingTrace = { key, text: segment.text, active }
-      if (segment.responseDurationMs !== undefined) thinking.responseDurationMs = segment.responseDurationMs
-      out.push({ kind: 'thinking', key, thinking })
-    } else if (segment.kind === 'tool') {
-      const tool = segment.tool
-      out.push({ kind: 'tool', key: tool.key, tool: live && tool.status === 'unknown' ? { ...tool, status: 'running' } : tool })
-    } else if (segment.kind === 'failure') {
-      out.push({ kind: 'failure', key: segment.key, attempts: segment.attempts })
-    } else if (segment.text) {
-      const last = out.at(-1)
-      if (last?.kind === 'text' && last.response === segment.response) last.text += segment.text
-      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: segment.text, response: segment.response })
-    }
-  }
-  return out
-}
-
-// ============================================================================
-// Timeline Normalization (Prefix / Tail / Steered Anchors)
-// ============================================================================
-interface FailedAttemptTiming { readonly durationMs?: number }
-type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly item: SteeredTimelineItem }
-interface TurnAcc {
-  entryIds: number[]
-  segments: TurnRawItem[]
-  toolsByCallId: Map<string, ToolTrace[]>
-  lookupToolView?: ToolViewLookup
-  frame?: { index?: TailIndex; matched: Set<string> }
-  // Unknown entries suppress the label but keep the first model as the split boundary.
-  model?: { reference?: AssistantModelIdentity; display?: AssistantModelIdentity }
-  hasNonFailedAssistant?: boolean
-  lastResponse?: AssistantResponse
-  startedAt?: number
-  settledAt?: number
-  modelDurationMs?: number
-  timing: ToolTiming
-  pendingFailedAttempt?: FailedAttemptTiming
-  retryDurationMs?: number
-  settledResponseIds: Set<string>
-  settledTaskIds: Set<number>
-}
-
-const newTurn = (lookupToolView?: ToolViewLookup): TurnAcc => ({
-  lookupToolView,
-  entryIds: [],
-  segments: [],
-  toolsByCallId: new Map(),
-  timing: new ToolTiming(),
-  settledResponseIds: new Set(),
-  settledTaskIds: new Set(),
-})
-
-function advanceTurnSettledAt(acc: TurnAcc, ts: number | undefined): void {
-  const v = readPositiveTs(ts)
-  if (v !== undefined) acc.settledAt = acc.settledAt !== undefined ? Math.max(acc.settledAt, v) : v
-}
-
-function supersedeFailed(acc: TurnAcc): void {
-  const p = acc.pendingFailedAttempt
-  if (!p) return
-  if (p.durationMs && p.durationMs > 0) acc.retryDurationMs = (acc.retryDurationMs ?? 0) + p.durationMs
-  acc.pendingFailedAttempt = undefined
-}
-
-// Index only the open tail, after removing partial attempts. An idle projection keeps the original failure.
-interface TailIndex {
-  base: TurnAcc
-  text: string
-  thinking: string
-  positions: Map<ToolTrace, number>
-  toolWallMs?: number
-}
-const liveTailIndexes = new WeakMap<TurnAcc, TailIndex>()
-
-function indexTail(tail: TurnAcc, working: boolean): TailIndex {
-  const cached = working && liveTailIndexes.get(tail)
-  if (cached) return cached
-  const base = { ...tail }
-  if (working) pruneFailedAttemptSegments(base)
-  const index: TailIndex = { base, text: '', thinking: '', positions: new Map(), toolWallMs: base.timing.wall }
-  for (const [i, segment] of base.segments.entries()) {
-    if (segment.kind === 'tool') index.positions.set(segment.tool, i)
-    else if ((segment.kind === 'text' || segment.kind === 'thinking') && segment.response === base.lastResponse) index[segment.kind] += segment.text
-  }
-  if (working) liveTailIndexes.set(tail, index)
-  return index
-}
-
-function forkLiveTurn(index: TailIndex | undefined, lookup: ToolViewLookup | undefined): TurnAcc {
-  const turn = index ? { ...index.base, segments: index.base.segments.slice(), toolsByCallId: new Map<string, ToolTrace[]>() } : newTurn(lookup)
-  turn.frame = { index, matched: new Set() }
-  return turn
-}
-
-type ToolUpdate = Partial<Omit<ToolTrace, 'key' | 'toolView' | 'artifactRef'>> & (
-  | { source: 'call' | 'result'; position: string }
-  | { source: 'live' | 'external'; callId: string; toolName: string }
-)
-
-function claimTool(acc: TurnAcc, update: ToolUpdate): ToolTrace | undefined {
-  const { callId, toolName, source, input, status } = update
-  const { frame, toolsByCallId } = acc
-  // Each frame owns just the buckets it touches. Siblings sharing an ID keep their original references.
-  let calls = callId ? toolsByCallId.get(callId) : undefined
-  if (callId && !calls) {
-    calls = frame?.index?.base.toolsByCallId.get(callId)?.slice() ?? []
-    toolsByCallId.set(callId, calls)
-  }
-  const slot = source === 'call' ? -1 : calls?.findLastIndex(tool => {
-    if (toolName && toolName !== tool.toolName) return false
-    if (source === 'result') return tool.status === 'unknown'
-    // Live slots are distinct, except for a terminal update completing the preceding slot.
-    return source !== 'live' || !frame?.matched.has(tool.key) || (status !== 'running' && input === undefined)
-  }) ?? -1
-  const previous = calls?.[slot]
-  const key = previous?.key ?? (!callId && 'position' in update ? `anonymous-tool:${update.position}`
-    : calls?.length ? `repeated-tool:${calls.length}:${callId}` : `tool:${callId}`)
-  if (source === 'live') frame?.matched.add(key)
-  if (!previous || !calls) {
-    const tool: ToolTrace = { key, toolName: toolName ?? '(unknown tool)', status: 'unknown', isError: false }
-    if (callId) tool.callId = callId
-    if (update.inputEntryId !== undefined) tool.inputEntryId = update.inputEntryId
-    if (update.inputTruncated) tool.inputTruncated = true
-    calls?.push(tool)
-    acc.segments.push({ kind: 'tool', tool })
-    return tool
-  }
-  // A stale stream cannot reopen a completed row. Missing arguments may still arrive late.
-  if ((previous.status === 'done' || previous.status === 'error') && (input === undefined || previous.input !== undefined)) return undefined
-  const position = frame?.index?.positions.get(previous)
-  if (position === undefined) return previous
-  const tool = { ...previous }
-  calls[slot] = tool
-  acc.segments[position] = { kind: 'tool', tool }
-  return tool
-}
-
-function recordTool(acc: TurnAcc, update: ToolUpdate): void {
-  const tool = claimTool(acc, update)
-  if (!tool) return
-  const { source, input, status = 'unknown', startedAt, resultText, durationMs, endedAt } = update
-  const fillInput = input !== undefined && tool.input === undefined
-  if (fillInput) tool.input = input
-  if (!tool.toolView || fillInput) {
-    const view = acc.lookupToolView?.(tool.toolName, tool.input)
-    if (view) tool.toolView = view
-  }
-  if (tool.status === 'done' || tool.status === 'error') return
-  tool.status = status
-  tool.isError = status === 'error' || update.isError === true
-  if (startedAt !== undefined) tool.startedAt = startedAt
-  if (resultText) {
-    tool.resultText = resultText
-    tool.artifactRef = detectArtifactRef(resultText)
-  }
-  if (update.presentationMeta) tool.presentationMeta = update.presentationMeta
-  if (update.resultTruncation) {
-    tool.resultTruncation = update.resultTruncation
-    tool.resultEntryId = update.resultEntryId
-  }
-  if (endedAt !== undefined) tool.endedAt = endedAt
-  if (durationMs !== undefined) tool.durationMs = durationMs
-  if (acc.frame || source === 'call') return
-  acc.timing.record(durationMs, endedAt, startedAt)
-  advanceTurnSettledAt(acc, endedAt)
-  if (tool.startedAt !== undefined && durationMs !== undefined && (source === 'result' || endedAt === undefined)) {
-    advanceTurnSettledAt(acc, tool.startedAt + durationMs)
-  }
-}
-
-/** A single missing time anchor makes the whole union unreliable. Keep cumulative time separately. */
-export class ToolTiming {
-  total?: number
-  private intervals: Array<readonly [number, number]> | undefined = []
-
-  record(duration?: number, end?: number, start?: number) {
-    if (duration === undefined || !Number.isFinite(duration) || duration < 0) return
-    this.total = (this.total ?? 0) + duration
-    if (!duration || !this.intervals) return
-    if (end !== undefined && Number.isFinite(end) && end > 0) this.intervals.push([end - duration, end])
-    else if (start !== undefined) this.intervals.push([start, start + duration])
-    else this.intervals = undefined
-  }
-
-  get wall() { return this.intervals && unionDurationMs(this.intervals) }
-}
-
-function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fallbackPrevKey = 'root'): void {
-  if (!acc) return
-  const hasSplits = acc.segments.some((s) => s.kind === 'steered-input')
-  const remFailed = !live ? acc.pendingFailedAttempt : undefined
-  const interrupted = remFailed !== undefined && acc.segments.some(failedOutput)
-  const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
-  const toolWallMs = acc.frame?.index ? acc.frame.index.toolWallMs : acc.timing.wall
-  const effToolMs = toolWallMs ?? acc.timing.total
-  const spanMs = acc.startedAt !== undefined && acc.settledAt !== undefined && acc.settledAt > acc.startedAt ? acc.settledAt - acc.startedAt : undefined
-  const fallbackMs = effModelMs !== undefined || acc.retryDurationMs !== undefined || effToolMs !== undefined ? (effModelMs ?? 0) + (acc.retryDurationMs ?? 0) + (effToolMs ?? 0) : undefined
-  const durationMs = spanMs ?? fallbackMs
-  const turnModel = acc.model?.display
-  const turnKey = `turn:${items.at(-1)?.key ?? fallbackPrevKey}`
-
-  // A trailing steer can leave an empty final chunk. Only the last non-empty one owns timing and failures.
-  let last: AssistantTurn | undefined
-  const emit = (raw: RawSegment[], chunkLive: boolean) => {
-    const segments = normalizeSegments(raw, chunkLive)
-    if (!segments.length) return
-    last = {
-      kind: 'assistant', key: `turn:${items.at(-1)?.key ?? fallbackPrevKey}`,
-      ...(hasSplits ? { turnKey, isFinalChunk: false } : {}),
-      entryIds: [...acc.entryIds], segments, live: chunkLive,
-      ...(turnModel ? { model: turnModel } : {}),
-    }
-    items.push(last)
-  }
-  if (hasSplits) {
-    let chunk: RawSegment[] = []
-    for (const segment of acc.segments) {
-      if (segment.kind === 'steered-input') {
-        emit(chunk, false)
-        items.push(segment.item)
-        chunk = []
-      } else chunk.push(segment)
-    }
-    emit(chunk, live)
-  } else emit(acc.segments as RawSegment[], live)
-  if (!last) return
-  if (hasSplits) last.isFinalChunk = true
-  if (remFailed) last.endedWithFailure = true
-  if (interrupted) last.interrupted = true
-  if (acc.startedAt !== undefined) last.startedAt = acc.startedAt
-  if (acc.settledAt !== undefined) last.settledAt = acc.settledAt
-  if (durationMs !== undefined) last.durationMs = durationMs
-  if (effModelMs !== undefined) last.modelDurationMs = effModelMs
-  if (acc.timing.total !== undefined) last.toolDurationMs = acc.timing.total
-  if (toolWallMs !== undefined) last.toolWallDurationMs = toolWallMs
-  if (acc.retryDurationMs && acc.retryDurationMs > 0) last.retryDurationMs = acc.retryDurationMs
-}
-
-function changesModel(turn: TurnAcc, next: AssistantModelIdentity | undefined): boolean {
-  const first = turn.model?.reference
-  return !!first && !!next && !sameAssistantModelIdentity(first, next)
-}
-
-function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): void {
-  if (!acc.model) acc.model = { reference: id, display: id }
-  else if (!id) acc.model.display = undefined
-  else if (acc.model.display?.thinkingLevel && id.thinkingLevel !== acc.model.display.thinkingLevel) {
-    const { provider, model } = acc.model.display
-    acc.model.display = { provider, model }
-  }
-}
-
-function pruneFailedAttemptSegments(acc: TurnAcc): void {
-  if (acc.pendingFailedAttempt) {
-    supersedeFailed(acc)
-    acc.segments = acc.segments.filter(segment => !failedOutput(segment))
-  }
-  if (!acc.hasNonFailedAssistant) acc.model = undefined
-}
-
-function appendExternalToolStep(acc: TurnAcc, step: ExternalTurnToolStep): void {
-  if (!nonEmptyString(step.callId) || !nonEmptyString(step.toolName)) return
-  const isError = step.isError === true || step.status === 'error'
-  const status: ToolTraceStatus = step.status === 'running' ? 'running' : isError ? 'error' : 'done'
-  const startedAt = readPositiveTs(step.startedAt)
-  const endedAt = readPositiveTs(step.endedAt)
-  const durationMs = readNonNegMs(step.durationMs) ?? (status !== 'running' && startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt ? endedAt - startedAt : undefined)
-  recordTool(acc, {
-    source: 'external', callId: step.callId, toolName: step.toolName, input: step.input,
-    startedAt, endedAt, durationMs, status, isError,
-    resultText: typeof step.resultText === 'string' ? step.resultText : undefined,
-    presentationMeta: isPlainRecord(step.presentationMeta) ? step.presentationMeta : undefined,
-  })
-}
-
-function appendFailureAttempt(acc: TurnAcc, attempt: TurnFailureAttempt): void {
-  const at = acc.segments.findLastIndex(seg => !failedOutput(seg))
-  const prev = acc.segments[at]
-  const last = prev?.kind === 'failure' ? prev.attempts.at(-1) : undefined
-  if (prev?.kind === 'failure' && last && last.message?.replace(/\s+/g, ' ') === attempt.message?.replace(/\s+/g, ' ')) {
-    acc.segments.splice(at, 1)
-    prev.attempts.push(attempt)
-    acc.segments.push(prev)
-  } else {
-    acc.segments.push({ kind: 'failure', key: attempt.key, attempts: [attempt] })
-  }
-}
-
-function appendTurnFailureEntry(acc: TurnAcc, entry: ConversationEntry): void {
-  if (!isStringRecord(entry.data)) return
-  const reason = nonEmptyString(entry.data.reason)
-  const taskId = entry.data.taskId
-  if (!reason || typeof taskId !== 'number' || !isSafePositiveInt(taskId)) return
-  acc.entryIds.push(entry.id)
-  pruneFailedAttemptSegments(acc)
-  const detail = nonEmptyString(entry.data.detail)
-  const message = detail ? `${reason}: ${detail}` : reason
-  const time = readPositiveTs(entry.data.createdAt) ?? readPositiveTs(entry.createdAt)
-  advanceTurnSettledAt(acc, time)
-  acc.pendingFailedAttempt = {}
-  appendFailureAttempt(acc, { key: `failure:${entry.id}`, taskId, message, ...(time !== undefined ? { time } : {}) })
-}
-
-interface ContentSource {
-  entry?: ConversationEntry
-  messageIndex?: number
-  stopReason?: unknown
-  failed?: boolean
-  durationMs?: number
-  timestamp?: number
-  live?: ConversationLive
-  trace?: ExternalTurnTrace
-  steers: ResolvedSteeredAnchor[]
-}
-
-// Both sources use the original content indices, including empty, repeated and unsupported blocks.
-function appendContent(acc: TurnAcc, content: readonly unknown[], source: ContentSource): void {
-  const { entry, failed, durationMs, timestamp, live, trace, steers } = source
-  const steps = trace?.toolSteps ?? []
-  const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers,
-    step => appendExternalToolStep(acc, step), item => acc.segments.push({ kind: 'steered-input', item })) : undefined
-  // A native call belongs to this message. A spliced external trace only anchors UI records.
-  const stopReason = nonEmptyString(source.stopReason)
-  const callsTool = stopReason === 'toolUse' || content.some(part => isStringRecord(part) && (part.type === 'toolCall' || part.type === 'tool_use'))
-  const response: AssistantResponse = {
-    state: failed ? 'failed' : callsTool ? 'tool' : entry ? 'settled' : 'streaming',
-    stopReason, taskId: entry?.taskId ?? live?.generation?.taskId,
-  }
-  // A frame may overlap the archived message with different chunk boundaries. Matching single
-  // strings against the whole turn drops legitimate repetitions, especially after a tool call.
-  const last = acc.lastResponse
-  const overlap = last?.state === (callsTool ? 'tool' : 'settled') &&
-    (last.taskId === undefined || response.taskId === undefined || last.taskId === response.taskId) ? acc.frame?.index : undefined
-  const frameText = overlap && (contentTextOf(content) || live?.text)
-  const repeatedText = frameText && overlap?.text.startsWith(frameText)
-  const addText = (text: string) => {
-    if (!repeatedText) acc.segments.push({ kind: 'text', text, response })
-  }
-  let firstThinking: RawThinking | undefined
-  const addThinking = (text: string, active?: RawThinking['live']) => {
-    const segment: RawThinking = { kind: 'thinking', text, response }
-    if (active) segment.live = active
-    firstThinking ??= segment
-    acc.segments.push(segment)
-  }
-  const flatThinking = nonEmptyString(live?.thinking)
-  if (flatThinking && !overlap?.thinking.startsWith(flatThinking) &&
-      !content.some(part => isStringRecord(part) && part.type === 'thinking' && nonEmptyString(part.thinking))) {
-    addThinking(flatThinking, 'flat')
-  }
-  let hasText = false, hasTool = false
-  for (const [index, block] of content.entries()) {
-    events?.emit(index)
-    if (!isStringRecord(block)) continue
-    if (block.type === 'thinking') {
-      const text = nonEmptyString(block.thinking)
-      if (text && !overlap?.thinking.includes(text)) {
-        addThinking(text, !entry && index === content.length - 1 && !events?.hasTrailing ? 'generation' : undefined)
-      }
-    } else if (block.type === 'text') {
-      const text = block.text
-      if (typeof text !== 'string' || !text) continue
-      hasText = true
-      addText(text)
-    } else if (entry && (block.type === 'toolCall' || block.type === 'tool_use')) {
-      // A generation block only drafts arguments. The live tools array confirms execution.
-      hasTool = true
-      if (failed) continue
-      const input = 'arguments' in block ? block.arguments : block.input
-      recordTool(acc, {
-        source: 'call', position: `${entry.id}:${source.messageIndex}:${index}`,
-        callId: nonEmptyString(block.id) ?? nonEmptyString(block.callId), toolName: nonEmptyString(block.name),
-        input, inputEntryId: entry.id,
-        inputTruncated: isStringRecord(entry.data) && entry.data.truncated === true && isStringRecord(input) && input._truncated === true ? true : undefined,
-        startedAt: timestamp !== undefined && durationMs !== undefined ? timestamp + durationMs : entry.createdAt,
-      })
-    }
-  }
-  // A pure tool message starts a new generation boundary. A thought alone leaves the last reply intact.
-  if (entry && !failed && (callsTool || hasText || !last)) acc.lastResponse = response
-  if (firstThinking && hasTool && !hasText && durationMs) firstThinking.responseDurationMs = durationMs
-  events?.finish()
-  if (live) appendLiveTools(acc, live.tools)
-  const flatText = !hasText && nonEmptyString(live?.text)
-  if (flatText) addText(flatText)
-}
-
-function appendLiveTools(acc: TurnAcc, tools: ConversationLive['tools']): void {
-  for (const tool of tools) {
-    if (!nonEmptyString(tool?.callId) || !nonEmptyString(tool.toolName)) continue
-    const resultText = contentTextOf(tool.result)
-    const startedAt = readPositiveTs(tool.startedAt)
-    recordTool(acc, {
-      source: 'live', callId: tool.callId, toolName: tool.toolName, status: tool.status, input: tool.input,
-      resultText, startedAt,
-    })
-  }
-}
-
-function appendAssistantEntry(
-  acc: TurnAcc, entry: ConversationEntry, modelIdentity: AssistantModelIdentity | undefined,
-  matches: ReadonlyMap<string, ExternalTurnTrace>, deferredSteeredItems: Map<number, SteeredTimelineItem>,
-): void {
-  acc.entryIds.push(entry.id)
-  lockTurnModel(acc, modelIdentity)
-  const createdAt = readPositiveTs(entry.createdAt)
-  if (!Array.isArray(entry.model)) {
-    acc.hasNonFailedAssistant = true
-    if (createdAt !== undefined) acc.startedAt = Math.min(acc.startedAt ?? createdAt, createdAt)
-    advanceTurnSettledAt(acc, createdAt)
-    return
-  }
-  let sawMessage = false
-  for (const [mi, msg] of entry.model.entries()) {
-    if (!isAssistantMessage(msg)) continue
-    sawMessage = true
-    const failed = isFailedMsg(msg)
-    const ts = readPositiveTs(msg.timestamp) ?? createdAt
-    const durationMs = readNonNegMs(msg.durationMs)
-    if (ts !== undefined) {
-      acc.startedAt = Math.min(acc.startedAt ?? ts, ts)
-      advanceTurnSettledAt(acc, ts + (durationMs ?? 0))
-    }
-    const trace = matches.get(`${entry.id}:${mi}`)
-    if (failed) {
-      supersedeFailed(acc)
-      acc.pendingFailedAttempt = { durationMs }
-    } else {
-      acc.hasNonFailedAssistant = true
-      if (acc.pendingFailedAttempt) pruneFailedAttemptSegments(acc)
-      if (durationMs !== undefined) acc.modelDurationMs = (acc.modelDurationMs ?? 0) + durationMs
-      const responseId = nonEmptyString(msg.responseId)?.trim()
-      if (responseId) acc.settledResponseIds.add(responseId)
-      if (trace) acc.settledResponseIds.add(trace.turnId)
-      if (typeof entry.taskId === 'number' && Number.isFinite(entry.taskId)) acc.settledTaskIds.add(entry.taskId)
-    }
-    appendContent(acc, typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : Array.isArray(msg.content) ? msg.content : [], {
-      entry, messageIndex: mi, failed, timestamp: ts, durationMs, stopReason: msg.stopReason, trace,
-      steers: resolveSteeredAnchors(trace?.steeredInputs, deferredSteeredItems),
-    })
-    if (msg.stopReason === 'error') {
-      appendFailureAttempt(acc, omitUndefined({
-        key: `failure:${entry.id}:${mi}`, taskId: entry.taskId, message: nonEmptyString(msg.errorMessage)?.trim(),
-        model: modelIdentity, time: ts, durationMs,
-      }))
-    }
-  }
-  if (!sawMessage) acc.hasNonFailedAssistant = true
-}
-
-function appendToolResultEntry(acc: TurnAcc, entry: ConversationEntry): void {
-  acc.entryIds.push(entry.id)
-  advanceTurnSettledAt(acc, entry.createdAt)
-  if (!Array.isArray(entry.model)) return
-  for (const [mi, m] of entry.model.entries()) {
-    if (!isStringRecord(m) || (m.role !== 'toolResult' && m.role !== 'tool')) continue
-    recordTool(acc, {
-      source: 'result', position: `${entry.id}:${mi}`, callId: nonEmptyString(m.toolCallId), toolName: nonEmptyString(m.toolName),
-      status: m.isError === true ? 'error' : 'done', resultText: contentTextOf(m.content),
-      resultTruncation: readResultTruncation(m), resultEntryId: entry.id,
-      presentationMeta: isPlainRecord(m.details) ? m.details : undefined,
-      endedAt: readPositiveTs(m.timestamp) ?? readPositiveTs(entry.createdAt), durationMs: readNonNegMs(m.durationMs),
-    })
-  }
-}
-
-function isLiveExternalTraceApplicable(acc: TurnAcc, live: ConversationLive | undefined, ext: ExternalTurnTrace | null | undefined): ext is ExternalTurnTrace {
-  if (!ext) return false
-  const generation = live?.generation
-  if (generation && ext.taskId !== undefined && generation.taskId !== ext.taskId) return false
-  if (generation && ext.attempt !== undefined && generation.attempt !== ext.attempt) return false
-  if (acc.settledResponseIds.has(ext.turnId)) return false
-  return !(ext.taskId !== undefined && acc.settledTaskIds.has(ext.taskId))
-}
-
-function inputItem(
-  entry: TimelineRendererProps['entry'], data: HelmxInputData | undefined, renderer: QualifiedRenderer | undefined,
-  queued?: QueuedConversationInput,
-): SteeredTimelineItem {
-  const identity = data?.id ? `id:${data.id}` : entry.id
-  const shared = queued ? omitUndefined({
-    queuedMode: queued.mode, queuedSubmissionId: queued.submissionId, queuedTruncated: queued.truncated,
-  }) : { entryId: entry.id }
-  if (renderer) return {
-    kind: 'plugin-card', key: `card:${identity}`, entry, renderer, ...shared,
-    ...(queued ? { origin: data?.origin } : {}),
-  }
-  const { text, origin, id, meta, attachments, references, channel, createdAt } = data!
-  return {
-    kind: 'human', key: `human:${identity}`, text, origin, ...shared, fallback: entry.kind === 'pi.user',
-    ...omitUndefined({ inputId: id, meta, attachments, references, channel, createdAt: readPositiveTs(createdAt) ?? readPositiveTs(entry.createdAt) }),
-    ...(isStringRecord(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}),
-  }
 }
 
 export function buildSettledTimelinePrefix(
@@ -1108,7 +164,8 @@ export function buildSettledTimelinePrefix(
   const deferredSteered = new Map<number, SteeredTimelineItem>()
   const items: TimelineItem[] = []
   const seenInputIds = new Set<string>()
-  let turn: TurnAcc | null = null
+  const steerTimes = new Map<number, number>()
+  let turn: HistoryTurn | null = null
   let lastHumanText: string | undefined
   let quietTools = false
 
@@ -1118,7 +175,7 @@ export function buildSettledTimelinePrefix(
     deferredSteered.clear()
   }
   const closeTurn = () => {
-    flushTurn(turn, items, false)
+    if (turn) emitTurn(items, turn.close())
     turn = null
   }
 
@@ -1150,6 +207,8 @@ export function buildSettledTimelinePrefix(
       const previousLength = items.length
       closeTurn()
       const deferred = claimed.has(entry.id)
+      const time = steerPlacementTime(entry)
+      if (time !== undefined) steerTimes.set(entry.id, time)
       const previous = items.at(-1)
       if (!deferred && renderer?.spec.coalesceAdjacent && items.length === previousLength &&
           previous?.kind === 'plugin-card' && previous.entry.id !== undefined &&
@@ -1159,26 +218,22 @@ export function buildSettledTimelinePrefix(
         continue
       }
       const item = inputItem(entry, data, renderer)
-      recordItemCreatedAt(item, entry)
       if (deferred) deferredSteered.set(entry.id, item)
       else items.push(item)
     } else if (entry.kind === 'pi.assistant') {
       const modelId = parseAssistantModelIdentity(entry)
-      if (turn) {
-        pruneFailedAttemptSegments(turn)
-        if (changesModel(turn, modelId)) closeTurn()
-      }
-      turn ??= newTurn(lookupToolView)
-      appendAssistantEntry(turn, entry, modelId, matches, deferredSteered)
+      if (turn?.prepareAssistant(modelId)) closeTurn()
+      turn ??= new HistoryTurn(lookupToolView)
+      turn.assistant(entry, modelId, matches, deferredSteered, steerTimes)
     } else if (entry.kind === 'pi.tool-result') {
-      turn ??= newTurn(lookupToolView)
-      appendToolResultEntry(turn, entry)
+      turn ??= new HistoryTurn(lookupToolView)
+      turn.results(entry)
     } else if (entry.kind === TURN_FAILURE_ENTRY_KIND) {
-      turn ??= newTurn(lookupToolView)
-      appendTurnFailureEntry(turn, entry)
+      turn ??= new HistoryTurn(lookupToolView)
+      turn.failureEntry(entry)
     } else if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') {
       const isReset = entry.kind === 'pi.reset'
-      const dataText = isReset && isStringRecord(entry.data) && typeof entry.data.handoff === 'string' ? entry.data.handoff : ''
+      const dataText = isReset && isJsonObject(entry.data) && typeof entry.data.handoff === 'string' ? entry.data.handoff : ''
       const text = dataText || extractUserMessageText(entry)
       closeTurn()
       flushDeferred()
@@ -1187,45 +242,20 @@ export function buildSettledTimelinePrefix(
     }
   }
   flushDeferred()
-  return { items, tail: turn, seenInputIds, usedTraces, traces: settledTraces, renderers: sortedRenderers, lookupToolView }
+  return { items, tail: turn?.close() ?? null, steerTimes, seenInputIds, usedTraces, traces: settledTraces, renderers: sortedRenderers, lookupToolView }
 }
 
 type LiveTimelineOptions = Pick<BuildTimelineOptions, 'working' | 'live' | 'compacting' | 'quiet'> & { externalLive?: ExternalTurnTrace | null }
 
 export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTimelineOptions = {}): TimelineItem[] {
-  const { tail, traces, lookupToolView, renderers: sortedRenderers } = prefix
-  const tailItems: TimelineItem[] = []
+  const { traces, renderers: sortedRenderers } = prefix
   const isLive = !options.quiet && (options.working ?? options.live !== undefined)
   const generation = options.live?.generation
   // The archive can arrive before its assistant entry, after the live trace was cleared.
   const extLive = options.externalLive ?? (generation && isLive
     ? traces?.findLast(trace => trace.taskId === generation.taskId && trace.attempt === generation.attempt && !prefix.usedTraces.has(trace))
     : undefined)
-  const merging = !options.quiet && (options.live !== undefined || isLive && extLive != null)
-  const index = tail && (isLive || merging) ? indexTail(tail, isLive) : undefined
-  let turn = index?.base ?? tail
-  let history = prefix.items
-  if (merging) {
-    const liveModel = parseLiveModelIdentity(options.live)
-    if (turn && changesModel(turn, liveModel)) {
-      flushTurn(turn, tailItems, false, history.at(-1)?.key)
-      turn = null
-    }
-    turn = forkLiveTurn(turn ? index : undefined, lookupToolView)
-    if (!turn.model && liveModel) lockTurnModel(turn, liveModel)
-    const last = turn.lastResponse
-    // A committed final message supersedes a stale generation snapshot, even when the driver
-    // persisted only its final text and the live frame still contains intermediate narration.
-    const committed = generation && last?.taskId === generation.taskId && last.state === 'settled' && last.stopReason === 'stop'
-    if (committed && options.live) appendLiveTools(turn, options.live.tools)
-    else {
-      const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
-      const lifted = liftLiveSteers(history, trace?.steeredInputs)
-      history = lifted.history
-      appendContent(turn, generation?.message?.content ?? [], { live: options.live, trace, steers: lifted.steers })
-    }
-  }
-  flushTurn(turn, tailItems, isLive, history.at(-1)?.key)
+  const { history, items: tailItems } = projectTail(prefix, isLive, options.quiet ? undefined : options.live, extLive)
 
   if (options.compacting === true) {
     tailItems.push({ kind: 'divider', key: 'divider:compacting', divider: 'compaction', pending: true })

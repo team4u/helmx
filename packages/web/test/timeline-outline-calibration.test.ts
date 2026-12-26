@@ -1,8 +1,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test } from 'vitest'
-import { act } from 'react'
-import { stubScrollIntoView, makeRect } from './helpers/dom-harness.js'
+import { act, createElement as e } from 'react'
+import { KeepAliveBoundary } from '@helmx/ui'
+import { readingAnchor } from '../src/conversation/timeline-viewport-dom.js'
+import { stubScrollIntoView, makeRect, withMountedRoot } from './helpers/dom-harness.js'
 import { aEntry, buildTimeline, hEntry, installManualRaf, makeConv, timelineScrollHarness } from './helpers/timeline-scroll.js'
 
 describe('timeline-outline-calibration', () => {
@@ -112,6 +114,35 @@ describe('timeline-outline-calibration', () => {
     await timeline.renderTimeline({ strict: true, entries, outlineScrollRequest: { entryId: '2', cardId: 'pending', tick: 1 } })
     raf.flush(2)
     assert.deepEqual(calls.map(node => node.dataset.entryId), ['2'])
+  })
+
+  test('无几何盒的尾部插槽不干扰阅读线二分定位', () => {
+    const el = document.createElement('div')
+    const inner = document.createElement('div')
+    Object.defineProperties(el, { clientHeight: { value: 800 }, scrollHeight: { value: 2000 }, scrollTop: { value: 200 } })
+    el.getBoundingClientRect = () => makeRect({ top: 600 })
+    for (const [i, top] of [0, 150, 700, 900, 0].entries()) {
+      const node = document.createElement('div')
+      if (i < 4) node.dataset.entryId = String(i + 1)
+      node.getBoundingClientRect = () => makeRect({ top })
+      inner.append(node)
+    }
+    assert.equal(readingAnchor(el, inner)?.entryId, '3')
+  })
+
+  test('搜索定位中切换标签，保活恢复不会重新提交更早的大纲请求', async () => {
+    const calls = stubScrollIntoView()
+    const initial = outline()
+    const search = { ...initial, ...highlight(10, 1) }
+    const tree = (active: boolean, opts: Parameters<typeof buildTimeline>[0]) => e(KeepAliveBoundary, { active, children: buildTimeline(opts) })
+    await withMountedRoot(tree(true, initial), async ({ rerender }) => {
+      raf.flush(60)
+      await rerender(tree(true, search))
+      await rerender(tree(false, search))
+      await rerender(tree(true, search))
+      raf.flush(3)
+      assert.equal(calls.at(-1)?.dataset.entryId, '1')
+    })
   })
 
   test('换会话取消旧校准，新会话校准不被误杀', async () => {

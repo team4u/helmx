@@ -10,7 +10,7 @@ import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/brow
 import { cardMeasurement } from '../src/visual/client/document.ts'
 import { validateVisual } from '../src/visual/validate.ts'
 import { normalizeAcpToolCallSteps } from '../src/acp/tool-normalize.ts'
-import { buildToolViewProps } from '../../web/src/conversation/timeline-model.js'
+import { buildToolViewProps } from '../../web/src/conversation/timeline-plugins.js'
 
 const dom = createReactDomHarness({ react: React, act: async fn => { await React.act(fn) }, loadCreateRoot: async () => createRoot })
 afterEach(() => resetHappyDom())

@@ -1,22 +1,22 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { timelineModelLabels } from '../src/conversation/timeline-message-meta.js'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, ExternalTurnTrace, HostModelEntry, ModelTierCatalogEntry } from '@helmx/protocol'
 import {
-  buildAssistantModelBoundaries,
   projectTimeline,
   buildSettledTimelinePrefix,
   buildTimelineItems,
   type AssistantTurn,
   type HumanInputItem,
   type PluginCardItem,
-  type QualifiedRenderer,
   type TimelineItem,
 } from '../src/conversation/timeline-model.js'
-import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
+import type { QualifiedRenderer } from '../src/conversation/timeline-plugins.js'
+import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
 import { extractTurnTouchedFiles } from '../src/conversation/turn-touched-files.js'
 import {
   parseExternalTurnArchiveDoc,
@@ -113,8 +113,8 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       toolViews: [{ pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'answer', client: { module: 'index.tsx', export: 'Card' } } }],
       externalTraces: { settled: [{ turnId: 'with-card', toolSteps: [{ callId: 'one', toolName: 'offer', status: 'done', afterContentIndex: 1 }] }] },
     })[1] as AssistantTurn
-    const { visibleBlocks, copyText } = presentAssistantTurn(turn)
-    assert.deepEqual(visibleBlocks.map(block => block.kind === 'tool' ? block.tool.callId : block.kind === 'text' ? block.text : block.key), ['Final answer', 'one'])
+    const { answer, copyText } = presentAssistantTurn(turn)
+    assert.deepEqual(answer.map(block => block.kind === 'tool' ? block.tool.callId : block.kind === 'text' ? block.text : block.key), ['Final answer', 'one'])
     assert.equal(copyText, 'Final answer')
   })
 
@@ -135,7 +135,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     const step = turn.segments[3]
     assert.ok(step?.kind === 'tool')
     const { status, startedAt, presentationMeta } = step.tool
-    assert.deepEqual([presentAssistantTurn(turn).hasOpenProcess, status, startedAt, presentationMeta], [true, 'running', T0 + 19_000, { cwd: '/srv/repo' }])
+    assert.deepEqual([presentAssistantTurn(turn).busy, status, startedAt, presentationMeta], [true, 'running', T0 + 19_000, { cwd: '/srv/repo' }])
 
     // A trailing running tool ends thinking without ending the process.
     const trailing = buildTimelineItems([makeHuman(1, 'Check')], {
@@ -145,7 +145,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     })[1] as AssistantTurn
     const first = trailing.segments[0]
     assert.ok(first?.kind === 'thinking')
-    assert.deepEqual([presentAssistantTurn(trailing).hasOpenProcess, first.thinking.active], [true, false])
+    assert.deepEqual([presentAssistantTurn(trailing).busy, first.thinking.active], [true, false])
 
     // Settled + overlapping live dedupes callIds; mismatched taskId ignored
     const deduped = buildTimelineItems([makeHuman(1, 'Run'), makeAsst(2, [{ type: 'thinking', thinking: 'Plan #0' }, { type: 'text', text: 'Final #3' }], { responseId: 'live-turn-88', taskId: 88, timestamp: T0 + 20_500 })], {
@@ -342,7 +342,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     const settledAsst = makeAsst(104, content, { responseId: 'ext-steer-1', taskId: 77, timestamp: T0 + 1_000, durationMs: 7_000 })
     const settledItems = buildTimelineItems([u1, steer, settledAsst], { externalTraces: { settled: [settledTrace] } })
     assert.deepEqual(itemOrder(settledItems), itemOrder(liveItems))
-    assert.deepEqual([(settledItems[1] as AssistantTurn).durationMs, (settledItems[3] as AssistantTurn).toolDurationMs, buildAssistantModelBoundaries(settledItems).size], [undefined, 1_800, 0])
+    assert.deepEqual([(settledItems[1] as AssistantTurn).durationMs, (settledItems[3] as AssistantTurn).toolDurationMs, timelineModelLabels(settledItems).boundaries.size], [undefined, 1_800, 0])
     assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, settledAsst, makeHuman(105, 'Next'), makeAsst(106, [{ type: 'text', text: 'Next reply' }], { timestamp: T0 + 20_000 })], { externalTraces: { settled: [settledTrace] } }).slice(0, 4)), itemOrder(settledItems))
 
     // 2. afterContentIndex=0 cases: with pre-tools, with 0 tools (no phantom bubble), just-steered empty, pre+post tools split by timestamp

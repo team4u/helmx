@@ -1,38 +1,30 @@
 /**
- * timeline-model 视图纯函数单测：toolStatusIcon、buildToolViewProps、buildActiveEntryIndex、
+ * timeline-model 视图纯函数单测：toolLinePresentation、buildToolViewProps、buildActiveEntryIndex、
  * resolveAssistantAnchorEntry 与 buildSettledTimelinePrefix + projectTimeline 引用稳定性。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive } from '@helmx/protocol'
-import {
-  isAssistantTurnBusy,
-  buildActiveEntryIndex,
-  projectTimeline,
-  buildSettledTimelinePrefix,
-  buildTimelineItems,
-  buildToolViewProps,
-  findToolView,
-  resolveAssistantAnchorEntry,
-  toolStatusIcon,
-  type ToolTrace,
-} from '../src/conversation/timeline-model.js'
+import { buildActiveEntryIndex, resolveAssistantAnchorEntry } from '../src/conversation/timeline-entries.js'
+import { projectTimeline, buildSettledTimelinePrefix, buildTimelineItems, type ToolTrace } from '../src/conversation/timeline-model.js'
+import { buildToolViewProps, findToolView } from '../src/conversation/timeline-plugins.js'
 
-import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
+import { toolLinePresentation } from '../src/conversation/tool-line.js'
+import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
 import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
 
 const trace = (overrides?: Partial<ToolTrace>): ToolTrace => ({ key: 'tool:1', toolName: 'bash', status: 'done', isError: false, ...overrides })
 const aEntry = (id: number, text?: string) => entry(id, 'pi.assistant', text !== undefined ? { model: [{ role: 'assistant', content: [{ type: 'text', text }] }] } : undefined)
 
-test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => {
+test('toolLinePresentation 与 buildToolViewProps 映射及可选字段省略', () => {
   const iconCases: Array<[Partial<ToolTrace>, string]> = [
     [{ status: 'running' }, 'loader'],
     [{ status: 'done', isError: true }, 'x'],
     [{ status: 'done' }, 'check'],
     [{ status: 'unknown' }, 'circle'],
-    [{ status: 'error', isError: false }, 'circle'],
+    [{ status: 'error', isError: false }, 'x'],
   ]
-  for (const [ov, icon] of iconCases) assert.equal(toolStatusIcon(trace(ov)), icon)
+  for (const [ov, icon] of iconCases) assert.equal(toolLinePresentation(trace(ov), 'en').icon, icon)
 
   const minimal = buildToolViewProps(trace(), 7)
   assert.deepEqual(minimal, { callId: '', toolName: 'bash', status: 'done', isError: false, conversationId: 7 })
@@ -258,7 +250,7 @@ test('回执重复标记同一工具时不误配给另一工具，已结算的�
   assert.ok(turn?.kind === 'assistant')
   const view = presentAssistantTurn(turn)
   assert.deepEqual(collectToolTraces([turn]).map(t => [t.toolName, t.resultText]), [['read', 'one'], ['bash', undefined], ['read', 'two']])
-  assert.deepEqual([view.copyText, view.answerState, isAssistantTurnBusy(turn, { id: 1, status: 'idle' })], ['answer', 'complete', false])
+  assert.deepEqual([view.copyText, view.answerState, view.busy], ['answer', 'complete', false])
 })
 
 test('quiet entries retain boundaries, skip plugin renderers, SDK echoes, tool results and queued wakes, and leave published replies intact', () => {

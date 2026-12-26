@@ -1,5 +1,5 @@
 import { conversationsApi } from '../lib/api.js'
-import { editableInputTarget, type EditRequestTarget } from './timeline-model.js'
+import { editableInputTarget, type EditRequestTarget } from './timeline-input.js'
 
 export async function loadFullEditTarget(conversationId: number, preview: EditRequestTarget): Promise<EditRequestTarget> {
   if (preview.entryId === undefined) throw new Error('An input preview requires a history entry ID')

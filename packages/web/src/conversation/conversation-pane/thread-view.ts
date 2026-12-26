@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CONVERSATION_THREADS_SLOT, type ConversationSummary, type ConversationThreadAnchors } from '@helmx/protocol/browser'
 import { useHelmxSelector, usePluginCatalogReady, useStoreActions } from '../../lib/store-context.js'
 import { matchesUiScope } from '../../lib/types.js'
-import { turnTools, type TimelineItem } from '../timeline-model.js'
+import { turnTools } from '../timeline-tools.js'
+import type { TimelineItem } from '../timeline-model.js'
 
 const noAnchors: readonly ConversationThreadAnchors[] = []
 

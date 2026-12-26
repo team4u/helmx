@@ -43,7 +43,8 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import { composerInput, patchComposerContent, textRevision, uploadedAttachment, type ComposerContent, envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, mergeContextReferences, normalizeContextReference, removeContextReference } from './context-references.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
-import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
+import { filterRewoundEntries } from './timeline-entries.js'
+import { parseHelmxInputData } from './timeline-input.js'
 
 const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>): boolean =>
   a.length === b.length && a.every((v, i) => v === b[i])

@@ -1,8 +1,11 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
+import { useModelDisplay } from '@helmx/ui'
+import { timelineModelLabels } from './timeline-message-meta.js'
 import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimelineItems } from './fork-context-model.js'
-import { isQueuedTimelineItem, type AssistantTurn, type TimelineItem, type TurnFailureSegment } from './timeline-model.js'
-import { findLatestProcessTurnKey, presentAssistantTurn, type AssistantTurnPresentation } from './tool-execution-model.js'
+import { isQueuedTimelineItem } from './timeline-input.js'
+import type { AssistantTurn, TimelineItem, TurnFailureSegment } from './timeline-model.js'
+import { findLatestProcessTurnKey, presentAssistantTurn, type AssistantTurnPresentation } from './turn-presentation.js'
 
 export type TimelineView = ReturnType<typeof useTimelineView>
 
@@ -46,6 +49,8 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
   const blocked = status === 'blocked' || (!tailTrimmed && (conversation?.pendingAskCount ?? 0) > 0)
   const failureId = status === 'error' ? conversation?.failureTaskId : undefined
 
+  const display = useModelDisplay()
+  const modelLabels = useMemo(() => timelineModelLabels(items, display), [items, display])
   const initialLiveTurn = useInitialLiveTurn(items, id)
   // Normalized history retains object identity across live frames. Do not keep trimmed turns alive.
   const [history] = useState(() => new WeakMap<AssistantTurn, AssistantTurnPresentation>())
@@ -59,23 +64,24 @@ export function useTimelineView(items: readonly TimelineItem[], conversation: Co
     const current = new Map<AssistantTurn, AssistantTurnPresentation>()
     const presentationFor = (turn: AssistantTurn) => {
       const waiting = blocked && (turn.live || turn === trailing)
+      const working = status === 'working' && turn === trailing
       const activeFailureKey = turn === failureTurn ? activeFailure?.key : undefined
-      const cache = waiting || activeFailureKey ? current : history
+      const cache = waiting || working || activeFailureKey ? current : history
       let projection = cache.get(turn)
       if (!projection) {
-        projection = presentAssistantTurn(turn, { blocked: waiting, activeFailureKey })
+        projection = presentAssistantTurn(turn, { blocked: waiting, working, activeFailureKey })
         cache.set(turn, projection)
       }
       return projection
     }
     return {
-      presentationFor, activeFailure, failureTurn, trailing,
+      presentationFor, activeFailure, failureTurn,
       latestProcessTurnKey: findLatestProcessTurnKey(visibleItems, presentationFor),
       lastAssistantKey: tailTrimmed ? undefined : items.findLast(item => item.kind === 'assistant')?.key,
       lastHumanKey: items.findLast(item => item.kind === 'human' && item.origin === 'human')?.key,
       hasLiveTurn: items.some(item => item.kind === 'assistant' && item.live),
       queuedCount: items.reduce((count, item) => isQueuedTimelineItem(item) ? count + 1 : count, 0),
     }
-  }, [items, visibleItems, history, blocked, failureId, tailTrimmed])
-  return { ...view, items, initialLiveTurn, visibleItems, forkPartition, canCollapseFork, isForkFolded, setForkCollapsed, tailTrimmed }
+  }, [items, visibleItems, history, status, blocked, failureId, tailTrimmed])
+  return { ...view, items, modelLabels, initialLiveTurn, visibleItems, forkPartition, canCollapseFork, isForkFolded, setForkCollapsed, tailTrimmed }
 }

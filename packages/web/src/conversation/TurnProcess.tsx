@@ -3,9 +3,9 @@ import { Button, IconButton, TimelineRow, TimelineRowAction, type OpenTimelineDe
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs } from '../lib/format.js'
-import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
-import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
-import { commandProgress, recentConversationActivity, stepActivity, thinkingLinePresentation, type ActivityRow } from './conversation-activity-model.js'
+import { appliedDiffTotals } from './turn-touched-files.js'
+import { isProcessStep, summarizeProcess, type ProcessSummary, type TurnBlock, type AssistantTurnPresentation } from './turn-presentation.js'
+import { commandProgress, recentProcessRows, stepActivity, thinkingLinePresentation, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceRow } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
@@ -19,7 +19,7 @@ const PREVIEW_LINES = 4
 interface TurnProcessProps {
   presentation: AssistantTurnPresentation
   conversationId: number
-  elapsed?: string
+  elapsed?: ReactNode
   showShortcutHint?: boolean
   onInspect?: () => void
   renderBlock: (block: TurnBlock, open: OpenTimelineDetail) => ReactNode
@@ -37,7 +37,7 @@ function renderDiffStatsBadge(added: number | undefined, removed: number | undef
 }
 
 function buildStepTimingTooltip(
-  s: Pick<StepGroupSummary, 'modelDurationMs' | 'toolDurationMs' | 'toolWallDurationMs'>,
+  s: Pick<ProcessSummary, 'modelDurationMs' | 'toolDurationMs' | 'toolWallDurationMs'>,
   shortcutHint: string | undefined,
   t: WebMessageTranslator,
 ): string | undefined {
@@ -54,30 +54,29 @@ function buildStepTimingTooltip(
 }
 
 export function TurnProcess({ presentation, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
-  const { processBlocks: records, steps, processState: state } = presentation
+  const { process: records, processState: state } = presentation
   const { t } = useWebLocale()
   const bodyId = useId()
   const [open, setOpen] = useState(false)
   const [full, setFull] = useState(false)
   const live = state === 'running' || state === 'blocked'
-  const scroll = useStepGroupScroll({ enabled: open && !full, live, steps, onInspect: () => onInspect?.() })
-  const summary = useMemo(() => summarizeStepGroup(steps), [steps])
-  const stats = useMemo(() => !open && !live ? appliedDiffTotals(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
+  const scroll = useStepGroupScroll({ enabled: open && !full, live, records, onInspect: () => onInspect?.() })
+  const summary = useMemo(() => summarizeProcess(records), [records])
+  const stats = useMemo(() => !open && !live ? appliedDiffTotals(records.flatMap(step => step.kind === 'tool' && isProcessStep(step) ? [step.tool] : [])) : undefined, [open, live, records])
   const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
   // Reserve the high-water mark through settlement. Output never displaces a record in this window.
   const [reserved, reserve] = useState(0)
   const show = live || reserved > 0
-  const activity = useMemo(() => show ? recentConversationActivity(records, PREVIEW_LINES) : undefined, [records, show])
-  const rows = activity?.rows
+  const rows = useMemo(() => show ? recentProcessRows(records, PREVIEW_LINES) : undefined, [records, show])
   if (live && rows && reserved < rows.length) reserve(rows.length)
   // Without tool time anchors, the cumulative duration may double-count parallel work.
   const historyDuration = summary.toolWallDurationMs === undefined ? undefined
     : formatDurationMs((summary.modelDurationMs ?? 0) + summary.toolWallDurationMs)
-  const count = activity?.count ?? 0
+  const count = show ? summary.toolCount : 0
   const title = t(PROCESS_TITLES[state])
   const inspect = (key: string, trigger: HTMLButtonElement) => onOpenDetail(key, trigger, open ? scroll.inspect : onInspect)
   const renderRow = (row: ActivityRow) => {
-    if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect}
+    if (row.kind === 'tool') return <TraceRow tool={row.tool} placement={row.placement} conversationId={conversationId} onOpenDetail={inspect}
       activity={open ? 'expanded' : 'compact'} />
     if (row.kind === 'thinking') {
       const line = thinkingLinePresentation(row, t)
@@ -114,7 +113,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
         onScroll={scroll.onScroll} onWheel={scroll.onWheel} onTouchStart={scroll.onTouchStart} onTouchMove={scroll.onTouchMove}>
         <div className="trace-group-steps" ref={scroll.contentRef}>
           {records.map(block => {
-            if (block.kind !== 'thinking' && (block.kind !== 'tool' || block.placement !== 'step')) return renderBlock(block, inspect)
+            if (!isProcessStep(block)) return renderBlock(block, inspect)
             return open && <Fragment key={block.key}>
               {item(stepActivity(block))}
               {block.kind === 'tool' && commandProgress(block.tool, 2).map(line => item(line))}

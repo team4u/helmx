@@ -1,6 +1,8 @@
 /** Timeline render-containment & viewport reading-anchor pure-function layer (zero React/DOM deps). */
-import { presentAssistantTurn } from './tool-execution-model.js'
-import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
+import { presentAssistantTurn } from './turn-presentation.js'
+import { timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
+import { isQueuedTimelineItem } from './timeline-input.js'
+import type { TimelineItem } from './timeline-model.js'
 
 export type ContainmentBucket = 'xs' | 'sm' | 'md' | 'lg'
 export const containmentClassName = (bucket: ContainmentBucket): string => `tl-cv-${bucket}`
@@ -45,18 +47,14 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
     return bucketByHeight(lines * LINE_HEIGHT_PX + attachmentHeight + HUMAN_CHROME_PX)
   }
   // Offscreen history reserves one disclosure for the entire process, regardless of its length.
-  const { visibleBlocks, processBlocks } = (options?.presentationFor ?? presentAssistantTurn)(item)
-  let chars = 0, rows = processBlocks.length ? 1 : 0
-  for (const seg of visibleBlocks) {
+  const { answer, process } = (options?.presentationFor ?? presentAssistantTurn)(item)
+  let chars = 0, rows = process.length ? 1 : 0
+  for (const seg of answer) {
     if (seg.kind === 'text') chars += seg.text.length
     else rows += 1
   }
   return bucketByHeight((chars === 0 ? 0 : Math.ceil(chars / cpl)) * LINE_HEIGHT_PX + rows * TOOL_ROW_PX + TURN_CHROME_PX)
 }
-
-// Steered fragments share the same persisted entries. The preceding input gives each its own stable key.
-export const timelineAnchorId = (item: TimelineItem): string =>
-  item.kind === 'assistant' && item.turnKey ? item.key : String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
 
 export interface ContainmentExclusions extends ContainmentEstimateOptions {
   releasedEntryIds: ReadonlySet<string>
@@ -70,10 +68,7 @@ export function matchesElementEntryId(el: HTMLElement, targetId: string): boolea
 }
 
 function isTimelineItemReleased(item: TimelineItem, released: ReadonlySet<string>): boolean {
-  if (released.has(timelineAnchorId(item))) return true
-  if (item.kind === 'assistant') return item.entryIds.some((id) => released.has(String(id)))
-  if (item.kind === 'plugin-card' && item.entries !== undefined) return item.entries.some((e) => released.has(String(e.id)))
-  return false
+  return released.size > 0 && (released.has(timelineAnchorId(item)) || timelineEntryIds(item).some(id => released.has(String(id))))
 }
 
 export function resolveContainmentClass(item: TimelineItem, exclusions: ContainmentExclusions, enabled: boolean): string {

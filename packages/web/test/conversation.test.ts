@@ -11,20 +11,14 @@ import { collectSubtreeIds } from '../src/conversation/ancestry-model.js'
 import { archiveBatchNotice, patchConversationArchived, patchConversationsArchivedDetailed } from '../src/shell/archive-ops.js'
 import { bulkDeleteConversations, bulkDeleteNotice } from '../src/shell/bulk-delete-ops.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import {
-  buildTimelineItems,
-  collectToolCallsByName,
-  detectArtifactRef,
-  filterRewoundEntries,
-  findToolView,
-  lastEditableHumanInput,
-  lastHumanTextOf,
-  matchTimelineRenderer,
-  parseHelmxInputData,
-} from '../src/conversation/timeline-model.js'
-import { nativeToolSummary } from '../src/conversation/conversation-activity-model.js'
+import { buildTimelineItems } from '../src/conversation/timeline-model.js'
+import { collectToolCallsByName, findToolView, matchTimelineRenderer } from '../src/conversation/timeline-plugins.js'
+import { detectArtifactRef } from '../src/conversation/timeline-tools.js'
+import { filterRewoundEntries } from '../src/conversation/timeline-entries.js'
+import { lastEditableHumanInput, lastHumanTextOf, parseHelmxInputData } from '../src/conversation/timeline-input.js'
+import { nativeToolSummary } from '../src/conversation/tool-line.js'
 import { toolPlacement } from '../src/conversation/tool-placement.js'
-import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
+import { isProcessStep, presentAssistantTurn } from '../src/conversation/turn-presentation.js'
 import { formatBytes, formatDurationMs } from '../src/lib/format.js'
 import { jsonOk, stubFetch, stubFetchJson, withFetchStub } from './helpers/fetch-stub.js'
 import { assistantEntry, collectToolTraces, entry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
@@ -99,7 +93,7 @@ test('按调用顺序归类步骤、toolPlacement、findToolView / matchTimeline
     toolRes(2, 'c1', 'read', { text: 'ok' }), toolRes(3, 'c2', 'bash', { text: 'ok' }), toolRes(4, 'c3', 'bash', { isError: true, text: '失败' }),
   ]).find((i) => i.kind === 'assistant')!
   assert.ok(errTurn.kind === 'assistant')
-  const { steps } = presentAssistantTurn(errTurn)
+  const steps = presentAssistantTurn(errTurn).process.filter(isProcessStep)
   assert.deepEqual(steps.map(s => s.kind), ['thinking', 'tool', 'tool', 'tool'])
   assert.ok(steps[3]!.kind === 'tool' && steps[3]!.tool.callId === 'c3' && steps[3]!.tool.isError)
   assert.deepEqual(errTurn.segments.map(s => s.kind), ['thinking', 'tool', 'tool', 'tool', 'text'])
@@ -124,14 +118,14 @@ test('按调用顺序归类步骤、toolPlacement、findToolView / matchTimeline
   const traces = collectToolTraces(foldItems)
   assert.deepEqual([traces.length, traces[0]!.toolView?.pluginId, traces[1]!.toolView?.pluginId, traces[4]!.toolView?.pluginId],
     [6, 'builtin:superagent', 'builtin:workflow', 'builtin:steps'])
-  assert.deepEqual(traces.map(toolPlacement), ['record', 'step', 'step', 'step', 'step', 'decision'])
+  assert.deepEqual(traces.map(toolPlacement), ['record', 'step', 'step', 'step', 'log', 'decision'])
   const plainTraces = collectToolTraces(buildTimelineItems([assistantEntry(1, [toolCall('cx', 'subagent', { prompt: 'p' })])], {}))
   assert.deepEqual([plainTraces[0]!.toolView, toolPlacement(plainTraces[0]!)], [undefined, 'step'])
   const foldTurn = foldItems.find((i) => i.kind === 'assistant')!
   assert.ok(foldTurn.kind === 'assistant')
   const projection = presentAssistantTurn(foldTurn)
-  assert.deepEqual(projection.visibleBlocks.map(s => s.kind === 'tool' && s.tool.callId), ['c1', 'c5'])
-  assert.deepEqual(projection.steps.map(s => s.kind === 'tool' && s.tool.callId), ['c2', 'c3', 'c4', 'c4b'])
+  assert.deepEqual(projection.answer.map(s => s.kind === 'tool' && s.tool.callId), ['c1', 'c5'])
+  assert.deepEqual(projection.process.filter(isProcessStep).map(s => s.kind === 'tool' && s.tool.callId), ['c2', 'c3', 'c4', 'c4b'])
 
   // findToolView / matchTimelineRenderer / plugin-card / reset & compaction dividers
   const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'], placement: 'record' as const } }]
@@ -232,7 +226,7 @@ test('执行过程与思考活动不变量：活跃边、tool.view 分段、live
   const swarmTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '规划分派三个 worker' }, toolCall('c1', 'swarm_dispatch_worker', { name: 'impl', prompt: 'p' })])], { toolViews, working: true })[0]!
   assert.ok(swarmTurn.kind === 'assistant')
   assert.deepEqual(swarmTurn.segments.map(s => s.kind), ['thinking', 'tool'])
-  const [thoughtStep, dispatch] = presentAssistantTurn(swarmTurn).steps
+  const [thoughtStep, dispatch] = presentAssistantTurn(swarmTurn).process.filter(isProcessStep)
   assert.ok(thoughtStep?.kind === 'thinking' && !thoughtStep.thinking.active)
   assert.ok(dispatch?.kind === 'tool' && dispatch.tool.status === 'running' && dispatch.tool.toolView?.pluginId === 'builtin:swarm')
 
@@ -245,7 +239,7 @@ test('执行过程与思考活动不变量：活跃边、tool.view 分段、live
     toolRes(2, 'c1', 'swarm_dispatch_worker', { text: '{"ok":true}' }),
   ], { toolViews, live: { conversationId: 1, text: '', thinking: '汇总 worker 结果…', tools: [], updatedAt: 3 } })[0]!
   assert.ok(nextTurn.kind === 'assistant')
-  assert.deepEqual(presentAssistantTurn(nextTurn).steps.map(step => step.kind === 'thinking' ? step.thinking.active : step.tool.status), [false, 'done', true])
+  assert.deepEqual(presentAssistantTurn(nextTurn).process.filter(isProcessStep).map(step => step.kind === 'thinking' ? step.thinking.active : step.tool.status), [false, 'done', true])
 
   // live generation 思考活动不变量
   type GenBlock = { type: 'thinking'; thinking: string } | { type: 'text'; text: string } | { type: 'toolCall'; name: string; arguments?: unknown }
@@ -263,7 +257,7 @@ test('执行过程与思考活动不变量：活跃边、tool.view 分段、live
     [[], { working: false, live: genLive([thought('残留快照')]) }, [false], ['thinking']],
   ] as const) {
     const turn = firstTurn(buildTimelineItems(entries, options))
-    const { steps } = presentAssistantTurn(turn)
+    const steps = presentAssistantTurn(turn).process.filter(isProcessStep)
     assert.deepEqual(steps.map(step => step.kind === 'thinking' ? step.thinking.active : null), flags)
     assert.deepEqual(turn.segments.map(segment => segment.kind), kinds)
     if (kinds.at(-1) === 'text') assert.ok(turn.segments.some(s => s.kind === 'text' && s.text === '正在输出'))

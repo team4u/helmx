@@ -2,6 +2,7 @@
  * 助手实际生成模型边界、标签、流式切换与 SSR 渲染回归测试。
  */
 import assert from 'node:assert/strict'
+import { timelineModelLabels } from '../src/conversation/timeline-message-meta.js'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
@@ -9,10 +10,15 @@ import type { ConversationEntry, ConversationLive, ConversationSummary, External
 import { normalizeModelCatalogInfo } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  assistantModelBoundaryLabel, assistantModelFullLabel, assistantModelShortLabel,
-  buildAssistantModelBoundaries, buildSettledTimelinePrefix, buildTimelineItems, parseAssistantModelIdentity, projectTimeline,
-  parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelIdentity, type AssistantTurn,
-} from '../src/conversation/timeline-model.js'
+  assistantModelBoundaryLabel,
+  assistantModelFullLabel,
+  assistantModelShortLabel,
+  parseAssistantModelIdentity,
+  parseLiveModelIdentity,
+  sameAssistantModelIdentity,
+  type AssistantModelIdentity,
+} from '../src/conversation/timeline-model-identity.js'
+import { buildSettledTimelinePrefix, buildTimelineItems, projectTimeline, type AssistantTurn } from '../src/conversation/timeline-model.js'
 import { assistantEntry as legEntry, collectToolTraces, toolRes } from './helpers/timeline-entries.js'
 import { makeConversation, makeUserEntry } from './helpers/fixtures.js'
 
@@ -26,7 +32,7 @@ const hEntry = (id: number, text: string) => makeUserEntry(text, { id })
 const trEntry = (id: number, callId: string, text: string) => toolRes(id, callId, 'bash', { text })
 const txt = (text: string) => [{ type: 'text', text }]
 const assistantTurns = (items: ReturnType<typeof buildTimelineItems>): AssistantTurn[] => items.filter((i): i is AssistantTurn => i.kind === 'assistant')
-const boundaryKeys = (items: ReturnType<typeof buildTimelineItems>) => [...buildAssistantModelBoundaries(items).keys()]
+const boundaryKeys = (items: ReturnType<typeof buildTimelineItems>) => [...timelineModelLabels(items).boundaries.keys()]
 const makeSummary = (id: number, status: 'idle' | 'working') => makeConversation(id, { title: '测试会话', profileId: 'default', cwd: '/root/test', model: 'other/current-config', thinkingLevel: '', status })
 
 const renderTimeline = (entries: ConversationEntry[], conv: ConversationSummary, live?: ConversationLive, timelineItems?: ReturnType<typeof buildTimelineItems>) =>
@@ -119,7 +125,7 @@ test('回合拆分、未知污染、A→B→C、工具配对、跨 human / reset
   assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q1'), legEntry(2, txt('一')), hEntry(3, 'q2'), legEntry(4, txt('二'))])), [])
 
   const ab = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('A')), mEntry(2, 'faux', 'glm-4.7', txt('B'))])
-  assert.deepEqual(buildAssistantModelBoundaries(ab).get(assistantTurns(ab)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
+  assert.deepEqual(timelineModelLabels(ab).boundaries.get(assistantTurns(ab)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
 
   const abc = buildTimelineItems([mEntry(1, 'faux', 'm-a', txt('A')), mEntry(2, 'faux', 'm-b', txt('B')), mEntry(3, 'openai', 'm-c', txt('C'))])
   const abcT = assistantTurns(abc)
@@ -135,7 +141,7 @@ test('回合拆分、未知污染、A→B→C、工具配对、跨 human / reset
     [[1, 2], 'done', '/root/code/helm', [3], 0, [tTurns[1]!.key]])
 
   const crossDiff = buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'))])
-  assert.deepEqual(buildAssistantModelBoundaries(crossDiff).get(assistantTurns(crossDiff)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
+  assert.deepEqual(timelineModelLabels(crossDiff).boundaries.get(assistantTurns(crossDiff)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
   assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.7', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'))])), [])
   assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q'), mEntry(2, 'faux', 'glm-4.6', txt('旧')), { id: 3, kind: 'pi.reset', data: { handoff: 'h' } }, hEntry(4, '新'), mEntry(5, 'faux', 'glm-4.7', txt('新'))])), [])
   const rewound = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('保留')), mEntry(2, 'faux', 'glm-4.7', txt('覆盖')), { id: 3, kind: 'helmx.rewind', data: { fromEntryId: 2, throughEntryId: 2 } }])
@@ -155,7 +161,7 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
   const liveWithM: ConversationLive = { conversationId: 1, text: '', tools: [], updatedAt: 10, generation: { taskId: 42, attempt: 1, model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' } } }
   const extTrace: ExternalTurnTrace = { turnId: 'ext-live-42', taskId: 42, toolSteps: [{ callId: 'ext-bash-1', toolName: 'bash', input: { command: 'ls' }, status: 'running', afterContentIndex: 0 }] }
   const extItems = buildTimelineItems(extEntries, { working: true, live: liveWithM, externalTraces: { live: extTrace } })
-  assert.deepEqual(buildAssistantModelBoundaries(extItems).get(assistantTurns(extItems)[1]!.key), { model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' }, label: 'acp/agy/gemini-4-neon' })
+  assert.deepEqual(timelineModelLabels(extItems).boundaries.get(assistantTurns(extItems)[1]!.key), { model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' }, label: 'acp/agy/gemini-4-neon' })
   const extHtml = renderTimeline(extEntries, makeSummary(1, 'working'), liveWithM, extItems)
   for (const re of [/class="model-boundary"/, /aria-label="Effective model switched to acp\/agy\/gemini-4-neon · thinking high"/, /title="Effective model switched: acp\/agy\/gemini-4-neon · thinking high"/, /class="model-boundary-label">.*<span class="mono">acp\/agy\/gemini-4-neon<\/span>/, /title="Effective model: google\/gemini-4-neon"/]) assert.match(extHtml, re)
   assert.ok(!extHtml.includes('title="Effective model: acp/agy/gemini-4-neon') && !extHtml.includes('other/current-config'))
@@ -166,7 +172,7 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
   const liveItems = buildTimelineItems(toolEntries, { working: true, live: liveB }), liveT = assistantTurns(liveItems)
   const settledItems = buildTimelineItems([...toolEntries, mEntry(4, 'acp', 'agy/gemini-4-neon', txt('B 流式'), { thinkingLevel: 'off' })]), settledT = assistantTurns(settledItems)
   assert.deepEqual([liveT[0]!.key, liveT[1]!.key], [settledT[0]!.key, settledT[1]!.key])
-  assert.deepEqual(buildAssistantModelBoundaries(settledItems), buildAssistantModelBoundaries(liveItems))
+  assert.deepEqual(timelineModelLabels(settledItems).boundaries, timelineModelLabels(liveItems).boundaries)
   const liveBHtml = renderTimeline(toolEntries, makeSummary(1, 'working'), liveB)
   assert.ok(/title="Effective model: faux\/glm-4\.6"/.test(liveBHtml) && /aria-label="Effective model switched to acp\/agy\/gemini-4-neon"/.test(liveBHtml) && !liveBHtml.includes('thinking off') && !liveBHtml.includes('title="Effective model: acp/agy/gemini-4-neon"'))
 

@@ -6,8 +6,9 @@ import { renderToString } from 'react-dom/server'
 import type { ConversationLive } from '@helmx/protocol'
 import {
   containmentClassName, estimateContainmentBucket, resolveCharsPerLine, resolveContainmentClass,
-  supportsTimelineContainment, timelineAnchorId,
+  supportsTimelineContainment,
 } from '../src/conversation/timeline-containment-model.js'
+import { timelineAnchorId } from '../src/conversation/timeline-entries.js'
 import type { OutlineAnchor } from '../src/conversation/outline-model.js'
 import { LazyMount } from '../src/ui/LazyMount.js'
 import { buildTimelineItems, type AssistantTurn, type DividerItem, type HumanInputItem, type PluginCardItem, type ToolTrace } from '../src/conversation/timeline-model.js'

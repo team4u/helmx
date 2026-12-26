@@ -108,6 +108,25 @@ describe('conversation-entry-window', () => {
     })
   })
 
+  test('滚轮打断窗口外搜索后，迟到的定位页不能覆盖当前历史', async () => {
+    const entries = turns(51, 4)
+    const highlightedEntry = { conversationId: 1, entryId: 15 }
+    const store = makeTestStore({ highlightedEntry, conversations: [conv()], conversationDetails: { 1: { ...conv(), entries } } })
+    const lookup = deferred<Response>()
+    let calls = 0
+    await withFetchStub(() => { calls++; return lookup.promise }, async () => {
+      mounted = await mountDomRoot(<HostStoreProviders value={store}>
+        <ConversationTimeline conversation={conv()} detailEntries={entries} onRequestEdit={() => {}} />
+      </HostStoreProviders>)
+      act(() => store.navActions.stepHighlightedEntry())
+      assert.equal(calls, 1)
+      act(() => { mounted!.host.querySelector('.timeline-scroll')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -60 })) })
+      await act(async () => { lookup.resolve(jsonOk({ ...conv(), entries: turns(13, 3), newerCursor: 'fwd' })); await flushMacrotask(0) })
+      assert.deepEqual(detailOf(store).entries.map(e => e.id), entries.map(e => e.id))
+      assert.ok(!store.getNavSlice().highlightedEntry)
+    })
+  })
+
   test('a late latest refresh leaves an anchored window in place and newer paging reaches the live end', async () => {
     const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries: turns(51, 4) } } })
     const latest = deferred<Response>()
