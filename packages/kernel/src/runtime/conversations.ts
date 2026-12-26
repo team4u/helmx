@@ -14,8 +14,7 @@ import {
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
 import {
-  createConversationMirror, inputFromMeta, mergeInputMeta,
-  type ConversationMirror, type HelmxInputMeta, type InboxItemShape, type LiveStateShape,
+  ConversationMirror, inputFromMeta, type InboxItemShape, type LiveStateShape,
 } from './conversation-mirror.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import {
@@ -76,44 +75,6 @@ export function isContinuedRun(prev: RunIdentityShape, next: RunIdentityShape | 
   return prev.inputs.length > 0 && prev.inputs.every((id) => next.inputs.includes(id))
 }
 
-function collectInboxIds(mirror: ConversationMirror): { submissionIds: Set<number>; requestIds: Set<string> } {
-  const submissionIds = new Set<number>()
-  const requestIds = new Set<string>()
-  for (const item of mirror.inbox ?? []) {
-    if (item.mode === 'write') continue
-    submissionIds.add(item.id)
-    const data = item.entry?.data as HelmxInputMeta | undefined
-    const reqId = item.entry?.kind === 'helmx.input' && typeof data?.id === 'string' ? data.id : mirror.submissionIndex.get(item.id)
-    if (reqId !== undefined) requestIds.add(reqId)
-  }
-  return { submissionIds, requestIds }
-}
-
-function upsertTracked(mirror: ConversationMirror, input: ConversationInput): void {
-  const existing = mirror.trackedInputs.get(input.id)
-  mirror.trackedInputs.set(input.id, existing === undefined ? input : mergeInputMeta(existing, input))
-}
-
-function collectMirrorInputs(mirror: ConversationMirror, abortInbox?: Set<string>): ConversationInput[] {
-  // Hooks see already consumed inputs first. Abort follows SDK run order and leaves queued drafts alone.
-  const ids = new Set(abortInbox ? undefined : mirror.consumedInputs)
-  for (const subId of mirror.live?.run?.inputs ?? []) {
-    const reqId = mirror.submissionIndex.get(subId)
-    if (reqId !== undefined) ids.add(reqId)
-  }
-  if (abortInbox) for (const id of mirror.consumedInputs ?? []) ids.add(id)
-  const bound = new Set(mirror.submissionIndex.values())
-  for (const id of mirror.trackedInputs.keys()) {
-    if (!bound.has(id) && !abortInbox?.has(id)) ids.add(id)
-  }
-  const out: ConversationInput[] = []
-  for (const id of ids) {
-    const input = mirror.trackedInputs.get(id)
-    if (input) out.push(input)
-  }
-  return out
-}
-
 export class ConversationTracker {
   private readonly o: TrackerCoreOptions
   private readonly redactError: (text: string) => string
@@ -162,7 +123,7 @@ export class ConversationTracker {
 
   private mirrorOf(id: number): ConversationMirror {
     let m = this.mirrors.get(id)
-    if (!m) { m = createConversationMirror(); this.mirrors.set(id, m) }
+    if (!m) { m = new ConversationMirror(); this.mirrors.set(id, m) }
     return m
   }
 
@@ -289,8 +250,7 @@ export class ConversationTracker {
     let initialLastEntryId = latestVisibleEntryIdOf(view.entries)
     this.advanceLastEntryId(id, mirror, initialLastEntryId, this.o.store.getConv(id)?.lastEntryId ?? 0)
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
-    mirror.inbox = inboxItems
-    this.adoptInputsFromInbox(id, inboxItems)
+    mirror.adoptInbox(inboxItems)
     this.syncAndNotifyActivity(mirror)
     if (live?.run !== undefined || compactingOf(live?.compactions) === true) this.usage.schedule(id)
     if (initialLastEntryId === 0 && view.before !== undefined) {
@@ -313,12 +273,12 @@ export class ConversationTracker {
       if (conversation) {
         const continued = await loadTurnInputsSince(conversation, first)
         if (this.mirrors.get(id)?.observeGeneration !== generation) return
-        this.adoptContinuedInputs(id, continued)
+        mirror.adoptContinued(continued)
       }
     }
-    this.adoptInputsFromEntries(id, loaded.entries)
+    for (const meta of extractHelmxInputMetas(loaded.entries)) mirror.track(inputFromMeta(meta))
     for (const { submissionId, requestId } of loaded.pairs) mirror.submissionIndex.set(submissionId, requestId)
-    this.adoptInputsFromInbox(id, inboxItems)
+    mirror.adoptInbox(inboxItems)
     for (const submissionId of live.run.inputs) this.markConsumed(id, submissionId)
     const currentMeta = this.o.store.getConv(id)
     if (currentMeta !== undefined && currentMeta.runStartedAt === undefined) {
@@ -381,14 +341,14 @@ export class ConversationTracker {
       const liveFirst = prev?.run === undefined && live?.run?.first !== undefined && Number.isFinite(Number(live.run.first))
         ? Number(live.run.first)
         : undefined
-      this.adoptInputsFromEntries(id, appended, liveFirst !== undefined ? Math.max(mirror.runFirstEntry ?? 0, liveFirst) : mirror.runFirstEntry)
+      const min = liveFirst !== undefined ? Math.max(mirror.runFirstEntry ?? 0, liveFirst) : mirror.runFirstEntry
+      for (const meta of extractHelmxInputMetas(appended, min)) mirror.track(inputFromMeta(meta))
     }
     const previousInbox = mirror.inbox
     const prevSteers = new Set<number>((previousInbox ?? []).filter((i) => i.mode === 'steer').map((i) => i.id))
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     const hasNewSteer = inboxItems.some((item) => item.mode === 'steer' && !prevSteers.has(item.id))
-    mirror.inbox = inboxItems
-    this.adoptInputsFromInbox(id, inboxItems)
+    mirror.adoptInbox(inboxItems)
     this.emitNewEntries(id, appended)
 
     const compaction = detectCompactionTransitions(appended, prev, live, mirror.lastSeenEntryId)
@@ -446,7 +406,7 @@ export class ConversationTracker {
     if (mirror && watermark > mirror.lastEmittedEntry) mirror.lastEmittedEntry = watermark
   }
 
-  registerInput(conversationId: number, input: ConversationInput): void { upsertTracked(this.mirrorOf(conversationId), input) }
+  registerInput(conversationId: number, input: ConversationInput): void { this.mirrorOf(conversationId).track(input) }
   bindSubmission(conversationId: number, requestId: string, submissionId: number): void { this.mirrorOf(conversationId).submissionIndex.set(submissionId, requestId) }
   dropInput(conversationId: number, requestId: string): void { this.mirrors.get(conversationId)?.trackedInputs.delete(requestId) }
 
@@ -460,7 +420,7 @@ export class ConversationTracker {
 
   currentRunInputs(conversationId: number): ConversationInput[] {
     const mirror = this.mirrors.get(conversationId)
-    return mirror?.live?.run ? collectMirrorInputs(mirror) : []
+    return mirror?.live?.run ? mirror.currentInputs() : []
   }
 
   stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
@@ -474,86 +434,14 @@ export class ConversationTracker {
 
   clearQueuedTracking(conversationId: number): void {
     const mirror = this.mirrors.get(conversationId)
-    if (!mirror || mirror.live?.run !== undefined) return
-    const kept = collectInboxIds(mirror)
-    for (const subId of mirror.submissionIndex.keys()) {
-      if (!kept.submissionIds.has(subId)) mirror.submissionIndex.delete(subId)
-    }
-    for (const reqId of mirror.trackedInputs.keys()) {
-      if (!kept.requestIds.has(reqId)) mirror.trackedInputs.delete(reqId)
-    }
-  }
-
-  private adoptContinuedInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
-    if (inputs.length === 0) return
-    const mirror = this.mirrorOf(conversationId)
-    const consumedSet = (mirror.consumedInputs ??= new Set<string>())
-    for (const input of inputs) { upsertTracked(mirror, input); consumedSet.add(input.id) }
-  }
-
-  private adoptInputsFromInbox(id: number, items: ReadonlyArray<InboxItemShape>): void {
-    for (const item of items) {
-      if (item.mode === 'write') continue
-      const data = item.entry?.data as HelmxInputMeta | undefined
-      if (item.entry?.kind !== 'helmx.input' || !data || typeof data.id !== 'string' || typeof data.text !== 'string') continue
-      const mirror = this.mirrorOf(id)
-      mirror.submissionIndex.set(item.id, data.id)
-      upsertTracked(mirror, inputFromMeta(data))
-    }
-  }
-
-  private adoptInputsFromEntries(id: number, entries: ReadonlyArray<EntryRecord>, minEntryId?: number): void {
-    const metas = extractHelmxInputMetas(entries, minEntryId)
-    if (metas.length === 0) return
-    const mirror = this.mirrorOf(id)
-    for (const meta of metas) upsertTracked(mirror, inputFromMeta(meta))
+    if (mirror && !mirror.live?.run) mirror.retainInbox()
   }
 
   private markConsumed(conversationId: number, submissionId: number): void {
     const mirror = this.mirrors.get(conversationId)
-    const reqId = mirror?.submissionIndex.get(submissionId)
-    const input = reqId !== undefined ? mirror?.trackedInputs.get(reqId) : undefined
-    if (!mirror || !input) return
-    const consumedSet = (mirror.consumedInputs ??= new Set<string>())
-    if (consumedSet.has(input.id)) return
-    consumedSet.add(input.id)
-    this.o.events.onInputCommitted(conversationId, input)
-  }
-
-  private takeConsumed(conversationId: number): ConversationInput[] {
-    const mirror = this.mirrors.get(conversationId)
-    const consumedSet = mirror?.consumedInputs
-    const out: ConversationInput[] = []
-    if (mirror && consumedSet) {
-      for (const reqId of consumedSet) {
-        const input = mirror.trackedInputs.get(reqId)
-        if (input !== undefined) out.push(input)
-      }
-      for (const [subId, reqId] of mirror.submissionIndex) if (consumedSet.has(reqId)) mirror.submissionIndex.delete(subId)
-      for (const reqId of consumedSet) mirror.trackedInputs.delete(reqId)
-    }
-    if (mirror) mirror.consumedInputs = undefined
-    return out
-  }
-
-  private takeCurrentRunInputs(conversationId: number): ConversationInput[] {
-    const mirror = this.mirrors.get(conversationId)
-    if (!mirror) return []
-    const kept = collectInboxIds(mirror)
-    const out = collectMirrorInputs(mirror, kept.requestIds)
-    const nextTracked = new Map<string, ConversationInput>()
-    for (const reqId of kept.requestIds) {
-      const existing = mirror.trackedInputs.get(reqId)
-      if (existing !== undefined) nextTracked.set(reqId, existing)
-    }
-    const nextIndex = new Map<number, string>()
-    for (const [subId, reqId] of mirror.submissionIndex) {
-      if (kept.submissionIds.has(subId) && kept.requestIds.has(reqId)) nextIndex.set(subId, reqId)
-    }
-    mirror.trackedInputs = nextTracked
-    mirror.submissionIndex = nextIndex
-    this.adoptInputsFromInbox(conversationId, mirror.inbox ?? [])
-    return out
+    const id = mirror?.submissionIndex.get(submissionId)
+    const input = id !== undefined && mirror?.consume(id)
+    if (input) this.o.events.onInputCommitted(conversationId, input)
   }
 
   async waitTurnSettled(conversationId: number): Promise<void> {
@@ -594,7 +482,7 @@ export class ConversationTracker {
       return
     }
     if (mirror && taskId !== undefined) this.noteSettledRun(mirror, taskId)
-    const all = this.takeCurrentRunInputs(conversationId)
+    const all = mirror?.retainInbox(true) ?? []
     if (mirror) mirror.consumedInputs = undefined
     this.emitSettled(conversationId, 'aborted', all, undefined)
     this.noteActivityMutation()
@@ -617,7 +505,7 @@ export class ConversationTracker {
       mirror.lastSettledRun = prevRun.taskId
       const failure = live?.runFailure?.taskId === prevRun.taskId ? live.runFailure : undefined
       for (const subId of (failure ?? prevRun).inputs) this.markConsumed(id, subId)
-      const consumed = this.takeConsumed(id)
+      const consumed = this.mirrors.get(id)?.takeConsumed() ?? []
       if (failure) {
         if (failure.reason === 'aborted') this.emitSettled(id, 'aborted', consumed, undefined)
         else this.emitSettled(id, 'failed', consumed, `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}`)
@@ -659,7 +547,7 @@ export class ConversationTracker {
       if (!runContinued) {
         mirror.consumedInputs = new Set<string>()
         const staged = mirror.stagedContinueInputs
-        if (staged) { mirror.stagedContinueInputs = undefined; this.adoptContinuedInputs(id, staged) }
+        if (staged) { mirror.stagedContinueInputs = undefined; mirror.adoptContinued(staged) }
       }
       mirror.settledRuns?.delete(run.taskId)
       const first = run.first !== undefined ? Number(run.first) : undefined

@@ -49,21 +49,14 @@ function sameGenerationModelIdentity(
 }
 
 export function queuedInputsOf(mirror: ConversationMirror | undefined, fallbackCreatedAt: number): QueuedConversationInput[] {
-  const inbox = mirror?.inbox
-  if (inbox === undefined || inbox.length === 0) {
-    if (mirror !== undefined) {
-      mirror.cachedQueuedInbox = undefined
-      mirror.cachedQueuedInputs = undefined
-    }
+  if (!mirror) return []
+  const { inbox } = mirror
+  if (!inbox?.length) {
+    mirror.queued = undefined
     return []
   }
-  if (mirror!.cachedQueuedInbox === inbox && mirror!.cachedQueuedInputs !== undefined) {
-    return mirror!.cachedQueuedInputs
-  }
-  const derived = deriveQueuedInputs(inbox, fallbackCreatedAt)
-  mirror!.cachedQueuedInbox = inbox
-  mirror!.cachedQueuedInputs = derived
-  return derived
+  if (mirror.queued?.inbox !== inbox) mirror.queued = { inbox, inputs: deriveQueuedInputs(inbox, fallbackCreatedAt) }
+  return mirror.queued.inputs
 }
 
 export function clearLiveTimer(host: TrackerLiveHost, id: number): void {
@@ -78,7 +71,6 @@ function sendLiveNow(host: TrackerLiveHost, id: number, snapshot: ConversationLi
   clearLiveTimer(host, id)
   const mirror = host.mirrorOf(id)
   mirror.pendingLive = undefined
-  mirror.liveDirty = false
   mirror.lastEmittedLive = snapshot
   mirror.lastEmittedInbox = mirror.inbox
   host.onLiveChanged?.(snapshot)
@@ -87,19 +79,14 @@ function sendLiveNow(host: TrackerLiveHost, id: number, snapshot: ConversationLi
 function flushPendingLive(host: TrackerLiveHost, id: number): void {
   const mirror = host.mirrors.get(id)
   if (mirror === undefined) return
-  const now = Date.now()
-  const snapshot =
-    mirror.pendingLive ??
-    (mirror.liveDirty
-      ? deriveConversationLive(id, mirror.live, now, mirror.inbox, queuedInputsOf(mirror, now), host.activeGenerationOf?.(id))
-      : undefined)
+  const pending = mirror.pendingLive
   mirror.pendingLive = undefined
-  mirror.liveDirty = false
-  if (snapshot === undefined) return
-  if (mirror.lastEmittedLive !== undefined && sameConversationLiveContent(mirror.lastEmittedLive, snapshot)) return
-  mirror.lastEmittedLive = snapshot
-  mirror.lastEmittedInbox = mirror.inbox
-  host.onLiveChanged?.(snapshot)
+  if (!pending) return
+  const now = Date.now()
+  const snapshot = pending === 'dirty'
+    ? deriveConversationLive(id, mirror.live, now, mirror.inbox, queuedInputsOf(mirror, now), host.activeGenerationOf?.(id))
+    : pending
+  if (!mirror.lastEmittedLive || !sameConversationLiveContent(mirror.lastEmittedLive, snapshot)) sendLiveNow(host, id, snapshot)
 }
 
 export function emitLiveThrottled(host: TrackerLiveHost, id: number, live: LiveStateShape | undefined): void {
@@ -112,7 +99,7 @@ export function emitLiveThrottled(host: TrackerLiveHost, id: number, live: LiveS
   if (queuedEmpty) {
     if ((mirror?.lastEmittedLive?.queuedInputs?.length ?? 0) === 0) {
       clearLiveTimer(host, id)
-      if (mirror !== undefined) { mirror.pendingLive = undefined; mirror.liveDirty = false }
+      if (mirror) mirror.pendingLive = undefined
       return
     }
     const now = Date.now()
@@ -122,8 +109,7 @@ export function emitLiveThrottled(host: TrackerLiveHost, id: number, live: LiveS
   if (mirror !== undefined && mirror.liveTimer !== undefined) {
     const prevInbox = mirror.lastEmittedInbox
     if (prevInbox === inboxItems || ((prevInbox?.length ?? 0) === 0 && (inboxItems?.length ?? 0) === 0)) {
-      mirror.pendingLive = undefined
-      mirror.liveDirty = true
+      mirror.pendingLive = 'dirty'
       return
     }
   }
@@ -139,7 +125,6 @@ export function emitLiveThrottled(host: TrackerLiveHost, id: number, live: LiveS
   }
   const m = host.mirrorOf(id)
   m.pendingLive = snapshot
-  m.liveDirty = false
   if (m.liveTimer !== undefined) return
   const timer = setTimeout(() => { m.liveTimer = undefined; flushPendingLive(host, id) }, LIVE_THROTTLE_MS)
   timer.unref?.()
@@ -161,7 +146,7 @@ export function notifyGenerationModelStarted(host: TrackerLiveHost, id: number):
 export function flushLiveFinal(host: TrackerLiveHost, id: number): void {
   clearLiveTimer(host, id)
   const mirror = host.mirrors.get(id)
-  if (mirror !== undefined) { mirror.pendingLive = undefined; mirror.liveDirty = false }
+  if (mirror) mirror.pendingLive = undefined
   if (host.onLiveChanged === undefined) return
   const now = Date.now()
   const snapshot = deriveConversationLive(id, mirror?.live, now, mirror?.inbox, queuedInputsOf(mirror, now))
@@ -169,10 +154,7 @@ export function flushLiveFinal(host: TrackerLiveHost, id: number): void {
   if (prev !== undefined && sameConversationLiveContent(prev, snapshot) && sameQueuedInputs(prev.queuedInputs, snapshot.queuedInputs)) {
     return
   }
-  const m = host.mirrorOf(id)
-  m.lastEmittedLive = snapshot
-  m.lastEmittedInbox = m.inbox
-  host.onLiveChanged(snapshot)
+  sendLiveNow(host, id, snapshot)
 }
 
 export function listLiveViews(host: TrackerLiveHost): ConversationLive[] {
