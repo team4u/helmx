@@ -2,10 +2,10 @@
  * Unified JSON Schema <-> CLI flag / positional / --*-file / mutual-exclusion engine.
  * Shared by both dynamic plugin actions (`actions.ts`) and static core operations (`commands/from-operations.ts`).
  */
-import { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, isJsonObject, type JsonSchema } from '@helmx/protocol'
-import { parseStrictDecimalNumber, type FlagSpec } from './args.js'
+import { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, isJsonObject, type CoreOperationPositionalSpec, type JsonSchema } from '@helmx/protocol'
+import { booleanPositionalHint, parseStrictDecimalNumber, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
-import { readJsonFileOrStdin, type CommandContext } from './commands/shared.js'
+import { assertNoExtraPositionals, readJsonFileOrStdin, readLocalTextFile, requirePositional, resolveConversationTarget, type CommandContext } from './commands/shared.js'
 
 export const RESERVED_FLAG_NAMES = ACTION_CLI_RESERVED_FLAG_NAMES
 export const kebabCase = actionCliKebabCase
@@ -52,6 +52,48 @@ export function coercePositionalValue(raw: string, field: string, schema: unknow
     }
   }
   return raw
+}
+
+export type PositionalCoercers = Readonly<Record<string, (raw: string, pos: CoreOperationPositionalSpec, ctx: CommandContext) => unknown>>
+
+export async function applyPositionals(
+  ctx: CommandContext, input: Record<string, unknown>, properties: Record<string, unknown>,
+  specs: readonly CoreOperationPositionalSpec[],
+  options: { action: string } | { current: boolean; coerce?: PositionalCoercers },
+): Promise<void> {
+  const action = 'action' in options ? options.action : undefined
+  for (const [index, pos] of specs.entries()) {
+    const raw = ctx.positionals[index]
+    const label = action ? pos.field : pos.label ?? pos.field
+    if (raw === undefined) {
+      if (pos.required === true && input[pos.field] === undefined) {
+        if (action) throw new CliError(`missing positional argument <${label}> (required by action ${action})`, 'missing_positional')
+        requirePositional(ctx.positionals, index, label)
+      }
+      continue
+    }
+    const file = action && pos.readFileInto !== undefined ? await readLocalTextFile(ctx, label, raw, true) : undefined
+    const field = file === undefined ? pos.field : pos.readFileInto!
+    const coerce = 'coerce' in options ? options.coerce?.[field] : undefined
+    let value: unknown
+    if (file !== undefined) value = file
+    else if (coerce) value = coerce(raw, pos, ctx)
+    else if ('current' in options && options.current) value = resolveConversationTarget(ctx.flags, raw, ctx.env)
+    else value = coercePositionalValue(raw, label, properties[field])
+    if (input[field] !== undefined) {
+      const flag = action ? `--${kebabCase(field)}` : 'flag'
+      throw new CliError(`field "${field}" specified by both ${flag} and positional <${label}>: provide only one`, 'conflicting_positional')
+    }
+    input[field] = value
+  }
+  if (action && ctx.positionals.length > specs.length) {
+    const extra = ctx.positionals.slice(specs.length)
+    throw new CliError(
+      `unexpected positional argument(s): ${extra.join(' ')} (action ${action} accepts at most ${specs.length})${booleanPositionalHint(extra)}`,
+      'unexpected_positional',
+    )
+  }
+  assertNoExtraPositionals(ctx.positionals, specs.length)
 }
 
 /** Compile help and the inverse input mapping together so collisions are resolved once. */

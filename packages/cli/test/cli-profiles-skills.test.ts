@@ -15,7 +15,7 @@ const EXISTING_WORKER = {
 }
 
 test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge update, --input semantics, validation, and --help', async (t) => {
-  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/profiles': (body) => ({ body }),
     'GET /api/profiles/worker': () => ({ body: { ...EXISTING_WORKER } }),
     'PUT /api/profiles/worker': (body) => ({ body }),
@@ -29,29 +29,23 @@ test('profiles --skills / --all-skills / --restrict-to-cwd: create, GET-merge up
   assert.deepEqual(await json(['profiles', 'create', 'bot', '--skills', '["git-commit","herdr"]']), { id: 'bot', skills: ['git-commit', 'herdr'] })
   assert.deepEqual(await json(['profiles', 'create', 'reader', '--restrict-to-cwd']), { id: 'reader', restrictToCwd: true })
 
-  // update --skills replaces only skills, keeps bindings, strips system
-  await json(['profiles', 'update', 'worker', '--skills', '["git-commit"]'])
-  const put1 = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual(put1, { id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium', nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'], runtime: EXISTING_WORKER.runtime, skills: ['git-commit'] })
-  assert.equal('system' in put1, false)
-
-  // update --skills "[]" keeps key & bindings
-  await json(['profiles', 'update', 'worker', '--skills', '[]'])
-  const putEmpty = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual([putEmpty.skills, putEmpty.nodeId, putEmpty.cwd], [[], 'node-a', '/srv/work'])
-
-  // update --all-skills deletes skills key while keeping bindings
-  await json(['profiles', 'update', 'worker', '--all-skills'])
-  const putAll = lastHit()?.body as Record<string, unknown>
-  assert.equal('skills' in putAll, false)
-  assert.deepEqual([putAll.nodeId, putAll.cwd, putAll.runtime, putAll.tags], ['node-a', '/srv/work', EXISTING_WORKER.runtime, ['ci']])
-
-  // update --restrict-to-cwd true / false
-  await json(['profiles', 'update', 'worker', '--restrict-to-cwd'])
-  const putR = lastHit()?.body as Record<string, unknown>
-  assert.deepEqual([putR.restrictToCwd, putR.nodeId, putR.cwd], [true, 'node-a', '/srv/work'])
-  await json(['profiles', 'update', 'worker', '--restrict-to-cwd=false'])
-  assert.equal((lastHit()?.body as Record<string, unknown>).restrictToCwd, false)
+  // Every semantic update keeps the bindings and strips system, including explicit false and [].
+  const bindings = {
+    id: 'worker', name: 'Worker', model: 'faux/model', thinkingLevel: 'medium',
+    nodeId: 'node-a', cwd: '/srv/work', tags: ['ci'], runtime: EXISTING_WORKER.runtime,
+  }
+  for (const [args, patch] of [
+    [['--skills', '["git-commit"]'], { skills: ['git-commit'] }],
+    [['--skills', '[]'], { skills: [] }],
+    [['--all-skills'], {}],
+    [['--restrict-to-cwd'], { skills: EXISTING_WORKER.skills, restrictToCwd: true }],
+    [['--restrict-to-cwd=false'], { skills: EXISTING_WORKER.skills, restrictToCwd: false }],
+  ] as const) {
+    const body = await requestBody(['profiles', 'update', 'worker', ...args])
+    assert.deepEqual(body, { ...bindings, ...patch })
+    assert.ok(!('system' in body))
+    if (args[0] === '--all-skills') assert.ok(!('skills' in body))
+  }
 
   // --input alone skips GET; --input + --skills / --all-skills merges deterministically
   const hitsBeforeSolo = hub.hits.length

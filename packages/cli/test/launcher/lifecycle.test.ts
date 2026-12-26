@@ -5,10 +5,13 @@ import { cp } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, test } from 'vitest';
 import { useTempDir as makeDir, sanitizedHostEnv, type CleanupRegistrar } from '@helmx/test-kit/node';
-import { hubControlRecordPath, writeCurrentRelease } from '@helmx/env-io';
-import { readLaunchConfig, readPidRecord, readProcessStartTime, writePidRecord } from '../../src/launcher/records.js';
+import { hubControlRecordPath, writeCurrentRelease, readLaunchConfig, readHubPidRecord, readProcessStartTime, writeHubPidRecord } from '@helmx/env-io';
 import { readRunningHub, startHub, stopHubGraceful, withLifecycleLock } from '../../src/launcher/process.js';
-import { assertUsageError, captureIo, cleanupPid, commitFixtureRelease, FAKE_PKG, freePort, getJson, spawnAlienProcess, startFakeControlServer, stopFixtureHub, stopStartedFixtureHub, waitUntilDead, writeFakePayload, type FakePayloadMode } from './fixtures.js';
+import {
+  assertUsageError, captureIo, cleanupPid, commitFixtureRelease, FAKE_PKG, freePort, getJson,
+  spawnAlienProcess, startFakeControlServer, stopFixtureHub, stopStartedFixtureHub, waitUntilDead,
+  writeFakePayload, type FakePayloadMode,
+} from './fixtures.js';
 
 async function setupRelease(t: CleanupRegistrar, prefix: string, options?: { mode?: FakePayloadMode; version?: string }) {
   const root = makeDir(t, prefix);
@@ -37,7 +40,7 @@ describe('launcher lifecycle', { concurrent: true }, () => {
     assert.deepEqual(await getJson(h.port, '/api/auth/status'), { configured: true, authenticated: false });
     assert.deepEqual(started.health, { configured: true, authenticated: false });
     assert.match(readFileSync(path.join(h.root, 'logs', 'hub.log'), 'utf8'), new RegExp(`^Helmx Hub: http://127\\.0\\.0\\.1:${h.port}`, 'm'));
-    const pidRecord = await readPidRecord(h.root);
+    const pidRecord = await readHubPidRecord(h.root);
     assert.deepEqual([pidRecord?.pid, pidRecord?.port, pidRecord?.dataDir], [started.pid, h.port, dataDir]);
     assert.deepEqual(await readLaunchConfig(h.root), { port: h.port, host: '127.0.0.1', dataDir });
     await assertUsageError(startHub(h.root, h.io, { flags: { port: h.port } }), 'hub_already_running');
@@ -61,13 +64,13 @@ describe('launcher lifecycle', { concurrent: true }, () => {
       flags: { port: h.port }, healthTimeoutMs: 0,
       onSpawn: () => appendFileSync(log, 'Helmx Hub: http://127.0.0.1:1\n'),
     }), /readiness timed out.*no "Helmx Hub: " listen line.*Helmx Hub: http:\/\/127\.0\.0\.1:1\b/s);
-    assert.equal(await readPidRecord(h.root), null);
+    assert.equal(await readHubPidRecord(h.root), null);
   });
 
   test('start rejects a data directory nested inside the install root (and vice versa)', async (t) => {
     const h = await setupRelease(t, 'helmx-launcher-life-');
     await assert.rejects(startHub(h.root, h.io, { flags: { port: h.port, dataDir: path.join(h.root, 'data') }, pollMs: 100 }), /must not overlap/);
-    assert.equal(await readPidRecord(h.root), null);
+    assert.equal(await readHubPidRecord(h.root), null);
 
     const enclosing = makeDir(t, 'helmx-launcher-enclose-');
     const payloadDir = await writeFakePayload({ dir: path.join(enclosing, 'fixture'), pkgName: FAKE_PKG, version: '1.0.0' });
@@ -83,32 +86,31 @@ describe('launcher lifecycle', { concurrent: true }, () => {
     const stopped = await stopFixtureHub(root, io);
     assert.deepEqual([stopped.wasRunning, stopped.cleanedStalePid], [false, false]);
     await writeFakePayload({ dir: path.join(root, 'fixture'), pkgName: FAKE_PKG, version: '1.0.0' });
-    await writePidRecord(root, { pid: 2_000_000_000, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 3999, startedAt: new Date().toISOString() });
+    await writeHubPidRecord(root, { pid: 2_000_000_000, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 3999, startedAt: new Date().toISOString() });
     const cleaned = await stopFixtureHub(root, io);
-    assert.deepEqual([cleaned.wasRunning, cleaned.cleanedStalePid, await readPidRecord(root)], [false, true, null]);
+    assert.deepEqual([cleaned.wasRunning, cleaned.cleanedStalePid, await readHubPidRecord(root)], [false, true, null]);
   });
 
   test('stop refuses to signal a live pid whose health endpoint is unreachable', async (t) => {
     const root = makeDir(t, 'helmx-launcher-alien-');
-    const alienPid = spawnAlienProcess();
-    t.onTestFinished(() => cleanupPid(alienPid));
-    await writePidRecord(root, { pid: alienPid, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 3999, startedAt: new Date().toISOString() });
+    const alienPid = spawnAlienProcess(t);
+    await writeHubPidRecord(root, { pid: alienPid, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 3999, startedAt: new Date().toISOString() });
     await assertUsageError(stopFixtureHub(root, captureIo(sanitizedHostEnv()).io), 'hub_identity_unverifiable');
     process.kill(alienPid, 0);
-    assert.ok((await readPidRecord(root)) !== null);
+    assert.ok((await readHubPidRecord(root)) !== null);
   });
 
   test('stop refuses a live pid whose recorded start time no longer matches (pid reuse)', async (t) => {
     if (process.platform !== 'linux') t.skip('pid start-time identity proof requires Linux /proc');
     const h = await setupRelease(t, 'helmx-launcher-reuse-');
     const started = await h.start();
-    const record = await readPidRecord(h.root);
+    const record = await readHubPidRecord(h.root);
     assert.ok(record !== null && typeof record.startTime === 'number');
-    await writePidRecord(h.root, { ...record, startTime: record.startTime! + 1 });
+    await writeHubPidRecord(h.root, { ...record, startTime: record.startTime! + 1 });
     await assertUsageError(stopFixtureHub(h.root, h.io), 'hub_identity_unverifiable', /no longer matches the recorded process start time/);
     process.kill(started.pid, 0);
-    assert.ok((await readPidRecord(h.root)) !== null);
-    await writePidRecord(h.root, record);
+    assert.ok((await readHubPidRecord(h.root)) !== null);
+    await writeHubPidRecord(h.root, record);
     const stopped = await stopFixtureHub(h.root, h.io);
     assert.deepEqual([stopped.wasRunning, stopped.via], [true, 'pid-proof']);
     await waitUntilDead(started.pid);
@@ -121,7 +123,7 @@ describe('launcher lifecycle', { concurrent: true }, () => {
     const stopped = await stopFixtureHub(h.root, h.io, { stopTimeoutMs: 250, escalationWaitMs: 5_000 });
     assert.deepEqual([stopped.wasRunning, stopped.via, stopped.escalated], [true, 'pid-proof', true]);
     await waitUntilDead(started.pid);
-    assert.equal(await readPidRecord(h.root), null);
+    assert.equal(await readHubPidRecord(h.root), null);
   });
 
   test('stop of a fixture hub without a control channel never consults the data directory the host env names', async (t) => {
@@ -133,11 +135,11 @@ describe('launcher lifecycle', { concurrent: true }, () => {
     const foreignIo = captureIo(sanitizedHostEnv({ HELMX_DATA_DIR: foreignDataDir })).io;
     await assert.rejects(stopHubGraceful(h.root, foreignIo), /hub control record is corrupt/);
     process.kill(started.pid, 0);
-    assert.ok((await readPidRecord(h.root)) !== null);
+    assert.ok((await readHubPidRecord(h.root)) !== null);
     const stopped = await stopFixtureHub(h.root, foreignIo);
     assert.deepEqual([stopped.wasRunning, stopped.via], [true, 'pid-proof']);
     await waitUntilDead(started.pid);
-    assert.equal(await readPidRecord(h.root), null);
+    assert.equal(await readHubPidRecord(h.root), null);
   });
 
   test('start failure paths never leave a pid record and surface hub log tails', async (t) => {
@@ -146,13 +148,13 @@ describe('launcher lifecycle', { concurrent: true }, () => {
       flags: { port: neverReady.port }, healthTimeoutMs: 0,
       onSpawn: () => appendFileSync(path.join(neverReady.root, 'logs', 'hub.log'), 'fixture never becoming ready\n'),
     }), /hub failed to become ready:.*readiness timed out.*last 40 lines.*fixture never becoming ready/s);
-    assert.equal(await readPidRecord(neverReady.root), null);
+    assert.equal(await readHubPidRecord(neverReady.root), null);
     assert.ok(existsSync(path.join(neverReady.root, 'logs', 'hub.log')));
     assert.match(readFileSync(path.join(neverReady.root, 'logs', 'hub.log'), 'utf8'), /never becoming ready/);
 
     const crash = await setupRelease(t, 'helmx-launcher-life-', { mode: 'crash' });
     await assert.rejects(startHub(crash.root, crash.io, { flags: { port: crash.port }, healthTimeoutMs: 3_000, pollMs: 25 }), /exited before reporting readiness.*code=3/s);
-    assert.equal(await readPidRecord(crash.root), null);
+    assert.equal(await readHubPidRecord(crash.root), null);
   });
 
   test('restart cycle: stop then start reports the new pid and version', async (t) => {
@@ -191,18 +193,16 @@ describe('launcher lifecycle', { concurrent: true }, () => {
     const root = makeDir(t, 'helmx-launcher-ctrl-guard-');
     const dataDir = makeDir(t, 'helmx-launcher-ctrl-guard-data-');
     const { io } = captureIo(sanitizedHostEnv());
-    const alienPid = spawnAlienProcess();
-    t.onTestFinished(() => cleanupPid(alienPid));
+    const alienPid = spawnAlienProcess(t);
     const basePid = { pid: alienPid, version: '1.0.0', entryPath: '/nowhere/start.mjs', port: 4_444, dataDir, startedAt: new Date().toISOString() };
 
     await startFakeControlServer(t, dataDir, { instanceId: 'b'.repeat(32), pid: alienPid });
-    await writePidRecord(root, basePid);
+    await writeHubPidRecord(root, basePid);
     await assertUsageError(stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 50 }), 'hub_identity_unverifiable');
     process.kill(alienPid, 0);
-    assert.ok((await readPidRecord(root)) !== null);
+    assert.ok((await readHubPidRecord(root)) !== null);
 
-    const otherPid = spawnAlienProcess();
-    t.onTestFinished(() => cleanupPid(otherPid));
+    const otherPid = spawnAlienProcess(t);
     let otherStopCalls = 0;
     await startFakeControlServer(t, dataDir, { instanceId: 'c'.repeat(32), pid: otherPid, onStop: async () => { otherStopCalls += 1; } });
     await assertUsageError(stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 50 }), 'hub_identity_unverifiable');
@@ -213,11 +213,11 @@ describe('launcher lifecycle', { concurrent: true }, () => {
       const startTime = await readProcessStartTime(alienPid);
       assert.ok(startTime !== null);
       await startFakeControlServer(t, dataDir, { instanceId: 'd'.repeat(32), pid: alienPid });
-      await writePidRecord(root, { ...basePid, startTime });
+      await writeHubPidRecord(root, { ...basePid, startTime });
       const stopped = await stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 5_000 });
       assert.deepEqual([stopped.wasRunning, stopped.via, stopped.escalated], [true, 'control-channel', true]);
       await waitUntilDead(alienPid);
-      assert.equal(await readPidRecord(root), null);
+      assert.equal(await readHubPidRecord(root), null);
     }
   });
 });

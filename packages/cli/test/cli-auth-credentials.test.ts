@@ -19,8 +19,6 @@ import {
   makeCliEnv,
   openMockHubCli,
   openOfflineCli,
-  parseCliError,
-  runCliCaptured,
   useTempDir,
 } from './helpers/cli-harness.js'
 
@@ -34,7 +32,7 @@ function resolveTsxCli(): string {
 }
 
 test('setup/login token persistence (0600 cli-token), credentials.json isolation, status auth, and -- separator', async (t) => {
-  const { dir, hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { dir, hub, ok, json, fail, run, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/auth/login': (body) => { assert.deepEqual(body, { password: 'pw' }); return { body: { token: 'tok-1' } } },
     'POST /api/auth/setup': (body, req) => {
       assert.equal(req.headers['authorization'], undefined, 'setup must be unauthenticated')
@@ -78,8 +76,7 @@ test('setup/login token persistence (0600 cli-token), credentials.json isolation
 
   // setup creates missing nested dataDir before acquiring lock
   const nestedDir = path.join(dir, 'nested-data')
-  const nested = await runCliCaptured(['setup', '--password', 'stdin-pw', '--json'], makeCliEnv(hub.url, nestedDir, { HELMX_TOKEN: undefined }))
-  assert.equal(nested.code, 0, nested.err)
+  await ok(['setup', '--password', 'stdin-pw', '--json'], { extraEnv: { HELMX_DATA_DIR: nestedDir, HELMX_TOKEN: undefined } })
   assert.equal((JSON.parse(await fsp.readFile(path.join(nestedDir, 'cli-token'), 'utf8')) as { token: string }).token, 'tok-2')
   await assertPrivateCredentialFile(path.join(nestedDir, 'cli-token'))
   assert.deepEqual((await fsp.readdir(nestedDir)).filter((f) => f.includes('.lock') || f.includes('.tmp')), [])
@@ -87,23 +84,20 @@ test('setup/login token persistence (0600 cli-token), credentials.json isolation
   // send honors -- separator
   assert.deepEqual(await json(['send', '1', '--json', '--', '--json']), { ok: true })
   assert.equal((lastHit()?.body as { text: string }).text, '--json')
-  await json(['send', '1', 'plain text'])
-  assert.deepEqual(lastHit()?.body, { text: 'plain text' })
+  assert.deepEqual(await requestBody(['send', '1', 'plain text']), { text: 'plain text' })
 
   // unknown/missing commands & unreachable/401
   for (const [argv, code] of [[['bogus', 'cmd'], 'unknown_command'], [[], 'missing_command'], [['conversations'], 'unknown_command']] as const) {
     await fail(argv, code)
   }
-  const unreach = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv('http://127.0.0.1:1', dir, { HELMX_TOKEN: 'x' }))
-  assert.equal(unreach.code, 1)
-  assert.equal(parseCliError(unreach).code, 'hub_unreachable')
+  const offline = 'http://127.0.0.1:1'
+  await fail(['conversations', 'list'], 'hub_unreachable', { extraEnv: { HELMX_HUB_URL: offline, HELMX_TOKEN: 'x' } })
 
   const unauthHub = await openMockHubCli(t, { 'GET /api/conversations': () => ({ status: 401, body: { error: { code: 'unauthorized', message: 'token invalid' } } }) })
   await unauthHub.fail(['conversations', 'list'], 'unauthorized', { match: /helmx login/ })
 
   // --help works offline
-  const offHelp = await runCliCaptured(['--help'], makeCliEnv('http://127.0.0.1:1', dir, { HELMX_TOKEN: undefined }))
-  assert.equal(offHelp.code, 0)
+  const offHelp = await ok(['--help'], { extraEnv: { HELMX_HUB_URL: offline, HELMX_TOKEN: undefined } })
   assert.match(offHelp.out, /Core commands/)
 
   // corrupt cli-token: errors explicitly without env token, env token bypasses disk, --help prints diagnostic
@@ -150,26 +144,24 @@ test('origin binding & cross-Hub isolation: stored token bound strictly to hubUr
   await assertPrivateCredentialFile(path.join(oldCli.dir, 'cli-token'))
 
   // Targeting newHub never leaks oldHub's stored token
-  const newNoTok = makeCliEnv(newCli.url, oldCli.dir, { HELMX_TOKEN: undefined })
-  assert.deepEqual(JSON.parse((await runCliCaptured(['status', '--json'], newNoTok)).out), { configured: true, authenticated: false })
+  const newNoTok = { extraEnv: { HELMX_HUB_URL: newCli.url, HELMX_TOKEN: undefined } }
+  const list = ['conversations', 'list', '--json']
+  assert.deepEqual(await oldCli.json(['status'], newNoTok), { configured: true, authenticated: false })
   assert.equal(newCli.lastHit()?.authorization, undefined)
-  const leaked = await runCliCaptured(['conversations', 'list', '--json'], newNoTok)
-  assert.equal(leaked.code, 1)
-  assert.equal(parseCliError(leaked).code, 'unauthorized')
+  await oldCli.fail(list, 'unauthorized', newNoTok)
 
   // Explicit HELMX_TOKEN works on newHub; omitting HELMX_HUB_URL uses stored hubUrl + token
-  assert.equal((await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(newCli.url, oldCli.dir, { HELMX_TOKEN: 'tok-new-hub' }))).code, 0)
+  await oldCli.ok(list, { extraEnv: { HELMX_HUB_URL: newCli.url, HELMX_TOKEN: 'tok-new-hub' } })
   assert.equal(newCli.lastHit()?.authorization, 'Bearer tok-new-hub')
-  assert.equal((await runCliCaptured(['conversations', 'list', '--json'], { HELMX_DATA_DIR: oldCli.dir })).code, 0)
+  const stored = { HELMX_DATA_DIR: oldCli.dir }
+  await oldCli.ok(list, { env: stored })
   assert.equal(oldCli.lastHit()?.authorization, 'Bearer tok-old-hub')
 
   // HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1, otherwise respects stored hubUrl
   const hitsBefore = oldCli.hits.length
-  const managedMissing = await runCliCaptured(['conversations', 'list', '--json'], { HELMX_DATA_DIR: oldCli.dir, HELMX_TOKEN: 'proc-tok', HELMX_ENV: '1' })
-  assert.equal(managedMissing.code, 1)
-  assert.equal(parseCliError(managedMissing).code, 'missing_hub_url')
+  await oldCli.fail(list, 'missing_hub_url', { env: { ...stored, HELMX_TOKEN: 'proc-tok', HELMX_ENV: '1' } })
   assert.equal(oldCli.hits.length, hitsBefore)
-  assert.equal((await runCliCaptured(['conversations', 'list', '--json'], { HELMX_DATA_DIR: oldCli.dir, HELMX_TOKEN: 'override-tok' })).code, 0)
+  await oldCli.ok(list, { env: { ...stored, HELMX_TOKEN: 'override-tok' } })
   assert.equal(oldCli.lastHit()?.authorization, 'Bearer override-tok')
 
   // On-disk cli-token missing hubUrl never attaches Authorization

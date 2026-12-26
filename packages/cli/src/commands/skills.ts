@@ -20,7 +20,7 @@ import {
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { printText } from '../output.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
+import { commandsFromOperations, operation, requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -35,7 +35,6 @@ import {
   resolveConversationTarget,
 } from './shared.js'
 
-const CATALOG_OP = SKILL_CORE_OPERATIONS.find((op) => op.key === 'skills.catalog')!
 const PLUGIN_EXPORT_MODE_SET: ReadonlySet<string> = new Set(SKILL_KIT_PLUGIN_MODES)
 
 const SKILL_SCOPE_FLAGS: readonly FlagSpec[] = [
@@ -241,7 +240,7 @@ export function skillsCommands(): CommandSpec[] {
       validateInput: async (input, ctx) => ({
         id: input['id'],
         ...(input['path'] !== undefined ? { path: input['path'] } : {}),
-        ...((resolveSkillScope(ctx.flags, ctx.env)) ?? {}),
+        ...resolveSkillScope(ctx.flags, ctx.env),
       }),
       validateResponse: 'Hub returned an invalid skills read response (expected { text })',
       formatHuman: (ctx, res) => printPlainText(ctx, res.text),
@@ -250,7 +249,7 @@ export function skillsCommands(): CommandSpec[] {
       flagAliases: { nodeId: 'node' },
       extraFlags: SKILL_SCOPE_FLAGS,
       skipSchemaValidation: true,
-      validateInput: async (_input, ctx) => ({ ...((resolveSkillScope(ctx.flags, ctx.env)) ?? {}) }),
+      validateInput: async (_input, ctx) => ({ ...resolveSkillScope(ctx.flags, ctx.env) }),
       validateResponse: (res) => {
         const kits = isPlainObject(res) && Array.isArray(res['kits']) ? res['kits'] : undefined
         if (
@@ -282,7 +281,7 @@ export function skillsCommands(): CommandSpec[] {
       skipSchemaValidation: true,
       validateInput: async (input, ctx) => {
         const body = readInputBaseObject(ctx.flags)
-        Object.assign(body, (resolveSkillScope(ctx.flags, ctx.env)) ?? {})
+        Object.assign(body, resolveSkillScope(ctx.flags, ctx.env))
         if (ctx.flags.get('remove') === true) body['remove'] = true
         for (const [flag, key] of [['profile', 'profiles'], ['template', 'templates'], ['plugin', 'plugins']] as const) {
           const vals = repeatedValues(ctx.flags, flag)
@@ -306,7 +305,7 @@ export function skillsCommands(): CommandSpec[] {
         const inline = flagValue<string>(ctx.flags, 'skill-md')
         const file = flagValue<string>(ctx.flags, 'skill-md-file')
         if (inline !== undefined) body['skillMd'] = inline
-        else if (file !== undefined) body['skillMd'] = await readLocalTextFile('skill-md-file', file, ctx.cwd, ctx.env)
+        else if (file !== undefined) body['skillMd'] = await readLocalTextFile(ctx, 'skill-md-file', file)
         if (ctx.flags.has('references')) body['references'] = validateReferencesMap(ctx.flags.get('references'), '--references')
         const refFiles = repeatedValues(ctx.flags, 'reference-file')
         if (refFiles.length > 0) {
@@ -318,7 +317,7 @@ export function skillsCommands(): CommandSpec[] {
             if (!relPath || !localPath) {
               throw new CliError(`--reference-file expects non-empty <relPath>=<localPath>, got "${spec}"`, 'invalid_flag_value')
             }
-            merged[relPath] = await readLocalTextFile('reference-file', localPath, ctx.cwd, ctx.env)
+            merged[relPath] = await readLocalTextFile(ctx, 'reference-file', localPath)
           }
           body['references'] = merged
         }
@@ -339,12 +338,12 @@ export function skillsCommands(): CommandSpec[] {
           const hub = await ctx.hub()
           const scope = resolveSkillScope(ctx.flags, ctx.env)
           if (!scope) {
-            const skills = await requestCoreRoute<SkillSummary[]>(hub, 'skills.list', q !== undefined ? { q } : {})
+            const skills = await requestCoreRoute(hub, 'skills.list', { q })
             return ctx.json ? printResult(ctx, skills) : printSkillCatalog(ctx, skills)
           }
           const result = assertResponseSchema<ScopedSkillCatalog>(
-            CATALOG_OP.outputSchema,
-            await requestCoreRoute(hub, 'skills.catalog', { ...scope, ...(q !== undefined ? { q } : {}) }),
+            operation('skills.catalog').outputSchema,
+            await requestCoreRoute(hub, 'skills.catalog', { ...scope, q }),
             'scoped skill catalog endpoint returned an invalid response',
           )
           if (ctx.json) return printResult(ctx, result)

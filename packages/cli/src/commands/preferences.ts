@@ -25,12 +25,12 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
   if (hasInput && (hasPatch || reset)) throw new CliError('--input cannot be combined with --pin, --unpin, --order, or --reset', 'invalid_flag_value')
   if (reset && hasPatch) throw new CliError('--reset cannot be combined with --pin, --unpin, or --order', 'invalid_flag_value')
   const hub = await ctx.hub()
-  if (!hasInput && !hasPatch && !reset) return printResult(ctx, await requestCoreRoute<UiPreferences>(hub, 'preferences.ui_get'))
+  if (!hasInput && !hasPatch && !reset) return printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_get'))
   let next: UiPreferences
   if (hasInput) next = parseUiPreferencesStrict(requireJsonInput(ctx.flags))
   else if (reset) next = createDefaultUiPreferences()
   else {
-    const current = await requestCoreRoute<UiPreferences>(hub, 'preferences.ui_get')
+    const current = await requestCoreRoute(hub, 'preferences.ui_get')
     const pinnedOverrides = { ...current.sidebarViews.pinnedOverrides }
     let pinnedOrder = [...current.sidebarViews.pinnedOrder]
     for (const key of pins) { pinnedOverrides[key] = true; if (!pinnedOrder.includes(key)) pinnedOrder.push(key) }
@@ -40,7 +40,7 @@ async function runPreferencesUi(ctx: CommandContext): Promise<void> {
     }
     next = parseUiPreferencesStrict({ sidebarViews: { pinnedOverrides, pinnedOrder } })
   }
-  printResult(ctx, await requestCoreRoute<UiPreferences>(hub, 'preferences.ui_update', { ...next }))
+  printResult(ctx, await requestCoreRoute(hub, 'preferences.ui_update', { ...next }))
 }
 
 export function preferencesCommands(): CommandSpec[] {

@@ -2,7 +2,6 @@
 import { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import process from 'node:process'
-import type { AuthStatus, ModelCatalog, NodeInfo } from '@helmx/protocol'
 import { credentialsPath, loadCliCredential } from '../credentials.js'
 import { CliError } from '../errors.js'
 import { HubClient, resolveEndpoint } from '../hub-client.js'
@@ -66,13 +65,14 @@ async function checkDataDir(ctx: CommandContext): Promise<{ check: DoctorCheck; 
 }
 
 async function checkLocalHub(ctx: CommandContext): Promise<DoctorCheck> {
-  const { readLocalHubSnapshot, resolveInstallRoot } = await import('../launcher/index.js')
-  const installRoot = resolveInstallRoot(ctx.env)
+  const { readLocalHubSnapshot, launcherContext } = await import('../launcher/index.js')
+  const local = launcherContext(ctx.io)
+  const installRoot = local.root
   if (!existsSync(installRoot)) {
     return mkCheck('local_hub', 'info', `no local Hub install root at ${installRoot} (expected for remote Hub or dev-mode setups)`, undefined, { installRoot, installed: false })
   }
   try {
-    const snap = await readLocalHubSnapshot({ io: { env: ctx.env, out: () => {}, err: () => {} }, root: installRoot, ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}) })
+    const snap = await readLocalHubSnapshot(local)
     if (!snap.current) {
       return mkCheck('local_hub', 'info', `install root exists (${installRoot}) but no Hub release is committed`, 'Run "helmx start" to install and start the local Hub.', { installRoot, installed: false })
     }
@@ -103,8 +103,8 @@ async function checkLocalHub(ctx: CommandContext): Promise<DoctorCheck> {
 async function checkModels(hub: HubClient): Promise<DoctorCheck> {
   try {
     const [catalog, defaults] = await Promise.all([
-      requestCoreRoute<ModelCatalog>(hub, 'models.list'),
-      requestCoreRoute<{ defaultModel?: string }>(hub, 'models.default_get'),
+      requestCoreRoute(hub, 'models.list'),
+      requestCoreRoute(hub, 'models.default_get'),
     ])
     const models = Array.isArray(catalog?.models) ? catalog.models : []
     const available = models.filter((m) => m.available !== false && m.disabled !== true)
@@ -124,7 +124,7 @@ async function checkModels(hub: HubClient): Promise<DoctorCheck> {
 
 async function checkNodes(hub: HubClient): Promise<DoctorCheck> {
   try {
-    const nodes = await requestCoreRoute<NodeInfo[]>(hub, 'nodes.list')
+    const nodes = await requestCoreRoute(hub, 'nodes.list')
     if (!Array.isArray(nodes)) return mkCheck('nodes', 'error', 'Hub returned an invalid node list')
     const online = nodes.filter((n) => n.online)
     const offline = nodes.filter((n) => !n.online)
@@ -140,52 +140,48 @@ async function checkNodes(hub: HubClient): Promise<DoctorCheck> {
 
 const STATUS_LABEL: Record<DoctorCheckStatus, string> = { ok: 'OK  ', warn: 'WARN', error: 'FAIL', info: 'INFO' }
 
-export function doctorCommands(): CommandSpec[] {
-  return [
-    {
-      path: ['doctor'],
-      description: 'Run read-only diagnostics on local data dir, Hub reachability/auth, models, and nodes',
-      async run(ctx: CommandContext) {
-        assertNoExtraPositionals(ctx.positionals, 0)
-        const dataResult = await checkDataDir(ctx)
-        const hub = new HubClient(resolveEndpoint(ctx.env, dataResult.credential), ctx.io)
-        const checks: DoctorCheck[] = [dataResult.check, await checkLocalHub(ctx)]
-        let authenticated = false
-        try {
-          const auth = await requestCoreRoute<AuthStatus>(hub, 'auth.status', {}, { auth: 'optional' })
-          if (!auth.configured) {
-            checks.push(mkCheck('hub', 'warn', `Hub reachable (${hub.baseUrl}), but admin password is not configured yet`, 'Run "helmx setup" to initialize the admin password and log in.', { hubUrl: hub.baseUrl, configured: false, authenticated: false }))
-          } else if (!auth.authenticated) {
-            checks.push(mkCheck('hub', 'warn', `Hub reachable (${hub.baseUrl}) and configured, but CLI is not logged in`, 'Run "helmx login" or set HELMX_TOKEN.', { hubUrl: hub.baseUrl, configured: true, authenticated: false }))
-          } else {
-            authenticated = true
-            checks.push(mkCheck('hub', 'ok', `Hub reachable and authenticated (${hub.baseUrl})`, undefined, { hubUrl: hub.baseUrl, configured: true, authenticated: true }))
-          }
-        } catch (err) {
-          checks.push(mkCheck(
-            'hub',
-            'error',
-            errMessage(err),
-            err instanceof CliError && err.code === 'hub_unreachable' ? 'Start the local Hub with "helmx start" or verify HELMX_HUB_URL.' : 'Verify Hub health and endpoint configuration.',
-            { hubUrl: hub.baseUrl, code: err instanceof CliError ? err.code : 'internal_error' },
-          ))
-        }
-        checks.push(
-          ...(authenticated
-            ? await Promise.all([checkModels(hub), checkNodes(hub)])
-            : [mkCheck('models', 'info', 'skipped (Hub must be reachable and authenticated)'), mkCheck('nodes', 'info', 'skipped (Hub must be reachable and authenticated)')]),
-        )
-        const report: DoctorReport = { ok: !checks.some((c) => c.status === 'error'), hubUrl: hub.baseUrl, dataDir: ctx.dataDir, checks }
-        if (ctx.json) { printResult(ctx, report); return report.ok ? 0 : 1 }
-        ctx.io.out(`helmx doctor (hub=${report.hubUrl}, dataDir=${report.dataDir})\n`)
-        for (const c of report.checks) {
-          ctx.io.out(`  [${STATUS_LABEL[c.status]}] ${c.id}: ${c.message}\n`)
-          if (c.hint !== undefined) ctx.io.out(`         hint: ${c.hint}\n`)
-        }
-        const hasWarnings = report.checks.some((c) => c.status === 'warn')
-        ctx.io.out(!report.ok ? 'doctor result: errors found; address the FAIL items above and retry\n' : hasWarnings ? 'doctor result: passed with warnings\n' : 'doctor result: all checks passed\n')
-        return report.ok ? 0 : 1
-      },
-    },
-  ]
+export const doctorCommand: CommandSpec = {
+  path: ['doctor'],
+  description: 'Run read-only diagnostics on local data dir, Hub reachability/auth, models, and nodes',
+  async run(ctx: CommandContext) {
+    assertNoExtraPositionals(ctx.positionals, 0)
+    const dataResult = await checkDataDir(ctx)
+    const hub = new HubClient(resolveEndpoint(ctx.env, dataResult.credential), ctx.io)
+    const checks: DoctorCheck[] = [dataResult.check, await checkLocalHub(ctx)]
+    let authenticated = false
+    try {
+      const auth = await requestCoreRoute(hub, 'auth.status', {}, { auth: 'optional' })
+      if (!auth.configured) {
+        checks.push(mkCheck('hub', 'warn', `Hub reachable (${hub.baseUrl}), but admin password is not configured yet`, 'Run "helmx setup" to initialize the admin password and log in.', { hubUrl: hub.baseUrl, configured: false, authenticated: false }))
+      } else if (!auth.authenticated) {
+        checks.push(mkCheck('hub', 'warn', `Hub reachable (${hub.baseUrl}) and configured, but CLI is not logged in`, 'Run "helmx login" or set HELMX_TOKEN.', { hubUrl: hub.baseUrl, configured: true, authenticated: false }))
+      } else {
+        authenticated = true
+        checks.push(mkCheck('hub', 'ok', `Hub reachable and authenticated (${hub.baseUrl})`, undefined, { hubUrl: hub.baseUrl, configured: true, authenticated: true }))
+      }
+    } catch (err) {
+      checks.push(mkCheck(
+        'hub',
+        'error',
+        errMessage(err),
+        err instanceof CliError && err.code === 'hub_unreachable' ? 'Start the local Hub with "helmx start" or verify HELMX_HUB_URL.' : 'Verify Hub health and endpoint configuration.',
+        { hubUrl: hub.baseUrl, code: err instanceof CliError ? err.code : 'internal_error' },
+      ))
+    }
+    checks.push(
+      ...(authenticated
+        ? await Promise.all([checkModels(hub), checkNodes(hub)])
+        : [mkCheck('models', 'info', 'skipped (Hub must be reachable and authenticated)'), mkCheck('nodes', 'info', 'skipped (Hub must be reachable and authenticated)')]),
+    )
+    const report: DoctorReport = { ok: !checks.some((c) => c.status === 'error'), hubUrl: hub.baseUrl, dataDir: ctx.dataDir, checks }
+    if (ctx.json) { printResult(ctx, report); return report.ok ? 0 : 1 }
+    ctx.io.out(`helmx doctor (hub=${report.hubUrl}, dataDir=${report.dataDir})\n`)
+    for (const c of report.checks) {
+      ctx.io.out(`  [${STATUS_LABEL[c.status]}] ${c.id}: ${c.message}\n`)
+      if (c.hint !== undefined) ctx.io.out(`         hint: ${c.hint}\n`)
+    }
+    const hasWarnings = report.checks.some((c) => c.status === 'warn')
+    ctx.io.out(!report.ok ? 'doctor result: errors found; address the FAIL items above and retry\n' : hasWarnings ? 'doctor result: passed with warnings\n' : 'doctor result: all checks passed\n')
+    return report.ok ? 0 : 1
+  },
 }

@@ -39,7 +39,8 @@ async function buildProfilePayload(
 
   let body: Record<string, unknown>
   if (mode === 'update' && hasSemantic) {
-    const current = await requestCoreRoute<Profile>(await ctx.hub(), 'profiles.get', { id })
+    if (typeof id !== 'string') throw new CliError('missing required path parameter id', 'missing_id')
+    const current = await requestCoreRoute(await ctx.hub(), 'profiles.get', { id })
     if (!current || typeof current !== 'object' || Array.isArray(current)) {
       throw new CliError(`Hub response is not a Profile object (GET /api/profiles/${id})`, 'invalid_response')
     }
@@ -52,7 +53,7 @@ async function buildProfilePayload(
 
   Object.assign(body, fields)
   if (fields.system === undefined && systemFile !== undefined) {
-    body.system = await readLocalTextFile('system-file', systemFile, ctx.cwd, ctx.env)
+    body.system = await readLocalTextFile(ctx, 'system-file', systemFile)
   }
   if (skills === undefined && flags.get('all-skills') === true) delete body.skills
 

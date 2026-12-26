@@ -3,24 +3,21 @@
  * Built on the shared schema-to-CLI engine in `schema-flags.ts`.
  */
 import {
-  isAbsoluteTargetPath,
   isCoreNamespace,
   stripBuiltinNamespace,
   validateActionCliExtensions,
   type ActionManifest,
-  type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
-import path from 'node:path'
 import { booleanPositionalHint, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
 import type { CommandSpec } from './commands/index.js'
-import { expandHome, resolveConversationTarget } from './commands/shared.js'
+import { resolveConversationTarget } from './commands/shared.js'
 import { printValue } from './output.js'
 import {
   compileInputFlags,
-  coercePositionalValue,
+  applyPositionals,
   flagsFromSchema,
   formatPositionalSynopsis,
   kebabCase,
@@ -40,89 +37,10 @@ function extractResponsePath(value: unknown, segments: readonly string[]): unkno
   return current
 }
 
-const isPathLike = (raw: string): boolean =>
-  raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('.\\') || raw.startsWith('..\\') ||
-  raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') || isAbsoluteTargetPath(raw)
-
-async function resolveReadFilePositional(
-  pos: PluginActionCliPositionalSpec,
-  raw: string,
-  properties: Record<string, unknown>,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): Promise<{ field: string; value: unknown }> {
-  const fsp = await import('node:fs/promises')
-  const target = path.resolve(cwd, expandHome(raw, env))
-  let stat: Awaited<ReturnType<typeof fsp.stat>>
-  try {
-    stat = await fsp.stat(target)
-  } catch (err) {
-    if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (isPathLike(raw)) throw new CliError(`positional argument <${pos.field}> points to a missing path: ${raw}`, 'positional_file_not_found')
-      return { field: pos.field, value: coercePositionalValue(raw, pos.field, properties[pos.field]) }
-    }
-    throw new CliError(`positional argument <${pos.field}> failed to read ${raw}: ${err instanceof Error ? err.message : String(err)}`, 'positional_file_unreadable')
-  }
-  if (!stat.isFile()) {
-    throw new CliError(
-      `positional argument <${pos.field}> does not point to a regular file (${raw}${stat.isDirectory() ? ', is a directory' : ''})`,
-      'positional_not_a_file',
-    )
-  }
-  try {
-    return { field: pos.readFileInto!, value: await fsp.readFile(target, 'utf-8') }
-  } catch (err) {
-    throw new CliError(`positional argument <${pos.field}> failed to read file ${raw}: ${err instanceof Error ? err.message : String(err)}`, 'positional_file_unreadable')
-  }
-}
-
-async function applyPositionals(
-  manifest: ActionManifest,
-  positionals: readonly string[],
-  input: Record<string, unknown>,
-  properties: Record<string, unknown>,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): Promise<void> {
-  const specs = manifest.cli?.positional ?? []
-  for (const [index, pos] of specs.entries()) {
-    const raw = positionals[index]
-    if (raw === undefined) {
-      if (pos.required === true && input[pos.field] === undefined) {
-        throw new CliError(`missing positional argument <${pos.field}> (required by action ${manifest.pluginId}.${manifest.id})`, 'missing_positional')
-      }
-      continue
-    }
-    const resolved =
-      pos.readFileInto !== undefined
-        ? await resolveReadFilePositional(pos, raw, properties, cwd, env)
-        : { field: pos.field, value: coercePositionalValue(raw, pos.field, properties[pos.field]) }
-    if (input[resolved.field] !== undefined) {
-      throw new CliError(
-        `field "${resolved.field}" specified by both --${kebabCase(resolved.field)} and positional <${pos.field}>: provide only one`,
-        'conflicting_positional',
-      )
-    }
-    input[resolved.field] = resolved.value
-  }
-  if (positionals.length > specs.length) {
-    const extra = positionals.slice(specs.length)
-    throw new CliError(
-      `unexpected positional argument(s): ${extra.join(' ')} (action ${manifest.pluginId}.${manifest.id} accepts at most ${specs.length})${booleanPositionalHint(extra)}`,
-      'unexpected_positional',
-    )
-  }
-}
-
-interface DynamicCommand {
-  spec: CommandSpec
-  manifest: ActionManifest
-}
-
 const isValidCommandSegment = (seg: unknown): seg is string =>
   typeof seg === 'string' && seg.length > 0 && !seg.startsWith('-') && !seg.includes(' ') && !seg.includes('/') && !seg.includes(':')
 
-export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
+export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
   if (!manifest || typeof manifest !== 'object' || typeof manifest.pluginId !== 'string' || !manifest.pluginId || typeof manifest.id !== 'string' || !manifest.id) {
     throw new CliError('action manifest must be an object with non-empty pluginId and id', 'invalid_manifest')
   }
@@ -170,7 +88,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
     ? `full input JSON; properties ${skipped.map((s) => `"${s}"`).join(', ')} have no standalone flags (name collision) and must be passed via --input`
     : 'full input JSON (mutually exclusive with property flags and positionals)'
   const { pluginId, id: actionId } = manifest
-  const spec: CommandSpec = {
+  return {
     path: segments,
     description: `${manifest.cli?.description ?? manifest.description} (plugin action ${pluginId}.${actionId})`,
     flags: [
@@ -202,7 +120,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         }
         const obj: Record<string, unknown> = Object.create(null)
         await bindings.apply(ctx, obj, DYNAMIC_META_FLAGS)
-        await applyPositionals(manifest, ctx.positionals, obj, properties, ctx.cwd, ctx.env)
+        await applyPositionals(ctx, obj, properties, positionals, { action: `${pluginId}.${actionId}` })
         if (defaultCwd !== undefined) {
           const nodeVal = defaultCwd.nodeIdField !== undefined ? obj[defaultCwd.nodeIdField] : undefined
           const suppressed =
@@ -245,7 +163,6 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
       printValue(ctx.io, result, ctx.json)
     },
   }
-  return { spec, manifest }
 }
 
 export interface SkippedAction {
@@ -310,7 +227,7 @@ export function assertNoConflict(existingPaths: readonly (readonly string[])[], 
 }
 
 export interface DynamicRegistry {
-  commands: DynamicCommand[]
+  commands: CommandSpec[]
   skipped: SkippedAction[]
 }
 
@@ -318,10 +235,10 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
   const manifests = await hub.get<ActionManifest[]>('/api/actions')
   if (!Array.isArray(manifests)) throw new CliError('GET /api/actions response must be an array', 'invalid_response')
   const taken: (readonly string[])[] = [...corePaths]
-  const commands: DynamicCommand[] = []
+  const commands: CommandSpec[] = []
   const skipped: SkippedAction[] = []
   for (const manifest of manifests) {
-    let dyn: DynamicCommand
+    let dyn: CommandSpec
     try {
       dyn = dynamicCommandOf(manifest)
     } catch (err) {
@@ -332,8 +249,8 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
       }
       throw err
     }
-    assertNoConflict(taken, dyn.spec.path)
-    taken.push(dyn.spec.path)
+    assertNoConflict(taken, dyn.path)
+    taken.push(dyn.path)
     commands.push(dyn)
   }
   return { commands, skipped }

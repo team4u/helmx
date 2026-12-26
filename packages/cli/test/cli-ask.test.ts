@@ -6,10 +6,9 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ConversationInputResult } from '@helmx/protocol'
 import type { StdinSource } from '../src/options.js'
-import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
+import { assertMatches, openMockHubCli, pipedStdin } from './helpers/cli-harness.js'
 
 const ttyStdin = (): StdinSource => ({ isTTY: true, readAll: () => Promise.reject(new Error('must not read stdin when stdin is a TTY')) })
-const pipedStdin = (text: string): StdinSource => ({ isTTY: false, readAll: () => Promise.resolve(text) })
 const waitResult = (answer: string, conversationId = 9): ConversationInputResult => ({
   status: 'completed', conversationId, submissionId: 1, entryId: 2, text: answer,
 })
@@ -32,17 +31,17 @@ test('ask: basic flow, piped stdin merge, local validation, creation/turn/delete
       failDelete
         ? { status: 409, body: { error: { code: 'conversation_managed_by_plugin', message: 'managed' } } }
         : { status: 204 },
-  })
+  }, { defaultRunOptions: { stdin: ttyStdin() } })
 
   // Basic flow (--json & human & --help)
   assert.deepEqual(
-    await json(['ask', '你好', '--profile', 'dev', '--cwd', '/tmp/x', '--model', 'openai/gpt', '--title', 'T', '--tags', 'a,b'], { stdin: ttyStdin() }),
+    await json(['ask', '你好', '--profile', 'dev', '--cwd', '/tmp/x', '--model', 'openai/gpt', '--title', 'T', '--tags', 'a,b']),
     { conversationId: 9, submissionId: 1, entryId: 2, answer: 'answer body text', deleted: false },
   )
   assert.deepEqual(hub.hits[0]?.body, { title: 'T', profileId: 'dev', cwd: '/tmp/x', model: 'openai/gpt', tags: ['a', 'b'] })
   assert.deepEqual(hub.hits[1]?.body, { text: '你好', whenBusy: 'reject' })
-  assert.equal((await ok(['ask', '你好'], { stdin: ttyStdin() })).out, 'answer body text\n')
-  assert.ok((await ok(['ask', '--help'], { stdin: ttyStdin() })).out.includes('One-shot Q&A'))
+  assert.equal((await ok(['ask', '你好'])).out, 'answer body text\n')
+  assert.ok((await ok(['ask', '--help'])).out.includes('One-shot Q&A'))
   assert.equal(hub.hits.length, 4)
 
   // Piped stdin merge & standalone stdin
@@ -63,24 +62,24 @@ test('ask: basic flow, piped stdin merge, local validation, creation/turn/delete
 
   // Creation failure
   createMode = 'fail'
-  const { res: createFailRes, err: createErr } = await fail(['ask', 'hi', '--cwd', 'relative/path'], 'validation_error', { stdin: ttyStdin() })
+  const { res: createFailRes, err: createErr } = await fail(['ask', 'hi', '--cwd', 'relative/path'], 'validation_error')
   assert.equal(createErr.message, 'cwd must be an absolute path')
   assert.equal(createFailRes.out, '')
 
   // Generation failure keeps conversation & exposes details.conversationId
   createMode = 'ok'
   waitMode = 'turn_failed'
-  const { res: turnRes, err: turnErr } = await fail<{ conversationId: number; reason: string }>(['ask', 'hi'], 'turn_failed', { stdin: ttyStdin() })
+  const { res: turnRes, err: turnErr } = await fail<{ conversationId: number; reason: string }>(['ask', 'hi'], 'turn_failed')
   assertMatches(turnErr.message, ['provider_error', '#9', 'helmx conversations get 9'])
   assert.deepEqual([turnErr.details?.conversationId, turnErr.details?.reason, turnRes.out], [9, 'provider_error', ''])
 
   // --delete-on-success succeeds, and surfaces delete failure explicitly
   waitMode = 'ok'
-  assert.equal((await json<{ deleted: boolean }>(['ask', 'hi', '--delete-on-success'], { stdin: ttyStdin() })).deleted, true)
+  assert.equal((await json<{ deleted: boolean }>(['ask', 'hi', '--delete-on-success'])).deleted, true)
   assert.ok(hub.hits.some((h) => h.method === 'DELETE' && h.path === '/api/conversations/9'))
 
   failDelete = true
-  const { res: delFailRes, err: delErr } = await fail<{ conversationId: number }>(['ask', 'hi', '--delete-on-success'], 'conversation_managed_by_plugin', { stdin: ttyStdin() })
+  const { res: delFailRes, err: delErr } = await fail<{ conversationId: number }>(['ask', 'hi', '--delete-on-success'], 'conversation_managed_by_plugin')
   assertMatches(delErr.message, ['answer received', '#9'])
   assert.deepEqual([delErr.details?.conversationId, delFailRes.out], [9, ''])
 })
@@ -100,7 +99,7 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
       return { body: waitBody }
     },
     'DELETE /api/conversations/9': () => ({ status: 204 }),
-  })
+  }, { defaultRunOptions: { stdin: ttyStdin() } })
 
   for (const body of [
     {}, null,
@@ -112,7 +111,7 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
     { ...waitResult('answer'), entryId: 'e1' },
   ]) {
     waitBody = body
-    const { res, err } = await fail<{ conversationId: number }>(['ask', 'hi', '--delete-on-success'], 'invalid_response', { stdin: ttyStdin() })
+    const { res, err } = await fail<{ conversationId: number }>(['ask', 'hi', '--delete-on-success'], 'invalid_response')
     assertMatches(err.message, ['#9', 'helmx conversations get 9'])
     assert.deepEqual([err.details?.conversationId, res.out], [9, ''])
     assert.ok(!hub.hits.some((h) => h.method === 'DELETE'))
@@ -121,20 +120,20 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
   // Empty text is valid
   waitBody = waitResult('')
   assert.deepEqual(
-    await json(['ask', 'hi', '--delete-on-success'], { stdin: ttyStdin() }),
+    await json(['ask', 'hi', '--delete-on-success']),
     { conversationId: 9, submissionId: 1, entryId: 2, answer: '', deleted: true },
   )
   assert.ok(hub.hits.some((h) => h.method === 'DELETE' && h.path === '/api/conversations/9'))
-  assert.equal((await ok(['ask', 'hi'], { stdin: ttyStdin() })).out, '')
+  assert.equal((await ok(['ask', 'hi'])).out, '')
 
   // --timeout validation & timeout error
   const hitsBefore = hub.hits.length
-  await fail(['ask', 'hi', '--timeout', '0'], 'invalid_flag_value', { stdin: ttyStdin() })
-  await fail(['ask', 'hi', '--timeout', '-5'], 'invalid_flag_value', { stdin: ttyStdin() })
+  await fail(['ask', 'hi', '--timeout', '0'], 'invalid_flag_value')
+  await fail(['ask', 'hi', '--timeout', '-5'], 'invalid_flag_value')
   assert.equal(hub.hits.length, hitsBefore)
 
   delayMs = 400
-  const { res: timedRes, err: timedErr } = await fail<{ conversationId: number }>(['ask', 'hi', '--timeout', '80'], 'timeout', { stdin: ttyStdin() })
+  const { res: timedRes, err: timedErr } = await fail<{ conversationId: number }>(['ask', 'hi', '--timeout', '80'], 'timeout')
   assertMatches(timedErr.message, ['#9', 'helmx conversations get 9'])
   assert.deepEqual([timedErr.details?.conversationId, timedRes.out], [9, ''])
 })

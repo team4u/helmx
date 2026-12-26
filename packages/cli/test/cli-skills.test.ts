@@ -117,7 +117,7 @@ test('skills save/delete, skills kits/kits-record/export-kit, and plugin_disable
       { skillId: 'broken-kit', source: 'agents', status: 'invalid_manifest', error: 'bad kit.json', profiles: [], templates: [], plugins: [] },
     ],
   }
-  const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
     'PUT /api/skills/my-skill': (body) => ({ body: { id: 'my-skill', name: 'my-skill', references: Object.keys(((body as { references?: Record<string, string> }).references) ?? {}).sort() } }),
     'DELETE /api/skills/my-skill': () => ({ body: { ok: true } }),
     'GET /api/skills/kits': () => ({ body: kitsResponse }),
@@ -127,10 +127,14 @@ test('skills save/delete, skills kits/kits-record/export-kit, and plugin_disable
   }, { defaultRunOptions: { cwd: workDir } })
 
   // skills save & delete
-  await json(['skills', 'save', 'my-skill', '--skill-md', '---\nname: my-skill\n---\n# Inline\n', '--references', '{"references/a.md":"alpha"}'])
-  assert.deepEqual(lastHit()?.body, { skillMd: '---\nname: my-skill\n---\n# Inline\n', references: { 'references/a.md': 'alpha' } })
-  await json(['skills', 'save', 'my-skill', '--skill-md-file', 'SKILL.md', '--reference-file', 'references/guide.md=guide.md'])
-  assert.deepEqual(lastHit()?.body, { skillMd: '---\nname: local-skill\ndescription: from file\n---\n# Body\n', references: { 'references/guide.md': '# Guide\n' } })
+  assert.deepEqual(
+    await requestBody(['skills', 'save', 'my-skill', '--skill-md', '---\nname: my-skill\n---\n# Inline\n', '--references', '{"references/a.md":"alpha"}']),
+    { skillMd: '---\nname: my-skill\n---\n# Inline\n', references: { 'references/a.md': 'alpha' } },
+  )
+  assert.deepEqual(
+    await requestBody(['skills', 'save', 'my-skill', '--skill-md-file', 'SKILL.md', '--reference-file', 'references/guide.md=guide.md']),
+    { skillMd: '---\nname: local-skill\ndescription: from file\n---\n# Body\n', references: { 'references/guide.md': '# Guide\n' } },
+  )
   assert.deepEqual(await json(['skills', 'delete', 'my-skill']), { ok: true })
   assert.equal(lastHit()?.method, 'DELETE')
 
@@ -150,10 +154,11 @@ test('skills save/delete, skills kits/kits-record/export-kit, and plugin_disable
     'team-kit v1.0.0 [agents]: outdated',
     'broken-kit [agents]: invalid_manifest (bad kit.json)',
   ])
-  await json(['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel'])
-  assert.deepEqual(lastHit()?.body, { profiles: ['reviewer'], templates: ['triage'], plugins: ['review-panel'] })
-  await json(['skills', 'kits-record', 'team-kit', '--remove'])
-  assert.deepEqual(lastHit()?.body, { remove: true })
+  assert.deepEqual(
+    await requestBody(['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel']),
+    { profiles: ['reviewer'], templates: ['triage'], plugins: ['review-panel'] },
+  )
+  assert.deepEqual(await requestBody(['skills', 'kits-record', 'team-kit', '--remove']), { remove: true })
 
   const outDir = path.join(workDir, 'team-kit')
   const exportOut = await json<{ outDir: string; fileCount: number; warnings: string[] }>([

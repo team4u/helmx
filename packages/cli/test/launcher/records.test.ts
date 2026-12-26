@@ -5,27 +5,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
-import { readCurrentRelease, writeCurrentRelease } from '@helmx/env-io';
-import { isBlockedVersionActive, parseLinuxStartTime, persistableLaunchConfig, readPidRecord, readProcessStartTime, removePidFileIfMatch, resolveEffectiveLaunchConfig, writePidRecord } from '../../src/launcher/records.js';
+import {
+  assertDistTag, hubPidPath, isBlockedVersionActive, parseLinuxStartTime, persistableLaunchConfig,
+  readCurrentRelease, readHubPidRecord, readProcessStartTime, removeHubPidRecordIfMatch,
+  resolveBlockedCooldownMs, resolveEffectiveLaunchConfig, writeCurrentRelease, writeHubPidRecord,
+} from '@helmx/env-io';
 import { readCurrentEntry } from '../../src/launcher/current.js';
-import { assertDistTag, assertInstallIsolation, defaultHubDataDir, pathsOf, resolveBlockedCooldownMs, resolveInstallRoot, resolvePayloadPackageName, resolveRegistryUrl } from '../../src/launcher/layout.js';
+import { assertInstallIsolation, resolveRegistryUrlForEnv } from '@helmx/env-io/hub-payload';
+import { defaultHubDataDir, resolveInstallRoot, resolvePayloadPackageName } from '../../src/launcher/layout.js';
 import { hubHealthUrl } from '../../src/launcher/health.js';
 import { assertUsageError } from './fixtures.js';
 
 test('hub.pid round-trips and rejects invalid shapes explicitly', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-pid-');
-  assert.equal(await readPidRecord(root), null);
+  assert.equal(await readHubPidRecord(root), null);
   const record = { pid: 12345, version: '1.2.3', entryPath: '/opt/releases/1.2.3/uuid/node_modules/@helmx/hub/start.mjs', port: 3202, host: '127.0.0.1', dataDir: '/home/u/.helmx', startedAt: '2026-01-01T00:00:00.000Z' };
-  await writePidRecord(root, record);
-  assert.deepEqual(await readPidRecord(root), record);
+  await writeHubPidRecord(root, record);
+  assert.deepEqual(await readHubPidRecord(root), record);
   for (const [override, re] of [[{ pid: 0 }, /pid.*positive integer/], [{ version: 'not-semver' }, /invalid SemVer/], [{ port: 99999 }, /integer port/], [{ startTime: -1 }, /startTime.*non-negative integer/]] as const) {
-    await assert.rejects(writePidRecord(root, { ...record, ...override }), re);
+    await assert.rejects(writeHubPidRecord(root, { ...record, ...override }), re);
   }
   const withStart = { ...record, startTime: 123456 };
-  await writePidRecord(root, withStart);
-  assert.deepEqual(await readPidRecord(root), withStart);
-  writeFileSync(pathsOf(root).pidPath, '{corrupt', 'utf8');
-  await assert.rejects(readPidRecord(root), /hub\.pid is corrupt/);
+  await writeHubPidRecord(root, withStart);
+  assert.deepEqual(await readHubPidRecord(root), withStart);
+  writeFileSync(hubPidPath(root), '{corrupt', 'utf8');
+  await assert.rejects(readHubPidRecord(root), /hub\.pid is corrupt/);
 });
 
 test('Linux /proc start time parsing counts fields after the comm segment only', async () => {
@@ -37,15 +41,15 @@ test('Linux /proc start time parsing counts fields after the comm segment only',
   if (process.platform === 'linux') assert.ok(typeof live === 'number' && live >= 0); else assert.equal(live, null);
 });
 
-test('removePidFileIfMatch only removes an unchanged record (compare-and-swap)', async (t) => {
+test('removeHubPidRecordIfMatch only removes an unchanged record (compare-and-swap)', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-pidcas-');
   const record = { pid: 4711, version: '1.0.0', entryPath: '/x/start.mjs', port: 3202, startedAt: '2026-01-01T00:00:00.000Z' };
-  await writePidRecord(root, record);
-  await writePidRecord(root, { ...record, pid: 4712 });
-  assert.equal(await removePidFileIfMatch(root, record), false);
-  assert.ok((await readPidRecord(root)) !== null);
-  assert.equal(await removePidFileIfMatch(root, { ...record, pid: 4712 }), true);
-  assert.equal(await readPidRecord(root), null);
+  await writeHubPidRecord(root, record);
+  await writeHubPidRecord(root, { ...record, pid: 4712 });
+  assert.equal(await removeHubPidRecordIfMatch(root, record), false);
+  assert.ok((await readHubPidRecord(root)) !== null);
+  assert.equal(await removeHubPidRecordIfMatch(root, { ...record, pid: 4712 }), true);
+  assert.equal(await readHubPidRecord(root), null);
 });
 
 test('blocked cooldown boundaries: unparseable timestamps keep blocking', () => {
@@ -89,9 +93,9 @@ test('layout helpers: dist-tag, install root, registry, package name, cooldown e
   assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub' }), path.resolve('/opt/hub'));
   assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub/' }), path.resolve('/opt/hub'));
   assert.equal(resolveInstallRoot({}), path.join(os.homedir(), '.helmx-hub'));
-  assert.equal(resolveRegistryUrl({}, 'https://registry.example.com/'), 'https://registry.example.com');
-  assert.equal(resolveRegistryUrl({ HELMX_NPM_REGISTRY: 'https://mirror.example.com' }), 'https://mirror.example.com');
-  assert.throws(() => resolveRegistryUrl({}, 'ftp://bad'), /invalid npm registry URL/);
+  assert.equal(resolveRegistryUrlForEnv({}, 'https://registry.example.com/'), 'https://registry.example.com');
+  assert.equal(resolveRegistryUrlForEnv({ HELMX_NPM_REGISTRY: 'https://mirror.example.com' }), 'https://mirror.example.com');
+  assert.throws(() => resolveRegistryUrlForEnv({}, 'ftp://bad'), /invalid npm registry URL/);
   assert.equal(resolvePayloadPackageName({}), '@helmx/hub');
   assert.equal(resolvePayloadPackageName({ HELMX_PAYLOAD_PACKAGE: '@acme/payload' }), '@acme/payload');
   assert.throws(() => resolvePayloadPackageName({ HELMX_PAYLOAD_PACKAGE: 'not a name' }), /invalid payload package name/);
