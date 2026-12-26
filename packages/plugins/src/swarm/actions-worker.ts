@@ -184,7 +184,7 @@ export function createWorkerHandlers(
       if (!fresh || fresh.status !== 'active' || dispatchGuard.isClosing(group.id)) throw groupClosedError(group.id, '已不可用或已结单')
       const existing = groups.findMember(fresh, memberName)
       if (existing) {
-        if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
+        if (idempotencyKey && existing.dispatchKey === ctx.host.redact(idempotencyKey)) {
           const briefPost = findMemberBrief(groups.scanPosts, fresh, existing)
           return {
             result: {

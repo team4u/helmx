@@ -223,7 +223,7 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      prepareBoardRead: async () => {}, scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
+      scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
       findMember: (g: CollabGroupRecord, target: string | number) => g.members.find((m) => m.name === target || m.conversationId === target),
       findWorkerMember: (id: number) => { const member = group.members.find((m) => m.conversationId === id); return member ? { group, member } : undefined },
       admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),

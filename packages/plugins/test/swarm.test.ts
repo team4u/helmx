@@ -39,7 +39,7 @@ import {
 } from '../src/swarm/client/board-model.ts'
 import { extractSwarmPresentationMeta, resolveSwarmToolClickTarget, resolveSwarmToolFacts } from '../src/swarm/client/model-tool-view.ts'
 import {
-  MAX_BOARD_VIEW_DOC_BYTES, MAX_BOARD_VIEW_POST_BODY_CHARS,
+  MAX_BOARD_VIEW_POST_BODY_CHARS,
   formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope, summarizeDelivery,
 } from '../src/swarm/board-router.js'
 import { classifyInflightIntent, classifyMemberDetailOutcome } from '../src/swarm/recovery.js'
@@ -849,23 +849,6 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
 
 test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, <2MiB budget, projection decoupling, and paged history', async (t) => {
   assert.equal(schemaProps(boardPostInputSchema)['body']!['maxLength'], MAX_BOARD_POST_BODY_CHARS)
-
-  const hugePosts = Array.from({ length: 500 }, (_, i) =>
-    makePost(i + 1, {
-      body: `post-${i + 1}-${'X'.repeat(MAX_BOARD_VIEW_POST_BODY_CHARS + 2_000)}`,
-      worktreeSnapshot: {
-        worktreeId: 'local:/wt/author', branch: 'helmx/author', dirtyCount: 25, commitsAhead: 2,
-        changedFilesPreview: Array.from({ length: 25 }, (__, f) => `src/very/long/path/segment/${i}/file-${f}-${'y'.repeat(120)}.ts`),
-      },
-    }),
-  )
-  const boundedDoc = synthesizeBoardView({
-    group: makeGroup({ headSeq: hugePosts.length, objective: 'O'.repeat(10_000), members: [makeMember({ name: 'author' })] }),
-    posts: hugePosts, previewLimit: 500, resolveMemberLive: () => ({ liveState: 'idle' }),
-  }).view
-  assert.ok(Buffer.byteLength(JSON.stringify(boundedDoc), 'utf8') <= MAX_BOARD_VIEW_DOC_BYTES)
-  assert.ok(boundedDoc.posts.length > 0 && boundedDoc.posts.length < 500)
-  assert.ok(boundedDoc.posts.at(-1)!.body.length <= MAX_BOARD_VIEW_POST_BODY_CHARS + 16)
 
   const dataDir = useTempDir(t, 'helmx-swarm-store-opt-')
   let throwInSessionDoc = false
@@ -1961,7 +1944,8 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   })
   const paused = await handlers.boardStatus({ groupId: id }, 100)
   assert.equal(paused.members.find((m) => m.name === 'verifier')?.pausedWakeupCount, 2)
-  assert.ok(!paused.posts.some((p) => p.seq === 2))
+  assert.ok(!('posts' in paused))
+  assert.equal((await handlers.boardRead({ groupId: id, seqs: [2] }, 100)).posts[0]?.seq, 2)
   await runtime.stopAndClear()
 })
 

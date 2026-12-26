@@ -15,7 +15,6 @@ import {
 } from './contracts.js'
 
 export const MAX_BOARD_VIEW_POST_BODY_CHARS = 4_000
-export const MAX_BOARD_VIEW_DOC_BYTES = 1_536 * 1024
 export const MAX_RECEIPT_POSTS = 20
 
 export const ANTI_ECHO_RULE_FOOTER =

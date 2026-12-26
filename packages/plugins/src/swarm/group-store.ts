@@ -536,7 +536,6 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     getGroup, findMember, admitPost, acknowledgeArchivedWorkerErrors,
     findActiveGroupByCoordinator, findGroupByParticipant, findWorkerMember, findLatestGroupForConversation,
     scanPosts, findPostByKey,
-    async prepareBoardRead() {},
 
     buildBoardView(groupId, archivedBefore): BoardViewDoc {
       const validId = assertGroupId(groupId)
