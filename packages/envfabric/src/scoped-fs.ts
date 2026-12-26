@@ -482,20 +482,25 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       const message = binary ? 'bytes must be a Uint8Array' : 'content must be a string'
       throw new HelmxError('validation_error', message, 400, { nodeId, path: normRel })
     }
-    assertValidMaxBytes(opts?.maxBytes, nodeId)
+    const maxBytes = opts?.maxBytes
+    assertValidMaxBytes(maxBytes, nodeId)
     const byteSize = Buffer.byteLength(content)
-    assertWithinMaxBytes(byteSize, normRel, opts?.maxBytes, binary ? 'binary payload for' : 'content for')
+    assertWithinMaxBytes(byteSize, normRel, maxBytes, binary ? 'binary payload for' : 'content for')
     const expectedSha256 = mode === 'cas' ? opts?.expectedSha256 : undefined
     if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !FILE_REVISION_RE.test(expectedSha256))) {
       throw new HelmxError('validation_error', 'expectedSha256 must be 64 lowercase hexadecimal characters', 400, { nodeId, path: normRel })
     }
+    // Copy only the checked range before awaiting the lock, even for a length-tracking view.
+    const payload: WritePayload = typeof content === 'string'
+      ? { data: content, expectedSha256 }
+      : { data: new Uint8Array(content.buffer, content.byteOffset, byteSize).slice() }
     return withResolvedTarget(normRel, { signal: opts?.signal, lock: true }, async (r) => {
       const { absPath, existingInfo } = await prepareWriteTarget(r, normRel, opts?.mkdirParents === true)
       if (mode === 'exclusive' && existingInfo !== undefined) {
         throw new HelmxError('already_exists', `file already exists on node ${nodeId}: ${normRel}`, 409, { nodeId, path: normRel })
       }
       if (expectedSha256 !== undefined && existingInfo === undefined) throw createWriteConflict(normRel, expectedSha256, 'file does not exist', null)
-      return commitWrite(r, absPath, byteSize, typeof content === 'string' ? { data: content, expectedSha256 } : { data: content })
+      return commitWrite(r, absPath, byteSize, payload)
     })
   }
 

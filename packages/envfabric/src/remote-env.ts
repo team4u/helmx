@@ -159,7 +159,10 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     const rpc = await this.#rpcBounded(context)
     const opened = await this.#invokeFile(() => open(rpc), path, context)
     if (!opened.ok) return opened
-    const { readerId } = opened.value
+    const readerId = opened.value?.readerId
+    if (typeof readerId !== 'string' || !readerId.trim()) {
+      return { ok: false, error: new FileError('unknown', `node ${this.#nodeId} returned an invalid readerId when opening ${path}`, path) }
+    }
     const current = () => this.#resolver.getNodeEnvRpc(this.#nodeId) === rpc
     const call = async <T>(fn: () => Promise<RpcResult<T>>, respectAbort = false): Promise<Result<T, FileError>> => {
       if (!current()) {

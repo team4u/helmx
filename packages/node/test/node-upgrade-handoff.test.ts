@@ -1,6 +1,7 @@
 import { controlRequest } from '@helmx/env-io';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -48,13 +49,14 @@ const CANDIDATE_SCRIPT = [
 
 async function prepareWithFixture(opts: {
   dir: string; hubUrl: string; mode: 'candidate' | 'no-ack' | 'vanish' | 'starting' | 'exit'; oldRecord?: HandoffPidRecord; activateAckTimeoutMs?: number; bindControl?: boolean;
+  onPidWritten?(record: HandoffPidRecord): void;
 }) {
   const scriptPath = path.join(opts.dir, 'candidate-fixture.cjs');
   await fs.writeFile(scriptPath, CANDIDATE_SCRIPT, 'utf8');
   let record: HandoffPidRecord | null = opts.oldRecord ?? null;
   const store = {
     readPidRecord: async () => record,
-    writePidRecord: async (r: HandoffPidRecord) => { record = r; },
+    writePidRecord: async (r: HandoffPidRecord) => { record = r; opts.onPidWritten?.(r); },
     removePidFile: async () => { record = null; },
     get: () => record,
   };
@@ -154,6 +156,40 @@ describe('node-upgrade-handoff', { concurrent: true }, () => {
     } finally {
       if (alive()) process.kill(pid, 'SIGKILL');
       await waitFor(() => !alive(), 5_000, 'candidate exits');
+    }
+  });
+
+  it.for(['restore', 'remove', 'different PID', 'different instance'] as const)('IPC disconnect after PID write before activate: %s', async (ownership, t) => {
+    const dir = useTempDir(t, 'helmx-handoff-unsent-');
+    const hub = await openTokenHub(t, { expectedToken: 'cand:s' });
+    const oldRecord = ownership === 'remove' ? undefined : { pid: process.pid, instanceId: 'a'.repeat(32), endpoint: path.join(dir, 'old.sock') };
+    // Close the parent's channel synchronously in the PID write, without racing a child-side timer.
+    const spawned: ChildProcess[] = [];
+    const capture = (event: unknown) => spawned.push((event as { process: ChildProcess }).process);
+    const children = channel('child_process');
+    children.subscribe(capture);
+    let candidate: ChildProcess | undefined;
+    const { replacement, store, error } = await prepareWithFixture({
+      dir, hubUrl: hub.url, mode: 'no-ack', oldRecord,
+      onPidWritten(record) { if (candidate?.connected && candidate.pid === record.pid) candidate.disconnect(); },
+    }).finally(() => children.unsubscribe(capture));
+    assert.ok(replacement, error?.message);
+    candidate = spawned.find(child => child.pid === replacement.pid);
+    if (!candidate) { await replacement.abort(); assert.fail('missing candidate process handle'); }
+    try {
+      await assert.rejects(replacement.commit(), (e: Error) =>
+        !(e instanceof UpgradeCommitUnconfirmedError) && /rolling back safely/.test(e.message));
+      const current = store.get();
+      assert.ok(current && current.pid === candidate.pid);
+      assert.equal(candidate.connected, false);
+      const successor = ownership === 'different PID' ? { ...current, pid: process.pid }
+        : ownership === 'different instance' ? { ...current, instanceId: 'b'.repeat(32) } : undefined;
+      if (successor) await store.writePidRecord(successor);
+      await replacement.abort();
+      assert.deepEqual(store.get(), successor ?? oldRecord ?? null);
+      await waitFor(() => !realIsAlive(replacement.pid), 5_000, 'unactivated candidate exits');
+    } finally {
+      candidate.kill('SIGKILL');
     }
   });
 

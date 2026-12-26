@@ -132,18 +132,24 @@ export async function prepareNodeReplacement(
     else if (written) finish('dead');
   });
 
+  function requireConnectedCandidate() {
+    if (exited || !child.connected) {
+      phase = 'dead';
+      throw new Error('candidate exited or IPC channel disconnected before activate was sent; rolling back safely');
+    }
+  }
+
   const commit = async (): Promise<void> => {
     if (phase === 'activated') return;
     if (phase !== 'ready') {
       throw new Error(`candidate is not ready to commit (${phase}${phase === 'dead' ? ': candidate exited or IPC disconnected' : ''}); activate not sent`);
     }
-    if (!child.connected) {
-      phase = 'dead';
-      throw new Error('candidate IPC channel disconnected before activate was sent; rolling back safely');
-    }
+    requireConnectedCandidate();
     const previous = await options.readPidRecord();
     await options.writePidRecord({ pid: candidatePid, instanceId, endpoint });
     oldRecord = previous;
+    // IPC can close during PID I/O. Only before send can we prove activation was never attempted.
+    requireConnectedCandidate();
     phase = 'activating';
     const activate: ActivateMessage = {
       type: 'helmx-node.activate',
@@ -180,7 +186,7 @@ export async function prepareNodeReplacement(
     await killChild();
     if (oldRecord !== undefined) {
       const current = await options.readPidRecord().catch(() => null);
-      if (current !== null && current.instanceId === instanceId) {
+      if (current?.pid === candidatePid && current.instanceId === instanceId) {
         if (oldRecord !== null) await options.writePidRecord(oldRecord);
         else await options.removePidFile();
       }
