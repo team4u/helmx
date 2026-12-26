@@ -331,7 +331,7 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
 
     assert.ok(get('builtin:steps').tools.some((x) => x.name === 'update_steps' && x.presentationMetaSchema !== undefined))
     assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'ui'])
-    assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.foldable], ['builtin:composer/dock', 'steps-tool-row', true])
+    assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.placement], ['builtin:composer/dock', 'steps-tool-row', 'log'])
 
     assert.deepEqual([docFlags('builtin:port-forward', 'rules'), docFlags('builtin:port-forward', 'runtime')], [[true, true], [false, true]])
     assert.ok(get('builtin:port-forward').actions.every((a) => a.exposeToPrompt === false))

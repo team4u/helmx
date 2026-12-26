@@ -105,7 +105,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
     for (const exec of [envelope['execution'], details['execution']] as Array<Record<string, unknown>>) {
       assert.deepEqual({ cid: exec['conversationId'], cwd: exec['effectiveCwd'] }, { cid: child.id, cwd: childCwd })
     }
-    assert.deepEqual([details.model, details.effort], [child.model, child.thinkingLevel || undefined])
+    assert.deepEqual([details.label, details.model, details.effort], ['调研子任务', child.model, child.thinkingLevel || undefined])
     assert.ok(!('model' in envelope))
     assert.equal(await kernel.conversations.getLastAssistantText(1), '主回合完成')
   })

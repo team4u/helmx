@@ -236,8 +236,8 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
     const u = parsePluginUiContribution(entry)
     return u?.surface === 'tool.view' ? [u.spec] : []
   }), [
-    { id: 'subagent-card', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, line: [{ source: 'meta', ...badge }, { source: 'input', summary: 'label', ...badge }, { source: 'input', summary: 'agentType' }], detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
-    { id: 'workflow-card', toolNames: ['SubagentWorkflow'], title: { en: 'Workflow', 'zh-CN': '工作流' }, line: [{ source: 'meta', summary: 'label' }, { source: 'input', summary: 'label' }, { source: 'input', summary: 'name' }], detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' } },
+    { id: 'subagent-card', actionId: 'subagent', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, line: [{ source: 'meta', summary: 'label', ...badge }, { source: 'input', summary: 'label', ...badge }, { source: 'input', summary: 'agentType' }], detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
+    { id: 'workflow-card', actionId: 'run_graph', toolNames: ['SubagentWorkflow'], title: { en: 'Workflow', 'zh-CN': '工作流' }, line: [{ source: 'meta', summary: 'label' }, { source: 'input', summary: 'label' }, { source: 'input', summary: 'name' }], detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' } },
     { id: 'switch-model-card', toolNames: ['workflow_switch_model'], title: { en: 'Switch model', 'zh-CN': '切换模型' }, actionId: 'switch_model', line: [{ source: 'meta', summary: 'summary', ...badge }, { source: 'input', ...badge }], detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' } },
   ])
 
