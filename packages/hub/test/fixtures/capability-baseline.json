@@ -1037,7 +1037,7 @@
       "cliCommand": "preferences ui",
       "cliPositionals": [],
       "inputFields": [
-        "assistantConversationId",
+        "assistantHomeConversationId",
         "expected",
         "sidebarViews"
       ]
@@ -1486,7 +1486,24 @@
         "resources",
         "targetConversationId",
         "targetScope",
-        "text"
+        "text",
+        "workspaceId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:consult_cancel",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "requestId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:consult_status",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "requestId"
       ]
     },
     {
@@ -1498,7 +1515,6 @@
         "sourceCallId",
         "sourceEntryId",
         "targetConversationId",
-        "targetMain",
         "targetScope"
       ]
     },
@@ -1522,7 +1538,6 @@
         "sourceConversationId",
         "sourceEntryId",
         "targetConversationId",
-        "targetMode",
         "targetScope",
         "text",
         "thinkingLevel",
@@ -1673,6 +1688,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedOwnerConversationId",
         "expectedRevision",
         "operation",
         "reportId",
@@ -2375,15 +2391,6 @@
         "offset",
         "projectId",
         "q"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:projects:set_main",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "expectedMainConversationId",
-        "projectId"
       ]
     },
     {
@@ -3761,7 +3768,7 @@
       "qualifiedId": "core:preferences:ui_update",
       "visibility": "public",
       "inputFields": [
-        "assistantConversationId",
+        "assistantHomeConversationId",
         "expected",
         "sidebarViews"
       ]
@@ -3902,6 +3909,7 @@
     "ask_user",
     "bash",
     "cleanup_worktree",
+    "collaboration_consult",
     "collaboration_dispatch",
     "collaboration_report",
     "collaboration_suggest_discussion",
@@ -4004,7 +4012,6 @@
     "builtin:port-forward:screen:main",
     "builtin:port-forward:sidebar.item:port-forward-manager",
     "builtin:projects:composer.completer:project-references",
-    "builtin:projects:plugin.slot:group-main-setup",
     "builtin:projects:plugin.slot:project-header",
     "builtin:projects:plugin.slot:project-menu",
     "builtin:projects:plugin.slot:project-picker",

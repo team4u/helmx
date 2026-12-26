@@ -166,7 +166,7 @@ test('咨询只带上明确选定的项目资料页，标明截断和来源，�
   let prompt = ''
   faux.setResponses([context => { prompt = JSON.stringify(context); return fauxAssistantMessage('Use the current rule') }])
   const consult = (resourceId: string) => call<{ materials: object[] }>('consult', {
-    targetScope: scope, text: 'Read the manual', requestId: 'manual', resources: [{ resourceId, offset: 2 }],
+    targetScope: scope, text: 'Read the manual', requestId: `manual-${resourceId}`, resources: [{ resourceId, offset: 2 }],
   })
   await assertRejectsCode(() => consult('nonexistent'), 'not_found')
   assert.equal(prompt, '')

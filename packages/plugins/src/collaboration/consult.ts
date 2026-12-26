@@ -6,7 +6,7 @@ import {
 import { truncate } from '../entry-text.js'
 import { asDeletedConversationId, getConversationOrUndefined, isConversationNotFoundError, listAllKvEntries, reportPluginError } from '../shared-helpers.js'
 import {
-  adviceSchema, assertExecutable, consultInput, createPeer, prepareQuestion, receiptFields, route, selectedMessages, unavailable,
+  adviceSchema, assertExecutable, consultInput, createPeer, environment, prepareQuestion, receiptFields, route, selectedMessages, unavailable,
   type Advice, type ConsultInput, type Target,
 } from './consult-target.js'
 import { keyOf } from './dispatch-ledger.js'
@@ -21,7 +21,8 @@ const statusSchema = s.object({
 type Status = Infer<typeof statusSchema>
 type Receipt = {
   source: number; fingerprint: string; target: Target; anchor: string; tag: string
-  messagesHash: string; materials: Advice['materials']; execution?: number; outcome?: Status
+  environment?: ReturnType<typeof environment>; stopping?: true
+  messagesHash?: string; materials: Advice['materials']; execution?: number; outcome?: Status
 }
 type Flight = { source: number; fingerprint: string; controller: AbortController; result: Promise<Advice> }
 const keyFor = (source: number, requestId: string) => `${source}:${keyOf(requestId)}`
@@ -47,7 +48,14 @@ export function registerConsult(ctx: HelmxPluginContext) {
   const { host } = ctx
   const receipts = ctx.kv<Receipt>('consultations')
   const pending = new Map<string, Flight>()
-  const workers = new Map<number, string>()
+  const workers = new Map<number, { requestId: string; release: () => void }>()
+  function protect(id: number, key: string) {
+    if (!workers.has(id)) workers.set(id, { requestId: `consult:${key}`, release: host.manageConversation(id) })
+  }
+  function release(id: number) {
+    workers.get(id)?.release()
+    workers.delete(id)
+  }
   const exists = (id: number) => getConversationOrUndefined(host, id)
   const save = async (key: string, record: Receipt) => {
     receipts.set(key, record)
@@ -67,14 +75,32 @@ export function registerConsult(ctx: HelmxPluginContext) {
     return verify(record)
   }
   function worker(record: Receipt) {
-    const peer = record.execution ? exists(record.execution) : host.listConversations({ level: 'top', ownedBy: 'helmx', tag: record.tag }).find(c => c.tags.includes(record.tag))
-    return peer?.ownedBy === 'helmx' && peer.tags.includes(record.tag) ? peer : undefined
+    if (record.execution) {
+      const peer = exists(record.execution)
+      if (peer && peer.ownedBy !== 'helmx') throw unavailable()
+      return peer
+    }
+    const peers = host.listConversations({ level: 'top', ownedBy: 'helmx', tag: record.tag }).filter(c => c.tags.includes(record.tag))
+    if (peers.length > 1) throw unavailable()
+    return peers[0]
+  }
+  async function stop(record: Receipt) {
+    const peer = worker(record)
+    if (!peer) return
+    await host.abortConversationGuarded(peer.id, { expectedOwnership: 'helmx' })
+    if (exists(peer.id)?.status === 'working') throw interrupted()
   }
   async function reap(key: string, record: Receipt) {
     const peer = worker(record)
     if (peer) {
+      release(peer.id)
       try { await host.deleteConversationGuarded(peer.id, { expectedOwnership: 'helmx' }, { allowActive: true }) }
-      catch (error) { if (!isConversationNotFoundError(error)) throw error }
+      catch (error) {
+        if (!isConversationNotFoundError(error)) {
+          if (exists(peer.id)?.ownedBy === 'helmx') protect(peer.id, key)
+          throw error
+        }
+      }
     }
     if (!exists(record.source)) receipts.delete(key)
     else if (record.execution) {
@@ -86,8 +112,8 @@ export function registerConsult(ctx: HelmxPluginContext) {
   function checkWorker(record: Receipt, peer: ConversationSummary) {
     const { scope, provider } = verify(record)
     const current = worker(record)
-    if (!current || current.id !== peer.id || isConversationArchived(current) || current.profileId !== peer.profileId ||
-      current.nodeId !== peer.nodeId || current.cwd !== peer.cwd || current.model !== peer.model ||
+    if (!current || current.id !== peer.id || isConversationArchived(current) || !current.tags.includes(record.tag)
+      || keyOf(environment(current)) !== keyOf(record.environment) ||
       (scope ? provider?.resolve(peer.id)?.id !== scope.id : current.hasGroupMembership)) throw unavailable()
     return current
   }
@@ -102,7 +128,6 @@ export function registerConsult(ctx: HelmxPluginContext) {
         return record.outcome.result
       }
     }
-    let release: (() => void) | undefined
     let peer: ConversationSummary | undefined
     const requestId = `consult:${key}`
     try {
@@ -111,38 +136,45 @@ export function registerConsult(ctx: HelmxPluginContext) {
         const target = pickDefinedFields(input, 'targetScope', 'targetConversationId', 'workspaceId', 'entryIds')
         const destination = route(ctx, source, target)
         assertExecutable(ctx, source, target.targetConversationId)
+        // Reserve before the first await. A retry must never launch a second execution, even during preparation.
+        record = { source, fingerprint, target, anchor: destination.anchor, tag: `consult:${randomUUID()}`, materials: [] }
+        await save(key, record)
+        signal.throwIfAborted()
         const question = await prepareQuestion(ctx, source, destination.scope, input, signal)
         signal.throwIfAborted()
-        // The unique tag bridges a crash between conversation creation and recording its ID.
-        record = { source, fingerprint, target, anchor: destination.anchor, tag: `consult:${randomUUID()}`,
-          messagesHash: question.messagesHash, materials: question.materials }
-        await save(key, record)
-        verify(record)
-        peer = await createPeer(ctx, destination, input, record.tag, signal)
-        record.execution = peer.id
-        workers.set(peer.id, requestId)
-        release = host.manageConversation(peer.id)
+        if (verify(record).placement !== destination.placement) throw unavailable()
+        const instance = await createPeer(ctx, destination, input, record.tag, signal)
+        peer = instance
+        record.messagesHash = question.messagesHash
+        record.materials = question.materials
+        record.environment = environment(instance)
+        record.execution = instance.id
+        protect(instance.id, key)
         await save(key, record)
         const { scope, provider } = verify(record)
-        if (scope && provider) await provider.exclusive(() => provider.attach(scope.id, peer!.id))
+        if (scope && provider) await provider.exclusive(() => provider.attach(scope.id, instance.id))
+        const selected = target.entryIds && target.targetConversationId ? host.getConversation(target.targetConversationId) : undefined
         await verifyAnswer(record)
-        const snapshot = record, instance = peer
+        const snapshot = record
         const check = (): undefined => {
           signal.throwIfAborted()
           assertExecutable(ctx, source, target.targetConversationId)
-          assertOnline(ctx, checkWorker(snapshot, instance).nodeId ?? 'local')
+          if (verify(snapshot).placement !== destination.placement) throw unavailable()
+          if (selected && host.getConversation(selected.id).lastEntryId !== selected.lastEntryId) throw unavailable()
+          const fresh = checkWorker(snapshot, instance)
+          if (fresh.lastEntryId || fresh.completionSeq || fresh.pendingAskCount || fresh.stateChangeSeq !== instance.stateChangeSeq) throw unavailable()
+          assertOnline(ctx, fresh.nodeId ?? 'local')
         }
         check()
         await host.deliverAgentReport(peer.id, question.text, {
           requestId, quiet: true, whenBusy: 'reject', whenPendingAsk: 'reject', assertBeforeCommit: check,
-          expectedStateSeq: host.getConversation(peer.id).stateChangeSeq, meta: { renderer: 'collaboration:consult' },
-          ...(destination.peer?.environment.thinkingLevel && { thinkingLevel: destination.peer.environment.thinkingLevel }),
+          expectedStateSeq: instance.stateChangeSeq, meta: { renderer: 'collaboration:consult' },
+          ...(destination.peer?.conversation.thinkingLevel && { thinkingLevel: destination.peer.conversation.thinkingLevel }),
         })
       } else {
         peer = worker(record)
         if (!peer || !record.execution) throw interrupted()
-        workers.set(peer.id, requestId)
-        release = host.manageConversation(peer.id)
+        protect(peer.id, key)
         checkWorker(record, peer)
       }
       const submission = await host.getConversationSubmission(peer.id, requestId)
@@ -164,15 +196,19 @@ export function registerConsult(ctx: HelmxPluginContext) {
       return result
     } catch (error) {
       if (record && !host.isClosing) {
+        if (signal.aborted) {
+          record.stopping = true
+          await save(key, record)
+          await stop(record)
+          delete record.stopping
+        }
         record.outcome = signal.aborted ? { status: 'cancelled', error: cancelled().message }
           : { status: 'interrupted', error: truncate(host.redact(errorMessageOf(error)), 500) }
         await save(key, record)
       }
       throw signal.aborted ? cancelled() : error
     } finally {
-      release?.()
       if (record?.outcome && !host.isClosing) await reap(key, record).catch(error => diagnostic(ctx, error))
-      if (peer) workers.delete(peer.id)
     }
   }
 
@@ -219,6 +255,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
           await task.result.catch(() => {})
         }
         const record = receipts.get(key)
+        if (record?.stopping) throw new HelmxError('consult_stop_unconfirmed', 'Cannot verify that execution stopped. Check the original operation.', 409)
         if (!record && !pending.has(key)) throw new HelmxError('not_found', 'Unknown consultation', 404)
         if (record?.outcome) {
           if (record.outcome.result) await verifyAnswer(record)
@@ -229,7 +266,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
     })
   }
   ctx.hook.onInput(({ conversationId, input }) => {
-    const requestId = workers.get(conversationId)
+    const requestId = workers.get(conversationId)?.requestId
     if (requestId && (input.id !== requestId || input.origin !== 'agent')) return { action: 'block', reason: 'A temporary consultation only accepts its original request.' }
   })
   ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
@@ -241,13 +278,33 @@ export function registerConsult(ctx: HelmxPluginContext) {
   })
   ctx.service({
     id: 'consultations',
+    async prepare() {
+      // Harness scheduling resumes before reconciliation. Restore isolation and stop intents first.
+      for (const { key, value } of listAllKvEntries(receipts)) {
+        if (value.outcome && !value.execution) continue
+        try {
+          const peer = worker(value)
+          if (!peer) continue
+          protect(peer.id, key)
+          if (value.stopping || value.outcome || !exists(value.source)) await stop(value)
+        } catch (error) { diagnostic(ctx, error) }
+      }
+    },
     start() {},
     liveTasks: () => [...pending.keys()].map(key => `consult:${key}`),
     async reconcile() {
       for (const { key, value } of listAllKvEntries(receipts)) {
         if (pending.has(key)) continue
-        if (value.outcome || !exists(value.source)) {
-          if (value.execution || !exists(value.source)) await reap(key, value)
+        if (value.outcome || value.stopping || !exists(value.source)) {
+          try {
+            if (value.stopping) {
+              await stop(value)
+              value.outcome = { status: 'cancelled', error: cancelled().message }
+              delete value.stopping
+              await save(key, value)
+            }
+            if (value.execution || !exists(value.source)) await reap(key, value)
+          } catch (error) { diagnostic(ctx, error) }
         } else {
           // A recovered request may wait for a human. Never wait on it during Hub startup.
           void launch(key, value.source, value.fingerprint).catch(error => diagnostic(ctx, error))
@@ -257,6 +314,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
     async stop() {
       for (const task of pending.values()) task.controller.abort()
       await Promise.allSettled([...pending.values()].map(t => t.result))
+      for (const id of workers.keys()) release(id)
     },
   })
   host.onEvent('conversation.deleted', async event => {

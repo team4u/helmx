@@ -1,6 +1,6 @@
 import {
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, pickDefinedFields, s,
-  type ConversationActionGuardCapability, type ConversationEntry, type DraftScope, type HelmxPluginContext, type Infer,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
+  type ConversationActionGuardCapability, type ConversationSummary, type ConversationDetail, type ConversationEntry, type DraftScope, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isConsultation } from '../shared-helpers.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
@@ -32,15 +32,18 @@ export type Advice = Infer<typeof adviceSchema>
 export type Target = Pick<ConsultInput, 'targetScope' | 'targetConversationId' | 'workspaceId' | 'entryIds'>
 export const unavailable = () => new HelmxError('consult_unavailable', 'Consultation target or membership changed. Verify the current conversation and scope.', 409)
 
+export function environment({ profileId, nodeId, cwd, model }: ConversationSummary) {
+  return { profileId, nodeId: nodeId ?? 'local', cwd, model }
+}
+
 function endpoint(ctx: HelmxPluginContext, id: number) {
   const conversation = topLevel(ctx, id)
   if (isConsultation(conversation)) throw new HelmxError('consult_cycle', 'Consultations cannot consult each other.', 409)
   const provider = scopeProvider(ctx)
   const group = provider?.impl.resolve(id)
   if (isConversationArchived(conversation) || group?.archived || (!group && hiddenMembership(ctx, id))) throw unavailable()
-  const { profileId, model, nodeId, cwd, thinkingLevel } = conversation
   return { conversation, scope: provider && group ? { pluginId: provider.pluginId, id: group.id } : undefined,
-    environment: { profileId, nodeId: nodeId ?? 'local', cwd, model, thinkingLevel } }
+    environment: environment(conversation) }
 }
 
 // Changes to the target's live turn do not invalidate an independent consultation.
@@ -55,9 +58,9 @@ export function route(ctx: HelmxPluginContext, source: number, input: Target) {
   const provider = scope && scopeProvider(ctx, scope.pluginId)?.impl
   const group = scope && provider?.get(scope.id)
   if (scope && (!group || group.archived)) throw unavailable()
-  const project = scope && ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === scope.pluginId)?.impl.get(scope.id)
-  const anchor = keyOf(origin.scope, origin.environment, scope, group, project?.updatedAt, peer && peer.environment)
-  return { origin, peer, scope, provider, group, anchor }
+  const anchor = keyOf(origin.scope, origin.environment.profileId, scope, peer && peer.environment.profileId)
+  const placement = keyOf(origin.environment.nodeId, origin.environment.cwd, group, peer && peer.environment.nodeId, peer && peer.environment.cwd)
+  return { origin, peer, scope, provider, group, anchor, placement }
 }
 
 export function assertExecutable(ctx: HelmxPluginContext, source: number, target?: number) {
@@ -72,7 +75,7 @@ export function assertExecutable(ctx: HelmxPluginContext, source: number, target
 export async function createPeer(ctx: HelmxPluginContext, destination: ReturnType<typeof route>, input: ConsultInput, tag: string, signal: AbortSignal) {
   const { origin, peer, group } = destination
   // Use the actual target checkout for an addressed conversation. A project uses its own defaults.
-  const fields = peer ? pickDefinedFields(peer.environment, 'profileId', 'model', 'nodeId', 'cwd') : { targetScope: input.targetScope, workspaceId: input.workspaceId }
+  const fields = peer ? peer.environment : { targetScope: input.targetScope, workspaceId: input.workspaceId }
   return resolvePeer(ctx, group, origin.conversation, { ...fields, text: input.text }, undefined,
     init => ctx.host.createConversation({ ...init, ownedBy: 'helmx', title: 'Consult', tags: ['consult', tag] }), signal)
 }
@@ -101,23 +104,17 @@ async function readMaterials(ctx: HelmxPluginContext, source: number, scope: Dra
 
 export async function selectedMessages(ctx: HelmxPluginContext, target: Target) {
   if (!target.targetConversationId || !target.entryIds) return []
-  // Entry IDs are still readable after a reset. Only accept selections on the current history.
-  const selected = new Map<number, ReturnType<typeof excerpt>>()
-  let cursor: string | undefined
-  do {
-    const page = await ctx.host.getConversationDetail(target.targetConversationId, { cursor, limit: 100, view: 'full' })
-    const boundary = page.entries.findLastIndex(e => e.kind === 'pi.reset')
-    for (const entry of page.entries.slice(boundary + 1)) {
-      if (target.entryIds.includes(entry.id)) selected.set(entry.id, excerpt(entry, text => ctx.host.redact(text)))
-    }
-    if (boundary >= 0 || selected.size === target.entryIds.length) break
-    cursor = page.nextCursor
-  } while (cursor)
-  return target.entryIds.map(id => {
-    const row = selected.get(id)
+  const conversationId = target.targetConversationId
+  // A reset leaves historical IDs readable. Use the same rewind and reset boundary as opening a link.
+  return Promise.all(target.entryIds.map(async aroundEntryId => {
+    const page = await ctx.host.invokeAction('core:conversations', 'get', {
+      conversationId, aroundEntryId, limit: 1, view: 'full',
+    }) as ConversationDetail
+    const entry = page.entries.find(e => e.id === aroundEntryId)
+    const row = entry && entry.id > (page.latestResetEntryId ?? 0) && excerpt(entry, text => ctx.host.redact(text))
     if (!row) throw new HelmxError('consult_entry_invalid', 'Select a visible question or reply in the current history.', 409)
     return row
-  })
+  }))
 }
 
 export async function prepareQuestion(ctx: HelmxPluginContext, source: number, scope: DraftScope | undefined, input: ConsultInput, signal: AbortSignal) {
