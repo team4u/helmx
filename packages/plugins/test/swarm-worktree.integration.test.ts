@@ -261,7 +261,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assertNoWorkflowLeak(coordMeta!)
       assert.ok(coordMeta!.toolNames.includes('swarm_dispatch_worker'))
       const coordSec = coordMeta!.sectionsById['swarm.active_group'] ?? ''
-      assert.ok(coordSec.includes('role="coordinator"') && coordSec.includes('swarm_dispatch_worker') && coordSec.includes('Do not write business code'))
+      assert.ok(coordSec.includes('role="coordinator"') && coordSec.includes('swarm_dispatch_worker') && coordSec.includes('your own managed worktree'))
 
       const coder = await dispatchWt(env, coord.id, groupId, 'coder', 'Commit feature.txt in your isolated worktree, then post done.')
       assert.ok(coder.worktreeId.length > 0)

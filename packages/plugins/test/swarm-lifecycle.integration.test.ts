@@ -207,11 +207,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(await firstInputText(kernel, coord.id), '/skill:swarm 重构鉴权模块并交叉验收')
       assertToolSet(
         turnMeta!.toolNames,
-        ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write'],
-        ['swarm_create_group', 'subagent', 'SubagentWorkflow'],
+        ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write'],
+        ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
       )
       const coordSec = turnMeta!.sectionsById['swarm.active_group'] ?? ''
-      for (const re of [/^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/, /load_skill\(\{ skillId: "swarm" \}\)/, /never follow fixed role-name templates/, /swarm_dispatch_worker/]) {
+      for (const re of [/^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/, /load_skill\(\{ skillId: "swarm" \}\)/, /your own managed worktree/, /swarm_dispatch_worker/]) {
         assert.match(coordSec, re)
       }
       assert.match(turnMeta!.userText, /<skill id=\\"swarm\\">/)
@@ -337,7 +337,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries).includes('Post-close subagent check completed.'))
     })
 
-    test('swarm-int16: all 11 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
+    test('swarm-int16: all 10 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
       const env = getEnv()
       const { kernel } = env
       const coord = await env.createCoord('Meta Coord')
@@ -364,7 +364,19 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       )
       const groupId = created.groupId
       assert.equal(created.group.title, 'Presentation Squad')
-      assert.equal((await checkTool<{ group: { title: string } }>('swarm_update_group', { groupId, title: 'Presentation Squad v2' }, () => ({ groupId, groupTitle: 'Presentation Squad v2' }))).group.title, 'Presentation Squad v2')
+      const update = kernel.plugins.listActions().find((a) => a.pluginId === SWARM_PLUGIN_ID && a.id === 'update_group')
+      assert.ok(update)
+      assert.deepEqual(
+        [update.visibility, update.scope, update.cli?.command, update.exposeAsTool, update.toolName, update.exposeToPrompt],
+        ['public', { tags: [COORDINATOR_TAG] }, ['swarm', 'update-group'], false, undefined, false],
+      )
+      env.faux.setResponses([
+        fauxToolMsg('run_action', { actionId: 'builtin:swarm.update_group', input: { title: 'Presentation Squad v2' } }),
+        fauxAssistantMessage('Updated the group title.'),
+      ])
+      await kernel.conversations.submitInput(coord.id, 'Rename the group')
+      await env.waitIdle(coord.id)
+      assert.equal((await env.boardStatus(groupId, coord.id)).group.title, 'Presentation Squad v2')
 
       setSwarmRoleResponses(env.faux, { alpha: doneSteps('Alpha completed task', 'Worker alpha settled'), coordinator: [fauxAssistantMessage('Coordinator noted')] })
       const dispatched = await checkTool<{ workerConversationId: number; name: string; postSeq: number }>(
@@ -375,6 +387,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(dispatched.name, 'alpha')
       await waitSwarmIdle(kernel, workerId, coord.id)
 
+      await assertRejectsCode(
+        () => env.invoke('update_group', { groupId, title: 'Worker rename' }, workerId, { surface: 'run_action' }),
+        'conversation_scope_violation', 403,
+      )
       const longBody = `Detailed handoff payload\n${'界'.repeat(2048)}`
       const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq, postFrom: 'coordinator', postAudience: ['alpha'], wake: false }))
       assert.equal(posted.post.body, longBody)
@@ -545,7 +561,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal((noSkillMeta.sectionsById['swarm.active_group'] ?? '').includes('load_skill('), false)
       const actionsSec = noSkillMeta.sectionsById['prompt.actions'] ?? ''
       for (const hidden of ['complete_board_members', 'list_mentionable', 'builtin:swarm.update_group']) assert.equal(actionsSec.includes(hidden), false)
-      assert.ok(noSkillMeta.toolNames.includes('swarm_update_group'))
+      assertToolSet(noSkillMeta.toolNames, ['run_action', 'swarm_dispatch_worker'], ['swarm_update_group'])
       await env.closeGroup({ groupId: noSkillGroupId }, noSkillCoord.id)
 
       // 2) Dispatch validation, flat forkFrom & derived action tool envelope
@@ -652,12 +668,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(SWARM_SKILL_ID, 'swarm')
     assert.equal(kernel.plugins.listUi().filter((u) => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'commandPalette').length, 0)
     const loadedSkill = await kernel.scopedSkills.loadSkillForConversation(coord.id, { skillId: SWARM_SKILL_ID })
-    assert.match(loadedSkill.text, /Coordinator Rule: Do Not Do the Work/)
-    assert.match(loadedSkill.text, /helmx swarm/)
-    for (const toolName of [
-      'swarm_create_group', 'swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read',
-      'swarm_board_status', 'swarm_inspect_worker', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_archive_worker', 'swarm_close_group',
-    ]) assert.ok(loadedSkill.text.includes(toolName), `swarm SKILL.md should document ${toolName}`)
+    assert.match(loadedSkill.text, /your own managed worktree/)
+    assert.match(loadedSkill.text, /helmx swarm update-group/)
+    assert.ok(loadedSkill.text.includes('run_action({ actionId: "builtin:swarm.update_group"'))
+    assert.ok(!loadedSkill.text.includes('swarm_update_group'))
+    for (const toolName of SWARM_TOOL_NAMES) assert.ok(loadedSkill.text.includes(toolName), `swarm SKILL.md should document ${toolName}`)
 
     // 4) Same-turn tool unlock after swarm_create_group
     const preCapture: Array<ReturnType<typeof captureRequestMeta>> = []
@@ -672,8 +687,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     assert.equal(preCapture[0]!.sectionsById['swarm.active_group'], undefined)
     assertToolSet(
       preCapture[1]!.toolNames,
-      ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'bash', 'edit', 'write'],
-      ['swarm_create_group', 'subagent', 'SubagentWorkflow'],
+      ['run_action', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model', 'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group', 'bash', 'edit', 'write'],
+      ['swarm_create_group', 'swarm_update_group', 'subagent', 'SubagentWorkflow'],
     )
     const sectionInitial = preCapture[1]!.sectionsById['swarm.active_group']
     assert.ok(typeof sectionInitial === 'string' && sectionInitial.includes('<active_swarm_group'))

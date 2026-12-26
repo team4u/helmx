@@ -174,8 +174,11 @@ test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-cons
     /^<active_swarm_group id="grp_test_1" role="coordinator">/,
     /load_skill\(\{ skillId: "swarm" \}\)/,
     /"\/skill:swarm"/,
-    /never follow fixed role-name templates/,
-    /swarm_dispatch_worker/,
+    /delegate only through swarm_dispatch_worker/,
+    /Prefer workers for time-consuming work/,
+    /make small edits, resolve conflicts and run necessary integration checks/,
+    /your own managed worktree/,
+    /Avoid editing the same files concurrently/,
     /self-contained briefs/,
     /swarm_switch_worker_model \/ swarm_abort_worker/,
     /<\/active_swarm_group>$/,
@@ -1394,7 +1397,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   })
   assert.equal(coordTurn?.action, 'transform')
   assert.deepEqual(coordTurn?.value?.tools.map((t) => t.name), ['read', 'bash', 'swarm_dispatch_worker'])
-  assert.ok((coordTurn?.value?.sections.find((s) => s.id === 'swarm.active_group')?.text ?? '').includes('never mix external subagents or workflows while active'))
+  assert.ok((coordTurn?.value?.sections.find((s) => s.id === 'swarm.active_group')?.text ?? '').includes('Never mix in external subagents or workflows'))
 
   assert.equal(await onBeforeTurn!({ conversation: { id: 2, profileId: 'assistant', tags: [] }, sections: [], tools: ['read', 'subagent', 'SubagentWorkflow', 'swarm_create_group'].map((name) => ({ name })) }), undefined)
 

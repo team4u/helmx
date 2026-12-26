@@ -24,6 +24,7 @@ import {
   type GroupMemberState,
   type SwarmCoordinator,
 } from './contracts.js'
+import type { BoardPostInput } from './action-schemas.js'
 import { SWARM_WORKBENCH_PANEL_ID } from './ui.js'
 
 export const SWARM_MEMBER_REF_PREFIX = 'member:' as const
@@ -121,6 +122,10 @@ export function resolveSwarmMemberContextReference(options: {
   const safeGroupId = redact(group.id)
   const safeGroupTitle = redact(group.title)
   const activeMembers = group.members.filter((m) => m.lifecycle === 'active')
+  const postExample = (kind: BoardPostInput['kind'], wake = true): string => {
+    const input: BoardPostInput = { groupId: safeGroupId, to: [redact(target)], kind, wake, body: '...' }
+    return `swarm_board_post(${JSON.stringify(input)})`
+  }
   const lines: string[] = []
   let readMoreHint = `Use swarm_board_status({ groupId: ${JSON.stringify(safeGroupId)} }) to inspect full Swarm group state.`
 
@@ -145,7 +150,8 @@ export function resolveSwarmMemberContextReference(options: {
       `- The user explicitly selected @all via the @ menu in Swarm group '${safeGroupId}'.`,
       ...(activeMembers.length > 0
         ? [
-            `- To broadcast an instruction or status update to all active members, call swarm_board_post({ groupId: ${JSON.stringify(safeGroupId)}, to: ["all"], kind: "brief" | "comment", wake: true, body: "..." }); do NOT answer on their behalf or fabricate board posts.`,
+            `- Send instructions with ${postExample('brief')} or share a passive update with ${postExample('comment', false)}.`,
+            '- Do not answer on behalf of members or fabricate board posts.',
           ]
         : [
             '- There are currently no active worker members to broadcast to; dispatch workers first via swarm_dispatch_worker or inform the user honestly.',
@@ -162,7 +168,9 @@ export function resolveSwarmMemberContextReference(options: {
       ...(participant.role === 'worker'
         ? [
             `- The user explicitly selected @coordinator via the @ menu in Swarm group '${safeGroupId}'.`,
-            `- To report results, ask for decisions, or escalate blockers to the coordinator, call swarm_board_post({ groupId: ${JSON.stringify(safeGroupId)}, to: ["coordinator"], kind: "done" | "blocked" | "question" | "comment", wake: true, body: "..." }); do NOT claim to have notified the coordinator without posting to the board.`,
+            `- Escalate a blocker with ${postExample('blocker')}.`,
+            `- Ask for a decision with ${postExample('comment')}.`,
+            `- Report final results with ${postExample('done')}. Only claim notification after posting.`,
           ]
         : [
             '- @coordinator is this conversation itself (the active group coordinator); handle the request directly as coordinator.',
@@ -199,7 +207,10 @@ export function resolveSwarmMemberContextReference(options: {
           ]
         : [
             `- The user explicitly selected Swarm member @${safeMemberName} via the @ menu (intentional structured mention).`,
-            `- To instruct, hand off work to, or wake @${safeMemberName}, call swarm_board_post({ groupId: ${JSON.stringify(safeGroupId)}, to: [${JSON.stringify(safeMemberName)}], kind: "brief" | "handoff" | "review" | "question" | "comment", wake: true, body: "..." })${participant.role === 'coordinator' ? ' (or use swarm_inspect_worker / swarm_abort_worker / swarm_switch_worker_model / swarm_archive_worker when managing this worker)' : ''}. Do NOT impersonate @${safeMemberName} or fabricate board actions.`,
+            `- Assign work with ${postExample('brief')} or hand it off with ${postExample('handoff')}.`,
+            `- Send feedback with ${postExample('review')} or ask a question with ${postExample('comment')}.`,
+            ...(participant.role === 'coordinator' ? ['- Manage this worker with swarm_inspect_worker / swarm_abort_worker / swarm_switch_worker_model / swarm_archive_worker.'] : []),
+            `- Do not impersonate @${safeMemberName} or fabricate board actions.`,
           ]),
     )
   }

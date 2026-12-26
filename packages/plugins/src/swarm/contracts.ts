@@ -14,6 +14,7 @@ import {
 
 export * from './contracts-types.js'
 export { SWARM_PLUGIN_ID }
+export { normalizeThinkingLevel } from '../shared-helpers.js'
 
 export const SWARM_SKILL_ID = 'swarm'
 export const COORDINATOR_TAG = 'swarm-coordinator'
@@ -29,7 +30,7 @@ export const BOARD_STATE_DOC_NAME = 'board-state'
 export const ACTIVE_SWARM_GROUP_SECTION_ID = 'swarm.active_group'
 
 export const SWARM_TOOL_NAMES = [
-  'swarm_create_group', 'swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post',
+  'swarm_create_group', 'swarm_dispatch_worker', 'swarm_board_post',
   'swarm_board_read', 'swarm_board_status', 'swarm_abort_worker', 'swarm_switch_worker_model',
   'swarm_inspect_worker', 'swarm_archive_worker', 'swarm_close_group',
 ] as const
@@ -194,12 +195,6 @@ const inflightNudgeSchema = s.object({
   requestId: nonEmptyStr(), taskSeq: posInt(), baseCompletionSeq: nonNegInt(), attempt: s.optional(nonNegInt()),
 })
 const unansweredRecoverySchema = s.object({ toSeq: posInt(), nextAttempt: posInt(), exhausted: s.optional(s.boolean()) })
-
-export function normalizeThinkingLevel(value: string | undefined): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' || trimmed === 'off' ? undefined : trimmed
-}
 
 export const memberStateSchema = s.object({
   name: nonEmptyStr(), conversationId: posInt(), profileId: nonEmptyStr(),

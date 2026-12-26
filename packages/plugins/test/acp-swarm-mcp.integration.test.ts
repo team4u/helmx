@@ -214,7 +214,10 @@ test('T9/T10 E2E: top-level human ACP conversation mounts /api/mcp with hxr~ tok
   assert.ok(String(flow['authHeader'] ?? '').startsWith('Bearer hxr~'))
   assert.ok(String(flow['forbiddenRouteText'] ?? '').includes('process_token_action_forbidden'))
   assert.ok(String(flow['discoverWfText'] ?? '').includes('builtin:workflow.subagent') && String(flow['discoverWfText'] ?? '').includes('builtin:workflow.run_graph'))
-  assert.ok(String(flow['discoverSwarmText'] ?? '').includes('builtin:swarm.dispatch_worker'))
+  const swarmActions = JSON.parse(String(flow['discoverSwarmText'])) as Array<{ actionId: string; toolName?: string }>
+  assert.equal(swarmActions.find(a => a.actionId === 'builtin:swarm.dispatch_worker')?.toolName, 'swarm_dispatch_worker')
+  const updateGroup = swarmActions.find(a => a.actionId === 'builtin:swarm.update_group')
+  assert.ok(updateGroup && updateGroup.toolName === undefined)
   assert.equal(((flow['tools'] ?? []) as Array<{ name: string }>).some((x) => x.name.includes('asks_answer') || x.name.includes('credentials')), false)
   assert.ok(JSON.stringify(flow['selfAbortResult'] ?? {}).includes('self_mutation_forbidden'))
 

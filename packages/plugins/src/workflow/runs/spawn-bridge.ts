@@ -3,6 +3,7 @@
  * and DSL WorkflowHost: action resolution & built-in `env.exec`, single spawn assembly,
  * timeoutMs control, guarded abort with state_seq_conflict retry, and subagent title derivation.
  */
+import { normalizeThinkingLevel } from '../../shared-helpers.js'
 import { watchTask } from '../../task-lifetime.js'
 import {
   ENV_EXEC_MAX_TIMEOUT_MS,
@@ -40,6 +41,7 @@ import { compactObj } from './run-repository.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import type { ActiveRun, DslWorkflowRunHeader, WorkflowServiceHost } from './types.js'
 
+export { normalizeThinkingLevel as normalizeWorkflowThinkingLevel }
 export type { WorkflowServiceHost } from './types.js'
 
 export const BUILTIN_ENV_EXEC_PLUGIN = 'env'
@@ -279,12 +281,6 @@ export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: stri
   return undefined
 }
 
-export function normalizeWorkflowThinkingLevel(value: string | undefined): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' || trimmed === 'off' ? undefined : trimmed
-}
-
 export function readConversationModelSpec(
   host: Pick<WorkflowServiceHost, 'getConversation'>,
   conversationId: number,
@@ -292,7 +288,7 @@ export function readConversationModelSpec(
   try {
     const conv = host.getConversation(conversationId)
     const model = typeof conv?.model === 'string' ? conv.model.trim() : ''
-    return compactObj({ model: model !== '' ? model : undefined, thinkingLevel: normalizeWorkflowThinkingLevel(conv?.thinkingLevel) })
+    return compactObj({ model: model !== '' ? model : undefined, thinkingLevel: normalizeThinkingLevel(conv?.thinkingLevel) })
   } catch {
     return {}
   }
