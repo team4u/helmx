@@ -37,7 +37,7 @@ const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
 
 const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub', 'cli'];
-const TYPECHECK_BACKEND_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub'];
+const TYPECHECK_BACKEND_PACKAGES = ALL_BACKEND_PACKAGES.filter(pkg => pkg !== 'cli');
 const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
 const BACKEND_TSC_CAS_SCHEMA = 1;
@@ -226,103 +226,25 @@ export function planBuildStages(options = {}) {
     throw new BuildArgError(`Unsupported build mode: ${mode}`);
   }
 
+  const unit = mode === 'unit-deps';
+  const check = mode === 'for-typecheck';
   const forceArgs = force ? ['--force'] : [];
-  const quietArgs = quiet ? ['--quiet'] : [];
-  const coreSkillAssetsCommand = {
-    cmd: execPath,
-    args: [path.join(repoRoot, 'scripts/copy-core-skill-assets.mjs')],
-    label: 'copy-core-skill-assets',
-  };
-
-  // CLI scaffolding is part of the unit tier. Generate the verified offline bundle once
-  // instead of making every CLI worker independently run a declaration emit.
-  const sdkTypesCommand = {
-    cmd: execPath,
-    args: [path.join(repoRoot, 'packages/cli/scripts/generate-sdk-types.mjs'), ...forceArgs],
-    label: 'generate-sdk-types',
-  };
-
-  if (mode === 'unit-deps') {
-    return {
-      mode,
-      force,
-      cleanPackages: [...UNIT_DEPS_PACKAGES],
-      tscCommand: {
-        cmd: execPath,
-        args: [tscBin, '-b', 'packages/platform', 'packages/plugin-build', 'packages/kernel', ...forceArgs],
-        label: 'tsc -b packages/platform packages/plugin-build packages/kernel',
-      },
-      webCommand: null,
-      postTscCommands: [coreSkillAssetsCommand, sdkTypesCommand],
-      payloadCommand: null,
-    };
-  }
-
-  if (mode === 'for-typecheck') {
-    return {
-      mode,
-      force,
-      cleanPackages: [...TYPECHECK_BACKEND_PACKAGES],
-      tscCommand: {
-        cmd: execPath,
-        args: [tscBin, '-b', 'packages/hub', 'packages/node', ...forceArgs],
-        label: 'tsc -b packages/hub packages/node',
-      },
-      webCommand: null,
-      postTscCommands: [
-        coreSkillAssetsCommand,
-        {
-          cmd: execPath,
-          args: [path.join(repoRoot, 'packages/plugins/scripts/copy-plugin-clients.mjs'), ...forceArgs, ...quietArgs],
-          label: 'copy-plugin-clients',
-        },
-      ],
-      payloadCommand: null,
-    };
-  }
-
+  const buildArgs = quiet ? [...forceArgs, '--quiet'] : forceArgs;
+  const script = (label, file, args = []) => ({ cmd: execPath, args: [path.join(repoRoot, file), ...args], label });
+  const targets = unit ? ['packages/platform', 'packages/plugin-build', 'packages/kernel']
+    : check ? ['packages/hub', 'packages/node'] : ['tsconfig.build.json'];
+  const postTscCommands = [script('copy-core-skill-assets', 'scripts/copy-core-skill-assets.mjs')];
+  if (!unit) postTscCommands.push(script('copy-plugin-clients', 'packages/plugins/scripts/copy-plugin-clients.mjs', buildArgs));
+  // CLI scaffolding is part of the unit tier. Emit the offline declarations once for all workers.
+  if (!check) postTscCommands.push(script('generate-sdk-types', 'packages/cli/scripts/generate-sdk-types.mjs', forceArgs));
   return {
-    mode,
-    force,
-    cleanPackages: [...ALL_BACKEND_PACKAGES],
-    tscCommand: {
-      cmd: execPath,
-      args: [tscBin, '-b', 'tsconfig.build.json', ...forceArgs],
-      label: 'tsc -b tsconfig.build.json',
-    },
-    webCommand: {
-      cmd: execPath,
-      args: [path.join(repoRoot, 'packages/web/scripts/build-web.mjs'), ...forceArgs, ...quietArgs],
-      label: 'build-web',
-    },
-    postTscCommands: [
-      coreSkillAssetsCommand,
-      {
-        cmd: execPath,
-        args: [path.join(repoRoot, 'packages/plugins/scripts/copy-plugin-clients.mjs'), ...forceArgs, ...quietArgs],
-        label: 'copy-plugin-clients',
-      },
-      sdkTypesCommand,
-    ],
-    payloadCommand:
-      mode === 'full'
-        ? {
-            cmd: execPath,
-            args: [path.join(repoRoot, 'packages/payload/build.mjs'), ...forceArgs],
-            label: 'build-payload',
-          }
-        : null,
+    mode, force,
+    cleanPackages: [...(unit ? UNIT_DEPS_PACKAGES : check ? TYPECHECK_BACKEND_PACKAGES : ALL_BACKEND_PACKAGES)],
+    tscCommand: { cmd: execPath, args: [tscBin, '-b', ...targets, ...forceArgs], label: `tsc -b ${targets.join(' ')}` },
+    webCommand: unit || check ? null : script('build-web', 'packages/web/scripts/build-web.mjs', buildArgs),
+    postTscCommands,
+    payloadCommand: mode === 'full' ? script('build-payload', 'packages/payload/build.mjs', forceArgs) : null,
   };
-}
-
-function flushCommandOutput(command, res, quiet) {
-  const trimmed = res.output.trim();
-  if (trimmed.length === 0) return;
-  if (res.code !== 0) {
-    console.error(`[build] ${command.label} failed (exit ${res.code}):\n${trimmed}`);
-  } else if (!quiet) {
-    process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
-  }
 }
 
 /**
@@ -351,88 +273,91 @@ export function prepareBuildDist(repoRoot, plan, env = process.env) {
 }
 
 /**
- * Execute the planned DAG workspace build.
- * @param {{ repoRoot?: string, execPath?: string, tscBin?: string, mode?: 'full' | 'skip-payload' | 'for-typecheck' | 'unit-deps', force?: boolean, quiet?: boolean, env?: NodeJS.ProcessEnv }} [options]
- * @returns {Promise<number>}
+ * Build and verify share the same dependency edges. Tests own the machine only after all
+ * build and check processes drain. A dependent step cannot start once a sibling has failed.
+ * @param {import('./build.d.mts').BuildPlan} plan
+ * @param {import('./build.d.mts').RunBuildOptions} options
+ * @param {import('./build.d.mts').BuildChecks} [checks]
  */
-export async function runBuild(options = {}) {
+export async function runBuildPlan(plan, options, checks) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
-  const env = options.env ?? process.env;
-  const quiet = options.quiet === true;
-  const plan = planBuildStages(options);
-
+  const { env = process.env, quiet = false } = options;
+  const prefix = checks ? 'verify' : 'build';
+  const timings = checks?.timings ?? {};
   prepareBuildDist(repoRoot, plan, env);
 
   const controller = new AbortController();
-  let interruptedCode = null;
+  const { signal } = controller;
+  let interrupted = 0;
   const onSignal = (sig) => {
-    if (interruptedCode !== null) return;
-    interruptedCode = sig === 'SIGINT' ? 130 : 143;
-    console.error(`[build] received ${sig}, terminating active build processes...`);
-    controller.abort();
+    if (interrupted) return;
+    interrupted = sig === 'SIGINT' ? 130 : 143;
+    console.error(`[${prefix}] received ${sig}, terminating active ${checks ? 'verification' : 'build'} processes...`);
+    controller.abort(interrupted);
   };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
-
-  const runStep = async (cmd) => {
-    const res = await runManagedCommandDetailed(cmd, {
-      cwd: repoRoot,
-      env,
-      capture: true,
-      signal: controller.signal,
-      handleSignals: false,
-    });
-    if (interruptedCode === null || res.code !== 0) {
-      flushCommandOutput(cmd, res, quiet);
+  const step = async (key, run) => {
+    if (signal.aborted) return;
+    const start = Date.now();
+    try {
+      const code = await run();
+      if (typeof code === 'number' && code !== 0) controller.abort(code);
+    } catch (error) {
+      // An exception (including a cache I/O error) must also drain parallel children.
+      controller.abort(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      timings[key] = Date.now() - start;
+    }
+  };
+  const command = async (cmd) => {
+    const res = await runManagedCommandDetailed(cmd, { cwd: repoRoot, env, capture: true, signal, handleSignals: false });
+    const output = res.output.trim();
+    if (output && (!signal.aborted || (!checks && res.code))) {
+      if (res.code) console.error(`[${prefix}] ${checks ? '✗ ' : ''}${cmd.label} failed (exit ${res.code}):\n${output}`);
+      else if (!quiet) process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
     }
     return res.code;
   };
+  const compile = async () => {
+    const cas = tryRestoreBackendTscFromCas(repoRoot, plan, { env, quiet });
+    if (cas.restored) return;
+    const code = await command(plan.tscCommand);
+    if (code) return code;
+    if (!signal.aborted) saveBackendTscToCas(repoRoot, plan, { env, fingerprint: cas.fingerprint });
+  };
 
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
   try {
-    let firstFailureCode = 0;
-    const recordFailure = (code) => {
-      if (code !== 0 && firstFailureCode === 0) {
-        firstFailureCode = code;
-        controller.abort();
-      }
-      return code;
-    };
-
-    const webPromise = plan.webCommand
-      ? runStep(plan.webCommand).then(recordFailure)
-      : Promise.resolve(0);
-
-    const backendPromise = (async () => {
-      const casRestore = tryRestoreBackendTscFromCas(repoRoot, plan, { env, quiet });
-      if (!casRestore.restored) {
-        const tscCode = recordFailure(await runStep(plan.tscCommand));
-        if (tscCode !== 0) return tscCode;
-        saveBackendTscToCas(repoRoot, plan, { env, fingerprint: casRestore.fingerprint });
-      }
-      if (plan.postTscCommands.length === 0) return 0;
-      const postCodes = await Promise.all(
-        plan.postTscCommands.map((cmd) => runStep(cmd).then(recordFailure)),
-      );
-      return postCodes.find((c) => c !== 0) ?? 0;
-    })();
-
-    const [webCode, backendCode] = await Promise.all([webPromise, backendPromise]);
-    if (interruptedCode !== null) return interruptedCode;
-    if (firstFailureCode !== 0 || webCode !== 0 || backendCode !== 0) {
-      return firstFailureCode || backendCode || webCode;
-    }
-
-    if (plan.payloadCommand) {
-      const payloadCode = await runStep(plan.payloadCommand);
-      if (interruptedCode !== null) return interruptedCode;
-      if (payloadCode !== 0) return payloadCode;
-    }
-
-    return 0;
+    const start = Date.now();
+    const gates = checks ? [
+      step('lint', () => command(checks.lint)),
+      step('hygiene', () => command(checks.hygiene)),
+      step('typecheck-early', () => checks.typecheck(true, signal)),
+    ] : [];
+    const web = plan.webCommand && step('web', () => command(plan.webCommand));
+    const compiled = step('tsc', compile);
+    if (checks) gates.push(compiled.then(() => step('typecheck', () => checks.typecheck(false, signal))));
+    const generated = compiled.then(() => step('post-tsc', () => Promise.all(
+      plan.postTscCommands.map(cmd => step(cmd.label, () => command(cmd))),
+    )));
+    const payload = Promise.all([web, generated]).then(() => {
+      if (plan.payloadCommand) return step('payload', () => command(plan.payloadCommand));
+    });
+    await Promise.all([...gates, payload]);
+    timings.phase1 = Date.now() - start;
+    if (checks?.tests) await step('tests', () => checks.tests(signal));
+    if (interrupted) return interrupted;
+    if (signal.reason instanceof Error) throw signal.reason;
+    return signal.reason ?? 0;
   } finally {
-    process.removeListener('SIGINT', onSignal);
-    process.removeListener('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
   }
+}
+
+/** @param {import('./build.d.mts').RunBuildOptions} [options] */
+export function runBuild(options = {}) {
+  return runBuildPlan(planBuildStages(options), options);
 }
 
 function isMainModule() {

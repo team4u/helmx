@@ -20,9 +20,9 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planBuildStages, prepareBuildDist, saveBackendTscToCas, tryRestoreBackendTscFromCas } from './build.mjs';
+import { planBuildStages, runBuildPlan } from './build.mjs';
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
-import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
+import { runManagedCommand } from './lib/spawn-checked.mjs';
 import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
 
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,308 +74,73 @@ export function parseVerifyArgs(argv = [], env = process.env) {
 export function planVerifyStages(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
   const execPath = options.execPath ?? process.execPath;
-  const tscBin = options.tscBin ?? defaultTscBin;
-  const oxlintBin = options.oxlintBin ?? defaultOxlintBin;
-  const force = options.force === true;
-  const skipTests = options.skipTests === true;
-  const quiet = options.quiet === true;
-
-  const buildPlan = planBuildStages({
-    repoRoot,
-    execPath,
-    tscBin,
-    mode: 'full',
-    force,
-    quiet,
-  });
-
+  const { force = false, quiet = false, skipTests = false, oxlintBin = defaultOxlintBin } = options;
+  const script = (file) => path.join(repoRoot, 'scripts', file);
   return {
-    force,
-    skipTests,
-    quiet,
-    buildPlan,
-    lintCommand: {
-      cmd: execPath,
-      args: [oxlintBin],
-      label: 'lint',
-    },
-    hygieneCommand: {
-      cmd: execPath,
-      args: [path.join(repoRoot, 'scripts', 'check-test-hygiene.mjs')],
-      label: 'check:hygiene',
-    },
-    testsCommand: skipTests
-      ? null
-      : {
-          cmd: execPath,
-          args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all', '--use-dist'],
-          label: 'test:all',
-        },
+    force, skipTests, quiet,
+    buildPlan: planBuildStages({ repoRoot, execPath, tscBin: options.tscBin ?? defaultTscBin, mode: 'full', force, quiet }),
+    lintCommand: { cmd: execPath, args: [oxlintBin], label: 'lint' },
+    hygieneCommand: { cmd: execPath, args: [script('check-test-hygiene.mjs')], label: 'check:hygiene' },
+    testsCommand: skipTests ? null : { cmd: execPath, args: [script('test-suites.mjs'), 'all', '--use-dist'], label: 'test:all' },
   };
 }
 
-function flushStepOutput(command, res, quiet, interrupted) {
-  if (interrupted) return;
-  const trimmed = res.output.trim();
-  if (trimmed.length === 0) return;
-  if (res.code !== 0) {
-    console.error(`[verify] ✗ ${command.label} failed (exit ${res.code}):\n${trimmed}`);
-  } else if (!quiet) {
-    process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
-  }
-}
-
-function formatDurationSec(ms) {
-  return `${(ms / 1000).toFixed(2)}s`;
-}
-
-/**
- * Execute the full two-phase verification DAG.
- * @param {{ repoRoot?: string, execPath?: string, tscBin?: string, oxlintBin?: string, force?: boolean, skipTests?: boolean, quiet?: boolean, env?: NodeJS.ProcessEnv }} [options]
- * @returns {Promise<number>}
- */
-export async function runVerify(options = {}) {
-  const totalStart = Date.now();
-  const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
-  const execPath = options.execPath ?? process.execPath;
-  const tscBin = options.tscBin;
-  const env = options.env ?? process.env;
-  const plan = planVerifyStages(options);
-  const { buildPlan, quiet } = plan;
-
-  prepareBuildDist(repoRoot, buildPlan, env);
-
-  const controller = new AbortController();
-  let interruptedCode = null;
-  let firstFailureCode = 0;
-
-  const onSignal = (sig) => {
-    if (interruptedCode !== null) return;
-    interruptedCode = sig === 'SIGINT' ? 130 : 143;
-    console.error(`[verify] received ${sig}, terminating active verification processes...`);
-    controller.abort();
-  };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
-
-  const recordFailure = (code) => {
-    if (code !== 0 && firstFailureCode === 0) {
-      firstFailureCode = code;
-      controller.abort();
-    }
-    return code;
-  };
-
-  /** @type {Record<string, number>} */
-  const timingsMs = {};
-
-  const runBufferedStep = async (key, command) => {
-    const start = Date.now();
-    const res = await runManagedCommandDetailed(command, {
-      cwd: repoRoot,
-      env,
-      capture: true,
-      signal: controller.signal,
-      handleSignals: false,
-    });
-    timingsMs[key] = Date.now() - start;
-    // Check abort status before recordFailure so the first failing step prints its diagnostics
-    // while already-aborted sibling steps do not spam secondary cancellation errors.
-    const alreadyAborted = controller.signal.aborted || interruptedCode !== null;
-    if (res.code !== 0) {
-      if (!alreadyAborted) flushStepOutput(command, res, quiet, false);
-      return recordFailure(res.code);
-    }
-    flushStepOutput(command, res, quiet, alreadyAborted);
-    return 0;
-  };
-
-  try {
-    const phase1Start = Date.now();
-
-    const lintPromise = runBufferedStep('lint', plan.lintCommand);
-    const hygienePromise = runBufferedStep('hygiene', plan.hygieneCommand);
-    const webPromise = buildPlan.webCommand ? runBufferedStep('web', buildPlan.webCommand) : Promise.resolve(0);
-    // Start backend-independent frontend typecheck (`packages/web/tsconfig.json`) at t=0
-    // alongside `tsc -b` instead of blocking it behind all 11 backend packages.
-    const earlyTypecheckPromise = (async () => {
-      const earlyStart = Date.now();
-      const alreadyAborted = controller.signal.aborted || interruptedCode !== null;
-      if (alreadyAborted) return 143;
-      const code = await runParallelTypecheck({
-        repoRoot,
-        execPath,
-        tscBin,
-        env,
-        force: buildPlan.force,
-        targets: EARLY_TYPECHECK_TARGETS,
-        concurrency: 1,
-        signal: controller.signal,
-        handleSignals: false,
-      });
-      timingsMs.typecheckEarly = Date.now() - earlyStart;
-      if (code !== 0) return recordFailure(code);
-      return 0;
-    })();
-
-    let typecheckPromise = Promise.resolve(0);
-    /** @type {((code: number) => void) | undefined} */
-    let tscDoneResolve;
-    let tscDone = false;
-
-    const tscAndTypecheckPromise = (async () => {
-      const tscStart = Date.now();
-      const casRestore = tryRestoreBackendTscFromCas(repoRoot, buildPlan, { env, quiet });
-      if (casRestore.restored) {
-        timingsMs.tsc = Date.now() - tscStart;
-      } else {
-        const tscCode = await runBufferedStep('tsc', buildPlan.tscCommand);
-        if (tscCode !== 0 || controller.signal.aborted) {
-          tscDone = true;
-          tscDoneResolve?.(tscCode || 143);
-          return tscCode;
-        }
-        saveBackendTscToCas(repoRoot, buildPlan, { env, fingerprint: casRestore.fingerprint });
-      }
-
-      typecheckPromise = (async () => {
-        const tcStart = Date.now();
-        const alreadyAborted = controller.signal.aborted || interruptedCode !== null;
-        if (alreadyAborted) return 143;
-        const code = await runParallelTypecheck({
-          repoRoot,
-          execPath,
-          tscBin,
-          env,
-          force: buildPlan.force,
-          targets: POST_TSC_TYPECHECK_TARGETS,
-          signal: controller.signal,
-          handleSignals: false,
-        });
-        timingsMs.typecheck = Date.now() - tcStart;
-        if (code !== 0) return recordFailure(code);
-        return 0;
-      })();
-
-      const postStart = Date.now();
-      const postCodes = await Promise.all(
-        buildPlan.postTscCommands.map((cmd, idx) => runBufferedStep(`postTsc_${idx}`, cmd)),
+async function runTests(plan, repoRoot, env, signal) {
+  // The build consumed the clean flag. Test workers can reuse the freshly compiled backend.
+  const { HELMX_CLEAN_DIST: _clean, ...testEnv } = env;
+  testEnv.VITEST_USE_DIST ??= '1';
+  const cas = planTestCasRun({
+    repoRoot, env, force: plan.force,
+    useDist: testEnv.VITEST_USE_DIST === '1', forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
+  });
+  let command = plan.testsCommand;
+  if (cas.enabled) {
+    const count = cas.filesToRun.length;
+    if (!count) {
+      if (!plan.quiet) console.error(
+        `[verify] test CAS: all ${cas.units.length} unit(s) verified unchanged (${cas.totalFiles} files in ${cas.computeMs}ms), ` +
+        'skipping Vitest (use --force or HELMX_TEST_CAS=0 to rerun)',
       );
-      timingsMs.postTsc = Date.now() - postStart;
-      const postCode = postCodes.find((c) => c !== 0) ?? 0;
-      tscDone = true;
-      tscDoneResolve?.(postCode);
-
-      const tcCode = await typecheckPromise;
-      return postCode || tcCode;
-    })();
-
-    const waitPostTsc = new Promise((resolve) => {
-      if (tscDone) resolve(0);
-      else tscDoneResolve = resolve;
-    });
-
-    const payloadPromise = (async () => {
-      const [webCode, postCode] = await Promise.all([webPromise, waitPostTsc]);
-      if (webCode !== 0 || postCode !== 0 || controller.signal.aborted || !buildPlan.payloadCommand) {
-        return webCode || postCode;
-      }
-      return await runBufferedStep('payload', buildPlan.payloadCommand);
-    })();
-
-    const phase1Codes = await Promise.all([
-      lintPromise,
-      hygienePromise,
-      earlyTypecheckPromise,
-      tscAndTypecheckPromise,
-      payloadPromise,
-    ]);
-    timingsMs.phase1 = Date.now() - phase1Start;
-
-    if (interruptedCode !== null) return interruptedCode;
-    const phase1Fail = firstFailureCode || phase1Codes.find((c) => c !== 0) || 0;
-    if (phase1Fail !== 0) return phase1Fail;
-
-    if (plan.testsCommand) {
-      const testStart = Date.now();
-      // The build already consumed the clean flag; tests must be able to exercise warm caches.
-      // Reuse Phase 1's freshly compiled backend `dist/` natively in Node 24 unless explicitly overridden.
-      const { HELMX_CLEAN_DIST: _cleanDist, ...baseTestEnv } = env;
-      /** @type {NodeJS.ProcessEnv} */
-      const testEnv = {
-        ...baseTestEnv,
-        VITEST_USE_DIST: baseTestEnv.VITEST_USE_DIST ?? '1',
-      };
-      const testCasPlan = planTestCasRun({
-        repoRoot,
-        env,
-        force: buildPlan.force,
-        useDist: testEnv.VITEST_USE_DIST === '1',
-        forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
-      });
-
-      if (testCasPlan.enabled && testCasPlan.filesToRun.length === 0) {
-        if (!quiet) {
-          console.error(
-            `[verify] test CAS: all ${testCasPlan.units.length} unit(s) verified unchanged ` +
-              `(${testCasPlan.totalFiles} files in ${testCasPlan.computeMs}ms), skipping Vitest ` +
-              `(use --force or HELMX_TEST_CAS=0 to rerun)`,
-          );
-        }
-        timingsMs.tests = Date.now() - testStart;
-      } else {
-        let effectiveTestsCommand = plan.testsCommand;
-        if (testCasPlan.enabled && !testCasPlan.runAll) {
-          const cachedFileCount = testCasPlan.totalFiles - testCasPlan.filesToRun.length;
-          const missedLabels = testCasPlan.missedUnits.map((u) => u.id).join(', ');
-          if (!quiet) {
-            console.error(
-              `[verify] test CAS: ${testCasPlan.cachedUnits.length}/${testCasPlan.units.length} unit(s) cached ` +
-                `(${cachedFileCount} files skipped in ${testCasPlan.computeMs}ms), running ${testCasPlan.filesToRun.length} file(s): ${missedLabels}`,
-            );
-          }
-          effectiveTestsCommand = {
-            cmd: plan.testsCommand.cmd,
-            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--use-dist', '--files', ...testCasPlan.filesToRun],
-            label: `test:cas(${testCasPlan.filesToRun.length})`,
-          };
-        }
-
-        const testRes = await runManagedCommandDetailed(effectiveTestsCommand, {
-          cwd: repoRoot,
-          env: testEnv,
-          capture: false,
-          signal: controller.signal,
-          handleSignals: false,
-        });
-        timingsMs.tests = Date.now() - testStart;
-        if (interruptedCode !== null) return interruptedCode;
-        if (testRes.code !== 0) return testRes.code;
-        recordTestCasPass(testCasPlan);
-      }
+      return 0;
     }
-
-    timingsMs.total = Date.now() - totalStart;
-    if (!quiet) {
-      const parts = [
-        `phase1=${formatDurationSec(timingsMs.phase1)}`,
-        ...(timingsMs.tsc !== undefined ? [`tsc=${formatDurationSec(timingsMs.tsc)}`] : []),
-        ...(timingsMs.web !== undefined ? [`web=${formatDurationSec(timingsMs.web)}`] : []),
-        ...(timingsMs.postTsc !== undefined ? [`post-tsc=${formatDurationSec(timingsMs.postTsc)}`] : []),
-        ...(timingsMs.payload !== undefined ? [`payload=${formatDurationSec(timingsMs.payload)}`] : []),
-        ...(timingsMs.typecheckEarly !== undefined ? [`typecheck-early=${formatDurationSec(timingsMs.typecheckEarly)}`] : []),
-        ...(timingsMs.typecheck !== undefined ? [`typecheck=${formatDurationSec(timingsMs.typecheck)}`] : []),
-        ...(timingsMs.lint !== undefined ? [`lint=${formatDurationSec(timingsMs.lint)}`] : []),
-        ...(timingsMs.hygiene !== undefined ? [`hygiene=${formatDurationSec(timingsMs.hygiene)}`] : []),
-        ...(timingsMs.tests !== undefined ? [`tests=${formatDurationSec(timingsMs.tests)}`] : []),
-      ];
-      console.error(`[verify] ✓ all checks passed in ${formatDurationSec(timingsMs.total)} (${parts.join(', ')})`);
+    if (!cas.runAll) {
+      if (!plan.quiet) console.error(
+        `[verify] test CAS: ${cas.cachedUnits.length}/${cas.units.length} unit(s) cached ` +
+        `(${cas.totalFiles - count} files skipped in ${cas.computeMs}ms), running ${count} file(s): ${cas.missedUnits.map(u => u.id).join(', ')}`,
+      );
+      command = { cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...cas.filesToRun], label: `test:cas(${count})` };
     }
-    return 0;
-  } finally {
-    process.removeListener('SIGINT', onSignal);
-    process.removeListener('SIGTERM', onSignal);
   }
+  const code = await runManagedCommand(command, { cwd: repoRoot, env: testEnv, signal, handleSignals: false });
+  if (!code && !signal.aborted) recordTestCasPass(cas);
+  return code;
+}
+
+const seconds = (ms) => `${(ms / 1000).toFixed(2)}s`;
+
+/** @param {import('./verify.d.mts').RunVerifyOptions} [options] */
+export async function runVerify(options = {}) {
+  const start = Date.now();
+  const plan = planVerifyStages(options);
+  const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
+  const { env = process.env, execPath, tscBin } = options;
+  /** @type {Record<string, number>} */
+  const timings = {};
+  const code = await runBuildPlan(plan.buildPlan, options, {
+    timings, lint: plan.lintCommand, hygiene: plan.hygieneCommand,
+    typecheck: (early, signal) => runParallelTypecheck({
+      repoRoot, env, execPath, tscBin, force: plan.force, signal, handleSignals: false,
+      targets: early ? EARLY_TYPECHECK_TARGETS : POST_TSC_TYPECHECK_TARGETS,
+      concurrency: early ? 1 : undefined,
+    }),
+    tests: plan.testsCommand ? (signal) => runTests(plan, repoRoot, env, signal) : undefined,
+  });
+  if (!code && !plan.quiet) {
+    const labels = ['phase1', 'tsc', 'web', 'post-tsc', 'payload', 'typecheck-early', 'typecheck', 'lint', 'hygiene', 'tests'];
+    const parts = labels.filter(k => k in timings).map(k => `${k}=${seconds(timings[k])}`);
+    console.error(`[verify] ✓ all checks passed in ${seconds(Date.now() - start)} (${parts.join(', ')})`);
+  }
+  return code;
 }
 
 function isMainModule() {

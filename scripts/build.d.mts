@@ -54,4 +54,12 @@ export declare function saveBackendTscToCas(
   plan: Pick<BuildPlan, 'mode' | 'cleanPackages'>,
   opts?: { env?: NodeJS.ProcessEnv; casRoot?: string | null; fingerprint?: string | null },
 ): boolean
+export interface BuildChecks {
+  timings: Record<string, number>
+  lint: ManagedCommand
+  hygiene: ManagedCommand
+  typecheck: (early: boolean, signal: AbortSignal) => Promise<number>
+  tests?: (signal: AbortSignal) => Promise<number>
+}
+export declare function runBuildPlan(plan: BuildPlan, options: RunBuildOptions, checks?: BuildChecks): Promise<number>
 export declare function runBuild(options?: RunBuildOptions): Promise<number>

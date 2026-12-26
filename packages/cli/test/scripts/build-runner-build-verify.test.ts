@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync 
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { test, vi } from 'vitest'
-import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist } from '../../../../scripts/build.mjs'
+import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist, runBuildPlan } from '../../../../scripts/build.mjs'
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs, runParallelTypecheck, TYPECHECK_TARGETS, TypecheckArgError, type TypecheckTargetResult } from '../../../../scripts/typecheck.mjs'
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
 import { EXTRA_PACKAGE_TEST_DEPS, forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
@@ -51,6 +51,45 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   const cliErr = runScriptSync('build.mjs', ['--unknown-flag'])
   assert.equal(cliErr.status, 2)
   assert.ok(cliErr.stderr.includes('Unknown argument') && buildUsageText().includes('--for-typecheck'))
+})
+
+test.for(['success', 'tsc', 'generate', 'typecheck', 'tests'] as const)('build dependency failures and exit codes: %s', async (failure, t) => {
+  const root = useTempDir(t, 'helmx-build-plan-')
+  const steps = () => readdirSync(root)
+  const mark = (label: string) => writeFileSync(path.join(root, label), '')
+  const command = (label: string, ...deps: string[]) => ({
+    cmd: process.execPath, label,
+    args: ['-e', `
+      const fs = require('node:fs')
+      const [, name, code, ...deps] = process.argv
+      if (!deps.every(file => fs.existsSync(file))) process.exit(99)
+      fs.writeFileSync(name, '')
+      process.exit(Number(code))
+    `, label, failure === label ? '17' : '0', ...deps],
+  })
+  const code = await runBuildPlan({
+    mode: 'full', cleanPackages: [], force: true,
+    webCommand: command('web'), tscCommand: command('tsc'),
+    postTscCommands: [command('generate', 'tsc'), command('sdk', 'tsc')],
+    payloadCommand: command('payload', 'web', 'generate', 'sdk'),
+  }, { repoRoot: root }, {
+    timings: {}, lint: command('lint'), hygiene: command('hygiene'),
+    async typecheck(early) {
+      if (!early) assert.ok(steps().includes('tsc'))
+      mark(early ? 'early' : 'late')
+      return !early && failure === 'typecheck' ? 23 : 0
+    },
+    async tests() {
+      assert.deepEqual(steps().sort(), ['early', 'generate', 'hygiene', 'late', 'lint', 'payload', 'sdk', 'tsc', 'web'])
+      mark('tests')
+      return failure === 'tests' ? 31 : 0
+    },
+  })
+  const expected = { success: 0, tsc: 17, generate: 17, typecheck: 23, tests: 31 }[failure]
+  assert.equal(code, expected)
+  assert.equal(steps().includes('tests'), failure === 'success' || failure === 'tests')
+  if (failure === 'tsc' || failure === 'generate') assert.ok(!steps().includes('payload'))
+  if (failure === 'tsc') assert.ok(!steps().some(name => ['generate', 'sdk', 'late'].includes(name)))
 })
 
 test('HIG Markdown is a kernel build input and unchanged generation preserves the incremental timestamp', (t) => {
