@@ -53,10 +53,10 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number }[] }
+          const d = row as Omit<typeof task, 'reports'> & { phase?: string; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number }[] }
           const r = d.reports.at(-1)
           const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
-          return { sourceConversationId: d.sourceConversationId, targetConversationId: d.targetConversationId, scope: d.scope,
+          return { sourceConversationId: d.sourceConversationId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
             ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, phase, workId: d.dispatchId,
             reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
@@ -792,5 +792,40 @@ test('a new project owner sees the original request and follows only the exact c
     await actClick(buttonByText(container, '工作详情'))
     assert.match(dialog().textContent!, /#3 → #2.*负责人 #1.*Test the layout/)
     assert.equal(h.logs.actions.filter(a => a.input.dispatchId === routed.dispatchId).length, 1)
+  })
+})
+
+test('map labels personal cross-project links and work by verified destination and counts each work ID once', async () => {
+  const targetScope = { ...scope, id: 'beta' }
+  const cross = { ...task, scope: undefined, targetScope, title: 'Verify design', text: 'Review screens' }
+  const h = fixture([{ ...topic, targetScope, canRemember: false }], [cross, cross,
+    { ...cross, dispatchId: 'unrelated', title: 'Unrelated', sourceConversationId: 3, ownerConversationId: 3 },
+    { ...cross, dispatchId: 'wrong', title: 'Other project', targetScope: scope }])
+  const groups = [...directory.groups, { id: 'beta', label: 'Delivery' }]
+  h.publishDoc('groups', { ...directory, groups, byConversation: { ...directory.byConversation, 2: 'beta' } }, scope.pluginId)
+  await h.withMount(<View {...props} mode="map" />, async ({ container }) => {
+    assert.match(container.textContent!, /1 个关联话题 · 已带回 0 条结论 · 1 项工作/)
+    assert.match(container.textContent!, /Verify design.*项目 · Delivery/)
+    assert.doesNotMatch(container.textContent!, /Unrelated|Other project|Testing on iPad/)
+    assert.equal(container.querySelectorAll('article').length, 2)
+    await act(async () => h.publishDoc('groups', { ...directory, revision: 2, byConversation: { 1: 'alpha' } }, scope.pluginId))
+    assert.equal(container.querySelectorAll('article').length, 0)
+    await act(async () => h.publishDoc('groups', { ...directory, revision: 3 }, scope.pluginId))
+    assert.equal(container.querySelectorAll('article').length, 1)
+    assert.match(container.textContent!, /Other project.*项目 · Design/)
+  })
+})
+
+test('a project topic from a standalone assistant offers an explicit return with the exact destination and no memory option', async () => {
+  const h = fixture([{ ...incoming, scope: null, targetScope: scope, canRemember: false }])
+  h.publishDoc('groups', { ...directory, byConversation: { 1: 'alpha' } }, scope.pluginId)
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
+    await actClick(buttonByText(container, '带回'))
+    assert.ok(!dialog().querySelector('[role="checkbox"]'))
+    await actType(text(), 'Explicit conclusion')
+    await actClick(buttonByText(dialog(), '确认带回'))
+    const write = h.logs.actions.find(a => a.actionId === 'bring_back')!.input
+    assert.deepEqual([write.scope, write.targetScope, write.remember, write.text], [null, scope, false, 'Explicit conclusion'])
+    assert.deepEqual(h.logs.submissions, [])
   })
 })

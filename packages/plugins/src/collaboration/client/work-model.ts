@@ -1,7 +1,8 @@
-import type { WorkPhase, WorkView } from '../work-view.ts'
+import type { WorkPhase, WorkView as Work } from '../work-view.ts'
 import type { Request } from './topic-model.ts'
-import type { useText } from './model.ts'
+import { sameScope, type useText } from './model.ts'
 
+export type WorkView = Work & Pick<Request, 'targetScope'>
 export type WorkPage = { items: WorkView[]; total: number; unavailable: string[] }
 export type Report = Request['reports'][number]
 type Text = ReturnType<typeof useText>
@@ -31,7 +32,7 @@ export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId'
 export function matchesWork(task: Request, work: WorkView) {
   return task.dispatchId === work.workId && task.sourceConversationId === work.sourceConversationId
     && task.targetConversationId === work.targetConversationId && task.revision === work.revision
-    && task.scope?.pluginId === work.scope?.pluginId && task.scope?.id === work.scope?.id
+    && sameScope(task.scope, work.scope) && sameScope(task.targetScope, work.targetScope)
 }
 
 export function currentReport(task: Request, work?: WorkView) {

@@ -130,3 +130,60 @@ test('rejects invalid discussion references before a join and checks actual memb
   assert.equal((await h.receive(4, reference)).action, 'block')
   await assertRejectsCode(() => h.resolve(4, reference), 'discussion_source_changed')
 })
+
+test('project proposals pin the main or a named member, recheck both scopes and never start a conversation', async t => {
+  const h = await setup(t, true)
+  h.group.mainConversationId = 2
+  const item = { ...topic, targetScope: scope }
+  const suggest = (patch = {}) => h.act({ conversationId: 4, expectedScope: null, suggestions: [{ ...item, ...patch }] })
+  const result = await suggest()
+  assert.deepEqual(result.suggestions, [{ ...item, mainConversationId: 2 }])
+  assert.deepEqual([result.scope, result.targetScope, result.profileId, result.cwd], [null, scope, 'design', '/web'])
+  assert.deepEqual((await suggest({ targetConversationId: 1 })).suggestions, [{ ...item, targetConversationId: 1 }])
+  await assertRejectsCode(() => suggest({ targetConversationId: 3 }), 'conversation_scope_violation')
+  await assertRejectsCode(() => suggest({ targetScope: { ...scope, pluginId: 'unknown' } }), 'discussion_scope_unavailable')
+  await assertRejectsCode(() => suggest({ targetScope: { ...scope, id: 'unknown' } }), 'discussion_scope_unavailable')
+  await assertRejectsCode(() => suggest({ mainConversationId: 1 }), 'validation_error')
+  const input = { conversationId: 4, expectedScope: null, targetScope: scope, targetConversationId: 2 }
+  const resolve = () => h.host.invokeAction(pluginId, 'discussion_source', { ...input, targetMain: true }) as Promise<DiscussionDestination>
+  const main = await resolve()
+  assert.equal((await h.receive(1, main.reference)).action, 'block')
+  h.group.mainConversationId = 1
+  assert.equal((await h.receive(2, main.reference)).action, 'block')
+  await assertRejectsCode(resolve, 'discussion_target_changed')
+  assert.deepEqual(result.suggestions, [{ ...item, mainConversationId: 2 }])
+  await h.host.invokeAction(pluginId, 'discussion_source', input)
+  h.members.set(4, h.other)
+  await assertRejectsCode(() => suggest(), 'discussion_source_changed')
+  h.members.delete(4)
+  h.group.archived = true
+  await assertRejectsCode(() => suggest(), 'scope_archived')
+  await h.host.disable(providerId)
+  await assertRejectsCode(() => suggest(), 'discussion_scope_unavailable')
+  assert.deepEqual([h.createdConversations, h.sentInputs, h.updateCalls, h.joins], [[], [], [], []])
+})
+
+test('only the selected project can receive a new topic, and the reference contains no source title or workspace', async t => {
+  const h = await setup(t, true)
+  const targetScope = { pluginId: providerId, id: 'beta' }
+  const result = await h.act({ ...suggestion, expectedScope: scope, suggestions: [{ ...topic, targetScope }] })
+  assert.deepEqual(result.suggestions, [{ ...topic, targetScope }])
+  assert.deepEqual([result.scope, result.targetScope, result.profileId, result.nodeId, result.cwd], [scope, targetScope, undefined, undefined, undefined])
+  const ref = result.reference
+  assert.doesNotMatch(JSON.stringify(ref), /Planning|design|web|temporary/)
+  for (const id of [undefined, null, 'alpha']) assert.equal((await h.receive(4, ref, id)).action, 'block')
+  assert.equal((await h.receive(2, ref, 'beta')).action, 'block')
+  assert.equal((await h.receive(4, { ...ref, label: 'Planning' }, 'beta')).action, 'block')
+  assert.deepEqual(h.joins, [])
+  assert.equal((await h.receive(4, ref, 'beta')).action, 'transform')
+  assert.deepEqual(h.joins, [4])
+  assert.doesNotMatch((await h.resolve(4, ref)).content, /conversation:1|Planning|design|web|temporary/)
+  h.other.archived = true
+  await assertRejectsCode(() => h.resolve(4, ref), 'scope_archived')
+  h.other.archived = false
+  h.members.set(4, h.group)
+  await assertRejectsCode(() => h.resolve(4, ref), 'discussion_source_changed')
+  h.members.set(4, h.other)
+  h.members.delete(1)
+  await assertRejectsCode(() => h.resolve(4, ref), 'discussion_source_changed')
+})

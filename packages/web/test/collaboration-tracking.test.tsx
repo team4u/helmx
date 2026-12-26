@@ -8,7 +8,7 @@ import { PluginSlot } from '@helmx/plugin-client'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -129,5 +129,29 @@ test('embedded tracking controls save only after successful writes and clear eit
     await actClick(buttonByText(container, '重新打开'))
     assert.match(container.textContent!, /write failed/)
     assert.equal(saves, 5)
+  })
+})
+
+test('the ordinary conversation menu opens a blank project background and drops the action when the directory disappears', async () => {
+  const h = setup()
+  const key = `${pluginId}/scope-directory`
+  const setBinding = (value: unknown) => act(async () => h.store.updateLive(live => ({ ...live, pluginDocs: {
+    ...live.pluginDocs, [key]: value, 'test:groups/groups': { revision: 1, groups: [{ id: 'a', label: 'Alpha' }], byConversation: {} },
+  } })))
+  await setBinding(null)
+  await withStoreRoot(h.store, <ConversationPane conversationId={2}/>, async ({ host }) => {
+    await openMenu(host)
+    assert.ok(!menuItem('Continue in a project'))
+    await setBinding({ pluginId: 'test:groups', doc: 'groups' })
+    await clickMenuItem(menuItem('Continue in a project'))
+    const dialog = mustQuery(document.body, '[role="dialog"]')
+    assert.equal(mustQuery<HTMLTextAreaElement>(dialog, 'textarea').value, '')
+    assert.ok(buttonByText(dialog, 'Open draft').disabled)
+    await setBinding(null)
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    await flushMacrotask(0) // Let Radix restore focus before reopening the menu.
+    await openMenu(host)
+    assert.ok(!menuItem('Continue in a project'))
+    assert.deepEqual(h.calls, [])
   })
 })

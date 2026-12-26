@@ -3,24 +3,30 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { ConversationPreview, PluginQueryState, isPosInt, type ConversationDraftAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Callout, IconButton, Stack } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
-import type { DiscussionSource } from '../discussion.ts'
+import { ProjectDiscussion } from './project-discussion.tsx'
+import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
 import type { DispatchIdentity } from '../dispatch-actions.ts'
 import { Artifacts } from './topic-card.tsx'
 import { conversationStatus } from './topic-model.ts'
 import { useConversationLink, useEnvironmentCheck, usePeerSummary, useText } from './model.ts'
 
-type Mode = 'discuss' | 'dispatch'
+type Mode = 'discuss' | 'dispatch' | 'project'
 
 export function SelectionActions({ registerActions, ...source }: SelectionProps) {
   const t = useText()
   const [mode, setMode] = useState<Mode>()
+  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
+  const project = binding.status === 'ready' && binding.data
+  const continueLabel = t('Continue in a project', '到项目中继续讨论')
   const discuss = t('Discuss separately', '单独讨论')
   const dispatch = t('Delegate to AI', '交给 AI')
   useLayoutEffect(() => registerActions([
     { id: 'discuss', label: discuss, icon: 'git-branch', onSelect: () => setMode('discuss') },
+    ...(project ? [{ id: 'project-discussion', label: continueLabel, icon: 'message-square', onSelect: () => setMode('project') }] : []),
     { id: 'dispatch', label: dispatch, icon: 'arrow-up-right', onSelect: () => setMode('dispatch') },
-  ]), [registerActions, discuss, dispatch])
+  ]), [registerActions, discuss, dispatch, project, continueLabel])
   const close = (navigate = false) => { setMode(undefined); source.dismiss(navigate) }
+  if (mode === 'project') return project && <ProjectDiscussion {...source} binding={project} close={close} />
   return mode && <SelectionDraft {...source} delegate={mode === 'dispatch'} heading={mode === 'dispatch' ? dispatch : discuss} close={close} />
 }
 
@@ -44,7 +50,7 @@ function SelectionDraft({ delegate, heading, conversationId, entryId, text, mobi
   })
   const result = query.data
   const expected = `conversation:${conversationId}${entryId === undefined ? '' : `?entry=${entryId}`}`
-  const valid = result && result.scope !== undefined && result.scope?.pluginId === expectedScope?.pluginId && result.scope?.id === expectedScope?.id
+  const valid = result && !!result.profileId && !result.targetScope && result.scope !== undefined && result.scope?.pluginId === expectedScope?.pluginId && result.scope?.id === expectedScope?.id
     && result.conversationId === conversationId && result.reference.provider === ctx.pluginId && result.reference.target === expected
   if (query.ready && valid && !source) setSource(result)
   const problem = sourceIssue || (result && !valid ? t('Could not verify the discussion source.', '无法核实讨论来源。') : undefined)
@@ -73,10 +79,10 @@ function SelectionDraft({ delegate, heading, conversationId, entryId, text, mobi
       return result.targetConversationId
     },
   } : undefined
-  return <Draft action={action} initial={source && {
+  return <Draft action={action} initial={source?.profileId ? {
     profileId: source.profileId, nodeId: source.nodeId, cwd: source.cwd, draftScope: source.scope ?? undefined,
     text: !delegate && text.trimStart().startsWith('/') ? `> ${text}` : text, references: delegate ? [] : [source.reference],
-  }} onAccepted={setTarget}>
+  } : undefined} onAccepted={setTarget}>
     {(editor, sending) => <ConversationPreview mobile={mobile} title={peer?.title || heading} conversationId={target}
       closeDisabled={sending} onClose={() => close()} view={view} onViewChange={setView}
       draft={<Stack gap="sm">
