@@ -7,6 +7,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { scanLocalDirectoryTree, validateScanTreeOptions, withinRpcDeadline } from '@helmx/env-io'
 import {
   HelmxError,
+  isJsonObject,
   compileValidator,
   formatValidationIssues,
   normalizeTargetPath,
@@ -16,6 +17,7 @@ import {
   type EnvScanTreeResult,
   type NodeEnvRpcFunctions,
 } from '@helmx/protocol'
+import { mapFsError } from './fs-error.js'
 import { NodeTransportClosedError } from './ws-gateway.js'
 
 const REMOTE_SCAN_TREE_TIMEOUT_MS = 30_000
@@ -27,21 +29,6 @@ export interface ScanNodeTreeDeps {
   envFor(nodeId: string, cwd: string): ExecutionEnv
   getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined
   remoteTimeoutMs?: number
-}
-
-const SCAN_ERR_MAP: Readonly<Record<string, [string, number, (n: string, r: string, m: string) => string]>> = {
-  not_found: ['not_found', 404, (n, r) => `directory not found on node ${n}: ${r}`],
-  not_directory: ['not_a_directory', 400, (n, r) => `path is not a directory on node ${n}: ${r}`],
-  permission_denied: ['permission_denied', 403, (n, r) => `permission denied scanning directory on node ${n}: ${r}`],
-  invalid: ['validation_error', 400, (_n, _r, m) => m],
-  aborted: ['aborted', 499, () => 'directory tree scan cancelled'],
-}
-
-function mapScanFailure(code: string, message: string, nodeId: string, rootPath: string): HelmxError {
-  const mapped = SCAN_ERR_MAP[code]
-  return mapped
-    ? new HelmxError(mapped[0], mapped[2](nodeId, rootPath, message), mapped[1], { nodeId, path: rootPath })
-    : new HelmxError('node_scan_tree_failed', message, 502, { nodeId, path: rootPath, code })
 }
 
 const RPC_SCAN_TREE_RESULT_VALIDATOR = compileValidator(
@@ -117,11 +104,11 @@ export async function scanNodeTree(
     if (localTarget === '~' || localTarget.startsWith('~/') || localTarget.startsWith('~\\')) {
       const ctx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
       const resolved = await deps.envFor('local', '/').absolutePath(localTarget, ctx)
-      if (!resolved.ok) throw mapScanFailure(resolved.error.code, resolved.error.message, nodeId, rootPath)
+      if (!resolved.ok) throw mapFsError(resolved.error, nodeId, rootPath, true)
       localTarget = resolved.value
     }
     const scanned = await scanLocalDirectoryTree(localTarget, { ...scanOpts, ...(signal === undefined ? {} : { signal }) })
-    if (!scanned.ok) throw mapScanFailure(scanned.error.code, scanned.error.message, nodeId, rootPath)
+    if (!scanned.ok) throw mapFsError(scanned.error, nodeId, rootPath, true)
     return scanned.value
   }
 
@@ -138,12 +125,7 @@ export async function scanNodeTree(
   } catch (error) {
     if (error instanceof HelmxError && error.code === 'aborted') throw error
     const transportUnavailable = error instanceof NodeTransportClosedError || (rpc as { readonly $closed?: boolean }).$closed === true || !deps.isOnline(nodeId)
-    if (error instanceof HelmxError) {
-      if (error.code === 'timeout' && transportUnavailable) {
-        throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
-      }
-      throw error
-    }
+    if (error instanceof HelmxError && (error.code !== 'timeout' || !transportUnavailable)) throw error
     if (transportUnavailable) throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
     if (error instanceof Error && /^\[birpc\] timeout on calling\b/.test(error.message)) {
       throw new HelmxError('timeout', `node ${nodeId} envScanTree timed out`, 504, { nodeId })
@@ -152,17 +134,16 @@ export async function scanNodeTree(
     throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree RPC failed: ${message}`, 502, { nodeId, cause: message })
   }
 
-  if (rawResult === null || typeof rawResult !== 'object' || Array.isArray(rawResult) || typeof (rawResult as { ok?: unknown }).ok !== 'boolean') {
+  if (!isJsonObject(rawResult) || typeof rawResult.ok !== 'boolean') {
     throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree returned invalid RPC envelope`, 502, { nodeId })
   }
-  const envelope = rawResult as { ok: boolean; value?: unknown; error?: unknown }
-  if (!envelope.ok) {
-    const errObj = envelope.error as { code?: unknown; message?: unknown } | undefined
-    if (typeof errObj !== 'object' || errObj === null || Array.isArray(errObj) || typeof errObj.code !== 'string' || !errObj.code.trim() || typeof errObj.message !== 'string' || !errObj.message.trim()) {
+  if (!rawResult.ok) {
+    const errObj = rawResult.error
+    if (!isJsonObject(errObj) || typeof errObj.code !== 'string' || !errObj.code.trim() || typeof errObj.message !== 'string' || !errObj.message.trim()) {
       throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree returned invalid RPC error envelope`, 502, { nodeId })
     }
     if (errObj.code === 'not_supported') throw envScanTreeUnsupported(nodeId, errObj.message)
-    throw mapScanFailure(errObj.code, errObj.message, nodeId, rootPath)
+    throw mapFsError({ code: errObj.code, message: errObj.message }, nodeId, rootPath, true)
   }
-  return validateRpcScanTreeResult(nodeId, envelope.value)
+  return validateRpcScanTreeResult(nodeId, rawResult.value)
 }

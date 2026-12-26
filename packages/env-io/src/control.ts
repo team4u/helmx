@@ -1,12 +1,14 @@
 /**
  * Cross-process newline-delimited JSON control channel shared by `@helmx/node` and the local Hub.
  */
-import { isJsonObject } from '@helmx/protocol';
+import { errorMessageOf } from '@helmx/protocol';
+import { requiredText, stateObject } from './update/records.js';
 import { FileParseError, readJsonFileOptional } from './file-io.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
+import { once } from 'node:events';
 import process from 'node:process';
 
 export const CONTROL_TIMEOUT_MS = 5_000;
@@ -56,17 +58,13 @@ export const hubControlRecordPath = (dataDir: string): string => path.join(dataD
 /** Strict reader for `<dataDir>/hub-control.json`: `null` only on ENOENT, corrupt records throw. */
 export async function readHubControlRecord(dataDir: string): Promise<HubControlRecord | null> {
   const file = hubControlRecordPath(dataDir);
-  const rec = await readJsonFileOptional(file).catch((error: unknown) => {
+  const raw = await readJsonFileOptional(file).catch((error: unknown) => {
     if (error instanceof FileParseError) throw new Error(`hub control record is corrupt (${file}); remove it and retry`);
     throw error;
   });
-  if (rec === undefined) return null;
-  if (!isJsonObject(rec)) throw new Error('expected JSON object');
-  const str = (key: string): string => {
-    const v = rec[key];
-    if (typeof v !== 'string' || v === '') throw new Error(`expected field "${key}" to be a non-empty string`);
-    return v;
-  };
+  if (raw === undefined) return null;
+  const rec = stateObject(raw);
+  const str = (key: string) => requiredText(rec, key);
   const port = rec['port'];
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('expected field "port" to be an integer between 1 and 65535');
@@ -95,6 +93,23 @@ export interface ControlRequest {
   input?: unknown;
 }
 
+/** Read only the first control line. Socket decoding preserves partial UTF-8 sequences. */
+function readControlLine(socket: net.Socket, overflow: () => void, accept: (line: string) => void) {
+  let buffer = '';
+  let bytes = 0;
+  let handled = false;
+  socket.setEncoding('utf8').on('data', (chunk: string) => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > CONTROL_MAX_LINE_BYTES) return overflow();
+    if (handled) return;
+    buffer += chunk;
+    const end = buffer.indexOf('\n');
+    if (end < 0) return;
+    handled = true;
+    accept(buffer.slice(0, end).trim());
+  });
+}
+
 /** Send one JSON request line and await one validated response line (`null` on error/timeout/mismatch). */
 export function controlRequest(
   endpoint: string,
@@ -103,41 +118,23 @@ export function controlRequest(
   expect?: { pid?: number; instanceId?: string },
 ): Promise<ControlResponse | null> {
   return new Promise((resolve) => {
-    let settled = false;
-    let buffer = '';
     const socket = net.connect(endpoint);
-    socket.setEncoding('utf8');
-    const finish = (value: ControlResponse | null): void => {
-      if (settled) return;
-      settled = true;
+    const finish = (value: ControlResponse | null = null) => {
       clearTimeout(timer);
       socket.removeAllListeners();
       socket.destroy();
       resolve(value);
     };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on('data', (chunk: string) => {
-      buffer += chunk;
-      if (Buffer.byteLength(buffer, 'utf8') > CONTROL_MAX_LINE_BYTES) { finish(null); return; }
-      const nl = buffer.indexOf('\n');
-      if (nl === -1) return;
-      const line = buffer.slice(0, nl).trim();
-      if (line === '') return;
-      try {
-        const parsed = JSON.parse(line) as ControlResponse;
-        if (typeof parsed !== 'object' || parsed === null || typeof parsed.ok !== 'boolean') { finish(null); return; }
-        if (parsed.ok === true && expect !== undefined) {
-          if ((expect.pid !== undefined && parsed.pid !== expect.pid) ||
-              (expect.instanceId !== undefined && parsed.instanceId !== expect.instanceId)) {
-            finish(null);
-            return;
-          }
-        }
-        finish(parsed);
-      } catch {
-        finish(null);
-      }
+    const timer = setTimeout(finish, timeoutMs);
+    socket.once('connect', () => socket.write(`${JSON.stringify(request)}\n`));
+    readControlLine(socket, finish, line => {
+      if (!line) return;
+      let parsed: ControlResponse;
+      try { parsed = JSON.parse(line); } catch { return finish(); }
+      if (typeof parsed?.ok !== 'boolean') return finish();
+      if (parsed.ok && ((expect?.pid !== undefined && parsed.pid !== expect.pid) ||
+          (expect?.instanceId !== undefined && parsed.instanceId !== expect.instanceId))) return finish();
+      finish(parsed);
     });
     for (const ev of ['end', 'close', 'error'] as const) socket.on(ev, () => finish(null));
   });
@@ -193,26 +190,18 @@ export function createControlServer(options: {
   const server = net.createServer((socket) => {
     if (stopping) { socket.destroy(); return; }
     sockets.add(socket);
-    socket.setEncoding('utf8');
     const idle = setTimeout(() => socket.destroy(), CONTROL_TIMEOUT_MS);
     socket.once('close', () => { clearTimeout(idle); sockets.delete(socket); });
     socket.on('error', () => { clearTimeout(idle); socket.destroy(); });
-    let buffer = '';
-    let handled = false;
     const reply = (payload: Record<string, unknown>): void => {
       try { socket.end(`${JSON.stringify(payload)}\n`); } catch { socket.destroy(); }
     };
 
-    socket.on('data', (chunk: string) => {
-      buffer += chunk;
-      if (Buffer.byteLength(buffer, 'utf8') > CONTROL_MAX_LINE_BYTES) { clearTimeout(idle); socket.destroy(); return; }
-      const nl = buffer.indexOf('\n');
-      if (nl === -1 || handled) return;
-      handled = true;
+    readControlLine(socket, () => socket.destroy(), line => {
       clearTimeout(idle);
       let req: { type?: unknown; instanceId?: unknown; input?: unknown };
       try {
-        req = JSON.parse(buffer.slice(0, nl).trim()) as typeof req;
+        req = JSON.parse(line) as typeof req;
       } catch {
         reply({ ok: false, error: 'bad_request' });
         return;
@@ -239,7 +228,7 @@ export function createControlServer(options: {
             await onStop();
             await replyAndWait(socket, { ok: true, pid: stopPid, instanceId, state: 'stopping' });
           } catch (error) {
-            await replyAndWait(socket, { ok: false, error: `stop cleanup failed: ${error instanceof Error ? error.message : String(error)}` }).catch(() => undefined);
+            await replyAndWait(socket, { ok: false, error: `stop cleanup failed: ${errorMessageOf(error)}` }).catch(() => undefined);
           }
           socket.destroy();
           await closeSelf();
@@ -252,7 +241,7 @@ export function createControlServer(options: {
             const result = await onUpgrade(req.input);
             await replyAndWait(socket, { ok: true, pid: process.pid, instanceId, state: onStatus().state, result });
           } catch (error) {
-            await replyAndWait(socket, { ok: false, pid: process.pid, instanceId, error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+            await replyAndWait(socket, { ok: false, pid: process.pid, instanceId, error: errorMessageOf(error) }).catch(() => undefined);
           }
           socket.destroy();
         })();
@@ -262,32 +251,26 @@ export function createControlServer(options: {
     });
   });
 
-  const listenSocket = () => new Promise<void>((resolve, reject) => {
-    const onError = (e: Error) => reject(e);
-    server.once('error', onError);
-    server.listen(endpoint, () => { server.removeListener('error', onError); resolve(); });
-  });
-
   const listening = (async (): Promise<void> => {
-    if (socketFile === undefined) { await listenSocket(); return; }
-    await fsp.mkdir(path.dirname(socketFile), { recursive: true });
-    if (closed) throw new Error('control server closed before listening');
-    await listenSocket();
+    const closedError = () => new Error('control server closed before listening');
+    if (socketFile !== undefined) {
+      await fsp.mkdir(path.dirname(socketFile), { recursive: true });
+      if (closed) throw closedError();
+    }
+    const ready = once(server, 'listening');
+    server.listen(endpoint);
+    await ready;
+    if (socketFile === undefined) return;
     ownsSocket = true;
-    const abortListening = async (): Promise<never> => {
-      await closeNetServer();
-      await removeStaleControlEndpoint(socketFile);
-      throw new Error('control server closed before listening');
-    };
-    if (closed) await abortListening();
     try {
+      if (closed) throw closedError();
       await fsp.chmod(socketFile, 0o600);
+      if (closed) throw closedError();
     } catch (error) {
       await closeNetServer();
       await removeStaleControlEndpoint(socketFile);
       throw error;
     }
-    if (closed) await abortListening();
   })();
 
   return {

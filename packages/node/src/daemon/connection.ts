@@ -5,8 +5,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import process from 'node:process';
 import { WebSocket } from 'ws';
-import { createBirpc, type BirpcReturn } from 'birpc';
+import { createBirpc } from 'birpc';
 import { withinRpcDeadline } from '@helmx/env-io';
+import { errorMessageOf, omitUndefined } from '@helmx/protocol';
 import type {
   DaemonNodeCapabilities,
   DaemonNodeRegisterInput,
@@ -24,7 +25,7 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol';
-import { createSocketBirpcEvents } from './birpc-events.js';
+import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer, type NodeEnvRpcServerOptions } from './env-rpc-server.js';
 import type { NodeIdentity } from './identity.js';
 import { openNodeWsStream } from './ws-stream-client.js';
@@ -44,14 +45,14 @@ const CLOSE_SETTLE_TIMEOUT_MS = 10_000;
 
 interface ConnectionGeneration {
   server: NodeEnvRpcServer;
-  hubRpc: BirpcReturn<HubSideFunctions, NodeEnvRpcFunctions>;
-  socket: WebSocket;
-  heartbeatTimer?: NodeJS.Timeout;
-  sendHeartbeat?: () => void;
-  connectTimeout?: NodeJS.Timeout;
-  registered: boolean;
-  disposePromise?: Promise<void>;
+  isConnected(): boolean;
+  sendHeartbeat(): void;
+  retire(reason?: string): void;
 }
+
+const TIMEOUT = Symbol('timeout');
+const deadline = <T>(promise: Promise<T>, ms: number) =>
+  withinRpcDeadline<T | typeof TIMEOUT>(promise, ms, () => TIMEOUT);
 
 export async function collectNodeHealth(targetDir?: string): Promise<NodeHealthSnapshot> {
   const load = os.loadavg();
@@ -116,105 +117,37 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
   let closePromise: Promise<void> | undefined;
   const registerWaiters = new Set<(ok: boolean) => void>();
 
-  const resolveRegisterWaiters = (ok: boolean): void => {
-    if (registerWaiters.size === 0) return;
-    const waiters = [...registerWaiters];
-    registerWaiters.clear();
-    for (const w of waiters) w(ok);
-  };
-
-  const scheduleReconnect = (): void => {
-    if (closed || connectTimer !== undefined) return;
-    const delay = reconnectDelay;
-    reconnectDelay = Math.min(reconnectMaxDelayMs, reconnectDelay * 2);
-    connectTimer = setTimeout(() => { connectTimer = undefined; connect(); }, delay);
-  };
-
-  const retireGeneration = (gen: ConnectionGeneration): Promise<void> => {
-    if (gen.disposePromise) return gen.disposePromise;
-    if (gen.heartbeatTimer !== undefined) { clearInterval(gen.heartbeatTimer); gen.heartbeatTimer = undefined; }
-    clearTimeout(gen.connectTimeout);
-    gen.registered = false;
-    try { gen.hubRpc.$close(); } catch { /* already closed */ }
-    if (gen.socket.readyState === WebSocket.OPEN || gen.socket.readyState === WebSocket.CONNECTING) {
-      try { gen.socket.terminate(); } catch { /* ignore */ }
-    }
-    const dispose = gen.server
-      .dispose()
-      .catch((error: unknown) => { cleanupErrors.push(error); log('failed to clean up node connection resources'); })
-      .finally(() => { settlingDisposes.delete(dispose); });
-    gen.disposePromise = dispose;
-    settlingDisposes.add(dispose);
-    if (generation === gen) { generation = undefined; resolveRegisterWaiters(false); }
-    return dispose;
-  };
-
-  const startHeartbeatLoop = (gen: ConnectionGeneration, intervalMs: number, onGone: (reason: string) => void): void => {
-    let commitAcked = false;
-    const interval = typeof intervalMs === 'number' && intervalMs > 0 ? intervalMs : 15_000;
-    const budget = Math.min(Math.max(Math.floor((interval * 3) / 4), 1_000), 30_000);
-    let inFlight = false;
-    let misses = 0;
-    let queued = false;
-
-    const sendHeartbeat = (): void => {
-      if (closed || generation !== gen || !gen.registered) return;
-      if (inFlight) { queued = true; return; }
-      inFlight = true;
-      const commit = commitAcked ? undefined : deps.getUpgradeCommit();
-      type BeatRes = { kind: 'ack'; alive: boolean } | { kind: 'timeout' } | { kind: 'error' };
-      void withinRpcDeadline<BeatRes>(
-        (async (): Promise<BeatRes> => {
-          const beat = await collectNodeHealth(dataDir).catch(() => undefined);
-          if (closed || generation !== gen || !gen.registered) return { kind: 'error' };
-          const input: NodeHeartbeatInput = { ...(beat !== undefined ? { health: beat } : {}), ...(commit === undefined ? {} : { upgradeCommit: commit }) };
-          return { kind: 'ack', alive: (await gen.hubRpc.heartbeat(identity.nodeId, input)) === true };
-        })(),
-        budget,
-        () => ({ kind: 'timeout' }),
-      )
-        .catch((error: unknown): BeatRes => { log(`heartbeat failed: ${error instanceof Error ? error.message : String(error)}`); return { kind: 'error' }; })
-        .then((r) => {
-          if (closed || generation !== gen) return;
-          if (r.kind === 'timeout') { if (++misses >= 2) { log('consecutive heartbeat timeouts; reconnecting'); onGone('heartbeat timeout'); } return; }
-          if (r.kind === 'error') { onGone('heartbeat failed'); return; }
-          if (r.alive) { misses = 0; if (commit !== undefined) commitAcked = true; return; }
-          log('heartbeat rejected (registration expired); reconnecting');
-          onGone('heartbeat rejected');
-        })
-        .finally(() => {
-          inFlight = false;
-          if (queued) { queued = false; sendHeartbeat(); }
-        });
-    };
-
-    gen.sendHeartbeat = sendHeartbeat;
-    gen.heartbeatTimer = setInterval(sendHeartbeat, interval);
+  const resolveRegisterWaiters = (ok: boolean) => {
+    for (const waiter of registerWaiters) waiter(ok);
   };
 
   const startConnect = (): void => {
     const socket = new WebSocket(nodeWsUrl);
+    let heartbeatTimer: NodeJS.Timeout | undefined;
+    const current = () => generation === gen && !closed;
+    const registered = () => current() && heartbeatTimer !== undefined;
+    const isConnected = (): boolean => registered() && socket.readyState === WebSocket.OPEN;
     const dial = (label: 'pipe' | 'tunnel') => (id: string, signal?: AbortSignal) => openNodeWsStream({
       label, wsUrl: `${wsBase}/ws/node-${label}`, id, signal, nodeId: identity.nodeId, token: identity.token,
-      isGenerationActive: () => !closed && generation === gen && gen.registered,
+      isGenerationActive: registered,
     });
     const server = createNodeEnvRpcServer({
       defaultCwd: dataDir,
       ...envServer,
       shellEnv: baseShellEnv,
       onWatchEvent: (event) => {
-        if (generation !== gen) return;
+        if (!current()) return;
         try {
-          void Promise.resolve(gen.hubRpc.onEnvWatchEvent.asEvent(event)).catch(() => onGone('watch send failed'));
+          void Promise.resolve(hubRpc.onEnvWatchEvent.asEvent(event)).catch(() => onGone('watch send failed'));
         } catch { onGone('watch send failed'); }
       },
       onExecOutput: (event) => {
-        if (generation !== gen) return;
-        const fn = gen.hubRpc.onEnvExecOutput;
+        if (!current()) return;
+        const fn = hubRpc.onEnvExecOutput;
         if (!fn) { onGone('stream callback unavailable'); throw new Error('Hub does not support node streaming callback'); }
         try {
           void Promise.resolve(fn.asEvent(event)).catch((error: unknown) => {
-            log(`stream event send failed: ${error instanceof Error ? error.message : String(error)}`);
+            log(`stream event send failed: ${errorMessageOf(error)}`);
             onGone('stream send failed');
           });
         } catch (error) { onGone('stream send failed'); throw error; }
@@ -233,7 +166,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
           socket.send(JSON.stringify(data));
         },
         onGeneralError: (error, fn) => {
-          log(`RPC send failed (${fn ?? 'unknown'}): ${error instanceof Error ? error.message : String(error)}`);
+          log(`RPC send failed (${fn ?? 'unknown'}): ${errorMessageOf(error)}`);
           // Defer teardown off birpc's synchronous catch frame so birpc clears _rpcPromiseMap before $close().
           queueMicrotask(() => onGone('RPC transport failed'));
           return true;
@@ -245,77 +178,114 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       },
     );
 
-    const gen: ConnectionGeneration = { server, hubRpc, socket, registered: false };
-    generation = gen;
-    let gone = false;
-
-    const onGone = (reason: string): void => {
-      if (gone || generation !== gen) return;
-      gone = true;
+    // Clear ownership before terminating the socket. Close/error callbacks may reenter synchronously.
+    function onGone(reason?: string) {
+      if (generation !== gen) return;
+      generation = undefined;
       clearTimeout(connectTimeout);
-      retireGeneration(gen);
-      log(`connection closed (${reason}), ${closed ? 'stopped' : 'reconnecting'}`);
-      scheduleReconnect();
-    };
+      clearInterval(heartbeatTimer);
+      try { hubRpc.$close(); } catch { /* already closed */ }
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        try { socket.terminate(); } catch { /* already closed */ }
+      }
+      const dispose = server.dispose().catch((error: unknown) => {
+        cleanupErrors.push(error);
+        log('failed to clean up node connection resources');
+      }).finally(() => settlingDisposes.delete(dispose));
+      settlingDisposes.add(dispose);
+      resolveRegisterWaiters(false);
+      if (reason) log(`connection closed (${reason}), ${closed ? 'stopped' : 'reconnecting'}`);
+      if (closed || connectTimer !== undefined) return;
+      connectTimer = setTimeout(() => { connectTimer = undefined; connect(); }, reconnectDelay);
+      reconnectDelay = Math.min(reconnectMaxDelayMs, reconnectDelay * 2);
+    }
 
-    const connectTimeout = setTimeout(() => { if (generation === gen && !gone) onGone('connect timeout'); }, CONNECT_TIMEOUT_MS);
-    gen.connectTimeout = connectTimeout;
-
-    socket.on('open', () => {
-      if (closed || generation !== gen) return;
-      clearTimeout(connectTimeout);
-      void (async () => {
+    let commitAcked = false;
+    let misses = 0;
+    let budget: number;
+    let inFlight = false;
+    let queued = false;
+    async function beat() {
+      const upgradeCommit = commitAcked ? undefined : deps.getUpgradeCommit();
+      const request = async () => {
         const health = await collectNodeHealth(dataDir).catch(() => undefined);
-        if (closed || generation !== gen) return;
-        type RegRes = { kind: 'ack'; result: NodeRegisterResult } | { kind: 'timeout' } | { kind: 'error' };
-        const ack = await withinRpcDeadline<RegRes>(
-          hubRpc.register({
-            nodeId: identity.nodeId,
-            token: identity.token,
-            hostname: os.hostname(),
-            platform: process.platform,
-            hubUrl,
-            version: getNodeVersion(),
-            installMode: deps.installMode,
-            ...(deps.upgradeAttemptId !== undefined ? { upgradeAttemptId: deps.upgradeAttemptId } : {}),
-            ...(health !== undefined ? { health } : {}),
-            capabilities: DAEMON_CAPABILITIES,
-          }).then((result) => ({ kind: 'ack', result })),
-          REGISTER_TIMEOUT_MS,
-          () => ({ kind: 'timeout' }),
-        ).catch((): RegRes => ({ kind: 'error' }));
-        if (closed || generation !== gen) return;
-        if (ack.kind !== 'ack') {
-          log(ack.kind === 'timeout' ? 'registration timed out' : 'registration failed (connection interrupted)');
-          onGone(ack.kind === 'timeout' ? 'register timeout' : 'register failed');
-          return;
+        if (!registered()) return false;
+        return (await hubRpc.heartbeat(identity.nodeId, omitUndefined({ health, upgradeCommit }))) === true;
+      };
+      try {
+        const ack = await deadline(request(), budget);
+        if (!registered()) return;
+        if (ack === TIMEOUT) {
+          if (++misses < 2) return;
+          log('consecutive heartbeat timeouts; reconnecting');
+          return onGone('heartbeat timeout');
         }
-        const r = ack.result;
-        if (r?.ok !== true || !Number.isFinite(r.heartbeatMs) || r.heartbeatMs <= 0 || r.heartbeatMs > 300_000) {
-          const detail = r?.ok !== true
-            ? (typeof r?.reason === 'string' && r.reason.trim() !== '' ? r.reason.trim() : 'rejected by Hub')
-            : `invalid heartbeatMs (${String(r.heartbeatMs)})`;
-          lastRejectReason = detail;
-          log(`registration rejected: ${detail}`);
-          resolveRegisterWaiters(false);
-          onGone(`register rejected (${detail})`);
-          return;
+        if (!ack) {
+          log('heartbeat rejected (registration expired); reconnecting');
+          return onGone('heartbeat rejected');
         }
-        lastRejectReason = undefined;
-        gen.registered = true;
-        reconnectDelay = reconnectBaseDelayMs;
-        resolveRegisterWaiters(true);
-        startHeartbeatLoop(gen, r.heartbeatMs, onGone);
-      })().catch((error: unknown) => {
-        if (closed || generation !== gen) return;
-        log(`registration error: ${error instanceof Error ? error.message : String(error)}`);
+        misses = 0;
+        if (upgradeCommit !== undefined) commitAcked = true;
+      } catch (error) {
+        log(`heartbeat failed: ${errorMessageOf(error)}`);
+        onGone('heartbeat failed');
+      }
+    }
+    function sendHeartbeat() {
+      if (!registered()) return;
+      if (inFlight) { queued = true; return; }
+      inFlight = true;
+      void beat().finally(() => {
+        inFlight = false;
+        if (queued) { queued = false; sendHeartbeat(); }
+      });
+    }
+
+    const gen: ConnectionGeneration = { server, isConnected, sendHeartbeat, retire: onGone };
+    generation = gen;
+    const connectTimeout = setTimeout(() => onGone('connect timeout'), CONNECT_TIMEOUT_MS);
+    async function register() {
+      if (!current()) return;
+      clearTimeout(connectTimeout);
+      const health = await collectNodeHealth(dataDir).catch(() => undefined);
+      if (!current()) return;
+      const registration = hubRpc.register({
+        nodeId: identity.nodeId, token: identity.token, hostname: os.hostname(), platform: process.platform,
+        hubUrl, version: getNodeVersion(), installMode: deps.installMode, capabilities: DAEMON_CAPABILITIES,
+        ...omitUndefined({ upgradeAttemptId: deps.upgradeAttemptId, health }),
+      });
+      const failed = Symbol('registration failed');
+      const result = await deadline(registration, REGISTER_TIMEOUT_MS).catch(() => failed);
+      if (!current()) return;
+      if (typeof result === 'symbol') {
+        log(result === TIMEOUT ? 'registration timed out' : 'registration failed (connection interrupted)');
+        return onGone(result === TIMEOUT ? 'register timeout' : 'register failed');
+      }
+      if (result?.ok !== true || !Number.isFinite(result.heartbeatMs) || result.heartbeatMs <= 0 || result.heartbeatMs > 300_000) {
+        lastRejectReason = result?.ok !== true
+          ? (typeof result?.reason === 'string' && result.reason.trim() !== '' ? result.reason.trim() : 'rejected by Hub')
+          : `invalid heartbeatMs (${String(result.heartbeatMs)})`;
+        log(`registration rejected: ${lastRejectReason}`);
+        return onGone(`register rejected (${lastRejectReason})`);
+      }
+      lastRejectReason = undefined;
+      reconnectDelay = reconnectBaseDelayMs;
+      budget = Math.min(Math.max(Math.floor(result.heartbeatMs * 3 / 4), 1_000), 30_000);
+      heartbeatTimer = setInterval(sendHeartbeat, result.heartbeatMs);
+      resolveRegisterWaiters(true);
+    }
+    socket.on('open', () => {
+      void register().catch(error => {
+        if (!current()) return;
+        log(`registration error: ${errorMessageOf(error)}`);
         onGone('register error');
       });
     });
 
     socket.on('close', () => onGone('closed'));
-    socket.on('error', (err) => { log(`WS error: ${err instanceof Error ? err.message : String(err)}`); onGone('error'); });
+    socket.on('error', (err) => { log(`WS error: ${errorMessageOf(err)}`); onGone('error'); });
     socket.on('unexpected-response', (_req, res) => {
+      if (!current()) { res.resume(); return; }
       const status = res.statusCode ?? 'unknown';
       lastRejectReason = `HTTP ${status}`;
       log(`WS rejected: HTTP ${status}`);
@@ -332,11 +302,11 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
   return {
     connect,
     isClosed: () => closed,
-    isConnected: () => generation?.registered === true && generation.socket.readyState === WebSocket.OPEN,
+    isConnected: () => generation?.isConnected() === true,
     lastRejectReason: () => lastRejectReason,
     waitUntilRegistered(timeoutMs = 10_000): Promise<boolean> {
       if (closed) return Promise.resolve(false);
-      if (generation?.registered === true && generation.socket.readyState === WebSocket.OPEN) return Promise.resolve(true);
+      if (generation?.isConnected() === true) return Promise.resolve(true);
       return new Promise<boolean>((resolve) => {
         const waiter = (ok: boolean): void => { clearTimeout(timer); registerWaiters.delete(waiter); resolve(ok); };
         const timer = setTimeout(() => { registerWaiters.delete(waiter); resolve(false); }, timeoutMs);
@@ -346,7 +316,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
     applyDraining(value) {
       drainingGlobally = value;
       generation?.server.setDraining(value);
-      if (!value) generation?.sendHeartbeat?.();
+      if (!value) generation?.sendHeartbeat();
     },
     getActiveWorkloadCount: () =>
       (generation?.server.getActiveExecCount() ?? 0) +
@@ -357,7 +327,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
         closed = true;
         closePromise = (async () => {
           if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined; }
-          if (generation) retireGeneration(generation);
+          generation?.retire();
           resolveRegisterWaiters(false);
           const drained = await withinRpcDeadline(Promise.all([...settlingDisposes]).then(() => true), CLOSE_SETTLE_TIMEOUT_MS, () => false);
           if (!drained) throw new Error('timed out cleaning up node connection resources; in-flight resources remain open');

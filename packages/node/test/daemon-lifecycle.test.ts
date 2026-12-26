@@ -6,7 +6,7 @@ import { sleep as delay, waitFor, withTimeout } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
 import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity, writeNodeIdentity } from '../src/index.js';
-import { cliFail, openTokenHub, reservePort, runCli } from './helpers/node-cli-helpers.js';
+import { cliFail, openDaemon, openTokenHub, reservePort, runCli } from './helpers/node-cli-helpers.js';
 
 type RegisterAck = (input: NodeRegisterInput) => NodeRegisterResult;
 const ACCEPT_ALL: RegisterAck = () => ({ ok: true, heartbeatMs: 15_000 });
@@ -26,13 +26,12 @@ async function openConnectedDaemon(
 ) {
   const dir = makeDir(t, opts.prefix);
   const hub = await openTokenHub(t, { register: opts.ack ?? ACCEPT_ALL });
-  const daemon = await createNodeDaemon({
+  const daemon = await openDaemon(t, {
     hubUrl: hub.url, identity: { nodeId: opts.nodeId, token: opts.token ?? `${opts.nodeId}:sec` }, dataDir: dir,
     ...(opts.reconnectBaseDelayMs !== undefined ? { reconnectBaseDelayMs: opts.reconnectBaseDelayMs } : {}),
     ...(opts.reconnectMaxDelayMs !== undefined ? { reconnectMaxDelayMs: opts.reconnectMaxDelayMs } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   });
-  t.onTestFinished(() => daemon.close());
   return { dir, hub, daemon };
 }
 
@@ -40,8 +39,7 @@ test('reconnects after initial connection failure when Hub starts late', async (
   const dir = makeDir(t, 'helmx-dlc-firstfail-');
   const port = await reservePort();
   const logs: string[] = [];
-  const daemon = await createNodeDaemon({ hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: 'ff-1', token: 'ff-1:sec' }, dataDir: dir, reconnectBaseDelayMs: 20, reconnectMaxDelayMs: 60, log: (m) => logs.push(m) });
-  t.onTestFinished(() => daemon.close());
+  const daemon = await openDaemon(t, { hubUrl: `http://127.0.0.1:${port}`, identity: { nodeId: 'ff-1', token: 'ff-1:sec' }, dataDir: dir, reconnectBaseDelayMs: 20, reconnectMaxDelayMs: 60, log: (m) => logs.push(m) });
   await waitFor(() => logs.filter((line) => line.includes('reconnecting')).length >= 3, { timeoutMs: 10_000, message: 'multiple offline retries before Hub starts' });
   assert.deepEqual([daemon.isConnected(), await daemon.waitUntilRegistered(50)], [false, false]);
 

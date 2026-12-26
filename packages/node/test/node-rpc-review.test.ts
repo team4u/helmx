@@ -6,7 +6,7 @@ import { test } from 'vitest';
 import { deferred, withTimeout } from '@helmx/test-kit';
 import { isProcessAlive } from '@helmx/env-io';
 import { useTempDir } from '@helmx/test-kit/node';
-import { createSocketBirpcEvents } from '../src/daemon/birpc-events.js';
+import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws';
 import { createReaderRegistry } from '../src/daemon/env-rpc-readers.js';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { assertRpcErr, openEnvRpcServer, saveEnv, waitFor as baseWaitFor } from './helpers/node-cli-helpers.js';
@@ -19,24 +19,22 @@ test('envFlushFile & envFlushDir: ok/type-mismatch/missing/post-dispose; dispose
   await fs.writeFile(path.join(dir, 'f.txt'), 'data');
   await fs.mkdir(path.join(dir, 'd'));
 
-  assert.equal((await server.envFlushFile({ path: 'f.txt' })).ok, true);
-  assertRpcErr(await server.envFlushFile({ path: 'd' }), 'is_directory');
-  assertRpcErr(await server.envFlushFile({ path: 'no-such' }), 'not_found');
-
-  assert.equal((await server.envFlushDir({ path: 'd' })).ok, true);
-  assertRpcErr(await server.envFlushDir({ path: 'f.txt' }), 'not_directory');
-  assertRpcErr(await server.envFlushDir({ path: 'no-such' }), 'not_found');
-
-  const nullRead = await (server.envReadTextFile as unknown as (i: unknown) => Promise<{ ok: boolean; error?: { code: string } }>)(null);
-  assert.equal(nullRead.ok, false);
-  assert.ok(nullRead.error !== undefined);
+  const targets = [
+    ['envFlushFile', 'f.txt', 'd', 'is_directory'],
+    ['envFlushDir', 'd', 'f.txt', 'not_directory'],
+  ] as const;
+  for (const [method, path, wrong, code] of targets) {
+    assert.deepEqual(await server[method]({ path }), { ok: true, value: null });
+    assertRpcErr(await server[method]({ path: wrong }), code);
+    assertRpcErr(await server[method]({ path: 'no-such' }), 'not_found');
+  }
+  assertRpcErr(await server.envReadTextFile(null as never), 'invalid', /RPC input must be an object/);
   assertRpcErr(await server.envTextReaderRead({ readerId: 'r999' }), 'not_found');
 
   assert.equal((await server.envOpenTextLineReader({ path: 'f.txt' })).ok, true);
   await server.dispose();
   assert.equal(server.getOpenReaderCount(), 0);
-  assertRpcErr(await server.envFlushFile({ path: 'f.txt' }), 'aborted');
-  assertRpcErr(await server.envFlushDir({ path: 'd' }), 'aborted');
+  for (const [method, path] of targets) assertRpcErr(await server[method]({ path }), 'aborted');
   assertRpcErr(await server.envReadTextFile({ path: 'f.txt' }), 'aborted');
   assertRpcErr(await server.envOpenTextLineReader({ path: 'f.txt' }), 'aborted');
 });
@@ -86,25 +84,19 @@ test('envExec never leaks host HELMX_TOKEN or case-variant Helmx_Token while hon
   assert.equal(mixedOut, 'absent');
 });
 
-test('onExecOutput chunking preserves surrogate pairs (cap=7 and cap=1 without infinite loop)', async (t) => {
-  const chunks7: string[] = [];
-  const { dir: d7, server: s7 } = openEnvRpcServer(t, 'surrogate-', { maxOutputChunkChars: 7, onExecOutput: (e) => chunks7.push(e.text) });
-  const p7 = 'AB😀CD😀E😀FG😀H';
-  await fs.writeFile(path.join(d7, 'script.js'), `process.stdout.write(${JSON.stringify(p7)})`);
-  assert.equal((await s7.envExec({ execId: 's1', command: 'node script.js', timeout: 30 })).ok, true);
-  assert.equal(chunks7.join(''), p7);
-  for (const c of chunks7) assert.ok(!c.includes('\uFFFD') && c.length <= 7);
-  assert.ok(chunks7.length > 1 && chunks7.some((c) => c.length === 6));
-
-  const chunks1: string[] = [];
-  const { dir: d1, server: s1 } = openEnvRpcServer(t, 'chunk1-', { maxOutputChunkChars: 1, onExecOutput: (e) => chunks1.push(e.text) });
-  const p1 = 'A🚀B🚀';
-  await fs.writeFile(path.join(d1, 'script.js'), `process.stdout.write(${JSON.stringify(p1)})`);
-  assert.equal((await s1.envExec({ execId: 'c1', command: 'node script.js', timeout: 20 })).ok, true);
-  assert.equal(s1.getActiveExecCount(), 0);
-  assert.equal(chunks1.map((c) => Buffer.from(c).toString()).join(''), p1);
-  assert.equal(chunks1.join(''), p1);
-  for (const c of chunks1) assert.ok(c.length >= 1 && c.length <= 2);
+test.for([
+  { maxOutputChunkChars: 7, text: 'AB😀CD😀E😀FG😀H', execId: 's1', timeout: 30 },
+  { maxOutputChunkChars: 1, text: 'A🚀B🚀', execId: 'c1', timeout: 20 },
+] as const)('onExecOutput preserves surrogate pairs at cap $maxOutputChunkChars', async ({ maxOutputChunkChars, text, execId, timeout }, t) => {
+  const chunks: string[] = [];
+  const { dir, server } = openEnvRpcServer(t, { maxOutputChunkChars, onExecOutput: e => chunks.push(e.text) });
+  await fs.writeFile(path.join(dir, 'script.js'), `process.stdout.write(${JSON.stringify(text)})`);
+  assert.equal((await server.envExec({ execId, command: 'node script.js', timeout })).ok, true);
+  assert.equal(server.getActiveExecCount(), 0);
+  assert.equal(chunks.join(''), text);
+  assert.equal(chunks.map(c => Buffer.from(c).toString()).join(''), text);
+  for (const c of chunks) assert.ok(!c.includes('\uFFFD') && c.length >= 1 && c.length <= Math.max(2, maxOutputChunkChars));
+  if (maxOutputChunkChars === 7) assert.ok(chunks.length > 1 && chunks.some(c => c.length === 6));
 });
 
 test('onExecOutput callback throwing kills process tree immediately with callback_error', async (t) => {
@@ -127,7 +119,7 @@ test('onExecOutput callback throwing kills process tree immediately with callbac
   assert.equal(isProcessAlive(gPid), false);
 });
 
-test('base64 strict validation on envWriteFile/envAppendFile; duplicate execId; dispose drains waiters', async (t) => {
+test('base64 strict validation on envWriteFile/envAppendFile', async (t) => {
   const { dir, server } = openEnvRpcServer(t, 'b64-');
   assertRpcErr(await server.envWriteFile({ path: 'x.bin', content: 'QQ!Q', encoding: 'base64' }), 'invalid');
   assert.equal(await fs.stat(path.join(dir, 'x.bin')).then(() => true, () => false), false);
@@ -136,29 +128,27 @@ test('base64 strict validation on envWriteFile/envAppendFile; duplicate execId; 
   assert.equal(await fs.readFile(path.join(dir, 'z.bin'), 'utf8'), 'ok');
   assert.equal((await server.envWriteFile({ path: 'e.bin', content: '', encoding: 'base64' })).ok, true);
   assertRpcErr(await server.envAppendFile({ path: 'z.bin', content: 'QQ!Q', encoding: 'base64' }), 'invalid');
+});
 
-  const started1 = deferred<void>();
-  const { server: sDup } = openEnvRpcServer(t, 'dup-', {
-    onExecOutput: (e) => { if (e.execId === 'dup' && e.text.includes('READY')) started1.resolve(); },
+test.for([
+  { execId: 'dup', seconds: 5, timeout: 30, duplicate: 'echo hi', stop: 'abort' },
+  { execId: 'd', seconds: 3, timeout: 60, duplicate: 'echo x', stop: 'dispose' },
+] as const)('duplicate execId and $stop settle active commands', async ({ execId, seconds, timeout, duplicate, stop }, t) => {
+  const ready = deferred<void>();
+  const { server } = openEnvRpcServer(t, {
+    onExecOutput: e => { if (e.execId === execId && e.text.includes('READY')) ready.resolve(); },
   });
-  const slow1 = sDup.envExec({ execId: 'dup', command: 'echo READY && sleep 5', timeout: 30 });
-  await withTimeout(started1.promise, 5_000, 'dup exec start');
-  assertRpcErr(await sDup.envExec({ execId: 'dup', command: 'echo hi', timeout: 30 }), 'invalid', /Duplicate execId/);
-  await sDup.envAbortExec('dup');
-  assertRpcErr(await slow1, 'aborted');
-  assert.equal(sDup.getActiveExecCount(), 0);
-
-  const started2 = deferred<void>();
-  const { server: sDrain } = openEnvRpcServer(t, 'drain-set-', {
-    onExecOutput: (e) => { if (e.execId === 'd' && e.text.includes('READY')) started2.resolve(); },
-  });
-  const slow2 = sDrain.envExec({ execId: 'd', command: 'echo READY && sleep 3', timeout: 60 });
-  await withTimeout(started2.promise, 5_000, 'drain-set start');
-  assert.equal(sDrain.getActiveExecCount(), 1);
-  assert.equal((await sDrain.envExec({ execId: 'd', command: 'echo x', timeout: 60 })).ok, false);
-  await sDrain.dispose();
-  assert.equal(sDrain.getActiveExecCount(), 0);
-  assertRpcErr(await slow2, 'aborted');
+  const slow = server.envExec({ execId, command: `echo READY && sleep ${seconds}`, timeout });
+  await withTimeout(ready.promise, 5_000, `${execId} exec start`);
+  assert.equal(server.getActiveExecCount(), 1);
+  assertRpcErr(await server.envExec({ execId, command: duplicate, timeout }), 'invalid', /Duplicate execId/);
+  if (stop === 'abort') await server.envAbortExec(execId);
+  else {
+    await server.dispose();
+    assert.equal(server.getActiveExecCount(), 0);
+  }
+  assertRpcErr(await slow, 'aborted');
+  assert.equal(server.getActiveExecCount(), 0);
 });
 
 test('envCleanup draining/dispose guards, LRU active-env protection, envListFiles validation, birpc events, reader closeAll & races', async (t) => {
@@ -194,7 +184,7 @@ test('envCleanup draining/dispose guards, LRU active-env protection, envListFile
 
   const socket = new EventEmitter();
   const invalidFrames: string[] = [], recA: unknown[] = [], recB: unknown[] = [];
-  const events = createSocketBirpcEvents(socket as never, (m) => invalidFrames.push(m));
+  const events = createSocketBirpcEvents(socket, (m) => invalidFrames.push(m));
   const cbA = (d: unknown) => recA.push(d), cbB = (d: unknown) => recB.push(d);
   events.on(cbA);
   assert.equal(socket.listenerCount('message'), 1);
@@ -206,8 +196,10 @@ test('envCleanup draining/dispose guards, LRU active-env protection, envListFile
   assert.equal(socket.listenerCount('message'), 2);
   events.off(cbA);
   assert.equal(socket.listenerCount('message'), 1);
-  socket.emit('message', Buffer.from(JSON.stringify({ b: 2 })));
+  socket.emit('message', [Buffer.from('{"b":'), Buffer.from('2}')]);
   assert.deepEqual([recA, recB], [[{ a: 1 }], [{ b: 2 }]]);
+  socket.emit('message', Buffer.from(JSON.stringify({ b: 2 })));
+  assert.deepEqual([recA, recB], [[{ a: 1 }], [{ b: 2 }, { b: 2 }]]);
   events.off(cbB);
   events.off(cbA);
   assert.equal(socket.listenerCount('message'), 0);

@@ -5,8 +5,8 @@ import process from 'node:process';
 import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir } from '@helmx/test-kit/node';
-import { collectNodeHealth, createNodeDaemon, writeNodeIdentity, runNodeDoctor, writeCurrentRelease } from '../src/index.js';
-import { assertRpcErr, openEnvRpcServer, openTokenHub, runCli as runBaseCli, waitFor } from './helpers/node-cli-helpers.js';
+import { collectNodeHealth, writeNodeIdentity, runNodeDoctor, writeCurrentRelease } from '../src/index.js';
+import { assertRpcErr, openEnvRpcServer, openDaemon, openTokenHub, runCli as runBaseCli, waitFor } from './helpers/node-cli-helpers.js';
 
 const nonRoot = async () => ({ isRoot: false, passwordlessSudo: false });
 const runCli = (argv: string[], env: NodeJS.ProcessEnv = {}) => runBaseCli(argv, { env: { ...sanitizedHostEnv(), ...env } });
@@ -39,8 +39,7 @@ test('collectNodeHealth returns valid base metrics and disk space fields; daemon
   if (targeted.diskFreeBytes !== undefined) assert.ok(targeted.diskFreeBytes > 0);
   if (fallback.diskFreeBytes !== undefined) assert.ok(fallback.diskFreeBytes > 0);
 
-  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'health-node', token }, dataDir: dir });
-  t.onTestFinished(() => daemon.close());
+  const daemon = await openDaemon(t, { hubUrl: hub.url, identity: { nodeId: 'health-node', token }, dataDir: dir });
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   const rh = hub.registrations[0]?.health;
   assert.ok(rh && rh.uptimeSec >= 0 && Number.isFinite(rh.memTotalBytes) && rh.memTotalBytes > 0 && Math.abs(rh.collectedAt - Date.now()) < 60_000);
@@ -49,33 +48,29 @@ test('collectNodeHealth returns valid base metrics and disk space fields; daemon
   for (const beat of hub.heartbeats) assert.ok(beat.nodeId === 'health-node' && beat.input?.health && beat.input.health.uptimeSec >= 0 && beat.input.health.memFreeBytes > 0);
 });
 
-test('envAbortExec and command timeout drain guards settle without hanging when grandchild holds stdout open', async (t) => {
+test.for([
+  { execId: 'drain-abort', timeout: 60, code: 'aborted', detail: /aborted|drain/i },
+  { execId: 'drain-timeout', timeout: 1, code: 'timeout', detail: process.platform === 'win32' ? /^timeout:1$/ : /timed out after 1 seconds/ },
+] as const)('$execId settles even when a grandchild holds stdout open', async ({ execId, timeout, code, detail }, t) => {
   const firstOut = deferred<void>();
-  const { dir: d1, server: s1 } = openEnvRpcServer(t, 'helmx-node-drain-abort-', {
-    abortDrainGraceMs: 200, onExecOutput: (ev) => { if (ev.text.length > 0) firstOut.resolve(); },
+  const { dir, server } = openEnvRpcServer(t, `helmx-node-${execId}-`, {
+    abortDrainGraceMs: 200,
+    onExecOutput: code === 'aborted' ? ev => { if (ev.text.length) firstOut.resolve(); } : undefined,
   });
-  const pf1 = path.join(d1, 'grandchild.pid');
-  t.onTestFinished(() => killOrphan(pf1));
-  const t0 = Date.now();
-  const pending = s1.envExec({ execId: 'drain-abort', command: [process.execPath, '-e', makeOrphanProgram(pf1)], timeout: 60 });
-  await firstOut.promise;
-  assert.equal(s1.getActiveExecCount(), 1);
-  await s1.envAbortExec('drain-abort');
-  assertRpcErr(await pending, 'aborted', /aborted|drain/i);
-  assert.ok(Date.now() - t0 < 10_000);
-  const ds1 = Date.now();
-  await s1.dispose();
-  assert.ok(Date.now() - ds1 < 10_000);
-
-  const { dir: d2, server: s2 } = openEnvRpcServer(t, 'helmx-node-drain-timeout-', { abortDrainGraceMs: 200 });
-  const pf2 = path.join(d2, 'grandchild.pid');
-  t.onTestFinished(() => killOrphan(pf2));
-  const t1 = Date.now();
-  assertRpcErr(await s2.envExec({ execId: 'drain-timeout', command: [process.execPath, '-e', makeOrphanProgram(pf2)], timeout: 1 }), 'timeout', process.platform === 'win32' ? /^timeout:1$/ : /timed out after 1 seconds/);
-  assert.ok(Date.now() - t1 < 10_000);
-  const ds2 = Date.now();
-  await s2.dispose();
-  assert.ok(Date.now() - ds2 < 10_000);
+  const pidFile = path.join(dir, 'grandchild.pid');
+  t.onTestFinished(() => killOrphan(pidFile));
+  const start = Date.now();
+  const pending = server.envExec({ execId, command: [process.execPath, '-e', makeOrphanProgram(pidFile)], timeout });
+  if (code === 'aborted') {
+    await firstOut.promise;
+    assert.equal(server.getActiveExecCount(), 1);
+    await server.envAbortExec(execId);
+  }
+  assertRpcErr(await pending, code, detail);
+  assert.ok(Date.now() - start < 10_000);
+  const dispose = Date.now();
+  await server.dispose();
+  assert.ok(Date.now() - dispose < 10_000);
 });
 
 test('doctor: unbound identity, 0644 permissions, unreachable hub, and root privilege warning', async (t) => {
@@ -128,8 +123,7 @@ test('doctor read-only WS Hub probe leaks no token and does not disrupt an onlin
   const cliRep = JSON.parse(cli.out) as { ok: boolean; hubUrl: string };
   assert.deepEqual([cliRep.ok, cliRep.hubUrl], [true, hub.url]);
 
-  const daemon = await createNodeDaemon({ hubUrl: hub.url, identity: { nodeId: 'doctor-hub-node', token }, dataDir: dir });
-  t.onTestFinished(() => daemon.close().catch(() => undefined));
+  const daemon = await openDaemon(t, { hubUrl: hub.url, identity: { nodeId: 'doctor-hub-node', token }, dataDir: dir });
   assert.equal(await daemon.waitUntilRegistered(10_000), true);
   const regBefore = hub.registrations.length;
   assert.equal((await runNodeDoctor({ dataDir: dir, env, checkPrivilege: nonRoot })).ok, true);

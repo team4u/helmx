@@ -6,11 +6,10 @@
  */
 import { randomBytes } from 'node:crypto';
 import process from 'node:process';
+import { errorMessageOf, isJsonObject, type NodeUpgradeCommit } from '@helmx/protocol';
 import { UpgradeCommitUnconfirmedError, requireReleaseEntry } from '@helmx/env-io';
 import {
   disconnectChildQuietly,
-  formatFailureWithLogTail,
-  killChildAndCleanEndpoint,
   NODE_CONTROL_PRODUCT,
   spawnDetachedAndAwaitReady,
 } from '../control.js';
@@ -26,11 +25,7 @@ export interface UpgradeHandoffContext {
   targetVersion: string;
 }
 
-export interface HandoffPidRecord {
-  pid: number;
-  instanceId: string;
-  endpoint: string;
-}
+export type HandoffPidRecord = import('../cli-context.js').PidRecord;
 
 export interface PrepareNodeReplacementOptions {
   dataDir: string;
@@ -46,12 +41,8 @@ export interface PrepareNodeReplacementOptions {
   activateAckTimeoutMs?: number;
 }
 
-export interface ActivateMessage {
+export interface ActivateMessage extends NodeUpgradeCommit {
   type: 'helmx-node.activate';
-  attemptId: string;
-  version: string;
-  previousVersion: string;
-  pid: number;
 }
 
 export interface CandidateUpgradeHandoff {
@@ -103,76 +94,42 @@ export async function prepareNodeReplacement(
   });
 
   const entryPath = requireReleaseEntry(release, 'entryPath', 'staged release');
-  const { child, logHandle, outcome } = await spawnDetachedAndAwaitReady({
+  const { child, pid: candidatePid, abort: killChild } = await spawnDetachedAndAwaitReady({
     execPath: options.execPath ?? process.execPath,
     args: [entryPath, 'start', '--data-dir', options.dataDir, '--hub', options.hubUrl],
     dataDir: options.dataDir,
     logFile: options.logPath,
-    logLabel: 'candidate log file',
-    spawnLabel: 'candidate daemon',
+    endpoint,
+    candidateAttempt: context.attemptId,
     env: childEnv,
     instanceId,
     readyTimeoutMs,
-    requirePidMatch: true,
   });
 
-  const killChild = (): Promise<void> => killChildAndCleanEndpoint(child, endpoint);
-
-  if (outcome.kind !== 'ready' || outcome.state !== 'registered') {
-    await killChild();
-    await logHandle.close().catch(() => undefined);
-    const reason =
-      outcome.kind === 'ready'
-        ? `candidate reported state=starting: upgrade requires state=registered (attemptId ${context.attemptId})`
-        : outcome.kind === 'error'
-          ? `candidate daemon failed to start (spawn error): ${outcome.error.message}`
-          : outcome.kind === 'exit'
-            ? `candidate daemon exited immediately after startup (code=${outcome.code ?? 'null'})`
-            : `candidate did not report registered readiness within ${readyTimeoutMs}ms`;
-    throw new Error(await formatFailureWithLogTail(reason, options.logPath));
-  }
-  if (child.pid === undefined) {
-    await killChild();
-    await logHandle.close().catch(() => undefined);
-    throw new Error('candidate pid unavailable after reporting ready (internal error)');
-  }
-  const candidatePid = child.pid;
-  await logHandle.close().catch(() => undefined);
-  child.unref();
-
-  type Phase = 'ready' | 'activating' | 'activated' | 'rejected' | 'unsent' | 'lost' | 'dead';
-  type AckOutcome = 'activated' | 'rejected' | 'unsent' | 'lost' | 'dead' | 'timeout';
-  let phase: Phase = 'ready';
+  type Ack = 'activated' | 'rejected' | 'unsent' | 'lost' | 'dead';
+  let phase: 'ready' | 'activating' | Ack = 'ready';
+  let written = false;
+  let exited = false;
   let activateSent = false;
-  let activateWritten: boolean | undefined;
-  let exitWhileWritePending = false;
-  let pidWritten = false;
-  let oldRecord: HandoffPidRecord | null = null;
-  let rejectReason = '';
-  let unsentReason = '';
-  let settleAck: ((outcome: AckOutcome) => void) | undefined;
+  let oldRecord: HandoffPidRecord | null | undefined;
+  let detail = '';
+  let settle: (ack: Ack) => void;
 
-  const finishAck = (ack: AckOutcome): void => {
+  function finish(ack: Ack, reason = '') {
     if (phase !== 'activating') return;
-    phase = ack === 'timeout' ? 'lost' : ack;
-    settleAck?.(ack);
-    settleAck = undefined;
-  };
-  child.on('message', (message: unknown) => {
-    if (typeof message !== 'object' || message === null || Array.isArray(message)) return;
-    const r = message as Record<string, unknown>;
-    if (r['attemptId'] !== context.attemptId) return;
-    if (r['type'] === 'helmx-node.activated') finishAck('activated');
-    else if (r['type'] === 'helmx-node.activate-rejected') {
-      rejectReason = typeof r['reason'] === 'string' ? r['reason'] : 'unknown';
-      finishAck('rejected');
-    }
+    phase = ack;
+    detail = reason;
+    settle(ack);
+  }
+  child.on('message', message => {
+    if (!isJsonObject(message) || message.attemptId !== context.attemptId) return;
+    if (message.type === 'helmx-node.activated') finish('activated');
+    if (message.type === 'helmx-node.activate-rejected') finish('rejected', typeof message.reason === 'string' ? message.reason : 'unknown');
   });
   child.once('exit', () => {
-    if (phase === 'activating') {
-      if (activateWritten === true) finishAck('dead');
-      else exitWhileWritePending = true;
-    } else if (phase === 'ready') phase = 'dead';
+    exited = true;
+    if (phase === 'ready') phase = 'dead';
+    else if (written) finish('dead');
   });
 
   const commit = async (): Promise<void> => {
@@ -184,11 +141,10 @@ export async function prepareNodeReplacement(
       phase = 'dead';
       throw new Error('candidate IPC channel disconnected before activate was sent; rolling back safely');
     }
-    oldRecord = await options.readPidRecord();
+    const previous = await options.readPidRecord();
     await options.writePidRecord({ pid: candidatePid, instanceId, endpoint });
-    pidWritten = true;
+    oldRecord = previous;
     phase = 'activating';
-
     const activate: ActivateMessage = {
       type: 'helmx-node.activate',
       attemptId: context.attemptId,
@@ -196,36 +152,33 @@ export async function prepareNodeReplacement(
       previousVersion: context.previousVersion,
       pid: candidatePid,
     };
-    const ack = await new Promise<AckOutcome>((resolve) => {
-      const timer = setTimeout(() => finishAck('timeout'), activateAckTimeoutMs);
-      settleAck = (v) => { clearTimeout(timer); resolve(v); };
+    // Exit before the IPC callback is ambiguous until we know whether the write succeeded.
+    const ack = await new Promise<Ack>(resolve => {
+      const timer = setTimeout(() => finish('lost'), activateAckTimeoutMs);
+      settle = value => { clearTimeout(timer); resolve(value); };
       activateSent = true;
       try {
-        child.send(activate, (error) => {
-          if (error) { unsentReason = error.message; finishAck('unsent'); return; }
-          activateWritten = true;
-          if (exitWhileWritePending) finishAck('dead');
+        child.send(activate, error => {
+          if (error) return finish('unsent', error.message);
+          written = true;
+          if (exited) finish('dead');
         });
-      } catch (error) {
-        unsentReason = error instanceof Error ? error.message : String(error);
-        finishAck('unsent');
-      }
+      } catch (error) { finish('unsent', errorMessageOf(error)); }
     });
     if (ack === 'activated') { disconnectChildQuietly(child); child.unref(); return; }
-    if (ack === 'rejected') throw new Error(`candidate rejected activation: ${rejectReason} (uncommitted; rolling back safely)`);
-    if (ack === 'unsent') throw new Error(`failed to write activate message to candidate IPC (${unsentReason}; guaranteed undelivered); rolling back safely`);
+    if (ack === 'rejected') throw new Error(`candidate rejected activation: ${detail} (uncommitted; rolling back safely)`);
+    if (ack === 'unsent') throw new Error(`failed to write activate message to candidate IPC (${detail}; guaranteed undelivered); rolling back safely`);
     if (ack === 'dead') throw new UpgradeCommitUnconfirmedError('candidate exited before confirming activation (activate was written and may have committed locally); refusing rollback');
-    if (ack === 'timeout') throw new UpgradeCommitUnconfirmedError(`timed out waiting for activated confirmation (${activateAckTimeoutMs}ms; activate was written); refusing rollback`);
-    throw new UpgradeCommitUnconfirmedError('activate was written, but local IPC confirmation was lost (channel disconnected); refusing rollback');
+    throw new UpgradeCommitUnconfirmedError(`timed out waiting for activated confirmation (${activateAckTimeoutMs}ms; activate was written); refusing rollback`);
   };
 
   const abort = async (): Promise<void> => {
     if (phase === 'activated') throw new Error('candidate already activated: refusing abort (must not roll back committed replacement)');
-    if (activateSent && activateWritten !== false && phase !== 'rejected') {
+    if (activateSent && phase !== 'rejected') {
       throw new Error('activate was sent without an explicit rejection: refusing abort (must not kill candidate or roll back pid)');
     }
     await killChild();
-    if (pidWritten) {
+    if (oldRecord !== undefined) {
       const current = await options.readPidRecord().catch(() => null);
       if (current !== null && current.instanceId === instanceId) {
         if (oldRecord !== null) await options.writePidRecord(oldRecord);

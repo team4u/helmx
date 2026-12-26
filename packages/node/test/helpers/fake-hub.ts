@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { CleanupRegistrar } from '@helmx/test-kit/node';
-import { createSocketBirpcEvents } from '../../src/daemon/birpc-events.js';
+import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws';
 import { createBirpc, type BirpcReturn } from 'birpc';
 import type {
   EnvExecOutputEvent,

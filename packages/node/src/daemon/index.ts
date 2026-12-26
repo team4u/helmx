@@ -2,7 +2,7 @@
  * Managed node daemon facade composing identity persistence, upgrade RPC state machine,
  * and per-generation WS+birpc connection lifecycle.
  */
-import type { NodeConnectInput, NodeInstallMode } from '@helmx/protocol';
+import { pickDefinedFields, type NodeConnectInput, type NodeInstallMode } from '@helmx/protocol';
 import { detectNodeInstallMode } from '../service-entry.js';
 import { createDaemonConnectionManager, type DaemonConnectionManager } from './connection.js';
 import type { NodeEnvRpcServerOptions } from './env-rpc-server.js';
@@ -46,10 +46,7 @@ export async function createNodeDaemon(options: NodeDaemonOptions): Promise<Node
   let connection!: DaemonConnectionManager;
   const upgrader = createDaemonUpgradeController({
     dataDir, installMode,
-    prepareUpgradeReplacement: options.prepareUpgradeReplacement,
-    onUpgradeReplaced: options.onUpgradeReplaced,
-    upgradeAttemptId: options.upgradeAttemptId,
-    pendingActivation: options.pendingActivation,
+    ...pickDefinedFields(options, 'prepareUpgradeReplacement', 'onUpgradeReplaced', 'upgradeAttemptId', 'pendingActivation'),
     isClosed: () => connection.isClosed(),
     getActiveWorkloadCount: () => connection.getActiveWorkloadCount(),
     applyDraining: (draining) => connection.applyDraining(draining),
@@ -64,7 +61,7 @@ export async function createNodeDaemon(options: NodeDaemonOptions): Promise<Node
     log,
     onCheckUpgrade: (input) => upgrader.checkUpgradeRpc(input, false),
     onUpgrade: (input) => upgrader.upgradeRpc(input, false),
-    isReconnectSuspended: upgrader.isReconnectSuspended,
+    isReconnectSuspended: upgrader.isUpgrading,
     getUpgradeCommit: upgrader.getUpgradeCommit,
   });
   connection.connect();
@@ -95,10 +92,7 @@ export async function runNodeDaemonHandle(
     hubUrl: input.hubUrl,
     identity,
     dataDir,
-    prepareUpgradeReplacement: options.prepareUpgradeReplacement,
-    onUpgradeReplaced: options.onUpgradeReplaced,
-    upgradeAttemptId: options.upgradeAttemptId,
-    pendingActivation: options.pendingActivation,
+    ...pickDefinedFields(options, 'prepareUpgradeReplacement', 'onUpgradeReplaced', 'upgradeAttemptId', 'pendingActivation'),
     installMode: options.installMode,
   });
   if (options.signal) {

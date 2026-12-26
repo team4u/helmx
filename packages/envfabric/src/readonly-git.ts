@@ -52,13 +52,6 @@ const gitUnavailable = (nodeId: string): HelmxError =>
 
 const describeGitFailure = (o: GitExecOutcome): string => o.stderr.trim() || `exit ${String(o.exitCode)}`
 
-function sameCanonical(a: string, b: string, shape: 'posix' | 'win32'): boolean {
-  const rules = pathRulesForShape(shape)
-  const na = stripNonRootTrailingSep(rules.normalize(a), shape)
-  const nb = stripNonRootTrailingSep(rules.normalize(b), shape)
-  return shape === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
-}
-
 function looksLikeMissingGit(o: GitExecOutcome): boolean {
   if (o.spawnFailed || o.exitCode === 127) return true
   const s = o.stderr.toLowerCase()
@@ -154,13 +147,24 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
     return !looksLikeMissingGit(outcome) && outcome.exitCode === 0
   }
 
-  const detectRepoForRoot = async (
-    nodeId: string,
-    canonRoot: string,
-    shape: 'posix' | 'win32',
-    env: ExecutionEnv,
-    signal?: AbortSignal,
-  ): Promise<ReadOnlyGitRepoInfo> => {
+  const rootFor = (nodeId: string, rootPath: string, signal?: AbortSignal) =>
+    deps.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
+
+  const optionalRoot = async (nodeId: string, rootPath: string, signal?: AbortSignal) => {
+    try { return await rootFor(nodeId, rootPath, signal) } catch (error) {
+      if (error instanceof HelmxError && error.code === 'not_found') return undefined
+      throw error
+    }
+  }
+
+  const repository = async (nodeId: string, canonRoot: string, signal?: AbortSignal, relPath?: string) => {
+    const shape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot)
+    const env = deps.envFor(nodeId, canonRoot)
+    if (relPath !== undefined) await assertExistingSegmentsContained(env, nodeId, canonRoot, relPath, shape, signal)
+    return { env, shape, repo: await detectRepoForRoot(env, nodeId, canonRoot, shape, signal) }
+  }
+
+  const detectRepoForRoot = async (env: ExecutionEnv, nodeId: string, canonRoot: string, shape: 'posix' | 'win32', signal?: AbortSignal): Promise<ReadOnlyGitRepoInfo> => {
     const outcome = await execGit(env, nodeId, canonRoot, ['rev-parse', '--show-toplevel'], { signal })
     if (looksLikeMissingGit(outcome)) return { gitAvailable: false, isOwnRepo: false, canInitGit: false }
     if (outcome.exitCode !== 0) {
@@ -174,7 +178,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
     const ctx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
     const canonRepoRes = await env.canonicalPath(normalizedRoot, ctx)
     const repoRoot = stripNonRootTrailingSep(pathRulesForShape(shape).normalize(canonRepoRes.ok ? canonRepoRes.value : normalizedRoot), shape)
-    return { gitAvailable: true, repoRoot, isOwnRepo: sameCanonical(repoRoot, canonRoot, shape), canInitGit: false }
+    return { gitAvailable: true, repoRoot, isOwnRepo: computeCrossOsPosixRelative(repoRoot, canonRoot, shape) === '', canInitGit: false }
   }
 
   const resolveRepoRelPath = (nodeId: string, repoRoot: string, canonRoot: string, normRel: string, shape: 'posix' | 'win32'): string => {
@@ -186,16 +190,9 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
   return {
     async detectRepo(nodeId: string, rootPath: string, signal?: AbortSignal): Promise<ReadOnlyGitRepoInfo> {
       assertOnline(nodeId, signal)
-      let canonRoot: string
-      try {
-        canonRoot = await deps.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
-      } catch (error) {
-        if (error instanceof HelmxError && error.code === 'not_found') {
-          return { gitAvailable: await probeGitVersion(nodeId, signal), isOwnRepo: false, canInitGit: false }
-        }
-        throw error
-      }
-      return detectRepoForRoot(nodeId, canonRoot, resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot), deps.envFor(nodeId, canonRoot), signal)
+      const root = await optionalRoot(nodeId, rootPath, signal)
+      if (root === undefined) return { gitAvailable: await probeGitVersion(nodeId, signal), isOwnRepo: false, canInitGit: false }
+      return (await repository(nodeId, root, signal)).repo
     },
 
     async listFileHistory(nodeId: string, rootPath: string, relPath: string, opts?: { limit?: number; signal?: AbortSignal }): Promise<ReadOnlyGitHistoryResult> {
@@ -205,19 +202,9 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
       if (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit < 1) {
         throw new HelmxError('validation_error', `history limit must be a positive safe integer between 1 and ${MAX_HISTORY_LIMIT}`, 400, { limit: rawLimit })
       }
-      let canonRoot: string
-      try {
-        canonRoot = await deps.scopedFs({ nodeId, rootPath }).canonicalRoot(opts?.signal)
-      } catch (error) {
-        if (error instanceof HelmxError && error.code === 'not_found') {
-          return { gitAvailable: await probeGitVersion(nodeId, opts?.signal), entries: [] }
-        }
-        throw error
-      }
-      const shape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot)
-      const env = deps.envFor(nodeId, canonRoot)
-      await assertExistingSegmentsContained(env, nodeId, canonRoot, normRel, shape, opts?.signal)
-      const repo = await detectRepoForRoot(nodeId, canonRoot, shape, env, opts?.signal)
+      const canonRoot = await optionalRoot(nodeId, rootPath, opts?.signal)
+      if (canonRoot === undefined) return { gitAvailable: await probeGitVersion(nodeId, opts?.signal), entries: [] }
+      const { repo, env, shape } = await repository(nodeId, canonRoot, opts?.signal, normRel)
       if (!repo.gitAvailable || repo.repoRoot === undefined) return { gitAvailable: repo.gitAvailable, entries: [] }
 
       const repoRelPath = resolveRepoRelPath(nodeId, repo.repoRoot, canonRoot, normRel, shape)
@@ -270,11 +257,8 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
       if (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 0) {
         throw new HelmxError('validation_error', 'maxBytes must be a non-negative safe integer', 400, { nodeId })
       }
-      const canonRoot = await deps.scopedFs({ nodeId, rootPath }).canonicalRoot(opts?.signal)
-      const shape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot)
-      const env = deps.envFor(nodeId, canonRoot)
-      await assertExistingSegmentsContained(env, nodeId, canonRoot, normRel, shape, opts?.signal)
-      const repo = await detectRepoForRoot(nodeId, canonRoot, shape, env, opts?.signal)
+      const canonRoot = await rootFor(nodeId, rootPath, opts?.signal)
+      const { repo, env, shape } = await repository(nodeId, canonRoot, opts?.signal, normRel)
       if (!repo.gitAvailable) throw gitUnavailable(nodeId)
       if (repo.repoRoot === undefined) throw new HelmxError('not_found', `directory is not inside a Git repository on node ${nodeId}`, 404, { nodeId, path: normRel })
 
@@ -314,9 +298,8 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
 
     async initRepo(nodeId: string, rootPath: string, signal?: AbortSignal): Promise<ReadOnlyGitInitResult> {
       assertOnline(nodeId, signal)
-      const canonRoot = await deps.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
-      const env = deps.envFor(nodeId, canonRoot)
-      const info = await detectRepoForRoot(nodeId, canonRoot, resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot), env, signal)
+      const canonRoot = await rootFor(nodeId, rootPath, signal)
+      const { repo: info, env } = await repository(nodeId, canonRoot, signal)
       if (!info.gitAvailable) throw gitUnavailable(nodeId)
       if (!info.canInitGit) {
         throw new HelmxError('git_already_initialized', `directory is already inside a Git repository${info.repoRoot ? ` (${info.repoRoot})` : ''}`, 409, { nodeId, ...(info.repoRoot !== undefined ? { repoRoot: info.repoRoot } : {}) })

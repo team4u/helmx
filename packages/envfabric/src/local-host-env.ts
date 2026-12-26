@@ -18,16 +18,11 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { pickDefinedFields, type BoundedFileReadResult, type FileCasResult, type ScopedFileReadOptions } from '@helmx/protocol'
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
+import { hostFiles } from '@helmx/env-io/internal/host-files'
 import {
-  adaptDirScanner,
   ensureExecOptionsNodePath,
-  openDirScanner,
   readLocalScopedFile,
   resolveHardenedShell,
-  scanDirectory,
-  writeHostFileAtomically,
-  writeHostFileCas,
-  type DirScanFailure,
   type DirScanIo,
   type ShellProbeIo,
 } from '@helmx/env-io'
@@ -41,15 +36,17 @@ interface LocalHostExecutionEnvOptions {
   dirScanIo?: DirScanIo
 }
 
-const toFileError = (f: DirScanFailure): FileError => new FileError(f.code, f.message, f.path, f.cause)
-
 export class LocalHostExecutionEnv extends NodeExecutionEnv implements ExecutionEnv {
-  readonly #options: Omit<LocalHostExecutionEnvOptions, 'cwd'>
+  readonly #files
+  readonly #options: Omit<LocalHostExecutionEnvOptions, 'cwd' | 'dirScanIo'>
   readonly #activeShellEnvs = new Set<NodeExecutionEnv>()
 
   constructor(options: LocalHostExecutionEnvOptions) {
     super({ cwd: options.cwd, ...pickDefinedFields(options, 'shellPath', 'shellEnv', 'watch') })
-    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'watch', 'shellProbeIo', 'dirScanIo')
+    this.#options = pickDefinedFields(options, 'shellPath', 'shellEnv', 'watch', 'shellProbeIo')
+    this.#files = hostFiles((p, ctx: Context) => super.absolutePath(p, ctx), FileError, options.dirScanIo, {
+      abortedMessage: 'Operation aborted', includeAbortName: true,
+    })
   }
 
   async readScopedFile(path: string, options: ScopedFileReadOptions, context: Context): Promise<Result<BoundedFileReadResult, FileError>> {
@@ -61,40 +58,20 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     return ok(readLocalScopedFile(resolved.value, { ...options, withinDir: root.value }, new TextDecoder('utf-8')))
   }
 
-  override async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
-    const resolved = await super.absolutePath(path, context)
-    if (!resolved.ok) return resolved
-    const scanned = await scanDirectory(resolved.value, context.abortSignal, this.#options.dirScanIo)
-    return scanned.ok ? { ok: true, value: scanned.value } : err(toFileError(scanned.error))
+  override listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
+    return this.#files.listDir(path, context)
   }
 
-  override async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
-    const resolved = await super.absolutePath(path, context)
-    if (!resolved.ok) return resolved
-    const opened = await openDirScanner(resolved.value, context.abortSignal, this.#options.dirScanIo)
-    return opened.ok ? { ok: true, value: adaptDirScanner<Context, FileError>(opened.value, toFileError) } : err(toFileError(opened.error))
+  override openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
+    return this.#files.openDirReader(path, context)
   }
 
-  override async writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
-    const resolved = await super.absolutePath(path, context)
-    if (!resolved.ok) return resolved
-    const written = await writeHostFileAtomically(resolved.value, content, {
-      ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-      abortedMessage: 'Operation aborted',
-      includeAbortName: true,
-    })
-    return written.ok ? ok(undefined) : err(toFileError(written.error))
+  override writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
+    return this.#files.writeFile(path, content, context)
   }
 
-  async writeFileCas(path: string, content: string, expectedSha256: string, context: Context): Promise<Result<FileCasResult, FileError>> {
-    const resolved = await super.absolutePath(path, context)
-    if (!resolved.ok) return resolved
-    const written = await writeHostFileCas(resolved.value, content, expectedSha256, {
-      signal: context.abortSignal,
-      abortedMessage: 'Operation aborted',
-      includeAbortName: true,
-    })
-    return written.ok ? written : err(toFileError(written.error))
+  writeFileCas(path: string, content: string, expectedSha256: string, context: Context): Promise<Result<FileCasResult, FileError>> {
+    return this.#files.writeFileCas(path, content, expectedSha256, context)
   }
 
   override async exec(

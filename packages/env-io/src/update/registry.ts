@@ -2,6 +2,7 @@
  * npm registry access primitives: allowlisting, bounded metadata fetch, and SHA-512 SRI verified download.
  */
 import fs from 'node:fs/promises';
+import { errorMessageOf } from '@helmx/protocol';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { UpgradeRejectedError } from './errors.js';
@@ -37,20 +38,26 @@ export function filterRpcRegistryUrl(registryUrl?: string): string | undefined {
 export const resolveRegistryUrl = (explicit?: string): string =>
   normalizeRegistry(explicit || process.env.HELMX_NPM_REGISTRY || DEFAULT_REGISTRY);
 
-async function fetchJsonWithTimeout(url: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<unknown> {
+/** The deadline includes body consumption. A stalled transfer must also release the output file. */
+async function fetchRegistry<T>(url: string, fetchImpl: typeof fetch, kind: 'request' | 'download', timeoutMs: number, consume: (res: Response) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+    const init: RequestInit = { signal: controller.signal };
+    if (kind === 'request') init.headers = { Accept: 'application/json' };
+    const res = await fetchImpl(url, init);
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    return await res.json();
+    return await consume(res);
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw new Error(`request timed out (${timeoutMs}ms)`);
+    if (error instanceof Error && error.name === 'AbortError') throw new Error(`${kind} timed out (${timeoutMs}ms)`);
     throw error;
   } finally {
     clearTimeout(timer);
   }
 }
+
+const metadata = (url: string, fetchImpl: typeof fetch): Promise<unknown> =>
+  fetchRegistry(url, fetchImpl, 'request', METADATA_TIMEOUT_MS, res => res.json());
 
 export async function fetchExactManifest(
   registryUrl: string,
@@ -61,9 +68,9 @@ export async function fetchExactManifest(
   const url = `${registryUrl}/${pkgName}/${version}`;
   let data: { name?: unknown; version?: unknown; dist?: { integrity?: unknown; tarball?: unknown } };
   try {
-    data = (await fetchJsonWithTimeout(url, fetchImpl, METADATA_TIMEOUT_MS)) as typeof data;
+    data = (await metadata(url, fetchImpl)) as typeof data;
   } catch (error) {
-    throw new Error(`failed to fetch ${pkgName}@${version} metadata (${url}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to fetch ${pkgName}@${version} metadata (${url}): ${errorMessageOf(error)}`);
   }
   if (data.name !== pkgName) throw new Error(`registry metadata package name mismatch: expected ${pkgName}, got ${JSON.stringify(data.name)}`);
   if (data.version !== version) throw new Error(`registry metadata version mismatch: expected ${version}, got ${JSON.stringify(data.version)}`);
@@ -87,54 +94,29 @@ export async function fetchLatestVersion(
   assertDistTag(tag);
   const url = `${registryUrl}/${pkgName}/${tag}`;
   try {
-    const data = (await fetchJsonWithTimeout(url, fetchImpl, METADATA_TIMEOUT_MS)) as { version?: unknown };
+    const data = (await metadata(url, fetchImpl)) as { version?: unknown };
     if (typeof data.version !== 'string') throw new Error(`response missing version field: ${JSON.stringify(data).slice(0, 200)}`);
     return data.version;
   } catch (error) {
-    throw new Error(`failed to query latest version for dist-tag ${tag} at ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to query latest version for dist-tag ${tag} at ${url}: ${errorMessageOf(error)}`);
   }
 }
 
-async function downloadTarballWithSri(url: string, destPath: string, options?: DownloadTarballOptions): Promise<string> {
-  const fetchImpl = options?.fetchFn ?? fetch;
-  const timeoutMs = options?.timeoutMs ?? TARBALL_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+async function saveTarball(res: Response, destPath: string) {
   const hash = createHash('sha512');
-  let handle: fs.FileHandle | undefined;
-  let succeeded = false;
+  const handle = await fs.open(destPath, 'w', 0o600);
   try {
-    const res = await fetchImpl(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    handle = await fs.open(destPath, 'w', 0o600);
     if (process.platform !== 'win32') await handle.chmod(0o600);
-    if (res.body !== null) {
-      const reader = res.body.getReader();
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value.byteLength === 0) continue;
-          hash.update(value);
-          for (let written = 0; written < value.byteLength; ) {
-            written += (await handle.write(value, written, value.byteLength - written)).bytesWritten;
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
-    await handle.close();
-    handle = undefined;
-    succeeded = true;
+    await res.body?.pipeTo(new WritableStream<Uint8Array>({
+      async write(chunk) {
+        if (chunk.byteLength === 0) return;
+        hash.update(chunk);
+        await handle.writeFile(chunk);
+      },
+    }));
     return `sha512-${hash.digest('base64')}`;
-  } catch (error) {
-    if (handle !== undefined) await handle.close().catch(() => undefined);
-    if (!succeeded) await fs.rm(destPath, { force: true }).catch(() => undefined);
-    if (error instanceof Error && error.name === 'AbortError') throw new Error(`download timed out (${timeoutMs}ms)`);
-    throw error instanceof Error ? error : new Error(String(error));
   } finally {
-    clearTimeout(timer);
+    await handle.close();
   }
 }
 
@@ -148,9 +130,10 @@ export async function downloadVerifiedTarball(
   const manifest = await fetchExactManifest(registryUrl, pkgName, version, fetchFn ?? fetch);
   let actual: string;
   try {
-    actual = await downloadTarballWithSri(manifest.tarball, destPath, { fetchFn });
+    actual = await fetchRegistry(manifest.tarball, fetchFn ?? fetch, 'download', TARBALL_TIMEOUT_MS, res => saveTarball(res, destPath));
   } catch (error) {
-    throw new Error(`failed to download ${pkgName}@${version} tarball (${manifest.tarball}): ${error instanceof Error ? error.message : String(error)}`);
+    await fs.rm(destPath, { force: true }).catch(() => undefined);
+    throw new Error(`failed to download ${pkgName}@${version} tarball (${manifest.tarball}): ${errorMessageOf(error)}`);
   }
   if (actual !== manifest.integrity) {
     await fs.rm(destPath, { force: true }).catch(() => undefined);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { errorMonitor } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PassThrough, type Duplex } from 'node:stream';
@@ -58,6 +59,22 @@ test('nodePipeOpen validates parameters strictly and never spawns child on hands
   );
   await assert.rejects(fs.access(sentinel));
   assert.equal(srv2.getActivePipeCount(), 0);
+});
+
+test('a wrong-direction frame closes only its pipe and releases the id', async t => {
+  const [node, hub] = duplexPair();
+  hub.on('error', () => undefined);
+  const failure = deferred<Error>();
+  node.once(errorMonitor, error => failure.resolve(error));
+  const { dir, server } = openEnvRpcServer(t, 'helmx-node-pipe-direction-', { openPipeStream: async () => node });
+  const input = { pipeId: 'direction', command: process.execPath, args: ['-e', 'process.stdin.resume()'], cwd: dir };
+  assert.equal((await server.nodePipeOpen(input)).ok, true);
+  hub.write(encodePipeFrame(NODE_PIPE_FRAME.STDOUT, Buffer.from('unexpected')));
+  const error = await failure.promise;
+  assert.match(error.message, /unexpected Hub->Node pipe frame/);
+  assert.equal('code' in error && error.code, 'node_pipe_protocol_error');
+  assert.deepEqual([server.getActivePipeCount(), server.getBlockingPipeCount()], [0, 0]);
+  assert.equal((await server.envExists({ path: dir })).ok, true);
 });
 
 test('nodePipeOpen applies unsetEnv to inherited baseline before shellEnv and input.env overlays', async (t) => {

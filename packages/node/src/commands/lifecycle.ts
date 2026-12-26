@@ -1,7 +1,7 @@
 /**
  * Lifecycle commands: `connect`, `start`, `stop`, `restart`, and `status`.
  */
-import { compareStrictSemver, isStrictSemver } from '@helmx/protocol';
+import { compareStrictSemver, isStrictSemver, omitUndefined, pickDefinedFields } from '@helmx/protocol';
 import { readPidRecord, UsageError } from '../cli-context.js';
 import { controlRequest, readCurrentRelease } from '@helmx/env-io';
 import { bindIdentityFromJoinToken, readNodeIdentity } from '../daemon/identity.js';
@@ -31,13 +31,41 @@ export async function connectCommand({ io, parsed, dataDir, emit }: CommandConte
   return runDaemonProcess({ io, json: parsed.json, dataDir, hubUrl, token, nodeId: identity.nodeId });
 }
 
+async function launchDetached(
+  { io, parsed, dataDir, emit }: CommandContext,
+  mode: 'start' | 'restart',
+  nodeId: string,
+  hubUrl: string,
+  previousPid?: number,
+): Promise<number> {
+  const { pid, logPath, readyState: state } = await startDaemon(io, dataDir, hubUrl);
+  const restart = mode === 'restart';
+  const message = state === 'registered'
+    ? `daemon started and registered with Hub (pid ${pid})`
+    : `daemon started (pid ${pid}), registration not yet complete: will keep reconnecting with backoff if Hub is unreachable; check logs at ${logPath}`;
+  if (parsed.json) {
+    emit(omitUndefined({ ok: true, pid, dataDir, hubUrl, nodeId, logPath, state, message: restart ? undefined : message, previousPid }));
+    return 0;
+  }
+  const lines: string[] = [];
+  if (previousPid !== undefined) lines.push(`stopped previous daemon (pid ${previousPid})`);
+  else if (restart) lines.push('no previous daemon was running');
+  if (restart) lines.push(`started daemon (pid ${pid}, node ${nodeId}, state ${state})`);
+  else lines.push(message, `node:     ${nodeId}`);
+  lines.push(`hub:      ${hubUrl}`);
+  if (!restart) lines.push(`state:    ${state}`);
+  lines.push(`log:      ${logPath}`);
+  io.out(lines.join('\n') + '\n');
+  return 0;
+}
+
 export async function startCommand(ctx: CommandContext): Promise<number> {
-  const { io, parsed, dataDir, emit } = ctx;
+  const { io, parsed, dataDir } = ctx;
   const hubUrl = await resolveHubUrl(io, parsed, false);
   const token = flagString(parsed, 'token');
 
   if (parsed.flags.get('daemon') === true || parsed.flags.get('d') === true) {
-    let previousPid: number | null = null;
+    let previousPid: number | undefined;
     if (token !== undefined) {
       await bindIdentityFromJoinToken(dataDir, token, hubUrl);
       const existing = await readPidRecord(dataDir);
@@ -49,23 +77,7 @@ export async function startCommand(ctx: CommandContext): Promise<number> {
     const identity = await readNodeIdentityStrict(dataDir);
     const effectiveHub = hubUrl || identity.hubUrl || '';
     if (!effectiveHub) throw new UsageError('detached start requires a Hub URL (--hub or bound hubUrl)', 'missing_hub_url');
-    const { pid, logPath, readyState } = await startDaemon(io, dataDir, effectiveHub);
-    const message = readyState === 'registered'
-      ? `daemon started and registered with Hub (pid ${pid})`
-      : `daemon started (pid ${pid}), registration not yet complete: will keep reconnecting with backoff if Hub is unreachable; check logs at ${logPath}`;
-    if (parsed.json) {
-      emit({ ok: true, pid, dataDir, hubUrl: effectiveHub, nodeId: identity.nodeId, logPath, state: readyState, message, ...(previousPid !== null ? { previousPid } : {}) });
-    } else {
-      io.out([
-        ...(previousPid !== null ? [`stopped previous daemon (pid ${previousPid})`] : []),
-        message,
-        `node:     ${identity.nodeId}`,
-        `hub:      ${effectiveHub}`,
-        `state:    ${readyState}`,
-        `log:      ${logPath}`,
-      ].join('\n') + '\n');
-    }
-    return 0;
+    return launchDetached(ctx, 'start', identity.nodeId, effectiveHub, previousPid);
   }
 
   const instanceId = io.env?.['HELMX_NODE_INSTANCE_ID'];
@@ -94,7 +106,8 @@ export async function stopCommand({ io, parsed, dataDir, emit }: CommandContext)
   return 0;
 }
 
-export async function restartCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
+export async function restartCommand(ctx: CommandContext): Promise<number> {
+  const { io, parsed, dataDir } = ctx;
   const hubUrl = await resolveHubUrl(io, parsed, false);
   const token = flagString(parsed, 'token');
   if (token !== undefined) {
@@ -105,23 +118,8 @@ export async function restartCommand({ io, parsed, dataDir, emit }: CommandConte
   const effectiveHub = hubUrl || identity.hubUrl || '';
   if (!effectiveHub) throw new UsageError('restart requires a bound Hub URL (run helmx-node start -d --hub <url> --token <token> first)', 'missing_identity');
   const previous = await readPidRecord(dataDir);
-  let previousPid: number | null = null;
-  if (previous !== null) {
-    previousPid = previous.pid;
-    await stopDaemon(io, dataDir);
-  }
-  const { pid, logPath, readyState } = await startDaemon(io, dataDir, effectiveHub);
-  if (parsed.json) {
-    emit({ ok: true, pid, dataDir, hubUrl: effectiveHub, nodeId: identity.nodeId, logPath, state: readyState, ...(previousPid !== null ? { previousPid } : {}) });
-  } else {
-    io.out([
-      ...(previousPid !== null ? [`stopped previous daemon (pid ${previousPid})`] : ['no previous daemon was running']),
-      `started daemon (pid ${pid}, node ${identity.nodeId}, state ${readyState})`,
-      `hub:      ${effectiveHub}`,
-      `log:      ${logPath}`,
-    ].join('\n') + '\n');
-  }
-  return 0;
+  if (previous !== null) await stopDaemon(io, dataDir);
+  return launchDetached(ctx, 'restart', identity.nodeId, effectiveHub, previous?.pid);
 }
 
 export async function statusCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
@@ -148,11 +146,8 @@ export async function statusCommand({ io, parsed, dataDir, emit }: CommandContex
       bound: identity !== null,
       ...(identity !== null ? { nodeId: identity.nodeId, hubUrl: identity.hubUrl ?? null } : {}),
       dataDir, version, installMode, launcherVersion,
-      ...(launcherWarning !== undefined ? { launcherWarning } : {}),
-      pid: daemon.pid, pidAlive: daemon.pidAlive,
-      ...(daemon.state !== undefined ? { state: daemon.state } : {}),
-      ...(daemon.pidStale === true ? { pidStale: true } : {}),
-      ...(daemon.detail !== undefined ? { detail: daemon.detail } : {}),
+      ...omitUndefined({ launcherWarning, pidStale: daemon.pidStale || undefined }),
+      ...pickDefinedFields(daemon, 'pid', 'pidAlive', 'state', 'detail'),
     });
     return 0;
   }

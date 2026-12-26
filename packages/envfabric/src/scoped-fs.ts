@@ -3,6 +3,7 @@
  * (`createScopedNodeFs`): 0ms offline fail-fast, cross-OS path rules, canonical symlink
  * containment, atomic CAS/exclusive/binary writes, and chunked binary streaming.
  */
+import { mapFsError } from './fs-error.js'
 import { watchScopedTarget } from './scoped-watch.js'
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
@@ -11,6 +12,7 @@ import { applyTextEdits, checkEditSnapshot, extractEditOperations, FILE_REVISION
 import { computeTextEditDiff, SCOPED_EDIT_DIFF_MAX_BYTES } from '@helmx/env-io/text-edit-diff'
 import {
   HelmxError,
+  pickDefinedFields,
   normalizeTargetPath,
   pathRulesForShape,
   targetPathShape,
@@ -109,24 +111,20 @@ export function joinCanonicalRootAndRel(canonRoot: string, relPath: string, shap
 }
 
 export function isCanonicalInsideRoot(canonRoot: string, candidate: string, shape: 'posix' | 'win32', allowEqual = false): boolean {
-  const rules = pathRulesForShape(shape)
-  const normRoot = stripNonRootTrailingSep(rules.normalize(canonRoot), shape)
-  const normCand = stripNonRootTrailingSep(rules.normalize(candidate), shape)
-  const r = shape === 'win32' ? normRoot.toLowerCase() : normRoot
-  const c = shape === 'win32' ? normCand.toLowerCase() : normCand
-  if (c === r) return allowEqual
-  const sep = shape === 'win32' ? '\\' : '/'
-  return c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`)
+  const relative = computeCrossOsPosixRelative(canonRoot, candidate, shape)
+  return relative !== undefined && (allowEqual || relative !== '')
 }
 
 export function computeCrossOsPosixRelative(baseAbs: string, targetAbs: string, shape: 'posix' | 'win32'): string | undefined {
   const rules = pathRulesForShape(shape)
-  const normBase = stripNonRootTrailingSep(rules.normalize(baseAbs), shape)
-  const normTarget = stripNonRootTrailingSep(rules.normalize(targetAbs), shape)
-  if (!isCanonicalInsideRoot(normBase, normTarget, shape, true)) return undefined
-  if ((shape === 'win32' ? normBase.toLowerCase() : normBase) === (shape === 'win32' ? normTarget.toLowerCase() : normTarget)) return ''
+  const base = stripNonRootTrailingSep(rules.normalize(baseAbs), shape)
+  const target = stripNonRootTrailingSep(rules.normalize(targetAbs), shape)
+  const fold = (p: string) => shape === 'win32' ? p.toLowerCase() : p
+  if (fold(base) === fold(target)) return ''
   const sep = shape === 'win32' ? '\\' : '/'
-  const tail = normTarget.slice(normBase.endsWith(sep) ? normBase.length : normBase.length + 1)
+  const prefix = base.endsWith(sep) ? base : base + sep
+  if (!fold(target).startsWith(fold(prefix))) return undefined
+  const tail = target.slice(prefix.length)
   return shape === 'win32' ? tail.replace(/\\/g, '/') : tail
 }
 
@@ -159,23 +157,6 @@ export function createTargetLock(deps: TargetLockHostDeps, mutex: KeyedAsyncMute
   }
 }
 
-const FS_ERR_MAP: Readonly<Record<string, [string, number, (n: string, r: string, m: string) => string]>> = {
-  not_found: ['not_found', 404, (n, r) => `path not found on node ${n}: ${r}`],
-  not_directory: ['not_a_directory', 400, (n, r) => `path is not a directory on node ${n}: ${r}`],
-  is_directory: ['is_directory', 400, (n, r) => `path is a directory on node ${n}: ${r}`],
-  permission_denied: ['permission_denied', 403, (n, r) => `permission denied on node ${n}: ${r}`],
-  invalid: ['validation_error', 400, (_n, _r, m) => m],
-  aborted: ['aborted', 499, () => 'filesystem operation cancelled'],
-  not_supported: ['not_supported', 501, (_n, _r, m) => m],
-}
-
-function mapFsError(error: FileError, nodeId: string, relPath: string): HelmxError {
-  const mapped = FS_ERR_MAP[error.code]
-  return mapped
-    ? new HelmxError(mapped[0], mapped[2](nodeId, relPath, error.message), mapped[1], { nodeId, path: relPath })
-    : new HelmxError('fs_error', error.message, 502, { nodeId, path: relPath, code: error.code })
-}
-
 const pathEscapeError = (nodeId: string, relPath: string, reason?: string): HelmxError =>
   new HelmxError('path_escape', reason ?? `path '${relPath}' escapes scoped root boundary`, 403, { nodeId, path: relPath })
 
@@ -186,14 +167,13 @@ function assertValidMaxBytes(maxBytes: number | undefined, nodeId: string): void
 }
 
 function mapTextEditError(error: TextEditError, nodeId: string, normRel: string): HelmxError {
-  const base = { nodeId, path: normRel, ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}) }
-  switch (error.code) {
-    case 'invalid_args': return new HelmxError('validation_error', error.message, 400, base)
-    case 'not_found': return new HelmxError('edit_not_found', error.message, 400, { ...base, ...(error.closestMatch !== undefined ? { closestMatch: error.closestMatch } : {}) })
-    case 'ambiguous': return new HelmxError('edit_ambiguous', error.message, 409, { ...base, ...(error.matchCount !== undefined ? { matchCount: error.matchCount } : {}), ...(error.matchLines !== undefined ? { lines: [...error.matchLines] } : {}), ...(error.matches !== undefined ? { matches: error.matches } : {}) })
-    case 'overlap': return new HelmxError('edit_overlap', error.message, 409, { ...base, ...(error.conflictingEditIndex !== undefined ? { conflictingEditIndex: error.conflictingEditIndex } : {}) })
-    case 'embedded_match': return new HelmxError('edit_embedded_match', error.message, 409, { ...base, ...(error.line !== undefined ? { line: error.line } : {}), ...(error.surroundingToken !== undefined ? { surroundingToken: error.surroundingToken } : {}) })
-  }
+  const base = { nodeId, path: normRel, ...pickDefinedFields(error, 'editIndex') }
+  if (error.code === 'invalid_args') return new HelmxError('validation_error', error.message, 400, base)
+  if (error.code === 'not_found') return new HelmxError('edit_not_found', error.message, 400, { ...base, ...pickDefinedFields(error, 'closestMatch') })
+  const details = error.code === 'ambiguous'
+    ? { ...pickDefinedFields(error, 'matchCount', 'matches'), ...(error.matchLines === undefined ? {} : { lines: [...error.matchLines] }) }
+    : error.code === 'overlap' ? pickDefinedFields(error, 'conflictingEditIndex') : pickDefinedFields(error, 'line', 'surroundingToken')
+  return new HelmxError(`edit_${error.code}`, error.message, 409, { ...base, ...details })
 }
 
 /** Construct a cross-node `ScopedNodeFs` handle rooted at `(target.nodeId, target.rootPath)`. */
@@ -495,23 +475,27 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     })
   }
 
-  const writeText = async (relPath: string, content: string, opts?: ScopedFsWriteTextCasOptions, exclusive = false): Promise<ScopedFsWriteResult> => {
+  const write = async (mode: 'binary' | 'exclusive' | 'cas', relPath: string, content: string | Uint8Array, opts?: ScopedFsWriteTextCasOptions): Promise<ScopedFsWriteResult> => {
     const normRel = normalizeScopedRelPath(relPath)
-    if (typeof content !== 'string') throw new HelmxError('validation_error', 'content must be a string', 400, { nodeId, path: normRel })
+    const binary = mode === 'binary'
+    if (binary ? !(content instanceof Uint8Array) : typeof content !== 'string') {
+      const message = binary ? 'bytes must be a Uint8Array' : 'content must be a string'
+      throw new HelmxError('validation_error', message, 400, { nodeId, path: normRel })
+    }
     assertValidMaxBytes(opts?.maxBytes, nodeId)
-    const byteSize = Buffer.byteLength(content, 'utf8')
-    assertWithinMaxBytes(byteSize, normRel, opts?.maxBytes, 'content for')
-    const expectedSha256 = exclusive ? undefined : opts?.expectedSha256
+    const byteSize = Buffer.byteLength(content)
+    assertWithinMaxBytes(byteSize, normRel, opts?.maxBytes, binary ? 'binary payload for' : 'content for')
+    const expectedSha256 = mode === 'cas' ? opts?.expectedSha256 : undefined
     if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !FILE_REVISION_RE.test(expectedSha256))) {
       throw new HelmxError('validation_error', 'expectedSha256 must be 64 lowercase hexadecimal characters', 400, { nodeId, path: normRel })
     }
     return withResolvedTarget(normRel, { signal: opts?.signal, lock: true }, async (r) => {
       const { absPath, existingInfo } = await prepareWriteTarget(r, normRel, opts?.mkdirParents === true)
-      if (exclusive && existingInfo !== undefined) {
+      if (mode === 'exclusive' && existingInfo !== undefined) {
         throw new HelmxError('already_exists', `file already exists on node ${nodeId}: ${normRel}`, 409, { nodeId, path: normRel })
       }
       if (expectedSha256 !== undefined && existingInfo === undefined) throw createWriteConflict(normRel, expectedSha256, 'file does not exist', null)
-      return commitWrite(r, absPath, byteSize, { data: content, expectedSha256 })
+      return commitWrite(r, absPath, byteSize, typeof content === 'string' ? { data: content, expectedSha256 } : { data: content })
     })
   }
 
@@ -607,7 +591,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       })
     },
 
-    writeTextCas: (relPath, content, opts) => writeText(relPath, content, opts),
+    writeTextCas: (relPath, content, opts) => write('cas', relPath, content, opts),
 
     async updateTextCas(relPath, updater, opts) {
       const normRel = normalizeScopedRelPath(relPath)
@@ -646,18 +630,9 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       return { ...updated, ...edit! }
     },
 
-    createExclusive: (relPath, content, opts) => writeText(relPath, content, opts, true),
+    createExclusive: (relPath, content, opts) => write('exclusive', relPath, content, opts),
 
-    async writeBinary(relPath, bytes, opts) {
-      const normRel = normalizeScopedRelPath(relPath)
-      if (!(bytes instanceof Uint8Array)) throw new HelmxError('validation_error', 'bytes must be a Uint8Array', 400, { nodeId, path: normRel })
-      assertValidMaxBytes(opts?.maxBytes, nodeId)
-      assertWithinMaxBytes(bytes.byteLength, normRel, opts?.maxBytes, 'binary payload for')
-      return withResolvedTarget(normRel, { signal: opts?.signal, lock: true }, async (r) => {
-        const { absPath } = await prepareWriteTarget(r, normRel, opts?.mkdirParents === true)
-        return commitWrite(r, absPath, bytes.byteLength, { data: bytes })
-      })
-    },
+    writeBinary: (relPath, bytes, opts) => write('binary', relPath, bytes, opts),
 
     async openBinaryStream(relPath, opts) {
       assertValidMaxBytes(opts?.maxBytes, nodeId)

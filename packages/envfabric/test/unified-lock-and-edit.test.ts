@@ -7,7 +7,7 @@ import { fileRevision } from '@helmx/env-io'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { FileCasResult } from '@helmx/protocol'
 import { FileError, err, ok, type BinaryReader, type Result } from '@earendil-works/pi-durable/env'
-import { deferred } from '@helmx/test-kit'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   createLocalExecutionEnv, createScopedNodeFs, createTargetLock, envWithFileMutationQueue, localWithFileMutationQueue,
@@ -49,7 +49,7 @@ describe('unified file mutation & target lock', () => {
     const pTarget = fabric.execution.withTargetLock({ nodeId: 'local', path: aliasPath }, async () => { events.push('targetLock:run') })
     const pLocal = localWithFileMutationQueue(filePath, async () => { events.push('localQueue:run') })
 
-    await new Promise((r) => setTimeout(r, 40))
+    await waitFor(() => observedKeys.filter(k => k === 'wait').length === 4, { message: 'all aliases waiting on the real file' })
     assert.deepEqual(events, ['envQueue:enter'])
     hold.resolve()
     const [, editRes, updateRes] = await Promise.all([pQueue, pEdit, pUpdate, pTarget, pLocal])
@@ -60,54 +60,49 @@ describe('unified file mutation & target lock', () => {
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('remote win32 & posix: envWithFileMutationQueue and ScopedNodeFs / withTargetLock serialize on the exact same normalized key', async () => {
-    const winEnv = makeRemoteMockEnv('win-lock-node', 'win32', new Map<string, MockFsEntry>([
-      ['d:\\docs', { kind: 'directory', canonical: 'D:\\Docs' }],
-      ['d:\\docs\\note.md', { kind: 'file', bytes: enc('base\n'), canonical: 'D:\\Docs\\Note.md' }],
+  test.for([
+    { nodeId: 'win-lock-node', shape: 'win32', platform: 'win32', rootPath: 'D:\\Docs', name: 'note.md', file: 'D:\\Docs\\Note.md', initial: 'base\n' },
+    { nodeId: 'posix-lock-node', shape: 'posix', platform: 'linux', rootPath: '/vault', name: 'doc.md', file: '/vault/doc.md', initial: 'hello\n' },
+  ] as const)('remote $shape queue and scoped mutations serialize on the same normalized key', async (scenario, t) => {
+    const { nodeId, shape, platform, rootPath, name, file, initial } = scenario
+    const env = makeRemoteMockEnv(nodeId, shape, new Map<string, MockFsEntry>([
+      [rootPath.toLowerCase(), { kind: 'directory', canonical: rootPath }],
+      [file.toLowerCase(), { kind: 'file', bytes: enc(initial), canonical: file }],
     ]))
-    const winLock = createTargetLock({ nodePlatformOf: () => 'win32' })
-    const winFs = createScopedNodeFs(
-      { isOnline: () => true, nodePlatformOf: () => 'win32', envFor: () => winEnv, scanTree: async () => ({ entries: [], truncated: false }), withTargetLock: winLock },
-      { nodeId: 'win-lock-node', rootPath: 'D:\\Docs' },
-    )
-    const winOrder: string[] = []
-    const [winGate, winEntered, w2Queued] = [deferred<void>(), deferred<void>(), deferred<void>()]
-    const w1 = envWithFileMutationQueue(winEnv, 'D:\\Docs\\Note.md', async () => {
-      winOrder.push('envQueue:enter'); winEntered.resolve(); await winGate.promise
-      await winEnv.writeFile('D:\\Docs\\Note.md', 'base\nstep1\n', BACKGROUND_CONTEXT)
-      winOrder.push('envQueue:exit')
-    }, BACKGROUND_CONTEXT)
-    await winEntered.promise
-    const offWin = onFileMutationEnqueue((ev) => { if (ev.waiting && ev.key === 'remote:win-lock-node\u0000d:\\docs\\note.md') w2Queued.resolve() })
-    const w2 = winFs.updateTextCas('note.md', ({ content }) => { winOrder.push('scopedUpdate:run'); return `${content}step2\n` })
-    await w2Queued.promise; offWin()
-    const w3 = winLock({ nodeId: 'win-lock-node', path: '/mnt/d/Docs/NOTE.MD' }, async () => { winOrder.push('wslAlias:run') })
-    await new Promise((r) => setTimeout(r, 30))
-    assert.deepEqual(winOrder, ['envQueue:enter'])
-    winGate.resolve()
-    const [, w2Res] = await Promise.all([w1, w2, w3])
-    assert.equal(w2Res.content, 'base\nstep1\nstep2\n')
-    assert.deepEqual(winOrder, ['envQueue:enter', 'envQueue:exit', 'scopedUpdate:run', 'wslAlias:run'])
-    assert.equal(fileMutationQueueSize(), 0)
-
-    const posixEnv = makeRemoteMockEnv('posix-lock-node', 'posix', new Map<string, MockFsEntry>([
-      ['/vault', { kind: 'directory', canonical: '/vault' }],
-      ['/vault/doc.md', { kind: 'file', bytes: enc('hello\n'), canonical: '/vault/doc.md' }],
-    ]))
-    const posixFs = createScopedNodeFs(
-      { isOnline: () => true, nodePlatformOf: () => 'linux', envFor: () => posixEnv, scanTree: async () => ({ entries: [], truncated: false }), withTargetLock: createTargetLock({ nodePlatformOf: () => 'linux' }) },
-      { nodeId: 'posix-lock-node', rootPath: '/vault' },
-    )
-    const pOrder: string[] = []
-    const [pGate, pEntered] = [deferred<void>(), deferred<void>()]
-    const p1 = posixFs.updateTextCas('doc.md', async ({ content }) => { pOrder.push('scoped:enter'); pEntered.resolve(); await pGate.promise; pOrder.push('scoped:exit'); return `${content}a\n` })
-    await pEntered.promise
-    const p2 = envWithFileMutationQueue(posixEnv, '/vault/doc.md', async () => { pOrder.push('envQueue:run') }, BACKGROUND_CONTEXT)
-    await new Promise((r) => setTimeout(r, 30))
-    assert.deepEqual(pOrder, ['scoped:enter'])
-    pGate.resolve()
-    await Promise.all([p1, p2])
-    assert.deepEqual(pOrder, ['scoped:enter', 'scoped:exit', 'envQueue:run'])
+    const nodePlatformOf = () => platform
+    const lock = createTargetLock({ nodePlatformOf })
+    const fs = createScopedNodeFs({
+      isOnline: () => true, nodePlatformOf, envFor: () => env, withTargetLock: lock,
+      scanTree: async () => ({ entries: [], truncated: false }),
+    }, { nodeId, rootPath })
+    const order: string[] = []
+    const gate = deferred(), entered = deferred()
+    const queue = (fn: () => Promise<void>) => envWithFileMutationQueue(env, file, fn, BACKGROUND_CONTEXT)
+    const key = `remote:${nodeId}\u0000${file.toLowerCase()}`
+    let waiting = 0
+    t.onTestFinished(onFileMutationEnqueue(ev => { if (ev.waiting && ev.key === key) waiting++ }))
+    const windows = shape === 'win32'
+    const owner = windows ? 'envQueue' : 'scoped'
+    const hold = async () => {
+      order.push(`${owner}:enter`)
+      entered.resolve()
+      await gate.promise
+      if (windows) await env.writeFile(file, 'base\nstep1\n', BACKGROUND_CONTEXT)
+      order.push(`${owner}:exit`)
+    }
+    const first = windows ? queue(hold) : fs.updateTextCas(name, async ({ content }) => { await hold(); return `${content}a\n` })
+    await entered.promise
+    const second = windows
+      ? fs.updateTextCas(name, ({ content }) => { order.push('scopedUpdate:run'); return `${content}step2\n` })
+      : queue(async () => { order.push('envQueue:run') })
+    await waitFor(() => waiting === 1, { message: key })
+    const alias = windows && lock({ nodeId, path: '/mnt/d/Docs/NOTE.MD' }, async () => { order.push('wslAlias:run') })
+    if (windows) await waitFor(() => waiting === 2, { message: 'WSL alias queued' })
+    assert.deepEqual(order, [`${owner}:enter`])
+    gate.resolve()
+    const [scoped, queued] = await Promise.all([first, second, alias])
+    assert.equal((queued ?? scoped)?.content, windows ? 'base\nstep1\nstep2\n' : 'hello\na\n')
+    assert.deepEqual(order, windows ? ['envQueue:enter', 'envQueue:exit', 'scopedUpdate:run', 'wslAlias:run'] : ['scoped:enter', 'scoped:exit', 'envQueue:run'])
     assert.equal(fileMutationQueueSize(), 0)
   })
 

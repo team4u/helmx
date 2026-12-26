@@ -1,6 +1,7 @@
 /**
  * Maintenance commands: `upgrade`, `doctor`, and `service` (`install` | `uninstall` | `status`).
  */
+import { errorMessageOf, omitUndefined } from '@helmx/protocol';
 import { readLinuxUnitState, isLinuxUnitCrashed, readLinuxServiceLogs, readLogTailBounded, type LinuxUnitState } from '@helmx/env-io';
 import { logPathOf, readPidRecord, UsageError, type NodeCliIo, type ServiceStartContext } from '../cli-context.js';
 import {
@@ -39,11 +40,7 @@ export async function upgradeCommand({ io, parsed, dataDir, emit }: CommandConte
   if (record === null) {
     throw new UsageError('executing an upgrade requires a running managed daemon: run helmx-node start -d first (cannot upgrade offline)', 'not_running');
   }
-  const input = {
-    ...(targetVersion !== undefined ? { targetVersion } : {}),
-    ...(registryUrl !== undefined ? { registryUrl } : {}),
-    ...(parsed.flags.get('force') === true ? { force: true } : {}),
-  };
+  const input = omitUndefined({ targetVersion, registryUrl, force: parsed.flags.get('force') === true || undefined });
   const response = await requestTrackedDaemon(record, 'upgrade', input);
   if (response === null) {
     throw new Error(`upgrade request failed: control channel unreachable or invalid response (endpoint ${record.endpoint}; daemon may have yielded during upgrade; check helmx-node status before retrying)`);
@@ -60,13 +57,9 @@ export async function upgradeCommand({ io, parsed, dataDir, emit }: CommandConte
 
 export async function doctorCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
   const { runNodeDoctor } = await import('../daemon/doctor.js');
-  const hub = flagString(parsed, 'hub');
   const report = await runNodeDoctor({
-    dataDir,
-    ...(hub !== undefined ? { hubUrl: hub } : {}),
-    env: io.env,
-    installMode: io.installMode ?? detectNodeInstallMode(),
-    ...(io.launcherVersion !== undefined ? { launcherVersion: io.launcherVersion } : {}),
+    dataDir, env: io.env, installMode: io.installMode ?? detectNodeInstallMode(),
+    ...omitUndefined({ hubUrl: flagString(parsed, 'hub'), launcherVersion: io.launcherVersion }),
   });
   if (parsed.json) {
     emit(report);
@@ -80,7 +73,7 @@ export async function doctorCommand({ io, parsed, dataDir, emit }: CommandContex
 }
 
 const toIdentityUsageError = (error: unknown): UsageError =>
-  error instanceof UsageError ? error : new UsageError(error instanceof Error ? error.message : String(error), 'invalid_identity');
+  error instanceof UsageError ? error : new UsageError(errorMessageOf(error), 'invalid_identity');
 
 async function defaultProbeRegistration(
   io: NodeCliIo,

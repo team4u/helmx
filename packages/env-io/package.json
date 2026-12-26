@@ -10,6 +10,18 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./internal/host-files": {
+      "types": "./dist/host-files.d.ts",
+      "default": "./dist/host-files.js"
+    },
+    "./internal/ws": {
+      "types": "./dist/birpc-events.d.ts",
+      "default": "./dist/birpc-events.js"
+    },
+    "./internal/pipe": {
+      "types": "./dist/pipe-transport.d.ts",
+      "default": "./dist/pipe-transport.js"
+    },
     "./text-edit-diff": {
       "types": "./dist/text-edit-diff.d.ts",
       "default": "./dist/text-edit-diff.js"

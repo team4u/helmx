@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import * as tar from 'tar';
+import { requiredText, stateObject } from './update/records.js';
 import { atomicWriteJson } from './atomic-write.js';
 import { isPathInside, nativeRealpathSync, normalizeContainmentPath, resolveInsideRelease } from './path-containment.js';
 import {
@@ -316,13 +317,8 @@ export interface UpdateReadyRecord {
 }
 
 function validateUpdateReady(raw: unknown): UpdateReadyRecord {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('expected JSON object');
-  const rec = raw as Record<string, unknown>;
-  const str = (key: string): string => {
-    const v = rec[key];
-    if (typeof v !== 'string' || v === '') throw new Error(`expected field "${key}" to be a non-empty string`);
-    return v;
-  };
+  const rec = stateObject(raw);
+  const str = (key: string) => requiredText(rec, key);
   const record: UpdateReadyRecord = { version: str('version'), entryPath: str('entryPath'), releaseDir: str('releaseDir'), tag: str('tag'), stagedAt: str('stagedAt') };
   assertStrictSemver(record.version);
   return record;

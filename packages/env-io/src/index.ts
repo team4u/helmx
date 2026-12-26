@@ -6,7 +6,7 @@
 export * from './atomic-write.js'
 export * from './bounded-file-reader.js'
 export * from './file-io.js'
-export * from './file-lock.js'
+export { withFileLock, withProcessFileLock } from './file-lock.js'
 export * from './host-env-hardening.js'
 export * from './json-config-file.js'
 export * from './plugin-ts-loader.js'

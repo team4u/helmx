@@ -2,28 +2,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'vitest';
-import { assertRpcErr, openEnvRpcServer } from './helpers/node-cli-helpers.js';
+import { waitFor } from '@helmx/test-kit';
+import { assertRpcErr, openEnvRpcServer, rpcValue } from './helpers/node-cli-helpers.js';
 
 const LIMIT = 64 * 1024 * 1024;
 
 test('binary reader, write/append (base64 & UTF-8), and read enforce 64 MiB transfer limit & exact boundary write', async (t) => {
   const { dir, server } = openEnvRpcServer(t, 'b64-limit-');
   await fs.writeFile(path.join(dir, 'small.bin'), Buffer.from([1, 2, 3]));
-  const opened = await server.envOpenBinaryReader({ path: 'small.bin' });
-  assert.equal(opened.ok, true);
-  const readerId = opened.ok ? opened.value.readerId : '';
-
-  assertRpcErr(await server.envBinaryReaderRead({ readerId, offset: 0, length: LIMIT + 1 }), 'invalid', /no greater than/);
-  assert.equal((await server.envBinaryReaderRead({ readerId, offset: 0, length: LIMIT })).ok, true);
-  assert.equal((await server.envBinaryReaderRead({ readerId, offset: 0, length: Number.NaN })).ok, false);
+  const handle = await rpcValue(server.envOpenBinaryReader({ path: 'small.bin' }));
+  const read = (length: number) => server.envBinaryReaderRead({ ...handle, offset: 0, length });
+  assertRpcErr(await read(LIMIT + 1), 'invalid', /no greater than/);
+  assert.equal((await read(LIMIT)).ok, true);
+  assertRpcErr(await read(Number.NaN), 'invalid');
 
   const hugeB64 = 'A'.repeat(Math.ceil(LIMIT / 3) * 4 + 4);
   assertRpcErr(await server.envWriteFile({ path: 'big.bin', content: hugeB64, encoding: 'base64' }), 'invalid', /exceeds/);
   assert.equal(await fs.stat(path.join(dir, 'big.bin')).then(() => true, () => false), false);
 
   const bigUtf8 = '中'.repeat(Math.floor(LIMIT / 3) + 1);
-  assertRpcErr(await server.envWriteFile({ path: 'big.txt', content: bigUtf8 }), 'invalid');
-  assertRpcErr(await server.envAppendFile({ path: 'big.txt', content: bigUtf8 }), 'invalid');
+  for (const method of ['envWriteFile', 'envAppendFile'] as const) {
+    assertRpcErr(await server[method]({ path: 'big.txt', content: bigUtf8 }), 'invalid');
+  }
   assert.equal(await fs.stat(path.join(dir, 'big.txt')).then(() => true, () => false), false);
 
   await fs.writeFile(path.join(dir, 'huge.bin'), Buffer.from([0]));
@@ -73,17 +73,12 @@ test('envReadTextFile enforces 64MiB cap; LRU envs, maxOpenReaders, and readerId
   }
 
   await fs.writeFile(path.join(dir, 'lines.txt'), 'l1\nl2\n');
-  const [r1, r2] = await Promise.all([
-    server.envOpenTextLineReader({ path: 'lines.txt' }),
-    server.envOpenTextLineReader({ path: 'lines.txt' }),
-  ]);
-  assert.equal(r1.ok && r2.ok, true);
-  assert.equal((await server.envOpenTextLineReader({ path: 'lines.txt' })).ok, false);
-
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  const r4 = await server.envOpenTextLineReader({ path: 'lines.txt' });
-  assert.equal(r4.ok, true);
-  if (r4.ok) await server.envTextReaderClose({ readerId: r4.value.readerId });
+  const open = () => server.envOpenTextLineReader({ path: 'lines.txt' });
+  await Promise.all([rpcValue(open()), rpcValue(open())]);
+  assertRpcErr(await open(), 'invalid', /Too many open readers/);
+  await waitFor(() => server.getOpenReaderCount() === 0, { message: 'idle readers expired' });
+  const next = await rpcValue(open());
+  await rpcValue(server.envTextReaderClose(next));
 });
 
 
