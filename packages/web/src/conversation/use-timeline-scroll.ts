@@ -19,10 +19,11 @@ const HEADING_SELECTOR = ':is(h1, h2, h3):not(.sr-only)'
 const ANSWER_HEADINGS = `.msg-ai-block > .msg-ai-body ${HEADING_SELECTOR}`
 const PROCESS_TEXT = '.msg-ai-process-body > .trace-group-steps > .msg-ai-body'
 
-function findHeading(wrapper: HTMLElement, heading: NonNullable<OutlineAnchor['headingIndex']>) {
-  if (typeof heading === 'number') return wrapper.querySelectorAll<HTMLElement>(ANSWER_HEADINGS)[heading]
-  const block = wrapper.querySelectorAll<HTMLElement>(PROCESS_TEXT)[heading.processBlock]
-  return heading.index === undefined ? block : block?.querySelectorAll<HTMLElement>(HEADING_SELECTOR)[heading.index]
+function findOutlineTarget(wrapper: HTMLElement, { cardId, processBlock, headingIndex }: OutlineAnchor) {
+  if (cardId !== undefined) return wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
+  if (processBlock === undefined) return headingIndex === undefined ? wrapper : wrapper.querySelectorAll<HTMLElement>(ANSWER_HEADINGS)[headingIndex]
+  const block = wrapper.querySelectorAll<HTMLElement>(PROCESS_TEXT)[processBlock]
+  return headingIndex === undefined ? block : block?.querySelectorAll<HTMLElement>(HEADING_SELECTOR)[headingIndex]
 }
 
 type AnchorAlignment = 'start' | 'center' | number | AnswerPosition
@@ -135,7 +136,7 @@ function readingAnchor(scroller: HTMLElement, wrappers: HTMLElement[]): OutlineA
     const block = updates[processBlock]
     if (block) {
       const title = atLine(Array.from(block.querySelectorAll<HTMLElement>(HEADING_SELECTOR)))
-      return { entryId, headingIndex: { processBlock, index: title < 0 ? undefined : title } }
+      return { entryId, processBlock, headingIndex: title < 0 ? undefined : title }
     }
   }
   return { entryId }
@@ -364,12 +365,10 @@ export function useTimelineScroll({
     if (detailsReady && isError) errorNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [view, highlightId, detailsReady, isError, anchorSignature])
 
-  const jumpToTimelineAnchor = useStableCallback(({ entryId, headingIndex, cardId }: OutlineAnchor): boolean => {
-    const el = scrollRef.current, wrapper = findEntryElement(innerRef.current, entryId)
+  const jumpToTimelineAnchor = useStableCallback((anchor: OutlineAnchor): boolean => {
+    const el = scrollRef.current, wrapper = findEntryElement(innerRef.current, anchor.entryId)
     if (!el || !wrapper) return false
-    const findTarget = () => cardId !== undefined
-      ? wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
-      : headingIndex !== undefined ? findHeading(wrapper, headingIndex) : wrapper
+    const findTarget = () => findOutlineTarget(wrapper, anchor)
     const target = findTarget()
     const deferred = !target || !!target.closest('[hidden]')
     if (target?.closest('.msg-ai-process-body[hidden]')) wrapper.querySelector<HTMLButtonElement>('[data-process-toggle]')?.click()
@@ -385,7 +384,7 @@ export function useTimelineScroll({
     })
     else reveal(target)
     wrapper.focus({ preventScroll: true })
-    view.locked = { entryId, ...(headingIndex !== undefined && { headingIndex }), ...(cardId !== undefined && { cardId }) }
+    view.locked = anchor
     setHighlight(view.locked)
     publish(true)
     return true
@@ -393,7 +392,8 @@ export function useTimelineScroll({
 
   useEffect(() => {
     if (!outlineScrollRequest || outlineScrollRequest.tick === view.outlineTick) return
-    if (jumpToTimelineAnchor(outlineScrollRequest)) view.outlineTick = outlineScrollRequest.tick
+    const { tick, ...anchor } = outlineScrollRequest
+    if (jumpToTimelineAnchor(anchor)) view.outlineTick = tick
   }, [view, outlineScrollRequest, anchorSignature, jumpToTimelineAnchor])
 
   useEffect(() => {

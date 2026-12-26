@@ -40,7 +40,7 @@ export interface OutlineCardNode {
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
 // Reply headings span answer cards. Each progress update has its own Markdown body.
-export interface OutlineAnchor { entryId: string; headingIndex?: number | { processBlock: number; index?: number }; cardId?: string }
+export interface OutlineAnchor { entryId: string; headingIndex?: number; processBlock?: number; cardId?: string }
 export interface BuildConversationOutlineOptions { presentationFor?: typeof presentAssistantTurn; latestAssistantTurnFailed?: boolean; locale?: HelmxLocale }
 export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
 export interface FilterOutlineOptions { query?: string; mode?: OutlineFilterMode }
@@ -138,7 +138,7 @@ function appendAssistantNodes(
 ): void {
   const anchorId = timelineAnchorId(turn)
   const { presentationFor = presentAssistantTurn, locale = 'en' } = options
-  const { processBlocks, visibleBlocks } = presentationFor(turn)
+  const { processBlocks, visibleBlocks, copyText: markdown } = presentationFor(turn)
   const parent = parentHumanKey === undefined ? {} : { parentHumanKey }
   const appendCard = (tool: ToolTrace, placement: ToolPlacement, parentHeadingKey?: string) => {
     if (placement === 'step') return
@@ -184,8 +184,7 @@ function appendAssistantNodes(
   }
 
   // Only the answer shares heading ancestry and Markdown fences across cards.
-  const markdown = visibleBlocks.filter(block => block.kind === 'text').map(block => block.text).join('\n\n')
-  const headings = scanConversationHeadings(markdown)
+  const headings = markdown ? scanConversationHeadings(markdown) : []
   const headingKey = (index: number) => `outline:heading:${turn.key}:${index}`
   const start = out.length
   let headingIndex = 0, line = 1
@@ -304,21 +303,19 @@ export function outlineNodeAnchor(node: OutlineNode): OutlineAnchor {
   if (node.kind === 'card' && node.cardId !== undefined) return { entryId, cardId: node.cardId }
   const index = node.kind === 'heading' ? node.headingIndex : undefined
   if (isProcessText(node)) {
-    return { entryId, headingIndex: { processBlock: node.processBlock, index } }
+    return { entryId, processBlock: node.processBlock, headingIndex: index }
   }
   return index === undefined ? { entryId } : { entryId, headingIndex: index }
 }
 
 export function sameOutlineAnchor(a: OutlineAnchor | undefined, b: OutlineAnchor | undefined): boolean {
   if (!a || !b) return a === b
-  if (a.entryId !== b.entryId || a.cardId !== b.cardId) return false
-  const x = a.headingIndex, y = b.headingIndex
-  return x === y || (typeof x === 'object' && typeof y === 'object' && x.processBlock === y.processBlock && x.index === y.index)
+  return a.entryId === b.entryId && a.headingIndex === b.headingIndex && a.processBlock === b.processBlock && a.cardId === b.cardId
 }
 
 export function resolveOutlineNodeKey(nodes: ReadonlyArray<OutlineNode>, anchor: OutlineAnchor): string | undefined {
   const turn = nodes.filter(node => node.entryId === anchor.entryId)
-  if (anchor.headingIndex !== undefined || anchor.cardId !== undefined) {
+  if (anchor.headingIndex !== undefined || anchor.cardId !== undefined || anchor.processBlock !== undefined) {
     const exact = turn.find(node => sameOutlineAnchor(outlineNodeAnchor(node), anchor))
     if (exact) return exact.key
   }

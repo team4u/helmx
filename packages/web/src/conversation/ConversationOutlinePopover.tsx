@@ -36,10 +36,6 @@ import {
   type OutlineNode,
 } from './outline-model.js'
 
-export interface OutlineJumpTarget extends OutlineAnchor {
-  nodeKey?: string
-}
-
 export interface ConversationOutlinePopoverProps {
   nodes: ReadonlyArray<OutlineNode>
   activeNodeKey?: string
@@ -61,7 +57,7 @@ export interface ConversationOutlinePopoverProps {
   onOpenChange?: (open: boolean) => void
   hasItems?: boolean
   panel?: 'primary' | 'split'
-  onSelectTarget: (target: OutlineJumpTarget) => void
+  onSelectTarget: (target: OutlineAnchor) => void
 }
 
 export function ConversationOutlinePopover({
@@ -188,7 +184,7 @@ export function ConversationOutlinePopover({
   const triggerSelect = (node: OutlineNode): void => {
     closedBySelectRef.current = true
     setOpen(false)
-    onSelectTarget({ ...outlineNodeAnchor(node), nodeKey: node.key })
+    onSelectTarget(outlineNodeAnchor(node))
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
@@ -435,7 +431,7 @@ export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHead
       portalled={false}
       forceMount
       popoverAlign="start"
-      onSelectTarget={(target) => { if (typeof target.headingIndex === 'number') onSelectHeading(target.headingIndex) }}
+      onSelectTarget={(target) => { if (target.headingIndex !== undefined) onSelectHeading(target.headingIndex) }}
     />
   )
 }

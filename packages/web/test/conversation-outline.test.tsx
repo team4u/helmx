@@ -291,7 +291,7 @@ describe('conversation-outline', () => {
     seedPluginClientModule('builtin:workflow', 'index.tsx', { ExampleToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
     await withFetchStub(seededFetch, async () => {
       await withScrollSpy(async (scrolled) => {
-        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry(303, 'cn', 'example')], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
+        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }], { stopReason: 'toolUse' }), trEntry(303, 'cn', 'example'), aEntry(304, [{ type: 'text', text: '# 回合主标题\n## 回合子标题' }, { type: 'thinking', thinking: '完成' }], { stopReason: 'stop' })], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
