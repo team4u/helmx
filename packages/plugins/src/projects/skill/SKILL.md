@@ -6,6 +6,13 @@ managedByPlugin: builtin:projects
 
 # Helmx projects
 
+## Find a project from any conversation
+
+- Resolve an explicit `@` project by `provider: "builtin:projects"` and its `id`. For a name or domain, use the short directory when present and `builtin:projects.complete_projects` with `query` to find an active project. Match confirmed facts and existing work. Ask once when multiple targets fit. Keep personal and unrelated requests in the current conversation.
+- A reference may be one of several. It supplies context only. It never changes membership, cwd, memory ownership or launch approval. A request to compare projects authorizes a comparison only.
+- For facts use the scoped queries below. When collaboration is available use its skill for professional opinions, joint decisions, delegations and editable handoffs. Use `{ "pluginId": "builtin:projects", "id": "<projectId>" }` as `targetScope`. A scoped `work` query with `scope` covers incoming and outgoing work. Validate results against the project and version that produced them.
+- Leave durable decisions in the relevant project. When the user asks to remember a project rule, use the explicit project ID and confirm the write. Never put a project rule in personal memory because project storage is unavailable.
+
 ## Coordinate from the main conversation
 
 - For a progress question, read project activity without `previewLimit`. Page with `limit` and `offset` as needed. Lead with decisions or approvals the user needs to handle, then running work and recent results. Link each item to its conversation or original entry. Use `targetConversationId` to locate an approval in a child. Mention incomplete coverage and unavailable execution sources. A status check never wakes peers or answers approvals.

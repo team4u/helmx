@@ -97,10 +97,12 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
             },
             async deliverAgentReport(id, text, opts) {
               if (withScope && ctx.consume(COLLABORATION_SCOPE_CAPABILITY_ID).length) assert.ok(locked)
-              const delivery: Delivery = { id, text, opts: structuredClone(opts) }
+              const { assertBeforeCommit, ...payload } = opts
+              const delivery: Delivery = { id, text, opts: structuredClone(payload) }
               assert.equal(delivery.opts.whenPendingAsk, 'reject')
               assert.equal(delivery.opts.expectedStateSeq, conversations.get(id)?.stateChangeSeq)
               await options.before(delivery)
+              assertBeforeCommit?.()
               const key = `${id}/${opts.requestId}`
               assert.ok(!submissions.has(key), 'already admitted input was resubmitted')
               sent.push(delivery)

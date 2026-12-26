@@ -154,6 +154,10 @@ export function registerWorkActions(
           `[Work ${t.dispatchId} revision ${t.revision} · ${wake.reason}]\n${content}\nRead the original brief and all changes via dispatches before acting. Do not repeat unconfirmed external actions.`,
           {
             requestId: wake.key,
+            assertBeforeCommit: () => {
+              if (!allowed(t)) throw invalidWork('Work scope unavailable')
+              ports.verifyEnvironment(t, topLevel(ctx, id))
+            },
             ...(wake.reason === 'nudge' && { quiet: true }),
             whenPendingAsk: 'reject',
             whenBusy: steer ? 'steer' : busy ? 'followUp' : 'reject',

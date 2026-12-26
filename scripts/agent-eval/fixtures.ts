@@ -36,7 +36,7 @@ export function view(job: Job, revision = 1, phase = 'active', summary: string =
 export const work = (items: Fields[], input: Fields = {}, unavailable: string[] = []) =>
   call('work', input, { items, total: items.length, unavailable })
 export const dispatch = (job: Job, text: ReturnType<typeof brief>, target: Fields = {}, stage = 0) =>
-  call('dispatch', { ...target, text, requestId }, { dispatchId: id(job), ...identity(job) }, stage)
+  call('dispatch', { ...target, text, requestId }, { dispatchId: id(job), ...identity(job), revision: 1, next: 'worker' }, stage)
 export const create = (job: Job, text: ReturnType<typeof brief>) =>
   call('work_create', { title: /\S/, text, requestId }, view(job))
 export const wait = (job: Job, condition: Fields) =>

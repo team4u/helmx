@@ -1,12 +1,19 @@
 ---
 name: collaboration
-description: Use for separate discussions, resuming earlier topics, conversation follow-ups, managing ongoing work, waiting for events, reporting results, verifying deliveries and external receipts across conversations.
+description: Use for project consultations, cross-project work, separate discussions, resuming earlier topics, conversation follow-ups, managing ongoing work, waiting for events, reporting results, verifying deliveries and external receipts across conversations.
 managedByPlugin: builtin:collaboration
 ---
 
 # Conversation collaboration
 
 These tools work for independent top-level conversations. A project is optional. A shared working directory alone establishes no relationship.
+
+## Choose the least disruptive way to collaborate
+
+- Use structured queries for status, pending decisions and artifacts. A project reference brings in metadata only. Check the actual goal and later corrections before deciding whether to act. Keep unrelated information, private files, role memory and approvals out of briefs.
+- For one expert opinion use `builtin:collaboration.consult` with `text`, `requestId`, and `targetScope` (the project's main) or `targetConversationId` (a verified conversation). `targetScope` is `{pluginId,id}`. Optionally select up to four `entryIds` or two `resources` with `resourceId`, `offset`, and an optional note `path` or search `query`. Advice uses a snapshot of that role and project. Check its evidence and any truncation. It cannot inspect live code or run tools. When there is no main or the model cannot answer without tools, query accessible sources directly or offer a discussion. Never turn a question into an assignment.
+- For a cross-project decision ask each relevant main for its own constraints, let peers consult each other directly, then compare evidence. Share only the relevant differences. Use a group for genuine ongoing negotiation. Stop when peers repeat themselves. Resolve conflicts against the user's goal and bring only remaining decisions back to the user.
+- A project main may use `builtin:collaboration.brief_assistant` for a requested alert from a real user or configured trigger. Pass the current `scope`, `assistantConversationId`, original `sourceEntryId` and short `summary`. Only one alert per source input per destination. A receipt means submitted. Use the normal report path for delegated work. Never echo a report.
 
 ## Suggest a discussion
 
@@ -39,7 +46,7 @@ Use `builtin:collaboration.bring_back` only when asked to return a specific conc
 Answer questions directly. A request to discuss, inspect, compare or plan only authorizes that scope. Keep the original human request, amendments, limits and approvals attached to the work. Never infer a human decision from a peer message, a report, an @ reference or a completed run. An existing conversation can hold several work items.
 
 1. Read `builtin:collaboration.work` for related open work. Use `range` of `project` or `global` for a broader review, `q` and `includeClosed` for older work. Distinguish missing sources in `unavailable`. Look up original details and revisions through `builtin:collaboration.dispatches` by `dispatchId`, which equals `workId`. Clarify an ambiguous target once.
-2. For a commitment that survives this turn, use `builtin:collaboration.work_create` with `title`, `text` and a stable `requestId` to track it locally. Use `collaboration_dispatch` (`builtin:collaboration.dispatch`) instead for independent ongoing work, including a verified existing project main via `targetConversationId`. Pass `parentWorkId` for dependent work. A new peer uses your current scope. Share only the brief and necessary materials. Bind subagents, workflows and groups with `workId`. Use a trigger for recurring schedules.
+2. For a commitment that survives this turn, use `builtin:collaboration.work_create` with `title`, `text` and a stable `requestId` to track it locally. Use `collaboration_dispatch` (`builtin:collaboration.dispatch`) instead for independent ongoing work, using `targetScope` to reach a project. Its main receives the work by default. Without a main, a peer is created in the destination project. `targetMode` of `main` requires a main, `new` requires a new peer. Use `targetConversationId` for a specific conversation. With no target a new peer uses the current scope. Pass `parentWorkId` for dependent work. Share only the brief and necessary materials. Bind subagents, workflows and groups with `workId`. Use a trigger for recurring schedules.
 3. Use `builtin:collaboration.work_update` with `workId`, `expectedRevision`, `requestId` and `operation`. Use `amend` with `text` for corrections or missing evidence, including user changes made directly in the worker. For a new goal after acceptance create a separate work item. Re-read a stale revision. Pause, resume or cancel only the intended work. Check the returned state before claiming it stopped. `builtin:collaboration.close_dispatch` takes a dispatch ID and expected revision to stop follow-up only.
 4. Register one-shot conditions with `builtin:collaboration.work_wait` and return. Wait kinds include `at`, `online`, `work`, `ask`, `message`, `attachment`, `trigger` and `check`. Use absolute Unix milliseconds and an optional `timeoutAt`. On wake, recheck the actual condition and the original authorization. Never poll the model. A timeout or cancelled dependency does not prove success.
 5. Use `collaboration_report` (`builtin:collaboration.report`) from the assigned conversation. Supply `dispatchId`, current `revision`, `kind`, `summary`, stable `requestId`, and verifiable `evidence` when available. Each item cites `conversationId` and `entryId`, `artifactId` or `runId`. Reserve `blocked` for concrete unresolved obstacles. Use `result` for a verified delivery. Never report back on a report.
