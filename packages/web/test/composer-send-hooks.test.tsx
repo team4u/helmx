@@ -8,7 +8,8 @@ import { coderConversation as conv } from './helpers/composer-app.js'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
 import { CORE_CONVERSATION_GROUPS, type ConversationSummary } from '@helmx/protocol'
-import { conversationsApi, pluginsApi } from '../src/lib/api.js'
+import { createComposerCommandRegistry } from '@helmx/plugin-client'
+import { conversationsApi, coreRpc, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { NextTurnModelOverride } from '../src/conversation/composer-model.js'
 import { useComposerSend, type ComposerSendInput, type ComposerSendApi } from '../src/conversation/composer-send.js'
@@ -64,6 +65,7 @@ beforeEach(() => {
   const original = { ...conversationsApi }
   const { invokeAction } = pluginsApi
   return () => {
+    vi.restoreAllMocks()
     Object.assign(conversationsApi, original)
     pluginsApi.invokeAction = invokeAction
     unmountHooks()
@@ -170,6 +172,70 @@ test('the personal assistant checks independent membership on send, rewrite and 
   await actSend(h)
   await act(async () => h.api().sendExplicit('explicit'))
   assert.deepEqual(api.submits.map(([, message]) => message.meta), Array(3).fill({ [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+})
+
+test('an assistant draft stays private across edits, disabled groups and session restore, until cleared', async () => {
+  const api = stubApi()
+  const h = await mount({ independent: true })
+  const moved = conv(1, { hasGroupMembership: true })
+  const upload = vi.spyOn(conversationsApi, 'uploadArtifact')
+  const check = vi.spyOn(coreRpc, 'call').mockResolvedValue(moved)
+  setGroup(h, null)
+  act(() => h.api().setDraftState('private'))
+  setGroup(h, 'a', false)
+  await h.rerender({ independent: false, conversation: moved })
+  act(() => h.api().setDraftState('private notes'))
+  assert.deepEqual(h.api().draftGroups, [])
+  await actSend(h)
+  assert.match(h.notices().at(-1)!.title, /unavailable/)
+  await act(async () => h.api().uploadFiles([new File(['secret'], 'private.txt')]))
+  assert.equal(h.api().uploadTasks[0]?.status, 'failed')
+  assert.equal(h.api().text, 'private notes')
+  await h.rerender({ conversation: conv(2) })
+  assert.equal(h.api().savedSessionDraft, null)
+  await h.rerender({ conversation: moved })
+  assert.equal(h.api().savedSessionDraft?.independent, true)
+  act(() => h.api().restoreSavedSessionDraft())
+  await act(async () => assert.rejects(h.api().composer.submit(), /unavailable/))
+  assert.equal(h.api().text, 'private notes')
+  // A stale local summary must still go through the independent upload check and kernel guard.
+  await h.rerender({ conversation: conv(1) })
+  await act(async () => h.api().uploadFiles([new File(['secret'], 'private.txt')]))
+  assert.equal(check.mock.calls.length, 1)
+  assert.equal(upload.mock.calls.length, 0)
+  assert.deepEqual(api.submits, [])
+  setGroup(h, 'a')
+  await actSend(h)
+  assert.deepEqual(h.confirmation.questions, [])
+  assert.equal(h.api().text, 'private notes')
+  await h.rerender({ conversation: moved })
+  act(() => h.api().setDraftState(''))
+  act(() => h.api().setDraftState('project update'))
+  await act(async () => h.api().retryUpload(h.api().uploadTasks[0]!.key))
+  assert.equal(upload.mock.calls.length, 0)
+  await actSend(h)
+  assert.deepEqual(api.submits, [[1, { text: 'project update', meta: { 'test:teams': { scopeId: 'a' } } }]])
+})
+
+test('private rewrites keep their guard through a failed send and recovery in an ordinary tab', async () => {
+  const api = stubApi()
+  const h = await mount({ independent: true, prefill: { entryId: 9, tick: 1, text: 'private edit' } })
+  const gate = deferred<typeof accepted>()
+  api.submitInput.mockReturnValueOnce(gate.promise)
+  let pending!: Promise<void>
+  act(() => { pending = h.api().send() })
+  const moved = conv(1, { hasGroupMembership: true })
+  await h.rerender({ independent: false, conversation: moved })
+  act(() => h.api().setDraftState('other'))
+  await act(async () => { gate.reject(new Error('moved')); await pending })
+  act(() => h.api().restoreRecoverableDraft())
+  await actSend(h)
+  assert.equal(api.submits.length, 1)
+  assert.deepEqual([h.api().editingEntryId, h.api().text], [9, 'private edit'])
+  await h.rerender({ conversation: conv(1) })
+  await actSend(h)
+  assert.deepEqual(api.submits[1]?.[1], { entryId: 9, expectedStateSeq: conv(1).stateChangeSeq, text: 'private edit',
+    meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
 })
 
 test('a moved draft keeps its original group through edits, cancellation, session restore and failed submission', async () => {
@@ -504,4 +570,84 @@ test('opening a conversation with background stages one unsent draft and preserv
   act(() => h.api().restoreRecoverableDraft())
   assert.equal(h.api().text, 'Important edits')
   assert.equal(api.submits.length, 0)
+})
+
+test.each(['upload', 'submit', 'management', 'local', 'plugin'] as const)('prefill recovery waits for %s and keeps the original attachments', async step => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const api = stubApi()
+  const gate = deferred<void>()
+  const commandRegistry = createComposerCommandRegistry()
+  if (step === 'local') commandRegistry.register(pingCommand.pluginId, pingCommand.spec.id, () => gate.promise)
+  const h = await mount({ commandRegistry, slashPluginCommands: [pingCommand] })
+  const port = createPluginClientHostPort(h.store)
+  const upload = vi.spyOn(conversationsApi, 'uploadArtifact').mockImplementation(async (conversationId, file) => {
+    await gate.promise
+    return { id: 'original', conversationId, kind: 'upload', name: file.name, path: file.name, size: 1, mimeType: file.type, createdAt: 1 }
+  })
+  api.submitInput.mockImplementationOnce(async () => { await gate.promise; return accepted })
+  conversationsApi.reset = async () => { await gate.promise; return conv(1) }
+  vi.spyOn(pluginsApi, 'invokeAction').mockImplementation(async () => { await gate.promise; return {} })
+  const text = step === 'management' ? '/clear' : step === 'local' || step === 'plugin' ? '/ping' : 'original'
+  act(() => h.api().setDraftState(text))
+  await act(async () => port.openTarget('conversation:1', { draft: { text: 'project discussion' } }))
+  const file = new File(['a'], 'a.txt')
+  let pending!: Promise<void>
+  act(() => {
+    pending = step === 'upload' ? h.api().uploadFiles([file]) : h.api().send()
+    h.api().restoreRecoverableDraft()
+  })
+  assert.equal(h.api().sendInFlight, true)
+  await act(async () => {
+    h.api().restoreRecoverableDraft()
+    await h.api().uploadFiles([file])
+    await assert.rejects(h.api().sendExplicit('another'), /already in flight/)
+    h.api().runPluginCommandDirect(pingCommand)
+  })
+  assert.equal(h.api().recoverableDraft?.text, 'project discussion')
+  assert.equal(h.api().text, step === 'upload' ? 'original' : '')
+  assert.equal(upload.mock.calls.length, step === 'upload' ? 1 : 0)
+  await act(async () => { gate.resolve(); await pending })
+  assert.equal(h.api().sendInFlight, false)
+  act(() => h.api().restoreRecoverableDraft())
+  assert.deepEqual([h.api().text, h.api().attachments], ['project discussion', []])
+  if (step === 'upload') {
+    act(() => h.api().restoreRecoverableDraft())
+    assert.deepEqual([h.api().text, h.api().attachments[0]?.artifactId], ['original', 'original'])
+  }
+})
+
+test.each([true, false])('a targeted prefill isolates the saved draft, current attachment and further edits (typing=%s)', async typing => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const api = stubApi()
+  const h = await mount({ independent: true })
+  const port = createPluginClientHostPort(h.store)
+  const reference = { provider: 'core:workspace-file', id: 'private.md', label: 'Private' }
+  act(() => { h.api().setDraftState('private'); h.api().stageReference(reference) })
+  await h.rerender({ conversation: conv(2), independent: false })
+  act(() => h.api().setDraftState('unrelated'))
+  await act(async () => port.openTarget('conversation:1', { draft: { text: 'discussion' } }))
+  assert.deepEqual([h.api().text, h.api().recoverableDraft], ['unrelated', null])
+  await h.rerender({ conversation: conv(1, { hasGroupMembership: true }) })
+  const gate = deferred<void>()
+  conversationsApi.uploadArtifact = async (conversationId, file) => {
+    await gate.promise
+    return { id: 'new', conversationId, kind: 'upload', name: file.name, path: file.name, size: 1, mimeType: file.type, createdAt: 1 }
+  }
+  let pending!: Promise<void>
+  act(() => { pending = h.api().uploadFiles([new File(['a'], 'new.txt')]); h.api().restoreSavedSessionDraft() })
+  assert.deepEqual([h.api().text, h.api().savedSessionDraft?.text], ['', 'private'])
+  await act(async () => { gate.resolve(); await pending })
+  if (typing) act(() => h.api().setDraftState('new message'))
+  act(() => h.api().restoreRecoverableDraft())
+  assert.deepEqual([h.api().text, h.api().attachments, h.api().references], ['discussion', [], []])
+  act(() => h.api().restoreRecoverableDraft())
+  assert.deepEqual([h.api().text, h.api().attachments, h.api().references], ['private', [], [reference]])
+  await actSend(h)
+  assert.deepEqual(api.submits, [])
+  const lateRestore = h.api().restoreRecoverableDraft
+  await h.rerender({ conversation: conv(2) })
+  act(() => { lateRestore(); h.api().restoreSavedSessionDraft() })
+  assert.deepEqual([h.api().text, h.api().recoverableDraft, h.api().attachments], ['unrelated', null, []])
+  assert.equal(getRecoverableDraft(1)?.attachments[0]?.artifactId, 'new')
+  assert.equal(getRecoverableDraft(1)?.text, typing ? 'new message' : '')
 })

@@ -18,7 +18,7 @@ import {
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { assertAssistantTarget } from '../assistant/personal.js'
+import { assertAssistantTarget, canUseAssistant } from '../assistant/personal.js'
 import { HELMX_MAX_ATTACHMENT_BYTES } from './composer-drag-drop.js'
 import { conversationsApi, getAuthTokenEpoch } from '../lib/api.js'
 import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
@@ -64,6 +64,7 @@ import {
   type PersistedSessionDraft,
   type RecoverableComposerDraft,
   type ComposerDirtySnapshot,
+  type ComposerDraftScope,
 } from './conversation-stores.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
@@ -74,6 +75,7 @@ import { withdrawForEdit } from './timeline-actions.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
 export interface UploadFileTask {
+  readonly independent?: true
   readonly key: string; readonly file: File; readonly name: string; readonly size: number
   readonly mimeType: string; readonly status: 'uploading' | 'failed'; readonly error?: string
 }
@@ -102,8 +104,7 @@ export interface ComposerSendInput {
   commandRegistry?: ComposerCommandRegistry
 }
 
-interface ComposerDraft extends ComposerContent {
-  groups?: DraftScope[]
+interface ComposerDraft extends ComposerContent, ComposerDraftScope {
   attachments: PendingAttachment[]
   editingEntryId: number | null
   modelOverride?: NextTurnModelOverride
@@ -137,18 +138,21 @@ const hasDraft = (draft: ComposerDraft): boolean =>
 interface EditorState {
   draft: ComposerDraft
   savedSessionDraft: PersistedSessionDraft | null
-  sending: false | 'draft' | 'explicit'
+  sending: false | 'draft' | 'explicit' | 'confirming'
   uploadTasks: (UploadFileTask & { hidden?: boolean })[]
   command: QualifiedCommand | 'management' | null
   envBlocker: SessionEnvBlocker
 }
 
 const uploadsInFlight = (state: EditorState) => state.uploadTasks.filter(task => task.status === 'uploading').length
-const busy = (state: EditorState, direct = false) => !!state.sending || (!direct && state.command !== null) || uploadsInFlight(state) > 0
+const busy = (state: EditorState) => !!state.sending || state.command !== null || uploadsInFlight(state) > 0
 
 // Each conversation switch creates a new owner. An old promise still refers to its original
 // editor, even when the user switches back to the same conversation before it settles.
-function createEditor(id: number, host: ReturnType<typeof useHelmxExternalStore>, sink: ComposerSendInput['dirtySink'], epoch: number) {
+function createEditor(
+  id: number, host: ReturnType<typeof useHelmxExternalStore>, sink: ComposerSendInput['dirtySink'],
+  epoch: number, independent: () => boolean,
+) {
   const store = createStore<EditorState>(() => ({
     draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
   }))
@@ -156,7 +160,7 @@ function createEditor(id: number, host: ReturnType<typeof useHelmxExternalStore>
   const edit = {
     store, read, mounted: false, withdrawing: false, generation: 0, historyRequest: 0,
     prefill: null as ComposerPrefill | null, persisted: EMPTY_DRAFT,
-    isBusy: (direct = false) => busy(read(), direct),
+    isBusy: () => busy(read()),
     stale: () => getAuthTokenEpoch() !== epoch,
     update(change: Partial<EditorState>) {
       store.setState(change)
@@ -165,12 +169,24 @@ function createEditor(id: number, host: ReturnType<typeof useHelmxExternalStore>
         sink.publish?.(sink.current)
       }
     },
+    preserveSavedDraft() {
+      const saved = read().savedSessionDraft
+      if (saved) setRecoverableDraft({ ...saved, attachments: [], conversationId: id, kind: 'draft' })
+    },
     // Submit, uploads and editor events must see changes before React commits the next render.
     patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
       const current = read()
       const draft = mode === 'replace' ? { ...EMPTY_DRAFT, ...change } : patchComposerContent(current.draft, change)
-      if (!hasDraft(draft) && !uploadsInFlight(current)) draft.groups = undefined
-      else draft.groups ??= readComposerGroups(host, id).groups
+      // A linked assistant can become an ordinary tab while this draft is still open.
+      if (!hasDraft(draft) && !uploadsInFlight(current)) {
+        draft.groups = undefined
+        draft.independent = undefined
+      } else {
+        draft.groups ??= readComposerGroups(host, id).groups
+        if (independent()) draft.independent = true
+      }
+      // A pending prefill hides the saved-draft banner. Typing should not silently dismiss it.
+      if (mode === 'edit' && current.savedSessionDraft && getRecoverableDraft(id)?.kind === 'prefill') edit.preserveSavedDraft()
       edit.update({ draft, ...(mode !== 'merge' && { savedSessionDraft: null }) })
       return draft
     },
@@ -197,7 +213,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
 
   const account = getAuthTokenEpoch()
-  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account), [conversationId, externalStore, dirtySink, account])
+  const independent = useStableCallback(() => input.independent === true)
+  const editor = useMemo(() => createEditor(conversationId, externalStore, dirtySink, account, independent),
+    [conversationId, externalStore, dirtySink, account, independent])
+  const validAssistant = () => externalStore && canUseAssistant(externalStore.zustand.getState(), conversationId, conversation)
   const { read, update, patch: patchDraft, replace: replaceFullDraft, isBusy } = editor
   const state = useStore(editor.store)
   const { draft, command, envBlocker, uploadTasks, savedSessionDraft } = state
@@ -246,7 +265,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => {
     const live = read().draft
     const pending = getRecoverableDraft(conversationId)
-    if (pending && sameDraftVersion(versionOf(live), draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? [], pending.modelOverride))) {
+    if (pending && pending.independent === live.independent && sameDraftVersion(versionOf(live),
+      draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? [], pending.modelOverride))) {
       clearRecoverableDraft(conversationId)
       return
     }
@@ -254,7 +274,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     // A kept-alive empty editor can wake after the other pane saved a draft for this conversation.
     editor.persisted = live
     const savedSessionDraft = draftPersistence.readSavedDraft(sessionScopeKey)
-    const recovered = (pending?.kind === 'withdrawn' || pending?.kind === 'prefill') && savedSessionDraft ? null : consumeRecoverableDraft(conversationId)
+    const recovered = savedSessionDraft && pending?.kind !== 'failed' ? null : consumeRecoverableDraft(conversationId)
     if (recovered) editor.restore(recovered)
     else if (read().savedSessionDraft !== savedSessionDraft) update({ savedSessionDraft })
   }, [editor, draftPersistence, sessionScopeKey])
@@ -273,7 +293,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     type: 'notification', level: 'error', title, body: errorText(err), target: { kind: 'conversation', conversationId },
   }), [conversationId, pushNotice])
   const warnBlocked = useCallback(
-    (key: TemplateApplyReasonKey) => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
+    (key: TemplateApplyReasonKey | 'composer.send.busyOrEmpty') => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
     [conversationId, pushNotice, t],
   )
 
@@ -301,6 +321,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const restoreWithdrawnInput = (target: EditRequestTarget, targetId: number): RecoverableComposerDraft | null => {
     if (editor.stale()) return null
     const withdrawn = editDraft(target)
+    if (input.independent) withdrawn.independent = true
     if (!editor.mounted || targetId !== conversationId || read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) {
       return { ...withdrawn, conversationId: targetId, entryId: target.entryId, kind: 'withdrawn' }
     }
@@ -319,24 +340,26 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }, [editor, input.staged, recoverableDraft])
 
   const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
+    if (isBusy()) return
     const request = ++editor.historyRequest
     const apply = (full: EditRequestTarget) => {
-      replaceFullDraft(editDraft(full))
+      replaceFullDraft({ ...editDraft(full), ...(input.independent && { independent: true }) })
       focusEndNextFrame()
     }
     if (!target.truncated) { apply(target); return }
     const draft = read().draft
     const current = () => !editor.stale() && editor.historyRequest === request && editor.mounted
     void loadFullEditTarget(conversationId, target).then((full) => {
-      if (current() && read().draft === draft && !read().sending) apply(full)
+      if (current() && read().draft === draft && !isBusy()) apply(full)
     }).catch((error: unknown) => {
       if (current()) notifyError(t('conv.human.cannotEditTitle'), error)
     })
-  }, [conversationId, editor, focusEndNextFrame, notifyError, replaceFullDraft, t])
+  }, [conversationId, editor, focusEndNextFrame, input.independent, notifyError, replaceFullDraft, t])
 
   useEffect(() => {
     if (!prefill || prefill === editor.prefill || prefill.tick === editor.prefill?.tick) return
     editor.prefill = prefill
+    if (isBusy()) { warnBlocked('composer.draft.handleBeforeStarter'); return }
     if (prefill.truncated) { applyHistoryEdit(prefill); return }
     editor.historyRequest++
     if (prefill.activateTemplate && prefill.onlyIfEmpty) {
@@ -345,7 +368,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     if (prefill.onlyIfEmpty) {
       const live = read().draft
-      if (live.text.trim() !== '' || live.templateSession !== undefined || live.attachments.length > 0 || live.references.length > 0 || live.editingEntryId !== null || isBusy()) {
+      if (live.text.trim() !== '' || live.templateSession !== undefined || live.attachments.length > 0 || live.references.length > 0 || live.editingEntryId !== null) {
         warnBlocked('composer.draft.handleBeforeStarter'); return
       }
     }
@@ -354,16 +377,18 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }, [prefill, applyHistoryEdit, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
 
   const cancelEdit = useCallback(() => {
+    if (isBusy()) return
     draftPersistence.clearSavedDraft(sessionScopeKey)
     replaceFullDraft(EMPTY_DRAFT)
   }, [draftPersistence, replaceFullDraft, sessionScopeKey])
 
   const restoreSavedSessionDraft = useCallback(() => {
-    const candidate = savedSessionDraft ?? draftPersistence.readSavedDraft(sessionScopeKey)
-    if (!candidate) return
-    replaceFullDraft({ ...candidate, modelOverride: read().draft.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: read().draft.attachments })
+    const { draft, savedSessionDraft: candidate } = read()
+    if (!editor.mounted || editor.stale() || isBusy() || !candidate || candidate !== savedSessionDraft) return
+    replaceFullDraft({ ...candidate, independent: candidate.independent ?? draft.independent,
+      modelOverride: draft.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: draft.attachments })
     focusEndNextFrame()
-  }, [draftPersistence, focusEndNextFrame, replaceFullDraft, savedSessionDraft, sessionScopeKey])
+  }, [editor, focusEndNextFrame, savedSessionDraft])
 
   const dismissSavedSessionDraft = useCallback(() => {
     update({ savedSessionDraft: null }); draftPersistence.clearSavedDraft(sessionScopeKey)
@@ -402,19 +427,19 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   }, [patchDraft])
 
   const restoreRecoverableDraft = useCallback(() => {
+    if (!editor.mounted || editor.stale() || isBusy() || recoverableDraft !== getRecoverableDraft(conversationId)) return
     const consumed = consumeRecoverableDraft(conversationId)
     if (!consumed) return
     const current = read().draft
     if (consumed.kind !== 'failed') {
-      const displaced = savedSessionDraft ?? (hasDraft(current) ? current : null)
-      if (displaced !== null) setRecoverableDraft({
-        ...current, ...displaced, modelOverride: current.modelOverride ?? displaced.modelOverride,
-        conversationId, entryId: current.editingEntryId ?? undefined, kind: 'draft',
+      editor.preserveSavedDraft()
+      if (hasDraft(current)) setRecoverableDraft({
+        ...current, conversationId, entryId: current.editingEntryId ?? undefined, kind: 'draft',
       })
     }
     editor.restore(consumed)
     if (consumed.templateSession === undefined) focusEndNextFrame()
-  }, [conversationId, focusEndNextFrame, replaceFullDraft, savedSessionDraft])
+  }, [conversationId, editor, focusEndNextFrame, recoverableDraft])
   const dismissRecoverableDraft = useCallback(() => clearRecoverableDraft(conversationId), [conversationId])
 
   // ---- Notices & Uploads ----
@@ -426,9 +451,13 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }) })
   }, [editor])
 
-  const uploadFiles = useCallback(async (files: readonly File[]) => {
-    if (!files.length) return
+  const uploadFiles = useCallback(async (files: readonly File[], retry?: UploadFileTask) => {
+    if (!files.length || !editor.mounted || editor.stale()) return
+    if (isBusy()) { warnBlocked('composer.send.busyOrEmpty'); return }
+    if (retry) dismissUpload(retry.key)
+    const privateUpload = input.independent || read().draft.independent || retry?.independent
     const created: UploadFileTask[] = files.map(file => ({
+      ...(privateUpload && { independent: true }),
       key: `up-${++uploadTaskSeq}`, file, name: file.name || t('composer.standby.unnamedFile'),
       size: file.size, mimeType: file.type || 'application/octet-stream', status: 'uploading',
     }))
@@ -439,12 +468,14 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (editor.stale()) return
       try {
         if (task.size > HELMX_MAX_ATTACHMENT_BYTES) throw new Error(t('composer.attach.tooLarge'))
-        if (input.independent) {
+        if (privateUpload) {
+          if (!validAssistant()) throw new Error(t('shell.assistant.unavailable'))
           await assertAssistantTarget(externalStore, conversationId, t)
           if (editor.stale()) return
         }
         const uploaded = await conversationsApi.uploadArtifact(conversationId, task.file)
         if (editor.stale()) return
+        if (privateUpload && !read().draft.independent) patchDraft({ independent: true })
         addAttachment(uploadedAttachment(uploaded, task.file))
         update({ uploadTasks: read().uploadTasks.filter(item => item.key !== task.key) })
       } catch (err) {
@@ -457,21 +488,20 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         if (editor.mounted) notifyError(t('composer.attach.uploadFailedTitle', { name: task.name }), err)
       }
     }
-  }, [input.independent, externalStore, editor, addAttachment, conversationId, notifyError, t])
+  }, [input.independent, conversation, externalStore, editor, addAttachment, dismissUpload, notifyError, t, warnBlocked])
 
   const retryUpload = useCallback(async (key: string) => {
     const target = read().uploadTasks.find(task => task.key === key && task.status === 'failed')
     if (!target) return
-    dismissUpload(key)
-    await uploadFiles([target.file])
-  }, [editor, dismissUpload, uploadFiles])
+    await uploadFiles([target.file], target)
+  }, [editor, uploadFiles])
 
   // ---- Slash & Plugin Commands ----
   const executeCommand = async (
     command: ComposerCommand,
     mode: 'token' | 'clear' | 'none', strict: boolean, invokeMeta?: ComposerCommandInvokeMeta,
   ) => {
-    if (read().command) { if (strict) throw new Error(t('composer.send.busyOrEmpty')); return }
+    if (isBusy()) { if (strict) throw new Error(t('composer.send.busyOrEmpty')); return }
     const target = { kind: 'conversation', conversationId } as const
     if (command.kind === 'new') {
       patchDraft({ text: '', templateSession: undefined })
@@ -489,7 +519,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const isCurrentGeneration = () => generation === editor.generation
     const edit = commandEdit(mode, textareaRef, () => read().draft,
       change => patchDraft({ ...change, templateSession: undefined }),
-      before => patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups }),
+      before => patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups, independent: before.independent }),
       () => editor.mounted && !editor.stale() && isCurrentGeneration())
     if (command.kind === 'plugin') {
       try {
@@ -544,7 +574,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const pendingAsk = conversation.pendingAskCount > 0
     const target = { kind: 'conversation', conversationId } as const
     const reject = (title: string) => { if (strict) throw new Error(title) }
-    if (editor.stale() || (!message.text && !attachments.length && !references.length) || isBusy(direct)) {
+    if (editor.stale() || (!message.text && !attachments.length && !references.length) || isBusy()) {
       return reject(t('composer.send.busyOrEmpty'))
     }
     const blocker = read().envBlocker
@@ -554,6 +584,12 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return reject(title)
     }
     if (entryId !== null && (working || pendingAsk)) return reject(t('conv.composer.editingWorking'))
+    const requiresIndependent = input.independent || before.independent
+    if (requiresIndependent && !validAssistant()) {
+      const title = t('shell.assistant.unavailable')
+      pushNotice({ type: 'notification', level: 'warning', title, target })
+      return reject(title)
+    }
     const command = !direct && entryId === null && resolveComposerCommand(message.text, slashPluginCommands)
     if (command) return executeCommand(command, 'clear', strict)
     const modelBlocked = modelSendBlockerKey(modelOverride, hasQueuedInputs(), working, pendingAsk)
@@ -568,7 +604,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
       const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
       const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
-      const confirmed = await input.confirmGroupChange(question)
+      update({ sending: 'confirming' })
+      let confirmed: boolean
+      try { confirmed = await input.confirmGroupChange(question) }
+      finally { update({ sending: false }) }
       if (!confirmed || editor.stale() || !editor.mounted || read().draft !== before || isBusy() ||
           !sameComposerGroups(current.groups, readComposerGroups(externalStore, conversationId).groups)) {
         return reject(t('composer.send.groupCancelled'))
@@ -577,10 +616,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
     update({ sending: direct ? 'explicit' : 'draft' })
     onSendingChange?.(true)
-    const cleared = direct ? null : replaceFullDraft({ ...EMPTY_DRAFT, attachments, groups: before.groups })
+    const cleared = direct ? null : replaceFullDraft({ ...EMPTY_DRAFT, attachments, groups: before.groups, independent: before.independent })
     if (cleared) draftPersistence.clearSavedDraft(sessionScopeKey)
     try {
-      const scope = input.independent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
+      const scope = requiresIndependent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
       const payload = { ...message, ...scope }
       if (entryId !== null) {
         await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: conversation.stateChangeSeq })
@@ -648,7 +687,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     composer, ...edits, text, draftGroups: draft.groups, templateSession, attachments, uploadTasks: uploadTasks.filter(task => !task.hidden), references, editingEntryId, sending, uploading,
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
-    sendInFlight: sending || uploading > 0 || runningCommand !== null,
+    sendInFlight: busy(state),
     modelOverride, setModelOverride, clearModelOverride, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,
     exitTemplateToPlainText, clearTemplateSession, cancelEdit, uploadFiles,
     retryUpload, dismissUpload, stageAttachment, removeAttachment,
