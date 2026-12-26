@@ -819,6 +819,28 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await withStatefulEditor('', { variant: 'field', loader }, async ({ host, ins }) => { await ins('/tab'); assert.ok(q(host, slashSel) === null) })
   })
 
+  test('a host slash command consumes its query once and yields navigation after dismissal', async () => {
+    const selected: string[] = [], forwarded: string[] = []
+    let read = () => ''
+    await withStatefulEditor('', {
+      additionalSlashCommands: [{ id: 'embed', icon: 'link', label: 'Embed', onSelect: () => selected.push(read()) }],
+      onEditorKeyDown: event => { forwarded.push(event.key) },
+    }, async ({ host, pm, ins, ref }) => {
+      read = () => ref.current!.getMarkdown()
+      await ins('/')
+      await actKey(pm, 'End')
+      await ins('embed')
+      await actKey(pm, 'Tab')
+      assert.deepEqual(selected, [''])
+      assert.ok(!q(host, '.helmx-md-slash-menu'))
+      await ins('/embed')
+      await actKey(pm, 'Escape')
+      await actKey(pm, 'ArrowDown')
+      assert.deepEqual(forwarded, ['ArrowDown'])
+      assert.equal(read(), '/embed')
+    })
+  })
+
   test('table context bar enforces GFM header/last-row guards, syncs column alignment to Markdown, and Tab in last cell appends a row', () =>
     withStatefulEditor('| H1 | H2 |\n| --- | --- |\n| A1 | B1 |', { variant: 'document', loader: preloadLoader() }, async ({ host, pm, ref, getVal, focus }) => {
       await focus('start'); await waitQ(host, '[data-md-table-bar="true"]')
@@ -910,13 +932,152 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
   })
 
+  test('a pending visual search waits for the body, then follows the mode without editing YAML', async () => {
+    const loading = deferred<MarkdownEditorRuntime>()
+    const initial = '---\ntitle: echo\n---\n\necho'
+    await withStatefulEditor(initial, { loader: createMarkdownEditorLoader(() => loading.promise) }, async ({ host, getVal, ref }) => {
+      await actRender(() => { ref.current!.openFind({ replace: true }) })
+      const query = q<HTMLInputElement>(host, 'input[aria-label="Find text"]')!
+      const replacement = q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]')!
+      const count = () => q(host, '.helmx-md-find-count')?.textContent
+      await actType(query, 'echo')
+      await actType(replacement, 'new')
+      await actKey(replacement, 'Enter')
+      assert.equal(getVal(), initial)
+      const runtime = await preloadMarkdownEditorRuntime()
+      await actAsync(() => loading.resolve(runtime))
+      await waitForCondition(() => count() === '1/1')
+      await actRender(() => ref.current!.setMode('source'))
+      assert.equal(count(), '1/2')
+      await actKey(query, 'Enter')
+      assert.equal(count(), '2/2')
+      await actKey(replacement, 'Enter')
+      assert.equal(getVal(), '---\ntitle: echo\n---\n\nnew')
+      await actRender(() => ref.current!.setMode('wysiwyg'))
+      await waitNoQ(host, '.helmx-md-loading')
+      assert.equal(count(), '0/0')
+      assert.equal(replacement.value, 'new')
+    }, '.helmx-md-loading')
+  })
+
+  test('source replacement selects the next match in the committed text without stealing focus', () =>
+    withStatefulEditor('foo foo end', { defaultMode: 'source' }, async ({ host, ref, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      ta.setSelectionRange(0, 3)
+      await actRender(() => { ref.current!.openFind({ replace: true }) })
+      const replacement = q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]')!
+      assert.ok(document.activeElement === replacement)
+      await actType(replacement, 'longer')
+      await actKey(replacement, 'Enter', { isComposing: true })
+      assert.equal(getVal(), 'foo foo end')
+      await actKey(replacement, 'Enter')
+      assert.equal(getVal(), 'longer foo end')
+      assert.deepEqual([ta.selectionStart, ta.selectionEnd], [7, 10])
+      assert.ok(document.activeElement === replacement)
+    }, '.helmx-md-source-textarea'))
+
+  test('a kept search restores its draft and decorations, disabling it releases Escape and clears highlights', async () => {
+    const ref = React.createRef<MarkdownEditorHandle>()
+    const keys: string[] = []
+    const view = (active: boolean, enabled: boolean) => (
+      <KeepAliveBoundary active={active}>
+        <MarkdownEditor ref={ref} enableFindReplace={enabled} value="word word" onChange={() => {}}
+          onEditorKeyDown={event => { keys.push(event.key) }} />
+      </KeepAliveBoundary>
+    )
+    await withMountedRoot(view(true, true), async ({ host, rerender }) => {
+      await waitQ(host, '.helmx-md-prosemirror')
+      const pm = q(host, '.helmx-md-prosemirror')!
+      await actRender(() => { ref.current!.openFind({ replace: true }) })
+      await actType(q<HTMLInputElement>(host, 'input[aria-label="Find text"]'), 'word')
+      await actType(q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]'), 'phrase')
+      await rerender(view(false, true))
+      await rerender(view(true, true))
+      assert.ok(q(host, '.helmx-md-prosemirror') === pm)
+      assert.equal(qa(pm, '.helmx-md-find-match').length, 2)
+      assert.equal(q<HTMLInputElement>(host, 'input[aria-label="Replacement text"]')?.value, 'phrase')
+      await rerender(view(true, false))
+      assert.ok(!q(host, '.helmx-md-find-bar') && !q(pm, '.helmx-md-find-match'))
+      await actKey(pm, 'Escape')
+      assert.deepEqual(keys, ['Escape'])
+      assert.equal(ref.current!.openFind(), false)
+    })
+  })
+
+  test('source IME commits a template trigger once and Tab picks the active preset', () =>
+    withStatefulEditor('', { defaultMode: 'source', enableTemplateSlotInserter: true }, async ({ host, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      await actRender(() => { ta.dispatchEvent(new Event('compositionstart', { bubbles: true })) })
+      await actType(ta, '部署 {{', { setSelectionRange: true })
+      assert.ok(!q(host, '.helmx-md-quickpick'))
+      await actRender(() => { ta.dispatchEvent(new Event('compositionend', { bubbles: true })) })
+      assert.ok(q(host, '.helmx-md-quickpick'))
+      await actKey(ta, 'ArrowDown')
+      await actKey(ta, 'Tab')
+      assert.equal(getVal(), '部署 {{value=default}}')
+      assert.ok(!q(host, '.helmx-md-quickpick'))
+    }, '.helmx-md-source-textarea'))
+
+  test('disabling template insertion releases Enter even after it is enabled again', async () => {
+    const keys: string[] = []
+    function View({ enabled }: { enabled: boolean }) {
+      const [value, setValue] = React.useState('')
+      return <MarkdownEditor mode="source" value={value} onChange={setValue} enableTemplateSlotInserter={enabled}
+        onEditorKeyDown={event => { keys.push(event.key) }} />
+    }
+    await withMountedRoot(<View enabled />, async ({ host, rerender }) => {
+      const ta = q<HTMLTextAreaElement>(host, '.helmx-md-source-textarea')!
+      await actType(ta, 'Draft {{', { setSelectionRange: true })
+      assert.ok(q(host, '.helmx-md-quickpick'))
+      await rerender(<View enabled={false} />)
+      await rerender(<View enabled />)
+      assert.ok(!q(host, '.helmx-md-quickpick'))
+      await actKey(ta, 'Enter')
+      assert.deepEqual(keys, ['Enter'])
+    })
+  })
+
+  test('imperative mode changes dismiss the template menu and link draft tied to the old selection', () =>
+    withStatefulEditor('', { enableTemplateSlotInserter: true }, async ({ host, ref, ins }) => {
+      await ins('Draft {{')
+      await waitQ(host, '.helmx-md-quickpick')
+      await actRender(() => ref.current!.setMode('source'))
+      assert.ok(!q(host, '.helmx-md-quickpick'))
+      await actRender(() => ref.current!.setMode('wysiwyg'))
+      await waitQ(host, '.helmx-md-prosemirror')
+      await actClick(q(host, 'button[aria-label="Link"]'))
+      await waitQ(host, '.helmx-md-link-popover')
+      await actType(q<HTMLInputElement>(host, '.helmx-md-link-popover input'), './draft.md')
+      await actRender(() => ref.current!.setMode('source'))
+      await actRender(() => ref.current!.setMode('wysiwyg'))
+      await waitQ(host, '.helmx-md-prosemirror')
+      assert.ok(!q(host, '.helmx-md-link-popover'))
+    }))
+
+  test('opening find from the link form discards its draft and hands focus to the query', () =>
+    withStatefulEditor('Body', {}, async ({ host, getVal }) => {
+      await actClick(q(host, 'button[aria-label="Link"]'))
+      await waitQ(host, '.helmx-md-link-popover')
+      const url = q<HTMLInputElement>(host, '.helmx-md-link-popover input')!
+      await actType(url, './draft.md')
+      await actKey(url, 'f', { ctrlKey: true })
+      await waitNoQ(host, '.helmx-md-link-popover')
+      await settle()
+      const query = q<HTMLInputElement>(host, 'input[aria-label="Find text"]')
+      assert.ok(query && document.activeElement === query)
+      assert.equal(getVal(), 'Body')
+    }))
+
   test('Link Popover supports Display Text editing (preserving rich marks when unchanged) and delegates Open Link to onLinkClick', async () => {
     const opened: string[] = []
     await withStatefulEditor('', { variant: 'document', loader: preloadLoader(), onLinkClick: (href) => opened.push(href) }, async ({ host, getVal, focus }) => {
       await actClick(q(host, 'button[aria-label="Link"]')); await waitQ(host, '.helmx-md-link-popover')
       const pop = q(host, '.helmx-md-link-popover')!, ins = qa<HTMLInputElement>(pop, 'input')
       assert.equal(ins.length, 2)
-      await actType(ins[0], './docs.md'); await actType(ins[1], 'Project Docs'); await actClick(buttonByText(pop, /^Apply$/))
+      await actType(ins[0], './docs.md'); await actType(ins[1], 'Project Docs')
+      await actKey(ins[1], 'Enter', { isComposing: true })
+      assert.ok(pop.isConnected && getVal() === '')
+      await actClick(buttonByText(pop, /^Apply$/))
       await waitNoQ(host, '.helmx-md-link-popover'); assert.equal(getVal(), '[Project Docs](./docs.md)')
 
       await focus('start'); await actClick(q(host, 'button[aria-label="Link"]')); await waitQ(host, '.helmx-md-link-popover')
