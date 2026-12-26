@@ -321,7 +321,7 @@ export function ConversationTimeline({
           </div>
         ) : null}
         <TimelineToolCallsContext.Provider value={toolCallsStore}>
-          <TimelineDetailGroup previousLabel={t('conv.timeline.previousRecord')} nextLabel={t('conv.timeline.nextRecord')} onInspect={scroll.pauseFollowingForInspection}>
+          <TimelineDetailGroup key={conversation.id} previousLabel={t('conv.timeline.previousRecord')} nextLabel={t('conv.timeline.nextRecord')} onInspect={scroll.pauseFollowingForInspection}>
             <div ref={scroll.innerRef} className="timeline-inner">
               {hasForkBoundary ? (
                 <>

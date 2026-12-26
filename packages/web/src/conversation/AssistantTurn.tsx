@@ -1,8 +1,8 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
-  useModelDisplay,
+  useModelDisplay, type OpenTimelineDetail,
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -13,7 +13,8 @@ import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
+import { TraceRow } from './TimelineRows.js'
+import { TurnDetails } from './TurnDetails.js'
 import { TurnProcess } from './TurnProcess.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
@@ -88,10 +89,6 @@ function AssistantTurnContent({
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = presentation.processState === 'blocked'
   const { processBlocks: records, visibleBlocks } = presentation
-  // A running tool can move from the process into the reply while its dialog is open.
-  const [selected, setSelected] = useState<DetailSelection | null>(null)
-  const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
-  const selectedStep = selected && turn.segments.find(seg => seg.kind === 'tool' && seg.tool.key === selected.key)
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = presentation.copyText
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
@@ -164,7 +161,7 @@ function AssistantTurnContent({
     </>
   ) : null
 
-  const renderBlock = (block: TurnBlock, answerKey?: string): ReactNode => {
+  const renderBlock = (block: TurnBlock, openDetail?: OpenTimelineDetail, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
       return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
     }
@@ -178,10 +175,14 @@ function AssistantTurnContent({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        <TurnProcess presentation={presentation} elapsed={isBlocked ? undefined : processElapsed}
-          conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
-          renderBlock={renderBlock} onOpenDetail={openDetail} />
-        {visibleBlocks.map(block => renderBlock(block, block.key))}
+        <TurnDetails conversationId={conversation.id} steps={presentation.steps} blocks={turn.segments} renderNote={renderBlock}>
+          {openDetail => <>
+            <TurnProcess presentation={presentation} elapsed={isBlocked ? undefined : processElapsed}
+              conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
+              renderBlock={renderBlock} onOpenDetail={openDetail} />
+            {visibleBlocks.map(block => renderBlock(block, openDetail, block.key))}
+          </>}
+        </TurnDetails>
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
@@ -251,7 +252,6 @@ function AssistantTurnContent({
           <TurnLiveIndicator status={liveStatus} elapsedMs={isBlocked ? liveTiming?.waitingMs : records.length ? undefined : liveTiming?.currentRunMs} />
         )}
       </div>
-      {selected && <TraceDetails steps={selectedStep?.kind === 'tool' ? [selectedStep] : []} selected={selected} onSelect={setSelected} conversationId={conversation.id} />}
     </TurnTouchedFilesContext.Provider>
   )
 }

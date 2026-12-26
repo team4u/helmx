@@ -1,5 +1,5 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react'
-import { Button, IconButton, TimelineDetail, TimelineRow, TimelineRowAction } from '@helmx/ui'
+import { Button, IconButton, TimelineRow, TimelineRowAction, type OpenTimelineDetail } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -9,7 +9,7 @@ import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
 import { commandProgress, isCommand, keepSettledOutput, recentConversationActivity, stepActivity, type ActivityOutput, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
-import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
+import { TraceRow } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
 
 const PROCESS_TITLES = {
@@ -24,8 +24,8 @@ interface TurnProcessProps {
   elapsed?: string
   showShortcutHint?: boolean
   onInspect?: () => void
-  renderBlock: (block: TurnBlock) => ReactNode
-  onOpenDetail: (key: string, trigger: HTMLButtonElement) => void
+  renderBlock: (block: TurnBlock, open: OpenTimelineDetail) => ReactNode
+  onOpenDetail: OpenTimelineDetail
 }
 
 function renderDiffStatsBadge(added: number | undefined, removed: number | undefined, title: string): ReactNode {
@@ -56,12 +56,11 @@ function buildStepTimingTooltip(
 }
 
 export function TurnProcess({ presentation, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
-  const { processBlocks: records, steps, visibleBlocks, processState: state } = presentation
+  const { processBlocks: records, steps, processState: state } = presentation
   const { t } = useWebLocale()
   const bodyId = useId()
   const [open, setOpen] = useState(false)
   const [full, setFull] = useState(false)
-  const [selected, setSelected] = useState<DetailSelection | null>(null)
   const live = state === 'running' || state === 'blocked'
   const connected = useSseConnected()
   const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && step.tool.quietSince !== undefined && isCommand(step.tool)))
@@ -80,22 +79,12 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
     const output = rows.filter((row): row is ActivityOutput => row.kind === 'output' && row.quietMs === undefined)
     if (output.length !== seen.length || output.some((line, i) => line.key !== seen[i]?.key)) remember(output)
   }
-  // A remote approval can move the open step out of the log, even removing the last group.
-  const moved = selected && visibleBlocks.find(block => block.kind === 'tool' && block.key === selected.key)
-  const detailSteps = moved?.kind === 'tool' ? [moved] : steps
-
   // Without tool time anchors, the cumulative duration may double-count parallel work.
   const historyDuration = summary.toolWallDurationMs === undefined ? undefined
     : formatDurationMs((summary.modelDurationMs ?? 0) + summary.toolWallDurationMs)
   const count = activity?.count ?? 0
   const title = t(PROCESS_TITLES[state])
-  const note = selected && records.find(block => block.kind === 'text' && block.key === selected.key)
-  const inspect = (key: string, trigger: HTMLButtonElement) => {
-    if (open) scroll.inspect()
-    else onInspect?.()
-    if (records.some(block => block.kind === 'tool' && block.key === key && block.placement !== 'step')) onOpenDetail(key, trigger)
-    else setSelected({ key, trigger })
-  }
+  const inspect = (key: string, trigger: HTMLButtonElement) => onOpenDetail(key, trigger, open ? scroll.inspect : onInspect)
   const renderRow = (row: ActivityRow) => {
     if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect} activity={{ compact: !open, fileCount: row.fileCount }} />
     if (row.kind === 'thinking') {
@@ -113,7 +102,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
     return null
   }
   const item = (row: ActivityRow) => <ActivityItem key={row.key} row={row} interactive>{renderRow(row)}</ActivityItem>
-  const process = records.length > 0 && (
+  return records.length > 0 && (
     <div className="msg-ai-process trace-process-group">
       <TimelineRow data-process-toggle="shell" title={title} tooltip={timing}
         summary={state === 'running' ? activity?.phase : undefined}
@@ -136,7 +125,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
         onScroll={scroll.onScroll} onWheel={scroll.onWheel} onTouchStart={scroll.onTouchStart} onTouchMove={scroll.onTouchMove}>
         <div className="trace-group-steps" ref={scroll.contentRef}>
           {records.map(block => {
-            if (block.kind !== 'thinking' && (block.kind !== 'tool' || block.placement !== 'step')) return renderBlock(block)
+            if (block.kind !== 'thinking' && (block.kind !== 'tool' || block.placement !== 'step')) return renderBlock(block, inspect)
             return open && <Fragment key={block.key}>
               {item(stepActivity(block))}
               {block.kind === 'tool' && commandProgress(block.tool, 2, now).map(line => item(line))}
@@ -148,13 +137,5 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
         <Button size="xs" variant="ghost" icon="arrow-down" onClick={scroll.followLatest}>{t('conv.exec.latest')}</Button>
       </div>}
     </div>
-  )
-  return (
-    <>
-      {process}
-      {note?.kind === 'text' && selected ? <TimelineDetail trigger={selected.trigger} title={t('conv.exec.note')} onClose={() => setSelected(null)}>
-        {renderBlock(note)}
-      </TimelineDetail> : selected && <TraceDetails steps={detailSteps} selected={selected} onSelect={setSelected} conversationId={conversationId} />}
-    </>
   )
 }

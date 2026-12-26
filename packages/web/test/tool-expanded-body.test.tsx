@@ -509,6 +509,86 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   })
 })
 
+test('同一时间线仅保留当前详情，跨回合重名步骤互不串用，失效后不复活', async () => {
+  const conversation = makeConversation({ id: 1, status: 'working' })
+  const turn = (id: number): Parameters<typeof AssistantTurnView>[0]['turn'] => ({
+    kind: 'assistant', key: `turn:${id}`, entryIds: [id], live: true,
+    segments: [{ kind: 'thinking', key: 'think:0', thinking: { key: 'think:0', text: `Reasoning ${id}`, active: true } }],
+  })
+  const timeline = (both = true) => <ConversationTimeline conversation={conversation} detailEntries={[]} onRequestEdit={() => {}}
+    timelineItems={[turn(1), ...(both ? [turn(2)] : []), { kind: 'divider', divider: 'compaction', key: 'divider:3', entryId: 3, summary: 'Summary body' }]} />
+  await withStoreRoot(store, timeline(), async ({ host, rerender }) => {
+    const [first, second, summary] = host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    await actClick(first!)
+    expectText(findDetail()!, /Reasoning 1/)
+    await actClick(summary!)
+    assert.equal(document.querySelectorAll('.helmx-timeline-detail').length, 1)
+    expectText(findDetail()!, /Summary body/)
+    await actClick(second!)
+    assert.equal(document.querySelectorAll('.helmx-timeline-detail').length, 1)
+    expectText(findDetail()!, /Reasoning 2/)
+    await rerender(timeline(false))
+    assert.ok(!findDetail())
+    await rerender(timeline())
+    assert.ok(!findDetail())
+  })
+})
+
+test('合并预览仍按全部步骤翻页，前插步骤和预览移出后选中同一个调用', async () => {
+  const read = (path: string): FoldableStep => ({ kind: 'tool', tool: trace({ key: path, toolName: 'read', input: { path }, resultText: `Contents of ${path}` }) })
+  const steps = [read('a.ts'), read('b.ts')]
+  await withMountedRoot(processUi(steps, true), async ({ host, rerender }) => {
+    const preview = host.querySelectorAll('.conv-activity-feed button')
+    assert.equal(preview.length, 1)
+    await actClick(preview[0]!)
+    const dialog = findDetail()!
+    expectText(dialog, /1\/2/, /Contents of a.ts/)
+    await actKey(dialog, 'ArrowRight')
+    expectText(dialog, /2\/2/, /Contents of b.ts/)
+    const more = Array.from({ length: 4 }, (_, i): FoldableStep => ({ kind: 'tool', tool: trace({ key: `later:${i}`, input: { command: `echo ${i}` } }) }))
+    await rerender(processUi([read('before.ts'), ...steps, ...more], true))
+    assert.ok(!preview[0]!.isConnected && findDetail() === dialog)
+    expectText(dialog, /3\/7/, /Contents of b.ts/)
+    await rerender(processUi(more, true))
+    assert.ok(!findDetail())
+  })
+})
+
+test('注记独立打开，回答插件停用后同一调用切回宿主正文和步骤顺序', async () => {
+  const pluginId = 'demo:answer'
+  const conversation = makeConversation({ id: 7, status: 'working' })
+  const model = makeTestStore({ conversations: [conversation], plugins: [makePlugin({ id: pluginId, clientHashes: { 'index.tsx': 'answer' } })],
+    uiContributions: [{ pluginId, surface: 'tool.view', spec: {
+      id: 'card', toolNames: ['card'], placement: 'answer', replaceRow: true,
+      client: { module: 'index.tsx', export: 'Card' }, detailClient: { module: 'index.tsx', export: 'Detail' },
+    } }],
+  })
+  seedPluginClientModule(pluginId, 'index.tsx', {
+    Card: ({ detail }: ToolViewProps) => <TimelineRow title="Answer" detail={detail} />,
+    Detail: () => <div>Plugin detail</div>,
+  }, 'answer')
+  const entries = [humanEntry(1, 'Start'), assistantEntry(2, [{ type: 'text', text: 'Checking\nFull note' }, toolCall('a', 'read', { path: 'a' })]),
+    toolRes(3, 'a', 'read', { text: 'First result' }), assistantEntry(4, [toolCall('b', 'card', {})]), toolRes(5, 'b', 'card', { text: 'Stored result' })]
+  try {
+    await withStoreRoot(model, <ConversationTimeline conversation={conversation} detailEntries={entries} onRequestEdit={() => {}} />, async ({ host }) => {
+      await actClick(host.querySelector('[data-activity="note"] button'))
+      expectText(findDetail()!, /Full note/)
+      assert.ok(!findDetail()!.querySelector('.helmx-timeline-detail-navigation'))
+      await closeDetail()
+      await actClick(buttonByText(host, 'Answer'))
+      const dialog = findDetail()!
+      await waitForCondition(() => !!dialog.textContent?.includes('Plugin detail'))
+      assert.ok(!dialog.querySelector('.helmx-timeline-detail-navigation'))
+      await act(async () => model.updateLive(state => ({ ...state, plugins: [], uiContributions: [] })))
+      assert.ok(dialog === findDetail())
+      assert.doesNotMatch(dialog.textContent ?? '', /Plugin detail/)
+      expectText(dialog, /2\/2/, /Stored result/)
+      await actKey(dialog, 'ArrowLeft')
+      expectText(dialog, /First result/)
+    })
+  } finally { model.dispose(); resetPluginClientCache() }
+})
+
 test('并行调用逆序完成时，动态行、展开记录和详情保持调用顺序', async () => {
   const frame = (first: ToolTrace['status'], second: ToolTrace['status']) => processUi([
     { kind: 'tool', tool: trace({ key: 'build', input: { command: 'pnpm build' }, status: first }) },

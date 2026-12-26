@@ -3,6 +3,7 @@ import type { FoldableStep, TimelineItem } from '../../src/conversation/timeline
 import { AssistantTurnView, type AssistantTurnViewProps } from '../../src/conversation/AssistantTurn.js'
 import { presentAssistantTurn } from '../../src/conversation/tool-execution-model.js'
 import { useTimelineView } from '../../src/conversation/use-timeline-view.js'
+import { TurnDetails } from '../../src/conversation/TurnDetails.js'
 import { TurnProcess } from '../../src/conversation/TurnProcess.js'
 import { ConversationTimeline, type ConversationTimelineProps } from '../../src/conversation/ConversationTimeline.js'
 import { useTimelineItems } from '../../src/conversation/conversation-pane/pane-hooks.js'
@@ -37,5 +38,7 @@ export function AssistantFixture(props: Omit<AssistantTurnViewProps, 'presentati
 export function ProcessFixture({ steps, active, conversationId }: { steps: FoldableStep[]; active: boolean; conversationId: number }) {
   const records = steps.map(step => ({ ...step, key: step.kind === 'tool' ? step.tool.key : step.thinking.key }))
   const presentation = presentAssistantTurn({ kind: 'assistant', key: 'process', entryIds: [], live: active, segments: records })
-  return <TurnProcess presentation={presentation} conversationId={conversationId} renderBlock={() => null} onOpenDetail={() => {}} />
+  return <TurnDetails steps={presentation.steps} conversationId={conversationId}>
+    {open => <TurnProcess presentation={presentation} conversationId={conversationId} renderBlock={() => null} onOpenDetail={open} />}
+  </TurnDetails>
 }

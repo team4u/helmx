@@ -71,7 +71,7 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
   return (
     <div className="context-divider">
       {summary ? (
-        <TimelineDetailRow title={title} icon={icon} detailTitle={detailTitle}>
+        <TimelineDetailRow detailId={item.key} title={title} icon={icon} detailTitle={detailTitle}>
           <ToolDetailSection actions={<CopyButton text={summary} />}>
             <div className="trace-expanded-body context-divider-expanded">
               <MarkdownView text={summary} conversationId={conversationId} />
@@ -168,7 +168,7 @@ export function TurnFailureHistoryRow({ failure }: { failure: TurnFailureSegment
   const message = failure.attempts.at(-1)?.message ?? t('conv.turnFailed.fallback')
   const title = t('conv.turnFailed.details')
   return (
-    <TimelineDetailRow title={message.replace(/\s+/g, ' ')} icon="x" error errorLabel={t('conv.turnFailed.label')}
+    <TimelineDetailRow detailId={failure.key} title={message.replace(/\s+/g, ' ')} icon="x" error errorLabel={t('conv.turnFailed.label')}
       trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}
       detailTitle={title}>
       <TurnFailureDetails failure={failure} />
@@ -254,7 +254,7 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
         <Stack direction="vertical" gap="sm">
           <div className="selectable break-word" role="alert">{diagnosis.rawError ?? t('conv.turnFailed.fallback')}</div>
           {failure && failure.attempts.length > 0 ? (
-            <TimelineDetailRow title={t('conv.turnFailed.details')}
+            <TimelineDetailRow detailId={failure.key} title={t('conv.turnFailed.details')}
               trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}>
               <TurnFailureDetails failure={failure} />
             </TimelineDetailRow>

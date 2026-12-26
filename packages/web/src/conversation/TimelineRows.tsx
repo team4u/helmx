@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, HelmxIcon, LoadingState, ModelBadge,
-  TimelineDetail, TimelineDetailRow, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
+  Badge, Button, LoadingState, ModelBadge,
+  TimelineDetailRow, TimelineRow, TimelineRowAction, type BadgeTone, type OpenTimelineDetail,
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -9,11 +9,10 @@ import { conversationsApi } from '../lib/api.js'
 import { activityModel, activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { MarkdownView } from './MarkdownView.js'
+import { TurnDetails } from './TurnDetails.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
-  type FoldableStep,
   type ToolTrace,
 } from './timeline-model.js'
 import {
@@ -36,67 +35,12 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
   superseded: { key: 'conv.ask.outcomeSuperseded', tone: 'neutral' },
 }
 
-export interface DetailSelection {
-  key: string
-  trigger: HTMLButtonElement
-}
-
-type OpenStepDetail = (key: string, trigger: HTMLButtonElement) => void
-
-function foldableStepKey(step: FoldableStep): string {
-  return step.kind === 'thinking' ? step.thinking.key : step.tool.key
-}
-
-export function TraceDetails({ steps, selected, onSelect, conversationId }: {
-  steps: ReadonlyArray<FoldableStep>
-  selected: DetailSelection | null
-  onSelect: (selection: DetailSelection | null) => void
-  conversationId: number
-}) {
-  const { t, locale } = useWebLocale()
-  const index = selected === null ? -1 : steps.findIndex((step) => foldableStepKey(step) === selected.key)
-  const step = steps[index]
-  useEffect(() => {
-    if (step === undefined && selected !== null) onSelect(null)
-  }, [step, selected, onSelect])
-  if (step === undefined || selected === null) return null
-
-  const line = step.kind === 'tool' ? toolLinePresentation(step.tool, locale) : undefined
-  const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
-  const failed = line?.error === true
-  const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : line!.title
-  const close = () => onSelect(null)
-  const iconName = failed ? 'x' : running ? 'loader' : line?.icon
-  const elapsed = step.kind === 'tool' ? renderToolElapsed(step.tool) : undefined
-
-  return (
-    <TimelineDetail
-      trigger={selected.trigger}
-      onClose={close}
-      title={title}
-      icon={iconName ? <HelmxIcon name={iconName} size={14} className={failed ? 'trace-detail-icon-err' : running ? 'spin-slow' : undefined} aria-hidden="true" /> : undefined}
-      meta={failed || elapsed !== undefined ? <span className="trace-detail-meta tabular-nums">{failed ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}{elapsed}</span> : undefined}
-      navigation={steps.length > 1 ? {
-        index, count: steps.length,
-        previousLabel: t('conv.exec.prevStep'), nextLabel: t('conv.exec.nextStep'),
-        onChange: (nextIndex) => onSelect({ ...selected, key: foldableStepKey(steps[nextIndex]!) }),
-      } : undefined}
-    >
-      {step.kind === 'thinking' ? (
-        <ThinkingBody key={selected.key} text={step.thinking.text} conversationId={conversationId} active={running} />
-      ) : (
-        <div key={selected.key} className="trace-expanded-body"><ToolExpandedBody tool={step.tool} conversationId={conversationId} onClose={close} /></div>
-      )}
-    </TimelineDetail>
-  )
-}
-
 interface TraceRowProps {
   placement?: ToolPlacement
   tool: ToolTrace
   conversationId: number
   activity?: { compact: boolean; fileCount?: number }
-  onOpenDetail?: OpenStepDetail
+  onOpenDetail?: OpenTimelineDetail
 }
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
@@ -143,8 +87,15 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
   return <ToolRow {...props} tool={{ ...tool, input: loaded.input }} />
 }
 
-function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps) {
-  const [selected, setSelected] = useState<DetailSelection | null>(null)
+function ToolRow(props: TraceRowProps) {
+  const { tool, conversationId, onOpenDetail } = props
+  if (onOpenDetail) return <ToolRowContent {...props} onOpenDetail={onOpenDetail} />
+  return <TurnDetails key={conversationId} conversationId={conversationId} steps={[{ kind: 'tool', tool }]}>
+    {open => <ToolRowContent {...props} onOpenDetail={open} />}
+  </TurnDetails>
+}
+
+function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps & { onOpenDetail: OpenTimelineDetail }) {
   const { t, locale } = useWebLocale()
   const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
     : activity ? activityTarget(tool, true) : undefined
@@ -161,12 +112,8 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
   const detail = {
     label: t('conv.tool.showIoAria', { name: line.title }),
-    onOpen: (trigger: HTMLButtonElement) => {
-      if (onOpenDetail !== undefined) onOpenDetail(tool.key, trigger)
-      else setSelected({ key: tool.key, trigger })
-    },
+    onOpen: (trigger: HTMLButtonElement) => onOpenDetail(tool.key, trigger),
   }
-  const standaloneDetail = selected !== null ? <TraceDetails steps={[{ kind: 'tool', tool }]} selected={selected} onSelect={setSelected} conversationId={conversationId} /> : null
 
   const model = activityModel(tool)
   if (placement === 'decision') {
@@ -232,30 +179,6 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
           {view !== null ? <div className="trace-toolview">{view}</div> : null}
         </>
       )}
-      {standaloneDetail}
-    </div>
-  )
-}
-
-function ThinkingBody({ text, active, conversationId }: { text: string; active: boolean; conversationId?: number }) {
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const stickToBottom = useRef(true)
-  useIsomorphicLayoutEffect(() => {
-    if (!active) return
-    const scroll = bodyRef.current?.closest<HTMLElement>('.helmx-modal-body, .helmx-mobile-sheet-body')
-    if (!scroll) return
-    const onScroll = () => { stickToBottom.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 24 }
-    scroll.addEventListener('scroll', onScroll, { passive: true })
-    return () => scroll.removeEventListener('scroll', onScroll)
-  }, [active])
-  useIsomorphicLayoutEffect(() => {
-    const scroll = bodyRef.current?.closest<HTMLElement>('.helmx-modal-body, .helmx-mobile-sheet-body')
-    if (active && stickToBottom.current && scroll) scroll.scrollTop = scroll.scrollHeight
-  }, [text, active])
-
-  return (
-    <div ref={bodyRef} className="trace-expanded-body selectable thinking-expanded-body">
-      <MarkdownView text={text} conversationId={conversationId} streaming={active} />
     </div>
   )
 }
