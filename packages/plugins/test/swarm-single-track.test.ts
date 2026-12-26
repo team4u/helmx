@@ -354,7 +354,7 @@ test('Swarm tool details replay business facts and close before navigating to re
   })
   for (const fact of ['#2', '#4', original, 'Review excerpt…', 'Showing 2 of 3', 'Message excerpt']) assert.ok(read.includes(fact), fact)
   await React.act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open message #4 on the board"]')!.click())
-  assert.deepEqual(navigation, ['close', 42, 'close', ['groups', { groupId: 'grp_old', postSeq: 4 }]])
+  assert.deepEqual(navigation, ['close', 42, 'close', ['groups', { groupId: 'grp_old', postSeq: '4' }]])
 
   for (const [toolName, input, meta, expected] of [
     ['swarm_create_group', { objective: 'Shared goal' }, { groupId: 'grp_old', groupTitle: 'Old board' }, 'Shared goal'],
