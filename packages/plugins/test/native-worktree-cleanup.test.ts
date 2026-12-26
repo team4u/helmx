@@ -3,17 +3,16 @@
  */
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, validateOrThrow } from '@helmx/protocol'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { removeDirSync } from '@helmx/test-kit/node'
 import { type ManagedWorktreeRecord } from '../src/worktree/worktree.js'
 import { AGENT_BINDINGS_KV_NAMESPACE, LEASES_KV_NAMESPACE, WORKTREES_KV_NAMESPACE } from '../src/worktree/worktree-store.js'
 import { cleanupPresentationMetaSchema } from '../src/worktree/actions.js'
-import { MemoryKvStore, createGitTemplate, type GitTemplate } from './helpers/plugin-test-env.js'
+import { MemoryKvStore } from './helpers/plugin-test-env.js'
 import {
   assertHelmxReject,
   bareAllocator,
@@ -21,22 +20,13 @@ import {
   executeCleanupTool,
   gitCanonicalPath,
   leasesOf,
-  openSpawnHarness,
+  nativeWorktreeSuite,
   PROCESS_SCAN_ON,
   rawRecords,
   spawnOneWorktreeRecord,
 } from './helpers/native-worktree-harness.js'
 
-let rootDir: string
-let gitTemplate: GitTemplate
-
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-cleanup-'))
-  gitTemplate = createGitTemplate('helmx-native-wt-cleanup-tpl-')
-})
-afterAll(() => { gitTemplate.cleanup(); removeDirSync(rootDir) })
-
-const makeGitRepo = (dir: string) => gitTemplate.cloneTo(dir)
+const { dirFor, makeGitRepo, withHarness } = nativeWorktreeSuite('cleanup')
 const branchExists = (repo: string, branch: string) => execFileSync('git', ['branch', '--list', branch], { cwd: repo, encoding: 'utf8' }).trim() !== ''
 const commitFile = (cwd: string, file: string, content: string, msg: string) => {
   writeFileSync(join(cwd, file), content)
@@ -44,15 +34,8 @@ const commitFile = (cwd: string, file: string, content: string, msg: string) => 
   execFileSync('git', ['commit', '-qm', msg], { cwd })
 }
 
-async function withHarness(name: string, fn: (ctx: { dir: string; repo: string; th: Awaited<ReturnType<typeof openSpawnHarness>> }) => Promise<void>) {
-  const dir = join(rootDir, name)
-  const repo = makeGitRepo(join(dir, 'repo'))
-  const th = await openSpawnHarness(repo, join(dir, 'data'))
-  try { await fn({ dir, repo, th }) } finally { await th.close() }
-}
-
 async function withBare(name: string, fn: (ctx: { dir: string; repo: string; docs: MemoryKvStore; allocator: ReturnType<typeof bareAllocator> }) => Promise<void>) {
-  const dir = join(rootDir, name)
+  const dir = dirFor(name)
   const repo = makeGitRepo(join(dir, 'repo'))
   const docs = new MemoryKvStore()
   const allocator = bareAllocator(docs)
@@ -100,7 +83,7 @@ describe('cleanup_worktree 安全、防挪用、恢复、mergedInto 与 pruneCon
     })
 
     // 未登记路径 & 选择器校验
-    const humanDir = join(rootDir, 't6d', 'human')
+    const humanDir = join(dirFor('t6d'), 'human')
     mkdirSync(humanDir, { recursive: true })
     const alloc = bareAllocator(new MemoryKvStore())
     await assertHelmxReject(() => alloc.cleanup({ path: humanDir }), 'not_found')

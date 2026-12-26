@@ -14,7 +14,6 @@ import {
 } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
-  dispatchCoreDeps,
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
   executeWorkflowGraphDispatch,
@@ -168,8 +167,7 @@ function assertConversationIdConsistent(inputConvId: number | undefined, context
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
-  const dispatchDeps = dispatchCoreDeps(deps)
-  const { workflows, assertCanSpawn, syncRunsDoc } = dispatchDeps
+  const { workflows, assertCanSpawn } = deps
 
   function action<I, O>(
     id: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
@@ -273,7 +271,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
     async handler(input) {
       await workflows.abort(input.runId)
-      syncRunsDoc?.()
       return runViewById(workflows, input.runId)
     },
   })
@@ -302,7 +299,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       }
       if (request.conversationId !== undefined) assertCanSpawn(request.conversationId)
       const started = await workflows.run(request, { turnReferences: context.turnReferences, signal: context.signal })
-      syncRunsDoc?.()
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)
@@ -383,7 +379,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return compactObj({ runId: r.runId, nodeId: r.nodeId, conversationId: r.conversationId, model: r.model, appliedMode: r.appliedMode, effort: r.effort, attempt: r.attempt })
     },
     async handler(input, context) {
-      const result = await switchWorkflowModel(
+      return switchWorkflowModel(
         {
           ...runPorts,
           syncNodeModel: (id, nodeId, spec) => workflows.syncNodeModel(id, nodeId, spec),
@@ -393,8 +389,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         input,
         compactObj({ conversationId: context.conversationId, signal: context.signal }),
       )
-      syncRunsDoc?.()
-      return result
     },
   })
 
@@ -433,7 +427,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error), kind: 'failed' })
         }
       }
-      syncRunsDoc?.()
       return { resumed, skipped }
     },
   })
@@ -445,7 +438,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const { conversationId: inputConvId, ...rest } = input
       return executeSubagentDispatch(
         ctx,
-        dispatchDeps,
+        deps,
         rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal }),
       )
@@ -458,7 +451,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
       return executeWorkflowGraphDispatch(
-        dispatchDeps,
+        deps,
         rest,
         compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal, turnReferences: context.turnReferences }),
       )

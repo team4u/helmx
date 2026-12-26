@@ -6,15 +6,14 @@ import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { HelmxError, type HostSkillReadOptions } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
-  createMemoryKvStore,
   readNodeScriptFile,
   WorkflowLibrary,
-  WorkflowService,
+  type WorkflowService,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 import { assertRejectsCode, cleanupDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const GOOD_SCRIPT = 'export const meta = { name: "release", description: "发布流程" }\nreturn 1'
 const baseHost: WorkflowServiceHost = makeWorkflowServiceHost({
@@ -27,8 +26,7 @@ afterAll(async () => { await cleanupDir(root) })
 
 function openSvc(t: TestContext, sub: string, host: WorkflowServiceHost = baseHost) {
   const dataDir = join(root, sub)
-  const service = new WorkflowService({ dataDir, host, kv: createMemoryKvStore() })
-  t.onTestFinished(() => service.close())
+  const service = openTestService(t, { dataDir, host })
   return { dataDir, service }
 }
 
@@ -302,13 +300,11 @@ describe('WorkflowService.get / delete / list', () => {
     assert.deepEqual([saved.workflow.name, saved.workflow.canRunWithoutArgs], ['min-props', false])
 
     // 投影与实际无参启动一致
-    const okRun = await service.run({ name: 'no-schema' })
-    await service.wait(okRun.id)
+    const okRun = await runAndWait(service, { name: 'no-schema' })
     assert.equal(service.getRun(okRun.id).status, 'completed')
     for (const name of ['dep-required', 'min-props']) await assertRejectsCode(() => service.run({ name }), 'validation_error', 400, /do not match meta\.inputSchema/)
     // metadataError 条目仍可发起运行（读取时不拦截），但脚本校验失败不会完成，与 canRunWithoutArgs=false 一致
-    const brokenRun = await service.run({ name: 'broken' })
-    await service.wait(brokenRun.id)
+    const brokenRun = await runAndWait(service, { name: 'broken' })
     assert.equal(service.getRun(brokenRun.id).status, 'failed')
   })
 

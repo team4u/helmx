@@ -23,7 +23,8 @@ export interface IsolationSpawnContext {
 
 type SpawnNext = (finalRequest: AgentSpawnRequest) => Promise<unknown>
 
-export type ResumeWorktreeTarget =
+type Continuation =
+  | { kind: 'reattach'; childId: number }
   | { kind: 'conversation'; childId: number }
   | { kind: 'execution'; executionId: string }
 
@@ -41,29 +42,26 @@ async function runNextWithWorktreeLease(params: {
   ctx: IsolationSpawnContext
   request: AgentSpawnRequest
   record: ManagedWorktreeRecord
-  fallbackNodeId: string
   leaseToken: string
-  overrideCwd: boolean
-  bindConversation?: boolean
-  clearStale?: boolean
+  mode: 'spawn' | 'resume' | 'reattach'
   next: SpawnNext
 }): Promise<unknown> {
-  const { ctx, request, record, fallbackNodeId, leaseToken, overrideCwd, bindConversation, clearStale, next } = params
+  const { ctx, request, record, leaseToken, mode, next } = params
   const descriptor = toExecutionDescriptor(record)
   let execution: AgentExecutionInfo | undefined
   try {
     const result = await next({
       ...request,
-      ...(overrideCwd ? { cwd: record.path } : {}),
+      ...(mode !== 'reattach' ? { cwd: record.path } : {}),
       isolation: undefined,
       onResolved: (raw: unknown) => {
         const info = sanitizeExecutionInfo(raw, { agentId: request.agentId ?? 'subagent' })
         const enriched: AgentExecutionInfo = {
           ...info,
-          nodeId: info.nodeId ?? fallbackNodeId,
+          nodeId: info.nodeId ?? record.nodeId,
           meta: worktreeExecutionMeta({ worktree: descriptor }, info.meta),
         }
-        if (bindConversation && info.conversationId !== undefined) {
+        if (mode === 'spawn' && info.conversationId !== undefined) {
           ctx.allocator.bindConversation(record.path, record.nodeId, info.conversationId)
           ctx.store.recordAgentBinding(request.agentId, info.conversationId, request.parentConversationId)
         }
@@ -79,7 +77,7 @@ async function runNextWithWorktreeLease(params: {
       },
     })
     await ctx.store.settleLease(leaseToken, true, false)
-    if (clearStale) {
+    if (mode !== 'spawn') {
       await ctx.store.clearStaleLeases(record.id).catch((err: unknown) => {
         process.stderr.write(`builtin:worktree: worktree ${record.id} 残留租约清理失败: ${errorMessageOf(err)}\n`)
       })
@@ -127,45 +125,24 @@ export async function spawnWithWorktree(
     await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
     throw error
   }
-  return runNextWithWorktreeLease({
-    ctx, request, record, fallbackNodeId: target.nodeId, leaseToken, overrideCwd: true, bindConversation: true, next,
-  })
+  return runNextWithWorktreeLease({ ctx, request, record, leaseToken, mode: 'spawn', next })
 }
 
-export async function resumeWithWorktree(
+export async function continueWithWorktree(
   ctx: IsolationSpawnContext,
   request: AgentSpawnRequest,
-  target: ResumeWorktreeTarget,
+  target: Continuation,
   record: ManagedWorktreeRecord,
   next: SpawnNext,
 ): Promise<unknown> {
-  if (request.nodeId !== undefined) {
+  const reattach = target.kind === 'reattach'
+  if (!reattach && request.nodeId !== undefined) {
     throw new HelmxError('validation_error', 'nodeId and resume are mutually exclusive: cannot switch compute node when resuming an existing subagent', 400, {
       nodeId: request.nodeId, resume: request.resume,
     })
   }
-  return continueWithWorktree(ctx, request, record, next, target)
-}
-
-export function reattachWithWorktree(
-  ctx: IsolationSpawnContext,
-  request: AgentSpawnRequest,
-  record: ManagedWorktreeRecord,
-  next: SpawnNext,
-): Promise<unknown> {
-  return continueWithWorktree(ctx, request, record, next, { kind: 'reattach', childId: request.reattach?.conversationId })
-}
-
-async function continueWithWorktree(
-  ctx: IsolationSpawnContext,
-  request: AgentSpawnRequest,
-  record: ManagedWorktreeRecord,
-  next: SpawnNext,
-  target: ResumeWorktreeTarget | { kind: 'reattach'; childId?: number },
-): Promise<unknown> {
   const { store } = ctx
   const subjectLabel = target.kind === 'execution' ? `外部执行 ${target.executionId}` : '子会话'
-  const reattach = target.kind === 'reattach'
   const { fresh, leaseToken } = await store.withWorktreeLock(record.id, async () => {
     const fresh = store.requireById(record.id)
     if (fresh.status === 'removed') {
@@ -180,21 +157,16 @@ async function continueWithWorktree(
       })
     }
     const coords = { worktreeId: fresh.id, nodeId: fresh.nodeId, path: fresh.path }
-    const conversationId = reattach ? target.childId : undefined
-    const match = conversationId !== undefined ? { conversationId } : {}
-    const previous = conversationId !== undefined ? store.findConversationLease(fresh.id, conversationId) : undefined
-    const leaseToken = reattach
-      ? await store.acquireReattachLease(coords, match, { nodeId: fresh.nodeId, ...match, effectiveCwd: fresh.path })
-      : await store.openPendingLease(coords)
+    const { token, previous } = reattach
+      ? await store.acquireReattachLease(coords, { nodeId: fresh.nodeId, conversationId: target.childId, effectiveCwd: fresh.path })
+      : { token: await store.openPendingLease(coords), previous: undefined }
     try {
       await ctx.allocator.verifyForResume(fresh, reattach ? undefined : request.cwd, request.signal)
-      return { fresh, leaseToken }
+      return { fresh, leaseToken: token }
     } catch (error) {
-      await (previous ? store.restoreLease(previous.token, previous.lease) : store.settleLease(leaseToken, false, true)).catch(() => {})
+      await (previous ? store.restoreLease(token, previous) : store.settleLease(token, false, true)).catch(() => {})
       throw error
     }
   })
-  return runNextWithWorktreeLease({
-    ctx, request, record: fresh, fallbackNodeId: fresh.nodeId, leaseToken, overrideCwd: !reattach, clearStale: true, next,
-  })
+  return runNextWithWorktreeLease({ ctx, request, record: fresh, leaseToken, mode: reattach ? 'reattach' : 'resume', next })
 }

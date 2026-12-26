@@ -2,6 +2,7 @@ import {
   runWorkflow,
   type JournalWriteInput,
   type ResumeAgentOptions,
+  type RunWorkflowOptions,
   type WorkflowHost,
   type WorkflowJournalEntry,
   type WorkflowSpawnRequest,
@@ -15,6 +16,18 @@ export function makeLedger() {
     entries,
     append: (entry: JournalWriteInput) => { entries.push({ ...entry, v: 1, seq: entries.length }) },
   }
+}
+
+/** Recording never mutates the replay prefix. Read-only replay tests omit append altogether. */
+export async function recordWorkflow(
+  script: string,
+  host: WorkflowHost,
+  options: Pick<RunWorkflowOptions, 'signal' | 'redact'> & Pick<NonNullable<RunWorkflowOptions['journal']>, 'entries' | 'retryFailedCalls'> = {},
+) {
+  const { entries, retryFailedCalls, ...runtime } = options
+  const ledger = makeLedger()
+  const result = await runWorkflow({ script, host, ...runtime, journal: { entries, retryFailedCalls, append: ledger.append } })
+  return { ...result, entries: ledger.entries }
 }
 
 export function makeFakeHost(options: {
@@ -45,7 +58,6 @@ export function makeFakeHost(options: {
 
 /** One pass gets fresh host observations and a separate output ledger, even on replay. */
 export async function runAudited(script: string, entries?: WorkflowJournalEntry[]) {
-  const ledger = makeLedger()
   const resumes: ResumeAgentOptions[] = []
   const gates: string[] = []
   const host = makeFakeHost({
@@ -60,6 +72,6 @@ export async function runAudited(script: string, entries?: WorkflowJournalEntry[
     opts.onResolved?.({ conversationId: 1 })
     return { ok: true, text: `resumed:${prompt}` }
   }
-  const result = await runWorkflow({ script, host, journal: { entries, append: ledger.append } })
-  return { ...result, entries: ledger.entries, spawns: host.spawns, resumes, gates, actions: host.actions }
+  const result = await recordWorkflow(script, host, { entries })
+  return { ...result, spawns: host.spawns, resumes, gates, actions: host.actions }
 }

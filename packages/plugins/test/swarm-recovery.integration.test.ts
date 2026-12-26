@@ -4,7 +4,7 @@
  * 2) 启动单真源收敛：WAL 尾行截断回滚、孤儿/错配标签收敛、孤儿 Swarm Worktree 清理（不越权）；
  * 3) runtime.started 对账：inflightWakeup 未提交死锁恢复、漏收 turn_settled 哑巴续催与异常自动 blocker。
  */
-import { afterAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,11 +17,11 @@ import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
-import { createGitTemplate, deferred, makeFauxProvider, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { deferred, makeFauxProvider, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import {
   PI_AI_FAUX_URL, WORKFLOW_ID, WORKTREE_ID, buildSwarmSeederOpenSnippet, captureRequestMeta, createSwarmSquad,
-  fauxBash, fauxBoardPost, openSwarmEnv, openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses,
-  getInputEntries, groupPaths, readGroupMeta, spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
+  fauxBash, fauxBoardPost, openSwarmEnv, swarmGitTemplate, openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses,
+  getBoardReportEntries, mutateGroupMeta, getInputEntries, groupPaths, readGroupMeta, spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, createSwarmPlugin,
@@ -29,11 +29,9 @@ import {
 } from '../src/swarm.js'
 
 const writeGroupDiskState = (dataDir: string, groupId: string, posts: BoardPost[], mutateMeta: (meta: CollabGroupRecord) => void) => {
-  const { metaPath, boardPath } = groupPaths(dataDir, groupId)
+  const { boardPath } = groupPaths(dataDir, groupId)
   writeFileSync(boardPath, `${posts.map((p) => JSON.stringify(p)).join('\n')}\n`, 'utf8')
-  const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
-  mutateMeta(meta)
-  writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+  mutateGroupMeta(dataDir, groupId, mutateMeta)
 }
 
 const makeBoardPost = (
@@ -67,8 +65,7 @@ const assertOrphanWorktreeReclaimed = async (kernel: KernelRuntime, worktreeId: 
 }
 
 describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true }, () => {
-  const gitTemplate = createGitTemplate()
-  afterAll(() => gitTemplate.cleanup())
+  const gitTemplate = swarmGitTemplate()
 
   test('swarm-int8: SIGKILL before toolResult commit replays swarm_dispatch_worker and swarm_board_post idempotently with replay=safe', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-replay-both-')
@@ -164,7 +161,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     assert.equal((await getInputEntries(app.kernel, coderA.conversationId!)).length, 1)
 
     assert.equal((await readBoardPosts(app.kernel, infoB.groupId)).filter((p) => p.kind === 'done' && p.from === 'coder-b').length, 1)
-    assert.equal((await getInputEntries(app.kernel, infoB.coordId)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report')).length, 1)
+    assert.equal((await getBoardReportEntries(app.kernel, infoB.coordId)).length, 1)
   })
 
   test('swarm-int9+10: boot reconciliation rolls back WAL, converges tags/orphan worktree holds, wakes uncommitted inflightWakeup, nudges silent-exit, and posts blocker for errored member', async (t) => {
@@ -271,7 +268,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     assert.equal((await getInputEntries(kernel, workerBId)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_silent_exit_nudge')).length, 1)
     assert.equal((await kernel.conversations.getConversationDetail(workerCId, { limit: 50 })).entries.some((e) => JSON.stringify(e.data ?? '').includes('swarm_silent_exit_nudge')), false)
 
-    const coordReportText = JSON.stringify((await getInputEntries(kernel, coord10Id)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report')))
+    const coordReportText = JSON.stringify(await getBoardReportEntries(kernel, coord10Id))
     for (const mention of [/@workerA/, /@workerB/, /@workerC/]) assert.match(coordReportText, mention)
   })
 
@@ -446,7 +443,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       assert.deepEqual([soloExhaustMeta.coordinatorNotifiedSeq, soloExhaustMeta.reportRecovery?.exhausted, kernel.conversations.getConversation(soloExhaustCoordId).completionSeq], [0, true, soloExhaustBefore])
       assert.ok(errorNotifications.some((n) => (n.title ?? '').includes(soloExhaustGroupId) || (n.body ?? '').includes('unanswered')))
 
-      const coordReports = (await getInputEntries(kernel, coordId, 30)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report'))
+      const coordReports = await getBoardReportEntries(kernel, coordId, 30)
       assert.ok(coordReports.length >= 1)
       assert.match(JSON.stringify(coordReports), /Critical review finding #1 that must survive unanswered report recovery\./)
 

@@ -11,6 +11,7 @@ import { NODE_ID_PATTERN, validateOrThrow, type AgentSpawnRequest, type HelmxPlu
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION } from '../src/dispatch-guidelines.js'
 import { createSwarmPlugin } from '../src/swarm.js'
+import { InflightSubagentRegistry } from '../src/workflow/dispatch-core.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import { createTempDir, deferred, fauxToolMsg, openMinimalRuntime, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
@@ -64,7 +65,7 @@ function captureTools(opts: {
     workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, ...opts.workflows } as never,
     assertCanSpawn: () => {},
     resolveBackground: opts.resolveBackground ?? ((_c, explicit) => ({ ok: true, background: explicit === true })),
-    syncRunsDoc: () => {},
+    inflightSubagents: new InflightSubagentRegistry(),
   })
   return tools
 }

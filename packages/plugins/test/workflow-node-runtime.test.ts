@@ -7,13 +7,13 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
-import { createMemoryKvStore, resolveTargetExecSpawn, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import { resolveTargetExecSpawn, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import {
   extractMeta, precheckScriptSyntax, runWorkflow, sleepJournalKey,
   type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 import { makeConversationSummary, useTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const makeNodeHost = (workDir: string, over: Partial<WorkflowServiceHost> = {}): WorkflowServiceHost =>
   makeWorkflowServiceHost({
@@ -85,15 +85,14 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     const workDir = useTempDir(t, 'helmx-wf-node-rt-work-')
     writeFileSync(join(workDir, 'marker.txt'), 'hello-workspace\n', 'utf8')
     const lifecycleEvents: string[] = []
-    const service = new WorkflowService({
-      dataDir, kv: createMemoryKvStore(),
+    const service = openTestService(t, {
+      dataDir,
       redact: (text) => text.replace(/TOP_SECRET_TOKEN/g, '[REDACTED]'),
       host: makeNodeHost(workDir, {
         onRunStarted: (run) => { lifecycleEvents.push(`started:${run.id}:${run.status}`) },
         onRunSettled: (run) => { lifecycleEvents.push(`settled:${run.id}:${run.status}`) },
       }),
     })
-    t.onTestFinished(() => service.close())
 
     const nodeScript = `import fs from "node:fs/promises"\nimport path from "node:path"\nexport const meta = { name: "ops-deploy-test", runtime: "node", description: "e2e", inputSchema: { type: "object", properties: { tag: { type: "string", default: "v1.0.0" } } } }\nexport default async function ({ args, cwd, platform, log, exec, poll }) {\n  const marker = (await fs.readFile(path.join(cwd, "marker.txt"), "utf8")).trim()\n  log("starting deploy for " + args.tag + " secret=TOP_SECRET_TOKEN")\n  const child = await exec(["node", "-e", "console.log('child-stream-line')"])\n  let tries = 0\n  const polled = await poll(async ({ attempt }) => { tries = attempt; return attempt >= 2 ? "ready-" + attempt : false }, { intervalMs: 15, timeoutMs: 3000 })\n  return { tag: args.tag, marker, platform, childOut: child.stdout.trim(), polled, tries }\n}\n`
     assert.equal((await service.save({ script: nodeScript })).workflow.runtime, 'node')
@@ -126,7 +125,7 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     const releaseListener = deferred()
     let abortFromListener: Promise<void> | undefined
     const service: WorkflowService = new WorkflowService({
-      dataDir: dir, kv: createMemoryKvStore(),
+      dataDir: dir,
       host: makeNodeHost(dir, {
         onRunStarted: (run) => {
           abortFromListener = service.abort(run.id)
@@ -146,8 +145,7 @@ export default async function () { return "unexpected result" }` })
   it('orchestrator caches nested runtime: "node" step on replay, and node errors/aborts stay non-resumable', async (t) => {
     const dataDir = useTempDir(t, 'helmx-wf-node-rt-data2-')
     const workDir = useTempDir(t, 'helmx-wf-node-rt-work2-')
-    const service = new WorkflowService({ dataDir, kv: createMemoryKvStore(), host: makeNodeHost(workDir) })
-    t.onTestFinished(() => service.close())
+    const service = openTestService(t, { dataDir, host: makeNodeHost(workDir) })
 
     await service.save({
       script: `import fs from "node:fs/promises"\nimport path from "node:path"\nexport const meta = { name: "node-step-child", runtime: "node", idempotent: true, description: "c", inputSchema: { type: "object", properties: { label: { type: "string", default: "alpha" } } } }\nexport default async function ({ args, cwd, log }) { log("child executing " + args.label); await fs.appendFile(path.join(cwd, "runs.txt"), args.label + "\\n", "utf8"); return { ran: args.label } }\n`,
@@ -165,11 +163,10 @@ export default async function () { return "unexpected result" }` })
     assert.equal(readFileSync(join(workDir, 'runs.txt'), 'utf8').trim(), 'beta')
 
     // throw & abort
-    const failRun = await service.run({
+    const failRun = await runAndWait(service, {
       script: `export const meta = { name: "node-fail", runtime: "node", description: "f" }\nexport default async function ({ log }) { log("before-throw-log"); throw new Error("container unhealthy: exit 137") }`,
       cwd: workDir,
     })
-    await service.wait(failRun.id)
     const fi = service.getRun(failRun.id)
     assert.deepEqual([fi.status, fi.resumable, fi.nonResumableCode], ['failed', false, 'missing_execution_handle'])
     assert.match(fi.error ?? '', /container unhealthy: exit 137/)
@@ -190,8 +187,7 @@ export default async function () { return "unexpected result" }` })
 
 it('目标节点原生脚本过大的返回值以运行预算错误结算', async (t) => {
   const dir = useTempDir(t, 'helmx-workflow-native-result-budget-')
-  const service = new WorkflowService({ dataDir: dir, host: makeNodeHost(dir) })
-  t.onTestFinished(() => service.close())
+  const service = openTestService(t, { dataDir: dir, host: makeNodeHost(dir) })
   const run = await service.run({ cwd: dir, script: `export const meta = { name: "native-budget", runtime: "node", description: "t" }
 export default function ({ log }) { log("before oversized result"); return '中'.repeat(1024 * 1024) }` })
   await service.wait(run.id)

@@ -2,6 +2,7 @@
  * Shared unit-test host fixtures & workflow run/script builders for `builtin:workflow` tests.
  * Keeps `WorkflowPluginBackendStub` compatible with external callers (e.g. `plugin-client.test.ts`).
  */
+import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -24,6 +25,7 @@ import {
   type RunHeader,
   type WorkflowKvStore,
   type WorkflowServiceHost,
+  type WorkflowServiceOptions,
 } from '../../src/workflow/runs/index.js'
 import {
   createTempDir,
@@ -153,15 +155,68 @@ export async function openWorkflowRuntime(
   return openMinimalRuntime([createWorkflowPlugin(), ...extraPlugins], { autoStart, ...rest })
 }
 
+/** Keep teardown strict. Fault tests that check close failures explicitly own their service. */
+export function openTestService(t: CleanupRegistrar, options: Partial<WorkflowServiceOptions> = {}) {
+  const { dataDir = createTempDir(t, 'helmx-wf-service-'), host = makeWorkflowServiceHost(), ...rest } = options
+  const service = new WorkflowService({ dataDir, host, ...rest })
+  t.onTestFinished(() => service.close())
+  return service
+}
+
+export async function runAndWait(service: WorkflowService, ...args: Parameters<WorkflowService['run']>) {
+  const started = await service.run(...args)
+  await service.wait(started.id)
+  return started
+}
+
+export function readHeader(kv: WorkflowKvStore<RunHeader>, runId: string): RunHeader {
+  const hit = kv.get(runId)
+  assert.ok(hit !== undefined, `missing RunHeader for ${runId}`)
+  return hit
+}
+
+export function makeNotificationHost(notifyFailTimes = 0) {
+  type Notify = Parameters<NonNullable<WorkflowServiceHost['onBackgroundAgentSettled']>>
+  const settledCalls: Array<{ summary: Notify[0] } & Notify[1]> = []
+  const guardedAborts: number[] = []
+  return {
+    ...makeWorkflowServiceHost({
+      spawnAgent: async () => '后台节点结果',
+      invokeAction: async () => { throw new Error('此测试不调用动作') },
+      getConversation: (id) => makeConversationSummary({ id, title: `conv-${id}`, cwd: '/tmp', model: 'x/y', createdAt: 0, updatedAt: 0 }),
+      abortConversationGuarded: async (id) => { guardedAborts.push(id) },
+      onBackgroundAgentSettled: async (summary, info) => {
+        if (notifyFailTimes > 0) {
+          notifyFailTimes--
+          throw new Error('simulated notify failure')
+        }
+        settledCalls.push({ summary, ...info })
+      },
+    }),
+    guardedAborts,
+    settledCalls,
+  }
+}
+
+/** Each probe starts a fresh service against the same KV, detail files and notification sink. */
+export async function checkOnRestart(options: WorkflowServiceOptions, check: () => void, times = 1) {
+  for (let i = 0; i < times; i++) {
+    const reopened = new WorkflowService(options)
+    try {
+      await reopened.init()
+      check()
+    } finally { await reopened.close() }
+  }
+}
+
 export function makeWorkflowServiceEnv(
   t: CleanupRegistrar,
   spawnAgent?: WorkflowServiceHost['spawnAgent'],
   hostOverrides?: Partial<WorkflowServiceHost>,
-  kvOverride?: WorkflowKvStore<RunHeader>,
-  prefix = 'helmx-wf-service-',
+  options: Omit<WorkflowServiceOptions, 'dataDir' | 'host' | 'kv'> & { kv?: WorkflowKvStore<RunHeader>; prefix?: string } = {},
 ) {
+  const { prefix = 'helmx-wf-service-', kv = createMemoryKvStore<RunHeader>(), ...config } = options
   const dataDir = createTempDir(t, prefix)
-  const kv: WorkflowKvStore<RunHeader> = kvOverride ?? createMemoryKvStore<RunHeader>()
   const guardedAborts: number[] = []
   const host = makeWorkflowServiceHost({
     ...(spawnAgent !== undefined ? { spawnAgent } : {}),
@@ -170,7 +225,7 @@ export function makeWorkflowServiceEnv(
     async abortConversationGuarded(id: number) { guardedAborts.push(id) },
     ...hostOverrides,
   })
-  const service = new WorkflowService({ dataDir, kv, host })
+  const service = new WorkflowService({ dataDir, kv, host, ...config })
   t.onTestFinished(async () => { await service.close().catch(() => {}) })
   return { dataDir, kv, host, service, guardedAborts }
 }

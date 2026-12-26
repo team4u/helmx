@@ -38,7 +38,7 @@ import {
 import { runWorkflow } from '../src/workflow/dsl/index.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (id: number, parent?: number): ConversationSummary =>
   makeConversationSummary({ id, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
@@ -47,13 +47,6 @@ const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms))
 
 let fixture: ReturnType<typeof workflowPluginFixture>
 beforeEach((t) => { fixture = workflowPluginFixture(t, 'helmx-wf-shard-') })
-
-async function withHost<T>(fn: (host: PluginHost) => Promise<T>, extraPlugins: Array<() => ReturnType<typeof createWorktreePlugin>> = []): Promise<T> {
-  const host = fixture.makeHost()
-  await host.register(createWorkflowPlugin())
-  for (const p of extraPlugins) await host.register(p())
-  try { return await fn(host) } finally { await host.dispose() }
-}
 
 const runWf = (host: PluginHost, name: string, body: string, opts: { conversationId?: number; wait?: boolean } = {}) =>
   host.invokeAction(
@@ -113,7 +106,7 @@ test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输
 })
 
 test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无写放大及命名空间隔离', async () => {
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     const badgeBefore = badgeDocEvents().length
     await runWf(host, 'conv-one', 'return 1', { conversationId: 1 })
     await runWf(host, 'conv-two', 'return 2', { conversationId: 2 })
@@ -153,7 +146,7 @@ test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无�
 test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同持久层恢复分片与角标', async () => {
   let startedId = ''
   let startedStatus = ''
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     await runWf(host, 'orphan', 'return 1', { conversationId: 2 })
     assert.equal(readShard(host, 2).runs.length, 1)
     fixture.backend.conversations.delete(2)
@@ -165,7 +158,7 @@ test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同�
   })
 
   // 重启同持久层：恢复分片与角标
-  await withHost(async (host2) => {
+  await fixture.withHost(async (host2) => {
     const restored = readShard(host2, 1).runs.find((r) => r.id === startedId)
     assert.equal(restored?.status, startedStatus)
     assert.equal(readBadges(host2).byConversation['1']?.['count'], 1)
@@ -173,7 +166,7 @@ test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同�
 
   // 清空 KV 后重启：存活会话无 runs 清到空
   fixture.kv.clearNamespace('builtin:workflow', 'runs')
-  await withHost(async (host3) => { assert.deepEqual(readShard(host3, 1).runs, []) })
+  await fixture.withHost(async (host3) => { assert.deepEqual(readShard(host3, 1).runs, []) })
 })
 
 test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级口径、环/缺父有界完成、删除与 upsert 重投影', async () => {
@@ -181,7 +174,7 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
   fixture.backend.conversations.set(4, makeConv(4, 5))
   fixture.backend.conversations.set(5, makeConv(5, 4))
   fixture.backend.conversations.set(6, makeConv(6, 999))
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     // Every run is awaited to completion: a settle re-projects the run's ancestor shards and emits
     // their session-doc events, which the event-count windows below must never observe (CI 上偶发 3 !== 2).
     const rootRun = await runWf(host, 'root-run', 'return 1', { conversationId: 1, wait: true })
@@ -233,7 +226,7 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
 })
 
 test('a checkpoint successor ends the old run badge warning and keeps both run records', async () => {
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     const script = `${META('checkpoint-badge')}if (args.fail) throw new Error('summary failed'); return 1`
     await assert.rejects(() => host.invokeAction('builtin:workflow', 'run', { conversationId: 1, script, args: { fail: true }, wait: true }), /summary failed/)
     const original = readShard(host, 1).runs.find((run) => run.name === 'checkpoint-badge')
@@ -252,7 +245,7 @@ test('a checkpoint successor ends the old run badge warning and keeps both run r
 
 test('分片瘦身与预览脱敏：剥离大 result、保留 preview，inspect 懒加载原文，跨边界 secret 先脱敏后截断', async () => {
   const bigLine = `first-line-${'x'.repeat(260)}\nsecond-line-hidden`
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     const { run } = await runWf(host, 'slim-str', `return ${JSON.stringify(bigLine)}`, { conversationId: 1, wait: true })
     const projected = readShard(host, 1).runs.find((r) => r.id === run.id)!
     assert.equal('result' in projected, false)
@@ -407,8 +400,7 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
   const resumedNode = service.getRun(resumed.id).nodes?.[0]
   assert.deepEqual([resumedNode?.model, resumedNode?.thinkingLevel], [latestModel, undefined])
 
-  const reopened = new WorkflowService({ dataDir: reattachDir, kv: reattachKv, host: { ...host, emitEvent() {} } })
-  t.onTestFinished(() => reopened.close())
+  const reopened = openTestService(t, { dataDir: reattachDir, kv: reattachKv, host: { ...host, emitEvent() {} } })
   await reopened.init()
   assert.equal(await reopened.wait(modelRunId), 'resumed')
   assert.equal(resumes[1]?.reattach?.conversationId, 103)
@@ -521,7 +513,7 @@ test('conversation.deleted 清理 depth/worktree 绑定与被删会话终态 run
   fixture.kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/removed-21', { ...wtBase, id: 'local:/wt/removed-21', path: '/wt/removed-21', branch: 'helmx/spawn-21', status: 'removed', removedAt: 2 })
   fixture.kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/active-21', { ...wtBase, id: 'local:/wt/active-21', path: '/wt/active-21', branch: 'helmx/spawn-active-21', status: 'active' })
 
-  await withHost(async (host) => {
+  await fixture.withHost(async (host) => {
     const liveDone = await runWf(host, 'keep-live', 'return "keep"', { conversationId: 1, wait: true })
     const doomedDone = await runWf(host, 'purge-del', 'await agent("step-1"); return "gone"', { conversationId: 31, wait: true })
     const doomedHeader = fixture.kv.getParsed<{ journalPath?: string }>('builtin:workflow', 'runs', doomedDone.run.id)
@@ -662,15 +654,11 @@ test('外部 helmx.conversation-depth 提供方返回非法深度事实时抛 50
     },
   })
   await host.register(createWorkflowPlugin())
-  try {
-    for (const invalid of [{ depth: 0 }, { depth: 6 }, { depth: 1.5 }, { depth: 1, leaf: 'yes' }, 'corrupt']) {
-      badFact = invalid
-      await assert.rejects(
-        () => host.invokeAction('builtin:workflow', 'run', { script: `${META('bad-depth')}return 1`, conversationId: 1 }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid' && err.status === 500,
-      )
-    }
-  } finally {
-    await host.dispose()
+  for (const invalid of [{ depth: 0 }, { depth: 6 }, { depth: 1.5 }, { depth: 1, leaf: 'yes' }, 'corrupt']) {
+    badFact = invalid
+    await assert.rejects(
+      () => host.invokeAction('builtin:workflow', 'run', { script: `${META('bad-depth')}return 1`, conversationId: 1 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'subagent_record_invalid' && err.status === 500,
+    )
   }
 })

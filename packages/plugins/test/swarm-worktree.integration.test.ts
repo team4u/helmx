@@ -9,20 +9,20 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import {
-  assertRejectsCode, cleanupWorktreeLikeUser, createGitTemplate, hubProcessScanSupported, useTempDir, waitFor,
+  assertRejectsCode, cleanupWorktreeLikeUser, hubProcessScanSupported, useTempDir, waitFor,
 } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID, WORKTREE_ID, captureRequestMeta, fauxBash, fauxBoardPost, fauxToolMsg,
-  openSwarmEnv, readBoardPosts, setSwarmRoleResponses, useSharedSwarmEnv, waitBoardPost,
+  openSwarmEnv, swarmGitTemplate, readBoardPosts, setSwarmRoleResponses, useSharedSwarmEnv, waitBoardPost,
   waitSwarmIdle, type CloseGroupSettle, type SwarmTestEnv,
 } from './helpers/swarm-integration-env.js'
 import {
-  ARCHIVED_COORDINATOR_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, type BoardBadgesDoc, type BoardViewDoc,
+  ARCHIVED_COORDINATOR_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, type BoardBadgesDoc,
 } from '../src/swarm.js'
 
 const gitCommitFile = (dir: string, file: string, content: string, message: string): void => {
@@ -50,8 +50,7 @@ async function spawnSettledWtGroup(env: SwarmTestEnv, coordId: number, title: st
 }
 
 describe('builtin:swarm worktree isolation, handoff & close_group recovery', { concurrent: true }, () => {
-  const gitTemplate = createGitTemplate()
-  afterAll(() => gitTemplate.cleanup())
+  const gitTemplate = swarmGitTemplate()
 
   describe('shared worktree runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-wt-shared-')

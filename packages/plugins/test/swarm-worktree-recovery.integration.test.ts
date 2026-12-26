@@ -6,25 +6,24 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { startHub } from '@helmx/hub-http'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
-import { assertRejectsCode, createGitTemplate, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
 import {
-  PI_AI_FAUX_URL, buildSwarmSeederOpenSnippet, fauxBash, fauxBoardPost, openSwarmEnv,
-  openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses, spawnSigkillSeeder,
+  PI_AI_FAUX_URL, buildSwarmSeederOpenSnippet, fauxBash, fauxBoardPost, openSwarmEnv, swarmGitTemplate,
+  openSwarmRuntime, parseSeedLine, readBoardPosts, readGroupMeta, setSwarmRoleResponses, spawnSigkillSeeder,
   swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
-  ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG, type CollabGroupRecord,
+  ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
 } from '../src/swarm.js'
 
 describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrent: true }, () => {
-  const gitTemplate = createGitTemplate()
-  afterAll(() => gitTemplate.cleanup())
+  const gitTemplate = swarmGitTemplate()
 
   test('swarm-int7: real SIGKILL mid-turn resumes streaming worktree worker with zero duplicate input, keeps worktree active, and cleans up on close_group', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-sigkill-worker-')
@@ -52,8 +51,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
     const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill', seederScript, /^SEED_RESULT=/m)
     const seeded = parseSeedLine<{ coordId: number; groupId: string; workerId: number }>(stdout, 'SEED_RESULT=')
 
-    const metaPath = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', seeded.groupId, 'meta.json')
-    const preCoder = (JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord).members.find((m) => m.name === 'coder')
+    const preCoder = readGroupMeta(dataDir, seeded.groupId).members.find((m) => m.name === 'coder')
     assert.ok(preCoder?.worktreeId !== undefined, 'pre-restart worker must hold worktreeId')
 
     const faux = makeFauxProvider({ models: [{ id: 'faux-1' }] })

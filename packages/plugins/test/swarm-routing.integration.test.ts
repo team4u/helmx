@@ -9,7 +9,7 @@
  * 5) 主控分层唤醒（review 越过长跑成员、无唤醒 done 触发 stall、inflightReport 权威恢复、跨重启补报）；
  * 6) 唤醒投递游标推进与回合结算竞态：回合先结算时已结算的 inflight 唤醒先归并，静默退场续催与兜底 [blocker] 不被吞掉。
  */
-import { afterAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,9 +20,10 @@ import { createHubHandler } from '@helmx/hub-http'
 import type { KernelRuntime } from '@helmx/kernel'
 import { makeMockCollabRuntime, makeMockConvSummary, writeGroupFixture } from './helpers/swarm-unit-harness.js'
 import { PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, type PlanningOrchestrationToolsCapability } from '../src/contracts.js'
-import { assertRejectsCode, cleanupWorktreeLikeUser, createGitTemplate, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, cleanupWorktreeLikeUser, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import {
-  WORKFLOW_ID, captureRequestMeta, createSwarmSquad, fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv,
+  WORKFLOW_ID, captureRequestMeta, createSwarmSquad, fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv, swarmGitTemplate,
+  getBoardReportEntries, mutateGroupMeta,
   execDerivedTool, getInputEntries, groupPaths, readGroupMeta, openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
@@ -30,18 +31,11 @@ import { SWARM_PLUGIN_ID, SWARM_TOOL_NAMES, WORKER_TAG, type BoardPost, type Col
 
 const CHAIN_WAIT_MS = 20_000
 
-const mutateGroupMeta = (dataDir: string, groupId: string, mutate: (meta: CollabGroupRecord) => void): CollabGroupRecord => {
-  const meta = readGroupMeta(dataDir, groupId); mutate(meta)
-  writeFileSync(groupPaths(dataDir, groupId).metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
-  return meta
-}
 const appendDiskPost = (dataDir: string, groupId: string, post: BoardPost) => {
   const p = groupPaths(dataDir, groupId).boardPath
   const posts = readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as BoardPost)
   writeFileSync(p, `${[...posts, post].map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
 }
-const getBoardReportEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
-  (await getInputEntries(kernel, convId, limit)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report'))
 const findInputData = async (kernel: KernelRuntime, convId: number, pred: (d: { id?: string; meta?: Record<string, unknown> }) => boolean, limit = 30) =>
   (await getInputEntries(kernel, convId, limit)).find((e) => typeof e.data === 'object' && e.data !== null && pred(e.data as { id?: string; meta?: Record<string, unknown> }))?.data as { id?: string; meta: Record<string, unknown> } | undefined
 
@@ -54,8 +48,7 @@ const waitWorkerDoing = (kernel: KernelRuntime, convId: number, substr: string) 
 const assertMatches = (text: string, patterns: readonly RegExp[]) => { for (const p of patterns) assert.match(text, p) }
 
 describe('builtin:swarm board routing, settlement & self-healing', { concurrent: true }, () => {
-  const gitTemplate = createGitTemplate()
-  afterAll(() => gitTemplate.cleanup())
+  const gitTemplate = swarmGitTemplate()
 
   describe('shared routing runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-routing-shared-')

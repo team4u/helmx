@@ -10,14 +10,15 @@ import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recent
 import {
   ARCHIVED_WORKER_TAG, SWARM_PLUGIN_ID, WORKER_TAG, assertGroupId, assertMemberName, groupClosedError, memberDisplayRef,
   normalizeThinkingLevel, setConversationTags, swarmError,
-  type CollabGroupRecord, type GroupMemberState, type MemberRuntimeSummary, type RetainedWorktreeInfo,
+  type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo,
   type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
 import {
   abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, buildWorkerCapacity,
-  computeActiveStallWatermark, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
+  createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
+import { computeActiveStallWatermark } from './board-stall.js'
 import { countPausedUnreadWakeups, findMemberBrief } from './board-router.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, hasUnmergedWork, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
@@ -85,14 +86,14 @@ export function createWorkerHandlers(
   coordinator: SwarmCoordinator,
   dispatchGuard: SwarmDispatchGuard = createSwarmDispatchGuard(),
 ) {
-  const { getConfig, readConversationOrUndefined, readMemberRuntime, reportError, enqueueDispatch, track, groups } = coordinator
+  const { getConfig, readConversationOrUndefined, reportError, enqueueDispatch, track, groups } = coordinator
 
   const ensureArchivedTag = async (id: number): Promise<void> => {
     const cur = readConversationOrUndefined(id)
     if (cur?.tags.includes(WORKER_TAG)) await setConversationTags(ctx, cur, ARCHIVED_WORKER_TAG, [WORKER_TAG])
   }
 
-  const assertNotBusy = (groupId: string, m: Pick<GroupMemberState, 'name' | 'conversationId'>, s: MemberRuntimeSummary | undefined, msg: string): void => {
+  const assertNotBusy = (groupId: string, m: Pick<GroupMemberState, 'name' | 'conversationId'>, s: ConversationSummary | undefined, msg: string): void => {
     if (s && isWorkerBusy(coordinator, m, s.status, groupId)) {
       throw swarmError('swarm_worker_busy', msg, 409, { workerConversationId: m.conversationId, name: m.name, status: s.status })
     }
@@ -432,12 +433,12 @@ export function createWorkerHandlers(
       return { archived: true as const, ...idFields, ...capacityOf(group.id) }
     }
     if (member.lifecycle === 'archived') return finishArchived()
-    assertNotBusy(group.id, member, readMemberRuntime(member), `成员 @${member.name} (${memberDisplayRef(member)}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
+    assertNotBusy(group.id, member, readConversationOrUndefined(member.conversationId), `成员 @${member.name} (${memberDisplayRef(member)}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
 
     return enqueueDispatch(`group:${group.id}`, async () => {
       const freshMember = groups.getGroup(group.id)?.members.find((m) => m.name === member.name)
       if (!freshMember || freshMember.lifecycle === 'archived') return finishArchived()
-      assertNotBusy(group.id, freshMember, readMemberRuntime(freshMember), `成员 @${freshMember.name} (${memberDisplayRef(freshMember)}) 已进入运行，拒绝归档`)
+      assertNotBusy(group.id, freshMember, readConversationOrUndefined(freshMember.conversationId), `成员 @${freshMember.name} (${memberDisplayRef(freshMember)}) 已进入运行，拒绝归档`)
 
       let retainedEntry: RetainedWorktreeInfo | undefined, uncleanedWorktree: UncleanedWorktreeInfo | undefined
       const wt = await checkMemberWorktree(ctx, freshMember, signal)
@@ -458,18 +459,18 @@ export function createWorkerHandlers(
 
       await groups.updateGroupMeta(group.id, (draft) => {
         const preActive = draft.members.filter((m) => m.lifecycle === 'active')
-        const matchedWatermark = draft.lastStallWatermark !== undefined && draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readMemberRuntime)
+        const matchedWatermark = draft.lastStallWatermark !== undefined && draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readConversationOrUndefined)
         const target = draft.members.find((m) => m.name === freshMember.name)
         const now = Date.now()
         if (target) {
-          archiveMemberDraft(target, now, readMemberRuntime, { clearTaskState: true })
+          archiveMemberDraft(target, now, readConversationOrUndefined, { clearTaskState: true })
           if (input.acknowledgeError === true && target.archivedFailureTaskId !== undefined && draft.pendingWorkerErrorAcks !== 'all') {
             draft.pendingWorkerErrorAcks = [...(draft.pendingWorkerErrorAcks ?? []), target.conversationId]
           }
         }
         if (matchedWatermark) {
           const remainingActive = draft.members.filter((m) => m.lifecycle === 'active')
-          if (remainingActive.length > 0) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, remainingActive, readMemberRuntime)
+          if (remainingActive.length > 0) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, remainingActive, readConversationOrUndefined)
           else delete draft.lastStallWatermark
         }
         if (retainedEntry) draft.retainedWorktrees = [...(draft.retainedWorktrees ?? []).filter((i) => i.worktreeId !== retainedEntry.worktreeId), retainedEntry]

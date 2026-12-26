@@ -357,29 +357,8 @@ export async function resolveWorkflowScriptSource(params: {
     return { script: params.library.readScriptFile(path), savedName: source.name, scriptPath: path }
   }
   if (source.scriptPath !== undefined) {
-    const loaded = await readNodeScriptFile(
-      compactObj({
-        rawPath: source.scriptPath,
-        nodeId: params.nodeId,
-        cwd: params.cwd,
-        restrictToCwd: params.restrictToCwd === true ? true : undefined,
-        host: params.host,
-        library: params.library,
-        redact: params.redact,
-        signal: params.signal,
-      }),
-    )
-    return { script: loaded.script, scriptPath: loaded.resolvedPath }
+    const { script, resolvedPath } = await readNodeScriptFile({ ...params, rawPath: source.scriptPath })
+    return { script, scriptPath: resolvedPath }
   }
-  const loaded = await readSkillScript(
-    compactObj({
-      rawSkill: source.skill,
-      conversationId: params.conversationId,
-      nodeId: params.nodeId,
-      cwd: params.cwd,
-      profileId: params.profileId,
-      host: params.host,
-    }),
-  )
-  return { script: loaded.script, skillSource: loaded.skillSource }
+  return await readSkillScript({ ...params, rawSkill: source.skill })
 }
