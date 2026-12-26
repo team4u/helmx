@@ -295,7 +295,7 @@ test('HTML preview requires a complete explicit fence or a verified receipt and 
   assert.deepEqual(items.map(item => item.textContent), ['Enlarge', 'View source', 'Copy source'])
   await React.act(async () => items[0]!.click())
   const dialog = document.querySelector('[role="dialog"]')
-  assert.ok(dialog?.querySelector('.visual-demo'))
+  assert.ok(dialog && dialog.querySelector('.visual-demo'))
   assert.match(dialog.textContent!, /Static preview/)
   assert.doesNotMatch(dialog.textContent!, /Run|Stop/)
   assert.ok(!document.querySelector('[aria-label="Reload"], script'))
