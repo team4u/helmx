@@ -7,6 +7,7 @@ import {
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
+import { registerProjectDiscovery } from './references.js'
 import type { ProjectStore } from './store.js'
 
 const readInput = s.object({
@@ -153,7 +154,8 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   return lines.join('\n')
 }
 
-export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve'>): void {
+export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve' | 'list' | 'membership'>): void {
+  const discover = registerProjectDiscovery(ctx, store)
   ctx.action<Infer<typeof readInput>, Infer<typeof readOutput>>({
     id: 'read_resource', description: 'Read a project file or note. For noteScope, list current entries, search with query, or read one note with path. Page by line using offset (starts at 1) and limit.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: readInput, outputSchema: readOutput,
@@ -161,15 +163,25 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
   })
   ctx.hook.onBeforeTurn((turn) => {
     const project = store.resolve(turn.conversation.id)
-    if (!project) return { action: 'continue' }
+    if (!project) {
+      const dynamic = turn.dynamicContext ?? []
+      if (dynamic.length >= 16) return { action: 'continue' }
+      const remaining = 16 * 1024 - dynamic.reduce((n, item) => n + Buffer.byteLength(item.text), 0)
+      const directory = discover(turn.conversation, { tools: turn.tools }, remaining)
+      if (!directory) return { action: 'continue' }
+      return { action: 'transform', value: { ...turn, dynamicContext: [...dynamic, directory] } }
+    }
     const actions = turn.tools.some(t => t.name === 'run_action')
     const text = ctx.host.redact(projectBlock(ctx, project, turn.conversation, { actions }))
     return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'projects.context', text }] } }
   }, { priority: -60 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
-    buildContext({ conversation, mcp }) {
+    buildContext({ conversation, mcp, readOnly, isTopLevel }) {
       const project = store.resolve(conversation.id)
-      if (!project) return []
+      if (!project) {
+        const directory = isTopLevel && discover(conversation, { mcp, readOnly })
+        return directory ? [{ ...directory, scope: 'turn_constraint', priority: 50 }] : []
+      }
       const text = ctx.host.redact(projectBlock(ctx, project, conversation, { actions: mcp.connected, mcp }))
       return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
     },
