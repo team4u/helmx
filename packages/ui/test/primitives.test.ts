@@ -7,7 +7,7 @@ import { afterEach, test } from 'vitest'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
 import {
-  Badge, BatchBar, Button, Card, CardGrid, Checkbox, DataTable, ErrorText, Field, HelperText, IconButton, Input,
+  ActionCard, Badge, BatchBar, Button, Card, CardGrid, Checkbox, DataTable, ErrorText, Field, HelperText, IconButton, Input,
   KvGrid, List, ListRow, MonoId, MultiSelect, Screen, ScreenFrame, ScreenHostContext, ScreenSection, ScreenToolbar,
   SearchBox, Select, SelectCard, Stack, StatusLight, Switch, TabCount, Tabs, TabsList, TabsTrigger, Textarea, UiScope,
   STATUS_LIGHT_PRIORITY, STATUS_LIGHT_TONES, isKnownStatusLightStatus, normalizeStatusLightTone,
@@ -247,6 +247,25 @@ test('Field, Input (prefix/suffix), Textarea, Select, MultiSelect, Switch, Check
   const psInput = psDoc.querySelector('input.helmx-input-inner.mono.custom-inner')!
   assert.ok(psDoc.querySelector('.helmx-input-wrap.helmx-input-wrap-sm.mono.is-invalid.custom-wrap') !== null)
   assert.deepEqual([psDoc.querySelector('label.helmx-field-label')?.getAttribute('for'), psInput.getAttribute('aria-invalid'), psInput.hasAttribute('required'), (psInput.getAttribute('aria-describedby') ?? '').includes('-error'), psDoc.querySelector('.helmx-input-prefix')?.textContent, psDoc.querySelector('.helmx-input-suffix')?.textContent], [psInput.id, 'true', true, true, 'tier/', 'v1'])
+})
+
+test('ActionCard keeps detail, inline actions and dismissal as separate controls', () => {
+  const actions = e(Button, { size: 'xs', variant: 'inline' }, 'Continue')
+  const compact = ssrDom(e(ActionCard, { title: 'Review changes', icon: 'message-square', actions, detail: { label: 'Inspect', onOpen: noop } }))
+  const root = compact.querySelector('.helmx-action-card')!
+  assert.ok(root.hasAttribute('data-compact'))
+  assert.equal(root.querySelector('button[aria-haspopup="dialog"]')?.textContent, 'Review changes')
+  assert.equal(root.querySelector(':scope > .helmx-action-card-actions')?.textContent, 'Continue')
+  assert.ok(!root.querySelector('button button'))
+
+  const full = ssrDom(e(ActionCard, { title: 'Check the export', description: 'Check the field names.', actions,
+    trailing: e(IconButton, { icon: 'x', label: 'Dismiss' }) }))
+  const notice = full.querySelector('.helmx-action-card')!
+  assert.ok(!notice.hasAttribute('data-compact'))
+  assert.equal(notice.querySelector('.helmx-action-card-description')?.textContent, 'Check the field names.')
+  assert.equal(notice.querySelector('.helmx-action-card-content .helmx-action-card-actions')?.textContent, 'Continue')
+  assert.ok(notice.querySelector(':scope > button[aria-label="Dismiss"]'))
+  assert.ok(!ssrDom(e(ActionCard, { title: 'Done' })).querySelector('button, .helmx-action-card-actions'))
 })
 
 test('Card, SelectCard, CardGrid, MonoId, List, and ListRow SSR contracts', () => {

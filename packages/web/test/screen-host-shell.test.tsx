@@ -304,8 +304,8 @@ describe('screen-host-shell', () => {
     host = await mount(<HostStoreProviders value={viewStore}><ToastOverlay /></HostStoreProviders>)
     const viewToast = host.querySelector<HTMLElement>('[data-notice-id="n-view"]')!
     const convToast = host.querySelector<HTMLElement>('[data-notice-id="n-conv"]')!
-    assert.ok(viewToast.getAttribute('data-compact') === null && viewToast.querySelector('.toast-content .toast-action-btn') !== null && viewToast.querySelector('.toast-trailing .toast-action-btn') === null)
-    assert.ok(convToast.getAttribute('data-compact') === 'true' && convToast.querySelector('.toast-trailing .toast-action-btn') !== null && convToast.querySelector('.toast-content .toast-action-btn') === null)
+    assert.ok(!viewToast.hasAttribute('data-compact') && viewToast.textContent?.includes('x'.repeat(200)))
+    assert.ok(convToast.hasAttribute('data-compact') && convToast.textContent?.includes('explicit target'))
 
     const viewBtn = viewToast.querySelector<HTMLButtonElement>('.toast-action-btn')!
     assert.equal(viewBtn.textContent, 'View')

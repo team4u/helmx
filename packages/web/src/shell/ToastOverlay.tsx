@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect, useTopOverlayContent } from '@helmx/ui'
+import { ActionCard, Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect, useTopOverlayContent } from '@helmx/ui'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -387,20 +387,16 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
           ) : null
           const actionCount = [customActionButton, dismissIndicatorButton, viewButton].filter(Boolean).length
           const isCompact = isTransientNotice(n) && !hasBody && actionCount <= 1
-          const actionsNode = actionCount > 0 ? (
-              <>
-                {customActionButton}
-                {dismissIndicatorButton}
-                {viewButton}
-              </>
-            ) : null
-
           return (
-            <div
+            <ActionCard
               key={n.id}
+              title={n.title}
+              description={hasBody ? n.body : undefined}
+              compact={isCompact}
+              icon={isCompact && actionCount ? undefined : iconName}
+              actions={actionCount ? <>{customActionButton}{dismissIndicatorButton}{viewButton}</> : undefined}
               data-notice-id={n.id}
               data-level={n.level}
-              data-compact={isCompact ? 'true' : undefined}
               data-swipe-ignore="true"
               role={n.level === 'error' ? 'alert' : 'status'}
               className="toast-item"
@@ -424,19 +420,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
                   dismissWithFocusReturn(n.id, event.currentTarget)
                 }
               }}
-            >
-              {(!isCompact || actionsNode === null) && (
-                <span className="toast-icon" aria-hidden="true">
-                  <HelmxIcon name={iconName} size={14} />
-                </span>
-              )}
-              <div className="toast-content">
-                <div className="toast-title">{n.title}</div>
-                {hasBody && <div className="toast-body">{n.body}</div>}
-                {!isCompact && actionsNode && <div className="toast-actions">{actionsNode}</div>}
-              </div>
-              {isCompact && actionsNode && <div className="toast-trailing">{actionsNode}</div>}
-              {!isBrief && (
+              trailing={!isBrief && (
                 <IconButton
                   variant="ghost"
                   size="xs"
@@ -449,7 +433,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
                   }}
                 />
               )}
-            </div>
+            />
           )
         })}
       </div>

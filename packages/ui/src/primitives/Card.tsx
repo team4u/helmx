@@ -1,4 +1,5 @@
 import * as React from 'react'
+import type { ToolViewDetail } from '@helmx/protocol/browser'
 import { HelmxIcon } from '../icons.js'
 import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
@@ -22,6 +23,41 @@ export function CardSurface({ actions, children, className, ...rest }: CardSurfa
       {hasRenderable(actions) && <div className="helmx-card-surface-actions">{actions}</div>}
     </div>
   )
+}
+
+export interface ActionCardProps extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'children'> {
+  title: string
+  icon?: string
+  description?: React.ReactNode
+  actions?: React.ReactNode
+  trailing?: React.ReactNode
+  /** An optional dialog trigger on the text, separate from the action buttons. */
+  detail?: ToolViewDetail
+  /** Keep actions alongside the title even in narrow containers. */
+  compact?: boolean
+}
+
+/** Keep one short action beside the title. Extra content gets the full text column. */
+export function ActionCard({ title, icon, description, detail, actions, trailing, compact, className, ...rest }: ActionCardProps) {
+  const described = hasRenderable(description)
+  const inline = compact ?? !described
+  const controls = hasRenderable(actions) && <div className="helmx-action-card-actions">{actions}</div>
+  const text = <>
+    <span className="helmx-action-card-title">{title}</span>
+    {described && <span className="helmx-action-card-description">{description}</span>}
+  </>
+  return <div {...rest} className={joinClass('helmx-action-card', className)} data-compact={inline || undefined}>
+    {icon && <span className="helmx-action-card-icon" aria-hidden="true"><HelmxIcon name={icon} size={15} /></span>}
+    <div className="helmx-action-card-content">
+      {detail ? <button type="button" className="helmx-action-card-text" title={detail.label} aria-haspopup="dialog" onClick={event => {
+        event.currentTarget.focus({ preventScroll: true })
+        detail.onOpen(event.currentTarget)
+      }}>{text}</button> : <div className="helmx-action-card-text">{text}</div>}
+      {!inline && controls}
+    </div>
+    {inline && controls}
+    {trailing}
+  </div>
 }
 
 export interface CardProps extends Omit<React.ComponentPropsWithoutRef<'section'>, 'title'> {
