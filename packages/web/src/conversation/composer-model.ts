@@ -12,6 +12,22 @@ export interface ComposerContent {
   templateSession?: TemplateSessionState
 }
 
+// Selection, uploads and model changes can create new snapshots while a command is pending.
+// Keep the text revision out of serialized drafts and never revive it after editing back to the same text.
+const textRevisions = new WeakMap<ComposerContent, symbol>()
+export function textRevision(draft: ComposerContent): symbol {
+  let revision = textRevisions.get(draft)
+  if (!revision) textRevisions.set(draft, revision = Symbol())
+  return revision
+}
+
+export function patchComposerContent<T extends ComposerContent>(previous: T, change: Partial<T>): T {
+  const next = { ...previous, ...change }
+  const revision = textRevisions.get(previous)
+  if (revision && previous.text === next.text && previous.templateSession === next.templateSession) textRevisions.set(next, revision)
+  return next
+}
+
 export function uploadedAttachment({ id, name, size, mimeType }: PublicArtifactMetadata, file?: File): PendingAttachment {
   const image = file && [file.type, mimeType].some(type => type.toLowerCase().startsWith('image/'))
   return { artifactId: id, name, size, mimeType, ...(image && { localFile: file }) }

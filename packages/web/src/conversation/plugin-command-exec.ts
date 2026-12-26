@@ -4,7 +4,7 @@ import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { focusComposerInput, focusComposerInputWithCaret } from './conversation-stores.js'
-import type { ComposerContent } from './composer-model.js'
+import { textRevision, type ComposerContent } from './composer-model.js'
 import { executePluginSlashAction, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { errorText } from '../lib/error-text.js'
 import type { ToastNotice } from '../lib/types.js'
@@ -17,18 +17,18 @@ export function commandEdit<T extends ComposerContent>(
   read: () => T, patch: (change: Partial<ComposerContent>) => T, restore: (before: T) => void, active: () => boolean,
 ) {
   const before = read()
-  let applied: T | undefined
+  let applied: symbol | undefined
   return {
     applyDraftUpdate() {
       if (mode === 'none' || !active()) return
       const { next, nextCaret } = mode === 'token'
         ? removeTokenBeforeCaret(before.text, textareaRef.current?.selectionStart ?? before.text.length)
         : { next: '', nextCaret: 0 }
-      applied = patch({ text: next })
+      applied = textRevision(patch({ text: next }))
       if (mode === 'token') focusComposerInputWithCaret(textareaRef, nextCaret)
     },
     restoreDraftIfUntouched() {
-      if (applied && active() && read() === applied) restore(before)
+      if (applied && active() && textRevision(read()) === applied) restore(before)
     },
     prefillTarget: {
       readDraft: () => read().text,

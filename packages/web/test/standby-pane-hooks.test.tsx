@@ -3,6 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { deferred } from '@helmx/test-kit'
 import { afterEach, test, vi } from 'vitest'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
@@ -117,6 +118,25 @@ test('useStandbyPluginCommands：runPluginCommand 身份稳定、乐观清理、
   act(() => h.api().commands.executeStandbyPluginCommand(pingCommand, 'clear'))
   assert.equal(getStandbyDraft(key).text, '/ping')
   assert.deepEqual(actions, ['ping'])
+})
+
+test.each([false, true])('插件命令失败保留新增附件，仅在正文未重新编辑时恢复参数（重新编辑 %s）', async edited => {
+  const gate = deferred<never>()
+  vi.spyOn(pluginsApi, 'invokeAction').mockReturnValue(gate.promise)
+  const h = await mountHarness()
+  const key = keyOf(), text = '/ping 详细要求'
+  updateStandbyDraft(key, { text })
+  act(() => h.api().commands.executeStandbyPluginCommand(pingCommand, 'clear', { source: 'slash', args: '详细要求' }))
+  assert.equal(getStandbyDraft(key).text, '')
+  act(() => h.api().draftActions.addFiles([new File(['abc'], 'note.txt', { type: 'text/plain' })]))
+  if (edited) {
+    updateStandbyDraft(key, { text: '新输入' })
+    updateStandbyDraft(key, { text: '' })
+  }
+  await act(async () => gate.reject(new Error('command failed')))
+  assert.equal(h.api().commands.runningCommand, null)
+  assert.equal(getStandbyDraft(key).text, edited ? '' : text)
+  assert.deepEqual(getStandbyDraft(key).localFiles.map(file => file.name), ['note.txt'])
 })
 
 test('useStandbySend.submitDraft：/new 清空草稿，/clear /compact 提示需会话，命中插件命令走命令路径', async () => {

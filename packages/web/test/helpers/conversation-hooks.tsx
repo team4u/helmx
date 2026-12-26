@@ -1,3 +1,4 @@
+import { Activity } from 'react'
 import { UiStateProvider } from '@helmx/ui'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { mountDomRoot, type MountedDomRoot } from './dom-harness.js'
@@ -12,15 +13,16 @@ export function conversationHooks() {
       latest = useHook()
       return null
     }
-    const tree = () => (
+    const tree = (mode: 'hidden' | 'visible' = 'visible') => (
       <HelmxExternalStoreContext.Provider value={store}>
-        {options?.uiState ? <UiStateProvider store={store.uiState}><Probe /></UiStateProvider> : <Probe />}
+        <Activity mode={mode}>{options?.uiState ? <UiStateProvider store={store.uiState}><Probe /></UiStateProvider> : <Probe />}</Activity>
       </HelmxExternalStoreContext.Provider>
     )
     const root = await mountDomRoot(tree())
     roots.push(root)
     return {
       store, host: root.host, api: () => latest, notices: () => store.getNotices(),
+      hide: () => root.rerender(tree('hidden')),
       rerender: () => root.rerender(tree()),
       unmount: root.unmount,
     }

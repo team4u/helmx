@@ -100,6 +100,22 @@ describe('standby-model', () => {
     assert.equal(s.upload.mock.calls.length, 2)
   })
 
+  test('首发失败重试成功后，迟到的模型配置更新不会留下已发送的正文', async () => {
+    const s = scenario()
+    s.submit.mockRejectedValueOnce(new Error('offline'))
+    updateStandbyDraft(key, { text: 'send once' })
+    await s.send('failed')
+    assert.equal(s.draft().conversationId, 9)
+    s.submit.mockImplementationOnce(async () => {
+      updateStandbyDraft(key, { model: 'new/model', thinkingLevelSynced: true, error: null })
+    })
+    await s.send('sent')
+    assert.equal(s.draft().text, '')
+    await s.send('invalid')
+    assert.equal(s.creates.length, 1)
+    assert.deepEqual(s.navigateToConversation.mock.calls, [[9]])
+  })
+
   test('首发去重，按创建、思考档位、上传、提交顺序完成并清空', async () => {
     const s = scenario()
     const gate = deferred<void>()

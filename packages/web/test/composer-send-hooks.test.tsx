@@ -257,6 +257,22 @@ test('a file selected before a move retains its original group during upload', a
   assert.equal(h.api().attachments[0]?.artifactId, 'art')
 })
 
+test('a model change settling in a hidden Activity clears only the original session preset', async () => {
+  const api = stubApi()
+  const h = await mount()
+  act(() => {
+    h.api().setDraftState('message')
+    h.api().setModelOverride({ model: 'model/A', modelScope: 'session', fromTemplate: true })
+  })
+  const { modelOverride, clearModelOverride } = h.api()
+  assert.equal(modelOverride?.model, 'model/A')
+  await h.hide()
+  act(() => clearModelOverride(modelOverride))
+  await h.rerender({ conversation: { ...conv(1), model: 'model/B' } })
+  await actSend(h)
+  assert.deepEqual(api.submits, [[1, { text: 'message' }]])
+})
+
 test('keeps the temporary model with the draft on failure and on queue withdrawal', async () => {
   const api = stubApi()
   const staged: NextTurnModelOverride = { model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' }

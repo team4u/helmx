@@ -25,7 +25,7 @@ import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
-  composerInput, uploadedAttachment, type ComposerContent,
+  composerInput, patchComposerContent, uploadedAttachment, type ComposerContent,
   ENV_BLOCKER_CLEAR,
   attachmentsOfEditTarget,
   draftVersionOf,
@@ -168,7 +168,7 @@ function createEditor(id: number, host: ReturnType<typeof useHelmxExternalStore>
     // Submit, uploads and editor events must see changes before React commits the next render.
     patch(change: Partial<ComposerDraft>, mode: 'merge' | 'edit' | 'replace' = 'merge') {
       const current = read()
-      const draft = { ...(mode === 'replace' ? EMPTY_DRAFT : current.draft), ...change }
+      const draft = mode === 'replace' ? { ...EMPTY_DRAFT, ...change } : patchComposerContent(current.draft, change)
       if (!hasDraft(draft) && !uploadsInFlight(current)) draft.groups = undefined
       else draft.groups ??= readComposerGroups(host, id).groups
       edit.update({ draft, ...(mode !== 'merge' && { savedSessionDraft: null }) })
@@ -224,10 +224,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     patchDraft({ modelOverride: normalizeNextTurnOverride(value) })
   }, [patchDraft])
   const clearModelOverride = useCallback((expected: NextTurnModelOverride | undefined) => {
-    if (expected !== undefined && editor.mounted && read().draft.modelOverride === expected) {
+    if (expected !== undefined && !editor.stale() && read().draft.modelOverride === expected) {
       patchDraft({ modelOverride: undefined })
     }
-  }, [conversationId, patchDraft])
+  }, [editor, patchDraft])
   const { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
     templateSession,
     textareaRef,
@@ -488,7 +488,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const generation = ++editor.generation
     const isCurrentGeneration = () => generation === editor.generation
     const edit = commandEdit(mode, textareaRef, () => read().draft,
-      change => patchDraft({ ...change, templateSession: undefined }), patchDraft, () => editor.mounted && !editor.stale() && isCurrentGeneration())
+      change => patchDraft({ ...change, templateSession: undefined }),
+      before => patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups }),
+      () => editor.mounted && !editor.stale() && isCurrentGeneration())
     if (command.kind === 'plugin') {
       try {
         await dispatchPluginSlashCommand({

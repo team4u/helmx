@@ -40,7 +40,7 @@ import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-mode
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { HELMX_MAX_ATTACHMENT_BYTES, normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { composerInput, uploadedAttachment, type ComposerContent, envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
+import { composerInput, patchComposerContent, textRevision, uploadedAttachment, type ComposerContent, envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { mergeContextReferences, normalizeContextReference, removeContextReference } from './context-references.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
@@ -520,7 +520,7 @@ export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.
 
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
-  const next = { ...previous, ...patch }
+  const next = patchComposerContent(previous, patch)
   if (!next.sending) delete next[attempt]
   if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
     delete next.uneditedPrefill
@@ -943,16 +943,19 @@ export async function executeStandbySend(
     if (latest.localFiles.length || latest.text !== record.text || latest.references !== record.references || latest.templateSession !== record.templateSession) return 'stale'
     const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } }
       : independent ? { ...latest.inputMeta, [CORE_CONVERSATION_GROUPS]: { scopeId: null } } : latest.inputMeta
+    const submitted = textRevision(latest)
     await deps.submit(conversationId, {
       ...composerInput({ text: payload, references }, latest.uploaded, { model: latest.nextTurnModel, thinkingLevel: latest.nextTurnThinkingLevel }),
       ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
     })
     if (stale()) return 'stale'
-    const unchanged = getStandbyDraft(key) === latest
+    const after = getStandbyDraft(key)
+    const unchanged = textRevision(after) === submitted && after.references === latest.references &&
+      after.localFiles.length === 0 && after.uploaded === latest.uploaded
     if (unchanged) clearStandbyDraft(key)
     else updateStandbyDraft(key, {
       conversationId: undefined, thinkingLevelSynced: undefined,
-      uploaded: getStandbyDraft(key).uploaded.filter(item => !latest.uploaded.includes(item)),
+      uploaded: after.uploaded.filter(item => !latest.uploaded.includes(item)),
     })
     deps.onSubmitted?.({ conversationId, text: payload, references })
     if (unchanged && deps.isStillViewing()) deps.navigateToConversation(conversationId)
