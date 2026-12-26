@@ -27,7 +27,7 @@ import {
 import { assertSwarmStateAvailable } from './swarm/recovery.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
-import { isWorkerBusy } from './swarm/actions-group.js'
+import { createSwarmDispatchGuard, isWorkerBusy } from './swarm/actions-group.js'
 import { activeSwarmGroupExternalCoordinatorSection, activeSwarmGroupExternalWorkerSection, registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
 import { resolveSwarmMemberContextReference } from './swarm/context-reference.js'
@@ -91,7 +91,8 @@ export function createSwarmPlugin(): PluginDefinition {
       const readConversationOrUndefined = (id: number | undefined): ConversationSummary | undefined =>
         id === undefined ? undefined : getConversationOrUndefined(ctx.host, id)
 
-      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator)
+      const dispatchGuard = createSwarmDispatchGuard()
+      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator, dispatchGuard.isDispatching)
 
       const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
         if (requireActive && !isActive()) return true
@@ -128,7 +129,7 @@ export function createSwarmPlugin(): PluginDefinition {
         groups: groupsRuntime, settlingWorkers,
       }
 
-      registerSwarmActions(ctx, coordinator)
+      registerSwarmActions(ctx, coordinator, dispatchGuard)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve({ reference, conversation, maxBytes, signal }) {
           return Promise.resolve(

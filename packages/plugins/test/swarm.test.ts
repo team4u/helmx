@@ -848,6 +848,35 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.deepEqual(closed.retainedWorktrees.map((w) => [w.memberName, w.nodeId]).sort(), [['remote_a', 'remote-a'], ['remote_b', 'remote-b']])
 })
 
+test('orphan cleanup protects pending dispatch and rechecks live members after each async cleanup', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-hold-race-')
+  const group = makeGroup({ members: [] })
+  writeGroupFixture(dir, group)
+  const attempts: string[] = []
+  const { runtime, guard, coordinator } = makeMockCollabRuntime(t, dir, { host: {
+    invokeAction: async (_plugin: string, action: string, input: { worktreeId: string }) => {
+      if (action === 'list_worktrees') return { worktrees: ['pending', 'missing', 'committed'].map(name => ({
+        id: name, status: 'active', hold: { pluginId: SWARM_PLUGIN_ID, holdId: `${group.id}:${name}` },
+      })) }
+      attempts.push(`${action}:${input.worktreeId}`)
+      if (input.worktreeId === 'missing' && action === 'cleanup_worktree') {
+        await runtime.addMemberWithBrief(group.id, makeMember({ name: 'committed', worktreeId: 'committed' }), 'waiting', { wake: false })
+        throw new HelmxError('worktree_missing', 'already removed', 409)
+      }
+    },
+  } })
+  await runtime.loadAllFromDisk()
+  const gate = deferred<never>()
+  const pending = guard.start(group, 'pending', undefined, coordinator.getConfig, () => gate.promise)
+  try {
+    await runtime.reconcileRecoveredGroups()
+    assert.deepEqual(attempts, ['cleanup_worktree:missing', 'release_worktree_hold:missing'])
+  } finally {
+    gate.reject(new Error('stop dispatch'))
+    await assert.rejects(pending, /stop dispatch/)
+  }
+})
+
 test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, projection decoupling, and paged history', async (t) => {
   assert.equal(schemaProps(boardPostInputSchema)['body']!['maxLength'], MAX_BOARD_POST_BODY_CHARS)
 

@@ -162,7 +162,7 @@ function buildAppendPostTransition(
   return { post, nextGroup: next, membersToWake, shouldNotifyCoordinator, breakerTrip }
 }
 
-export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
+export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator, isDispatching: (id: string, name: string) => boolean): CollabGroupRuntime {
   const groupsById = new Map<string, CollabGroupRecord>()
   let storage: ReturnType<typeof openSwarmStore> | undefined
   const store = () => {
@@ -509,7 +509,11 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!isAlive()) return
       await forEachLiveGroup((group) => healing.prepareGroupRecovery(group.id))
       if (!isAlive()) return
-      await reconcileOrphanWorktreeHolds(ctx, groupsById.values(), logDiagnostic)
+      try {
+        await reconcileOrphanWorktreeHolds(ctx, groupsById, isDispatching, logDiagnostic)
+      } catch (error) {
+        if (!isLifecycleTeardownError(error)) getCoordinator().reportError('核查 Swarm 工作树持有锁失败，已跳过本次回收', error)
+      }
       await forEachLiveGroup((group) => healing.reconcileSingleRecoveredGroup(group.id))
       const reconcileWorkerErrorAcks = async (id: string): Promise<void> => {
         try { await acknowledgeArchivedWorkerErrors(id) }

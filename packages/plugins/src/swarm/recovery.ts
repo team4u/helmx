@@ -192,28 +192,26 @@ export async function assertSwarmStateAvailable(ctx: HelmxPluginContext, groups:
 }
 
 export async function reconcileOrphanWorktreeHolds(
-  ctx: HelmxPluginContext, groups: Iterable<CollabGroupRecord>, logDiagnostic: (message: string) => void,
+  ctx: HelmxPluginContext, groups: ReadonlyMap<string, CollabGroupRecord>,
+  isDispatching: (id: string, name: string) => boolean, logDiagnostic: (message: string) => void,
 ): Promise<void> {
-  const holds = await listSwarmHolds(ctx)
-  const activeHoldTargets = new Map<string, string>()
-  for (const group of groups) {
-    if (group.status !== 'active') continue
-    for (const m of group.members) if (m.lifecycle === 'active' && m.worktreeId !== undefined) activeHoldTargets.set(`${group.id}:${m.name}`, m.worktreeId)
-  }
-  for (const wt of holds) {
+  for (const wt of await listSwarmHolds(ctx)) {
     const holdId = wt.hold?.holdId ?? ''
-    if (holdId !== '' && activeHoldTargets.get(holdId) === wt.id) continue
+    // A replay may acquire a hold before committing its member, or commit while another tree is cleaned.
+    const [id, name] = holdId.split(':')
+    if (id && name && (isDispatching(id, name) || groups.get(id)?.members.some(m =>
+      m.name === name && m.lifecycle === 'active' && m.worktreeId === wt.id))) continue
     if (holdId === '') { logDiagnostic(`跳过空 holdId 的孤儿 worktree '${wt.id}'`); continue }
     try {
       await cleanupManagedWorktree(ctx, wt.id)
       logDiagnostic(`已回收孤儿 worktree '${wt.id}' (holdId=${holdId})`)
     } catch (err) {
-      if (isUsageUnverifiableWorktreeError(err) || (err instanceof HelmxError && err.code === 'worktree_dirty')) {
+      if (isUsageUnverifiableWorktreeError(err) || (err instanceof HelmxError && (err.code === 'worktree_dirty' || err.code === 'worktree_missing'))) {
         try {
           await releaseWorktreeHoldById(ctx, holdId, wt.id)
-          logDiagnostic(`已保留孤儿 worktree '${wt.id}' 并解除 Swarm 持有锁，请核实后再清理。${errorMessageOf(err)}`)
+          logDiagnostic(`已保留孤儿工作树登记 '${wt.id}' 并解除 Swarm 持有锁，请核实后再清理。${errorMessageOf(err)}`)
         } catch (releaseError) {
-          logDiagnostic(`已保留孤儿 worktree '${wt.id}'，解除 Swarm 持有锁失败。${errorMessageOf(releaseError)}`)
+          logDiagnostic(`已保留孤儿工作树登记 '${wt.id}'，解除 Swarm 持有锁失败。${errorMessageOf(releaseError)}`)
         }
         continue
       }

@@ -12,6 +12,7 @@ import {
 import { vi, type TestContext } from 'vitest'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type ModelCatalog, type Profile, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
+import { createSwarmDispatchGuard } from '../../src/swarm/actions-group.js'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
 import type { CollabGroupRuntime, SwarmCoordinator } from '../../src/swarm/contracts.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
@@ -25,8 +26,8 @@ import {
  * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
  * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
  */
-export function createTestCollabRuntime(t: TestContext, ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
-  const runtime = createCollabGroupRuntime(ctx, getCoordinator)
+export function createTestCollabRuntime(t: TestContext, ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator, guard: ReturnType<typeof createSwarmDispatchGuard>): CollabGroupRuntime {
+  const runtime = createCollabGroupRuntime(ctx, getCoordinator, guard.isDispatching)
   t.onTestFinished(() => runtime.stopAndClear())
   return runtime
 }
@@ -304,9 +305,10 @@ export function makeMockCollabRuntime(
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader,
   } as unknown as SwarmCoordinator
-  const runtime = createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator)
+  const guard = createSwarmDispatchGuard()
+  const runtime = createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator, guard)
   fakeCoordinator.groups = runtime
-  return { runtime, fakeCtx, rawCtx, coordinator: fakeCoordinator }
+  return { runtime, guard, fakeCtx, rawCtx, coordinator: fakeCoordinator }
 }
 
 export function mountSwarmPluginDefinition(

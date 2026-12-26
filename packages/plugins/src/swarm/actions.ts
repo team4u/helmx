@@ -93,9 +93,8 @@ function detailWorktrees(worktrees: readonly (RetainedWorktreeInfo | UncleanedWo
   }))
 }
 
-export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator): void {
+export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator, guard = createSwarmDispatchGuard()): void {
   const redact = (value: string) => ctx.host.redact(value)
-  const guard = createSwarmDispatchGuard()
   const { createGroup, updateGroup, closeGroup, listGroups } = createGroupHandlers(ctx, coordinator, guard)
   const { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker } = createWorkerHandlers(ctx, coordinator, guard)
   const { boardPost, boardRead, boardStatus, completeBoardMembers } = createBoardHandlers(ctx, coordinator)
