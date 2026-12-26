@@ -386,6 +386,7 @@ export class UiSpecValidation {
     if (groups !== undefined) {
       if (!isPlainObject(groups)) this.fail('conversationGroups must be a plain object');
       this.safe(groups.doc as string, 'conversationGroups.doc', 'doc');
+      if (groups.membershipDoc !== undefined) this.safe(groups.membershipDoc as string, 'conversationGroups.membershipDoc', 'doc');
       this.safe(groups.groupParam as string, 'conversationGroups.groupParam', 'groupParam');
       const links = groups.links as { params: Record<string, string> }[] | undefined;
       for (const params of [groups.homeParams, ...(links ?? []).map(link => link.params)]) {

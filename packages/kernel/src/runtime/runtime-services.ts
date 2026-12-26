@@ -134,7 +134,10 @@ export function assembleRuntimeServices(
     persistSeq: (seq) => store.setEventSeq(seq),
     emitDiagnostic,
   })
-  const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({ config: configSvc, assertWritable, events }))
+  const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({
+    config: configSvc, assertWritable, events,
+    assertIndependent: id => runtime.plugins.assertIndependent(id),
+  }))
   events.redactFn = redact
   init.bindPlatformHost((type, payload) => events.publish(type, payload), assertWritable, (secret) => stashService.addRedaction(secret))
 
@@ -385,6 +388,7 @@ export function assembleRuntimeServices(
         }
       },
       ownershipOf,
+      hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
       isClosed,

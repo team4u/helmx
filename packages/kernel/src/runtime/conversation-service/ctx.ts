@@ -48,6 +48,7 @@ export interface ConversationServiceOptions {
   readonly asks: Pick<AskService, 'cancelByConversation' | 'listPendingIds' | 'pendingCount' | 'withInputAdmission'>
   readonly supersedePendingAsks: (id: number) => Promise<void>
   readonly ownershipOf: (id: number) => ConversationOwnership
+  readonly hasGroupMembership: (conversationId: number) => boolean
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
@@ -142,6 +143,8 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       return {
         ...base,
         ownedBy,
+        // A false value clears membership in clients merging summaries into retained details.
+        hasGroupMembership: o.hasGroupMembership(summary.id),
         ...(runtimeModel !== undefined ? { model: runtimeModel.model, thinkingLevel: runtimeModel.thinkingLevel, runtimeModelOverride: true as const } : {}),
         ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),
         ...(forkedFrom !== undefined ? { forkedFrom } : {}),

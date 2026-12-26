@@ -166,6 +166,8 @@ export const STOP_WINDOW_HOST_CALLS: ReadonlySet<string> = new Set([
 ]);
 
 export interface PluginState {
+  /** Retain only storage coordinates across disable, never executable contributions. */
+  conversationGroups?: readonly { doc: string; membershipDoc?: string }[]
   definition: PluginDefinition
   dependencies: string[]
   enabled: boolean

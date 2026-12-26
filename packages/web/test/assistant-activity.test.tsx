@@ -9,6 +9,8 @@ import { createViewport } from './helpers/shell-viewport.js'
 
 ensureHappyDom()
 const { withStoreRoot } = await import('./helpers/host-store.js')
+const { AssistantHome } = await import('../src/assistant/AssistantHome.js')
+const { useAssistantWindow } = await import('../src/assistant/personal.js')
 const { AssistantActivity, ChangesButton } = await import('../src/assistant/AssistantActivity.js')
 const { coreRpc, conversationsApi } = await import('../src/lib/api.js')
 const viewport = createViewport()
@@ -45,6 +47,26 @@ function setup() {
     conversationDetails: { 3: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Found **three** cases.', { id: 32 })] }) },
   })
 }
+
+test('assistant home excludes durable members from selection and restoration with no directory, including a newly joined linked conversation', async () => {
+  viewport.set(1280)
+  const linked = makeConversation(7, { title: 'Linked' })
+  const store = makeTestStore({ conversations: [linked, makeConversation(8, { title: 'Independent' })] })
+  store.applyServerUiPreferences({ ...store.getPrefsSlice().uiPreferences, assistantConversationId: 7 })
+  function Home() {
+    const id = useAssistantWindow(true)
+    return id ? <div>Assistant #{id}</div> : <AssistantHome />
+  }
+  await withStoreRoot(store, <Home />, async ({ host }) => {
+    assert.equal(host.textContent, 'Assistant #7')
+    act(() => store.updateLive(s => ({ ...s, conversations: [{ ...linked, hasGroupMembership: true }, s.conversations[1]!] })))
+    assert.match(host.textContent!, /belongs to a group/)
+    await actClick(mustQuery(host, '[aria-label="Change assistant conversation"]'))
+    const picker = mustQuery(document, '.assistant-picker')
+    assert.match(picker.textContent!, /Independent/)
+    assert.doesNotMatch(picker.textContent!, /Linked/)
+  })
+})
 
 test('home features a localized pending decision and opens the exact request on its original descendant', async () => {
   const store = setup()
