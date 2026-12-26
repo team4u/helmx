@@ -46,7 +46,7 @@
 .helmx-sidebar-resizer:focus-visible { outline: none; background: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .helmx-primary-pane[data-helmx-panel-focused='true']::after, .helmx-right-pane[data-helmx-panel-focused='true']::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); pointer-events: none; z-index: var(--z-pane-indicator); }
 .helmx-sidebar[data-helmx-region-ping='true']::after, .helmx-primary-pane[data-helmx-region-ping='true']::after, .helmx-right-pane[data-helmx-region-ping='true']::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--border-focus); pointer-events: none; z-index: var(--z-pane-indicator); }
-.helmx-shell.is-focus-mode .helmx-sidebar, .helmx-shell.is-focus-mode .helmx-sidebar-resizer, .helmx-shell.is-focus-mode .workspace-tab-bar, .helmx-shell.is-focus-mode .helmx-modal-dock-slot, .helmx-shell.is-focus-mode .mobile-nav-toggle { display: none; }
+.helmx-shell.is-focus-mode .helmx-sidebar, .helmx-shell.is-focus-mode .helmx-sidebar-resizer, .helmx-shell.is-focus-mode .workspace-tab-bar, .helmx-shell.is-focus-mode .mobile-nav-toggle { display: none; }
 .focus-mode-exit-btn { flex-shrink: 0; }
 .desktop-sidebar-expand-btn { display: none; }
 @media (min-width: 861px) {
@@ -165,11 +165,3 @@
 }
 .global-notice-detail { color: var(--fg-muted); }
 .global-notice-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
-.workspace-page-home:not([hidden]), .workspace-page-frame, .workspace-page-body { display: contents; }
-.workspace-pane-slot { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; }
-.workspace-page-notice { flex: 1; display: grid; place-items: center; }
-.workspace-pane-slot { width: 100%; overflow: hidden; container-type: inline-size; }
-.workspace-pane-slot .helmx-pane > .pane-topbar { min-height: 36px; height: 36px; padding: 0 8px; }
-.workspace-pane-slot .workspace-page-body > .helmx-pane { min-height: 0; min-width: 0; }
-.workspace-floating-body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.workspace-pane-slot .pane-topbar .pane-title { min-width: 0; }

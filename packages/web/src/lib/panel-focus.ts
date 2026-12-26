@@ -8,7 +8,6 @@ export interface ResolveComposerShortcutPanelInput {
   overlayRightOpen: boolean
   rightMaximized: boolean
   activeRight: RightStageFrame | undefined
-  scopedTarget?: RightStageFrame
 }
 
 export interface FocusInputShortcutPlan {
@@ -39,8 +38,7 @@ export function resolveVisiblePanel(
 }
 
 export function resolveComposerShortcutPanel(input: ResolveComposerShortcutPanelInput): FocusedPanel | null {
-  const { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight, scopedTarget } = input
-  if (scopedTarget) return isComposerKind(scopedTarget.kind) ? 'primary' : null
+  const { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight } = input
   if (!rightOpen) return isComposerKind(primaryTarget.kind) ? 'primary' : null
   if (overlayRightOpen) return isComposerKind(activeRight?.kind) ? 'split' : null
   if (panel === 'split') {
@@ -51,9 +49,8 @@ export function resolveComposerShortcutPanel(input: ResolveComposerShortcutPanel
 }
 
 export function resolveFocusInputShortcutPlan(input: ResolveComposerShortcutPanelInput): FocusInputShortcutPlan {
-  const { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight, scopedTarget } = input
+  const { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight } = input
   const composerPanel = resolveComposerShortcutPanel(input)
-  if (scopedTarget) return { claimablePanel: isClaimable(scopedTarget.kind) ? 'primary' : null, composerPanel }
   const useSplit = rightOpen && (overlayRightOpen || rightMaximized || panel === 'split')
   return {
     claimablePanel: useSplit

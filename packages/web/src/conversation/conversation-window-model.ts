@@ -20,7 +20,6 @@ export function touchConversationWindows(
   activeConversationId: number,
   limit: number,
   busyIds?: ReadonlySet<number>,
-  retained?: ReadonlySet<string>,
 ): readonly ConversationWindowEntry[] {
   const latestUse = latestWindowUse(windows)
   const index = windows.findIndex((window) => window.conversationId === activeConversationId)
@@ -28,7 +27,7 @@ export function touchConversationWindows(
   const entry = { conversationId: activeConversationId, lastUsedAt: latestUse + 1 }
   const next = windows.slice()
   next[index === -1 ? windows.length : index] = entry
-  return trimWindows(next, limit, (window) => window === entry || retained?.has(`c/${window.conversationId}`) ? 'protected' : busyIds?.has(window.conversationId) ? 'busy' : 'idle')
+  return trimWindows(next, limit, (window) => window === entry ? 'protected' : busyIds?.has(window.conversationId) ? 'busy' : 'idle')
 }
 
 export function pruneConversationWindows(

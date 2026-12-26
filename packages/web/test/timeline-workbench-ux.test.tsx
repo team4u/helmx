@@ -31,7 +31,7 @@ import type { NormalizedComposerInsertPayload } from '../src/conversation/conver
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
-const { BoundWorkbenchPane, RightStageShell } = await import('../src/conversation/RightStageShell.js')
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { HELMX_ARTIFACT_DRAG_MIME } = await import('../src/conversation/composer-drag-drop.js')
 
@@ -810,7 +810,7 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(store.getRightStage().tabs, [{ kind: 'workbench', conversationId: 1, tab: 'artifacts' }])
   })
 
-  test('会话工作台从其他分屏页打开，第二次点击恢复原页，组内按钮只调用传入的回调', async () => {
+  test('会话工作台从其他分屏页打开，第二次点击恢复原页', async () => {
     const convs = [makeConv(1), makeConv(2)]
     const store = makeTestStore({ conversations: convs, conversationDetails: detailsMap(convs) })
     store.actions.openRightConversation(2)
@@ -827,12 +827,6 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(store.getRightStage().tabs, openStage.tabs)
     assert.equal(store.getRightStage().activeKey, 'c:2')
 
-    let openedInGroup = 0
-    await ui.render(store, e(ConversationPane, { conversationId: 1, isSplit: true, onOpenPaneWorkbench: () => { openedInGroup++ } }))
-    await actClick(ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn'))
-    assert.equal(openedInGroup, 1)
-    assert.equal(store.getRightStage().activeKey, 'c:2')
-
     await act(async () => store.actions.closeRightTab('c:2'))
     await ui.render(store, e(ConversationPane, { conversationId: 1 }))
     const mainTrigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
@@ -843,7 +837,7 @@ describe('timeline-workbench-ux', () => {
     assert.equal(store.getNavSlice().rightOpen, true)
   })
 
-  test('BoundWorkbenchPane 将插件参数写回所属组面板并报告脏态', async () => {
+  test('工作台将插件参数写回当前右栏标签并报告脏态', async () => {
     const { usePluginContext, useScreenParams } = await import('@helmx/plugin-client')
     const panel = 'plugin:sample/bound'
     seedPluginClientModule('sample', 'index.tsx', {
@@ -860,17 +854,15 @@ describe('timeline-workbench-ux', () => {
       uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'bound', label: 'Bound', client: { module: 'index.tsx', export: 'BoundPanel' } } }],
     })
     store.actions.openRightConversation(2)
-    const patches: Array<Record<string, string | undefined>> = []
-    const dirty: boolean[] = []
-    const ui = await mountNode(store, e(BoundWorkbenchPane, {
-      conversationId: 2, tab: panel, params: { file: 'initial.md' }, visible: true,
-      onPaneParams: (patch) => patches.push(patch), onDirtyChange: (value) => dirty.push(value),
-    }))
+    store.actions.openRightWorkbench({ conversationId: 2, tab: panel, params: { file: 'initial.md' } })
+    const ui = await mountNode(store, <RightStageShell activeConversationId={1} inline renderTargetPane={() => null} />)
     await waitForCondition(() => ui.host.textContent?.includes('#2 initial.md') === true)
     await actClick(buttonByText(ui.host, '#2 initial.md'))
-    assert.deepEqual(patches, [{ file: 'updated.md' }])
-    assert.deepEqual(dirty, [true])
-    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(store.getRightStage().tabs, [
+      { kind: 'conversation', conversationId: 2 },
+      { kind: 'workbench', conversationId: 2, tab: panel, params: { file: 'updated.md' } },
+    ])
+    assert.equal(store.getState().rightTabMeta.get(store.getRightStage().activeKey)?.dirty, true)
   })
 
   test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async t => {

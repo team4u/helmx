@@ -42,7 +42,7 @@ describe('right-stage-merged-header', () => {
     }
     await actPointerDown(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn'))
     await waitForCondition(() => q('[role="menu"]', document.body) !== null)
-    assert.ok(qa('[role="menuitem"]', document.body).some((el) => /Swap left and right/.test(el.textContent ?? '')))
+    assert.ok(qa('[role="menuitem"]', document.body).some((el) => /Lock right panel/.test(el.textContent ?? '')))
     await dismissWithEscape(q('[role="menu"]', document.body)!, () => q('[role="menu"]', document.body) === null)
     await actClick(q<HTMLButtonElement>('.right-stage-tab-bar [role="tab"][data-tab-key="c:11"]')!)
     await waitForCondition(() => q('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame') !== null)
@@ -79,7 +79,6 @@ describe('right-stage-merged-header', () => {
     await waitForCondition(() => q('[role="menu"]', dialog) !== null)
     const entries = qa('[role="menuitem"]', dialog).map((item) => item.textContent)
     assert.ok(entries.some((text) => text?.includes('Lock right panel')))
-    assert.ok(!entries.includes('Swap left and right'))
     await actKey(q('[role="menu"]', dialog)!, 'Escape')
     assert.equal(q('.right-stage-maximize-btn', dialog), null)
     assert.equal(q('.workbench-host-topbar'), null)

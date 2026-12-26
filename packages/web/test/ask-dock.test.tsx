@@ -19,7 +19,7 @@ import { askPosts } from './helpers/ask-posts.js'
 import { jsonOk } from './helpers/fetch-stub.js'
 import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fixtures.js'
 
-const { PaneShortcutContext, bindPaneShortcutScope } = await import('../src/lib/pane-shortcuts.js')
+const { PaneShortcutContext } = await import('../src/lib/pane-shortcuts.js')
 const { AskDock } = await import('../src/conversation/AskDock.js')
 const { TraceRow } = await import('../src/conversation/TimelineRows.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
@@ -170,37 +170,19 @@ describe('ask-dock', () => {
     for (const card of document.querySelectorAll('.ask-dock')) assert.equal(card.querySelector('label')?.htmlFor, card.querySelector('input')?.id)
   })
 
-  test('duplicate visible Ask Docks only accept window shortcuts in the focused pane', async () => {
-    const ask = choiceAsk('shared-keyboard')
-    const store = makeStore({ pendingAsks: [ask] })
-    const pane = (paneId?: string) => e('div', { 'data-helmx-panel': 'primary', 'data-pane-id': paneId },
-      e(PaneShortcutContext.Provider, { value: paneId }, e(AskDock, { conversationId: 1 })))
-    const target = { kind: 'conversation', conversationId: 1 } as const
-    const unbind = bindPaneShortcutScope(store, { id: 'float:ask', target, close: () => {} })
-    try {
-      await withMountedRoot(e(TestStoreProvider, { value: store }, pane(), pane('group:ask'), pane('float:ask')), async () => {
-        assert.equal(cards().length, 3)
-        assert.ok(document.activeElement === radiosIn(cards()[2])[0])
-        act(() => (document.activeElement as HTMLElement).blur())
-        await tabKey(document.body, '2')
-        assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
-          ['false', 'true'], ['false', 'true'], ['false', 'true'],
-        ])
-        unbind()
-        const unbindNext = bindPaneShortcutScope(store, { id: 'group:ask', target, close: () => {} })
-        try {
-          act(() => (document.activeElement as HTMLElement).blur())
-          await tabKey(document.body, '1')
-          assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
-            ['true', 'false'], ['true', 'false'], ['true', 'false'],
-          ])
-        } finally {
-          unbindNext()
-        }
-      })
-    } finally {
-      unbind()
-    }
+  test('an embedded Ask Dock leaves window shortcuts and initial focus to the host conversation', async () => {
+    const store = makeStore({ pendingAsks: [choiceAsk('host-keyboard'), choiceAsk('embedded-keyboard', 9)] })
+    await withMountedRoot(e(TestStoreProvider, { value: store },
+      e(AskDock, { conversationId: 1 }),
+      e(PaneShortcutContext.Provider, { value: 'embedded' }, e(AskDock, { conversationId: 9 }))), async () => {
+      assert.equal(cards().length, 2)
+      assert.ok(document.activeElement === radiosIn(cards()[0])[0])
+      act(() => (document.activeElement as HTMLElement).blur())
+      await tabKey(document.body, '2')
+      assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
+        ['false', 'true'], ['false', 'false'],
+      ])
+    })
   })
 
   test('i18n live switching (en <-> zh-CN) for static copy & bilingual LocalizedText AskSpec, plus 409 CAS conflict guidance', async () => {

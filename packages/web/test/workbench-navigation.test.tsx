@@ -125,9 +125,6 @@ test('首入判断读取实时状态，只有宽屏空白右栏能打开，不�
     overlay.setAttribute('role', 'dialog')
     container.append(overlay)
     assert.ok(!openIfEmpty())
-    overlay.setAttribute('role', 'complementary')
-    overlay.dataset.windowMode = 'docked'
-    assert.ok(!openIfEmpty())
     overlay.remove()
     act(() => setConversationFormDirty('workbench-probe', true, 1))
     try { assert.ok(!openIfEmpty()) } finally { act(() => setConversationFormDirty('workbench-probe', false, 1)) }
@@ -191,14 +188,17 @@ test('工作台和带条目锚点的会话保留平级标签，主区同一会�
   other().toggle()
   assert.deepEqual(store.getLocationState().rightFrame, original)
   store.actions.setRightLocked(false)
-  assert.ok(board().canCompare)
+  assert.ok(!board().active && !board().canCompare && other().canCompare)
+  store.actions.openTarget('conversation:1')
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  assert.ok(board().active && board().canCompare)
   ctx.openArtifact('art', { conversationId: 2, mode: 'pinned' })
   assert.deepEqual(store.getLocationState().rightFrame, { kind: 'artifact', artifactId: 'art', conversationId: 2 })
   ctx.openArtifact('art', { conversationId: 2, mode: 'modal' })
   assert.deepEqual(store.getActiveModal(), { kind: 'artifact-preview', artifactId: 'art', conversationId: 2 })
 })
 
-test('刷新和历史恢复无 right 的场景不补开，分屏草稿、放大、平铺不能对照', t => {
+test('刷新和历史恢复无 right 的场景不补开，分屏有草稿或已放大时不能对照', t => {
   t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
   const timing = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' } as PerformanceNavigationTiming])
   try {
@@ -229,9 +229,6 @@ test('刷新和历史恢复无 right 的场景不补开，分屏草稿、放大�
   store.actions.openTarget('screen:demo:teams/docs')
   const screen = createPluginClientHostPort(store).workbenchNavigation!({ pluginId, tab, isSplit: false })
   assert.ok(screen.getSnapshot().canCompare && !screen.getSnapshot().openIfEmpty())
-  store.actions.createSplitGroup([primaryTarget, { kind: 'conversation', conversationId: 2 }])
-  assert.equal(store.getPrimaryTarget().kind, 'group')
-  assert.ok(!header().canCompare && !header().openIfEmpty())
 })
 
 test('面板缺失或可见范围变化时不消耗首入机会', t => {

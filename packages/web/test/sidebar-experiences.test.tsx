@@ -26,7 +26,6 @@ ensureHappyDom()
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 const { createShellRoot } = await import('./helpers/shell-root.js')
-const { withStoreRoot } = await import('./helpers/host-store.js')
 const { SidebarConversationBrowser, SidebarScopeTabs } = await import('../src/shell/SidebarConversationGroups.js')
 const { useSidebarNavigation } = await import('../src/shell/use-sidebar-navigation.js')
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
@@ -257,7 +256,7 @@ test('各范围独立记住筛选、折叠和滚动，独立会话的搜索结�
   } finally { height.mockRestore() }
 })
 
-test('切换主标签、平铺窗格与成员归属时跟随首页、待命与子会话，右侧焦点不抢范围', async () => {
+test('切换主标签与成员归属时跟随首页、待命与子会话，右侧焦点不抢范围', async () => {
   const groups = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), label: `Team ${i + 1}` }))
   const home = (teamId: string) => ({ kind: 'screen' as const, pluginId: 'demo:teams', screenId: 'list', params: { teamId } })
   const agent = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: '3' } }
@@ -285,36 +284,18 @@ test('切换主标签、平铺窗格与成员归属时跟随首页、待命与�
   assert.deepEqual(current(), [])
   assert.ok(rootIds(container).includes(1))
   await move('1')
-  await act(async () => store.actions.createSplitGroup([home('2'), child]))
-  assert.equal(store.getPrimaryTarget().kind, 'group')
-  const { WorkspacePanes, SplitGroupStage } = await import('../src/shell/WorkspacePanes.js')
-  await withStoreRoot(store, <WorkspacePanes><SplitGroupStage /></WorkspacePanes>, async ({ container: stage }) => {
-    const [projectPane, conversationPane] = stage.querySelectorAll<HTMLElement>('.workspace-pane-slot')
-    await act(async () => projectPane!.focus())
-    assert.deepEqual(current(), ['Team 2'])
-    await act(async () => conversationPane!.focus())
-    assert.ok(!groupRow(container, '2'))
-    assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
-    await act(async () => projectPane!.focus())
-    assert.deepEqual(current(), ['Team 2'])
-    assert.ok(!groupRow(container, '1'))
-  }, { tooltip: true })
+  assert.deepEqual(current(), ['Team 1'])
+  assert.ok(container.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
 })
 
-test('平铺组未进入交互时也保留并定位最近八条之外的活动成员', async () => {
+test('侧栏保留并定位最近八条之外的主会话', async () => {
   const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
-    conversations: Array.from({ length: 12 }, (_, index) => conv({ id: index + 1 })),
+    conversations: Array.from({ length: 12 }, (_, index) => conv({ id: index + 1, updatedAt: index + 1 })),
   })
   const container = await renderList(store)
-  await act(async () => store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }, { kind: 'conversation', conversationId: 2 }]))
-  const target = store.getPrimaryTarget()
-  assert.ok(target.kind === 'group')
-  const group = store.getState().splitGroups[target.groupId]!
-  const focused = group.panes.find(p => p.id === group.focusedId)!.target
-  assert.ok(focused.kind === 'conversation')
-  assert.ok(rootIds(container).includes(focused.conversationId))
+  assert.ok(rootIds(container).includes(1))
   await actClick(container.querySelector('[data-sidebar-action="locate"]'))
-  assert.equal(document.activeElement?.closest('[data-conversation-id]')?.getAttribute('data-conversation-id'), String(focused.conversationId))
+  assert.equal(document.activeElement?.closest('[data-conversation-id]')?.getAttribute('data-conversation-id'), '1')
 })
 
 test('完整项目目录展示跨范围状态，支持置顶、键盘筛选与右键', async () => {

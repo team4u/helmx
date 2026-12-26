@@ -11,7 +11,6 @@ import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
-import { clearConversationFormDirty, setConversationFormDirty } from '../src/conversation/conversation-stores.js'
 import {
   WIDE_PANEL, conversations, doAndSettle, host, mockViewportWidth, mount, mountMemory, mountReal,
   navHash, observed, originalMatchMedia, reset, sendSseEvent, settle, storeHandle, summary,
@@ -24,7 +23,7 @@ const qa = <T extends Element = HTMLElement>(sel: string, root: ParentNode = doc
 describe('conversation-right-stage-desktop', () => {
   afterEach(() => { reset(); window.matchMedia = originalMatchMedia })
 
-  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc、双向 Dock 互斥与单新话题入口', async () => {
+  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc 与单新话题入口', async () => {
     mockViewportWidth(true)
     await mountReal('#/c/1?right=wb/artifacts', { list: conversations, ui: [WIDE_PANEL] })
     await waitForCondition(() => q('.helmx-panes.has-right .helmx-right-pane .right-stage-shell.is-inline', host!) !== null && q('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]', host!) !== null)
@@ -56,14 +55,6 @@ describe('conversation-right-stage-desktop', () => {
     await navHash('#/c/1'); await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) === null)
     assert.ok(!q('.helmx-panes.has-right', host!) && q('.helmx-right-pane[hidden]', host!) !== null)
     await navHash('#/c/1?right=wb/artifacts'); await waitForCondition(() => splitRatio() === '0.62')
-
-    await navHash('#/c/1?right=wb/artifacts&modal=skill&conv=1&id=example')
-    await waitForCondition(() => q('button[aria-label="Dock to side"]') !== null)
-    await actClick(q<HTMLButtonElement>('button[aria-label="Dock to side"]')!)
-    await waitForCondition(() => q('.helmx-shell.has-modal-dock', host!) !== null && q('.helmx-right-pane:not([hidden])', host!) === null)
-
-    await navHash('#/c/1?right=wb/artifacts&modal=skill&conv=1&id=example')
-    await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null && !q('.helmx-shell', host!)!.classList.contains('has-modal-dock'))
 
     await navHash('#/c/999?right=c/111')
     await waitForCondition(() => q('.helmx-right-pane .right-stage-conv-frame .pane-topbar', host!) !== null)
@@ -452,7 +443,7 @@ describe('conversation-right-stage-desktop', () => {
     }
   })
 
-  test('右舞台 TabStrip 菜单（Move to main 晋升）、跨会话锁定、子任务父上下文与左右交换脏态守卫', async () => {
+  test('右舞台 TabStrip 菜单（Move to main 晋升）、跨会话锁定与子任务父上下文', async () => {
     const screenUi = { pluginId: 'sample', surface: 'screen', spec: { id: 'board', label: 'Sample Board', title: 'Sample Board' } }
     mockViewportWidth(true)
     await mount('#/c/1?right=wb/artifacts', { list: [...conversations, summary(2, undefined, '会话 2')], ui: [screenUi] })
@@ -507,7 +498,7 @@ describe('conversation-right-stage-desktop', () => {
     await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
     assert.equal(storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 11), false)
 
-    // 跨会话锁定、子任务父上下文、脏态守卫与左右交换
+    // 跨会话锁定、子任务父上下文
     await openConv(1); await doAndSettle(() => storeHandle!.closeRightStage())
     await doAndSettle(() => storeHandle!.openRightWorkbench({ tab: 'artifacts' }))
     const openMore = async () => {
@@ -515,7 +506,6 @@ describe('conversation-right-stage-desktop', () => {
       await waitForCondition(() => q('[role="menu"]', document.body) !== null)
       return menuItems()
     }
-    const openSwap = async () => (await openMore()).find((item) => item.textContent?.trim() === 'Swap left and right')!
     await actClick((await openMore()).find((item) => item.textContent?.includes('Lock right panel'))!); await waitForCondition(() => storeHandle!.rightLocked === true)
     await openConv(2); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
     assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:1:artifacts"]', host!)!.textContent?.includes('#1'))
@@ -529,17 +519,5 @@ describe('conversation-right-stage-desktop', () => {
     const c11Items = await openDots('c:11')
     assert.ok(c11Items.some((el) => /Open parent \(#1\)/.test(el.textContent ?? '')))
     await dismiss()
-
-    await act(async () => { setConversationFormDirty('right-stage-test:11', true, 11) })
-    const dirtySwap = await openSwap()
-    assert.ok(dirtySwap.getAttribute('aria-disabled') === 'true' && /unsaved edits/.test(dirtySwap.getAttribute('title') ?? ''))
-    await dismiss()
-    await act(async () => { clearConversationFormDirty('right-stage-test:11') })
-
-    const swapBtn = await openSwap()
-    assert.equal(swapBtn.getAttribute('aria-disabled'), null)
-    await actClick(swapBtn)
-    await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
-    assert.equal(storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 2), true)
   })
 })

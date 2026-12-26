@@ -38,9 +38,8 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { usePrimaryPaneTarget } from '../lib/command-focus.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
@@ -717,12 +716,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const filterOpen = searchOpen || search !== ''
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus() }, [searchOpen])
 
-  const reading = useHelmxSelector(state => state.readingPaneTarget)
-  const primary = usePrimaryPaneTarget(store.primaryTarget)
-  const navigation = reading ? { primaryTarget: reading, rightTarget: null, rightOpen: false, focusedPanel: 'primary' as const }
-    : { primaryTarget: primary, rightTarget: store.rightTarget, rightOpen: store.rightOpen, focusedPanel: store.focusedPanel }
-  const activeConversationIds = useMemo(() => activeConversationIdsOf(navigation), [navigation.primaryTarget, navigation.rightTarget])
-  const focusedTarget = activeTargetForPanel(navigation.primaryTarget, navigation.rightTarget, navigation.focusedPanel, navigation.rightOpen)
+  const primary = store.primaryTarget
+  const activeConversationIds = useMemo(() => activeConversationIdsOf(store), [primary, store.rightTarget])
+  const focusedTarget = activeTargetForPanel(primary, store.rightTarget, store.focusedPanel, store.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
   const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
@@ -904,7 +900,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(res.targetId)
   }
 
-  const splitLabel = t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')
+  const splitLabel = t('shell.sidebar.openInRightSplit')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
     readConversationCache,
     titleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
@@ -916,8 +912,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady)
   const showListControls = workingSet.totalRootCount > 0 || filterOpen
-  const overviewActive = resolveSidebarTargetPresence(navigation, target => target.kind === 'overview' && target.params?.fixed !== '1').active
-  const standbyPresence = resolveSidebarTargetPresence(navigation, (target) => target.kind === 'agent' && target.draftScope?.id === scope?.group.id && target.draftScope?.pluginId === scope?.directory.pluginId)
+  const overviewActive = resolveSidebarTargetPresence(store, target => target.kind === 'overview' && target.params?.fixed !== '1').active
+  const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === scope?.group.id && target.draftScope?.pluginId === scope?.directory.pluginId)
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
 
   const topicActions = (
@@ -937,7 +933,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   )
 
   const renderCard = (card: OverviewCard) => {
-    const rootPresence = getConversationPresence(navigation, card.root.id)
+    const rootPresence = getConversationPresence(store, card.root.id)
     const visibleDescendants = visibleByRoot.get(card.root.id) ?? EMPTY_DESCENDANTS
     const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
     const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
@@ -948,7 +944,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         main={card.root.id === mainConversationId}
         tracking={tracking.get(card.root.id)}
         visibleDescendants={visibleDescendants}
-        descendantNavigation={!listWindow.enabled && visibleDescendants.length > 0 ? navigation : undefined}
+        descendantNavigation={!listWindow.enabled && visibleDescendants.length > 0 ? store : undefined}
         viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}
         active={rootPresence.active}
         split={rootPresence.splitSecondary}
@@ -1002,7 +998,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     if (!card) return renderSection(group)
     if (!descendant) return renderCard(card)
     return <div className="sidebar-overview-descendants">
-      <SidebarWorkingSetDescendantRow descendant={descendant} navigation={navigation} viewedConversationIds={effectiveViewedIds}
+      <SidebarWorkingSetDescendantRow descendant={descendant} navigation={store} viewedConversationIds={effectiveViewedIds}
         ctx={rowCtx}
         renaming={renamingId === descendant.conv.id} renamePending={renamePendingId === descendant.conv.id}
         located={locatedConversationId === descendant.conv.id} />

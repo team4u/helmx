@@ -10,7 +10,7 @@ import {
 import type { HelmxIconName, ScreenTabMetaUpdate, TabStripItem } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import {
-  activeRightStageFrame, canPromoteRightFrame, DEFAULT_WORKBENCH_TAB, normalizeWorkbenchTab,
+  activeRightStageFrame, DEFAULT_WORKBENCH_TAB, normalizeWorkbenchTab,
   rightStageFrameKey, type RightStageState,
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
@@ -20,7 +20,6 @@ import { extractScreenTitleParamBasename, resolveConversationTabStatus } from '.
 
 export interface ResolvedWorkbenchPanelMeta { layout: WorkbenchPanelLayout; preferredWidth: WorkbenchPanelWidth; spec?: WorkbenchPanelSpec }
 export interface RightFrameParentInfo { readonly parentId: number; readonly label: string }
-export type RightFrameSwapEligibility = { readonly eligible: true } | { readonly eligible: false; readonly reason: 'unsupported' | 'dirty' }
 
 const PLACEHOLDER_CONV_TITLE_RE = /^(?:Subagent|子代理|子会话)\s+#?\d+$/i
 const STATIC_FRAME_ICONS: Partial<Record<RightStageFrame['kind'], HelmxIconName>> = {
@@ -148,16 +147,6 @@ export function resolveRightFrameParentInfo(frame: RightStageFrame | undefined, 
   const parentTitle = meaningfulConversationTitle(conversations.find((c) => c.id === conv.parentConversationId)?.title)
   return { parentId: conv.parentConversationId, label: parentTitle !== undefined ? `#${conv.parentConversationId} ${parentTitle}` : `#${conv.parentConversationId}` }
 }
-
-export function resolveRightFrameSwapEligibility(input: {
-  readonly frame: RightStageFrame | undefined; readonly primaryDirty?: boolean; readonly rightDirty?: boolean; readonly swapSupported?: boolean
-}): RightFrameSwapEligibility {
-  if (input.frame === undefined || !canPromoteRightFrame(input.frame) || input.swapSupported === false) return { eligible: false, reason: 'unsupported' }
-  return input.primaryDirty === true || input.rightDirty === true ? { eligible: false, reason: 'dirty' } : { eligible: true }
-}
-
-export const resolveRightFrameSwapTooltip = (eligibility: RightFrameSwapEligibility, t: WebMessageTranslator): string =>
-  eligibility.eligible ? t('conv.rightStage.swapWithPrimary') : t(eligibility.reason === 'dirty' ? 'conv.rightStage.swapWithPrimaryDirty' : 'conv.rightStage.swapWithPrimaryUnsupported')
 
 export function buildRightStageTabStripItems({
   rightStage, conversations, background, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
