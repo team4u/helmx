@@ -83,28 +83,28 @@ describe('toConversationEntry & deriveConversationLive', () => {
     const b = { ...a, taskId: 3, output: 'secret-A' }
     const project = (state: ReturnType<typeof observeLiveTools>) =>
       deriveConversationLive(1, state, 999, undefined, undefined, undefined, (s) => s.replace(/secret-./g, '[REDACTED]')).tools
-    const times = (state: ReturnType<typeof observeLiveTools>) => project(state).map((t) => [t.startedAt, t.lastOutputAt])
+    const times = (state: ReturnType<typeof observeLiveTools>) => project(state).map(t => t.startedAt)
     const waiting = observeLiveTools({ run, tools: [{ ...a, status: 'pending' }] }, undefined, undefined, 10)
-    assert.deepEqual(times(waiting), [[undefined, undefined]])
+    assert.deepEqual(times(waiting), [undefined])
     const initial = observeLiveTools({ run, tools: [a], nestedTools: [b] }, undefined, waiting, 20)
-    assert.deepEqual(times(initial), [[20, undefined], [20, 20]])
+    assert.deepEqual(times(initial), [20, 20])
     const first = { ...a, output: 'first' }
     const changed = observeLiveTools({ run, tools: [first], nestedTools: [b] }, undefined, initial, 30)
-    assert.deepEqual(times(changed), [[20, 30], [20, 20]])
+    assert.deepEqual(times(changed), [20, 20])
     const redacted = { ...b, output: 'secret-B' }
     const samePreview = observeLiveTools({ run, tools: [first], nestedTools: [redacted] }, undefined, changed, 40)
     assert.equal(project(samePreview)[1]?.result, '[REDACTED]')
-    assert.deepEqual(times(samePreview), [[20, 30], [20, 40]])
+    assert.deepEqual(times(samePreview), [20, 20])
     const sliding = { run, tools: [{ ...first, droppedBytes: 5 }], nestedTools: [redacted] }
     const repeated = observeLiveTools(sliding, undefined, samePreview, 50)
-    assert.deepEqual(times(repeated), [[20, 50], [20, 40]])
+    assert.deepEqual(times(repeated), [20, 20])
     assert.deepEqual(times(observeLiveTools(structuredClone(sliding), undefined, repeated, 60)), times(repeated))
-    assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, repeated, 65)), [[65, undefined]])
-    assert.deepEqual(times(observeLiveTools({ run, tools: [{ ...first, taskId: 4 }] }, undefined, repeated, 70)), [[70, 70]])
+    assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, repeated, 65)), [65])
+    assert.deepEqual(times(observeLiveTools({ run, tools: [{ ...first, taskId: 4 }] }, undefined, repeated, 70)), [70])
     for (const status of ['waiting', 'sleeping', 'done']) {
       const ended = observeLiveTools({ run, tools: [{ ...first, status }] }, undefined, repeated, 80)
-      assert.deepEqual(times(ended), [[undefined, undefined]])
-      assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, ended, 90)), [[90, undefined]])
+      assert.deepEqual(times(ended), [undefined])
+      assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, ended, 90)), [90])
     }
   })
 
@@ -183,7 +183,7 @@ describe('EventHub core event types', () => {
 
   it('keeps tool observations when the live preview exceeds the frame budget', () => {
     const { hub } = makeHub()
-    const tool = { ...live.tools[0]!, startedAt: 10, lastOutputAt: 20 }
+    const tool = { ...live.tools[0]!, startedAt: 10 }
     hub.publishTransientLive({ ...live, tools: [{ ...tool, input: 'x'.repeat(300_000) }] })
     assert.deepEqual(hub.currentSnapshot().conversationLives?.[0]?.tools, [tool])
     hub.close()
@@ -417,20 +417,17 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       await kernel.conversations.submitInput(1, 'Inspect configuration')
       await waitFor(() => findTool(snapshots.at(-1))?.startedAt !== undefined)
       const silent = findTool(snapshots.at(-1))!
-      assert.equal(silent.lastOutputAt, undefined)
       startOutput.resolve()
       await waitFor(() => snapshots.some((live) => findTool(live)?.result === 'starting\n'))
       const first = findTool(snapshots.at(-1))
       assert.equal(first?.startedAt, silent.startedAt)
-      assert.ok(first?.startedAt && first.lastOutputAt && first.startedAt < first.lastOutputAt)
       next.resolve()
       const result = 'starting\n[REDACTED]\n'
       await waitFor(() => findTool(snapshots.at(-1))?.result === result)
       assert.ok(!JSON.stringify(snapshots).includes('partial-'))
       const latest = findTool(snapshots.at(-1))
       assert.deepEqual(latest?.input, { path })
-      assert.equal(latest?.startedAt, first.startedAt)
-      assert.ok(latest?.lastOutputAt && latest.lastOutputAt > first.lastOutputAt)
+      assert.equal(latest?.startedAt, silent.startedAt)
       const sink = new RecordingEventSink()
       const stream = kernel.events.openStream(sink, { bootId: kernel.events.bootId, afterSeq: kernel.events.seq })
       assert.ok(startStream(stream, sink))
@@ -450,7 +447,6 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       assert.deepEqual(recovered?.input, { path })
       assert.equal(recovered?.result, result)
       assert.ok(recovered?.startedAt && recovered.startedAt >= reattachedAt)
-      assert.equal(recovered.lastOutputAt, recovered.startedAt)
       assert.deepEqual(findTool(kernel.events.currentSnapshot().conversationLives?.find((live) => live.conversationId === 1)), recovered)
     } finally {
       startOutput.resolve()

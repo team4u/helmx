@@ -49,8 +49,8 @@ async function openProcess(host: HTMLElement) {
 }
 
 test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、active thinking、已结算派工', () => {
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
-  const textTurn = makeTurn([{ kind: 'text', key: 'txt:1', text: '已有输出' }])
+  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'text', response: { state: 'streaming' }, key: 'txt:1', text: '输出…' }], { live: true }), { id: 1, status: 'idle' }), true)
+  const textTurn = makeTurn([{ kind: 'text', response: { state: 'settled' }, key: 'txt:1', text: '已有输出' }])
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: true }), true)
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'blocked' }, { isLatestTurn: true }), true)
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
@@ -87,11 +87,15 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只
     makeUserEntry('帮我查一下配置', { id: 1 }),
     { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先读取配置文件看一下。' }, { type: 'toolCall', id: 'call_1', name: 'read', arguments: { path: 'config.json' } }] }] },
     { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call_1', toolName: 'read', content: [{ type: 'text', text: '{"port":3202}' }] }] },
-    makeAssistantEntry('端口配置为 3202，运行正常。', { id: 4 }),
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [
+      { type: 'text', text: '端口配置为 3202，' }, { type: 'thinking', thinking: '核对' },
+      { type: 'text', text: '运行正常。' }, { type: 'thinking', thinking: '完毕' },
+    ] }] },
   ]
   await withMockClipboard(async ({ copied }) => {
     await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host }) => {
-      // The interim text before the tool call is process, not the answer: copy takes the final reply only, directly.
+      assert.equal(host.querySelector('.msg-ai-block > [data-answer-block]')?.textContent, '端口配置为 3202，运行正常。')
+      assert.doesNotMatch(host.querySelector('.msg-ai-process-body')!.textContent!, /端口配置为|运行正常/)
       const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
       assert.ok(copyBtn.classList.contains('btn-icon-xs') && !copyBtn.classList.contains('helmx-copy-menu-trigger'))
       assert.equal(copyBtn.getAttribute('aria-haspopup'), null)
@@ -188,7 +192,7 @@ test('收起时命令独占一行，展开查看进度，结算与重新打开�
   })
 })
 
-test('默认列表直接查阅进度与分组文件，静默时长只取本次命令观测时间，收到新输出即清除', async () => {
+test('默认列表逐行查阅文件和运行命令，更新输出时保持原行和计时', async () => {
   const now = Date.now()
   const conv = makeConv({ status: 'working', runStartedAt: now - 60_000 })
   const entries: ConversationEntry[] = [makeUserEntry('check', { id: 1 })]
@@ -198,27 +202,30 @@ test('默认列表直接查阅进度与分组文件，静默时长只取本次�
   }
   const input = { command: 'pnpm build' }
   entries.push({ id: 6, kind: 'pi.assistant', createdAt: now - 55_000, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'run', name: 'bash', arguments: input }] }] })
-  const project = (startedAt?: number, lastOutputAt?: number, result = '') => renderTimelineTree(conv, entries, { live: {
-    conversationId: 1, text: '', tools: [{ callId: 'run', toolName: 'bash', input, status: 'running', startedAt, lastOutputAt, result }], updatedAt: now,
+  const project = (result = '') => renderTimelineTree(conv, entries, { live: {
+    conversationId: 1, text: '', tools: [{ callId: 'run', toolName: 'bash', input, status: 'running', startedAt: now - 36_000, result }], updatedAt: now,
   } })
   await withMountedRoot(project(), async ({ host, rerender }) => {
     const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const feed = host.querySelector('.conv-activity-feed')!
     assert.ok(!feed.querySelector('button button') && !feed.textContent?.includes('source of'))
-    assert.doesNotMatch(feed.textContent ?? '', /Quiet/)
-    await rerender(project(now - 36_000))
-    assert.match(feed.querySelector('[data-running] .helmx-timeline-row-status')?.textContent ?? '', /Quiet 3\ds/)
-    assert.equal(feed.querySelectorAll('.conv-activity-item').length, 2)
-    await rerender(project(now - 36_000, now - 16_000, 'Building 1/2'))
-    assert.match(feed.textContent ?? '', /Quiet 1\ds/)
+    const buttons = feed.querySelectorAll<HTMLButtonElement>('[data-activity="tool"] button')
+    assert.equal(buttons.length, 3)
+    assert.match(buttons[0]!.textContent!, /one\.ts/)
+    assert.match(buttons[1]!.textContent!, /two\.ts/)
+    assert.match(buttons[2]!.textContent!, /pnpm build.*3\ds/)
+    await rerender(project('Building 1/2'))
     assert.ok(!feed.querySelector('[data-activity=output]'))
     await actClick(feed.querySelector('[data-activity="tool"] button'))
     assert.match(findDetail()?.textContent ?? '', /source of one.ts/)
     await actClick(findDetail()?.querySelector('button[aria-label="Next step"]'))
     assert.match(findDetail()?.textContent ?? '', /source of two.ts/)
     await closeDetail()
-    await rerender(project(now - 36_000, now, 'Building 2/2'))
-    assert.doesNotMatch(feed.textContent ?? '', /Quiet/)
+    await actClick(buttons[1]!)
+    assert.match(findDetail()?.textContent ?? '', /source of two.ts/)
+    await closeDetail()
+    await rerender(project('Building 2/2'))
+    assert.ok(feed.querySelector('[data-running] button') === buttons[2])
     await actClick(feed.querySelector('[data-running] button'))
     assert.match(findDetail()?.textContent ?? '', /pnpm build.*Building 2\/2/s)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')

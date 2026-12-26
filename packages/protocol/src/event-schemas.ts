@@ -50,7 +50,7 @@ const specialPayloads = {
     tools: s.array(s.object({
       callId: field.str, toolName: field.str, status: field.choice(['running', 'done', 'error']),
       input: s.optional(field.unk), result: s.optional(field.unk),
-      startedAt: field.optNonNegInt, lastOutputAt: field.optNonNegInt,
+      startedAt: field.optNonNegInt,
     })),
     updatedAt: field.num,
     thinking: field.optStr,

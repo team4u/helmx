@@ -163,13 +163,13 @@ export function diffConversationLive(prev: ConversationLive, next: ConversationL
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
-const toolKeys = new Set(['callId', 'toolName', 'input', 'status', 'result', 'startedAt', 'lastOutputAt'])
+const toolKeys = new Set(['callId', 'toolName', 'input', 'status', 'result', 'startedAt'])
 const isOptionalTime = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
 
 function isValidTool(tool: unknown): boolean {
   return isObj(tool) && typeof tool.callId === 'string' && typeof tool.toolName === 'string' &&
     (tool.status === 'running' || tool.status === 'done' || tool.status === 'error') &&
-    isOptionalTime(tool.startedAt) && isOptionalTime(tool.lastOutputAt) && Object.keys(tool).every((key) => toolKeys.has(key))
+    isOptionalTime(tool.startedAt) && Object.keys(tool).every((key) => toolKeys.has(key))
 }
 
 function isValidContentBlock(block: unknown): block is ConversationLiveMessage['content'][number] {

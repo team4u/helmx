@@ -171,7 +171,7 @@ test('live 合并、去重、文本合并、时序与工具摘要/产物引用/�
     assistantEntry(2, [{ type: 'text', text: '第二' }, { type: 'thinking', thinking: '继续' }]),
   ]).filter((i) => i.kind === 'assistant')
   assert.equal(merged.length, 1)
-  assert.deepEqual(merged[0]!.segments.filter((s) => s.kind === 'text').map((s) => (s.kind === 'text' ? s.text : '')), ['第一第二'])
+  assert.deepEqual(merged[0]!.segments.filter((s) => s.kind === 'text').map((s) => (s.kind === 'text' ? s.text : '')), ['第一', '第二'])
 
   const ordered = buildTimelineItems([assistantEntry(1, [toolCall('call-1', 'bash', { command: 'pwd' })]), toolRes(2, 'call-1', 'bash', { text: '/tmp' }), assistantEntry(3, [{ type: 'text', text: '完成' }])])[0]
   assert.ok(ordered?.kind === 'assistant')
@@ -207,12 +207,12 @@ test('同名并发与嵌套调用重复使用调用 ID 时，输出、计时和�
   const entries = [assistantEntry(1, [toolCall('parent/1', 'shell', { command: 'first' })])]
   const tools = collectToolTraces(buildTimelineItems(entries, { live: {
     conversationId: 1, text: '', updatedAt: 1000, tools: [
-      { callId: 'parent/1', toolName: 'shell', status: 'running', startedAt: 100, lastOutputAt: 130, result: '10%' },
-      { callId: 'parent/1', toolName: 'shell', status: 'running', input: { command: 'second' }, startedAt: 200, lastOutputAt: 300, result: '30%' },
+      { callId: 'parent/1', toolName: 'shell', status: 'running', startedAt: 100, result: '10%' },
+      { callId: 'parent/1', toolName: 'shell', status: 'running', input: { command: 'second' }, startedAt: 200, result: '30%' },
     ],
   } }))
-  assert.deepEqual(tools.map(tool => [tool.input, tool.resultText, tool.startedAt, tool.quietSince]), [
-    [{ command: 'first' }, '10%', 100, 130], [{ command: 'second' }, '30%', 200, 300],
+  assert.deepEqual(tools.map(tool => [tool.input, tool.resultText, tool.startedAt]), [
+    [{ command: 'first' }, '10%', 100], [{ command: 'second' }, '30%', 200],
   ])
   assert.notEqual(tools[0]!.key, tools[1]!.key)
 })

@@ -179,12 +179,9 @@ export function observeLiveTools(
     if (slot.status !== 'running' || slot.taskId === undefined) return slot
     const prior = running.get(slot.taskId)
     // A replay can clear progress while keeping the same running task.
-    const cleared = prior?.lastOutputAt !== undefined && !slot.output && !slot.droppedBytes && !slot.droppedLines
-    const prev = !cleared && prior?.callId === slot.callId && prior.name === slot.name ? prior : undefined
-    // A sliding pi window can receive identical text even after the preview stops changing.
-    const outputChanged = (slot.output && slot.output !== prev?.output) ||
-      (slot.droppedBytes ?? 0) > (prev?.droppedBytes ?? 0) || (slot.droppedLines ?? 0) > (prev?.droppedLines ?? 0)
-    return { ...slot, startedAt: prev?.startedAt ?? now, lastOutputAt: outputChanged ? now : prev?.lastOutputAt }
+    const cleared = (prior?.output || prior?.droppedBytes || prior?.droppedLines) && !slot.output && !slot.droppedBytes && !slot.droppedLines
+    const continuous = !cleared && prior?.callId === slot.callId && prior.name === slot.name
+    return { ...slot, startedAt: continuous ? prior.startedAt ?? now : now }
   }
   const tools = live.tools?.map((slot) => {
     const input = inputs.get(slot.callId)
@@ -229,7 +226,7 @@ export function deriveConversationLive(
     tools.push({
       callId: slot.callId, toolName: slot.name, status: slot.status === 'done' ? 'done' : 'running',
       ...(input !== undefined ? { input } : {}), ...(result ? { result } : {}),
-      ...(slot.status === 'running' ? pickDefinedFields(slot, 'startedAt', 'lastOutputAt') : {}),
+      ...(slot.status === 'running' ? pickDefinedFields(slot, 'startedAt') : {}),
     })
   }
   const blocks = liveBlocksOf(src.generation?.message)

@@ -270,7 +270,7 @@ describe('WebUI conversation UX improvements', () => {
       const multiTurn: AssistantTurn = {
         kind: 'assistant', key: 't1', entryIds: [1], live: false, startedAt: 1_700_000_000_000, settledAt: 1_700_000_005_000, durationMs: 5000,
         model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
-        segments: [{ kind: 'text', key: 's1', text: 'First step intro' }, { kind: 'text', key: 's2', text: 'Final answer' }],
+        segments: [{ kind: 'text', response: { state: 'tool' }, key: 's1', text: 'First step intro' }, { kind: 'text', response: { state: 'settled' }, key: 's2', text: 'Final answer' }],
       }
       // 最新轮：多段正文也只直接复制最终回复（无选项菜单），元信息浮层保持内联（历史轮收进「更多」菜单，见 timeline-message-footer.test）。
       const { host } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop }))

@@ -560,7 +560,7 @@ ctx.ui.command({
 
    | 内容 | 声明 | 展示方式 |
    | --- | --- | --- |
-   | 执行步骤 | `toolView`，`foldable: true` | 只提供短 `title` 和 `detailClient` 即可使用宿主行。`summaryField` 指向 `presentationMeta` 中可公开展示的顶层 `LocalizedText`，随语言切换。可用 `progressField` 指定 `presentationMeta` 中可公开展示的顶层字符串字段。成功更新时缺少该字段会清除上次步骤标题。 |
+   | 执行步骤 | `toolView`，`foldable: true` | 只提供短 `title` 和 `detailClient` 即可使用宿主行。`summaryField` 指向 `presentationMeta` 中可公开展示的顶层 `LocalizedText`，随语言切换。输入框上方已有进度时，设置 `hideFromPreview: true` 可让更新记录仅在展开执行过程时出现。失败记录仍参与动态预览。 |
    | 审批决定 | `toolView`，`foldable: true` 与 `decisionField` | 仅在用户作出决定时返回对应的 `LocalizedText`。成功结算后用简短决定替代工具标题，独立显示一次。计划名等可变信息放在摘要里，单独脱敏。待审批时保留原有交互。 |
    | 异步派工 | `toolView`，声明 `title`、`foldable: true` 和 `detailClient` | 每次派工按本次工具返回结算，点开详情进入对应会话或工作台。单模型任务可设 `showModel: true`，由宿主显示 `presentationMeta` 中的 `model` 和 `effort`。没有回执模型时显示输入中指定的模型与强度。持续进度由输入框上方的任务横幅显示。 |
    | 常显操作 | `toolView`，提供 `client`，默认 `placement: 'process'`，省略 `foldable` | 按调用顺序常显。 |

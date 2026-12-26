@@ -80,13 +80,11 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const copyWithNotice = useMessageCopyNotice()
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
 
-  const lastTextSegment = useMemo(() => turn.segments.findLast(segment => segment.kind === 'text'), [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = presentation.processState === 'blocked'
-  const { processBlocks: records, visibleBlocks } = presentation
-  // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
-  const lastText = presentation.copyText
+  const { processBlocks: records, visibleBlocks, copyText } = presentation
+  const lastTextSegment = useMemo(() => (turn.interrupted ? records : visibleBlocks).findLast(block => block.kind === 'text'), [turn.interrupted, visibleBlocks, records])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
@@ -106,7 +104,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const durationText = turn.durationMs && turn.durationMs > 0 ? formatDurationMs(turn.durationMs) : ''
   const hasTimeInfo = !isGenerating && (displayTime !== '' || durationText !== '')
   const fullTimestamp = formatFullTimestamp(timeMs)
-  const showHoverBar = !isGenerating && (lastText !== '' || turn.entryIds.length > 0)
+  const showHoverBar = !isGenerating && (copyText !== '' || turn.entryIds.length > 0)
   const displayModel = useModelDisplay()
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t, displayModel) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
@@ -152,14 +150,14 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 
   const historyMenuItems = historyMenuActive ? (
     <>
-      {lastText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(lastText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
+      {copyText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(copyText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
       <DropdownMenuItem icon="git-fork" disabled={forking || turn.entryIds.length === 0} onSelect={() => void forkFromTail()}>{t('conv.turn.forkFromHere')}</DropdownMenuItem>
     </>
   ) : null
 
   const renderBlock = (block: TurnBlock, openDetail?: OpenTimelineDetail, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
-      return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
+      return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={block.response.state === 'streaming' && block === lastTextSegment} interrupted={block.response.state === 'failed' && block === lastTextSegment} />
     }
     if (block.kind === 'failure') {
       return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
@@ -214,7 +212,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
                   <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={menuProps} />
                 ) : (
                   <>
-                    {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
+                    {copyText ? <CopyButton text={copyText} className="btn btn-ghost btn-icon-xs" /> : null}
                     {isLatestTurn && onRegenerate ? (
                       <IconButton
                         icon={<HelmxIcon name="rotate-cw" size={12} />}

@@ -11,7 +11,6 @@ export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status ===
 export type TurnRecord = Exclude<AssistantSegment, { kind: 'tool' }>
   | (Extract<AssistantSegment, { kind: 'tool' }> & { placement: ToolPlacement })
 export type TurnBlock = Exclude<TurnRecord, { kind: 'thinking' }>
-type AnswerBlock = Extract<TurnBlock, { kind: 'text' | 'tool' }>
 export type TurnProcessState = 'running' | 'blocked' | 'interrupted' | 'settled'
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
@@ -29,58 +28,58 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const processBlocks: TurnRecord[] = []
   const steps: FoldableStep[] = []
   const visibleBlocks: TurnBlock[] = []
-  const actions: AnswerBlock[] = []
+  const actions: Extract<TurnBlock, { kind: 'tool' }>[] = []
   const last = turn.segments.findLast(block => block.kind !== 'text' || block.text.trim())
   const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
   const hasOpenProcess = options.blocked === true || hasPendingTool(turn)
   let hasCard = false
 
-  // A completed inline figure anchors adjacent prose when more tools follow. A suggestion never does.
-  const pending: AnswerBlock[] = []
-  const flush = (showText: boolean) => {
-    for (const block of pending) {
-      if (block.kind === 'tool' || showText) visibleBlocks.push(block)
-      else processBlocks.push(block)
-    }
-    pending.length = 0
-  }
+  const canAnswer = turn.isFinalChunk !== false && !options.blocked
+  const canStream = canAnswer && !turn.endedWithFailure && !turn.interrupted && !hasOpenProcess
+  // Thinking never splits a Markdown document. A tool or a different response starts a new block.
+  let prose: Extract<TurnBlock, { kind: 'text' }> | undefined
   for (const segment of turn.segments) {
-    const block: TurnRecord = segment.kind === 'tool' ? { ...segment, placement: toolPlacement(segment.tool) } : segment
-    if (block.kind === 'text' && !block.text.trim()) continue
-    if (block.kind === 'text' && !block.interim) {
-      pending.push(block)
+    if (segment.kind === 'thinking') {
+      processBlocks.push(segment)
+      steps.push(segment)
       continue
     }
-    if (block.kind === 'tool' && (block.placement === 'answer' || block.placement === 'after-answer')) {
-      hasCard = true
-      if (block.placement === 'after-answer') actions.push(block)
-      else pending.push(block)
+    if (segment.kind === 'text') {
+      const { response } = segment
+      if ((response.state === 'settled' && canAnswer) || (response.state === 'streaming' && canStream)) {
+        if (prose?.response === response) prose.text += segment.text
+        else {
+          prose = { ...segment }
+          visibleBlocks.push(prose)
+        }
+      } else if (segment.text.trim()) processBlocks.push(segment)
       continue
     }
-    flush(pending.some(item => item.kind === 'tool'))
-    if (block.kind === 'tool' && (block.placement === 'decision' || block.placement === 'record') ||
-        block.kind === 'failure' && block.key === failureKey) {
-      visibleBlocks.push(block)
-    } else {
-      processBlocks.push(block)
-      if (block.kind === 'thinking' || block.kind === 'tool' && block.placement === 'step') steps.push(block)
+    prose = undefined
+    if (segment.kind === 'failure') {
+      if (segment.key === failureKey) visibleBlocks.push(segment)
+      else processBlocks.push(segment)
+      continue
+    }
+    const block: TurnBlock = { ...segment, placement: toolPlacement(segment.tool) }
+    switch (block.placement) {
+      case 'step': steps.push(block); processBlocks.push(block); break
+      case 'process': processBlocks.push(block); break
+      case 'after-answer': hasCard = true; actions.push(block); break
+      case 'answer': hasCard = true; visibleBlocks.push(block); break
+      case 'decision': case 'record': visibleBlocks.push(block); break
     }
   }
-  const canPresentAnswer = turn.isFinalChunk !== false && !turn.endedWithFailure && !turn.interrupted && !hasOpenProcess
-  flush(canPresentAnswer)
-  visibleBlocks.push(...actions)
-  const copyText = canPresentAnswer ? visibleBlocks.findLast(block => block.kind === 'text')?.text ?? '' : ''
-  const hasAnswer = !!copyText || hasCard
-  const answerState: AssistantTurnAnswerState = turn.interrupted === true
-    ? 'interrupted'
-    : !canPresentAnswer || !hasAnswer
-      ? 'empty'
-      : turn.live
-        ? 'provisional'
-        : 'complete'
+  const reply = visibleBlocks.filter(block => block.kind !== 'text' || block.text.trim())
+  reply.push(...actions)
+  const copyText = reply.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n\n')
+  const lastText = reply.findLast(block => block.kind === 'text')
+  const answerState: AssistantTurnAnswerState = turn.interrupted ? 'interrupted'
+    : lastText ? (lastText.response.state === 'streaming' ? 'provisional' : 'complete')
+    : canStream && hasCard ? (turn.live ? 'provisional' : 'complete') : 'empty'
   const processState: TurnProcessState = turn.endedWithFailure && !failureKey ? 'interrupted'
     : options.blocked ? 'blocked' : turn.live ? 'running' : 'settled'
-  return { processBlocks, visibleBlocks, steps, copyText, hasOpenProcess, answerState, processState }
+  return { processBlocks, visibleBlocks: reply, steps, copyText, hasOpenProcess, answerState, processState }
 }
 
 export function findLatestProcessTurnKey(items: readonly TimelineItem[], presentationFor = presentAssistantTurn): string | undefined {

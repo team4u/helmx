@@ -1,13 +1,11 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react'
 import { Button, IconButton, TimelineRow, TimelineRowAction, type OpenTimelineDetail } from '@helmx/ui'
-import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
-import { useSseConnected } from '../lib/store-context.js'
+import { formatDurationMs } from '../lib/format.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
-import { commandProgress, commandQuietMs, isCommand, recentConversationActivity, stepActivity, type ActivityRow } from './conversation-activity-model.js'
+import { commandProgress, recentConversationActivity, stepActivity, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceRow } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
@@ -62,8 +60,6 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
   const [open, setOpen] = useState(false)
   const [full, setFull] = useState(false)
   const live = state === 'running' || state === 'blocked'
-  const connected = useSseConnected()
-  const now = useSharedNowMs(connected && state === 'running' && steps.some(step => step.kind === 'tool' && step.tool.status === 'running' && step.tool.quietSince !== undefined && isCommand(step.tool)))
   const scroll = useStepGroupScroll({ enabled: open && !full, live, steps, onInspect: () => onInspect?.() })
   const summary = useMemo(() => summarizeStepGroup(steps), [steps])
   const stats = useMemo(() => !open && !live ? appliedDiffTotals(steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])) : undefined, [open, live, steps])
@@ -82,7 +78,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
   const inspect = (key: string, trigger: HTMLButtonElement) => onOpenDetail(key, trigger, open ? scroll.inspect : onInspect)
   const renderRow = (row: ActivityRow) => {
     if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect}
-      activity={{ compact: !open, fileCount: row.fileCount, quietMs: open ? undefined : commandQuietMs(row.tool, now) }} />
+      activity={open ? 'expanded' : 'compact'} />
     if (row.kind === 'thinking') {
       const label = t(row.active ? 'status.thinking' : 'conv.thinking.label')
       return <TimelineRow title={label} icon={row.active ? 'loader' : 'lightbulb'} spinning={row.active} trailing={!row.active && row.durationMs ? formatDurationMs(row.durationMs) : undefined}
@@ -91,8 +87,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
     if (row.kind === 'output' || row.kind === 'note') {
       const output = row.kind === 'output'
       const label = t(output ? 'conv.tool.output' : 'conv.exec.note')
-      const text = output && row.quietMs ? t('conv.exec.quiet', { duration: formatStopwatchMs(row.quietMs) }) : row.text
-      return <TimelineRow title={label} hideTitle icon={output ? 'corner-down-right' : 'message-square'} summary={text}
+      return <TimelineRow title={label} hideTitle icon={output ? 'corner-down-right' : 'message-square'} summary={row.text}
         detail={{ label, onOpen: trigger => inspect(output ? row.toolKey : row.key, trigger) }} />
     }
     return null
@@ -101,7 +96,6 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
   return records.length > 0 && (
     <div className="msg-ai-process trace-process-group">
       <TimelineRow data-process-toggle="shell" title={title} tooltip={timing}
-        summary={state === 'running' ? activity?.phase : undefined}
         trailing={show ? elapsed : historyDuration}
         status={count ? <span className="conv-activity-count tabular-nums">{t('conv.turn.toolCount', { count })}</span>
           : stats && renderDiffStatsBadge(stats.diffAddedLines, stats.diffRemovedLines, t('conv.stats.appliedDiff'))}
@@ -124,7 +118,7 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
             if (block.kind !== 'thinking' && (block.kind !== 'tool' || block.placement !== 'step')) return renderBlock(block, inspect)
             return open && <Fragment key={block.key}>
               {item(stepActivity(block))}
-              {block.kind === 'tool' && commandProgress(block.tool, 2, now).map(line => item(line))}
+              {block.kind === 'tool' && commandProgress(block.tool, 2).map(line => item(line))}
             </Fragment>
           })}
         </div>

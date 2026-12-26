@@ -416,7 +416,7 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
         assert.deepEqual([...content].map(el => el.textContent), ['前言', '图表', '正文', '选择'])
         await withMockClipboard(async ({ copied }) => {
           await actClick(mustQuery(host, '.msg-ai-footer button[aria-label="Copy"]'))
-          assert.deepEqual(copied, ['正文'])
+          assert.deepEqual(copied, ['前言\n\n正文'])
         })
         for (const hidden of [false, true]) {
           if (live) await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })

@@ -177,8 +177,8 @@ describe('conversation-outline', () => {
 
     // Popover 三态 + showModeToggle=false
     const popNodes = buildConversationOutline(buildTimelineItems([
-      qEntry(1, '人类第一问'), aEntry(2, [{ type: 'text', text: '# 一级结论\n详情' }, { type: 'toolCall', id: 'c1', name: 'example', arguments: { prompt: '巡检' } }]),
-      trEntry(21, 'c1', 'example'), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
+      qEntry(1, '人类第一问'), aEntry(2, [{ type: 'toolCall', id: 'c1', name: 'example', arguments: { prompt: '巡检' } }], { stopReason: 'toolUse' }),
+      trEntry(21, 'c1', 'example'), aEntry(22, [{ type: 'text', text: '# 一级结论\n详情' }], { stopReason: 'stop' }), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
     ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }] }), undefined, enT)
     const store = makeTestStore()
     const renderPop = (showModeToggle: boolean) => e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes: popNodes, showModeToggle, portalled: false, forceMount: true, onSelectTarget: () => {} }))
@@ -191,6 +191,50 @@ describe('conversation-outline', () => {
       await actClick(btns[2]!); assert.ok(labels().length === 5 && labels().some((t) => t.includes('example：巡检')) && labels().some((t) => t.includes('后台代理触发输入')))
       await rerender(renderPop(false))
       assert.ok(!host.querySelector('.conversation-outline-mode') && labels().length === 5)
+    })
+  })
+
+  test('过程折叠时按阅读线激活并跳到回答同名标题，只有选中过程结果才展开过程', async () => {
+    await withPane(makeConv(26), [
+      qEntry(1, '分析文件'),
+      aEntry(2, [
+        { type: 'text', text: '# 检查\n正在分析配置\n```md\n# 伪标题' },
+        { type: 'toolCall', id: 'read', name: 'read', arguments: { path: 'a.ts' } },
+      ], { stopReason: 'toolUse' }), trEntry(3, 'read', 'read'),
+      aEntry(4, [
+        { type: 'text', text: '核对修改记录' }, { type: 'toolCall', id: 'log', name: 'bash', arguments: { command: 'git log' } },
+      ], { stopReason: 'toolUse' }), trEntry(5, 'log', 'bash'),
+      aEntry(6, [{ type: 'text', text: '## 检查\n回答正文\n### 结论' }], { stopReason: 'stop' }),
+    ], {}, async host => {
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      const process = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+      const reply = host.querySelector<HTMLElement>('[data-entry-id="2"]')!
+      const first = reply.querySelector('h2')!, last = reply.querySelector('h3')!
+      const geometry = outlineGeometry(host.querySelector('.timeline-scroll')!, 3000, [
+        [host.querySelector('[data-entry-id="1"]')!, 0], [reply, 400], [first, 600], [last, 1100],
+      ])
+      geometry.setTopSilent(500)
+      await actClick(trigger)
+      assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), ['检查', '结论'])
+      assert.equal(document.querySelector('.conversation-outline-item.is-current')?.textContent, '检查')
+      await geometry.scrollTo(960, 30)
+      assert.equal(document.querySelector('.conversation-outline-item.is-current')?.textContent, '结论')
+      await withScrollSpy(async scrolled => {
+        await actClick(outlineItems()[1]!)
+        assert.ok(process.hidden && scrolled.at(-1) === first)
+        await actClick(trigger)
+        assert.ok(outlineItems()[1]?.classList.contains('is-current'))
+        await actType(document.querySelector<HTMLInputElement>('.conversation-outline-popover input'), '正在分析配置')
+        assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), ['检查'])
+        await actClick(outlineItems()[1]!)
+        await waitForCondition(() => scrolled.at(-1) === process.querySelector('h1'))
+        assert.ok(!process.hidden)
+        await actClick(trigger)
+        await actClick(document.querySelectorAll<HTMLButtonElement>('.conversation-outline-mode .segmented-control-btn')[2]!)
+        const note = outlineItems().find(row => row.textContent?.includes('核对修改记录'))!
+        await actClick(note)
+        assert.ok(scrolled.at(-1) === process.querySelectorAll('.msg-ai-body')[1])
+      })
     })
   })
 
@@ -247,10 +291,19 @@ describe('conversation-outline', () => {
     seedPluginClientModule('builtin:workflow', 'index.tsx', { ExampleToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
     await withFetchStub(seededFetch, async () => {
       await withScrollSpy(async (scrolled) => {
-        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry(303, 'cn', 'example')], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
+        await withPane(makeConv(21), [
+          qEntry(301, '嵌套'),
+          aEntry(302, [{ type: 'text', text: '# 回合主标题\n```md\n# 代码示例' }], { stopReason: 'stop' }),
+          aEntry(303, [{ type: 'toolCall', id: 'cn', name: 'example', arguments: { prompt: 'n' } }], { stopReason: 'toolUse' }),
+          trEntry(304, 'cn', 'example'),
+          aEntry(305, [{ type: 'text', text: '## 回合子标题\n```\n## 代码示例' }, { type: 'thinking', thinking: '完成' }], { stopReason: 'stop' }),
+        ], { storeOpts: { uiContributions: [exampleToolView] } }, async (host) => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
+          const titles = [...host.querySelectorAll('.msg-ai-block > .msg-ai-body :is(h1,h2,h3)')]
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+          assert.deepEqual(outlineItems().slice(1).map(row => row.textContent), titles.map(h => h.textContent))
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
+          assert.ok(scrolled.at(-1) === titles[1])
           assert.equal(scrolled.at(-1)?.textContent, '回合子标题')
         })
       })

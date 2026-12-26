@@ -45,7 +45,7 @@ const div = (id: number): DividerItem => ({ kind: 'divider', key: `divider:${id}
 const human = (id: number, text: string): HumanInputItem => ({ kind: 'human', key: `human:${id}`, entryId: id, text, origin: 'human', fallback: false })
 const tool = (key: string): ToolTrace => ({ key, toolName: 'bash', status: 'done', isError: false })
 const turn = (id: number, text: string, extra: AssistantTurn['segments'] = []): AssistantTurn =>
-  ({ kind: 'assistant', key: `turn:${id}`, entryIds: [id], segments: text === '' ? extra : [{ kind: 'text', key: `text:${id}`, text }, ...extra], live: false })
+  ({ kind: 'assistant', key: `turn:${id}`, entryIds: [id], segments: text === '' ? extra : [{ kind: 'text', response: { state: 'settled' }, key: `text:${id}`, text }, ...extra], live: false })
 const noRelease = new Set<string>()
 const hasCv = (el: Element | null | undefined) => el != null && /\btl-cv-/.test(el.className)
 
@@ -71,8 +71,11 @@ describe('timeline-containment', () => {
     ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'xs'])
 
     const calls = Array.from({ length: 120 }, (_, i) => ({ kind: 'tool' as const, key: `call:${i}`, tool: tool(`call:${i}`) }))
-    assert.equal(estimateContainmentBucket(turn(9, '过程说明'.repeat(2000), calls)), 'sm')
-    assert.equal(estimateContainmentBucket(turn(10, '', [...calls, { kind: 'text', key: 'reply', text: '回答'.repeat(2000) }])), 'lg')
+    const [process] = buildTimelineItems([{ id: 9, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'text', text: '过程说明'.repeat(2000) }, ...calls.map(({ key }) => ({ type: 'toolCall', id: key, name: 'bash' })),
+    ] }] }])
+    assert.equal(estimateContainmentBucket(process!), 'sm')
+    assert.equal(estimateContainmentBucket(turn(10, '', [...calls, { kind: 'text', response: { state: 'settled' }, key: 'reply', text: '回答'.repeat(2000) }])), 'lg')
     assert.deepEqual((['xs', 'sm', 'md', 'lg'] as const).map(containmentClassName), ['tl-cv-xs', 'tl-cv-sm', 'tl-cv-md', 'tl-cv-lg'])
     assert.equal(resolveContainmentClass(turn(1, '正'), { releasedEntryIds: noRelease }, false), '')
     assert.match(resolveContainmentClass(turn(1, '正'), { releasedEntryIds: noRelease }, true), /^tl-cv-/)

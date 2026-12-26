@@ -5,7 +5,6 @@ import {
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { formatStopwatchMs } from '../lib/format.js'
 import { conversationsApi } from '../lib/api.js'
 import { activityModel, activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
@@ -40,7 +39,7 @@ interface TraceRowProps {
   placement?: ToolPlacement
   tool: ToolTrace
   conversationId: number
-  activity?: { compact: boolean; fileCount?: number; quietMs?: number }
+  activity?: 'expanded' | 'compact'
   onOpenDetail?: OpenTimelineDetail
 }
 
@@ -98,16 +97,15 @@ function ToolRow(props: TraceRowProps) {
 
 function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps & { onOpenDetail: OpenTimelineDetail }) {
   const { t, locale } = useWebLocale()
-  const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
-    : activity ? activityTarget(tool, true) : undefined
+  const target = activity ? activityTarget(tool, true) : undefined
   const line = toolLinePresentation(tool, locale, target)
   const rowFailed = line.error
-  const toolView = activity?.compact ? undefined : toolRowView(tool)
+  const toolView = activity === 'compact' ? undefined : toolRowView(tool)
   const isAskUserRow = tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
-  const elapsed = activity?.fileCount ? undefined : renderToolElapsed(tool)
+  const elapsed = renderToolElapsed(tool)
   const settledStatus = activity || tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
-  const stats = useMemo(() => activity?.fileCount || activity?.compact ? undefined : toolRowStats(tool, t), [tool, t, activity?.fileCount, activity?.compact])
+  const stats = useMemo(() => activity === 'compact' ? undefined : toolRowStats(tool, t), [tool, t, activity])
   const toolViewSpec = toolView?.spec
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
@@ -142,7 +140,6 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
     )
   }
 
-  const quiet = activity?.quietMs ? { duration: formatStopwatchMs(activity.quietMs) } : undefined
   const hostRow = (
     <TimelineRow
       {...line}
@@ -151,8 +148,7 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
       errorLabel={rowFailed ? t('status.failed') : undefined}
       detail={detail}
       status={
-        quiet ? <span className="tabular-nums" title={t('conv.exec.quiet', quiet)}>{t('conv.exec.quietShort', quiet)}</span>
-        : !rowFailed && stats ? (
+        !rowFailed && stats ? (
           <span className="trace-row-stats" title={stats.title}>
             {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
             {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}

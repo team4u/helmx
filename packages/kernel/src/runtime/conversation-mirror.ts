@@ -22,7 +22,6 @@ export interface LiveToolShape {
   droppedBytes?: number
   droppedLines?: number
   startedAt?: number
-  lastOutputAt?: number
 }
 
 export interface LiveStateShape {

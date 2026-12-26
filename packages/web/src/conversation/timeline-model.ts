@@ -22,7 +22,7 @@ import type {
   WhenBusy,
 } from '@helmx/protocol/browser'
 import {
-  indexSettledTraces, isFailedMsg, liftLiveSteers, readPositiveTs, recordItemCreatedAt, resolveSteeredAnchors, scheduleTrace,
+  indexSettledTraces, isAssistantMessage, isFailedMsg, liftLiveSteers, readPositiveTs, recordItemCreatedAt, resolveSteeredAnchors, scheduleTrace,
   type ResolvedSteeredAnchor, type SteeredTimelineItem,
 } from './timeline-trace-order.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -58,8 +58,6 @@ export interface ToolTrace {
   inputEntryId?: number
   inputTruncated?: true
   startedAt?: number
-  /** Only an observed tool start or output can establish silence. Message timestamps cannot. */
-  quietSince?: number
   endedAt?: number
   durationMs?: number
   artifactRef?: string
@@ -86,8 +84,14 @@ export interface TurnFailureSegment {
   key: string
   attempts: TurnFailureAttempt[]
 }
+/** Shared by the text fragments of exactly one model message, independent of the turn's lifecycle. */
+export interface AssistantResponse {
+  readonly state: 'streaming' | 'settled' | 'tool' | 'failed'
+  readonly stopReason?: string
+  readonly taskId?: number
+}
 export type AssistantSegment =
-  | { kind: 'text'; key: string; text: string; interim?: true }
+  | { kind: 'text'; key: string; text: string; response: AssistantResponse }
   | (FoldableStep & { key: string })
   | TurnFailureSegment
 export interface AssistantModelIdentity { provider: string; model: string; thinkingLevel?: string }
@@ -420,8 +424,8 @@ const normalizeThinkingLevel = (v: unknown): string | undefined => {
 
 export function parseAssistantModelIdentity(entry: ConversationEntry): AssistantModelIdentity | undefined {
   if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model) || entry.model.length === 0) return undefined
-  const msg = entry.model[0]
-  if (!isStringRecord(msg) || msg.role !== 'assistant') return undefined
+  const msg = entry.model.find(isAssistantMessage)
+  if (!msg) return undefined
   const provider = nonEmptyString(msg.provider)
   const model = nonEmptyString(msg.model)
   if (!provider || !model) return undefined
@@ -530,7 +534,7 @@ export function hasPendingTool(turn: AssistantTurn): boolean {
   let answered = false
   for (let i = turn.segments.length - 1; i >= 0; i--) {
     const segment = turn.segments[i]!
-    if (!turn.live && segment.kind === 'text' && !segment.interim && segment.text.trim()) answered = true
+    if (segment.kind === 'text' && segment.response.state === 'settled' && segment.text.trim()) answered = true
     if (segment.kind === 'tool' && (segment.tool.status === 'running' || (!answered && segment.tool.status === 'unknown'))) return true
   }
   return false
@@ -587,13 +591,16 @@ export function unionDurationMs(intervals: ReadonlyArray<readonly [number, numbe
 // ============================================================================
 // Stable record identity
 // ============================================================================
-type RawThinking = { kind: 'thinking'; text: string; live?: 'generation' | 'flat'; responseDurationMs?: number }
-type RawSegment = (
+type RawThinking = { kind: 'thinking'; text: string; response: AssistantResponse; live?: 'generation' | 'flat'; responseDurationMs?: number }
+type RawSegment =
   | RawThinking
-  | { kind: 'text'; text: string; interim?: true }
+  | { kind: 'text'; text: string; response: AssistantResponse }
   | { kind: 'tool'; tool: ToolTrace }
   | TurnFailureSegment
-) & { failedAttempt?: true }
+
+function failedOutput(segment: TurnRawItem): boolean {
+  return (segment.kind === 'text' || segment.kind === 'thinking') && segment.response.state === 'failed'
+}
 
 // History IDs differ from live frame IDs. Text and thinking retain their ordinal within the turn.
 function normalizeSegments(raw: readonly RawSegment[], live: boolean): AssistantSegment[] {
@@ -614,8 +621,8 @@ function normalizeSegments(raw: readonly RawSegment[], live: boolean): Assistant
       out.push({ kind: 'failure', key: segment.key, attempts: segment.attempts })
     } else if (segment.text) {
       const last = out.at(-1)
-      if (last?.kind === 'text' && last.interim === segment.interim) last.text += segment.text
-      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: segment.text, ...(segment.interim ? { interim: true } : {}) })
+      if (last?.kind === 'text' && last.response === segment.response) last.text += segment.text
+      else out.push({ kind: 'text', key: `text:${textIndex++}`, text: segment.text, response: segment.response })
     }
   }
   return out
@@ -635,6 +642,7 @@ interface TurnAcc {
   // Unknown entries suppress the label but keep the first model as the split boundary.
   model?: { reference?: AssistantModelIdentity; display?: AssistantModelIdentity }
   hasNonFailedAssistant?: boolean
+  lastResponse?: AssistantResponse
   startedAt?: number
   settledAt?: number
   modelDurationMs?: number
@@ -670,9 +678,8 @@ function supersedeFailed(acc: TurnAcc): void {
 // Index only the open tail, after removing partial attempts. An idle projection keeps the original failure.
 interface TailIndex {
   base: TurnAcc
-  text: Set<string>
-  thinking: Set<string>
-  last: { text?: string; thinking?: string }
+  text: string
+  thinking: string
   positions: Map<ToolTrace, number>
   toolWallMs?: number
 }
@@ -683,12 +690,10 @@ function indexTail(tail: TurnAcc, working: boolean): TailIndex {
   if (cached) return cached
   const base = { ...tail }
   if (working) pruneFailedAttemptSegments(base)
-  const index: TailIndex = { base, text: new Set(), thinking: new Set(), last: {}, positions: new Map(), toolWallMs: base.timing.wall }
+  const index: TailIndex = { base, text: '', thinking: '', positions: new Map(), toolWallMs: base.timing.wall }
   for (const [i, segment] of base.segments.entries()) {
     if (segment.kind === 'tool') index.positions.set(segment.tool, i)
-    if (segment.kind !== 'text' && segment.kind !== 'thinking') continue
-    index[segment.kind].add(segment.text)
-    index.last[segment.kind] = segment.text
+    else if ((segment.kind === 'text' || segment.kind === 'thinking') && segment.response === base.lastResponse) index[segment.kind] += segment.text
   }
   if (working) liveTailIndexes.set(tail, index)
   return index
@@ -757,7 +762,6 @@ function recordTool(acc: TurnAcc, update: ToolUpdate): void {
   tool.status = status
   tool.isError = status === 'error' || update.isError === true
   if (startedAt !== undefined) tool.startedAt = startedAt
-  if (update.quietSince !== undefined) tool.quietSince = update.quietSince
   if (resultText) {
     tool.resultText = resultText
     tool.artifactRef = detectArtifactRef(resultText)
@@ -798,7 +802,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   if (!acc) return
   const hasSplits = acc.segments.some((s) => s.kind === 'steered-input')
   const remFailed = !live ? acc.pendingFailedAttempt : undefined
-  const interrupted = remFailed !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
+  const interrupted = remFailed !== undefined && acc.segments.some(failedOutput)
   const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
   const toolWallMs = acc.frame?.index ? acc.frame.index.toolWallMs : acc.timing.wall
   const effToolMs = toolWallMs ?? acc.timing.total
@@ -862,7 +866,7 @@ function lockTurnModel(acc: TurnAcc, id: AssistantModelIdentity | undefined): vo
 function pruneFailedAttemptSegments(acc: TurnAcc): void {
   if (acc.pendingFailedAttempt) {
     supersedeFailed(acc)
-    acc.segments = acc.segments.filter(segment => segment.kind === 'steered-input' || !segment.failedAttempt)
+    acc.segments = acc.segments.filter(segment => !failedOutput(segment))
   }
   if (!acc.hasNonFailedAssistant) acc.model = undefined
 }
@@ -883,7 +887,7 @@ function appendExternalToolStep(acc: TurnAcc, step: ExternalTurnToolStep): void 
 }
 
 function appendFailureAttempt(acc: TurnAcc, attempt: TurnFailureAttempt): void {
-  const at = acc.segments.findLastIndex((seg) => seg.kind === 'steered-input' || seg.failedAttempt !== true)
+  const at = acc.segments.findLastIndex(seg => !failedOutput(seg))
   const prev = acc.segments[at]
   const last = prev?.kind === 'failure' ? prev.attempts.at(-1) : undefined
   if (prev?.kind === 'failure' && last && last.message?.replace(/\s+/g, ' ') === attempt.message?.replace(/\s+/g, ' ')) {
@@ -925,30 +929,35 @@ interface ContentSource {
 // Both sources use the original content indices, including empty, repeated and unsupported blocks.
 function appendContent(acc: TurnAcc, content: readonly unknown[], source: ContentSource): void {
   const { entry, failed, durationMs, timestamp, live, trace, steers } = source
-  const persisted = acc.frame?.index
   const steps = trace?.toolSteps ?? []
   const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers,
     step => appendExternalToolStep(acc, step), item => acc.segments.push({ kind: 'steered-input', item })) : undefined
-  const last = content.at(-1)
-  const interim = entry
-    ? source.stopReason === 'toolUse' || (isStringRecord(last) && (last.type === 'toolCall' || last.type === 'tool_use'))
-    : content.some(part => isStringRecord(part) && part.type === 'toolCall')
+  // A native call belongs to this message. A spliced external trace only anchors UI records.
+  const stopReason = nonEmptyString(source.stopReason)
+  const callsTool = stopReason === 'toolUse' || content.some(part => isStringRecord(part) && (part.type === 'toolCall' || part.type === 'tool_use'))
+  const response: AssistantResponse = {
+    state: failed ? 'failed' : callsTool ? 'tool' : entry ? 'settled' : 'streaming',
+    stopReason, taskId: entry?.taskId ?? live?.generation?.taskId,
+  }
+  // A frame may overlap the archived message with different chunk boundaries. Matching single
+  // strings against the whole turn drops legitimate repetitions, especially after a tool call.
+  const last = acc.lastResponse
+  const overlap = last?.state === (callsTool ? 'tool' : 'settled') &&
+    (last.taskId === undefined || response.taskId === undefined || last.taskId === response.taskId) ? acc.frame?.index : undefined
+  const frameText = overlap && (contentTextOf(content) || live?.text)
+  const repeatedText = frameText && overlap?.text.startsWith(frameText)
   const addText = (text: string) => {
-    const segment: RawSegment = { kind: 'text', text }
-    if (failed) segment.failedAttempt = true
-    if (interim) segment.interim = true
-    acc.segments.push(segment)
+    if (!repeatedText) acc.segments.push({ kind: 'text', text, response })
   }
   let firstThinking: RawThinking | undefined
   const addThinking = (text: string, active?: RawThinking['live']) => {
-    const segment: RawSegment = { kind: 'thinking', text }
-    if (failed) segment.failedAttempt = true
+    const segment: RawThinking = { kind: 'thinking', text, response }
     if (active) segment.live = active
     firstThinking ??= segment
     acc.segments.push(segment)
   }
   const flatThinking = nonEmptyString(live?.thinking)
-  if (flatThinking && !persisted?.last.thinking?.startsWith(flatThinking) &&
+  if (flatThinking && !overlap?.thinking.startsWith(flatThinking) &&
       !content.some(part => isStringRecord(part) && part.type === 'thinking' && nonEmptyString(part.thinking))) {
     addThinking(flatThinking, 'flat')
   }
@@ -958,14 +967,14 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
     if (!isStringRecord(block)) continue
     if (block.type === 'thinking') {
       const text = nonEmptyString(block.thinking)
-      if (text && !persisted?.thinking.has(text)) {
+      if (text && !overlap?.thinking.includes(text)) {
         addThinking(text, !entry && index === content.length - 1 && !events?.hasTrailing ? 'generation' : undefined)
       }
     } else if (block.type === 'text') {
       const text = block.text
-      if (typeof text !== 'string' || !text || (!entry && !text.trim())) continue
+      if (typeof text !== 'string' || !text) continue
       hasText = true
-      if (!persisted?.text.has(text)) addText(text)
+      addText(text)
     } else if (entry && (block.type === 'toolCall' || block.type === 'tool_use')) {
       // A generation block only drafts arguments. The live tools array confirms execution.
       hasTool = true
@@ -980,19 +989,25 @@ function appendContent(acc: TurnAcc, content: readonly unknown[], source: Conten
       })
     }
   }
+  // A pure tool message starts a new generation boundary. A thought alone leaves the last reply intact.
+  if (entry && !failed && (callsTool || hasText || !last)) acc.lastResponse = response
   if (firstThinking && hasTool && !hasText && durationMs) firstThinking.responseDurationMs = durationMs
   events?.finish()
-  for (const tool of live?.tools ?? []) {
+  if (live) appendLiveTools(acc, live.tools)
+  const flatText = !hasText && nonEmptyString(live?.text)
+  if (flatText) addText(flatText)
+}
+
+function appendLiveTools(acc: TurnAcc, tools: ConversationLive['tools']): void {
+  for (const tool of tools) {
     if (!nonEmptyString(tool?.callId) || !nonEmptyString(tool.toolName)) continue
     const resultText = contentTextOf(tool.result)
     const startedAt = readPositiveTs(tool.startedAt)
     recordTool(acc, {
       source: 'live', callId: tool.callId, toolName: tool.toolName, status: tool.status, input: tool.input,
-      resultText, startedAt, quietSince: readPositiveTs(tool.lastOutputAt) ?? (resultText ? undefined : startedAt),
+      resultText, startedAt,
     })
   }
-  const flatText = !hasText && nonEmptyString(live?.text)
-  if (flatText && !persisted?.last.text?.startsWith(flatText)) addText(flatText)
 }
 
 function appendAssistantEntry(
@@ -1010,7 +1025,7 @@ function appendAssistantEntry(
   }
   let sawMessage = false
   for (const [mi, msg] of entry.model.entries()) {
-    if (!isStringRecord(msg)) continue
+    if (!isAssistantMessage(msg)) continue
     sawMessage = true
     const failed = isFailedMsg(msg)
     const ts = readPositiveTs(msg.timestamp) ?? createdAt
@@ -1032,7 +1047,7 @@ function appendAssistantEntry(
       if (trace) acc.settledResponseIds.add(trace.turnId)
       if (typeof entry.taskId === 'number' && Number.isFinite(entry.taskId)) acc.settledTaskIds.add(entry.taskId)
     }
-    appendContent(acc, Array.isArray(msg.content) ? msg.content : [], {
+    appendContent(acc, typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : Array.isArray(msg.content) ? msg.content : [], {
       entry, messageIndex: mi, failed, timestamp: ts, durationMs, stopReason: msg.stopReason, trace,
       steers: resolveSteeredAnchors(trace?.steeredInputs, deferredSteeredItems),
     })
@@ -1195,10 +1210,17 @@ export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTime
     }
     turn = forkLiveTurn(turn ? index : undefined, lookupToolView)
     if (!turn.model && liveModel) lockTurnModel(turn, liveModel)
-    const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
-    const lifted = liftLiveSteers(history, trace?.steeredInputs)
-    history = lifted.history
-    appendContent(turn, generation?.message?.content ?? [], { live: options.live, trace, steers: lifted.steers })
+    const last = turn.lastResponse
+    // A committed final message supersedes a stale generation snapshot, even when the driver
+    // persisted only its final text and the live frame still contains intermediate narration.
+    const committed = generation && last?.taskId === generation.taskId && last.state === 'settled' && last.stopReason === 'stop'
+    if (committed && options.live) appendLiveTools(turn, options.live.tools)
+    else {
+      const trace = isLiveExternalTraceApplicable(turn, options.live, extLive) ? extLive : undefined
+      const lifted = liftLiveSteers(history, trace?.steeredInputs)
+      history = lifted.history
+      appendContent(turn, generation?.message?.content ?? [], { live: options.live, trace, steers: lifted.steers })
+    }
   }
   flushTurn(turn, tailItems, isLive, history.at(-1)?.key)
 

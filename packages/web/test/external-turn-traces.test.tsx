@@ -152,6 +152,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       working: true, live, externalTraces: { settled: [{ ...liveTrace, toolSteps: liveTrace.toolSteps.map((s) => ({ ...s, status: 'done' as const })) }], live: liveTrace },
     })[1] as AssistantTurn
     assert.deepEqual(toolIdsOf(deduped), ['live-a', 'live-b'])
+    assert.equal(presentAssistantTurn(deduped).copyText, 'Final #3')
     assert.deepEqual(toolIdsOf(buildTimelineItems([makeHuman(1, 'Run')], { working: true, live, externalTraces: { live: { ...liveTrace, taskId: 999 } } })[1] as AssistantTurn), [])
 
     // Settled prefix stays stable across live tail changes

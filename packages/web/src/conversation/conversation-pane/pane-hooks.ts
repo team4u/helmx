@@ -10,7 +10,6 @@ import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
 import { isConversationArchived } from '../archive-model.js'
 import { isConversationTailTrimmed } from '../entry-window-model.js'
-import type { OutlineJumpTarget } from '../ConversationOutlinePopover.js'
 import type { TimelineView } from '../use-timeline-view.js'
 import type { OutlineScrollRequest } from '../ConversationTimeline.js'
 import {
@@ -117,13 +116,8 @@ export function useConversationPaneOutline(
   )
   const activeNodeKey = useMemo(() => (!open || activeAnchor === undefined ? undefined : resolveOutlineNodeKey(nodes, activeAnchor)), [open, nodes, activeAnchor])
 
-  const onSelectTarget = useCallback((target: OutlineJumpTarget): void => {
-    setScrollRequest({
-      entryId: target.entryId,
-      ...(target.headingIndex !== undefined ? { headingIndex: target.headingIndex } : {}),
-      ...(target.cardId !== undefined ? { cardId: target.cardId } : {}),
-      tick: ++tickRef.current,
-    })
+  const onSelectTarget = useCallback((target: OutlineAnchor): void => {
+    setScrollRequest({ ...target, tick: ++tickRef.current })
   }, [])
 
   const loadEarlierHistory = useStableCallback((): void => {

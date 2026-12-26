@@ -27,12 +27,12 @@ describe('fork-context-fold', () => {
   test('pure fork-context model partitions inherited vs branch items and guards retry cutoff', () => {
     const items: TimelineItem[] = [
       { kind: 'human', key: 'h:10', entryId: 10, text: 'Parent Q1', origin: 'human', fallback: false },
-      { kind: 'assistant', key: 'a:11', entryIds: [11, 12], live: false, segments: [{ kind: 'text', key: 't:12', text: 'Parent A1' }] },
+      { kind: 'assistant', key: 'a:11', entryIds: [11, 12], live: false, segments: [{ kind: 'text', response: { state: 'settled' }, key: 't:12', text: 'Parent A1' }] },
       { kind: 'divider', key: 'd:13', entryId: 13, divider: 'compaction' },
       { kind: 'human', key: 'h:14', entryId: 14, text: 'Branch Q1', origin: 'agent', fallback: false },
-      { kind: 'assistant', key: 'a:15', entryIds: [15], live: false, segments: [{ kind: 'text', key: 't:15', text: 'Branch A1' }] },
+      { kind: 'assistant', key: 'a:15', entryIds: [15], live: false, segments: [{ kind: 'text', response: { state: 'settled' }, key: 't:15', text: 'Branch A1' }] },
       { kind: 'human', key: 'q:1', queuedSubmissionId: 1, text: 'Queued follow-up', origin: 'human', queuedMode: 'followUp', fallback: false },
-      { kind: 'assistant', key: 'live', entryIds: [12], live: true, segments: [{ kind: 'text', key: 't:live', text: 'Streaming...' }] },
+      { kind: 'assistant', key: 'live', entryIds: [12], live: true, segments: [{ kind: 'text', response: { state: 'streaming' }, key: 't:live', text: 'Streaming...' }] },
     ]
     const part = partitionForkTimelineItems(items, { conversationId: 1, entryId: 13 })
     assert.equal(part.anchorEntryId, 13)

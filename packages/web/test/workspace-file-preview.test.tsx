@@ -719,7 +719,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         kind: 'assistant' as const, key: 'turn-40', entryIds: [1], live: false,
         segments: [
           editStep('t-edit', '/etc/nginx/nginx.conf', [{ kind: 'add', newLine: 18, text: 'listen 8080;' }], 2, 1, 18), writeStep('t-running', 'pending.ts', 'x', 'running'), writeStep('t-failed', 'failed.ts', 'x', 'error'),
-          { kind: 'text' as const, key: 'txt-1', text: 'Done updating config.' },
+          { kind: 'text' as const, response: { state: 'settled' as const }, key: 'txt-1', text: 'Done updating config.' },
         ],
       }
       const ext = extractTurnTouchedFiles(turn, { conversationId: 40, conversationCwd: '/repo' })
@@ -759,7 +759,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           editStep('t-e3', 'src/beta.ts', [{ kind: 'add', newLine: 1, text: 'export const beta = true' }], 1, 0, 1),
           writeStep('t-w1', 'docs/new.md', '# Title\nbody\n'),
           writeStep('t-w2', 'src/beta.ts', 'export const beta = "rewritten"\n'),
-          { kind: 'text' as const, key: 'txt-multi', text: 'Updated files.' },
+          { kind: 'text' as const, response: { state: 'settled' as const }, key: 'txt-multi', text: 'Updated files.' },
         ],
       }
       const mExt = extractTurnTouchedFiles(multiTurn, { conversationId: 40, conversationCwd: '/repo' })

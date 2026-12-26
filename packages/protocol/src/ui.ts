@@ -113,7 +113,7 @@ export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as con
 
 /**
  * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
- * progressField names public metadata, a successful update without text clears progress.
+ * hideFromPreview keeps a foldable step in the expanded log. Failures always stay eligible for preview.
  * summaryField names a public LocalizedText line in presentationMeta. decisionField names
  * a short verdict replacing the tool title. Its row stays outside collapsed steps.
  * showModel displays the model and effort pair from presentationMeta or the requested pair from input.

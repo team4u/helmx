@@ -72,7 +72,7 @@ export function boundLiveView(live: ConversationLive, redact: (text: string) => 
     ...(thinking !== undefined ? { thinking: clip(thinking, 16 * 1024, redact) } : {}),
     tools: tools.slice(-128).map((tool) => ({
       callId: clip(tool.callId, 128, redact), toolName: clip(tool.toolName, 128, redact), status: tool.status,
-      ...pickDefinedFields(tool, 'startedAt', 'lastOutputAt'),
+      ...pickDefinedFields(tool, 'startedAt'),
     })),
     ...(generation !== undefined ? { generation: { taskId: generation.taskId, attempt: generation.attempt, ...(generation.model && fitsJson(generation.model, 1024) ? { model: generation.model } : {}) } } : {}),
     ...(queue !== undefined ? { queuedInputs: queue } : {}),

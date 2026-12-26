@@ -74,14 +74,14 @@ function makeTimelineWithProcessTurns(p: string): TimelineItem[] {
       segments: [
         { kind: 'thinking', key: `${p}:think:${id}`, thinking: { key: `${p}:think:${id}`, text: `${p}-${thought}` } },
         { kind: 'tool', key: `${p}:tool:${id}`, tool: { key: `${p}:tool:${id}`, callId: `${p}:call-${id}`, toolName, input, status: 'done', isError: false, resultText } },
-        { kind: 'text', key: `${p}:txt:${id}`, text: `${p} ${answer}` },
+        { kind: 'text', response: { state: 'settled' }, key: `${p}:txt:${id}`, text: `${p} ${answer}` },
       ],
     }
   }
   return [
     processTurn(1, '早期思考内容', 'read_file', { path: 'README.md' }, 'README', '第一轮答复'),
     processTurn(2, '最新思考推理详情', 'bash', { command: 'pnpm test' }, 'pass', '最新一轮答复'),
-    { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [3], live: false, segments: [{ kind: 'text', key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
+    { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [3], live: false, segments: [{ kind: 'text', response: { state: 'settled' }, key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
   ]
 }
 

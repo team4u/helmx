@@ -557,12 +557,14 @@ test('先到的实时工具在历史补齐和结算后保留同一个详情，�
   })
 })
 
-test('合并预览仍按全部步骤翻页，前插步骤和预览移出后选中同一个调用', async () => {
+test('每次读取独立展示并可连续翻页，前插步骤和预览移出后选中同一个调用', async () => {
   const read = (path: string): FoldableStep => ({ kind: 'tool', tool: trace({ key: path, toolName: 'read', input: { path }, resultText: `Contents of ${path}` }) })
   const steps = [read('a.ts'), read('b.ts')]
   await withMountedRoot(processUi(steps, true), async ({ host, rerender }) => {
     const preview = host.querySelectorAll('.conv-activity-feed button')
-    assert.equal(preview.length, 1)
+    assert.equal(preview.length, 2)
+    expectText(preview[0]!, /a.ts/)
+    expectText(preview[1]!, /b.ts/)
     await actClick(preview[0]!)
     const dialog = findDetail()!
     expectText(dialog, /1\/2/, /Contents of a.ts/)
@@ -612,11 +614,11 @@ test('注记独立打开，回答插件停用后同一调用切回宿主正文�
   } finally { model.dispose(); resetPluginClientCache() }
 })
 
-test('四行动态中间的命令连续输出、静默和完成都不挤走其他记录', async () => {
+test('四行动态中间的命令连续输出和完成都不挤走其他记录', async () => {
   const commands = ['previous', 'report', 'verify', 'after']
   const frame = (resultText?: string, settled = false) => processUi(commands.map(key => ({
     kind: 'tool', tool: trace({ key, input: { command: key }, status: key === 'verify' && !settled ? 'running' : 'done',
-      ...(key === 'verify' && { resultText, quietSince: Date.now() - 20_000 }) }),
+      ...(key === 'verify' && { resultText }) }),
   })), !settled)
   await withMountedRoot(frame(), async ({ host, rerender }) => {
     const rows = () => [...host.querySelectorAll<HTMLElement>('.conv-activity-feed .conv-activity-item')]
@@ -1160,7 +1162,7 @@ function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
           presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
         }),
       })),
-      { kind: 'text', key: 't-multi', text: 'Done.' },
+      { kind: 'text', response: { state: 'settled' }, key: 't-multi', text: 'Done.' },
     ],
   }
   return e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} })
