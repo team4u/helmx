@@ -5,18 +5,19 @@ import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
 import type { WorkView } from '../src/collaboration/work-contracts.js'
+import { createPlanPlugin } from '../src/plan.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 async function setup(t: TestContext, onBrief?: () => Promise<void>) {
-  const { kernel, faux, dataDir } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin(), {
+  const { kernel, faux, dataDir, close } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin(), {
     id: 'test:binding-change', definePlugin(ctx) {
       ctx.hook.onInput(async ({ input }) => { if (input.meta?.renderer === 'collaboration:brief') await onBrief?.() })
     },
   }], { t })
-  const { conversations, plugins, uiPreferences } = kernel
+  const { conversations, plugins } = kernel
   const create = async (title: string) => (await conversations.createConversation({ title })).id
   const project = (id: string, input: object) => plugins.invokeAction(projects, id, input) as Promise<Project>
   async function member(name: string) {
@@ -33,7 +34,7 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
     await conversations.waitForIdle(id)
     return (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!.id
   }
-  return { assistant, member, project, call, ask, uiPreferences, conversations, plugins, faux, dataDir }
+  return { assistant, member, project, call, ask, close, conversations, plugins, faux, dataDir }
 }
 
 test('咨询使用目标项目资料和消息凭据，隔离提问方历史，不写入目标会话或创建工作', async t => {
@@ -238,4 +239,59 @@ test('咨询忙碌的会话时使用全新上下文，原回合和并行咨询�
   const original = JSON.stringify((await conversations.getConversationDetail(conversationId)).entries)
   assert.match(original, /Original answer/)
   assert.doesNotMatch(original, /Live check/)
+})
+
+test('等待断开不重投，可显式停止原请求，重启后回放结果、取消及删除来源时的对账', async t => {
+  const { assistant, member, call, plugins, faux, conversations, dataDir, close } = await setup(t)
+  const { scope } = await member('Docs')
+  const request = { requestId: 'cancel' }
+  const input = { targetScope: scope, text: 'Inspect the file', ...request }
+  const ready = deferred(), finish = deferred()
+  faux.setResponses([async () => { ready.resolve(); await finish.promise; return fauxAssistantMessage('Late reply') }])
+  const controller = new AbortController()
+  const pending = plugins.invokeAction(work, 'consult', input, { conversationId: assistant, signal: controller.signal })
+  try {
+    await ready.promise
+    controller.abort()
+    await assertRejectsCode(() => pending, 'aborted')
+    const state = await call<{ status: string; executionConversationId: number }>('consult_status', request)
+    assert.equal(state.status, 'running')
+    const id = state.executionConversationId
+    assert.equal(conversations.getConversation(id).ownedBy, 'helmx')
+    await assertRejectsCode(() => conversations.submitInput(id, 'Unrelated steer'), 'input_blocked')
+    await assertRejectsCode(() => call('consult', input, id), 'consult_cycle')
+    await assertRejectsCode(() => plugins.disable(work, { force: true }), 'plugin_has_live_tasks')
+    const abort = call<{ status: string }>('consult_cancel', request)
+    finish.resolve()
+    assert.equal((await abort).status, 'cancelled')
+  } finally { finish.resolve() }
+  await waitFor(() => !conversations.listConversations({ tag: 'consult' }).length)
+  const second = { ...input, requestId: 'ok' }
+  faux.setResponses([fauxAssistantMessage('Original answer')])
+  const advice = await call('consult', second)
+  await close()
+  const { kernel } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t, dataDir })
+  const replay = (value: object) => kernel.plugins.invokeAction(work, 'consult', value, { conversationId: assistant })
+  assert.deepEqual(await replay(second), advice)
+  await assertRejectsCode(() => replay(input), 'consult_cancelled')
+  await kernel.conversations.deleteConversation(assistant)
+  await waitFor(async () => {
+    try { await kernel.plugins.invokeAction(work, 'consult_status', request, { conversationId: assistant }); return false }
+    catch (e) { return (e as {code: string}).code === 'not_found' }
+  })
+})
+
+test('咨询无法绕过来源或指定会话的计划模式，拒绝伪装成只读查询', async t => {
+  const { kernel: { plugins, conversations } } = await openMinimalRuntime([createCollaborationPlugin(), createPlanPlugin()], { t })
+  const { id: source } = await conversations.createConversation()
+  const { id: target } = await conversations.createConversation()
+  const input = { requestId: 'planning', targetConversationId: target, text: 'Read' }
+  const invoke = () => plugins.invokeAction(work, 'consult', input, { conversationId: source }, { surface: 'run_action' })
+  await assertRejectsCode(() => plugins.invokeAction(work, 'consult', input, { conversationId: source }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only')
+  for (const id of [source, target]) {
+    await plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: id, mode: 'planning' })
+    await assertRejectsCode(invoke, 'action_read_only_violation')
+    await plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: id, mode: 'normal' })
+  }
+  assert.equal(conversations.listConversations({ tag: 'consult' }).length, 0)
 })
