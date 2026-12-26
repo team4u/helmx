@@ -25,6 +25,11 @@ const headers = {
   'x-accel-buffering': 'no',
 }
 
+export function resolveMaxPendingBytes(value = DEFAULT_MAX_PENDING_BYTES): number {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError('maxPendingBytes must be a positive safe integer')
+  return value
+}
+
 export function createStreamAdmission(limit: number): () => () => void {
   let active = 0
   return () => {
@@ -44,10 +49,6 @@ export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
   return out
 }
 
-function canFit(frame: EventStreamFrame, limit: number): boolean {
-  return frame.data.byteLength + Buffer.byteLength(frame.name) + 16 <= limit
-}
-
 export interface SseStreamControllerOptions extends SseTransportOptions {
   readonly request: Request
   readonly onClose: () => void
@@ -62,8 +63,8 @@ export class SseStreamController implements EventStreamSink {
   private timer?: ReturnType<typeof setInterval>
 
   constructor({ request, onClose, ...options }: SseStreamControllerOptions) {
-    this.options = options
-    this.output = new StreamOutput(request.signal, options.maxPendingBytes, () => {
+    this.options = { ...options, maxPendingBytes: resolveMaxPendingBytes(options.maxPendingBytes) }
+    this.output = new StreamOutput(request.signal, this.options.maxPendingBytes, () => {
       this.initial = this.nextInitial = undefined
       clearInterval(this.timer)
       onClose()
@@ -73,8 +74,12 @@ export class SseStreamController implements EventStreamSink {
   get closed(): boolean { return this.output.closed }
   private get hasUnread(): boolean { return this.nextInitial !== undefined || this.output.unread }
 
+  canFit(frame: EventStreamFrame): boolean {
+    return frame.data.byteLength + Buffer.byteLength(frame.name) + 16 <= this.options.maxPendingBytes
+  }
+
   send(frame: EventStreamFrame): boolean {
-    if (this.closed || !canFit(frame, this.options.maxPendingBytes)) return false
+    if (this.closed || !this.canFit(frame)) return false
     return this.write(encodeSseFrame(frame), frame.coalesceKey)
   }
 
@@ -95,7 +100,7 @@ export class SseStreamController implements EventStreamSink {
     const frame = this.nextInitial
     if (!frame) return false
     this.lastProgressAt = Date.now()
-    if (!canFit(frame, this.options.maxPendingBytes)) {
+    if (!this.canFit(frame)) {
       throw new HelmxError('event_frame_too_large', 'An SSE initial frame exceeds the configured frame budget', 413)
     }
     out.enqueue(encodeSseFrame(frame))
@@ -142,7 +147,6 @@ export function eventStreamResponse(
   open: (sink: EventStreamSink) => EventStreamHandle,
   options: { readonly request: Request } & SseTransportOptions,
 ): Response {
-  const release = options.admit?.()
   let closeHandle: (() => void) | undefined
   const stream = new SseStreamController({
     ...options,
@@ -152,6 +156,7 @@ export function eventStreamResponse(
       try { close?.() } finally { release?.() }
     },
   })
+  const release = options.admit?.()
   if (options.request.signal.aborted) {
     stream.close()
     return stream.toResponse(undefined)
@@ -162,7 +167,7 @@ export function eventStreamResponse(
     closeHandle = close
     const iterator = handshake[Symbol.iterator]()
     const first = iterator.next().value as EventStreamFrame | undefined
-    if (first !== undefined && !canFit(first, options.maxPendingBytes)) {
+    if (first !== undefined && !stream.canFit(first)) {
       throw new HelmxError('event_frame_too_large', 'The first SSE frame exceeds the configured frame budget', 413)
     }
     const rest = initialAfterFirst(iterator, replay)

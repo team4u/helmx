@@ -66,15 +66,23 @@ const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set<string>(MODEL_EXECUTI
 const ERROR_CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-export function assertDefinition(def: PluginDefinition): void {
-  if (!def || typeof def.id !== 'string' || !def.id) throw new HelmxError('invalid_plugin_definition', 'Plugin definition is missing id', 400);
-  if (!PLUGIN_ID_PATTERN.test(def.id)) throw new HelmxError('invalid_plugin_definition', `Plugin id may only contain letters, digits, :, _, or -: ${def.id}`, 400);
+export function preparePluginDefinition(input: PluginDefinition): PluginDefinition {
+  const id = input?.id;
+  if (typeof id !== 'string' || !id) throw new HelmxError('invalid_plugin_definition', 'Plugin definition is missing id', 400);
+  if (!PLUGIN_ID_PATTERN.test(id)) throw new HelmxError('invalid_plugin_definition', `Plugin id may only contain letters, digits, :, _, or -: ${id}`, 400);
+  const definePlugin = input.definePlugin;
+  if (typeof definePlugin !== 'function') throw new HelmxError('invalid_plugin_definition', `plugin ${id} missing definePlugin function`, 400);
+  // Pin the queue key before registration yields. Class plugins still need their original receiver.
+  const def: PluginDefinition = {
+    id, name: input.name, description: input.description, icon: input.icon, version: input.version,
+    dependencies: input.dependencies, clientRoot: input.clientRoot, prebuiltClientDir: input.prebuiltClientDir,
+    clientEntries: input.clientEntries, npmDependencies: input.npmDependencies, definePlugin: definePlugin.bind(input),
+  };
   for (const field of ['name', 'description'] as const) {
     if (def[field] !== undefined && parseNonEmptyLocalizedText(def[field]) === undefined) {
       throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId: def.id, field });
     }
   }
-  if (typeof def.definePlugin !== 'function') throw new HelmxError('invalid_plugin_definition', `plugin ${def.id} missing definePlugin function`, 400);
   normalizeDependencies(def);
   if (def.clientEntries !== undefined) {
     if (!Array.isArray(def.clientEntries) || def.clientEntries.some((ref) =>
@@ -89,6 +97,7 @@ export function assertDefinition(def: PluginDefinition): void {
       throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} ${field} must be a cross-platform absolute directory path without '..' segments (POSIX /, Windows drive, or UNC)`, 400, { pluginId: def.id, field });
     }
   }
+  return def;
 }
 
 export function requirePlugin(plugins: ReadonlyMap<string, PluginState>, pluginId: string): PluginState {

@@ -65,7 +65,6 @@ import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from '.
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
-  assertDefinition,
   assertPluginIdle,
   assertProviderAvailable,
   buildPluginConfigCatalogEntry,
@@ -74,6 +73,7 @@ import {
   disposePlugins,
   getActiveEnabledPluginIds,
   isPluginStateActive,
+  preparePluginDefinition,
   registerFailedPlaceholder,
   requirePlugin,
   resolveEffectiveConfig,
@@ -158,9 +158,9 @@ export class PluginHost {
 
   // --- register and lifecycle ---
 
-  async register(definition: PluginDefinition, options: PluginRegisterOptions = {}): Promise<void> {
+  async register(input: PluginDefinition, options: PluginRegisterOptions = {}): Promise<void> {
     this.assertNotDisposed();
-    assertDefinition(definition);
+    const definition = preparePluginDefinition(input);
     if (isCoreNamespace(definition.id)) {
       throw new HelmxError('invalid_plugin_definition', `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: definition.id });
     }

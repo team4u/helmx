@@ -183,14 +183,20 @@ function trackReadableStream(body: ReadableStream<Uint8Array>, signal: AbortSign
   if (signal.aborted) onAbort()
   else signal.addEventListener('abort', onAbort, { once: true })
   void reader.closed.then(finish, finish)
+  const highWaterMark = 2
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const { done, value } = await reader.read()
-      if (done) controller.close()
-      else controller.enqueue(value)
+      let result
+      try { result = await reader.read() } catch (error) {
+        // Rejecting a pull discards queued chunks. An errored reader rejects again on the next pull.
+        if (controller.desiredSize === highWaterMark) throw error
+        return
+      }
+      if (result.done) controller.close()
+      else controller.enqueue(result.value)
     },
     cancel,
-  }, { highWaterMark: 2 })
+  }, { highWaterMark })
 }
 
 async function dispatchPluginRoute(

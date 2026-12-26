@@ -8,7 +8,7 @@ import { afterEach, beforeEach, test } from 'vitest'
 import { createEventSnapshotAssembler, HelmxError, type ConversationLive, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { type EventHub } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
-import { createHubHandler, type SseTransportOptions } from '../src/index.js'
+import { createHubHandler, eventStreamResponse, type SseTransportOptions } from '../src/index.js'
 import { createStreamAdmission } from '../src/sse.js'
 import { ndjsonStreamResponse } from '../src/ndjson-stream.js'
 import { makeConversationSummary, waitFor as waitForCondition, withTimeout } from '@helmx/test-kit'
@@ -188,6 +188,29 @@ test('resume credentials: malformed 400, ring replay + live ordering, large pull
   await waitFor(() => ovHub.subscriberCount === 0, 'eviction', 5000)
   assert.equal(await readToDone(ovReader), '')
   c3.abort()
+})
+
+test('an explicitly undefined byte budget uses the default for SSE snapshots', async () => {
+  const { hub } = makeHub()
+  const { response, reader } = await rawOpen(makeHandler(hub, { maxPendingBytes: undefined }))
+  assert.equal(response.status, 200)
+  assert.match(new TextDecoder().decode((await readWithDeadline(reader)).value), /event: snapshot/)
+})
+
+test('invalid stream budgets fail at handler creation', () => {
+  const { hub } = makeHub()
+  for (const value of [NaN, Infinity, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, '1024']) {
+    assert.throws(() => makeHandler(hub, { maxPendingBytes: value as number }), /maxPendingBytes/, String(value))
+  }
+})
+
+test('direct stream entry points reject invalid budgets before acquiring capacity', () => {
+  const request = new Request('http://hub/stream')
+  const admit = createStreamAdmission(1)
+  const options = { maxPendingBytes: NaN, keepaliveMs: 0, admit }
+  assert.throws(() => ndjsonStreamResponse(request, options, () => {}), /maxPendingBytes/)
+  assert.throws(() => eventStreamResponse(() => assert.fail('opened'), { request, ...options }), /maxPendingBytes/)
+  admit()()
 })
 
 test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and transient live frames', async () => {
