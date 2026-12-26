@@ -1,0 +1,209 @@
+import { useMemo } from 'react'
+import {
+  isPlainObject, isRecord, MODEL_THINKING_LEVELS, MODEL_REF_PATTERN, type ContextReference, type ConversationEntry,
+  type DraftScope,
+} from '@helmx/protocol/browser'
+import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
+import { isDraftScope } from '../lib/target-path-model.js'
+import { normalizeNextTurnOverride, type NextTurnModelOverride } from './composer-model.js'
+import { mergeContextReferences } from './context-references.js'
+import { containsSensitiveCredentialPattern } from './credential-patterns.js'
+import { filterRewoundEntries } from './timeline-entries.js'
+import { parseHelmxInputData } from './timeline-input.js'
+
+export interface ComposerDraftScope {
+  groups?: DraftScope[]
+  independent?: true
+}
+
+export const COMPOSER_DRAFT_KEY = 'composer-draft' as const
+export const COMPOSER_INPUT_HISTORY_KEY = 'composer-input-history' as const
+const MAX_INPUT_HISTORY_ITEMS = 25
+export const MAX_HISTORY_TEXT_CHARS = 4000
+const MAX_PERSISTED_DRAFT_CHARS = 16_000
+
+export interface PersistedSessionDraft extends ComposerDraftScope {
+  readonly text: string
+  readonly references: ContextReference[]
+  readonly updatedAt: number
+  readonly modelOverride?: NextTurnModelOverride
+}
+export interface InputHistoryItem {
+  readonly id: string
+  readonly text: string
+  readonly references?: ContextReference[]
+  readonly createdAt?: number
+  readonly source: 'session' | 'timeline'
+}
+
+export const conversationDraftScopeKey = (conversationId: number): string => `conv:${conversationId}`
+export const standbyDraftScopeKey = (draftKey: string): string => `standby:${draftKey}`
+
+function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null {
+  if (!isRecord(raw)) return null
+  const rawText = typeof raw.text === 'string' ? raw.text : ''
+  if (containsSensitiveCredentialPattern(rawText)) return null
+  const text = rawText.slice(0, MAX_PERSISTED_DRAFT_CHARS)
+  const references = mergeContextReferences([], Array.isArray(raw.references) ? raw.references : []).references
+  const fields = raw.modelOverride
+  let modelOverride: NextTurnModelOverride | undefined
+  if (isRecord(fields)) {
+    const model = fields['model']
+    const thinkingLevel = MODEL_THINKING_LEVELS.find((level) => level === fields['thinkingLevel'])
+    modelOverride = normalizeNextTurnOverride({
+      model: typeof model === 'string' && MODEL_REF_PATTERN.test(model) ? model : undefined,
+      thinkingLevel,
+      modelScope: fields['modelScope'] === 'session' ? 'session' : undefined,
+    })
+  }
+  if (text.trim() === '' && references.length === 0 && modelOverride === undefined) return null
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : Date.now()
+  return { text, references, updatedAt, ...(modelOverride === undefined ? {} : { modelOverride }) }
+}
+
+// Validate the entire input before truncation. Compare exactly what the user can recall after reload.
+function historyText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || containsSensitiveCredentialPattern(raw)) return
+  const text = raw.slice(0, MAX_HISTORY_TEXT_CHARS)
+  return text.trim() ? text : undefined
+}
+
+function historyItem(source: InputHistoryItem['source'], id: string, text: string, rawRefs: unknown, createdAt: unknown): InputHistoryItem {
+  const references = Array.isArray(rawRefs) ? mergeContextReferences([], rawRefs).references : []
+  return {
+    id, text, source,
+    ...(references.length && { references }),
+    ...(typeof createdAt === 'number' && Number.isFinite(createdAt) && { createdAt }),
+  }
+}
+
+export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
+  if (!Array.isArray(raw)) return []
+  const out: InputHistoryItem[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (out.length >= MAX_INPUT_HISTORY_ITEMS) break
+    if (!isRecord(entry)) continue
+    const text = historyText(entry.text)
+    if (!text || seen.has(text.trim())) continue
+    seen.add(text.trim())
+    const id = typeof entry.id === 'string' && entry.id ? entry.id : `s:${out.length}`
+    out.push(historyItem('session', id, text, entry.references, entry.createdAt))
+  }
+  return out
+}
+
+export function pushSessionInputHistory(
+  existing: InputHistoryItem[],
+  rawText: string,
+  references?: ReadonlyArray<ContextReference>,
+  now: number = Date.now(),
+): InputHistoryItem[] {
+  const text = historyText(rawText)
+  if (!text) return existing
+  const next = historyItem('session', `s:${now}`, text, references, now)
+  const key = text.trim()
+  return [next, ...existing.filter(item => item.text.trim() !== key)].slice(0, MAX_INPUT_HISTORY_ITEMS)
+}
+
+export function buildMergedInputHistory(
+  sessionHistory: ReadonlyArray<InputHistoryItem>,
+  entries?: ReadonlyArray<ConversationEntry>,
+  query = '',
+): InputHistoryItem[] {
+  const seen = new Set<string>()
+  const merged: InputHistoryItem[] = []
+  function append(item: InputHistoryItem) {
+    const key = item.text.trim()
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    merged.push(item)
+  }
+  for (const item of sessionHistory) {
+    if (merged.length >= MAX_INPUT_HISTORY_ITEMS) break
+    append(item)
+  }
+  if (entries?.length && merged.length < MAX_INPUT_HISTORY_ITEMS) {
+    const active = filterRewoundEntries(entries)
+    for (let i = active.length - 1; i >= 0 && merged.length < MAX_INPUT_HISTORY_ITEMS; i--) {
+      const entry = active[i]!
+      if (entry.kind !== 'helmx.input') continue
+      const parsed = parseHelmxInputData(entry.data)
+      if (parsed?.origin !== 'human') continue
+      const text = historyText(parsed.text)
+      if (text) append(historyItem('timeline', `t:${entry.id}`, text, parsed.references, parsed.createdAt ?? entry.createdAt))
+    }
+  }
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return merged
+  return merged.filter((item) => {
+    const lower = item.text.toLowerCase()
+    return tokens.every((tok) => lower.includes(tok))
+  })
+}
+
+const EMPTY_HISTORY: InputHistoryItem[] = []
+const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => parsePersistedSessionDraft(value) ?? undefined } as const
+// Group membership must be validated and restored atomically with the conversation draft.
+const CONVERSATION_DRAFT_OPTIONS = {
+  tier: 'session',
+  parse(raw: unknown): PersistedSessionDraft | undefined {
+    if (!isPlainObject(raw)) return
+    const draft = parsePersistedSessionDraft(raw)
+    if (!draft || (raw.independent !== undefined && raw.independent !== true)) return
+    if (raw.independent) draft.independent = true
+    if (Array.isArray(raw.groups) && raw.groups.every(isDraftScope)) {
+      draft.groups = raw.groups.map(({ pluginId, id }) => ({ pluginId, id }))
+    }
+    return draft
+  },
+} as const
+const draftOptions = (key: string) => key.startsWith('conv:') ? CONVERSATION_DRAFT_OPTIONS : SESSION_DRAFT_OPTIONS
+const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
+const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
+
+export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
+  scopeKey ? store?.get(draftAddress(scopeKey), null, draftOptions(scopeKey)) ?? null : null
+
+export function moveSavedStandbyDraft(store: UiStateStore, from: string, to: string): boolean {
+  const source = standbyDraftScopeKey(from)
+  const destination = standbyDraftScopeKey(to)
+  if (readSavedComposerDraft(store, destination)) return false
+  const saved = readSavedComposerDraft(store, source)
+  if (saved) {
+    store.set(draftAddress(destination), saved, SESSION_DRAFT_OPTIONS)
+    store.clear(draftAddress(source), SESSION_DRAFT_OPTIONS)
+  }
+  return true
+}
+
+export function useComposerDraftPersistence() {
+  const store = useUiStateStore()
+  return useMemo(() => {
+    const clearSavedDraft = (scopeKey: string): void => {
+      if (scopeKey) store?.clear(draftAddress(scopeKey), draftOptions(scopeKey))
+    }
+    return {
+      clearSavedDraft,
+      readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
+      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
+        if (!store || !scopeKey) return
+        const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
+        if (saved === undefined) clearSavedDraft(scopeKey)
+        else store.set(draftAddress(scopeKey), saved, { tier: 'session', debounceMs: 250 })
+      },
+      recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
+        if (!store || !scopeKey) return
+        const address = { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }
+        const existing = store.get(address, EMPTY_HISTORY, SESSION_HISTORY_OPTIONS)
+        const next = pushSessionInputHistory(existing, text, references)
+        if (next !== existing) store.set(address, next, SESSION_HISTORY_OPTIONS)
+      },
+    }
+  }, [store])
+}
+
+export function useComposerInputHistory(scopeKey: string): InputHistoryItem[] {
+  const [history] = usePersistedState(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, { ...SESSION_HISTORY_OPTIONS, scopeKey, owner: 'host' })
+  return history
+}

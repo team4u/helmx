@@ -15,7 +15,9 @@ import { makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { WorkbenchSurfaceBody } from '../src/conversation/WorkbenchView.js'
-import { clearPendingComposerInserts, registerComposerInsertTarget, type NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
+import {
+  clearPendingComposerInserts, registerComposerInsertTarget, type NormalizedComposerInsertPayload,
+} from '../src/conversation/composer-inserts.js'
 
 ensureHappyDom()
 const e = React.createElement

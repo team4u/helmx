@@ -4,7 +4,12 @@
  */
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
 import { assistantTarget } from '../../assistant/personal.js'
-import { clearPendingComposerInserts, getComposerDirtySummary, isStandbyDraftDirty, moveStandbyDraft, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts } from '../../conversation/conversation-stores.js'
+import { resetRecoverableDrafts } from '../../conversation/composer-recovery.js'
+import { clearPendingComposerInserts } from '../../conversation/composer-inserts.js'
+import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
+import {
+  isStandbyDraftDirty, moveStandbyDraft, standbyDraftKey, subscribeDirtyStandbyDrafts,
+} from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
@@ -153,7 +158,7 @@ export class StoreWorkspaceTabsController {
     const pin = () => {
       if (this.live && !this.reconciling) this.setWorkspaceTabs(this.applyAutoPinDirty(this.workspace))
     }
-    this.unsubscribes = [subscribeComposerDirty(pin), subscribeStandbyDrafts(pin)]
+    this.unsubscribes = [subscribeComposerDirty(pin), subscribeDirtyStandbyDrafts(pin)]
   }
 
   private get live() { return !this.disposed && this.store.getAuthenticated() }
@@ -466,9 +471,15 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  private evictConversationState(id: number): void {
+    clearPendingComposerInserts(id)
+    resetRecoverableDrafts(id)
+    this.store.uiState.evictScope(`conv:${id}`)
+  }
+
   pruneDeletedConversation = (conversationId: number): void => {
     this.store.runInBatch(() => {
-      this.store.uiState.evictScope(`conv:${conversationId}`)
+      this.evictConversationState(conversationId)
       this.knownConversationIds?.delete(conversationId)
       this.pruneConversationFromRightStages(conversationId)
       const cur = this.workspace
@@ -618,10 +629,7 @@ export class StoreWorkspaceTabsController {
     if (checkConvs) {
       const ids = new Set(catalog.conversations.map((c) => c.id))
       if (this.knownConversationIds) deleted = removedIds(this.knownConversationIds, ids)
-      for (const id of deleted) {
-        clearPendingComposerInserts(id)
-        this.store.uiState.evictScope(`conv:${id}`)
-      }
+      for (const id of deleted) this.evictConversationState(id)
       this.knownConversationIds = ids
     }
     const prune = (frame: RightStageFrame): boolean => {

@@ -5,7 +5,7 @@ import { afterEach, test, vi } from 'vitest'
 import { actClick, actEvent, actKey, actType, buttonByText, makeRect, stubResizeObserver, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
-import { getComposerDirtySummary } from '../src/conversation/conversation-stores.js'
+import { getComposerDirtySummary } from '../src/conversation/composer-dirty.js'
 import { clickMenuItem, getByRole } from './helpers/dom-interactions.js'
 import { conv, disposeOverviewTestEnv, groupDirectoryFixture, installConversationMutationStub, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 

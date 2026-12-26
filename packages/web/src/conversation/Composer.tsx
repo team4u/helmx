@@ -56,16 +56,10 @@ import {
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
 import { useComposerShellWiring, validateComposerTemplate } from './composer-shell-props.js'
-import {
-  buildMergedInputHistory,
-  conversationDraftScopeKey,
-  flushPendingComposerInserts,
-  focusComposerInput,
-  registerComposerInsertTarget,
-  resolveStandbyModelDefaultEnv,
-  useComposerInputHistory,
-  useFocusComposerShortcut,
-} from './conversation-stores.js'
+import { buildMergedInputHistory, conversationDraftScopeKey, useComposerInputHistory } from './composer-persistence.js'
+import { flushPendingComposerInserts, registerComposerInsertTarget } from './composer-inserts.js'
+import { focusComposerInput, useFocusComposerShortcut } from './composer-focus.js'
+import { resolveStandbyModelDefaultEnv } from './agent-standby/standby-model.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'

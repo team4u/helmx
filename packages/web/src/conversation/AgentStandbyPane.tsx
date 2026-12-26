@@ -4,6 +4,7 @@ import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protoco
 import {
   Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { ComposerCommandContext, PluginClientContext, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { AssistantHistoryButton } from '../assistant/AssistantPicker.js'
@@ -29,25 +30,17 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import {
-  buildStandbyProfileOptions,
-  detachAnchoredStandbyDraft,
-  focusComposerInput,
-  inheritedEnvOf,
-  isAnchoredConversationProgressed,
-  isCoarseTouchViewport,
-  resolveStandbyDefaultEnv,
-  resolveStandbyDraft,
-  resolveStandbyEffectiveModel,
-  resolveStandbyModelDefaultEnv,
-  resolveStandbyModelReadiness,
-  standbyDraftKey,
+  buildStandbyProfileOptions, inheritedEnvOf, resolveStandbyDefaultEnv, resolveStandbyDraft,
+  resolveStandbyEffectiveModel, resolveStandbyModelDefaultEnv, resolveStandbyModelReadiness,
   standbyEnvError,
-  updateStandbyDraft,
-  useOtherStandbyEditor,
+} from './agent-standby/standby-model.js'
+import {
+  detachAnchoredStandbyDraft, isAnchoredConversationProgressed, standbyDraftKey, updateStandbyDraft,
   useStandbyDraft,
-} from './conversation-stores.js'
+} from './agent-standby/standby-drafts.js'
+import { focusComposerInput } from './composer-focus.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
-import { openStandbyWithFocus } from './standby-focus.js'
+import { openStandbyWithFocus, useOtherStandbyEditor } from './standby-focus.js'
 import { StandbyEnvBar } from './StandbyControls.js'
 import { StandbyProfilePicker } from './StandbyProfilePicker.js'
 import { StarterPromptList } from './StarterPromptList.js'

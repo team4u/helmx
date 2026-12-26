@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
-import { buildStandbyProfileOptions } from '../conversation/conversation-stores.js'
+import { buildStandbyProfileOptions } from '../conversation/agent-standby/standby-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'

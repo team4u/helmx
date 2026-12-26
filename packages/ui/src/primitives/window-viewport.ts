@@ -67,3 +67,9 @@ export function useWindowHeader<T extends HTMLElement = HTMLDivElement>(vertical
 
   return setHeader
 }
+
+export function isCoarseTouchViewport(matchMediaFn?: (query: string) => { matches: boolean }): boolean {
+  const mm = matchMediaFn ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? (q: string) => window.matchMedia(q) : undefined)
+  if (mm === undefined) return false
+  try { return mm('(hover: none) and (pointer: coarse)').matches === true } catch { return false }
+}

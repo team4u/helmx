@@ -38,12 +38,8 @@ import { formatModShortcut, type HelmxShortcutDetail } from '../shell/shortcuts-
 import { detectCompletionToken } from './composer-completion-model.js'
 import { isComposerLongDraft, useComposerLayout } from './composer-model-layout.js'
 import { CommandPopover, CompletionPopover, ComposerHistoryPopover, ComposerTemplatePicker, type ComposerHistorySlotProps } from './ComposerPopover.js'
-import {
-  focusComposerInput,
-  registerComposerFocusRequestListener,
-  resolvePinnedQuickActions,
-  useComposerSlashPrefs,
-} from './conversation-stores.js'
+import { focusComposerInput, registerComposerFocusRequestListener } from './composer-focus.js'
+import { resolvePinnedQuickActions, useComposerSlashPrefs } from './composer-slash-prefs.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import type { ResolvedPromptTemplate } from './prompt-templates-model.js'

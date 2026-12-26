@@ -9,10 +9,12 @@ import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
+import { setRecoverableDraft } from '../conversation/composer-recovery.js'
 import {
-  setRecoverableDraft, canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey,
   updateStandbyDraft, type StandbyDraftState,
-} from '../conversation/conversation-stores.js'
+} from '../conversation/agent-standby/standby-drafts.js'
+import { readSavedComposerDraft, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'

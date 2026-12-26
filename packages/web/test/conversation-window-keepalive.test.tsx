@@ -23,7 +23,8 @@ const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHasRememberedRightConversations, useHelmxStore, useRightStage } = await import('../src/lib/store-context.js')
 const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
 const { openConversationLink } = await import('../src/lib/workbench-navigation.js')
-const { dispatchComposerInsert, getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
+const { dispatchComposerInsert } = await import('../src/conversation/composer-inserts.js')
+const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 
 let mounted: MountedDomRoot | undefined

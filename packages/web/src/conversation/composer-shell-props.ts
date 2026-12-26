@@ -35,7 +35,7 @@ import { resolveVerifiedAuthorizedArtifact, type DroppedArtifactDescriptor } fro
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { resolveStarterApplication, resolveSlashTemplateApplication, type ComposerContent, type TemplateApplyReasonKey, type PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
-import { focusComposerInput, focusComposerInputWithCaret } from './conversation-stores.js'
+import { focusComposerInput, focusComposerInputWithCaret } from './composer-focus.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'

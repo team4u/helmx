@@ -2,7 +2,7 @@
 import { createContext, useContext } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { latestWindowUse, trimWindows } from '../lib/window-retention.js'
-import type { ComposerDirtySnapshot } from './conversation-stores.js'
+import type { ComposerDirtySnapshot } from './composer-dirty.js'
 
 export interface ConversationWindowEntry {
   conversationId: number

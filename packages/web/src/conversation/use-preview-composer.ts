@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStoreActions } from '../lib/store-context.js'
-import { dispatchComposerInsert, type ComposerInsertPayload } from './conversation-stores.js'
+import { dispatchComposerInsert, type ComposerInsertPayload } from './composer-inserts.js'
 import { formatPreviewSelectionPrompt, type PreviewLineRange, type PreviewSelectionSnapshot } from './preview-selection-model.js'
 
 interface PreviewReference extends Pick<ComposerInsertPayload, 'attachments' | 'references'> {

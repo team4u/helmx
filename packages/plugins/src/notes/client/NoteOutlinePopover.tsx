@@ -7,6 +7,7 @@ import {
   Button, EmptyState, HelmxIcon, OutlineTreeRow, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
   SearchBox, findOutlineReadingIndex, formatShortcutDisplay, getOutlineHeadingParents, getOutlineReadingLine, listenForOutlineScrollInput,
   isVisibleForInteraction, resolveLocalizedText, useListKeyboardNav, useOutlineTree, useScreenTabHost,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
@@ -314,8 +315,7 @@ export function NoteOutlinePopover({
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
-            const isCoarseTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true
-            if (isCoarseTouch) popoverContentRef.current?.focus({ preventScroll: true })
+            if (isCoarseTouchViewport()) popoverContentRef.current?.focus({ preventScroll: true })
             else searchInputRef.current?.focus()
           }}
           onCloseAutoFocus={(event) => { if (pendingJumpRef.current) { pendingJumpRef.current = false; event.preventDefault() } }}

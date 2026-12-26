@@ -5,7 +5,7 @@ import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
-import type { StandbyProfileOption } from './conversation-stores.js'
+import type { StandbyProfileOption } from './agent-standby/standby-model.js'
 
 export interface StandbyProfilePickerProps {
   profileId: string

@@ -1,0 +1,45 @@
+import type { ContextReference } from '@helmx/protocol/browser'
+import { useStableCallback } from '../lib/use-stable-callback.js'
+import type { ComposerContent } from './composer-model.js'
+import { mergeContextReferences, removeContextReference } from './context-references.js'
+
+function recallComposerHistory(
+  draft: { text: string; references: ContextReference[] },
+  recalledText: string,
+  recalledReferences: ReadonlyArray<ContextReference> | undefined,
+  mode: 'replace' | 'append',
+): { text: string; references: ContextReference[]; templateSession: undefined } {
+  const append = mode === 'append'
+  const text = append && draft.text.trim() !== '' ? `${draft.text.trimEnd()}\n\n${recalledText}` : recalledText
+  const baseRefs = append ? draft.references : []
+  const references = recalledReferences?.length ? mergeContextReferences(baseRefs, recalledReferences).references : baseRefs
+  return { text, references, templateSession: undefined }
+}
+
+/** A draft snapshot is also the revision used by asynchronous editors. */
+export function useComposerEdits(
+  read: () => ComposerContent,
+  sending: () => boolean,
+  patch: (change: Partial<ComposerContent>, source: 'text' | 'stage' | 'remove') => void,
+  focusHistory: () => void,
+) {
+  const readLiveDraft = useStableCallback(() => read().text)
+  const setDraftState = useStableCallback((text: string) => patch({ text, templateSession: undefined }, 'text'))
+  const stageReferences = useStableCallback((incoming: readonly ContextReference[]) => {
+    if (sending()) return
+    const merged = mergeContextReferences(read().references, incoming)
+    if (merged.changed) patch({ references: merged.references }, 'stage')
+  })
+  const stageReference = useStableCallback((ref: ContextReference) => stageReferences([ref]))
+  const removeReference = useStableCallback((ref: Pick<ContextReference, 'provider' | 'id'>) => {
+    const current = read().references
+    const references = removeContextReference(current, ref)
+    if (references.length !== current.length) patch({ references }, 'remove')
+  })
+  const applyHistoryRecall = useStableCallback((text: string, refs?: readonly ContextReference[], mode: 'replace' | 'append' = 'replace') => {
+    if (sending()) return
+    patch(recallComposerHistory(read(), text, refs, mode), 'text')
+    focusHistory()
+  })
+  return { readLiveDraft, setDraftState, stageReferences, stageReference, removeReference, applyHistoryRecall }
+}

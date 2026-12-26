@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactEle
 import {
   Dialog, DialogTitle, DialogTrigger, EmptyState, HelmxIcon, Kbd, MobileSheet, Popover, PopoverContent,
   PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, useListKeyboardNav,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -9,12 +10,9 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
 import {
-  filterStandbyProfileOptions,
-  formatStandbyProfileMeta,
-  initialStandbyProfileActiveIndex,
-  isCoarseTouchViewport,
+  filterStandbyProfileOptions, formatStandbyProfileMeta, initialStandbyProfileActiveIndex,
   type StandbyProfileOption,
-} from '../conversation/conversation-stores.js'
+} from '../conversation/agent-standby/standby-model.js'
 
 export interface ProfilePickerProps {
   footer?: ReactNode

@@ -9,7 +9,7 @@ import type { NodeDirectoryListing } from '@helmx/protocol/browser'
 import { actClick, actType, ensureHappyDom, mockMatchMedia, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore } from './helpers/store.js'
-import { getStandbyDraft, resetStandbyDrafts, useStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, resetStandbyDrafts, useStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 
 ensureHappyDom()
 

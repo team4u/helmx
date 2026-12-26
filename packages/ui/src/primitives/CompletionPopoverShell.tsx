@@ -1,3 +1,4 @@
+import { isCoarseTouchViewport } from './window-viewport.js'
 import {
   useRef,
   type MouseEvent,
@@ -64,15 +65,6 @@ function toDomRect(r: CompletionPopoverRectLike): DOMRect {
   if (typeof DOMRect !== 'undefined' && r instanceof DOMRect) return r
   const rect = { x: r.x ?? r.left, y: r.y ?? r.top, top: r.top, left: r.left, bottom: r.bottom, right: r.right, width: r.width, height: r.height }
   return { ...rect, toJSON: () => rect }
-}
-
-function isCoarseTouchViewport(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  try {
-    return window.matchMedia('(hover: none) and (pointer: coarse)').matches === true
-  } catch {
-    return false
-  }
 }
 
 const ZERO_RECT: CompletionPopoverRectLike = { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }

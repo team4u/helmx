@@ -5,7 +5,7 @@ import { afterEach, test } from 'vitest'
 import { actClick, actKey, actType, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fixtures.js'
 import { jsonOk, withFetchJson } from './helpers/fetch-stub.js'
-import { getComposerDirtySummary } from '../src/conversation/conversation-stores.js'
+import { getComposerDirtySummary } from '../src/conversation/composer-dirty.js'
 
 const { AskDock } = await import('../src/conversation/AskDock.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')

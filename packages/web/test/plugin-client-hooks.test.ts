@@ -14,7 +14,11 @@ import { UiStateStore } from '@helmx/ui'
 import { createMemoryUiStateStorage, makeTestStore, stubStoreActions } from './helpers/store.js'
 import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
-import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { COMPOSER_DRAFT_KEY, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
+import {
+  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'

@@ -11,9 +11,9 @@
  */
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import {
-  getStandbyDraft, isStandbyDraftDirty, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
-  type StandbyCoordinate, type StandbyDraftState,
-} from '../conversation/conversation-stores.js'
+  getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyCoordinate, type StandbyDraftState,
+} from '../conversation/agent-standby/standby-drafts.js'
+import { readSavedComposerDraft, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { openStandbyWithFocus, type OpenStandbyFocusOptions } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { agentSlot } from '../lib/target-path-model.js'

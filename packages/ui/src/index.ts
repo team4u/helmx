@@ -1,6 +1,6 @@
 export { isElementVisibleInDocument, hasVisibleOverlayElement, isVisibleForInteraction, hasBlockingOverlayAbove, type ElementVisibilityOptions } from './primitives/dom-visibility.js'
 export { VirtualRows, type VirtualRowsHandle, type VirtualRowsProps } from './primitives/VirtualRows.js'
-export { useWindowHeader } from './primitives/window-viewport.js'
+export { isCoarseTouchViewport, useWindowHeader } from './primitives/window-viewport.js'
 export { WindowViewportProvider } from './primitives/WindowViewportProvider.js'
 export { useReadingPosition, type ReadingPositionOptions } from './use-reading-position.js'
 export { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'

@@ -3,7 +3,7 @@
  * abort state machine for HelmxExternalStore.
  */
 import { assistantTarget } from '../../assistant/personal.js'
-import { clearStandbyFocusRequest } from '../../conversation/conversation-stores.js'
+import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { conversationsApi } from '../api.js'

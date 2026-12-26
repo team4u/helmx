@@ -6,7 +6,7 @@ import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { detectCompletionToken, replaceReferenceToken, replaceTriggerToken, type CompletionToken, type MergedCompletionItem } from './composer-completion-model.js'
-import { focusWithCaret } from './conversation-stores.js'
+import { focusWithCaret } from './composer-focus.js'
 import { useComposerCompletionSources } from './use-composer-completion.js'
 
 export interface UseComposerPopoversInput {

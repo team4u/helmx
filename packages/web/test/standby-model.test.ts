@@ -4,41 +4,24 @@ import { CORE_CONVERSATION_GROUPS, type Profile } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  admitStandbyFiles,
-  buildStandbyCreateInit,
-  buildStandbyProfileOptions,
-  clearStandbyDraft,
-  clearStandbyFocusRequest,
-  detachAnchoredStandbyDraft,
-  executeStandbySend,
-  filterStandbyProfileOptions,
-  formatStandbyProfileMeta,
-  getStandbyDraft,
-  getStandbyFocusRequest,
-  inheritedEnvOf,
-  initialStandbyProfileActiveIndex,
-  isAnchoredConversationProgressed,
-  mergeStandbyDraftAppendText,
-  reconcileAnchoredStandbyDrafts,
-  releaseStandbyAnchor,
-  requestStandbyFocus,
-  resetEnvStandbyDraft,
-  resetStandbyDrafts,
-  resolveStandbyDefaultEnv,
-  resolveStandbyModelDefaultEnv,
-  resolveStandbyModelReadiness,
-  setStandbyDraftInputMeta,
-  shouldAutoFocusStandbyTextarea,
-  standbyDirtyDraftKeys,
-  standbyDraftKey,
-  standbyEnvError,
-  standbyManageAction,
+  admitStandbyFiles, clearStandbyDraft, detachAnchoredStandbyDraft, getStandbyDraft,
+  isAnchoredConversationProgressed, mergeStandbyDraftAppendText, reconcileAnchoredStandbyDrafts,
+  releaseStandbyAnchor, resetEnvStandbyDraft, resetStandbyDrafts, setStandbyDraftInputMeta,
+  standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts, transferStandbyDraftOnProfileSwitch,
+  updateStandbyDraft, type StandbyCoordinate,
+} from '../src/conversation/agent-standby/standby-drafts.js'
+import {
+  buildStandbyCreateInit, buildStandbyProfileOptions, filterStandbyProfileOptions,
+  formatStandbyProfileMeta, inheritedEnvOf, initialStandbyProfileActiveIndex, resolveStandbyDefaultEnv,
+  resolveStandbyModelDefaultEnv, resolveStandbyModelReadiness, standbyEnvError, standbyManageAction,
   stepStandbyProfileIndex,
-  subscribeStandbyDrafts,
-  transferStandbyDraftOnProfileSwitch,
-  updateStandbyDraft,
-  type StandbySendDeps, type StandbySendResult, type StandbyCoordinate,
-} from '../src/conversation/conversation-stores.js'
+} from '../src/conversation/agent-standby/standby-model.js'
+import {
+  clearStandbyFocusRequest, getStandbyFocusRequest, requestStandbyFocus, shouldAutoFocusStandbyTextarea,
+} from '../src/conversation/standby-focus.js'
+import {
+  executeStandbySend, type StandbySendDeps, type StandbySendResult,
+} from '../src/conversation/agent-standby/standby-send.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
@@ -74,6 +57,37 @@ function scenario(coordinate: StandbyCoordinate = assistant) {
 
 describe('standby-model', () => {
   afterEach(() => resetStandbyDrafts())
+
+  test('typing into an already dirty draft keeps the navigation snapshot stable', () => {
+    const notify = vi.fn()
+    const unsubscribe = subscribeDirtyStandbyDrafts(notify)
+    updateStandbyDraft(key, { text: 'a' })
+    const dirty = standbyDirtyDraftKeys()
+    for (let i = 1; i <= 100; i++) updateStandbyDraft(key, { text: 'a'.repeat(i + 1) })
+    unsubscribe()
+    assert.equal(notify.mock.calls.length, 1)
+    assert.equal(standbyDirtyDraftKeys(), dirty)
+    assert.equal(getStandbyDraft(key).text.length, 101)
+    clearStandbyDraft(key)
+    assert.deepEqual(standbyDirtyDraftKeys(), [])
+  })
+
+  test('a draft action settles only the text, files and references submitted by that attempt', async () => {
+    const s = scenario()
+    const gate = deferred<number>()
+    const ref = { provider: 'core:workspace', id: 'work.md', label: 'Work' }
+    const extra = { ...ref, id: 'next.md' }
+    updateStandbyDraft(key, { text: 'first', references: [ref], ...files('first.md') })
+    const submit = vi.fn(() => gate.promise)
+    const pending = executeStandbySend(assistant, { ...s, action: { sourceConversationId: 1, label: 'Post', submit } }, enT)
+    updateStandbyDraft(key, { text: 'second', references: [ref, extra], ...files('next.md') })
+    gate.resolve(9)
+    assert.equal(await pending, 'sent')
+    const draft = s.draft()
+    assert.deepEqual([draft.text, draft.references, draft.localFiles.map(f => f.name), draft.sending], ['second', [extra], ['next.md'], false])
+    assert.deepEqual(s.notifySentInBackground.mock.calls, [[9]])
+    assert.equal(s.navigateToConversation.mock.calls.length, 0)
+  })
 
   test('personal draft checks every upload and final submission, retaining both attachment kinds on rejection', async () => {
     const target = assistant
@@ -426,7 +440,7 @@ describe('standby-model', () => {
       model: 'openai/gpt-5', thinkingLevel: 'high', envCustomized: true, envNodeId: 'remote-1', envCwd: '/work', error: 'previous error',
     })
     let notified = 0
-    const off = subscribeStandbyDrafts(() => { notified += 1 })
+    const off = subscribeDirtyStandbyDrafts(() => { notified += 1 })
     try { assert.equal(transferStandbyDraftOnProfileSwitch(from, b), 'moved') } finally { off() }
     assert.deepEqual([notified, getStandbyDraft(from).text, getStandbyDraft(from).localFiles.length], [1, '', 0])
     const moved = getStandbyDraft(b)

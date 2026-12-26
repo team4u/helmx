@@ -12,7 +12,7 @@ import {
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
-import { dispatchComposerInsert, type ComposerInsertAttachment } from './conversation-stores.js'
+import { dispatchComposerInsert, type ComposerInsertAttachment } from './composer-inserts.js'
 import { usePendingWorkbenchPanel } from './workbench-hooks.js'
 import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { buildArtifactTextReference, writeArtifactDragData } from './preview-selection-model.js'

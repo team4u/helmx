@@ -3,7 +3,10 @@ import { PaneShortcutContext, PluginClientContext, type ConversationDraftProps }
 import { ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
-import { clearStandbyDraft, getStandbyDraft, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft, useStandbyDraft } from './conversation-stores.js'
+import {
+  clearStandbyDraft, getStandbyDraft, standbyDraftKey, updateStandbyDraft, useStandbyDraft,
+} from './agent-standby/standby-drafts.js'
+import { standbyDraftScopeKey } from './composer-persistence.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 

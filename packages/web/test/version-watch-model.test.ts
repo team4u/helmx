@@ -32,22 +32,12 @@ import {
   type VersionDeferReason,
 } from '../src/shell/version-watch-model.js'
 import {
-  clearComposerDirty,
-  clearConversationFormDirty,
-  getComposerDirtySummary,
-  isComposerDirtySnapshot,
-  setComposerDirty,
-  setConversationFormDirty,
-  subscribeComposerDirty,
-  type ComposerDirtySnapshot,
-} from '../src/conversation/conversation-stores.js'
+  clearComposerDirty, clearConversationFormDirty, getComposerDirtySummary, isComposerDirtySnapshot,
+  setComposerDirty, setConversationFormDirty, subscribeComposerDirty, type ComposerDirtySnapshot,
+} from '../src/conversation/composer-dirty.js'
 import {
-  resetStandbyDrafts,
-  standbyDirtyDraftKeys,
-  standbyDraftKey,
-  subscribeStandbyDrafts,
-  updateStandbyDraft,
-} from '../src/conversation/conversation-stores.js'
+  resetStandbyDrafts, standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
 
 const enT = createWebTranslator('en')
 const CLEAN_COMPOSER: ComposerDirtySnapshot = { hasDraftText: false, editingEntry: false, hasAttachments: false, busy: false }
@@ -283,7 +273,7 @@ describe('version-watch-model', () => {
 
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'p2' })
     let standbyNotified = 0
-    const offStandby = subscribeStandbyDrafts(() => { standbyNotified += 1 })
+    const offStandby = subscribeDirtyStandbyDrafts(() => { standbyNotified += 1 })
     updateStandbyDraft(splitKey, { text: 'draft' })
     assert.deepEqual(standbyDirtyDraftKeys(), [splitKey])
     assert.ok(standbyNotified >= 1)

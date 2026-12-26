@@ -5,9 +5,8 @@ import { act } from 'react'
 import { afterEach, test } from 'vitest'
 import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { ScreenHostContext, UiScope, UiStateScope } from '@helmx/ui'
-import {
-  getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, standbyDraftKey, updateStandbyDraft,
-} from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyFocusRequest, requestStandbyFocus } from '../src/conversation/standby-focus.js'
 import { actClick, actType, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'

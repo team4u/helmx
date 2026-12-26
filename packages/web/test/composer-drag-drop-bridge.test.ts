@@ -16,13 +16,9 @@ import {
   resolveVerifiedAuthorizedArtifact,
 } from '../src/conversation/composer-drag-drop.js'
 import {
-  clearPendingComposerInserts,
-  consumePendingComposerInserts,
-  dispatchComposerInsert,
-  flushPendingComposerInserts,
-  registerComposerInsertTarget,
-  type NormalizedComposerInsertPayload,
-} from '../src/conversation/conversation-stores.js'
+  clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert,
+  flushPendingComposerInserts, registerComposerInsertTarget, type NormalizedComposerInsertPayload,
+} from '../src/conversation/composer-inserts.js'
 
 afterEach(() => clearPendingComposerInserts())
 
@@ -120,4 +116,17 @@ test('composer-insert-bridge: immediate delivery, inert deferral/flush, and conv
       assert.equal(consumePendingComposerInserts(20, 'split').length, 0)
     } finally { off20() }
   } finally { off() }
+})
+
+test('a newly active composer drains queued inserts before accepting the next direct insert', () => {
+  const received: string[] = []
+  let active = false
+  const off = registerComposerInsertTarget({ conversationId: 31, panel: 'primary', isActive: () => active, apply: p => received.push(p.insertText!) })
+  try {
+    dispatchComposerInsert({ conversationId: 31, insertText: 'first' })
+    active = true
+    assert.equal(dispatchComposerInsert({ conversationId: 31, insertText: 'second' }), true)
+    flushPendingComposerInserts(31)
+    assert.deepEqual(received, ['first', 'second'])
+  } finally { off(); clearPendingComposerInserts(31) }
 })

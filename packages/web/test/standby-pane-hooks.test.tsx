@@ -13,12 +13,9 @@ import { makeTestStore } from './helpers/store.js'
 import { conversationsApi, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import {
-  getStandbyDraft,
-  getStandbyFocusRequest,
-  resetStandbyDrafts,
-  standbyDraftKey,
-  updateStandbyDraft,
-} from '../src/conversation/conversation-stores.js'
+  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import {
   buildStandbyAttachmentItems, useStandbyDraftActions, useStandbyPluginCommands, useStandbySend, useStandbyProfileNavigation,
 } from '../src/conversation/agent-standby/standby-hooks.js'

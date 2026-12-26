@@ -7,7 +7,7 @@ import {
   useWorkbenchNavigation, type WorkbenchNavigation,
 } from '@helmx/plugin-client'
 import type { PluginUiContribution } from '@helmx/protocol/browser'
-import { setConversationFormDirty } from '../src/conversation/conversation-stores.js'
+import { setConversationFormDirty } from '../src/conversation/composer-dirty.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'

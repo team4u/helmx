@@ -4,12 +4,9 @@ import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { FocusedPanel } from '../lib/types.js'
 import {
-  clearComposerDirty,
-  clearConversationFormDirty,
-  isComposerDirtySnapshot,
-  setComposerDirty,
+  clearComposerDirty, clearConversationFormDirty, isComposerDirtySnapshot, setComposerDirty,
   setConversationFormDirty,
-} from './conversation-stores.js'
+} from './composer-dirty.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 
 const hasDirtyForm = ({ forms }: ConversationDirtySink): boolean => forms !== undefined && Array.from(forms.values()).some(Boolean)

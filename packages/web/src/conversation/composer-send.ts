@@ -25,7 +25,7 @@ import { insertAtCaret, type QualifiedCommand } from '../lib/commands-model.js'
 import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
-  composerInput, patchComposerContent, uploadedAttachment, type ComposerContent,
+  composerInput, patchComposerContent, textRevision, uploadedAttachment, type ComposerContent,
   ENV_BLOCKER_CLEAR,
   attachmentsOfEditTarget,
   draftVersionOf,
@@ -47,25 +47,17 @@ import { useComposerPrompts, useComposerTemplateControls } from './composer-shel
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { errorText } from '../lib/error-text.js'
+import { clearComposerDirty, setComposerDirty, type ComposerDirtySnapshot } from './composer-dirty.js'
 import {
-  clearComposerDirty,
-  clearRecoverableDraft,
-  consumeRecoverableDraft,
-  conversationDraftScopeKey,
-  focusComposerInput,
-  focusComposerInputWithCaret,
-  formatRecoverableDraftSummary,
-  getRecoverableDraft,
-  useComposerEdits,
-  setComposerDirty,
-  setRecoverableDraft,
-  useRecoverableDraft,
-  useComposerDraftPersistence,
-  type PersistedSessionDraft,
-  type RecoverableComposerDraft,
-  type ComposerDirtySnapshot,
+  clearRecoverableDraft, consumeRecoverableDraft, formatRecoverableDraftSummary, getRecoverableDraft,
+  setRecoverableDraft, useRecoverableDraft, type RecoverableComposerDraft,
+} from './composer-recovery.js'
+import {
+  conversationDraftScopeKey, useComposerDraftPersistence, type PersistedSessionDraft,
   type ComposerDraftScope,
-} from './conversation-stores.js'
+} from './composer-persistence.js'
+import { focusComposerInput, focusComposerInputWithCaret } from './composer-focus.js'
+import { useComposerEdits } from './use-composer-edits.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
@@ -158,6 +150,7 @@ function createEditor(
   }))
   const read = store.getState
   const edit = {
+    pendingCaret: undefined as { revision: symbol; offset: number } | undefined,
     store, read, mounted: false, withdrawing: false, generation: 0, historyRequest: 0,
     prefill: null as ComposerPrefill | null, persisted: EMPTY_DRAFT,
     isBusy: () => busy(read()),
@@ -399,18 +392,28 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     (change, source) => patchDraft(change, source === 'remove' ? 'merge' : 'edit'), focusEndNextFrame,
   )
   const { setDraftState } = edits
+  useLayoutEffect(() => {
+    const pending = editor.pendingCaret
+    if (!pending || draft !== read().draft) return
+    editor.pendingCaret = undefined
+    if (pending.revision === textRevision(draft)) textareaRef.current?.setSelectionRange(pending.offset, pending.offset)
+  }, [draft, editor, textareaRef])
   const insertTextState = useStableCallback((fragment: string) => {
-    const { text: current, templateSession: activeTemplate } = read().draft
+    const live = read().draft
+    const { text: current, templateSession: activeTemplate } = live
     const el = textareaRef.current
     if (!el) {
       setDraftState(current + fragment)
       if (activeTemplate !== undefined) scheduleExitFocus('end')
       return
     }
-    const caret = el.selectionStart ?? current.length
-    const { next, nextCaret } = insertAtCaret(current, caret, fragment, el.selectionEnd ?? caret)
-    setDraftState(next)
-    focusComposerInputWithCaret(textareaRef, nextCaret)
+    // A second insert can arrive before React has replaced the old DOM selection.
+    const pending = editor.pendingCaret
+    const offset = pending && pending.revision === textRevision(live) ? pending.offset : undefined
+    const { next, nextCaret } = insertAtCaret(current, offset ?? el.selectionStart, fragment, offset ?? el.selectionEnd)
+    const updated = patchDraft({ text: next, templateSession: undefined }, 'edit')
+    editor.pendingCaret = { revision: textRevision(updated), offset: nextCaret }
+    focusComposerInput(textareaRef)
   })
 
   const addAttachment = useCallback((attachment: PendingAttachment) => {
