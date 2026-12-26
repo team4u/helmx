@@ -132,15 +132,11 @@ export function resolveRowKeys(rows: Record<string, unknown>[], rowKeyProp: unkn
   const preferred = typeof rowKeyProp === 'string' && rowKeyProp.trim() !== '' ? rowKeyProp.trim() : undefined
   const candidates = preferred ? [preferred] : ['id', 'key']
   for (const field of candidates) {
-    const keys: string[] = []
-    let usable = true
-    for (const row of rows) {
-      const v = readRowPath(row, field)
-      if (v === undefined || v === null || typeof v === 'object') { usable = false; break }
-      keys.push(String(v))
-    }
-    if (usable && new Set(keys).size === keys.length) return { keys, stable: true, duplicate: false }
-    if (usable && keys.length > 1) return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: true }
+    const values = rows.map(row => readRowPath(row, field))
+    if (values.some(value => value == null || typeof value === 'object')) continue
+    const keys = values.map(String)
+    if (new Set(keys).size === keys.length) return { keys, stable: true, duplicate: false }
+    return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: true }
   }
   return { keys: rows.map((_, i) => String(i)), stable: false, duplicate: preferred !== undefined }
 }
@@ -190,19 +186,11 @@ export function compareCellValues(a: unknown, b: unknown, format: CellFormat, lo
   if (bMissing) return -1
   const pair = numericPair(a, b, format)
   if (pair) return pair[0] - pair[1]
-  return compareText(formatSpecTextForSort(a), formatSpecTextForSort(b), locale)
+  const collator = collators[locale] ??= new Intl.Collator(locale === 'zh-CN' ? 'zh-Hans-CN' : 'en', { numeric: true, sensitivity: 'base' })
+  return collator.compare(formatSpecText(a, ''), formatSpecText(b, ''))
 }
 
-const formatSpecTextForSort = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v) ?? '')
-const collatorCache = new Map<string, Intl.Collator>()
-const compareText = (a: string, b: string, locale: HelmxLocale): number => {
-  let collator = collatorCache.get(locale)
-  if (!collator) {
-    collator = new Intl.Collator(locale === 'zh-CN' ? 'zh-Hans-CN' : 'en', { numeric: true, sensitivity: 'base' })
-    collatorCache.set(locale, collator)
-  }
-  return collator.compare(a, b)
-}
+const collators: Partial<Record<HelmxLocale, Intl.Collator>> = {}
 
 const SEARCHABLE_FORMATS: ReadonlySet<CellFormat> = new Set<CellFormat>(['text', 'number', 'currency', 'date', 'integer', 'datetime'])
 
@@ -216,12 +204,12 @@ export function matchesSearch(row: Record<string, unknown>, query: string, keys:
   return keys.some(({ key, format }) => {
     const v = readRowPath(row, key)
     if (v == null) return false
-    return formatSpecTextForSort(v).toLowerCase().includes(q) ||
+    return formatSpecText(v, '').toLowerCase().includes(q) ||
       (SEARCHABLE_FORMATS.has(format) && formatCellForSearch(v, format).toLowerCase().includes(q))
   })
 }
 
-export interface FilterState extends ColumnFilter {}
+export type FilterState = ColumnFilter
 
 /** Column filter predicate supporting eq/ne/gt/gte/lt/lte/in; numeric and date columns compare by typed value. */
 export function matchesColumnFilter(row: Record<string, unknown>, key: string, format: CellFormat, filter: FilterState): boolean {
@@ -306,7 +294,6 @@ export interface SummaryCell { key: string; label: string; value: number | undef
 /** Compute tfoot summary cells over row fields (visible columns or any row path; count counts non-empty, others ignore non-numeric). */
 export function computeSummary(rows: Record<string, unknown>[], rawSummary: unknown): { cells: SummaryCell[]; notices: TableLimitsNotice[] } {
   const notices: TableLimitsNotice[] = []
-  if (!Array.isArray(rawSummary)) return { cells: [], notices }
   const list = records(rawSummary).filter(s => str(s.key) !== '' && AGG_KINDS.has(str(s.agg, 'sum')))
   if (list.length > MAX_SUMMARY_ROWS) {
     notices.push({ kind: 'rows', message: `Too many summary definitions; only the first ${MAX_SUMMARY_ROWS} are shown` })
@@ -340,7 +327,6 @@ export function parsePagination(raw: unknown): PaginationSpec | null {
   const pageSize = positive(sizeRaw) ?? DEFAULT_PAGE_SIZE
   const optionsRaw = Array.isArray(rec['pageSizeOptions']) ? rec['pageSizeOptions'] : [10, 20, 50, 100]
   const pageSizeOptions = [...new Set(optionsRaw.map(positive).filter((n): n is number => n !== undefined))]
-  if (pageSizeOptions.length === 0) pageSizeOptions.push(pageSize)
   if (!pageSizeOptions.includes(pageSize)) pageSizeOptions.unshift(pageSize)
   return { pageSize, pageSizeOptions, showTotal: rec['showTotal'] !== false }
 }
@@ -357,16 +343,13 @@ export function pageSlice<T>(items: T[], page: number, pageSize: number): { slic
 /** Parse `filters` prop (table-level initial filters). */
 export function parseFilters(raw: unknown, columns: ColumnSpec[]): Map<string, FilterState> {
   const out = new Map<string, FilterState>()
-  if (!Array.isArray(raw)) return out
-  const byKey = new Map(columns.map((c) => [c.key, c]))
-  for (const item of raw) {
-    const rec = asRecord(item)
-    if (!rec) continue
-    const column = byKey.get(str(rec['key']))
-    if (!column) continue
+  const keys = new Set(columns.map(c => c.key))
+  for (const rec of records(raw)) {
+    const key = str(rec.key)
+    if (!keys.has(key)) continue
     const op = str(rec.op, 'eq')
     const value = rec['value']
-    out.set(column.key, { op: FILTER_OPS.has(op) ? op as FilterOp : 'eq', value })
+    out.set(key, { op: FILTER_OPS.has(op) ? op as FilterOp : 'eq', value })
   }
   return out
 }

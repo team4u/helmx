@@ -1,21 +1,4 @@
-import { SourceLocations } from '../diagnostics.js'
-import { readProgram } from '../preflight-source.js'
 import { singleStep } from '../program.js'
-
-/** Read complete literal titles only. Pending statements never reach the renderer. */
-export function pendingTitle(code: string): string | undefined {
-  try {
-    const { definitions } = readProgram(code, true, new SourceLocations(code))
-    const root = definitions.get('root')
-    if (root?.k !== 'Comp' || root.name !== 'Card') return
-    const title = root.args[1]
-    const literal = title?.k === 'Ref' ? definitions.get(title.n) : title
-    return literal?.k === 'Str' ? literal.v.trim().slice(0, 80) : undefined
-  } catch {
-    // An unfinished token need not be valid yet.
-    return undefined
-  }
-}
 
 export function issueSummary(code?: string) {
   if (!code || ['syntax', 'parse-failed', 'no-root', 'unresolved'].includes(code)) return 'syntax'

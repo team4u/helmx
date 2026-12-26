@@ -11,29 +11,8 @@ import {
   formatSpecText, isComposingKey, isSafeStateKey, str, tr, useRemoteSyncedState, type SpecRenderContext,
 } from './primitive-context.ts'
 import { actionButton, parseNumericInput, resolveCheckboxSubmitMode } from './control-model.ts'
-import { ActionConfirmation, ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
+import { useActionConfirm, ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
 import type { SpecImplProps } from './spec-primitives.tsx'
-
-function useActionConfirm(ctx: SpecRenderContext, confirm: { title: string; description?: string } | undefined) {
-  const [open, setOpen] = useState(false)
-  const pending = useRef<() => void>(undefined)
-  function gate(run: () => void) {
-    if (!confirm) return run()
-    pending.current = run
-    setOpen(true)
-  }
-  function finish(accepted: boolean) {
-    const run = pending.current
-    pending.current = undefined
-    setOpen(false)
-    if (accepted) run?.()
-  }
-  const dialog = confirm && (
-    <ActionConfirmation locale={ctx.locale} open={open} confirm={confirm}
-      onOpenChange={setOpen} onCancel={() => finish(false)} onConfirm={() => finish(true)} />
-  )
-  return { gate, dialog }
-}
 
 // controlProps already read the bound value and validated its key. Only an unbound
 // choice needs a local optimistic value. A secret stays in the input draft alone.

@@ -120,7 +120,7 @@ export function Content(input: ContentProps): ReactNode {
     case 'Box':
       return <Stack className="openui-box">{render(props.children)}</Stack>
     case 'Text':
-      return <div className="openui-text" data-variant={props.variant ?? 'body'}>{String(props.text)}</div>
+      return <div className="openui-text" data-variant={props.variant ?? 'body'}>{props.text === undefined ? null : String(props.text)}</div>
     case 'Icon':
       return <ContentIcon {...props} />
     case 'Badge':

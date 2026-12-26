@@ -124,21 +124,23 @@ test('危险行操作和批量操作等待确认，取消不派发，确认后�
   const h = await mount(t, `root = Card([details])
 ${rows}
 details = Table(rows, [{key:"id",label:"ID"}], {rowKey:"id",selectable:true,rowActions:[{label:"Delete",variant:"danger",confirm:"Delete this row?",action:@Call("test:rows.delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",variant:"danger",confirm:"Purge the selected rows?",action:@Call("test:rows.purge",{ids:@Event("selection.keys")})}]})`)
-  const del = h.button(/^Delete$/)
-  await dom.actClick(del)
-  assert.match(document.body.textContent, /Delete this row\?/)
-  assert.equal(h.calls.length, 0)
-  await respondToDialog('Cancel')
-  assert.equal(h.calls.length, 0)
-  await dom.actClick(del)
-  await respondToDialog('Confirm')
-  assert.deepEqual(h.calls, [{ pluginId: 'test:rows', actionId: 'delete', input: { id: 'w1' }, conversationId: 19 }])
-  await dom.actClick(tableOf(h.container).querySelectorAll('tbody [role="checkbox"]')[1])
-  await h.click(/^Purge$/)
-  assert.match(document.body.textContent, /Purge the selected rows\?/)
-  assert.equal(h.calls.length, 1)
-  await respondToDialog('Confirm')
-  assert.deepEqual(h.calls[1], { pluginId: 'test:rows', actionId: 'purge', input: { ids: ['e1'] }, conversationId: 19 })
+  for (const [actionId, label, prompt, input] of [
+    ['delete', /^Delete$/, /Delete this row\?/, { id: 'w1' }],
+    ['purge', /^Purge$/, /Purge the selected rows\?/, { ids: ['e1'] }],
+  ] as const) {
+    if (actionId === 'purge') await dom.actClick(tableOf(h.container).querySelectorAll('tbody [role="checkbox"]')[1])
+    const button = h.button(label)
+    const before = actionId === 'delete' ? 0 : 1
+    await dom.actClick(button)
+    assert.match(document.body.textContent, prompt)
+    assert.equal(h.calls.length, before)
+    await respondToDialog('Cancel')
+    assert.equal(h.calls.length, before)
+    await dom.actClick(button)
+    await respondToDialog('Confirm')
+    assert.equal(h.calls.length, before + 1)
+    assert.deepEqual(h.calls[before], { pluginId: 'test:rows', actionId, input, conversationId: 19 })
+  }
 })
 
 test('表格展开字段和展示子树可读，包含动作的展开区不能执行', async (t) => {
@@ -168,14 +170,10 @@ bars = BarList([{label:"gpt-a",value:models[0].used,max:total},{label:"empty",va
 steps = Steps([{title:"Aggregate",detail:"models=" + @Count(models),status:"done"}])
 details = Table(@Filter(models,"active","==",true), [{key:"model",label:"Model"},{key:"used",label:"Used"}])`)
   const text = h.text
-  assert.match(text, /Usage Summary/)
-  assert.match(text, /paid/)
-  assert.match(text, /2000/)
-  assert.match(text, /60\.0%/)
-  assert.match(text, /主模型用量 1200/)
+  for (const expected of [/Usage Summary/, /paid/, /2000/, /60\.0%/, /主模型用量 1200/, /Aggregate/, /models=2/]) {
+    assert.match(text, expected)
+  }
   assert.doesNotMatch(text, /NaN|\[object Object\]/)
-  assert.match(text, /Aggregate/)
-  assert.match(text, /models=2/)
   const table = tableOf(h.container)
   assert.equal(table.querySelectorAll('tbody tr').length, 1)
   assert.match(table.textContent, /gpt-a/)

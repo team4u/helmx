@@ -15,14 +15,18 @@ const messages = {
 }
 
 test('control-model 纯函数：数字预算输入和勾选提交模式', () => {
-  assert.deepEqual(parseNumericInput('', { integer: true }, messages), { ok: false, reason: 'empty', message: 'Enter a number' })
-  assert.deepEqual(parseNumericInput('abc', {}, messages), { ok: false, reason: 'nan', message: 'Not a valid number' })
-  assert.deepEqual(parseNumericInput('2.5', { integer: true }, messages), { ok: false, reason: 'integer', message: 'Must be an integer' })
-  assert.deepEqual(parseNumericInput('0.5', { min: 1, max: 10, unit: 'GB' }, messages), { ok: false, reason: 'min', message: 'Must be at least 1GB' })
-  assert.deepEqual(parseNumericInput('11', { min: 1, max: 10, unit: 'GB' }, messages), { ok: false, reason: 'max', message: 'Must be at most 10GB' })
-  assert.deepEqual(parseNumericInput('7', { min: 0, step: 5 }, messages), { ok: false, reason: 'step', message: 'Must be a multiple of 5' })
-  assert.deepEqual(parseNumericInput('10', { min: 1, max: 10 }, messages), { ok: true, value: 10 })
-  assert.deepEqual(parseNumericInput(' 4.25 ', {}, messages), { ok: true, value: 4.25 })
+  const range = { min: 1, max: 10, unit: 'GB' }
+  for (const [input, spec, reason, message] of [
+    ['', { integer: true }, 'empty', 'Enter a number'],
+    ['abc', {}, 'nan', 'Not a valid number'],
+    ['2.5', { integer: true }, 'integer', 'Must be an integer'],
+    ['0.5', range, 'min', 'Must be at least 1GB'],
+    ['11', range, 'max', 'Must be at most 10GB'],
+    ['7', { min: 0, step: 5 }, 'step', 'Must be a multiple of 5'],
+  ] as const) assert.deepEqual(parseNumericInput(input, spec, messages), { ok: false, reason, message })
+  for (const [input, spec, value] of [['10', { min: 1, max: 10 }, 10], [' 4.25 ', {}, 4.25]] as const) {
+    assert.deepEqual(parseNumericInput(input, spec, messages), { ok: true, value })
+  }
 
   assert.equal(resolveCheckboxSubmitMode(undefined), 'deferred')
   assert.equal(resolveCheckboxSubmitMode('change'), 'change')
