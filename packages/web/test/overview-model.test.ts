@@ -323,12 +323,10 @@ test('buildNewTopicCandidates / buildSidebarGroupedWorkingSet 与分组持久化
   assert.deepEqual([search.searchActive, idsOf(search.groups[0]!.cards)], [true, [101]])
 })
 
-test('a visible main conversation leads the sidebar and still respects search', () => {
+test('sidebar shows each human root once in recency order and respects search', () => {
   const cards = buildCards([conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, ownedBy: 'helmx' })])
   const input = { cards, t: enT }
-  const result = buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1 })
-  assert.deepEqual([result.totalRootCount, idsOf(result.groups.flatMap(g => g.cards))], [3, [1, 3, 2]])
-  const baseline = buildSidebarGroupedWorkingSet(input)
-  for (const mainConversationId of [4, 999]) assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId }), baseline)
-  assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1, query: '#2' }).groups.map(g => idsOf(g.cards)), [[2]])
+  const result = buildSidebarGroupedWorkingSet(input)
+  assert.deepEqual([result.totalRootCount, idsOf(result.groups.flatMap(g => g.cards))], [3, [3, 2, 1]])
+  assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, query: '#2' }).groups.map(g => idsOf(g.cards)), [[2]])
 })

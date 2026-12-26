@@ -2,7 +2,7 @@ import { Fragment, useMemo } from 'react'
 import { questionLabel, usePluginClientHost } from '@helmx/plugin-client'
 import { isPluginSummaryActive, isValidCoreOwnerId, resolveLocalizedText, type AskSpec, type HelmxLocale } from '@helmx/protocol/browser'
 import { Badge, Button, HelmxIcon, ListRow } from '@helmx/ui'
-import { assistantConversationId } from './personal.js'
+import { canUseAssistant } from './personal.js'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
@@ -79,7 +79,7 @@ export function ActivityEntry(props: EntryProps) {
 }
 
 function canAnswerHere(state: HelmxZustandState, ask: AskSpec, assistantId: number) {
-  if (!state.auth.authenticated || !state.auth.sseConnected || assistantConversationId(state) !== assistantId) return false
+  if (!state.auth.authenticated || !state.auth.sseConnected || !canUseAssistant(state, assistantId)) return false
   const owner = ask.ownerPluginId
   if (!owner || isValidCoreOwnerId(owner)) return true
   const plugin = state.pluginById.get(owner)

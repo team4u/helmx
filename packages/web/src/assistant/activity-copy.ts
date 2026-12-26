@@ -2,6 +2,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 
 const zh = {
   changesSummary: (pending: number, count: number) => `${pending} 条待答，共 ${count} 条变化`,
+  unavailable: '执行会话不可用', interrupted: '工作中断',
   quiet: '暂时没有新变化。',
   changes: '只看变化',
   decide: '等你决定', attention: '需要处理', completed: '已完成', progress: '上次查看后', ongoing: '已看过的进展', following: '跟进中',
@@ -12,6 +13,7 @@ const zh = {
 }
 const en: typeof zh = {
   changesSummary: (pending, count) => `${pending} pending, ${count} ${count === 1 ? 'change' : 'changes'} in total`,
+  unavailable: 'Execution conversation unavailable', interrupted: 'Work interrupted',
   quiet: 'No new updates.',
   changes: 'Changes only',
   decide: 'Waiting for you', attention: 'Needs attention', completed: 'Completed', progress: 'Since your last visit', ongoing: 'Already seen', following: 'Following',

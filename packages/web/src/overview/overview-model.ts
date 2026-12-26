@@ -92,7 +92,7 @@ export interface OverviewFilterState {
 
 export interface SidebarWorkingSetGroup {
   key: string
-  kind: 'bucket' | 'main' | 'pinned'
+  kind: 'bucket' | 'pinned'
   bucket?: OverviewCardBucket
   label: string
   cards: OverviewCard[]
@@ -577,7 +577,6 @@ const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>
   b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
 
 export function buildSidebarGroupedWorkingSet(input: {
-  mainConversationId?: number
   retainedIds?: ReadonlySet<number>
   tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
@@ -596,9 +595,7 @@ export function buildSidebarGroupedWorkingSet(input: {
     if (card.automated) continue
     totalRootCount++
     if (searchActive && !overviewCardMatchesQuery(card, needle, directories)) continue
-    if (card.root.id === input.mainConversationId) {
-      groups.push({ key: 'main', kind: 'main', label: card.root.title, cards: [card] })
-    } else if (card.root.pinned) pinned.push(card)
+    if (card.root.pinned) pinned.push(card)
     else unpinned.push(card)
   }
   if (pinned.length) {

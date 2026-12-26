@@ -16,18 +16,18 @@ import {
 test('personal assistant preference uses the same document as sidebar preferences', async t => {
   const sidebarViews = { pinnedOrder: ['builtin:notes/library'], pinnedOverrides: {} }
   const { json, fail } = await openMockHubCli(t, {
-    'GET /api/preferences/ui': () => ({ body: { assistantConversationId: 5, sidebarViews } }),
+    'GET /api/preferences/ui': () => ({ body: { assistantHomeConversationId: 5, sidebarViews } }),
     'PUT /api/preferences/ui': raw => {
       const { expected, ...body } = raw as Record<string, unknown>
-      assert.deepEqual(expected, { assistantConversationId: 5, sidebarViews })
+      assert.deepEqual(expected, { assistantHomeConversationId: 5, sidebarViews })
       return { body }
     },
   })
   const command = ['preferences', 'ui']
-  assert.deepEqual(await json([...command, '--assistant', '17']), { assistantConversationId: 17, sidebarViews })
-  assert.deepEqual(await json([...command, '--assistant', 'none']), { sidebarViews })
-  assert.deepEqual(await json([...command, '--reset']), { assistantConversationId: 5, sidebarViews: { pinnedOrder: [], pinnedOverrides: {} } })
-  await fail([...command, '--assistant', '0'], 'invalid_flag_value')
+  assert.deepEqual(await json([...command, '--assistant-home', '17']), { assistantHomeConversationId: 17, sidebarViews })
+  assert.deepEqual(await json([...command, '--assistant-home', 'none']), { sidebarViews })
+  assert.deepEqual(await json([...command, '--reset']), { assistantHomeConversationId: 5, sidebarViews: { pinnedOrder: [], pinnedOverrides: {} } })
+  await fail([...command, '--assistant-home', '0'], 'invalid_flag_value')
 })
 
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {

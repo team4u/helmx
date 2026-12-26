@@ -9,7 +9,7 @@ import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
-  isConversationArchived,
+  isPersonalAssistantConversation,
   isPluginSummaryActive,
   type ConversationInput,
   type ConversationSummary,
@@ -137,10 +137,10 @@ export function assembleRuntimeServices(
   })
   const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({
     config: configSvc, assertWritable, events,
-    assertIndependent: id => {
+    assertHomeConversation: id => {
       const conversation = late.conversations.get().getConversation(id)
-      if (conversation.parentConversationId !== undefined || isConversationArchived(conversation)) {
-        throw new HelmxError('validation_error', 'Choose an active top-level conversation.', 400)
+      if (!isPersonalAssistantConversation(conversation)) {
+        throw new HelmxError('validation_error', 'Choose an active personal assistant conversation outside any group.', 400)
       }
       runtime.plugins.assertIndependent(id)
     },

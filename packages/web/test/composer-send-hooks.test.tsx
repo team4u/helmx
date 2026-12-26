@@ -162,7 +162,7 @@ function setGroup(h: Harness, group: string | null, active = true) {
 
 test('the personal assistant checks independent membership on send, rewrite and explicit input', async () => {
   const api = stubApi()
-  const h = await mount({ independent: true })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
   setGroup(h, null)
   act(() => h.api().setDraftState('hello'))
   await actSend(h)
@@ -174,8 +174,8 @@ test('the personal assistant checks independent membership on send, rewrite and 
 
 test('an assistant draft stays private across edits, disabled groups and session restore, until cleared', async () => {
   const api = stubApi()
-  const h = await mount({ independent: true })
-  const moved = conv(1, { hasGroupMembership: true })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
+  const moved = conv(1, { profileId: 'assistant', hasGroupMembership: true })
   const upload = vi.spyOn(conversationsApi, 'uploadArtifact')
   const check = vi.spyOn(coreRpc, 'call').mockResolvedValue(moved)
   setGroup(h, null)
@@ -197,7 +197,7 @@ test('an assistant draft stays private across edits, disabled groups and session
   await act(async () => assert.rejects(h.api().composer.submit(), /unavailable/))
   assert.equal(h.api().text, 'private notes')
   // A stale local summary must still go through the independent upload check and kernel guard.
-  await h.rerender({ conversation: conv(1) })
+  await h.rerender({ conversation: conv(1, { profileId: 'assistant' }) })
   await act(async () => h.api().uploadFiles([new File(['secret'], 'private.txt')]))
   assert.equal(check.mock.calls.length, 1)
   assert.equal(upload.mock.calls.length, 0)
@@ -217,12 +217,12 @@ test('an assistant draft stays private across edits, disabled groups and session
 
 test('private rewrites keep their guard through a failed send and recovery in an ordinary tab', async () => {
   const api = stubApi()
-  const h = await mount({ independent: true, prefill: { entryId: 9, tick: 1, text: 'private edit' } })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true, prefill: { entryId: 9, tick: 1, text: 'private edit' } })
   const gate = deferred<typeof accepted>()
   api.submitInput.mockReturnValueOnce(gate.promise)
   let pending!: Promise<void>
   act(() => { pending = h.api().send() })
-  const moved = conv(1, { hasGroupMembership: true })
+  const moved = conv(1, { profileId: 'assistant', hasGroupMembership: true })
   await h.rerender({ independent: false, conversation: moved })
   act(() => h.api().setDraftState('other'))
   await act(async () => { gate.reject(new Error('moved')); await pending })
@@ -230,7 +230,7 @@ test('private rewrites keep their guard through a failed send and recovery in an
   await actSend(h)
   assert.equal(api.submits.length, 1)
   assert.deepEqual([h.api().editingEntryId, h.api().text], [9, 'private edit'])
-  await h.rerender({ conversation: conv(1) })
+  await h.rerender({ conversation: conv(1, { profileId: 'assistant' }) })
   await actSend(h)
   assert.deepEqual(api.submits[1]?.[1], { entryId: 9, expectedStateSeq: conv(1).stateChangeSeq, text: 'private edit',
     meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
@@ -617,7 +617,7 @@ test.each(['upload', 'submit', 'management', 'local', 'plugin'] as const)('prefi
 test.each([true, false])('a targeted prefill isolates the saved draft, current attachment and further edits (typing=%s)', async typing => {
   const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
   const api = stubApi()
-  const h = await mount({ independent: true })
+  const h = await mount({ conversation: conv(1, { profileId: 'assistant' }), independent: true })
   const port = createPluginClientHostPort(h.store)
   const reference = { provider: 'core:workspace-file', id: 'private.md', label: 'Private' }
   act(() => { h.api().setDraftState('private'); h.api().stageReference(reference) })
