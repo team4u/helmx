@@ -141,7 +141,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
         {renderSection(t('Assignment', '派工'), [
           ...identity,
           { key: t('Profile', '角色配置'), value: code(text(input.profileId)) },
-          { key: t('Requested model', '指定模型'), value: code(displayModel(facts.model).title || undefined) },
+          { key: meta.model ? t('Dispatch model', '派工模型') : t('Requested model', '指定模型'), value: code(displayModel(facts.model).title || undefined) },
           { key: t('Reasoning effort', '思考等级'), value: code(facts.thinkingLevel) },
           { key: t('Access', '访问约定'), value: access },
           { key: t('Isolation', '隔离方式'), value: input.isolation === 'worktree' ? t('Worktree', '工作树') : input.isolation === 'inherit' ? t('Inherited', '继承') : undefined },

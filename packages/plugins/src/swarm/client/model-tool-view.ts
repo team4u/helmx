@@ -40,7 +40,7 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
     case 'swarm_dispatch_worker':
       facts.taskText = typeof inp['prompt'] === 'string' ? inp['prompt'] : undefined
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
-      facts.thinkingLevel = asTrimmed(meta?.['effort'], 32) ?? asTrimmed(inp['effort'], 32)
+      facts.thinkingLevel = asTrimmed(meta?.['model'] ? meta['effort'] : inp['effort'], 32)
       if (typeof meta?.['wake'] === 'boolean') facts.wake = meta['wake']
       else if (typeof inp['wake'] === 'boolean') facts.wake = inp['wake']
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']

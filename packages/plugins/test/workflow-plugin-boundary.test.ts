@@ -233,7 +233,7 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
     const u = parsePluginUiContribution(entry)
     return u?.surface === 'tool.view' ? [u.spec] : []
   }), [
-    { id: 'subagent-card', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true, detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
+    { id: 'subagent-card', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true, showModel: true, detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
     { id: 'workflow-card', toolNames: ['SubagentWorkflow'], title: { en: 'Workflow', 'zh-CN': '工作流' }, foldable: true, detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' } },
     { id: 'switch-model-card', toolNames: ['workflow_switch_model'], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' }, detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' } },
   ])

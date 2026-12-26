@@ -189,6 +189,7 @@ export function createWorkerHandlers(
           return {
             result: {
               workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name,
+              ...omitUndefined({ model: existing.model, effort: existing.thinkingLevel }),
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
               postSeq: existing.briefPostSeq ?? briefPost?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq,
               wake: briefPost?.wake ?? true,
@@ -305,6 +306,7 @@ export function createWorkerHandlers(
 
         return {
           workerConversationId: created.id, groupId, name: memberName,
+          ...omitUndefined({ model: initialModel, effort: initialThinkingLevel }),
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
           postSeq: post.seq, wake: post.wake,
           ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(groupId))?.members, getConfig().maxWorkersPerGroup),

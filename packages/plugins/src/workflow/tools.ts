@@ -2,6 +2,7 @@
  * builtin:workflow 模型工具注册：subagent 与 SubagentWorkflow。
  */
 import { safeResultText, type AgentExecutionInfo, type HelmxPluginContext, type PluginToolContext } from '@helmx/protocol'
+import { readConversationModelSpec } from './runs/index.js'
 import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
   type WorkflowDispatchDeps,
@@ -31,10 +32,12 @@ function toolOutput(value: unknown, backgroundStatus?: string) {
   return blocks
 }
 
+type DispatchModel = { model: string; effort?: string }
+
 export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDispatchDeps): void {
   const { workflows } = deps
 
-  function failure(kind: 'workflow' | 'subagent', error: unknown, context: PluginToolContext, resolved?: AgentExecutionInfo) {
+  function failure(kind: 'workflow' | 'subagent', error: unknown, context: PluginToolContext, resolved?: AgentExecutionInfo, modelMeta?: DispatchModel) {
     if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && context.signal?.aborted) throw error
     const rejected = error instanceof WorkflowDispatchError && resolved === undefined
     const message = error instanceof Error ? error.message : String(error)
@@ -46,7 +49,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
       isError: true,
       structuredOutput: kind === 'workflow' ? { ok: false, summary: result } : compactObj({ ok: false, result, execution }),
       presentationMeta: rejected ? { ok: false } : compactObj({
-        ok: false, status: 'failed', execution: presentationExecutionOf(execution),
+        ok: false, status: 'failed', ...modelMeta, execution: presentationExecutionOf(execution),
       }),
     }
   }
@@ -68,6 +71,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
     presentationMetaSchema: subagentPresentationMetaSchema,
     async execute(args, context) {
       let resolved: AgentExecutionInfo | undefined
+      let modelMeta: DispatchModel | undefined
       try {
         const payload = await executeSubagentDispatch(ctx, deps, args, {
           conversationId: context.conversationId,
@@ -75,10 +79,15 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
           signal: context.signal,
           onResolved(info) {
             resolved = info
+            // Capture the launch model before a hot switch can change the child summary.
+            if (info.conversationId !== undefined) {
+              const { model, thinkingLevel } = readConversationModelSpec(ctx.host, info.conversationId)
+              if (model) modelMeta = compactObj({ model, effort: thinkingLevel })
+            }
             const execution = executionOf(info)
             context.setAbortFallback?.({
               output: safeResultText({ ok: false, status: 'aborted', execution }),
-              presentationMeta: compactObj({ ok: false, status: 'aborted', execution: presentationExecutionOf(execution) }),
+              presentationMeta: compactObj({ ok: false, status: 'aborted', ...modelMeta, execution: presentationExecutionOf(execution) }),
             })
           },
         })
@@ -89,11 +98,12 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowDis
           presentationMeta: compactObj({
             ok: true,
             ...(background ? { background, runId: payload.runId, status: payload.status } : { status: 'completed' }),
+            ...modelMeta,
             execution: presentationExecutionOf(payload.execution),
           }),
         }
       } catch (error) {
-        return failure('subagent', error, context, resolved)
+        return failure('subagent', error, context, resolved, modelMeta)
       }
     },
   })

@@ -345,7 +345,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
       assert.deepEqual(views.filter(view => view.foldable).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
       for (const view of views) {
-        if (view.foldable) assert.ok(!view.client && !view.replaceRow)
+        if (view.foldable) assert.ok(view.showModel && !view.client && !view.replaceRow)
         else assert.deepEqual(view.client, { module: 'conversation.tsx', export: 'SwarmToolView' })
         assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
       }
@@ -369,7 +369,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       setSwarmRoleResponses(env.faux, { alpha: doneSteps('Alpha completed task', 'Worker alpha settled'), coordinator: [fauxAssistantMessage('Coordinator noted')] })
       const dispatched = await checkTool<{ workerConversationId: number; name: string; postSeq: number }>(
         'swarm_dispatch_worker', { groupId, name: 'alpha', prompt: 'Inspect meta separation', isolation: 'inherit' },
-        (o) => ({ groupId, memberName: 'alpha', workerConversationId: o.workerConversationId, seq: o.postSeq, wake: true, activeWorkerCount: 1 }),
+        (o) => ({ groupId, memberName: 'alpha', workerConversationId: o.workerConversationId, seq: o.postSeq, wake: true, activeWorkerCount: 1, model: kernel.conversations.getConversation(o.workerConversationId).model }),
       )
       const workerId = dispatched.workerConversationId
       assert.equal(dispatched.name, 'alpha')

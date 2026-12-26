@@ -1,4 +1,4 @@
-import type { ConversationLive } from '@helmx/protocol/browser'
+import { MODEL_THINKING_LEVELS, type ConversationLive } from '@helmx/protocol/browser'
 import { isSensitiveToolInputKey, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
@@ -52,6 +52,20 @@ function fileIdentity(tool: ToolTrace) {
   return JSON.stringify([node, path])
 }
 
+function toolArguments(tool: ToolTrace) {
+  const input = isStringRecord(tool.input) ? tool.input : undefined
+  return tool.toolView?.spec.actionId && isStringRecord(input?.input) ? input.input : input
+}
+
+export function activityModel(tool: ToolTrace) {
+  if (!tool.toolView?.spec.showModel) return undefined
+  // A resolved model without an effort must not inherit the requested tier's effort.
+  const source = tool.presentationMeta?.model !== undefined ? tool.presentationMeta : toolArguments(tool)
+  const model = publicLine(source?.model)
+  if (!model || model === '[REDACTED]') return undefined
+  return { model, thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === source?.effort) }
+}
+
 export function activityTarget(tool: ToolTrace, compact: boolean): string {
   const input = isStringRecord(tool.input) ? tool.input : undefined
   const command = publicLine(input?.command)
@@ -63,7 +77,7 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
   const path = publicLine(filePath(tool))
   if (path) return compact ? formatCompactFilePath(path) : path
   if (tool.toolView?.spec.title) {
-    const args = tool.toolView.spec.actionId && isStringRecord(input?.input) ? input.input : input
+    const args = toolArguments(tool)
     const target = publicLine(args?.label ?? args?.name ?? args?.title ?? tool.presentationMeta?.label ?? args?.agentType)
     const id = args?.targetConversationId ?? tool.presentationMeta?.targetConversationId
     if (target) return target

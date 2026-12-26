@@ -1,12 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, HelmxIcon, LoadingState,
+  Badge, Button, HelmxIcon, LoadingState, ModelBadge,
   TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
+import { activityModel, activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -197,9 +197,11 @@ function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps
     )
   }
 
+  const model = activityModel(tool)
   const hostRow = (
     <TimelineRow
       {...line}
+      badges={model && <ModelBadge {...model} />}
       hideTitle={!!activity && isCommand(tool)}
       errorLabel={rowFailed ? t('status.failed') : undefined}
       detail={detail}

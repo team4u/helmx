@@ -80,7 +80,9 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
   const requestedModel = inputRec ? { model: inspectString(inputRec, 'model'), thinkingLevel: inspectString(inputRec, 'effort') } : undefined
   const recordedModel = runNode?.model ? { model: runNode.model, thinkingLevel: runNode.thinkingLevel }
     : currentChildTurn && childSummary.model ? { model: childSummary.model, thinkingLevel: childSummary.thinkingLevel } : undefined
-  const model = recordedModel ?? requestedModel
+  const dispatch = props.presentationMeta
+  const dispatchModel = typeof dispatch?.model === 'string' ? { model: dispatch.model, thinkingLevel: typeof dispatch.effort === 'string' ? dispatch.effort : undefined } : undefined
+  const model = recordedModel ?? dispatchModel ?? requestedModel
   const { worktree } = execMeta
   const nodeId = execMeta.nodeId ?? childSummary?.nodeId
   const externalId = childId === undefined ? execMeta.executionId : undefined
@@ -97,7 +99,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
           ...items,
           { key: t(COPY.toolExecutionStatus), value: executionStatus ? statusLabel(executionStatus, locale) : unavailable },
           { key: t(COPY.toolExecutionDuration), value: <ElapsedClock active={executionStart !== undefined} startedAt={executionStart} settledMs={executionDuration} fallback={unavailable} /> },
-          { key: t(recordedModel === undefined && requestedModel?.model ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model?.model ? <ModelBadge model={model.model} thinkingLevel={model.thinkingLevel} /> : unavailable },
+          { key: t(!recordedModel && !dispatchModel && requestedModel?.model ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model?.model ? <ModelBadge model={model.model} thinkingLevel={model.thinkingLevel} /> : unavailable },
           ...(execMeta.nodeId ? [{ key: t(COPY.nodeKvNode), value: <span className="mono">{execMeta.nodeId}</span> }] : []),
           ...(externalId ? [{ key: t(COPY.nodeKvExecution), value: (
             <span className="flex-row-sm">

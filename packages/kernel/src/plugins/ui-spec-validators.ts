@@ -72,6 +72,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
 
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
+  ['/showModel', 'showModel must be boolean'],
   ['/progressField', 'progressField must name a top-level presentation metadata field'],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
   ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],

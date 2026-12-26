@@ -877,13 +877,13 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
     Detail: ({ input }: { input: { name: string } }) => e('span', null, input.name),
   }, 'h1')
   const { store: subStore, workbenchCalls } = touchedFileWorkbench([makePlugin({ id: 'demo:subtasks', clientHashes: { 'index.tsx': 'h1' } })])
-  const toolView = { pluginId: 'demo:subtasks', spec: { id: 'dispatch', toolNames: ['subagent'], title: 'Dispatch', foldable: true, detailClient: { module: 'index.tsx', export: 'Detail' } } }
+  const toolView = { pluginId: 'demo:subtasks', spec: { id: 'dispatch', toolNames: ['subagent'], title: 'Dispatch', foldable: true, showModel: true, detailClient: { module: 'index.tsx', export: 'Detail' } } }
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
   const subtasks = (running: boolean) => e(AssistantTurnView, { conversation: conv, onForkFromHere: async () => {}, turn: {
     kind: 'assistant', key: 'turn:9', entryIds: [901, 902], live: running,
     segments: [{ kind: 'step-group', key: 'group:2', stepCount: 3, steps: [
-      { kind: 'tool', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', input: { name: 'Worker Alpha' }, toolView }) },
-      { kind: 'tool', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'error', isError: !running, input: { name: 'Worker Beta' }, toolView }) },
+      { kind: 'tool', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', input: { name: 'Worker Alpha', model: 'tier/reviewer', effort: 'medium' }, presentationMeta: running ? undefined : { model: 'provider/verified', effort: 'high' }, toolView }) },
+      { kind: 'tool', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'error', isError: !running, input: { name: 'Worker Beta', model: 'provider/fast', effort: 'off' }, toolView }) },
       { kind: 'tool', tool: trace({ key: 'tool:edit1', toolName: 'edit', input: { path: '/repo/src/app.ts' }, presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]) }) },
     ] }],
   } })
@@ -891,12 +891,15 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
     await withStoreRoot(subStore, subtasks(true), async ({ host, rerender }) => {
       const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
       assert.match(host.textContent ?? '', /Worker Alpha/)
+      assert.deepEqual([...host.querySelectorAll('.conv-activity-feed .helmx-model-badge')].map(el => el.textContent), ['tier/reviewer·medium', 'fast'])
       await actClick(toggle)
       await rerender(subtasks(false))
       assert.equal(toggle.getAttribute('aria-expanded'), 'true')
       const rows = [...host.querySelectorAll('.msg-ai-process-body .helmx-timeline-row')]
       assert.deepEqual(rows.map(row => row.hasAttribute('data-error')), [false, true, false])
       const firstTask = rows[0]!.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
+      assert.ok(ariaNameParts(firstTask).includes('verified·high'))
+      assert.deepEqual(rows.map(row => row.querySelector('.helmx-model-badge')?.textContent), ['verified·high', 'fast', undefined])
       await actClick(firstTask)
       await waitForCondition(() => !!findDetail()?.textContent?.includes('Worker Alpha'))
       await actKey(findDetail(), 'ArrowRight')

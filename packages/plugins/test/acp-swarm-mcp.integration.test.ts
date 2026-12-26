@@ -250,6 +250,10 @@ test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(wo
   await waitFor(() => wakeups.length >= 1, { timeoutMs: 25_000 })
   await kernel.conversations.waitForIdle(rootConvId)
 
+  const { entries } = await kernel.conversations.getConversationDetail(rootConvId, { limit: 50 })
+  const call = entries.find(e => e.kind === 'pi.tool-result')?.model?.[0] as { details?: { model?: string; effort?: string } }
+  assert.deepEqual([call?.details?.model, call?.details?.effort], ['acp/fake-t11/fake-model-1', 'high'])
+
   const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: Array<{ path: string }> }
   assert.equal(wtList.worktrees.length, 1)
   assert.equal(readStateEvents(stateFile).find((e) => e['event'] === 'session/new')?.['cwd'], wtList.worktrees[0]!.path)
@@ -260,7 +264,8 @@ test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(wo
   await assertRejectsCode(() => swarm('dispatch_worker', { groupId: group.groupId, name: 'legacy-bad', agentType: 'acp:fake-t11', prompt: 'legacy' }), 'validation_error', 400)
 
   faux.setResponses([(ctx) => { wakeups.push(lastRoleText(ctx, 'user')); return fauxAssistantMessage('Coordinator received tier/coding Swarm report.') }])
-  const dispatched = (await swarm('dispatch_worker', { groupId: group.groupId, name: 'tier-coder', model: 'tier/coding', isolation: 'worktree', prompt: 'Report back via swarm_board_post.' })) as { workerConversationId?: number; driver?: string; agentType?: string; worktreeId?: string }
+  const dispatched = (await swarm('dispatch_worker', { groupId: group.groupId, name: 'tier-coder', model: 'tier/coding', isolation: 'worktree', prompt: 'Report back via swarm_board_post.' })) as { workerConversationId?: number; driver?: string; agentType?: string; worktreeId?: string; model?: string; effort?: string }
+  assert.deepEqual([dispatched.model, dispatched.effort], ['acp/fake-t11/fake-model-1', 'high'])
   assert.equal(typeof dispatched.workerConversationId, 'number')
   assert.deepEqual([dispatched.driver, dispatched.agentType], [undefined, undefined])
   assert.ok(dispatched.worktreeId !== undefined)

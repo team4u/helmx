@@ -133,7 +133,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   'tool.view': openObject({
     placement: s.optional(field.choice(TOOL_VIEW_PLACEMENTS)),
     progressField: s.optional(field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)),
-    replaceRow: field.optBool, foldable: field.optBool, toolNames: s.array(field.nonEmpty, { minItems: 1 }),
+    showModel: field.optBool, replaceRow: field.optBool, foldable: field.optBool, toolNames: s.array(field.nonEmpty, { minItems: 1 }),
     actionId: s.optional(field.pattern(UI_SPEC_PATTERNS.commandActionId)),
     detailClient: s.optional(s.object({ module: field.nonEmpty, export: field.nonEmpty })),
   }),

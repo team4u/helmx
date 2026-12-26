@@ -121,6 +121,7 @@ export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as con
 /**
  * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
  * progressField names public metadata, a successful update without text clears progress.
+ * showModel displays the model and effort pair from presentationMeta or the requested pair from input.
  * The host uses title for regular rows. Placement defaults to
  * process. Successful answer and after-answer rows need a client, replaceRow and no folding.
  * Pending and failed calls stay in the process. detailClient renders in the host dialog.

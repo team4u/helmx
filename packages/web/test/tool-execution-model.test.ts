@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
-import { activityExcerpt, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
+import { activityExcerpt, activityModel, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   appliedDiffTotals, presentAssistantTurn, toolLinePresentation,
@@ -29,6 +29,12 @@ test('dispatch rows use localized titles and safe targets, independent of later 
   })
   const action = { ...tool, toolName: 'run_action', input: { actionId: 'demo.start', input: { title: 'Check', text: 'private' } } }
   assert.equal(activityTarget(action, false), 'Check')
+  const input = { actionId: 'demo.start', input: { model: 'provider/agent', effort: 'high' } }
+  assert.equal(activityModel({ ...action, input }), undefined)
+  const worker = { ...action, input, toolView: { ...view, spec: { ...view.spec, showModel: true } } }
+  assert.deepEqual(activityModel(worker), { model: 'provider/agent', thinkingLevel: 'high' })
+  assert.deepEqual(activityModel({ ...worker, presentationMeta: { model: 'provider/other' } }), { model: 'provider/other', thinkingLevel: undefined })
+  assert.equal(activityModel({ ...worker, input: { model: 'secret=private-value' } }), undefined)
   assert.equal(activityTarget({ ...tool, input: { targetConversationId: 7, text: 'private' } }, true), '#7')
   assert.equal(activityTarget({ ...tool, input: { prompt: 'private', script: 'secret' } }, true), '')
   assert.equal(toolLinePresentation({ ...tool, isError: true }, 'en').icon, 'x')

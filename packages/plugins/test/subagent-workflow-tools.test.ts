@@ -105,6 +105,8 @@ describe('subagent 工具完整入参与执行元数据', () => {
     for (const exec of [envelope['execution'], details['execution']] as Array<Record<string, unknown>>) {
       assert.deepEqual({ cid: exec['conversationId'], cwd: exec['effectiveCwd'] }, { cid: child.id, cwd: childCwd })
     }
+    assert.deepEqual([details.model, details.effort], [child.model, child.thinkingLevel || undefined])
+    assert.ok(!('model' in envelope))
     assert.equal(await kernel.conversations.getLastAssistantText(1), '主回合完成')
   })
 
@@ -293,7 +295,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
     const subTool = captureTools({
       workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }) },
-      host: { spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
+      host: { getConversation: () => ({ model: 'example/reviewer', thinkingLevel: 'high' }), spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
     }).get('subagent')!
     assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
 
@@ -301,7 +303,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     assertCompletedNotice(settled)
     assert.ok(settled.structuredOutput['result'] === largeResult && !('result' in settled.presentationMeta) && JSON.stringify(settled.presentationMeta).length < 512)
     validateOrThrow(subTool.presentationMetaSchema, settled.presentationMeta, 'subagent.presentationMeta')
-    assert.deepEqual(settled.presentationMeta, { ok: true, status: 'completed', execution: { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' } } })
+    assert.deepEqual(settled.presentationMeta, { ok: true, status: 'completed', model: 'example/reviewer', effort: 'high', execution: { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' } } })
 
     const bg = (await subTool.execute({ prompt: '后台子代理', background: true }, { conversationId: 1, callId: 'call_sa_bg' })) as PresentedResult
     validateOrThrow(subTool.presentationMetaSchema, bg.presentationMeta, 'subagent.bg.presentationMeta')
@@ -316,6 +318,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
 
     syncOutcome = { ok: false, error: largeResult }
     const failed = (await subTool.execute({ prompt: '失败', background: false }, { conversationId: 1, callId: 'call_sa_fail' })) as PresentedResult
+    assert.deepEqual([failed.presentationMeta.model, failed.presentationMeta.effort], ['example/reviewer', 'high'])
     assert.ok(failed.isError && failed.structuredOutput['result'] === largeResult && !('result' in failed.presentationMeta))
     validateOrThrow(subTool.presentationMetaSchema, failed.presentationMeta, 'subagent.failed.presentationMeta')
 

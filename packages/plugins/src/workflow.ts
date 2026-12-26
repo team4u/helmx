@@ -85,7 +85,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
   ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
   ctx.ui.toolView({
-    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true,
+    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true, showModel: true,
     detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' },
   })
   ctx.ui.toolView({

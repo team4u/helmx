@@ -66,12 +66,13 @@ export function TimelineRow({
   const baseId = useId()
   const titleId = `${baseId}-title`
   const errorId = `${baseId}-error`
+  const badgesId = `${baseId}-badges`
   const summaryId = `${baseId}-summary`
   const statusId = `${baseId}-status`
   const lightId = `${baseId}-light`
   const trailingId = `${baseId}-trailing`
   const hasErrorLabel = error === true && errorLabel !== undefined && errorLabel !== ''
-  const labelledBy = [titleId, hasErrorLabel ? errorId : undefined, summary ? summaryId : undefined, status != null ? statusId : undefined, statusLight != null ? lightId : undefined, trailing != null ? trailingId : undefined]
+  const labelledBy = [titleId, hasErrorLabel ? errorId : undefined, badges != null ? badgesId : undefined, summary ? summaryId : undefined, status != null ? statusId : undefined, statusLight != null ? lightId : undefined, trailing != null ? trailingId : undefined]
     .filter(Boolean)
     .join(' ')
   const handleDisclosureToggle = useDisclosureReveal(rowRef, disclosure)
@@ -97,7 +98,7 @@ export function TimelineRow({
   const content = (
     <span className="helmx-timeline-row-content">
       <span className={hideTitle && summary ? 'helmx-sr-only' : 'helmx-timeline-row-title'} id={titleId}>{title}</span>
-      {badges != null ? <span className="helmx-timeline-row-badges">{badges}</span> : null}
+      {badges != null ? <span className="helmx-timeline-row-badges" id={badgesId}>{badges}</span> : null}
       {secondary != null ? <span className="helmx-timeline-row-secondary">{secondary}</span> : null}
       {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
     </span>

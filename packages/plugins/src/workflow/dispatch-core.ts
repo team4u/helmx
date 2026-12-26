@@ -177,6 +177,8 @@ export const subagentOutputSchema = s.object(
 
 export const subagentPresentationMetaSchema = s.object({
   ...dispatchStatusFields,
+  model: s.optional(s.string({ minLength: 1 })),
+  effort: s.optional(s.string({ minLength: 1, maxLength: 32 })),
   execution: s.optional(
     s.object({
       ...executionBaseFields,

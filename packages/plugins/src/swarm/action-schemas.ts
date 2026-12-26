@@ -167,6 +167,7 @@ export const createGroupOutputSchema = s.object({ groupId: s.string(), group: gr
 
 export const dispatchWorkerOutputSchema = s.object({
   workerConversationId: s.number(), groupId: s.string(), name: s.string(),
+  model: s.optional(s.string()), effort: s.optional(s.string()),
   worktreeId: s.optional(s.string()), postSeq: s.number(), wake: s.boolean(), ...workerCapacityProps,
 })
 

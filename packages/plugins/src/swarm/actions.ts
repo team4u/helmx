@@ -139,6 +139,8 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
     projectPresentationMeta: (_i, r) => ({
+      ...(r.model ? { model: boundedText(r.model, 200) } : {}),
+      ...(r.effort ? { effort: boundedText(r.effort, 32) } : {}),
       groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq, wake: r.wake,
       ...(r.worktreeId ? { worktreeId: truncateUtf8(redact(r.worktreeId), 512) } : {}), ...workerCapacityMeta(r),
     }),

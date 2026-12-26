@@ -120,6 +120,7 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
       overrides => ['tool.view', { id: 'v1', toolNames: ['suggest'], placement, client: VALID_CLIENT, replaceRow: true, ...overrides }, `placement '${placement}' requires`],
     )),
     ['tool.view', { id: 'v1', toolNames: ['bash'], replaceRow: 'yes' }, 'replaceRow must be boolean value'],
+    ['tool.view', { id: 'v', toolNames: ['job'], showModel: 'yes' }, 'showModel must be boolean'],
     ['tool.view', { id: 'v2', toolNames: ['update_steps'], foldable: 'yes' }, 'foldable must be boolean value'],
     ...mapBad(['', ' ', 'p1.suggest', 'a/b', 42, null], (actionId) => ['tool.view', { id: 'v3', toolNames: ['suggest'], actionId }, 'actionId must be a valid action identifier']),
     ['tool.view', { id: 'v4', toolNames: [], actionId: 'suggest' }, 'toolNames must be non-empty string array'],
