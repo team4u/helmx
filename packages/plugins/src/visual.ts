@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { registerCardPresentation } from './card-presentation.js'
-import { languages } from './visual/policy.js'
-import { validateVisual, visualReference } from './visual/validate.js'
+import { languages, presentationLanguages } from './visual/policy.js'
+import { validatePresentation, validateVisual, visualReference } from './visual/validate.js'
 
 const id = 'builtin:visual'
 const inputSchema = s.object({
@@ -37,17 +37,17 @@ export function createVisualPlugin(): PluginDefinition {
     id, version: '0.1.0', icon: 'layout-grid',
     name: { en: 'Visual Cards', 'zh-CN': '视觉卡片' },
     description: {
-      en: 'Show isolated HTML and SVG illustrations in replies. Enlarge, export or pin them to the workbench.',
-      'zh-CN': '在回答中隔离展示图文卡片、界面示意与 SVG 图解，可放大、导出或固定到工作台。',
+      en: 'Show static cards, SVG illustrations and interactive HTML demos in replies. Enlarge, export or pin them to the workbench.',
+      'zh-CN': '在回答中隔离展示静态卡片、SVG 图解和交互式 HTML 演示，可放大、导出或固定到工作台。',
     },
     ...assets,
     ...(assets.prebuiltClientDir ? {} : { npmDependencies: { parse5: pkg, 'css-tree': pkg } }),
     definePlugin(ctx) {
       registerCardPresentation(ctx, {
-        languages, tool: 'present_visual', validate: validateVisual,
-        description: 'Check and present a static HTML fragment (visual) or standalone SVG illustration (svg). Load visual-cards first.',
+        languages: presentationLanguages, tool: 'present_visual', validate: validatePresentation,
+        description: 'Check and present a static HTML fragment (visual), static SVG (svg) or small complete offline HTML demo (html-preview, inline JS only on user Run). Load visual-cards first. For large or final deliverables link a .html Artifact, or a ZIP with index.html for linked pages.',
       })
-      ctx.ui.markdownCodeBlock({ id: 'visual', languages: [...languages], client: { module: 'index.tsx', export: 'VisualCodeBlock' } })
+      ctx.ui.markdownCodeBlock({ id: 'visual', languages: [...presentationLanguages], client: { module: 'index.tsx', export: 'VisualCodeBlock' } })
       ctx.ui.workbenchPanel({
         id: 'visual-cards', icon: 'layout-grid', label: { en: 'Visual Cards', 'zh-CN': '视觉卡片' }, order: 19,
         client: { module: 'index.tsx', export: 'VisualWorkbenchPanel' },

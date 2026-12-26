@@ -1,6 +1,8 @@
 export const languages = ['visual', 'svg'] as const
 export type Format = typeof languages[number]
-export const isVisualLanguage = (value: unknown): value is Format => languages.some(language => language === value)
+export const presentationLanguages = [...languages, 'html-preview'] as const
+export interface PresentationSource { language: typeof presentationLanguages[number]; code: string }
+export const isVisualLanguage = (value: unknown): value is PresentationSource['language'] => presentationLanguages.some(language => language === value)
 
 export const limits = {
   bytes: 48 * 1024, openingBrackets: 1800, equalsSigns: 3500, nodes: 1200, depth: 24, attributesPerElement: 36, coordinates: 5000, styles: 8,
