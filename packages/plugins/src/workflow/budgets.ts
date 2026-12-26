@@ -68,18 +68,14 @@ export function encodeBoundedJson(value: unknown, limit: number, label: string):
   return encoded
 }
 
-let processRuns = 0
+const processRuns = new Set<() => void>()
 
 /** No waiting queue: nested dispatch can run while its parent holds a slot. */
 export function tryReserveRun(): (() => void) | undefined {
-  if (processRuns >= MAX_PROCESS_RUNS) return undefined
-  processRuns++
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    processRuns--
-  }
+  if (processRuns.size >= MAX_PROCESS_RUNS) return undefined
+  const release = () => { processRuns.delete(release) }
+  processRuns.add(release)
+  return release
 }
 
 export function reserveRun(): () => void {

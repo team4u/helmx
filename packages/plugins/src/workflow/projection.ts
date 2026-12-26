@@ -187,7 +187,7 @@ export function createRunsProjection(deps: {
   const directRunsByConv = new Map<number, Set<string>>()
   const parentByConv = new Map<number, number | undefined>()
   const childrenByConv = new Map<number, Set<number>>()
-  let conversationTreeFingerprint = ''
+  let indexedTree = false
 
   let signalRev = 0
   let lastSignalCountsKey = ''
@@ -196,9 +196,7 @@ export function createRunsProjection(deps: {
   const unreadStandaloneRunIds = new Set<string>()
 
   const writtenRunsDigestByConv = new Map<number, string>()
-  const badgesByConv: WorkflowLocalizedBadgesDocState['byConversation'] = {}
-  const writtenBadgeJsonByConv = new Map<number, string>()
-  const badgeUpdatedAtByConv = new Map<number, number>()
+  const badges = new Map<number, { entry: WorkflowLocalizedBadgeEntry; updatedAt: number }>()
   let badgesInitialized = false
 
   const clearSignalTimer = (): void => {
@@ -208,74 +206,51 @@ export function createRunsProjection(deps: {
     }
   }
 
-  const isEligibleUnreadStandaloneRun = (run: WorkflowRunSummary | undefined): run is WorkflowRunSummary =>
+  const isEligibleUnreadStandaloneRun = (run: WorkflowRunSummary | undefined): boolean =>
     run !== undefined && run.conversationId === undefined && run.resumedByRunId === undefined && (run.status === 'completed' || run.status === 'failed')
 
   function updateUnreadStandaloneRun(prev: WorkflowRunSummary | undefined, run: WorkflowRunSummary): boolean {
-    if (run.conversationId !== undefined || run.resumedByRunId !== undefined || run.status === 'running' || run.status === 'aborted') {
-      return unreadStandaloneRunIds.delete(run.id)
+    if (!isEligibleUnreadStandaloneRun(run)) return unreadStandaloneRunIds.delete(run.id)
+    if (prev?.status !== 'running') return false
+    const had = unreadStandaloneRunIds.delete(run.id)
+    unreadStandaloneRunIds.add(run.id)
+    if (unreadStandaloneRunIds.size > MAX_UNREAD_STANDALONE_RUNS) {
+      unreadStandaloneRunIds.delete(unreadStandaloneRunIds.values().next().value!)
     }
-    if (prev?.status === 'running' && (run.status === 'completed' || run.status === 'failed')) {
-      const had = unreadStandaloneRunIds.has(run.id)
-      unreadStandaloneRunIds.delete(run.id)
-      unreadStandaloneRunIds.add(run.id)
-      while (unreadStandaloneRunIds.size > MAX_UNREAD_STANDALONE_RUNS) {
-        const oldest = unreadStandaloneRunIds.values().next().value
-        if (oldest === undefined) break
-        unreadStandaloneRunIds.delete(oldest)
-      }
-      return !had
-    }
-    return false
+    return !had
   }
 
   const signalKeyOf = (state: RunsSignalState): string =>
     `${state.counts.runningCount}:${state.counts.standaloneRunningCount}:${state.counts.standaloneBlockedCount}:${JSON.stringify(state.activityItems)}`
 
   function currentRunsSignalState(): RunsSignalState {
-    const counts = { runningCount: 0, standaloneRunningCount: 0, standaloneBlockedCount: 0 }
-    const standaloneRuns: WorkflowRunSummary[] = []
+    const buckets: Record<keyof typeof WORKFLOW_ACTIVITY_LABELS, WorkflowRunSummary[]> = {
+      blocked: [], working: [], failed: [], done: [],
+    }
+    let runningCount = 0
+    const awaiting = new Set<number>()
+    if (standaloneChildren.size) {
+      for (const c of deps.listConversations()) if (c.pendingAskCount > 0 || c.status === 'blocked') awaiting.add(c.id)
+    }
     for (const run of runsById.values()) {
-      if (run.status !== 'running') continue
-      counts.runningCount++
-      if (run.conversationId === undefined) standaloneRuns.push(run)
-    }
-    counts.standaloneRunningCount = standaloneRuns.length
-
-    const blockedStandalone: WorkflowRunSummary[] = []
-    const workingStandalone: WorkflowRunSummary[] = []
-    if (standaloneRuns.length > 0) {
-      const ownerIds = new Set(standaloneRuns.flatMap((run) => standaloneChildren.get(run.id) ?? []))
-      const awaitingIds = new Set<number>()
-      for (const c of deps.listConversations()) {
-        if (ownerIds.has(c.id) && (c.pendingAskCount > 0 || c.status === 'blocked')) awaitingIds.add(c.id)
-      }
-      for (const run of standaloneRuns) {
-        if ((standaloneChildren.get(run.id) ?? []).some((id) => awaitingIds.has(id))) {
-          counts.standaloneBlockedCount++
-          blockedStandalone.push(run)
-        } else {
-          workingStandalone.push(run)
-        }
+      if (run.status === 'running') {
+        runningCount++
+        const children = standaloneChildren.get(run.id)
+        if (children) buckets[children.some(id => awaiting.has(id)) ? 'blocked' : 'working'].push(run)
+      } else if (unreadStandaloneRunIds.has(run.id) && isEligibleUnreadStandaloneRun(run)) {
+        buckets[run.status === 'failed' ? 'failed' : 'done'].push(run)
       }
     }
-
-    const unreadFailed: WorkflowRunSummary[] = []
-    const unreadCompleted: WorkflowRunSummary[] = []
-    for (const runId of unreadStandaloneRunIds) {
-      const run = runsById.get(runId)
-      if (!isEligibleUnreadStandaloneRun(run)) continue
-      ;(run.status === 'failed' ? unreadFailed : unreadCompleted).push(run)
+    const standaloneBlockedCount = buckets.blocked.length
+    const standaloneRunningCount = standaloneBlockedCount + buckets.working.length
+    const activityItems: ScreenActivityItem[] = []
+    for (const tone of ['blocked', 'working', 'failed', 'done'] as const) {
+      for (const run of buckets[tone].sort(compareRunsDesc)) {
+        if (activityItems.length === MAX_WORKFLOW_ACTIVITY_ITEMS) break
+        activityItems.push(buildStandaloneActivityItem(run, tone))
+      }
     }
-
-    const activityItems = [
-      ...blockedStandalone.sort(compareRunsDesc).map((r) => buildStandaloneActivityItem(r, 'blocked')),
-      ...workingStandalone.sort(compareRunsDesc).map((r) => buildStandaloneActivityItem(r, 'working')),
-      ...unreadFailed.sort(compareRunsDesc).map((r) => buildStandaloneActivityItem(r, 'failed')),
-      ...unreadCompleted.sort(compareRunsDesc).map((r) => buildStandaloneActivityItem(r, 'done')),
-    ].slice(0, MAX_WORKFLOW_ACTIVITY_ITEMS)
-
-    return { counts, activityItems }
+    return { counts: { runningCount, standaloneRunningCount, standaloneBlockedCount }, activityItems }
   }
 
   function writeSignalDoc(state: RunsSignalState): void {
@@ -375,13 +350,9 @@ export function createRunsProjection(deps: {
     hydrated = true
   }
 
-  const treeFingerprint = (convs: ReadonlyArray<{ id: number; parentConversationId?: number }>): string =>
-    JSON.stringify(convs.map((c) => [c.id, c.parentConversationId ?? null] as const).sort((a, b) => a[0] - b[0]))
-
-  function refreshConversationTree(): void {
+  function refreshConversationTree(convs = deps.listConversations()): void {
     parentByConv.clear()
     childrenByConv.clear()
-    const convs = deps.listConversations()
     for (const c of convs) parentByConv.set(c.id, c.parentConversationId)
     for (const c of convs) {
       const p = c.parentConversationId
@@ -391,37 +362,20 @@ export function createRunsProjection(deps: {
         children.add(c.id)
       }
     }
-    conversationTreeFingerprint = treeFingerprint(convs)
+    indexedTree = true
   }
 
-  function ancestorsOf(convId: number): number[] {
-    const chain: number[] = []
-    const visited = new Set<number>([convId])
-    let current = parentByConv.get(convId)
-    while (current !== undefined && !visited.has(current) && parentByConv.has(current)) {
-      visited.add(current)
-      chain.push(current)
-      current = parentByConv.get(current)
-    }
-    return chain
+  function directRuns(id: number) {
+    return Array.from(directRunsByConv.get(id) ?? [], key => runsById.get(key)!)
   }
 
   function collectSubtreeRuns(rootConvId: number): WorkflowRunSummary[] {
     const collected: WorkflowRunSummary[] = []
-    const seenConvs = new Set<number>([rootConvId])
-    const queue: number[] = [rootConvId]
-    for (let head = 0; head < queue.length; head++) {
-      const id = queue[head]!
-      for (const runId of directRunsByConv.get(id) ?? []) {
-        const run = runsById.get(runId)
-        if (run !== undefined) collected.push(run)
-      }
-      for (const childId of childrenByConv.get(id) ?? []) {
-        if (!seenConvs.has(childId)) {
-          seenConvs.add(childId)
-          queue.push(childId)
-        }
-      }
+    // Set iteration visits newly added children in breadth-first order and terminates on cycles.
+    const subtree = new Set([rootConvId])
+    for (const id of subtree) {
+      for (const run of directRuns(id)) collected.push(run)
+      for (const child of childrenByConv.get(id) ?? []) subtree.add(child)
     }
     return collected.sort((a, b) => b.createdAt - a.createdAt)
   }
@@ -435,130 +389,79 @@ export function createRunsProjection(deps: {
     writtenRunsDigestByConv.set(convId, digest)
   }
 
-  const clearBadgeEntry = (convId: number, key = String(convId)): void => {
-    delete badgesByConv[key]
-    writtenBadgeJsonByConv.delete(convId)
-    badgeUpdatedAtByConv.delete(convId)
-  }
-
-  function updateBadgeForConversation(convId: number): boolean {
-    const key = String(convId)
-    if (!parentByConv.has(convId)) {
-      if (key in badgesByConv) {
-        clearBadgeEntry(convId, key)
-        return true
+  function updateBadges(ids: Iterable<number>): void {
+    let dirty = !badgesInitialized
+    for (const id of ids) {
+      const runs = parentByConv.has(id) ? directRuns(id) : []
+      const entry = computeBadge(runs)
+      if (!entry) {
+        if (badges.delete(id)) dirty = true
+        continue
       }
-      return false
+      const updatedAt = runs.reduce((latest, run) => Math.max(latest, run.updatedAt, run.createdAt), 0)
+      if (JSON.stringify(badges.get(id)?.entry) !== JSON.stringify(entry)) dirty = true
+      badges.set(id, { entry, updatedAt })
     }
-    const directRuns: WorkflowRunSummary[] = []
-    let latestMs = 0
-    for (const runId of directRunsByConv.get(convId) ?? []) {
-      const r = runsById.get(runId)
-      if (r !== undefined) {
-        directRuns.push(r)
-        latestMs = Math.max(latestMs, r.updatedAt, r.createdAt)
+    if (badges.size > MAX_RUN_BADGE_ENTRIES) {
+      const terminal = [...badges].filter(([, b]) => b.entry.tone === 'neutral')
+        .sort(([a, x], [b, y]) => x.updatedAt - y.updatedAt || a - b)
+      for (const [id] of terminal.slice(0, badges.size - MAX_RUN_BADGE_ENTRIES)) {
+        badges.delete(id)
+        dirty = true
       }
     }
-    const next = computeBadge(directRuns)
-    const nextJson = next === undefined ? '' : JSON.stringify(next)
-    if (next !== undefined) badgeUpdatedAtByConv.set(convId, latestMs)
-    if (writtenBadgeJsonByConv.get(convId) === nextJson) return false
-    if (next === undefined) clearBadgeEntry(convId, key)
-    else {
-      badgesByConv[key] = next
-      writtenBadgeJsonByConv.set(convId, nextJson)
-    }
-    return true
-  }
-
-  function flushBadges(dirty: boolean): void {
-    const keys = Object.keys(badgesByConv)
-    let pruned = false
-    if (keys.length > MAX_RUN_BADGE_ENTRIES) {
-      const terminalKeys = keys
-        .filter((k) => badgesByConv[k]?.tone === 'neutral')
-        .sort((a, b) => (badgeUpdatedAtByConv.get(Number(a)) ?? 0) - (badgeUpdatedAtByConv.get(Number(b)) ?? 0))
-      const excess = keys.length - MAX_RUN_BADGE_ENTRIES
-      for (let i = 0; i < terminalKeys.length && i < excess; i++) {
-        clearBadgeEntry(Number(terminalKeys[i]!), terminalKeys[i]!)
-        pruned = true
-      }
-    }
-    if (!dirty && !pruned && badgesInitialized) return
+    if (!dirty) return
     badgesInitialized = true
-    badgesDoc.set({ byConversation: { ...badgesByConv } })
+    badgesDoc.set({ byConversation: Object.fromEntries(Array.from(badges, ([id, b]) => [id, b.entry])) })
   }
 
-  function deleteRunsDocShardSafe(convId: number): void {
-    try { runsDoc.delete?.(convId) } catch { /* already evicted */ }
+  function deleteShard(id: number): void {
+    writtenRunsDigestByConv.delete(id)
+    try { runsDoc.delete?.(id) } catch { /* already evicted */ }
   }
 
-  function projectAll(): void {
-    refreshConversationTree()
-    const targetConvs = new Set<number>()
-    for (const convId of directRunsByConv.keys()) {
-      if (!parentByConv.has(convId)) continue
-      targetConvs.add(convId)
-      for (const anc of ancestorsOf(convId)) targetConvs.add(anc)
-    }
-    for (const convId of [...writtenRunsDigestByConv.keys()]) {
-      if (!parentByConv.has(convId)) {
-        writtenRunsDigestByConv.delete(convId)
-        deleteRunsDocShardSafe(convId)
-      } else {
-        targetConvs.add(convId)
+  // Shards include descendants. Badges count only direct runs on the affected conversations.
+  function project(changed?: number[], conversations?: RunsSignalConversationSource[]): void {
+    if (!changed) refreshConversationTree(conversations)
+    const targets = new Set<number>()
+    for (const id of changed ?? directRunsByConv.keys()) {
+      let current: number | undefined = id
+      while (current !== undefined && parentByConv.has(current) && !targets.has(current)) {
+        targets.add(current)
+        current = parentByConv.get(current)
       }
     }
-    for (const convId of targetConvs) writeRunsShard(convId)
-
-    let badgeDirty = false
-    for (const convId of new Set<number>([...directRunsByConv.keys(), ...writtenBadgeJsonByConv.keys()])) {
-      if (updateBadgeForConversation(convId)) badgeDirty = true
+    if (!changed) {
+      for (const id of writtenRunsDigestByConv.keys()) {
+        if (parentByConv.has(id)) targets.add(id)
+        else deleteShard(id)
+      }
     }
-    flushBadges(badgeDirty)
+    for (const id of targets) writeRunsShard(id)
+    updateBadges(changed ?? new Set([...directRunsByConv.keys(), ...badges.keys()]))
   }
 
   return {
     sync() {
       if (stopping) return
       hydrateFromListRuns()
-      projectAll()
+      project()
       publishRunsSignal(true)
     },
     upsertRun(run) {
       if (stopping) return
-      if (!hydrated) {
-        hydrateFromListRuns()
-        const prev = runsById.get(run.id)
-        indexRun(run)
-        updateUnreadStandaloneRun(prev, run)
-        projectAll()
-        publishRunsSignal(true)
-        return
-      }
+      const initial = !hydrated
+      if (initial) hydrateFromListRuns()
       const prev = runsById.get(run.id)
       const prevConvId = indexRun(run)
       const unreadChanged = updateUnreadStandaloneRun(prev, run)
-      if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) refreshConversationTree()
-      const changedConvs = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
-      if (changedConvs.length > 0) {
-        const affectedShards = new Set<number>()
-        for (const convId of changedConvs) {
-          if (parentByConv.has(convId)) {
-            affectedShards.add(convId)
-            for (const anc of ancestorsOf(convId)) affectedShards.add(anc)
-          }
-        }
-        for (const convId of affectedShards) writeRunsShard(convId)
-        let badgeDirty = false
-        for (const convId of changedConvs) {
-          if (updateBadgeForConversation(convId)) badgeDirty = true
-        }
-        flushBadges(badgeDirty)
+      if (initial) project()
+      else {
+        if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) refreshConversationTree()
+        const changed = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
+        if (changed.length) project(changed)
       }
-      publishRunsSignal(
-        prev === undefined || prev.status !== run.status || prev.carrierConversationId !== run.carrierConversationId || prevConvId !== undefined || unreadChanged,
-      )
+      publishRunsSignal(initial || !prev || prev.status !== run.status || prev.carrierConversationId !== run.carrierConversationId || prevConvId !== undefined || unreadChanged)
     },
     beginStopping() {
       stopping = true
@@ -581,9 +484,11 @@ export function createRunsProjection(deps: {
     reprojectOnConversationTreeChange() {
       if (stopping) return
       try {
-        if (treeFingerprint(deps.listConversations()) === conversationTreeFingerprint) return
+        const conversations = deps.listConversations()
+        if (indexedTree && conversations.length === parentByConv.size && conversations.every(c =>
+          parentByConv.has(c.id) && parentByConv.get(c.id) === c.parentConversationId)) return
         if (!hydrated) hydrateFromListRuns()
-        projectAll()
+        project(undefined, conversations)
       } catch (error) {
         process.stderr.write(`builtin:workflow: 会话树变化后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)
       }
@@ -598,10 +503,9 @@ export function createRunsProjection(deps: {
             const run = runsById.get(runId)
             if (run === undefined || run.status !== 'running') evictRunFromIndex(runId)
           }
-          writtenRunsDigestByConv.delete(deletedConversationId)
-          deleteRunsDocShardSafe(deletedConversationId)
+          deleteShard(deletedConversationId)
         }
-        projectAll()
+        project()
         publishRunsSignal(true)
       } catch (error) {
         process.stderr.write(`builtin:workflow: 会话删除后的 runs 投影失败: ${error instanceof Error ? error.message : String(error)}\n`)

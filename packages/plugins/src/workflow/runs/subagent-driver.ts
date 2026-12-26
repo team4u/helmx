@@ -2,6 +2,7 @@
  * runs/subagent-driver.ts — Background single-subagent driver, resumeByRunId,
  * in-place reattach, same-runId model-switch restart, and settlement.
  */
+import { deferredTask, taskWait } from '../../task-lifetime.js'
 import {
   HelmxError,
   agentGateResultMissingError,
@@ -27,12 +28,11 @@ import {
   inspectRunResumability,
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
-import { createRunSignal, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
+import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
-import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec, trackRunWork } from './spawn-bridge.js'
+import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec } from './spawn-bridge.js'
 import type {
   ActiveRun,
-  InPlaceSubagentRestartOptions,
   InPlaceSubagentRestartResult,
   PersistedSubagentSpec,
   RunDetail,
@@ -228,7 +228,7 @@ export class SubagentRunDriver {
       ? compactObj({ ...existingNode, status: 'running' as const, model: existingNode.model ?? (specModel || undefined) })
       : subagentNode(header.name, header.createdAt, { ...spec, model: specModel || undefined })
     run.progress.setNode(0, node, true)
-    this.core.active.set(header.id, run)
+    this.core.live.set(header.id, run)
 
     const { ready } = this.driveSubagentRun(run, node, resumedSpec)
     return (run.header as SubagentRunHeader).execution?.conversationId !== undefined ? ready : undefined
@@ -241,15 +241,17 @@ export class SubagentRunDriver {
     let stage: 'starting' | 'running' | 'settled' | 'timedOut' = 'starting'
     const terminal = () => stage === 'settled' || stage === 'timedOut'
     const parentSignal = request?.signal
-    const onParentAbort = () => {
-      if (stage === 'starting' && !this.core.isRunSuspending(run)) run.abort.abort()
-    }
-    const { promise: ready, resolve: resolveReady } = createRunSignal()
-    const releaseSetup = () => {
-      clearTimeout(setupTimer)
-      parentSignal?.removeEventListener('abort', onParentAbort)
-      resolveReady()
-    }
+    const { promise: ready, resolve: releaseSetup } = taskWait(undefined, {
+      signal: parentSignal,
+      onAbort: () => { if (!this.core.isRunSuspending(run)) run.abort.abort() },
+      timeoutMs: RUN_SETUP_TIMEOUT_MS,
+      onTimeout: () => {
+        const error = new HelmxError('workflow_setup_timeout', `后台子代理 ${run.runId} 在 ${RUN_SETUP_TIMEOUT_MS}ms 内未建立执行句柄`, 504)
+        void finish({ ok: false, error }, true)
+        run.abort.abort()
+        for (const childId of run.childConversations) abortChildConversation(host, run, childId)
+      },
+    })
     const finish = (outcome: SpawnOutcome, timedOut = false) => {
       if (terminal()) return
       const rejected = request !== undefined && stage === 'starting' && !outcome.ok
@@ -258,14 +260,6 @@ export class SubagentRunDriver {
       releaseSetup()
       return this.settleSubagent(run, node, spec, state, outcome, rejected)
     }
-    const setupTimer = setTimeout(() => {
-      const error = new HelmxError('workflow_setup_timeout', `后台子代理 ${run.runId} 在 ${RUN_SETUP_TIMEOUT_MS}ms 内未建立执行句柄`, 504)
-      void finish({ ok: false, error }, true)
-      run.abort.abort()
-      for (const childId of run.childConversations) abortChildConversation(host, run, childId)
-    }, RUN_SETUP_TIMEOUT_MS)
-    setupTimer.unref?.()
-    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
 
     run.abort.signal.addEventListener(
       'abort',
@@ -320,18 +314,19 @@ export class SubagentRunDriver {
       request?.onGateResult?.(gate)
     }
 
-    let currentTurnAbort = new AbortController()
-    const forwardRunAbortToTurn = (): void => currentTurnAbort.abort()
-    run.abort.signal.addEventListener('abort', forwardRunAbortToTurn, { once: true })
-
-    type PendingRestart = {
-      options: InPlaceSubagentRestartOptions
-      resolve: (res: InPlaceSubagentRestartResult) => void
-      reject: (err: unknown) => void
+    let turn = new AbortController()
+    // A restarted turn reuses the run id. Only its own callbacks may publish execution facts.
+    function callbacks(owner: AbortController) {
+      return {
+        signal: AbortSignal.any([run.abort.signal, owner.signal]),
+        onResolved: (raw: unknown) => { if (!owner.signal.aborted) onResolved(raw) },
+        onGateResult: spec.gate === undefined ? undefined : (raw: unknown) => {
+          if (!owner.signal.aborted && !terminal()) onGateResult(raw)
+        },
+      }
     }
-    let pendingRestart: PendingRestart | undefined
 
-    run.restartSubagent = (options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult> => {
+    run.restartSubagent = (options) => {
       if (terminal() || run.abort.signal.aborted || this.core.isRunSuspending(run)) {
         return Promise.reject(new HelmxError('switch_model_run_not_running', `运行 ${run.runId} 已终态或正在取消，无法原地重启切换模型`, 409, { runId: run.runId }))
       }
@@ -339,15 +334,14 @@ export class SubagentRunDriver {
       if (childId === undefined) {
         return Promise.reject(new HelmxError('switch_model_target_not_ready', `运行 ${run.runId} 尚未建立子会话句柄，无法原地重启切换模型`, 409, { runId: run.runId }))
       }
-      if (pendingRestart !== undefined || run.restartingInPlace === true) {
+      if (run.pendingRestart) {
         return Promise.reject(new HelmxError('switch_model_restart_in_progress', `运行 ${run.runId} 正在原地切换模型重启中，请勿并发重复提交`, 409, { runId: run.runId }))
       }
-      return new Promise<InPlaceSubagentRestartResult>((resolve, reject) => {
-        run.restartingInPlace = true
-        pendingRestart = { options, resolve, reject }
-        currentTurnAbort.abort()
-        void abortChildConversation(host, run, childId)
-      })
+      const restart = deferredTask<InPlaceSubagentRestartResult>()
+      run.pendingRestart = { options, ...restart }
+      turn.abort()
+      void abortChildConversation(host, run, childId)
+      return restart.promise
     }
 
     const convId = request ? undefined : header.execution?.conversationId
@@ -356,23 +350,20 @@ export class SubagentRunDriver {
       agentId: spec.agentId,
       parentToolCallId: header.parentToolCallId,
       ...baseSpawnFromSpec(spec, run.runId),
-      onResolved,
-      onGateResult: spec.gate !== undefined ? onGateResult : undefined,
     })
     if (this.core.closed || this.core.isHostClosing() || parentSignal?.aborted) run.abort.abort()
 
     void (async () => {
       const { agentId, requestId, prompt, nodeId, cwd, model, effort, fork, attachments, resume } = spec
-      const callbacks = { onResolved, onGateResult: sharedDriverFields.onGateResult, signal: currentTurnAbort.signal }
       let currentProto: AgentSpawnRequest = request
         ? compactObj({
-            ...request, ...callbacks, agentId, requestId,
+            ...request, ...callbacks(turn), agentId, requestId,
             title: request.title ?? (request.resume === undefined && request.reattach === undefined ? header.name : undefined),
             parentToolCallId: header.parentToolCallId ?? request.parentToolCallId,
             meta: withWorkflowSpawnMeta(request.meta, { runId: run.runId }),
           })
         : compactObj({
-            ...sharedDriverFields, prompt, requestId, signal: currentTurnAbort.signal,
+            ...sharedDriverFields, prompt, requestId, ...callbacks(turn),
             ...(convId === undefined ? { nodeId, cwd, model, effort, fork, attachments, resume }
               : { reattach: compactObj({ conversationId: convId, effectiveCwd: header.execution?.effectiveCwd }) }),
           })
@@ -383,18 +374,18 @@ export class SubagentRunDriver {
           try {
             if (waitForRuntime) await this.core.runtimeReady.promise
             if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
-            outcome = { ok: true, raw: await trackRunWork(run, host.spawnAgent(currentProto)) }
+            outcome = { ok: true, raw: await run.pendingWork.track(host.spawnAgent(currentProto)) }
           } catch (error) {
             outcome = { ok: false, error }
           }
           waitForRuntime = false
 
-          const restart = pendingRestart
+          const restart = run.pendingRestart
           if (!restart) {
             await finish(outcome)
             return
           }
-          pendingRestart = undefined
+          turn = new AbortController()
           try {
             if (run.abort.signal.aborted || this.core.isRunSuspending(run)) {
               outcome = { ok: false, error: new HelmxError('aborted', '后台子代理已取消', 409) }
@@ -413,8 +404,6 @@ export class SubagentRunDriver {
             await this.core.persistRun(run, true)
             this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
-            currentTurnAbort = new AbortController()
-            if (run.abort.signal.aborted) currentTurnAbort.abort()
             currentProto = compactObj({
               ...sharedDriverFields,
               prompt: restart.options.prompt ?? SUBAGENT_MODEL_SWITCH_PROMPT,
@@ -422,21 +411,20 @@ export class SubagentRunDriver {
               requestId: `${requestId}:restart:${attempt}`,
               model: applied.model,
               effort: applied.thinkingLevel,
-              signal: currentTurnAbort.signal,
+              ...callbacks(turn),
             })
-            run.restartingInPlace = false
+            run.pendingRestart = undefined
             restart.resolve(compactObj({ nodeId: node.id, conversationId: childId, model: applied.model, thinkingLevel: applied.thinkingLevel, attempt }))
           } catch (error) {
-            run.restartingInPlace = false
+            run.pendingRestart = undefined
             restart.reject(error)
             await finish(outcome)
             return
           }
         }
       } finally {
-        run.restartingInPlace = false
+        run.pendingRestart = undefined
         run.restartSubagent = undefined
-        run.abort.signal.removeEventListener('abort', forwardRunAbortToTurn)
       }
     })()
 

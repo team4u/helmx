@@ -2,6 +2,7 @@
  * ACP process pool, conversation slot lifecycle manager, cold/warm resume, cancellable FIFO capacity
  * waiter queue, conversation MCP wiring, `probe`, and secret redaction management for `builtin:acp`.
  */
+import { deferredTask, hold, taskWait, watchTask } from '../task-lifetime.js'
 import {
   DEFAULT_NODE_ID,
   HelmxError,
@@ -93,10 +94,9 @@ export interface AcpSessionSlot extends SlotTarget {
   defaultModeId?: string
   currentModeId?: string
   logFilePath?: string
-  cleanupLogFile?: () => void
+  resources: DisposableStack
   status: 'running' | 'awaiting_ask' | 'idle'
   lastActiveAt: number
-  tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
   hadExtraMcpActions?: boolean
   mcpStatus: AcpMcpStatus
@@ -150,7 +150,8 @@ export interface AcpConversationMcpPlan {
 
 interface AcpCapacityWaiter {
   readonly signal?: AbortSignal
-  settle: (error?: Error) => void
+  resolve: (release: () => void) => void
+  reject: (error: unknown) => void
 }
 
 const PROBE_PASSTHROUGH_CODES = new Set([
@@ -188,12 +189,12 @@ export class AcpProcessPool {
   private readonly probeTimeoutMs: number
 
   private readonly slots = new Map<number, AcpSessionSlot>()
-  private readonly inFlightExecutions = new Set<string>()
+  private readonly inFlightExecutions = new Map<string, number>()
   private readonly openingByAgent = new Map<string, number>()
   private readonly capacityWaiters = new Map<string, Set<AcpCapacityWaiter>>()
   private readonly redactions = new Map<string, () => void>()
   private idleTimer: ReturnType<typeof setInterval> | undefined
-  private stopped = false
+  private lifetime = new AbortController()
 
   constructor(options: AcpPoolOptions) {
     this.ctx = options.ctx
@@ -211,7 +212,7 @@ export class AcpProcessPool {
   // -------------------------------------------------------------------------
 
   async start(): Promise<void> {
-    this.stopped = false
+    if (this.lifetime.signal.aborted) this.lifetime = new AbortController()
     await this.syncAllSecretRedactions()
     this.publishStatus()
     this.idleTimer = setInterval(() => this.evictExpiredIdleSlots(), this.idleSweepIntervalMs)
@@ -219,14 +220,14 @@ export class AcpProcessPool {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true
+    this.lifetime.abort()
     if (this.idleTimer !== undefined) {
       clearInterval(this.idleTimer)
       this.idleTimer = undefined
     }
     for (const [agentId, queue] of this.capacityWaiters) {
       const error = new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId })
-      for (const waiter of queue) waiter.settle(error)
+      for (const waiter of queue) waiter.reject(error)
     }
     for (const slot of [...this.slots.values()]) this.destroySlot(slot, { notifyWaiters: false })
     this.releaseAllRedactions()
@@ -234,10 +235,7 @@ export class AcpProcessPool {
   }
 
   trackInFlight(key: string): () => void {
-    this.inFlightExecutions.add(key)
-    return () => {
-      this.inFlightExecutions.delete(key)
-    }
+    return hold(this.inFlightExecutions, key)
   }
 
   liveTasks(): string[] {
@@ -245,7 +243,7 @@ export class AcpProcessPool {
     for (const slot of this.slots.values()) {
       if (isSlotActive(slot)) active.add(`acp:${conversationSlotExecutionId(slot.conversationId)}`)
     }
-    for (const execId of this.inFlightExecutions) active.add(`acp:${execId}`)
+    for (const execId of this.inFlightExecutions.keys()) active.add(`acp:${execId}`)
     return [...active]
   }
 
@@ -444,18 +442,16 @@ export class AcpProcessPool {
     const args = input.args ?? existing?.args ?? []
     const env = { ...(existing?.env ?? {}), ...(input.env ?? {}) }
 
-    const tempRedactions: Array<() => void> = []
+    using resources = new DisposableStack()
     const secretEnv: Record<string, string> = { ...(existing ? await this.loadAgentSecrets(existing) : {}) }
     if (input.secretEnv) {
       for (const [k, v] of Object.entries(input.secretEnv)) {
         secretEnv[k] = v
-        if (v !== '') tempRedactions.push(this.ctx.host.secrets.addRedaction(v))
+        if (v !== '') resources.defer(this.ctx.host.secrets.addRedaction(v))
       }
     }
 
     const diagnostics: string[] = []
-    let transport: AcpJsonRpcTransport | undefined
-    let launchCleanup: (() => void) | undefined
 
     try {
       const cwd = explicitCwd ?? defaultCwd ?? (nodeId === DEFAULT_NODE_ID ? process.cwd() : '.')
@@ -468,28 +464,26 @@ export class AcpProcessPool {
         dataDir: this.ctx.dataDir,
         logKey: `probe_${Date.now()}`,
       })
-      launchCleanup = launch.cleanupLogFile
 
       const probeDeadline = Date.now() + this.probeTimeoutMs
-      const probeTransport = await this.openAcpTransport(launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
-      transport = probeTransport
+      const transport = await this.openAcpTransport(resources, launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
       let probedContextSize: number | undefined
       let captureInitialContextSize = true
-      probeTransport.setHandlers({
+      transport.setHandlers({
         onNotification: (method, params) => {
           if (!captureInitialContextSize) return
           const size = extractUsageUpdateSize(method, params)
           if (size !== undefined) probedContextSize = size
         },
       })
-      const initInfo = await this.initializeTransport(probeTransport, this.probeTimeoutMs, signal)
+      const initInfo = await this.initializeTransport(transport, this.probeTimeoutMs, signal)
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
       const sessionRaw = await this.openSession(transport, initInfo, cwd, [], { timeoutMs: this.probeTimeoutMs, signal })
       captureInitialContextSize = false
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
       const refinedModels = await this.probePerModelCapabilities({
-        transport: probeTransport,
+        transport,
         catalog: sessionCatalog,
         probeDeadline,
         diagnostics,
@@ -522,10 +516,6 @@ export class AcpProcessPool {
         502,
         { nodeId },
       )
-    } finally {
-      transport?.close()
-      launchCleanup?.()
-      for (const release of tempRedactions) release()
     }
   }
 
@@ -736,22 +726,18 @@ export class AcpProcessPool {
     const toolCallsById = new Map<string, AcpRawToolCallState>()
     let settledUsage: AcpUsage | undefined
     const { signal, steerCancelSignal } = opts
-    let signalCancellation!: () => void
-    const cancellation = new Promise<void>((resolve) => { signalCancellation = resolve })
+    const cancellation = deferredTask()
     let cancelKind: 'abort' | 'steer' | undefined
     let promptSettled = false
     let closeError: Error | undefined
     const abortError = () => new HelmxError('aborted', `ACP execution '${executionId}' aborted`, 499, { executionId })
     const requestCancellation = (kind: 'abort' | 'steer'): void => {
       if (kind === 'steer' && (cancelKind || promptSettled)) return
-      const first = cancelKind === undefined
       cancelKind = kind
-      if (first) signalCancellation()
+      cancellation.resolve()
     }
-    const abort = () => requestCancellation('abort')
-    const cancelForSteer = () => requestCancellation('steer')
-    signal?.addEventListener('abort', abort, { once: true })
-    steerCancelSignal?.addEventListener('abort', cancelForSteer, { once: true })
+    using _abort = watchTask({ signal, onAbort: () => requestCancellation('abort') })
+    using _steer = watchTask({ signal: steerCancelSignal, onAbort: () => requestCancellation('steer') })
 
     slot.transport.setHandlers({
       onNotification: (method, params) => {
@@ -864,7 +850,7 @@ export class AcpProcessPool {
     try {
       if (signal?.aborted) throw abortError()
       if (steerCancelSignal?.aborted) {
-        cancelForSteer()
+        requestCancellation('steer')
         return { text: '', rawToolCalls: [], cancelledForSteer: true, slotSurvived: slotIsLive() }
       }
 
@@ -873,7 +859,7 @@ export class AcpProcessPool {
         (error: unknown) => { promptSettled = true; return { error, ok: false as const } },
       )
       opts.onPromptDispatched?.()
-      let outcome = await Promise.race([prompt, cancellation])
+      let outcome = await Promise.race([prompt, cancellation.promise])
       if (closeError) throw closeError
       if (cancelKind) {
         slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
@@ -922,8 +908,6 @@ export class AcpProcessPool {
     } finally {
       if (slotIsLive()) this.setSlotIdle(slot)
       else this.publishStatus()
-      signal?.removeEventListener('abort', abort)
-      steerCancelSignal?.removeEventListener('abort', cancelForSteer)
       if (!slot.transport.isClosed) {
         this.installIdleSlotHandlers(slot)
         if (!isSlotActive(slot) && cancelKind !== 'steer') this.notifyCapacityWaiters(slot.agentId)
@@ -966,50 +950,45 @@ export class AcpProcessPool {
   }
 
   async openSlot(params: OpenSlotOptions): Promise<AcpSessionSlot> {
-    const { agent, cwd, nodeId, conversationId, signal, mcpPlan, resume } = params
+    const { agent, cwd, nodeId, conversationId, mcpPlan, resume } = params
+    // A reservation can outlive stop(), even across a subsequent start() of the same pool.
+    const lifetime = this.lifetime.signal
+    const signal = params.signal ? AbortSignal.any([lifetime, params.signal]) : lifetime
+    const checkOpening = () => {
+      if (lifetime.aborted) throw new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId: agent.id })
+      if (signal.aborted) throw new HelmxError('aborted', `ACP slot open aborted for agent '${agent.id}'`, 499, { agentId: agent.id })
+    }
     const executionId = conversationSlotExecutionId(conversationId)
     let tokenHandle: ScopedProcessTokenHandle | undefined
-    let openingReserved = false
-    const releaseOpening = (notifyWaiters: boolean): void => {
-      if (!openingReserved) return
-      openingReserved = false
-      const next = (this.openingByAgent.get(agent.id) ?? 1) - 1
-      if (next <= 0) this.openingByAgent.delete(agent.id)
-      else this.openingByAgent.set(agent.id, next)
-      if (notifyWaiters) this.notifyCapacityWaiters(agent.id)
-    }
-
-    let transport: AcpJsonRpcTransport | undefined
-    let cleanupLogFile: (() => void) | undefined
+    let releaseOpening: (() => void) | undefined
     try {
+      using resources = new DisposableStack()
       const mcpServers: AcpMcpServerHttpSpec[] = []
       if (mcpPlan?.hubUrl !== undefined && mcpPlan.allowActions.length) {
         tokenHandle = this.ctx.host.issueScopedProcessToken({
           nodeId, conversationId, principal: `plugin:builtin:acp:conv:${conversationId}`, allowActions: mcpPlan.allowActions,
         })
+        resources.defer(() => tokenHandle?.dispose())
         mcpServers.push(buildMcpHttpSpec(mcpPlan.hubUrl, tokenHandle.token))
       }
       const sessionId = resume?.acpSessionId.trim()
       if (resume && !sessionId) {
         throw new HelmxError('acp_session_unresumable', `ACP execution '${executionId}' has no persisted acpSessionId and cannot be resumed`, 409, { executionId })
       }
-      await this.acquireOpeningCapacity(agent, params)
-      openingReserved = true
-      if (signal?.aborted) {
-        throw new HelmxError('aborted', `ACP slot open aborted for agent '${agent.id}'`, 499, { agentId: agent.id })
-      }
-
+      releaseOpening = await this.acquireOpeningCapacity(agent, params)
+      checkOpening()
+      const secretEnv = await this.loadAgentSecrets(agent)
+      checkOpening()
       const launch = prepareAcpLaunch({
         command: agent.command,
         args: agent.args,
         env: agent.env,
-        secretEnv: await this.loadAgentSecrets(agent),
+        secretEnv,
         nodeId,
         dataDir: this.ctx.dataDir,
         logKey: executionId,
       })
-      cleanupLogFile = launch.cleanupLogFile
-      transport = await this.openAcpTransport(launch, {
+      const transport = await this.openAcpTransport(resources, launch, {
         nodeId,
         cwd,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
@@ -1084,10 +1063,9 @@ export class AcpProcessPool {
         defaultModeId: resolveDefaultSessionModeId(catalog.availableModes, catalog.currentModeId),
         currentModeId: catalog.currentModeId,
         logFilePath: launch.logFilePath,
-        cleanupLogFile,
+        resources,
         status: 'running',
         lastActiveAt: Date.now(),
-        tokenHandle,
         allowActionsKey: mcpPlan?.allowActionsKey,
         hadExtraMcpActions: mcpPlan?.hadExtraMcpActions,
         mcpStatus,
@@ -1098,29 +1076,38 @@ export class AcpProcessPool {
       this.installIdleSlotHandlers(slot)
 
       await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, signal, params.isSyntheticDefault === true)
+      checkOpening()
+      transport.assertOpen()
+      // Publish only once the slot can take ownership of every resource acquired during opening.
+      slot.resources = resources.move()
       this.slots.set(conversationId, slot)
-      releaseOpening(false)
+      releaseOpening()
+      releaseOpening = undefined
       this.publishStatus()
       return slot
     } catch (err) {
-      releaseOpening(true)
-      tokenHandle?.dispose()
-      transport?.close()
-      cleanupLogFile?.()
+      if (releaseOpening) {
+        releaseOpening()
+        this.notifyCapacityWaiters(agent.id)
+      }
       throw err
     }
   }
 
   private async openAcpTransport(
+    resources: DisposableStack,
     launch: PreparedLaunchSpec,
     opts: { nodeId: string; cwd: string; timeoutMs: number; signal?: AbortSignal },
   ): Promise<AcpJsonRpcTransport> {
+    if (launch.cleanupLogFile) resources.defer(launch.cleanupLogFile)
     const pipe = await this.ctx.host.openPipeProcess(
       opts.nodeId,
       { command: launch.command, args: launch.args, cwd: opts.cwd, env: launch.env, detachable: true, timeoutMs: opts.timeoutMs },
       opts.signal,
     )
-    return new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
+    const transport = new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
+    resources.defer(() => transport.close())
+    return transport
   }
 
   private async initializeTransport(
@@ -1162,20 +1149,20 @@ export class AcpProcessPool {
     )
   }
 
-  private tryReserveOpeningCapacity(agentId: string): boolean {
+  private tryReserveOpeningCapacity(agentId: string): (() => void) | undefined {
     const agent = this.getAgent(agentId)
-    if (!agent) return false
+    if (!agent) return undefined
     const agentSlots = [...this.slots.values()].filter((s) => s.agentId === agentId)
     const openingCount = this.openingByAgent.get(agentId) ?? 0
     const needed = agentSlots.length + openingCount - agent.maxConcurrentSessions + 1
     if (needed > 0) {
       const idle = agentSlots.filter((s) => s.status === 'idle').sort((a, b) => a.lastActiveAt - b.lastActiveAt)
-      if (idle.length < needed) return false
+      if (idle.length < needed) return undefined
       for (const slot of idle.slice(0, needed)) this.destroySlot(slot, { notifyWaiters: false })
     }
-    this.openingByAgent.set(agentId, openingCount + 1)
+    const release = hold(this.openingByAgent, agentId)
     if (needed > 0) this.publishStatus()
-    return true
+    return release
   }
 
   private slotWaitAborted(agentId: string): HelmxError {
@@ -1184,58 +1171,56 @@ export class AcpProcessPool {
 
   private notifyCapacityWaiters(agentId: string): void {
     const queue = this.capacityWaiters.get(agentId)
-    if (this.stopped || !queue) return
+    if (this.lifetime.signal.aborted || !queue) return
     const agent = this.getAgent(agentId)
     if (!agent?.enabled) {
       const error = agent
         ? new HelmxError('acp_agent_disabled', `ACP agent '${agentId}' is disabled`, 409, { agentId })
         : new HelmxError('acp_agent_not_found', `ACP agent '${agentId}' is no longer configured`, 404, { agentId })
-      for (const waiter of queue) waiter.settle(error)
+      for (const waiter of queue) waiter.reject(error)
       return
     }
     for (const waiter of queue) {
-      if (waiter.signal?.aborted) waiter.settle(this.slotWaitAborted(agentId))
-      else if (this.tryReserveOpeningCapacity(agentId)) waiter.settle()
-      else break
+      if (waiter.signal?.aborted) {
+        waiter.reject(this.slotWaitAborted(agentId))
+        continue
+      }
+      const release = this.tryReserveOpeningCapacity(agentId)
+      if (!release) break
+      waiter.resolve(release)
     }
   }
 
   private async acquireOpeningCapacity(
     agent: AcpAgentConfig,
     { nestedFromParentConversationId, signal }: { nestedFromParentConversationId?: number; signal?: AbortSignal },
-  ): Promise<void> {
+  ): Promise<() => void> {
     const agentId = agent.id
-    if (this.stopped) throw new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId })
+    if (this.lifetime.signal.aborted) throw new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId })
     if (signal?.aborted) throw this.slotWaitAborted(agentId)
     const existing = this.capacityWaiters.get(agentId)
-    if (!existing && this.tryReserveOpeningCapacity(agentId)) return
+    const release = !existing && this.tryReserveOpeningCapacity(agentId)
+    if (release) return release
     if (nestedFromParentConversationId !== undefined) this.assertNestedSpawnCapacity(agent, nestedFromParentConversationId)
 
-    await new Promise<void>((resolve, reject) => {
-      const queue = existing ?? new Set<AcpCapacityWaiter>()
-      const onAbort = () => {
-        waiter.settle(this.slotWaitAborted(agentId))
+    const queue = existing ?? new Set<AcpCapacityWaiter>()
+    const waiter = taskWait<() => void>(() => {
+      queue.delete(waiter)
+      if (!queue.size) this.capacityWaiters.delete(agentId)
+    }, {
+      signal,
+      onAbort: () => {
+        waiter.reject(this.slotWaitAborted(agentId))
         this.notifyCapacityWaiters(agentId)
-      }
-      const waiter: AcpCapacityWaiter = {
-        signal,
-        settle: (error) => {
-          if (!queue.delete(waiter)) return
-          if (!queue.size) this.capacityWaiters.delete(agentId)
-          signal?.removeEventListener('abort', onAbort)
-          if (error) reject(error)
-          else resolve()
-        },
-      }
-      queue.add(waiter)
-      this.capacityWaiters.set(agentId, queue)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      if (signal?.aborted) onAbort()
+      },
     })
+    queue.add(waiter)
+    this.capacityWaiters.set(agentId, queue)
+    return waiter.promise
   }
 
   private evictExpiredIdleSlots(): void {
-    if (this.stopped) return
+    if (this.lifetime.signal.aborted) return
     const now = Date.now()
     this.parkIdle((slot) => slot.status === 'idle' &&
       now - slot.lastActiveAt >= (this.getAgent(slot.agentId)?.idleTimeoutSec ?? ACP_DEFAULT_IDLE_TIMEOUT_SEC) * 1000)
@@ -1321,31 +1306,19 @@ export class AcpProcessPool {
     })
   }
 
-  private releaseSlotResources(slot: AcpSessionSlot): void {
-    slot.tokenHandle?.dispose()
-    slot.tokenHandle = undefined
-    slot.cleanupLogFile?.()
-    slot.cleanupLogFile = undefined
-  }
-
   private retireClosedSlot(slot: AcpSessionSlot): void {
     if (this.slots.get(slot.conversationId) !== slot) return
-    this.releaseSlot(slot, false)
+    this.destroySlot(slot, { notifyWaiters: false })
     this.publishStatus()
     this.notifyCapacityWaiters(slot.agentId)
   }
 
   destroySlot(slot: AcpSessionSlot, opts?: { notifyWaiters?: boolean }): void {
-    this.releaseSlot(slot, true)
-    if (opts?.notifyWaiters !== false) this.notifyCapacityWaiters(slot.agentId)
-  }
-
-  private releaseSlot(slot: AcpSessionSlot, closeTransport: boolean): void {
     const current = this.slots.get(slot.conversationId) === slot
     if (current) this.slots.delete(slot.conversationId)
-    if (closeTransport) slot.transport.close()
-    this.releaseSlotResources(slot)
+    slot.resources.dispose()
     if (current) this.onSlotClosed?.(slot)
+    if (opts?.notifyWaiters !== false) this.notifyCapacityWaiters(slot.agentId)
   }
 
   publishStatus(): void {

@@ -119,7 +119,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
     let daemon: NodeDaemon | undefined
     t.onTestFinished(async () => { await daemon?.close(); await hub?.close(); await env.close() })
 
-    const { kernel } = env.app
+    const { kernel } = env
     hub = await startHub({ kernel: kernel as never, port: 0 })
     const { token } = await kernel.nodes.issueNodeToken('remote-wt-node')
     daemon = await createNodeDaemon({

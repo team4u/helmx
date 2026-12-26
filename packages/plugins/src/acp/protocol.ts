@@ -2,6 +2,7 @@
  * Standard ACP newline-delimited JSON-RPC 2.0 transport over `PipeProcessHandle`
  * with 16 MiB single-frame ceiling, request/response correlation, and bounded redacted stderr capture.
  */
+import { taskWait } from '../task-lifetime.js'
 import { HelmxError, errorMessageOf, isJsonObject, type PipeProcessHandle } from '@helmx/protocol'
 import { ByteLineFramer } from '../terminal/byte-lines.js'
 import { ACP_JSONRPC_MAX_LINE_BYTES } from './contracts.js'
@@ -26,23 +27,15 @@ export interface AcpTransportOptions extends TransportHandlers {
 
 /** Bound process exit and cancellation drains without leaving timers on early settlement. */
 export async function drainUntil<T>(pending: Promise<T>, timeoutMs: number): Promise<T | void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs)
-    timer.unref?.()
-  })
-  try {
-    return await Promise.race([pending, deadline])
-  } finally {
-    clearTimeout(timer)
-  }
+  const wait = taskWait<T | void>(undefined, { timeoutMs, onTimeout: () => wait.resolve() })
+  void pending.then(wait.resolve, wait.reject)
+  return wait.promise
 }
 
 interface PendingRpc {
   method: string
   resolve: (value: unknown) => void
   reject: (err: Error) => void
-  cleanup: () => void
 }
 
 const MAX_STDERR_BYTES = 16 * 1024
@@ -103,6 +96,10 @@ export class AcpJsonRpcTransport {
     return this.closeError !== undefined
   }
 
+  assertOpen(): void {
+    if (this.closeError) throw this.closeError
+  }
+
   get pipeHandle(): PipeProcessHandle {
     return this.pipe
   }
@@ -123,31 +120,20 @@ export class AcpJsonRpcTransport {
     if (opts?.signal?.aborted) return Promise.reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499))
 
     const id = this.nextId++
-    return new Promise<unknown>((resolve, reject) => {
-      const { signal, timeoutMs } = opts ?? {}
-      const onAbort = () => this.takePending(id)?.reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499, { method }))
-      const timer = timeoutMs && timeoutMs > 0 ? setTimeout(() => {
-        this.takePending(id)?.reject(new HelmxError('acp_rpc_timeout', `ACP JSON-RPC request '${method}' timed out after ${timeoutMs}ms`, 504, { method, timeoutMs }))
-      }, timeoutMs) : undefined
-      timer?.unref?.()
-      this.pending.set(id, { method, resolve, reject, cleanup: () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', onAbort)
-      } })
-      signal?.addEventListener('abort', onAbort, { once: true })
-      try {
-        this.writeFrame({ id, method, params })
-      } catch (err) {
-        this.takePending(id)
-        reject(err instanceof Error ? err : new HelmxError('acp_transport_error', this.redact(errorMessageOf(err)), 502))
-      }
+    const { signal, timeoutMs } = opts ?? {}
+    const wait = taskWait<unknown>(() => this.pending.delete(id), {
+      signal,
+      onAbort: () => wait.reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499, { method })),
+      timeoutMs: timeoutMs && timeoutMs > 0 ? timeoutMs : undefined,
+      onTimeout: () => wait.reject(new HelmxError('acp_rpc_timeout', `ACP JSON-RPC request '${method}' timed out after ${timeoutMs}ms`, 504, { method, timeoutMs })),
     })
-  }
-
-  private takePending(id: number | string): PendingRpc | undefined {
-    const entry = this.pending.get(id)
-    if (this.pending.delete(id)) entry?.cleanup()
-    return entry
+    this.pending.set(id, { method, ...wait })
+    try {
+      this.writeFrame({ id, method, params })
+    } catch (err) {
+      wait.reject(err instanceof Error ? err : new HelmxError('acp_transport_error', this.redact(errorMessageOf(err)), 502))
+    }
+    return wait.promise
   }
 
   notify(method: string, params?: unknown): void {
@@ -217,7 +203,7 @@ export class AcpJsonRpcTransport {
     const hasMethod = typeof method === 'string' && method.length > 0
 
     if (hasId && !hasMethod) {
-      const entry = this.takePending(id)
+      const entry = this.pending.get(id)
       if (!entry) return
 
       if (error && typeof error === 'object') {
@@ -278,7 +264,7 @@ export class AcpJsonRpcTransport {
     this.pipe.stderr.off('data', this.handleStderrChunk)
     this.pipe.stdin.off('error', this.handleStreamError)
 
-    for (const id of this.pending.keys()) this.takePending(id)?.reject(err)
+    for (const entry of this.pending.values()) entry.reject(err)
     if (closePipe) {
       try {
         this.pipe.close()

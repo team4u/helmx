@@ -1,7 +1,7 @@
 /**
  * Data hooks for the builtin:swarm client (strict boundary parsing, cancellation-safe).
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatErrorMessage, usePluginContext, usePluginLocale, useSharedNowMs, utf8ByteLength } from '@helmx/plugin-client'
 import {
   isPlainObject, parseBoardReadPage, parseBoardView, parseListGroupsResponse,
@@ -34,71 +34,71 @@ export interface SwarmConversationGroupsFallbackState { groups: SwarmGroupOption
 export interface SwarmBoardReadState { posts: readonly BoardPost[]; loading: boolean; loadingEarlier: boolean; hasEarlier: boolean; error: string | undefined; retry: () => void; loadEarlier: () => void; showLatest?: () => void }
 export interface SwarmBoardPeekState { posts: BoardPost[]; loading: boolean; error: string | undefined; retry: () => void }
 
+// Reads have different retention rules, but each effect owns exactly one publication.
+function useBoardQuery<T>(action: string, input: object | undefined, conversationId: number | undefined,
+  parse: (raw: unknown) => T | undefined, clearOnFailure = false) {
+  const ctx = usePluginContext(), locale = usePluginLocale()
+  const [data, setData] = useState<T>()
+  const [status, setStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
+  const [nonce, setNonce] = useState(0)
+  const retry = useCallback(() => setNonce(n => n + 1), [])
+  useEffect(() => {
+    if (!input) {
+      if (clearOnFailure) setData(undefined)
+      setStatus({ loading: false })
+      return
+    }
+    let active = true
+    setStatus({ loading: true })
+    void ctx.callAction(action, input, { conversationId }).then(raw => {
+      if (!active) return
+      const result = parse(raw)
+      if (!result) throw new Error(panelStatusInvalid(locale))
+      setData(result)
+      setStatus({ loading: false })
+    }).catch((error: unknown) => {
+      if (!active) return
+      if (clearOnFailure) setData(undefined)
+      setStatus({ loading: false, error: errText(error) })
+    })
+    return () => { active = false }
+  }, [action, input, conversationId, ctx, locale, nonce, clearOnFailure])
+  return { data, retry, ...status }
+}
+
 export function useSwarmBoardStatusFallback(
   groupId: string | undefined, options: { conversationId?: number; enabled?: boolean; allowConversationLookup?: boolean; archivedBefore?: number } = {},
 ): SwarmBoardFallbackState {
-  const ctx = usePluginContext(), locale = usePluginLocale()
-  const enabled = options.enabled !== false, allowLookup = options.allowConversationLookup === true
-  const [view, setView] = useState<BoardViewDoc | undefined>(undefined)
-  const [loading, setLoading] = useState(false), [error, setError] = useState<string | undefined>(undefined), [nonce, setNonce] = useState(0)
-  const gen = useRef(0), lastTargetRef = useRef<{ groupId?: string; conversationId?: number }>({ groupId, conversationId: options.conversationId })
-  const reload = useCallback(() => setNonce((n) => n + 1), [])
-
-  useEffect(() => {
-    if (lastTargetRef.current.groupId !== groupId || lastTargetRef.current.conversationId !== options.conversationId) {
-      lastTargetRef.current = { groupId, conversationId: options.conversationId }; setView(undefined)
-    }
-    const hasGroupId = Boolean(groupId)
-    if (!enabled || (!hasGroupId && !(allowLookup && options.conversationId !== undefined))) {
-      gen.current += 1; setView(undefined); setError(undefined); setLoading(false); return
-    }
-    const cur = ++gen.current
-    setLoading(true); setError(undefined)
-    void ctx.callAction('board_status', { ...(hasGroupId ? { groupId } : {}), ...(options.archivedBefore !== undefined ? { archivedBefore: options.archivedBefore } : {}) }, { conversationId: options.conversationId })
-      .then((raw) => {
-        if (gen.current !== cur) return
-        const parsed = parseBoardView(raw)
-        if (!parsed) { setError(panelStatusInvalid(locale)); setView(undefined) } else setView(parsed)
-      })
-      .catch((err: unknown) => { if (gen.current === cur) { setError(errText(err)); setView(undefined) } })
-      .finally(() => { if (gen.current === cur) setLoading(false) })
-  }, [enabled, groupId, allowLookup, options.conversationId, options.archivedBefore, ctx, locale, nonce])
-
-  return { view, loading, error, reload }
+  const { conversationId, archivedBefore, allowConversationLookup } = options
+  const enabled = options.enabled !== false && (groupId || (allowConversationLookup && conversationId !== undefined))
+  const input = useMemo(() => enabled ? {
+    ...(groupId ? { groupId } : {}), ...(archivedBefore !== undefined ? { archivedBefore } : {}),
+  } : undefined, [enabled, groupId, archivedBefore])
+  const { data, loading, error, retry } = useBoardQuery('board_status', input, conversationId, raw => {
+    const view = parseBoardView(raw)
+    return view && { view, groupId, conversationId }
+  }, true)
+  const view = data?.groupId === groupId && data?.conversationId === conversationId ? data?.view : undefined
+  return { view, loading, error, reload: retry }
 }
 
 export function useSwarmConversationGroupsFallback(
-  coordinatorConversationId: number | undefined, options: { enabled?: boolean } = {},
+  coordinator: number | undefined, options: { enabled?: boolean } = {},
 ): SwarmConversationGroupsFallbackState {
-  const ctx = usePluginContext(), locale = usePluginLocale()
-  const enabled = options.enabled === true
   const [selection, setSelection] = useState<{ coordinator?: number; after?: string }>({})
-  const after = selection.coordinator === coordinatorConversationId ? selection.after : undefined
-  const [page, setPage] = useState<{ coordinator: number; groups: SwarmGroupOption[]; next?: string }>()
-  const [loading, setLoading] = useState(false), [error, setError] = useState<string>()
-
-  useEffect(() => {
-    if (!enabled || coordinatorConversationId === undefined) { setLoading(false); setError(undefined); return }
-    const coordinator = coordinatorConversationId
-    let active = true
-    setLoading(true); setError(undefined)
-    void ctx.callAction('list_groups', { coordinatorConversationId: coordinator, ...(after ? { afterGroupId: after } : {}) }, { conversationId: coordinator })
-      .then((raw) => {
-        if (!active) return
-        const parsed = parseListGroupsResponse(raw)
-        if (!parsed) throw new Error(panelStatusInvalid(locale))
-        setPage({ coordinator, groups: parsed, ...(isPlainObject(raw) && typeof raw.nextAfterGroupId === 'string' ? { next: raw.nextAfterGroupId } : {}) })
-      })
-      .catch((err: unknown) => { if (active) setError(errText(err)) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [enabled, coordinatorConversationId, ctx, locale, after])
-
-  const match = enabled && page && page.coordinator === coordinatorConversationId ? page : undefined
+  const after = selection.coordinator === coordinator ? selection.after : undefined
+  const input = useMemo(() => options.enabled && coordinator !== undefined
+    ? { coordinatorConversationId: coordinator, ...(after ? { afterGroupId: after } : {}) } : undefined, [options.enabled, coordinator, after])
+  const { data, loading, error } = useBoardQuery('list_groups', input, coordinator, raw => {
+    const groups = parseListGroupsResponse(raw)
+    const next = isPlainObject(raw) && typeof raw.nextAfterGroupId === 'string' ? raw.nextAfterGroupId : undefined
+    return groups && { coordinator, groups, next }
+  })
+  const match = input && data?.coordinator === coordinator ? data : undefined
   return {
     groups: match?.groups ?? [], loading, error,
-    ...(match?.next && !loading ? { loadOlder: () => setSelection({ coordinator: coordinatorConversationId, after: match.next }) } : {}),
-    ...(after ? { showLatest: () => setSelection({ coordinator: coordinatorConversationId }) } : {}),
+    ...(match?.next && !loading ? { loadOlder: () => setSelection({ coordinator, after: match.next }) } : {}),
+    ...(after ? { showLatest: () => setSelection({ coordinator }) } : {}),
   }
 }
 
@@ -183,27 +183,13 @@ export function useSwarmBoardPosts(
 export function useSwarmBoardPeekPost(
   groupId: string | undefined, targetSeq: number | undefined, options: { conversationId?: number; enabled?: boolean } = {},
 ): SwarmBoardPeekState {
-  const ctx = usePluginContext(), locale = usePluginLocale(), enabled = options.enabled === true
-  const [result, setResult] = useState<{ groupId: string; seq: number; posts: BoardPost[] }>()
-  const [loading, setLoading] = useState(false), [error, setError] = useState<string>(), [nonce, setNonce] = useState(0)
-  const retry = useCallback(() => setNonce((n) => n + 1), [])
-
-  useEffect(() => {
-    if (!enabled || !groupId || targetSeq === undefined) { setLoading(false); setError(undefined); return }
-    let active = true
-    setLoading(true); setError(undefined)
-    void ctx.callAction('board_read', { groupId, seqs: [targetSeq] }, { conversationId: options.conversationId })
-      .then((raw) => {
-        if (!active) return
-        const page = parseBoardReadPage(raw)
-        if (!page || page.groupId !== groupId) setError(panelStatusInvalid(locale))
-        else setResult({ groupId, seq: targetSeq, posts: page.posts.filter((p) => p.seq === targetSeq) })
-      })
-      .catch((err: unknown) => { if (active) setError(errText(err)) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [enabled, groupId, targetSeq, options.conversationId, ctx, locale, nonce])
-
-  const posts = result && result.groupId === groupId && result.seq === targetSeq ? result.posts : EMPTY_BOARD_POSTS
+  const input = useMemo(() => options.enabled && groupId && targetSeq !== undefined
+    ? { groupId, seqs: [targetSeq] } : undefined, [options.enabled, groupId, targetSeq])
+  const { data, loading, error, retry } = useBoardQuery('board_read', input, options.conversationId, raw => {
+    const page = parseBoardReadPage(raw)
+    if (!page || page.groupId !== groupId) return undefined
+    return { groupId, targetSeq, posts: page.posts.filter(p => p.seq === targetSeq) }
+  })
+  const posts = data && data.groupId === groupId && data.targetSeq === targetSeq ? data.posts : EMPTY_BOARD_POSTS
   return { posts, loading, error, retry }
 }

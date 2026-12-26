@@ -55,7 +55,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const coord = await env.createCoord('Context Coordinator')
       env.faux.setResponses([fauxAssistantMessage('Architecture context: token format is v3-hmac.')])
       await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
@@ -131,7 +131,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       let groupId = '', coordId = 0
       try {
         ;({ coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Handover Coord', 'Handover Squad'))
@@ -157,7 +157,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('swarm-int16: switch_worker_model effort+prompt one-shot resume, board_status model summary, and 0-token peer hop circuit breaker', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       try {
         await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 2 })
         const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Polish Coord', 'Polish Squad')
@@ -222,7 +222,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('swarm-int18: forkFrom worker persists forked=true & context boundary, non-forked worker follows builtin:workflow.maxSubagentDepth (default 1, opt-in 2)', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       try {
         await kernel.services.profiles.save({ id: 'reviewer', name: 'Reviewer', skills: [] })
         const coord = await env.createCoord('Fork Guard Coord')
@@ -308,7 +308,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('swarm-int23: abort_worker disarms pending wakeup, settles before immediate archive, supports resume sweeping unread posts + silent-exit nudge, preserves idle catch-up, and avoids false stall', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const cleanupGroups: Array<{ groupId: string; coordId: number }> = []
       const newSquad = async (cTitle: string, gTitle: string) => {
         const s = await createSwarmSquad(kernel, env.repoDir, cTitle, gTitle)
@@ -417,7 +417,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     })
 
     test('swarm-int16: builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID', () => {
-      const cap = getEnv().app.kernel.plugins
+      const cap = getEnv().kernel.plugins
         .consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
         .find((entry) => entry.pluginId === SWARM_PLUGIN_ID)
       assert.ok(cap, 'builtin:swarm must provide PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID')
@@ -426,7 +426,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
     test('Swarm member ContextReference: resolves live member/@all/@coordinator directives and enforces group scope & broadcast rules', async () => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Ref Coord', 'Ref Group')
       const outsider = await env.createCoord('Outsider Conv')
       const [coordCaptured, workerCaptured]: [string[], string[]] = [[], []]
@@ -619,7 +619,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
   test('swarm-int11: done non-race catch-up, failed-turn paused wakeup & switch_worker_model resume, active worker delete lock + disabled-period reconcile', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-int7-'), gitTemplate)
     t.onTestFinished(() => env.close())
-    const { kernel } = env.app
+    const { kernel } = env
     const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Catchup Coord', 'Catchup Squad')
 
     // 1) Eliminating 50ms done race deadlock
@@ -704,7 +704,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     const env1 = await openSwarmEnv(root, gitTemplate)
     let groupId = '', coordId = 0, slowId = 0, fastId = 0
     try {
-      const { kernel } = env1.app
+      const { kernel } = env1
       ;({ coordId, groupId } = await createSwarmSquad(kernel, env1.repoDir, 'Tiered Wake Coord', 'Tiered Wake Squad'))
 
       const [slowEntered, slowRelease, revRound2, revRelease] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
@@ -850,7 +850,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
   test('swarm-int17: standby worker (wake=false) stays zero-turn without stall, bundles brief with first peer handoff, shows peer roster, and survives reload', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-standby-it-'), gitTemplate)
     t.onTestFinished(() => env.close())
-    const { kernel } = env.app
+    const { kernel } = env
     const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Standby Loop Coord', 'Author + Standby Verifier', { objective: 'Verify zero-bounce standby handoff loop' })
 
     const [authorPrompts, verifierPrompts, coordReports]: [string[], string[], string[]] = [[], [], []]
@@ -899,7 +899,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
   test('global SSE stays open through wakeup and report from 220 large board posts', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-sse-'), gitTemplate)
     t.onTestFinished(() => env.close())
-    const { kernel } = env.app
+    const { kernel } = env
     const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'SSE coordinator', 'Large board')
     const worker = await env.dispatchWorker({ groupId, name: 'verifier', prompt: 'Preserve this initial brief.', wake: false }, coordId)
     await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })

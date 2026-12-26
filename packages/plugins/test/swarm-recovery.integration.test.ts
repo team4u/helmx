@@ -171,7 +171,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     let coordId = 0, coderId = 0, orphanCoordId = 0, orphanWorkerId = 0, coord10Id = 0, workerAId = 0, workerBId = 0, workerCId = 0
 
     try {
-      const { kernel } = env1.app
+      const { kernel } = env1
       ;({ coordId, groupId } = await createSwarmSquad(kernel, env1.repoDir, 'Clean Coord', 'WAL & Orphan Squad'))
       setSwarmRoleResponses(env1.faux, {
         coder: [fauxBoardPost(['coordinator'], 'done', 'Initial committed work.'), fauxAssistantMessage('Coder finished cleanly.')],
@@ -274,7 +274,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
 
   test('confirms only archived worker failures authorized at settlement and finishes a pending confirmation after restart', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-archive-errors-'), gitTemplate)
-    const { kernel } = env.app
+    const { kernel } = env
     let archived = 0, newerFailure = 0, unrelated = 0, groupId = ''
     const error = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429: {"code":"insufficient_quota"}' })
     try {
@@ -348,15 +348,15 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
           signal?.addEventListener('abort', onAbort, { once: true })
         })
       }] as never)
-      await env1.app.kernel.conversations.submitInput(convId, promptText, { origin: 'agent', requestId })
+      await env1.kernel.conversations.submitInput(convId, promptText, { origin: 'agent', requestId })
       await started.promise
-      await env1.app.kernel.conversations.abortConversation(convId)
+      await env1.kernel.conversations.abortConversation(convId)
       await env1.waitIdle(convId)
-      assert.equal((await env1.app.kernel.conversations.getConversationSubmission(convId, requestId))?.status, 'unanswered')
+      assert.equal((await env1.kernel.conversations.getConversationSubmission(convId, requestId))?.status, 'unanswered')
     }
 
     try {
-      const { kernel } = env1.app
+      const { kernel } = env1
       ;({ coordId, groupId } = await createSwarmSquad(kernel, env1.repoDir, 'Unanswered Coord', 'Unanswered Recovery Squad'))
       ;[workerAId, workerBId] = await Promise.all(['Worker A', 'Worker B'].map((n) => createWorkerConv(kernel, env1.repoDir, n))) as [number, number]
       ;({ coordId: soloRetryCoordId, groupId: soloRetryGroupId } = await createSwarmSquad(kernel, env1.repoDir, 'Solo Retry Coord', 'Solo Report Retry'))
@@ -478,7 +478,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     try {
       const coord = await env1.createCoord('Order Coord')
       const orphanConv = await env1.createCoord('Orphan WT Conv')
-      orphanWtId = (await acquirePluginWorktree(env1.app.kernel, orphanConv.id, coord.id, env1.repoDir, SWARM_PLUGIN_ID, 'grp_rev_order:orphan', 'Orphan hold for registration-order test')).worktreeId
+      orphanWtId = (await acquirePluginWorktree(env1.kernel, orphanConv.id, coord.id, env1.repoDir, SWARM_PLUGIN_ID, 'grp_rev_order:orphan', 'Orphan hold for registration-order test')).worktreeId
     } finally {
       await env1.close()
     }
@@ -518,7 +518,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     let groupAId = '', groupBId = '', workerAId = 0, coordBId = 0, workerErrId = 0, workerAbrtId = 0
 
     try {
-      const { kernel } = env1.app
+      const { kernel } = env1
       // Part A: real abort_worker with paused wakeup before shutdown
       const { coordId: coordAId, groupId } = await createSwarmSquad(kernel, env1.repoDir, 'Restart Abort Coord', 'Restart Abort Squad')
       groupAId = groupId

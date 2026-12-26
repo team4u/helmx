@@ -3,9 +3,10 @@
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  boardProgressOf, isMemberStandby, resolveMemberActivitySummary, resolveMemberWorktree, sortBoardMembersForDisplay,
+  boardProgressOf, isMemberStandby, sortBoardMembersForDisplay,
   type BoardMemberActivitySummary, type BoardMemberView, type BoardPost, type BoardViewDoc, type WorktreeHandoffSnapshot,
 } from './board-model.ts'
+import { indexMemberPosts } from '../contracts-types.js'
 import { extractMemberTimingFields } from './model-timing.ts'
 
 export type SwarmPanelStatus = 'running' | 'attention' | 'completed'
@@ -36,6 +37,7 @@ export function buildSwarmPanelModel(
   view: BoardViewDoc, conversations: ReadonlyArray<ConversationSummary>, options: { recentLimit?: number | null } = {},
 ): SwarmPanelModel {
   const recentLimit = options.recentLimit === undefined ? 6 : options.recentLimit
+  const byMember = indexMemberPosts(view.posts)
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
   const rows: SwarmPanelMemberRow[] = sortBoardMembersForDisplay(view.members).map((member) => {
     const summary = summaryById.get(member.conversationId)
@@ -50,8 +52,8 @@ export function buildSwarmPanelModel(
       standby: isMemberStandby({ ...member, ...(timingFields.turnCount !== undefined ? { turnCount: timingFields.turnCount } : {}) }),
       ...(model !== undefined ? { model } : {}), ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(member.worktreeId !== undefined ? { worktreeId: member.worktreeId } : {}),
-      latestActivity: member.latestActivity ?? resolveMemberActivitySummary(view.posts, member.name),
-      worktree: member.worktree ?? (member.worktreeId !== undefined ? resolveMemberWorktree(view.posts, member) : undefined),
+      latestActivity: member.latestActivity ?? byMember.activity(member.name),
+      worktree: member.worktree ?? (member.worktreeId !== undefined ? byMember.worktree(member.name) : undefined),
       createdAt: member.createdAt,
       ...(member.archivedAt !== undefined ? { archivedAt: member.archivedAt } : {}),
       ...timingFields,

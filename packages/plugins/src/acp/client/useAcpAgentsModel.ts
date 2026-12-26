@@ -15,7 +15,9 @@ import {
   findAcpAgentPreset,
   mergeCandidateModels,
   parseAgentsDoc,
-  parseArgsText,
+  draftLaunchFields,
+  saveFields,
+  selectedDraftModels,
   parseModelOptions,
   parseStatusDoc,
   synthesizeAgentRows,
@@ -118,10 +120,6 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const runProbe = async (): Promise<void> => {
     setFormError(null)
     setProbeResult(null)
-    const env: Record<string, string> = {}
-    for (const row of draft.envRows) if (row.key.trim()) env[row.key.trim()] = row.value
-    const secretEnv: Record<string, string> = {}
-    for (const row of draft.secretWriteRows) if (row.key.trim() && row.value !== '') secretEnv[row.key.trim()] = row.value
     const probeCwd = draft.defaultCwd.trim()
     const res = await actions.run<AcpProbeResultDto>(
       'probe',
@@ -129,10 +127,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
         ...(!creating && editingAgent ? { id: editingAgent.id } : {}),
         nodeId: draft.defaultNodeId || 'local',
         ...(probeCwd ? { cwd: probeCwd } : {}),
-        command: draft.command.trim(),
-        args: parseArgsText(draft.argsText),
-        env,
-        ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
+        ...draftLaunchFields(draft),
       },
       { key: 'probe' },
     )
@@ -140,19 +135,10 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     const probedModels = parseModelOptions(res.availableModels)
     setProbeResult({ ...res, availableModels: probedModels })
     setDraft((prev) => {
-      const nextCandidates = mergeCandidateModels(prev.candidateModels, probedModels)
-      const activeDefault =
-        nextCandidates.find((m) => m.id === prev.defaultModelId && prev.selectedModelIds.includes(m.id)) ??
-        nextCandidates.find((m) => prev.selectedModelIds.includes(m.id))
-      const supported = activeDefault?.supportedThinkingValues ?? []
-      return {
-        ...prev,
-        candidateModels: nextCandidates,
-        defaultThinkingLevel:
-          supported.length > 0 && (prev.defaultThinkingLevel === '' || supported.includes(prev.defaultThinkingLevel))
-            ? prev.defaultThinkingLevel
-            : '',
-      }
+      const candidateModels = mergeCandidateModels(prev.candidateModels, probedModels)
+      const { active } = selectedDraftModels({ ...prev, candidateModels })
+      const supported = active?.supportedThinkingValues ?? []
+      return { ...prev, candidateModels, defaultThinkingLevel: supported.includes(prev.defaultThinkingLevel) ? prev.defaultThinkingLevel : '' }
     })
   }
 
@@ -166,27 +152,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   }
 
   const toggleEnabled = async (row: AcpAgentRow, nextEnabled: boolean): Promise<void> => {
-    const activeDefault = row.selectedModels.find((m) => m.id === row.defaultModelId) ?? row.selectedModels[0]
-    await actions.run(
-      'save',
-      {
-        id: row.id,
-        name: row.name,
-        enabled: nextEnabled,
-        defaultNodeId: row.defaultNodeId,
-        ...(row.defaultCwd ? { defaultCwd: row.defaultCwd } : {}),
-        command: row.command,
-        args: row.args,
-        env: row.env,
-        approvalMode: row.approvalMode,
-        idleTimeoutSec: row.idleTimeoutSec,
-        maxConcurrentSessions: row.maxConcurrentSessions,
-        selectedModels: row.selectedModels,
-        ...(row.defaultModelId ? { defaultModelId: row.defaultModelId } : {}),
-        ...(activeDefault?.supportedThinkingValues?.length && row.defaultThinkingLevel ? { defaultThinkingLevel: row.defaultThinkingLevel } : {}),
-      },
-      { key: `toggle:${row.id}` },
-    )
+    await actions.run('save', saveFields({ ...row, enabled: nextEnabled }), { key: `toggle:${row.id}` })
   }
 
   const confirmDelete = async (): Promise<void> => {

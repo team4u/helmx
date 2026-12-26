@@ -264,32 +264,26 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
 
   test('probe auth flows: _meta.modelState on-demand auth, honest helmx clientInfo, and headless API key priority over chatgpt', async (t) => {
     const { host, tmp } = await setupHost(t)
-    const probeEnv = (name: string, env: Record<string, string>) => {
+    for (const [name, env, expectedAuth] of [
+      ['auth-grok', { FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' }, true],
+      ['noauth', { FAKE_ACP_AUTH: '0' }, false],
+      ['codex-in', { FAKE_ACP_CODEX_AUTH: '1', FAKE_ACP_ALREADY_AUTH: '1' }, false],
+      ['codex-out', { FAKE_ACP_CODEX_AUTH: '1', FAKE_ACP_ALREADY_AUTH: '0' }, true],
+    ] as const) {
       const trace = join(tmp, `${name}.json`)
-      return host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      const result = await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
         nodeId: 'local', command: process.execPath, args: [FAKE_ACP_CLI_PATH], env: { FAKE_ACP_STATE_FILE: trace, ...env },
-      }).then((res) => ({ res: res as Record<string, unknown>, events: readTrace(trace) }))
+      }) as { ok: boolean; agentVersion?: string }
+      const events = readTrace(trace)
+      const auths = events.filter(e => e['event'] === 'authenticate')
+      assert.equal(result.ok, true, name)
+      assert.equal(auths.length, Number(expectedAuth), name)
+      if (name === 'codex-out') assert.equal((auths[0]!['params'] as Record<string, unknown>)['methodId'], 'codex-api-key')
+      if (name === 'auth-grok') {
+        assert.equal(result.agentVersion, '1.2.3')
+        assert.equal((events.find(e => e['event'] === 'initialize')!['clientInfo'] as Record<string, unknown>)['name'], 'helmx')
+      }
     }
-
-    const r1 = await probeEnv('auth-grok', { FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' })
-    assert.equal(r1.res['ok'], true)
-    assert.equal(r1.res['agentVersion'], '1.2.3')
-    assert.ok(r1.events.some((e) => e['event'] === 'authenticate'))
-    assert.equal((r1.events.find((e) => e['event'] === 'initialize')!['clientInfo'] as Record<string, unknown>)['name'], 'helmx')
-
-    const r2 = await probeEnv('noauth', { FAKE_ACP_AUTH: '0' })
-    assert.equal(r2.res['ok'], true)
-    assert.equal(r2.events.some((e) => e['event'] === 'authenticate'), false)
-
-    const r3 = await probeEnv('codex-in', { FAKE_ACP_CODEX_AUTH: '1', FAKE_ACP_ALREADY_AUTH: '1' })
-    assert.equal(r3.res['ok'], true)
-    assert.equal(r3.events.filter((e) => e['event'] === 'authenticate').length, 0)
-
-    const r4 = await probeEnv('codex-out', { FAKE_ACP_CODEX_AUTH: '1', FAKE_ACP_ALREADY_AUTH: '0' })
-    assert.equal(r4.res['ok'], true)
-    const auths = r4.events.filter((e) => e['event'] === 'authenticate')
-    assert.equal(auths.length, 1)
-    assert.equal((auths[0]!['params'] as Record<string, unknown>)['methodId'], 'codex-api-key')
   })
 
   test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, restrictToCwd, probe cwd, and non-dirty update', async (t) => {

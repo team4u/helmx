@@ -26,6 +26,7 @@ import { DirectoryInput, usePluginLocale, usePluginTranslator } from '@helmx/plu
 import {
   ACP_AGENT_PRESETS,
   buildNodeOptions,
+  selectedDraftModels,
   findAcpAgentPreset,
   isLockedInlineModelOption,
   type AcpAgentConfig,
@@ -181,9 +182,8 @@ export function AcpAgentDialog({
   const [manualModelId, setManualModelId] = useState('')
 
   const nodeOptions = buildNodeOptions(nodes, draft.defaultNodeId, locale)
-  const selectedModels = draft.candidateModels.filter((m) => draft.selectedModelIds.includes(m.id))
+  const { models: selectedModels, active: activeDefaultModel } = selectedDraftModels(draft)
   const defaultModelOptions = selectedModels.map((m) => ({ value: m.id, label: formatModelOptionLabel(m) }))
-  const activeDefaultModel = selectedModels.find((m) => m.id === draft.defaultModelId) ?? selectedModels[0]
   const thinkingValues =
     activeDefaultModel && !isLockedInlineModelOption(activeDefaultModel) ? (activeDefaultModel.supportedThinkingValues ?? []) : []
   const thinkingOptions = [

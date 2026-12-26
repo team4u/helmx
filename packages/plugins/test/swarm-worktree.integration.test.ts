@@ -45,7 +45,7 @@ async function spawnSettledWtGroup(env: SwarmTestEnv, coordId: number, title: st
   })
   const dispatched: Array<{ workerConversationId: number; worktreeId: string }> = []
   for (const w of workers) dispatched.push(await dispatchWt(env, coordId, groupId, w.name, w.prompt))
-  await waitSwarmIdle(env.app.kernel, ...dispatched.map((d) => d.workerConversationId), coordId)
+  await waitSwarmIdle(env.kernel, ...dispatched.map((d) => d.workerConversationId), coordId)
   return { groupId, workers: dispatched }
 }
 
@@ -57,7 +57,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
     test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and coordinator-tree deletion purges closed groups', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-int2-repo-'), 'repo'))
       const coord = await env.createCoord('Release Coordinator', { cwd: repoDir })
       const { groupId } = await env.createGroup(coord.id, 'Feature Delivery', { objective: 'Implement and verify feature.txt' })
@@ -213,7 +213,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
     test('swarm-int13: builtin:workflow 停用 + builtin:worktree 启用 —— swarm 隔离派工、交接快照与释放清理完全正常（零静态依赖）', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-no-workflow-repo-'), 'repo'))
       t.onTestFinished(() => kernel.plugins.enable(WORKFLOW_ID).catch(() => {}))
       await kernel.plugins.disable(WORKFLOW_ID)
@@ -281,7 +281,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
     test('swarm-int14: close_group force 出口 —— ignored 产物成员默认即可收尾；真实脏成员默认拒绝、force: true 放弃内容直接收尾', async (t) => {
       const env = getEnv()
-      const { kernel } = env.app
+      const { kernel } = env
       const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-int14-repo-'), 'repo'))
       gitCommitFile(repoDir, '.gitignore', 'dist/\n', 'chore: ignore dist')
       const coord = await env.createCoord('Close Force Coordinator', { cwd: repoDir })

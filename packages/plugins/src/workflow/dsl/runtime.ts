@@ -4,6 +4,7 @@
  * timeline ring, node projection, WAL journaling, action/sleep/node-script execution,
  * worker lifecycle, and cancellation handling.
  */
+import { PendingTasks, wakeAfter } from '../../task-lifetime.js'
 import { RunProgress } from './progress.js'
 import { Worker } from 'node:worker_threads'
 import { errorMessageOf } from '@helmx/protocol'
@@ -72,9 +73,9 @@ export class WorkflowRunState {
   readonly appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']
   readonly agentCap: number
   readonly actionCap: number
-  readonly inflightAgents = new Set<string>()
-  readonly inflightActions = new Set<Promise<void>>()
-  readonly inflightActionWrites = new Set<Promise<void>>()
+  readonly inflightAgents = new Map<string, number>()
+  readonly inflightActions = new PendingTasks()
+  readonly inflightActionWrites = new PendingTasks()
   readonly activeSleepWakeups = new Set<() => void>()
   readonly completedByLabel = new Map<string, CompletedChild>()
   readonly openLaunches = new Map<number, string>()
@@ -386,8 +387,7 @@ export class WorkflowRunState {
 
         const finishedAt = Date.now()
         const writeTerminal = Promise.resolve().then(() => this.appendJournal?.({ type: 'action', ...coordinate, ...terminal, ...idempotentTag }))
-        this.inflightActionWrites.add(writeTerminal)
-        try { await writeTerminal }
+        try { await this.inflightActionWrites.track(writeTerminal) }
         catch (error) {
           const msg = errorMessageOf(error)
           this.respondError(
@@ -398,7 +398,7 @@ export class WorkflowRunState {
             true,
           )
           return
-        } finally { this.inflightActionWrites.delete(writeTerminal) }
+        }
 
         node.settledAt = finishedAt
         node.durationMs = script ? Math.max(0, finishedAt - startedAt) : finishedAt - startedAt
@@ -409,8 +409,7 @@ export class WorkflowRunState {
         success(update?.output)
       })()
 
-      this.inflightActions.add(task)
-      try { await task } finally { this.inflightActions.delete(task) }
+      await this.inflightActions.track(task)
     } finally { this.semaphore.release() }
   }
 
@@ -471,14 +470,7 @@ export class WorkflowRunState {
 
     node.status = 'running'; node.startedAt = startedAt
     this.emitNode(index, node)
-    if (remainingMs > 0) {
-      await new Promise<void>((resolveSleep) => {
-        let done = false
-        const finishWait = (): void => { if (done) return; done = true; clearTimeout(timer); this.activeSleepWakeups.delete(finishWait); resolveSleep() }
-        const timer = setTimeout(finishWait, remainingMs)
-        this.activeSleepWakeups.add(finishWait)
-      })
-    }
+    if (remainingMs > 0) await wakeAfter(this.activeSleepWakeups, remainingMs, { ref: true }).promise
     if (this.settled || this.isSuspended() || this.aborted || this.workerStopped) {
       if (!this.isSuspended() && !this.workerStopped) this.respondAborted(callId)
       return
@@ -591,7 +583,7 @@ export class WorkflowRunState {
     this.executionAbort.abort()
     this.fireReattachHorizon()
     this.options.signal?.removeEventListener('abort', this.boundOnAbort)
-    if (!this.isSuspended()) for (const agentId of this.inflightAgents) this.host.abortAgent(agentId)
+    if (!this.isSuspended()) for (const agentId of this.inflightAgents.keys()) this.host.abortAgent(agentId)
     this.inflightAgents.clear()
     for (const wake of this.activeSleepWakeups) wake()
     this.activeSleepWakeups.clear()
@@ -599,8 +591,8 @@ export class WorkflowRunState {
 
     const finalized = result.error !== undefined ? { ...result, error: this.redactText(result.error.slice(0, 8192)) } : result
     void (async () => {
-      if (this.isSuspended() && this.inflightActions.size > 0) await Promise.allSettled([...this.inflightActions])
-      while (this.inflightActionWrites.size > 0) await Promise.allSettled([...this.inflightActionWrites])
+      if (this.isSuspended() && this.inflightActions.size > 0) await this.inflightActions.drain()
+      while (this.inflightActionWrites.size > 0) await this.inflightActionWrites.drain()
       this.settled = true
       await this.worker?.terminate().catch(() => {})
       if (!this.isSuspended() && finalized.status !== 'completed') {

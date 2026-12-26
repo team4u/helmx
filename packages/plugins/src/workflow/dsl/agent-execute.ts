@@ -4,6 +4,7 @@
  * ready-gate + semaphore admission (native reattaches bypass both), schema + gate
  * enforcement, bounded retry loop, and best-effort terminal journaling.
  */
+import { hold } from '../../task-lifetime.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WORKFLOW_BUDGET_EXCEEDED } from '../budgets.js'
 import { errorMessageOf, type AgentExecutionInfo } from '@helmx/protocol'
 import { extractWorktreeExecutionMeta, type WorkflowNodeState } from '../../contracts.js'
@@ -179,10 +180,12 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
     let pendingStartedWrite: Promise<void> | undefined
     const markNativeReattachResolved = run.beginNativeReattach(journalCoordKey(scope, attempt), isNativeReattach)
 
+    // Retries and concurrent resumes share agentId. A previous attempt must never write the next handle.
+    let accepting = true
     const onResolved = (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string): void => {
+      if (!accepting || run.workerStopped) return
       applyExecutionToNode(node, info, resolvedModel, resolvedThinkingLevel)
       markNativeReattachResolved()
-      if (!run.inflightAgents.has(agentId)) return
       if (currentReattach === undefined && pendingStartedWrite === undefined && spawnRequestId !== undefined) {
         const snap = executionSnapshotOf(node)
         if (snap !== undefined) {
@@ -202,9 +205,10 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
       else delete node.thinkingLevel
     }
     const onGateResult = (gateResult: WorkflowGateResult): void => {
+      if (!accepting || run.workerStopped) return
       preserveLiveModel()
       node.gate = gateResult
-      if (run.inflightAgents.has(agentId)) emit()
+      emit()
     }
 
     const sharedHostOpts: Omit<ResumeAgentOptions, 'resumeRef'> = omitUndefined({
@@ -214,7 +218,7 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
       onResolved, onGateResult: opts.gate !== undefined ? onGateResult : undefined,
     })
 
-    run.inflightAgents.add(agentId)
+    const release = hold(run.inflightAgents, agentId)
     try {
       let result: WorkflowSpawnResult
       if (resumeTarget !== undefined && run.host.resumeAgent !== undefined && currentReattach === undefined) {
@@ -260,8 +264,9 @@ export async function handleAgentCall(run: WorkflowRunState, callId: number, pay
     } catch (error) {
       return { result: { ok: false, error: run.redactText(errorMessageOf(error)) }, pendingStartedWrite }
     } finally {
+      accepting = false
       markNativeReattachResolved()
-      run.inflightAgents.delete(agentId)
+      release()
       if (acquiredPermit) run.semaphore.release()
     }
   }

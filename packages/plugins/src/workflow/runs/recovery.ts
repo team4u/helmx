@@ -617,7 +617,7 @@ export class StartupRecoveryCoordinator {
         return !(err instanceof HelmxError && (err.status === 404 || err.code === 'not_found'))
       }
     }
-    const excludeIds = new Set<string>([...this.core.active.keys(), ...this.core.settling.keys()])
+    const excludeIds = new Set(this.core.live.keys())
     await repo.purgeOrphanedTerminalRuns(isConversationAlive, excludeIds)
   }
 

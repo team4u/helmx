@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import type { ToolViewProps } from '@helmx/protocol'
 import { buildToolViewProps, type ToolTrace } from '../src/conversation/timeline-model.js'
@@ -13,13 +13,13 @@ import { actClick, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
-  makeReceiptEntry, toolViewProps, workerConv, type SwarmDomHarness, type SwarmMountHandle, type SwarmMountOptions,
+  makeReceiptEntry, toolViewProps, workerConv, type SwarmMountHandle, type SwarmMountOptions,
 } from './helpers/swarm-client-harness.js'
 
 ensureHappyDom()
 
 const e = React.createElement
-let h: SwarmDomHarness
+const h = await createSwarmDomHarness()
 const lightOf = (host: HTMLElement) => host.querySelector('.helmx-status-light')
 const expectLight = (host: HTMLElement, tone: string, label: string, msg?: string) => {
   assert.equal(lightOf(host)?.getAttribute('data-tone'), tone, msg)
@@ -52,10 +52,6 @@ const mountReport = (
 ) => h.withMount(e(h.components.SwarmBoardReportCard, { conversationId: 50, entry, ...(opts?.entries ? { entries: opts.entries } : {}) }), fn, opts)
 
 describe('swarm-client-interactions', () => {
-  beforeAll(async () => { h = await createSwarmDomHarness() })
-  afterEach(() => { h?.resetDefaultStubs() })
-  afterAll(() => { h?.dispose() })
-
   test('client 入口模块导出契约：除 __helmxClientCss 外全部为 PascalCase 组件函数', () => {
     for (const [name, value] of Object.entries(h.rawModule)) {
       if (name === '__helmxClientCss') continue

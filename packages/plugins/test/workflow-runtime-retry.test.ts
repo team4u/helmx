@@ -66,9 +66,19 @@ describe('workflow runtime failure handle registration & attempt replay', () => 
   it('journals each retry attempt and replays without re-spawning', async () => {
     const calls: string[] = []
     const script = `${META('attempt-journal')}return await agent.withMeta("job", { label: "worker", maxAttempts: 2 })`
+    let lateResolution: () => void
     const first = await recordWorkflow(script, baseHost({
-      async spawnAgent(req) { calls.push(`spawn:${req.index}`); req.onResolved?.({ conversationId: 77 }); return { ok: false, error: 'gate failed' } },
-      async resumeAgent(id, prompt, opts) { calls.push(`resume:${id}:${opts?.resumeRef ?? 'mapped'}:${prompt.includes('[attempt 1 failed]')}`); return { ok: true, text: 'fixed' } },
+      async spawnAgent(req) {
+        calls.push(`spawn:${req.index}`)
+        req.onResolved?.({ conversationId: 77 })
+        lateResolution = () => req.onResolved?.({ conversationId: 88 })
+        return { ok: false, error: 'gate failed' }
+      },
+      async resumeAgent(id, prompt, opts) {
+        calls.push(`resume:${id}:${opts?.resumeRef ?? 'mapped'}:${prompt.includes('[attempt 1 failed]')}`)
+        lateResolution()
+        return { ok: true, text: 'fixed' }
+      },
     }))
     assert.equal(first.status, 'completed', first.error)
     assert.deepEqual(first.value, { ok: true, output: 'fixed', attempts: 2, execution: { conversationId: 77 } })

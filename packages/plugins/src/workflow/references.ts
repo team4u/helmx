@@ -1,3 +1,4 @@
+import { deferredTask, watchTask } from '../task-lifetime.js'
 import { randomUUID } from 'node:crypto'
 import {
   COMPOSER_COMPLETION_ITEM_SCHEMA,
@@ -129,12 +130,11 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
     throw new HelmxError('workflow_approval_target_redacted', '执行环境含有登记的机密，无法在审批卡中完整展示', 400)
   }
   let published = false
-  let rejectCancellation!: (error: unknown) => void
-  const cancellationFailed = new Promise<never>((_resolve, reject) => { rejectCancellation = reject })
+  const cancellationFailed = deferredTask<never>()
   const cancelPublishedAsk = () => {
     if (!published || !askSignal.aborted) return
     published = false
-    void Promise.resolve().then(() => ctx.host.cancelAsk(id)).catch(rejectCancellation)
+    void Promise.resolve().then(() => ctx.host.cancelAsk(id)).catch(cancellationFailed.reject)
   }
   // createAsk returns on settlement. The publication event closes the race with an abort during creation.
   const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
@@ -142,31 +142,27 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
     published = true
     cancelPublishedAsk()
   })
-  askSignal.addEventListener('abort', cancelPublishedAsk, { once: true })
-  try {
-    askSignal.throwIfAborted()
-    const result = await Promise.race([ctx.host.createAsk({
-      id,
-      ownerPluginId: ctx.pluginId,
-      conversationId,
-      expectedStateSeq: target.stateChangeSeq,
-      kind: 'approval',
-      cancelOnRestart: true,
-      title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
-      description: { en: `Target ${location}`, 'zh-CN': `目标 ${location}` },
-      hint: { en: 'This approval expires in 10 minutes.', 'zh-CN': '此审批 10 分钟后过期。' },
-      inputSchema: inputSchema ?? workflowArgsInputSchema,
-      initialValues,
-      decisions: [
-        { value: 'run', label: { en: 'Confirm and run', 'zh-CN': '确认并运行' }, validateAnswers: true },
-        { value: 'reject', label: { en: 'Do not run', 'zh-CN': '不运行' }, validateAnswers: false },
-      ],
-    }), cancellationFailed])
-    signal?.throwIfAborted()
-    if (timeout.aborted || Date.now() >= deadline || result.status !== 'answered' || result.decision !== 'run') throw stale()
-    return inputSchema === undefined ? result.answers['args'] : result.answers
-  } finally {
-    askSignal.removeEventListener('abort', cancelPublishedAsk)
-    unsubscribe()
-  }
+  using watch = watchTask({ signal: askSignal, onAbort: cancelPublishedAsk })
+  watch.defer(unsubscribe)
+  askSignal.throwIfAborted()
+  const result = await Promise.race([ctx.host.createAsk({
+    id,
+    ownerPluginId: ctx.pluginId,
+    conversationId,
+    expectedStateSeq: target.stateChangeSeq,
+    kind: 'approval',
+    cancelOnRestart: true,
+    title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
+    description: { en: `Target ${location}`, 'zh-CN': `目标 ${location}` },
+    hint: { en: 'This approval expires in 10 minutes.', 'zh-CN': '此审批 10 分钟后过期。' },
+    inputSchema: inputSchema ?? workflowArgsInputSchema,
+    initialValues,
+    decisions: [
+      { value: 'run', label: { en: 'Confirm and run', 'zh-CN': '确认并运行' }, validateAnswers: true },
+      { value: 'reject', label: { en: 'Do not run', 'zh-CN': '不运行' }, validateAnswers: false },
+    ],
+  }), cancellationFailed.promise])
+  signal?.throwIfAborted()
+  if (timeout.aborted || Date.now() >= deadline || result.status !== 'answered' || result.decision !== 'run') throw stale()
+  return inputSchema === undefined ? result.answers['args'] : result.answers
 }

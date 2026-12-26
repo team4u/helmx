@@ -2,6 +2,7 @@
  * runs/dsl-driver.ts — Unified DSL workflow & target-native Node.js script driver:
  * live throttled event dispatch, progress/journal bridge, in-place reattach, and settlement.
  */
+import { deferredTask } from '../../task-lifetime.js'
 import { HelmxError, errorMessageOf, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
 import {
@@ -14,7 +15,7 @@ import { runWorkflowWithProgress } from '../dsl/runtime.js'
 import { MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { classifyRunFailureCode, type RecoveryJournal } from './recovery.js'
-import { createRunSignal, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
+import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj } from './run-repository.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
@@ -48,7 +49,7 @@ export class DslRunDriver {
     } else if (run.pendingEventTimer === undefined) {
       run.pendingEventTimer = setTimeout(() => {
         run.pendingEventTimer = undefined
-        if (!this.core.closed && this.core.active.has(run.runId)) publish()
+        if (!this.core.closed && this.core.activeRun(run.runId) === run) publish()
       }, NODE_EVENT_INTERVAL_MS - elapsed)
       run.pendingEventTimer.unref?.()
     }
@@ -68,10 +69,10 @@ export class DslRunDriver {
       maxBytes: MAX_JOURNAL_BYTES - (journal.historyBytes - journal.bytes),
       maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
-    const run = this.core.createActiveRun(header, detail, releaseAdmission, writer)
-    this.core.active.set(header.id, run)
+    const run = this.core.createActiveRun(header, detail, releaseAdmission)
+    this.core.live.set(header.id, run)
 
-    const horizon = createRunSignal()
+    const horizon = deferredTask()
     this.driveWorkflowRun(run, parent, writer, {
       script,
       args: detail.args,
@@ -142,7 +143,7 @@ export class DslRunDriver {
 
     let lastPersistAt = Date.now()
     const onEvent = (event: WorkflowRuntimeEvent): void => {
-      if (this.core.closed) return
+      if (this.core.closed || this.core.activeRun(run.runId) !== run) return
       const immediate = event.type === 'phase' || (event.type === 'node' && event.node.status !== 'running' && event.node.status !== 'pending')
       const now = Date.now()
       if (now - lastPersistAt >= PROGRESS_PERSIST_INTERVAL_MS || immediate) {

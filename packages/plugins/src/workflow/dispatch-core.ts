@@ -1,6 +1,7 @@
 /**
  * Shared execution core for `builtin:workflow` single-subagent and deterministic DSL graph dispatch.
  */
+import { watchTask } from '../task-lifetime.js'
 import {
   HelmxError,
   NODE_ID_PATTERN,
@@ -531,21 +532,14 @@ export async function executeWorkflowGraphDispatch(
     if (workflows.isAutoRecoverOnRestart() && workflows.isHostClosing()) return
     void workflows.abort(runId).catch(() => {})
   }
-  const running = summary.status === 'running'
-  if (running) {
-    signal?.addEventListener('abort', onAbort, { once: true })
+  if (summary.status === 'running') {
+    using _wait = watchTask({ signal, onAbort })
     if (signal?.aborted) onAbort()
-  }
-  try {
-    if (running) {
-      await workflows.wait(runId)
-      if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && signal?.aborted) {
-        throw new HelmxError('aborted', '宿主优雅关停挂起，等待重启后重放', 409)
-      }
-      summary = workflows.getRun(runId)
+    await workflows.wait(runId)
+    if (workflows.isHostClosing() && workflows.isAutoRecoverOnRestart() && signal?.aborted) {
+      throw new HelmxError('aborted', '宿主优雅关停挂起，等待重启后重放', 409)
     }
-    return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
-  } finally {
-    if (running) signal?.removeEventListener('abort', onAbort)
+    summary = workflows.getRun(runId)
   }
+  return { ok: summary.status !== 'failed' && summary.status !== 'aborted', summary }
 }

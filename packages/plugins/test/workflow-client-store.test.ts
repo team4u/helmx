@@ -3,13 +3,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { TimelineToolCallSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { React, act, createWorkflowHostHarness, importWorkflowClientModule, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
+import { React, act, createWorkflowHostHarness, loadWorkflowComponents, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
-const mod = await importWorkflowClientModule('index.tsx', undefined, { realHooks: true })
-const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
-const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
+const { SubagentToolView, WorkflowToolView } = await loadWorkflowComponents('index.tsx')
 const makeRun = (p: Partial<WorkflowRunSummary>): WorkflowRunSummary => makeWorkflowRunSummary({ createdAt: 1, updatedAt: 2, ...p })
 const parent = makeConvSummary(1)
 

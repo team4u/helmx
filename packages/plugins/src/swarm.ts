@@ -1,3 +1,4 @@
+import { hold, wakeAfter } from './task-lifetime.js'
 import { createSwarmAdmission } from './swarm/admission.js'
 /**
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
@@ -73,12 +74,8 @@ export function createSwarmPlugin(): PluginDefinition {
 
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
         if (isShutdown()) throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
-        liveTasks.set(label, (liveTasks.get(label) ?? 0) + 1)
-        try { return await task() } finally {
-          const next = (liveTasks.get(label) ?? 1) - 1
-          if (next > 0) liveTasks.set(label, next)
-          else liveTasks.delete(label)
-        }
+        const release = hold(liveTasks, label)
+        try { return await task() } finally { release() }
       }
 
       const reportError = (title: string, detail: unknown): void => { reportPluginError(ctx.host, { logTag: 'swarm', title, detail, log: false }) }
@@ -112,22 +109,13 @@ export function createSwarmPlugin(): PluginDefinition {
           if (input.signal?.aborted || remaining <= 0) break
           const inflightPromise = groupsRuntime.hasInflightWakeup(input.groupId, input.memberName)
             ? groupsRuntime.awaitInflightWakeup(input.groupId, input.memberName) : undefined
-          await new Promise<void>((resolve) => {
-            let done = false
-            const finish = (): void => {
-              if (done) return
-              done = true; clearTimeout(timer); input.signal?.removeEventListener('abort', finish)
-              const set = settleWaiters.get(input.memberKey)
-              if (set !== undefined) { set.delete(finish); if (set.size === 0) settleWaiters.delete(input.memberKey) }
-              resolve()
-            }
-            const timer = setTimeout(finish, remaining); timer.unref?.()
-            input.signal?.addEventListener('abort', finish, { once: true })
-            let set = settleWaiters.get(input.memberKey)
-            if (!set) settleWaiters.set(input.memberKey, (set = new Set()))
-            set.add(finish)
-            if (inflightPromise) void inflightPromise.then(finish, finish)
-          })
+          const { memberKey, signal } = input
+          const queue = settleWaiters.get(memberKey) ?? new Set<() => void>()
+          const wait = wakeAfter(queue, remaining, { signal })
+          settleWaiters.set(memberKey, queue)
+          if (inflightPromise) void inflightPromise.then(wait.resolve, wait.resolve)
+          await wait.promise
+          if (!queue.size && settleWaiters.get(memberKey) === queue) settleWaiters.delete(memberKey)
         }
         return isWorkerSettledFor(input, false)
       }

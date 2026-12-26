@@ -3,6 +3,7 @@
  * `CancellationTracker` (64-round subtree convergence), `RunCoordinatorCore` (ActiveRun registry,
  * settlement pipeline, shutdown drain), and `WorkflowService`.
  */
+import { deferredTask, hold, PendingTasks, trackLatest } from '../../task-lifetime.js'
 import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import {
   HelmxError,
@@ -173,21 +174,16 @@ export class CancellationTracker {
   async cancelBoundary(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
     const inflight = this.boundaryCancels.get(key)
     if (inflight !== undefined) return inflight
-    const task = this.runBoundaryCancel(key, initialBoundarySeeds, match)
-    this.boundaryCancels.set(key, task)
-    try {
-      await task
-    } finally {
-      if (this.boundaryCancels.get(key) === task) this.boundaryCancels.delete(key)
-    }
+    return trackLatest(this.boundaryCancels, key, this.runBoundaryCancel(key, initialBoundarySeeds, match))
   }
 
   private async runBoundaryCancel(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
     const seeds = new Set<number>()
+    using releases = new DisposableStack()
     const markSeed = (id: number): void => {
       if (seeds.has(id)) return
       seeds.add(id)
-      this.cancellingCounts.set(id, (this.cancellingCounts.get(id) ?? 0) + 1)
+      releases.defer(hold(this.cancellingCounts, id))
     }
     for (const seed of initialBoundarySeeds) markSeed(seed)
 
@@ -202,67 +198,52 @@ export class CancellationTracker {
     const isWithin = (candidate: number, seed: number): boolean => isAncestorOrSelf(candidate, seed, parentOf)
 
     const aborted = new Set<ActiveRun>()
-    const pending = (run: ActiveRun) => !aborted.has(run) && match(run, isWithin, seeds)
+    const pending = (run: ActiveRun) => run.phase === 'active' && !aborted.has(run) && match(run, isWithin, seeds)
     const markChildren = (run: ActiveRun) => {
       for (const childId of run.childConversations) markSeed(childId)
     }
-    try {
-      for (let round = 0; round < 64; round++) {
-        // Abort callbacks can publish previously unknown children synchronously.
-        const previousSize = seeds.size
-        aborted.forEach(markChildren)
-        const next = [...this.options.active.values()].filter(pending)
-        if (next.length === 0 && seeds.size === previousSize) break
-        for (const run of next) {
-          markChildren(run)
-          for (const convId of [run.conversationId, run.carrierConversationId]) {
-            if (convId === undefined) continue
-            for (const seed of seeds) {
-              if (isWithin(convId, seed)) {
-                markSeed(convId)
-                break
-              }
+    for (let round = 0; round < 64; round++) {
+      // Abort callbacks can publish previously unknown children synchronously.
+      const previousSize = seeds.size
+      aborted.forEach(markChildren)
+      const next = [...this.options.active.values()].filter(pending)
+      if (next.length === 0 && seeds.size === previousSize) break
+      for (const run of next) {
+        markChildren(run)
+        for (const convId of [run.conversationId, run.carrierConversationId]) {
+          if (convId === undefined) continue
+          for (const seed of seeds) {
+            if (isWithin(convId, seed)) {
+              markSeed(convId)
+              break
             }
           }
-          aborted.add(run)
-          run.userAborted = true
-          run.abort.abort()
         }
-      }
-
-      if (aborted.size > 0 && [...this.options.active.values()].some(pending)) {
-        process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
-      }
-
-      await Promise.all([...aborted].map((r) => r.done))
-
-      aborted.forEach(markChildren)
-      for (const run of [...this.options.active.values()].filter(pending)) {
-        markChildren(run)
+        aborted.add(run)
         run.userAborted = true
         run.abort.abort()
-        await run.done
       }
-    } finally {
-      for (const id of seeds) {
-        const count = this.cancellingCounts.get(id) ?? 1
-        if (count <= 1) this.cancellingCounts.delete(id)
-        else this.cancellingCounts.set(id, count - 1)
-      }
+    }
+
+    if (aborted.size > 0 && [...this.options.active.values()].some(pending)) {
+      process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
+    }
+
+    await Promise.all([...aborted].map((r) => r.done))
+
+    aborted.forEach(markChildren)
+    for (const run of [...this.options.active.values()].filter(pending)) {
+      markChildren(run)
+      run.userAborted = true
+      run.abort.abort()
+      await run.done
     }
   }
 }
 
-export function createRunSignal() {
-  let resolve!: () => void
-  const promise = new Promise<void>((release) => { resolve = release })
-  return { promise, resolve }
-}
-
 export class RunCoordinatorCore {
-  readonly active = new Map<string, ActiveRun>()
-  readonly settling = new Map<string, ActiveRun>()
-  readonly pendingPurges = new Set<Promise<void>>()
+  readonly live = new Map<string, ActiveRun>()
+  readonly pendingPurges = new PendingTasks()
   readonly resumingLocks = new Set<string>()
   readonly host: WorkflowServiceHost
   readonly repo: RunRepository
@@ -271,7 +252,7 @@ export class RunCoordinatorCore {
   readonly redact: (text: string) => string
   readonly caps: RunRuntimeCaps
   readonly deferReconcile: boolean
-  readonly runtimeReady = createRunSignal()
+  readonly runtimeReady = deferredTask()
   private readonly autoRecoverOption: WorkflowServiceOptions['autoRecoverOnRestart']
   private readonly writeStderr: WorkflowServiceOptions['writeStderr']
   closed = false
@@ -300,7 +281,7 @@ export class RunCoordinatorCore {
     })
     this.library = new WorkflowLibrary(options.dataDir)
     this.cancellation = new CancellationTracker({
-      active: this.active,
+      active: this.live,
       parentConversationOf: (id) => this.host.getConversation(id).parentConversationId,
     })
   }
@@ -354,13 +335,13 @@ export class RunCoordinatorCore {
     }
   }
 
-  createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void, writer?: JournalWriter): ActiveRun {
+  createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void): ActiveRun {
     const progress = progressOf(header, detail)
     const { nodes: _headerNodes, progress: _recentProgress, childConversationIds: _childIds, ...liveHeader } = header
     const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, snapshotSeq, subagentMeta: _execution, ...liveDetail } = detail
     if (snapshotSeq !== undefined && snapshotSeq > (liveHeader.snapshotSeq ?? 0)) liveHeader.snapshotSeq = snapshotSeq
     if (liveHeader.kind === 'subagent' && header.kind === 'subagent') liveHeader.execution = subagentExecutionOf(header, detail)
-    const { promise: done, resolve: resolveDone } = createRunSignal()
+    const { promise: done, resolve: resolveDone } = deferredTask()
     const now = Date.now()
     return {
       runId: header.id,
@@ -372,20 +353,20 @@ export class RunCoordinatorCore {
       releaseAdmission,
       done,
       resolveDone,
-      writer,
+      phase: 'active',
       progress: new RunProgress(this.caps.timelineCap, { ...progress, nodes: progress.nodes?.map((node) => ({ ...node })) }),
-      pendingAborts: new Set(),
-      pendingExecs: new Set(),
-      pendingWork: new Set(),
+      pendingAborts: new PendingTasks(),
+      pendingExecs: new PendingTasks(),
+      pendingWork: new PendingTasks(),
       childConversations: new Set(childIdsOfHeader(header)),
       lastEventAt: now,
     }
   }
 
   private resolveActiveDone(run: ActiveRun): void {
-    this.settling.delete(run.runId)
+    if (this.live.get(run.runId) === run) this.live.delete(run.runId)
     if (run.pendingWork.size === 0) run.releaseAdmission()
-    else void Promise.allSettled([...run.pendingWork]).then(run.releaseAdmission)
+    else void run.pendingWork.drain().then(run.releaseAdmission)
     run.resolveDone()
   }
 
@@ -393,17 +374,16 @@ export class RunCoordinatorCore {
     header: RunHeader,
     detail: RunDetail,
     releaseAdmission: () => void,
-    options?: { writer?: JournalWriter; initialNode?: WorkflowNodeState; onRollback?: (headerSaved: boolean) => Promise<void> | void },
+    options?: { initialNode?: WorkflowNodeState; onRollback?: (headerSaved: boolean) => Promise<void> | void },
   ): Promise<ActiveRun> {
-    const run = this.createActiveRun(header, detail, releaseAdmission, options?.writer)
+    const run = this.createActiveRun(header, detail, releaseAdmission)
     if (options?.initialNode !== undefined) run.progress.setNode(0, options.initialNode)
-    this.active.set(run.runId, run)
+    this.live.set(run.runId, run)
     try {
       await this.persistRun(run)
       return run
     } catch (error) {
       try { await options?.onRollback?.(this.repo.tryGetHeader(run.runId) !== undefined) } finally {
-        this.active.delete(run.runId)
         this.resolveActiveDone(run)
       }
       throw error
@@ -463,8 +443,14 @@ export class RunCoordinatorCore {
     return repo.checkpointRun(header, detail, headerFirst).then(() => repo.flush())
   }
 
-  liveRun(runId: string): ActiveRun | undefined {
-    return this.active.get(runId) ?? this.settling.get(runId)
+  // Notifying runs are still readable and waitable, but no longer accept cancellation or launch changes.
+  activeRun(runId: string): ActiveRun | undefined {
+    const run = this.live.get(runId)
+    return run?.phase === 'active' ? run : undefined
+  }
+
+  *activeRuns() {
+    for (const run of this.live.values()) if (run.phase === 'active') yield run
   }
 
   liveSummaryOf(run: ActiveRun, includeArgs = false): WorkflowRunSummary {
@@ -508,18 +494,15 @@ export class RunCoordinatorCore {
   async drainActiveRuns(mode: 'suspend' | 'close'): Promise<void> {
     this.closed = true
     this.runtimeReady.resolve()
-    while (this.active.size > 0 || this.settling.size > 0) {
-      const inFlight = [...this.active.values()]
-      for (const run of inFlight) {
+    while (this.live.size > 0) {
+      for (const run of [...this.activeRuns()]) {
         if (mode === 'suspend') run.suspended = true
         else run.userAborted = true
         run.abort.abort()
       }
-      const pending = [...inFlight, ...this.settling.values()].map((r) => r.done)
-      if (pending.length === 0) break
-      await Promise.all(pending)
+      await Promise.all(Array.from(this.live.values(), run => run.done))
     }
-    if (this.pendingPurges.size > 0) await Promise.allSettled([...this.pendingPurges])
+    if (this.pendingPurges.size > 0) await this.pendingPurges.drain()
     await this.repo.flush()
   }
 
@@ -562,13 +545,11 @@ export class RunCoordinatorCore {
         run.settleError ??= error
       }
     } finally {
-      if (run.writer !== undefined) await run.writer.close().catch(() => {})
       run.abort.abort()
-      if (run.pendingExecs.size > 0) await Promise.allSettled([...run.pendingExecs])
-      this.settling.set(run.runId, run)
-      this.active.delete(run.runId)
+      if (run.pendingExecs.size > 0) await run.pendingExecs.drain()
+      run.phase = 'notifying'
       try {
-        if (run.pendingAborts.size > 0) await Promise.allSettled([...run.pendingAborts])
+        if (run.pendingAborts.size > 0) await run.pendingAborts.drain()
         const getSummary = () => this.settledSummaryOf(run, compactOnly)
         if (!suspending) await this.notifyRunSettled(run, getSummary)
         this.emitEventSafe('workflow.updated', { run: getSummary() })
@@ -798,7 +779,7 @@ export class WorkflowService {
 
   private latestRunMapByPresetId(): Map<string, WorkflowPresetLastRun> {
     const latest = this.core.repo.latestRunByPresetId()
-    for (const active of this.core.active.values()) {
+    for (const active of this.core.activeRuns()) {
       const header = active.header
       if (header.kind !== 'workflow' || header.presetId === undefined) continue
       const existing = latest.get(header.presetId)
@@ -872,7 +853,7 @@ export class WorkflowService {
   // ---- Queries ----
 
   listActiveRuns(): WorkflowRunSummary[] {
-    return [...this.core.active.values()].map((r) => this.core.liveSummaryOf(r)).sort((a, b) => b.createdAt - a.createdAt)
+    return [...this.core.activeRuns()].map((r) => this.core.liveSummaryOf(r)).sort((a, b) => b.createdAt - a.createdAt)
   }
 
   listActiveSubagentRuns(parentConversationId: number): Array<{
@@ -884,7 +865,7 @@ export class WorkflowService {
     notifyParentOnSettle?: boolean
   }> {
     const out: ReturnType<WorkflowService['listActiveSubagentRuns']> = []
-    for (const active of this.core.active.values()) {
+    for (const active of this.core.activeRuns()) {
       if (active.conversationId !== parentConversationId || active.header.kind !== 'subagent' || active.header.status !== 'running') continue
       if (active.detail.subagentSpec === undefined) continue
       out.push(
@@ -902,34 +883,34 @@ export class WorkflowService {
   }
 
   findRunHeader(runId: string): RunHeader | undefined {
-    const run = this.core.liveRun(runId)
+    const run = this.core.live.get(runId)
     return run !== undefined ? this.core.headerWithProgress(run) : this.core.repo.tryGetHeader(runId)
   }
 
   listRuns(): WorkflowRunSummary[] {
-    const out = Array.from(this.core.active.values(), (run) => this.core.liveSummaryOf(run))
+    const out = Array.from(this.core.activeRuns(), (run) => this.core.liveSummaryOf(run))
     for (const header of this.core.repo.listHeaders()) {
-      if (!this.core.active.has(header.id)) out.push(this.core.repo.summaryOfHeader(header))
+      if (!this.core.activeRun(header.id)) out.push(this.core.repo.summaryOfHeader(header))
     }
     return out.sort((a, b) => b.createdAt - a.createdAt)
   }
 
   getRun(runId: string): WorkflowRunSummary {
-    const active = this.core.liveRun(runId)
+    const active = this.core.live.get(runId)
     if (active !== undefined) return this.core.liveSummaryOf(active, true)
     return this.core.repo.fullSummaryOf(this.core.repo.getHeader(runId))
   }
 
   findRunByParentToolCall(conversationId: number, parentToolCallId: string): RunHeader | undefined {
     if (parentToolCallId === '') return undefined
-    for (const active of this.core.active.values()) {
+    for (const active of this.core.activeRuns()) {
       if (active.conversationId === conversationId && active.header.parentToolCallId === parentToolCallId) return this.core.headerWithProgress(active)
     }
     return this.core.repo.findByParentToolCall(conversationId, parentToolCallId)
   }
 
   loadRunHeaderAndDetail(runId: string): { header: RunHeader; detail: RunDetail } {
-    const active = this.core.active.get(runId)
+    const active = this.core.activeRun(runId)
     if (active !== undefined) return this.core.runRecords(active)
     const header = this.core.repo.getHeader(runId)
     return { header, detail: this.core.repo.loadDetail(header) }
@@ -942,7 +923,7 @@ export class WorkflowService {
   }
 
   async wait(runId: string): Promise<unknown> {
-    const run = this.core.liveRun(runId)
+    const run = this.core.live.get(runId)
     if (run !== undefined) {
       await run.done
       if (run.settleError !== undefined) throw run.settleError
@@ -953,7 +934,7 @@ export class WorkflowService {
   // ---- Cancellation & runtime mutations ----
 
   async abort(runId: string): Promise<void> {
-    const activeRun = this.core.active.get(runId)
+    const activeRun = this.core.activeRun(runId)
     if (activeRun === undefined) {
       this.core.repo.getHeader(runId)
       return
@@ -981,9 +962,9 @@ export class WorkflowService {
   async abortSubagentRunByChildConversation(childConversationId: number): Promise<void> {
     if (this.core.closed || (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart())) return
     const matching: string[] = []
-    for (const [runId, activeRun] of this.core.active) {
-      if (activeRun.header.kind === 'subagent' && activeRun.restartingInPlace !== true && activeRun.childConversations.has(childConversationId)) {
-        matching.push(runId)
+    for (const activeRun of this.core.activeRuns()) {
+      if (activeRun.header.kind === 'subagent' && !activeRun.pendingRestart && activeRun.childConversations.has(childConversationId)) {
+        matching.push(activeRun.runId)
       }
     }
     for (const runId of matching) await this.abort(runId).catch(() => {})
@@ -992,7 +973,7 @@ export class WorkflowService {
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
     const model = this.core.redact(spec.model.trim()) || undefined
     const thinking = normalizeWorkflowThinkingLevel(spec.thinkingLevel)
-    const active = this.core.liveRun(runId)
+    const active = this.core.live.get(runId)
     if (active !== undefined) {
       const node = active.progress.orderedNodes().find((candidate) => candidate.id === nodeId)
       if (node === undefined) return
@@ -1020,7 +1001,7 @@ export class WorkflowService {
   }
 
   async restartActiveSubagent(runId: string, options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult> {
-    const active = this.core.active.get(runId)
+    const active = this.core.activeRun(runId)
     if (active === undefined || active.header.kind !== 'subagent' || active.restartSubagent === undefined) {
       throw new HelmxError('switch_model_run_not_running', `运行 ${runId} 当前不是可原地重启的运行中单子代理`, 409, { runId })
     }
@@ -1029,26 +1010,18 @@ export class WorkflowService {
 
   async purgeDeletedConversation(conversationId: number): Promise<string[]> {
     if (this.core.closed) return []
-    let purgedIds: string[] = []
-    const task = (async () => {
+    return this.core.pendingPurges.track((async () => {
       await this.cancelRunsUnderConversation(conversationId)
-      const directSettling = [...this.core.settling.values()]
-        .filter((r) => r.conversationId === conversationId || r.carrierConversationId === conversationId)
+      const directSettling = [...this.core.live.values()]
+        .filter((r) => r.phase === 'notifying' && (r.conversationId === conversationId || r.carrierConversationId === conversationId))
         .map((r) => r.done)
       if (directSettling.length > 0) await Promise.allSettled(directSettling)
-      if (this.core.closed) return
-      purgedIds = await this.core.repo.purgeConversationTerminalRuns(
+      if (this.core.closed) return []
+      return this.core.repo.purgeConversationTerminalRuns(
         conversationId,
-        new Set<string>([...this.core.active.keys(), ...this.core.settling.keys()]),
+        new Set(this.core.live.keys()),
       )
-    })()
-    this.core.pendingPurges.add(task)
-    try {
-      await task
-      return purgedIds
-    } finally {
-      this.core.pendingPurges.delete(task)
-    }
+    })())
   }
 
   // ---- Launching DSL workflows & background subagents ----
@@ -1068,7 +1041,7 @@ export class WorkflowService {
   }
 
   private assertResumeAvailable(runId: string): void {
-    if (this.core.liveRun(runId)) {
+    if (this.core.live.get(runId)) {
       throw new HelmxError('conflict', `工作流 ${runId} 仍在运行中`, 409, { runId })
     }
     const existingTakeover = this.core.repo.getTakenOverBy(runId)

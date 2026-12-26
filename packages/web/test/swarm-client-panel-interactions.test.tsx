@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { actClick, buttonByText, ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
@@ -13,13 +13,13 @@ import {
   DEFAULT_SWARM_CONVERSATIONS, T0, actionPairs, boardViewFixture, clickSel, convSummary, coordConv,
   coordinatorIndexFixture, createSwarmDomHarness, expectMatches, makeBoardGroup, makeBoardMember, makeBoardPost,
   makeClosedBoard, selectSwarmGroupOption, toolViewProps, workerConv,
-  type SwarmDomHarness, type SwarmMountHandle, type SwarmMountOptions,
+  type SwarmMountHandle, type SwarmMountOptions,
 } from './helpers/swarm-client-harness.js'
 
 ensureHappyDom()
 
 const e = React.createElement
-let h: SwarmDomHarness
+const h = await createSwarmDomHarness()
 const closedIndex = () => {
   const idx = coordinatorIndexFixture()
   ;((idx['groups'] as Array<{ status: string }>)[0]!).status = 'closed'
@@ -34,10 +34,6 @@ const mountPanel = (
 )
 
 describe('swarm-client-panel-interactions', () => {
-  beforeAll(async () => { h = await createSwarmDomHarness() })
-  afterEach(() => { h?.resetDefaultStubs() })
-  afterAll(() => { h?.dispose() })
-
   test('SwarmWorkbenchPanel：实时 board-state 编排卡（成员行开抽屉、自然 kind、worktree 事实、按需 board_read），Worker 会话同视图', async () => {
     h.stubBoard(boardViewFixture({ group: makeBoardGroup({ headSeq: 2 }) }))
     await mountPanel(async ({ host, spy }) => {

@@ -62,3 +62,32 @@ export interface BoardViewDoc extends Omit<BoardStateDoc, 'frontline' | 'members
   members: BoardViewMember[]
   posts: BoardPost[]
 }
+
+export function postDigestLine(body: string, maxChars = 120): string {
+  const first = body.split(/\r?\n/).map(line => line.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
+  return first.length <= maxChars ? first : `${first.slice(0, Math.max(1, maxChars - 1))}…`
+}
+
+/** Board snapshots and history pages can arrive in different orders. Prefer authored activity. */
+export function indexMemberPosts(posts: readonly BoardPost[]) {
+  const authored = new Map<string, BoardPost>()
+  const received = new Map<string, BoardPost>()
+  const snapshots = new Map<string, BoardPost>()
+  function remember(index: Map<string, BoardPost>, name: string, post: BoardPost) {
+    if ((index.get(name)?.seq ?? -1) < post.seq) index.set(name, post)
+  }
+  for (const post of posts) {
+    remember(authored, post.from, post)
+    if (post.worktreeSnapshot) remember(snapshots, post.from, post)
+    for (const name of post.resolvedTargets) remember(received, name, post)
+    for (const name of post.to) remember(received, name, post)
+  }
+  return {
+    activity(name: string): BoardMemberActivitySummary | undefined {
+      const post = authored.get(name) ?? received.get(name)
+      if (!post) return undefined
+      return { seq: post.seq, kind: post.kind, digest: postDigestLine(post.body, 90), direction: authored.has(name) ? 'authored' : 'received' }
+    },
+    worktree: (name: string) => snapshots.get(name)?.worktreeSnapshot,
+  }
+}

@@ -5,16 +5,14 @@ import { waitFor } from '@helmx/test-kit'
 import type { ConversationSummary } from '@helmx/protocol'
 import {
   React, act, actClick, createWorkflowHostHarness, findButtonByText, findExactButton, flushAct,
-  importWorkflowModels, importWorkflowSurfaces, makeConvSummary, makeWorkflowNode as node,
+  importWorkflowModels, loadWorkflowComponents, makeConvSummary, makeWorkflowNode as node,
   makeWorkflowRunSummary as run, mountSharedPluginNamespaces,
 } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const m = await importWorkflowModels()
-const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
-const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
-const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
+const { WorkflowToolView, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
 const summary = (id: number, status: ConversationSummary['status'], parent?: number): ConversationSummary =>
   makeConvSummary(id, { status, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
 

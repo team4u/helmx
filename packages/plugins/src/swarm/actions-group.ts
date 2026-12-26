@@ -1,3 +1,4 @@
+import { trackLatest } from '../task-lifetime.js'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
@@ -66,7 +67,7 @@ export interface EnsureCoordinatorGroupInput {
   conversationId: number; title: string; objective?: string; reuseExisting?: boolean; createKey?: string
 }
 
-const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<unknown>>>()
+const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<GroupResult>>>()
 export const getInflightGroupCreation = (coordinator: SwarmCoordinator, conversationId: number): Promise<unknown> | undefined =>
   inflightGroupCreations.get(coordinator)?.get(conversationId)
 
@@ -213,10 +214,7 @@ export async function ensureCoordinatorGroup(
   })
   let byConv = inflightGroupCreations.get(coordinator)
   if (byConv === undefined) inflightGroupCreations.set(coordinator, (byConv = new Map()))
-  byConv.set(targetId, promise)
-  const cleanup = (): void => { if (byConv?.get(targetId) === promise) byConv.delete(targetId) }
-  void promise.then(cleanup, cleanup)
-  return promise
+  return trackLatest(byConv, targetId, promise)
 }
 
 interface GroupClosing {

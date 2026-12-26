@@ -4,19 +4,15 @@ import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React, SDK, act, actClick, actSetValue, createWorkflowHostHarness, findButtonByText as buttonByText,
-  importChangesClientModule, importChangesModels, importWorkflowClientModule, importWorkflowModels,
-  makeConvSummary, makeWorkflowNode as node, makeWorkflowRunSummary, mountSharedPluginNamespaces, type WorktreeSlotComponents,
+  loadWorktreeSlots, importChangesModels, loadWorkflowComponents, importWorkflowModels,
+  makeConvSummary, makeWorkflowNode as node, makeWorkflowRunSummary, mountSharedPluginNamespaces,
 } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const [m, chg] = await Promise.all([importWorkflowModels(), importChangesModels()])
-const WorkflowWorkbenchPanel = (await importWorkflowClientModule('workbench.tsx', undefined, { realHooks: true }))['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
-const changesSlots = await importChangesClientModule('slots.tsx', undefined, { realHooks: true, scope: 'chg-slots' })
-const worktreeSlots: WorktreeSlotComponents = {
-  WorktreeInspectSlot: changesSlots['WorkflowWorktreeInspectSlot'] as React.ComponentType<Record<string, unknown>>,
-  WorktreeTraceInspectSlot: changesSlots['WorktreeTraceInspectSlot'] as React.ComponentType<Record<string, unknown>>,
-}
+const { WorkflowWorkbenchPanel } = await loadWorkflowComponents('workbench.tsx')
+const worktreeSlots = await loadWorktreeSlots('chg-slots')
 const run = (p: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => makeWorkflowRunSummary({ status: 'completed', ...p })
 
 const INSPECT_RAW = {

@@ -4,7 +4,7 @@
  * - `useWorkflowRunsDoc`, `useWorkflowRunsSignal`, `useInspectedRun`, `useWorkflowLibrary`, `useWorkflowPresets`, `useWorkflowRunsQuery`;
  * - `useWorkflowArgsState`, `useWorkflowTargetOptions`, `usePersistedIdList`, `useResumeFailedRuns`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { resolveLocalizedText, useIsomorphicLayoutEffect, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
@@ -211,86 +211,66 @@ export function useWorkflowRunsDoc(conversationId: number | undefined) {
 }
 export const useWorkflowRunsSignal = (): WorkflowRunsSignalDocState | undefined => usePluginDoc<WorkflowRunsSignalDocState>('runs-signal')
 
-export interface AsyncRequestState<T> {
-  data: T | undefined; setData: Dispatch<SetStateAction<T | undefined>>
-  loading: boolean; refreshing: boolean; error: string | undefined; reload: (silent?: boolean) => void
-}
-
 export function useAsyncRequest<T>(
   fetchFn: () => Promise<T>,
-  { key, resetKey, enabled = true, keepLoadingOnReload = false }: { key: string; resetKey?: string; enabled?: boolean; keepLoadingOnReload?: boolean },
-): AsyncRequestState<T> {
+  { key, resetKey, enabled: shouldFetch = true, keepLoadingOnReload = false }: {
+    key: string; resetKey?: string; enabled?: boolean | ((cached: T | undefined) => boolean); keepLoadingOnReload?: boolean
+  },
+) {
   const fetchRef = useLatestRef(fetchFn)
-  const [data, setData] = useState<T | undefined>(undefined)
-  const [loading, setLoading] = useState(enabled)
-  const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  type Snapshot = { data?: T; phase: 'loading' | 'refreshing' | 'idle'; error?: string }
+  const [state, setState] = useState<Snapshot>(() => ({
+    phase: (typeof shouldFetch === 'function' ? shouldFetch(undefined) : shouldFetch) ? 'loading' : 'idle',
+  }))
+  const enabled = typeof shouldFetch === 'function' ? shouldFetch(state.data) : shouldFetch
   const [trigger, setTrigger] = useState({ nonce: 0, silent: false })
-  const generation = useRef(0), hasLoadedOnce = useRef(false), prevResetKey = useRef(resetKey)
-
-  const reload = useCallback((silent = false) => setTrigger((p) => ({ nonce: p.nonce + 1, silent })), [])
+  const previous = useRef(resetKey)
+  const reload = useCallback((silent = false) => setTrigger(p => ({ nonce: p.nonce + 1, silent })), [])
+  const setData = useCallback((data: T) => setState(prev => ({ ...prev, data })), [])
 
   useEffect(() => {
-    if (prevResetKey.current !== resetKey) {
-      prevResetKey.current = resetKey
-      hasLoadedOnce.current = false
-      setData(undefined)
-      setError(undefined)
-    }
+    const reset = previous.current !== resetKey
+    previous.current = resetKey
     if (!enabled) {
-      setLoading(false)
-      setRefreshing(false)
+      setState(prev => reset ? { phase: 'idle' } : { ...prev, phase: 'idle' })
       return
     }
-    const current = ++generation.current
-    if (!(trigger.nonce > 0 && trigger.silent) && (keepLoadingOnReload || !hasLoadedOnce.current)) setLoading(true)
-    else setRefreshing(true)
-    setError(undefined)
-    void fetchRef.current()
-      .then((res) => {
-        if (generation.current === current) {
-          hasLoadedOnce.current = true
-          setData(res)
-        }
-      })
-      .catch((err: unknown) => {
-        if (generation.current === current) setError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (generation.current === current) {
-          setLoading(false)
-          setRefreshing(false)
-        }
-      })
-    return () => {
-      generation.current += 1
-    }
+    let active = true
+    setState(prev => {
+      const data = reset ? undefined : prev.data
+      const loading = !trigger.silent && (keepLoadingOnReload || data === undefined)
+      return { data, phase: loading ? 'loading' : 'refreshing' }
+    })
+    void fetchRef.current().then(data => {
+      if (active) setState({ data, phase: 'idle' })
+    }).catch((error: unknown) => {
+      if (active) setState(prev => ({ ...prev, phase: 'idle', error: error instanceof Error ? error.message : String(error) }))
+    })
+    return () => { active = false }
   }, [key, resetKey, enabled, keepLoadingOnReload, trigger, fetchRef])
 
-  return { data, setData, loading, refreshing, error, reload }
+  return { data: state.data, setData, enabled, loading: state.phase === 'loading', refreshing: state.phase === 'refreshing', error: state.error, reload }
 }
 
 export function useInspectedRun(run: WorkflowRunSummary | undefined, enabled: boolean, options?: { requireResult?: boolean }) {
   const ctx = usePluginContext()
   const runId = run?.id, requireResult = options?.requireResult ?? false, hasInlineResult = run?.result !== undefined
   const fetchKey = run ? `${run.id}:${run.status}:${run.updatedAt}` : ''
-  const [fetched, setFetched] = useState<{ key: string; hasResult: boolean; result: unknown; nodes: ReadonlyArray<WorkflowNodeState> | undefined } | undefined>(undefined)
-  const cached = fetched?.key === fetchKey ? fetched : undefined
-  const needsInspect = runId !== undefined && enabled && !(cached && (!requireResult || cached.hasResult))
-
   const req = useAsyncRequest(async () => {
     const inspected = asPlainRecord(asPlainRecord(await ctx.callAction('inspect', { runId }))?.['run'])
     if (!inspected || inspected['id'] !== runId) throw new Error(`Invalid inspect payload for ${runId}`)
     const hasPayloadResult = Object.hasOwn(inspected, 'result')
     const nodes = Array.isArray(inspected['nodes']) ? (inspected['nodes'] as WorkflowNodeState[]) : undefined
     if ((requireResult && !hasPayloadResult) || (!requireResult && !hasPayloadResult && !nodes)) throw new Error(`Invalid inspect payload for ${runId}`)
-    const next = { key: fetchKey, hasResult: hasPayloadResult, result: hasPayloadResult ? inspected['result'] : undefined, nodes }
-    setFetched(next)
-    return next
-  }, { key: fetchKey, enabled: needsInspect, keepLoadingOnReload: true })
+    return { key: fetchKey, hasResult: hasPayloadResult, result: hasPayloadResult ? inspected['result'] : undefined, nodes }
+  }, {
+    key: fetchKey, keepLoadingOnReload: true,
+    enabled: cached => runId !== undefined && enabled && (cached?.key !== fetchKey || (requireResult && !cached.hasResult)),
+  })
+  const cached = req.data?.key === fetchKey ? req.data : undefined
 
   return {
-    loading: req.loading, error: needsInspect ? req.error : undefined,
+    loading: req.loading, error: req.enabled ? req.error : undefined,
     hasResult: hasInlineResult || run?.hasResult === true, hasResolvedResult: hasInlineResult || cached?.hasResult === true,
     result: hasInlineResult ? run?.result : cached?.result, nodes: cached?.nodes,
     retry: useCallback(() => req.reload(false), [req.reload]),

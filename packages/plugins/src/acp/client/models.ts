@@ -12,6 +12,7 @@ import type {
   AcpModelOption,
   AcpProbeResult,
   AcpProbeSnapshot,
+  AcpSaveInput,
 } from '../contracts.js'
 
 import { ACP_AGENT_ID_PATTERN as AGENT_ID_REGEX, extractInlineModelEffort, readModels, readProbeSnapshot } from '../model-options.js'
@@ -258,14 +259,20 @@ export function createDraftFromPreset(presetId: string | undefined, existingIds:
   return preset ? applyPresetToDraft(createEmptyDraft(), preset, existingIds) : createEmptyDraft()
 }
 
+export function selectedDraftModels({ candidateModels, selectedModelIds, defaultModelId }: Pick<AcpAgentDraft, 'candidateModels' | 'selectedModelIds' | 'defaultModelId'>) {
+  const selected = new Set(selectedModelIds)
+  const models = candidateModels.filter(m => selected.has(m.id))
+  return { models, active: models.find(m => m.id === defaultModelId) ?? models[0] }
+}
+
 export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
   const sanitizedProbed = parseModelOptions(agent.lastProbe?.availableModels ?? [])
   const sanitizedSelected = parseModelOptions(agent.selectedModels)
   const probedIds = new Set(sanitizedProbed.map((m) => m.id))
   const candidates = [...sanitizedProbed, ...sanitizedSelected.filter((m) => !probedIds.has(m.id))]
-  const selectedIds = new Set(sanitizedSelected.map((m) => m.id))
+  const selectedModelIds = sanitizedSelected.map(m => m.id)
   const defaultModelId = agent.defaultModelId ?? sanitizedSelected[0]?.id ?? ''
-  const activeDefault = candidates.find((m) => m.id === defaultModelId && selectedIds.has(m.id)) ?? candidates.find((m) => selectedIds.has(m.id))
+  const { active: activeDefault } = selectedDraftModels({ candidateModels: candidates, selectedModelIds, defaultModelId })
   const supported = activeDefault?.supportedThinkingValues ?? []
   const nextThinking =
     supported.length > 0 && agent.defaultThinkingLevel && supported.some((v) => v.toLowerCase() === agent.defaultThinkingLevel!.toLowerCase())
@@ -286,7 +293,7 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
     idleTimeoutSec: String(agent.idleTimeoutSec),
     maxConcurrentSessions: String(agent.maxConcurrentSessions),
     candidateModels: candidates,
-    selectedModelIds: sanitizedSelected.map((m) => m.id),
+    selectedModelIds,
     defaultModelId,
     defaultThinkingLevel: nextThinking,
   }
@@ -308,6 +315,32 @@ export function buildNodeOptions(nodes: HostNodesSlice | undefined, currentNodeI
   return options
 }
 
+// Only save can delete secrets. A new non-empty value overrides a deletion in the same edit.
+export function draftLaunchFields(draft: AcpAgentDraft, forSave = false) {
+  const env: Record<string, string> = {}
+  for (const row of draft.envRows) if (row.key.trim()) env[row.key.trim()] = row.value
+  const secretEnv: Record<string, string | null> = {}
+  if (forSave) for (const key of draft.secretDeleteKeys) secretEnv[key] = null
+  for (const row of draft.secretWriteRows) if (row.key.trim() && row.value !== '') secretEnv[row.key.trim()] = row.value
+  return {
+    command: draft.command.trim(), args: parseArgsText(draft.argsText), env,
+    ...(Object.keys(secretEnv).length ? { secretEnv } : {}),
+  }
+}
+
+/** Project both edits and enable toggles through the same whitelist. Never echo probe or runtime facts. */
+export function saveFields(config: AcpSaveInput) {
+  const { id, name, enabled, defaultNodeId, defaultCwd, command, args, env, secretEnv, approvalMode,
+    idleTimeoutSec, maxConcurrentSessions, selectedModels, defaultModelId, defaultThinkingLevel } = config
+  const active = selectedModels.find(m => m.id === defaultModelId) ?? selectedModels[0]
+  return {
+    id, name, enabled, defaultNodeId, ...(defaultCwd ? { defaultCwd } : {}), command, args, env,
+    ...(secretEnv ? { secretEnv } : {}), approvalMode, idleTimeoutSec, maxConcurrentSessions, selectedModels,
+    ...(defaultModelId ? { defaultModelId } : {}),
+    ...(active?.supportedThinkingValues?.length && defaultThinkingLevel ? { defaultThinkingLevel } : {}),
+  }
+}
+
 export function buildSavePayloadFromDraft(draft: AcpAgentDraft): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
   const id = draft.id.trim()
   if (!AGENT_ID_REGEX.test(id)) return { ok: false, error: 'Invalid agent ID (use lowercase a-z, 0-9, -, _ starting with a-z/0-9).' }
@@ -326,13 +359,6 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): { ok: true; pay
     return { ok: false, error: 'Max concurrent sessions must be an integer between 1 and 16.' }
   }
 
-  const env: Record<string, string> = {}
-  for (const row of draft.envRows) if (row.key.trim()) env[row.key.trim()] = row.value
-
-  const secretEnv: Record<string, string | null> = {}
-  for (const delKey of draft.secretDeleteKeys) secretEnv[delKey] = null
-  for (const row of draft.secretWriteRows) if (row.key.trim() && row.value !== '') secretEnv[row.key.trim()] = row.value
-
   const candidateById = new Map(parseModelOptions(draft.candidateModels).map((m) => [m.id, m]))
   const selectedModels: AcpModelOption[] = []
   for (const modelId of draft.selectedModelIds) {
@@ -342,28 +368,13 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): { ok: true; pay
   }
 
   const defaultModelId = draft.defaultModelId && selectedModels.some((m) => m.id === draft.defaultModelId) ? draft.defaultModelId : selectedModels[0]?.id
-  const activeDefault = defaultModelId ? selectedModels.find((m) => m.id === defaultModelId) : undefined
-  const defaultThinkingLevel = activeDefault?.supportedThinkingValues?.length ? draft.defaultThinkingLevel.trim() : ''
-
   return {
     ok: true,
-    payload: {
-      id,
-      name,
-      enabled: draft.enabled,
-      defaultNodeId: draft.defaultNodeId || 'local',
-      ...(defaultCwd ? { defaultCwd } : {}),
-      command,
-      args: parseArgsText(draft.argsText),
-      env,
-      ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
-      approvalMode: draft.approvalMode,
-      idleTimeoutSec,
-      maxConcurrentSessions,
-      selectedModels,
-      ...(defaultModelId ? { defaultModelId } : {}),
-      ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
-    },
+    payload: saveFields({
+      id, name, enabled: draft.enabled, defaultNodeId: draft.defaultNodeId || 'local', defaultCwd,
+      ...draftLaunchFields(draft, true), approvalMode: draft.approvalMode, idleTimeoutSec, maxConcurrentSessions,
+      selectedModels, defaultModelId, defaultThinkingLevel: draft.defaultThinkingLevel.trim(),
+    }),
   }
 }
 
