@@ -1,4 +1,5 @@
 import { isJsonObject, type ConversationEntry } from '@helmx/protocol/browser'
+import type { TimelineItem } from './timeline-model.js'
 
 export const isSafePositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 export const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
@@ -52,4 +53,15 @@ export function resolveAssistantAnchorEntry(entryIds: ReadonlyArray<number>, ent
     if (Array.isArray(entry.model) && entry.model.some(m => isAssistantMessage(m) && contentTextOf(m.content))) lastTextEntry = entry
   }
   return lastTextEntry ?? lastAssistant
+}
+
+// Steered fragments share the same persisted entries. The preceding input gives each its own stable key.
+export const timelineAnchorId = (item: TimelineItem): string =>
+  item.kind === 'assistant' && item.turnKey ? item.key : String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
+
+/** One rendered message may represent several durable entries, or none while queued. */
+export function timelineEntryIds(item: TimelineItem): readonly number[] {
+  if (item.kind === 'assistant') return item.entryIds
+  if (item.kind === 'plugin-card' && item.entries?.length) return item.entries.map(entry => entry.id)
+  return item.entryId === undefined ? [] : [item.entryId]
 }

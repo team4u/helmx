@@ -1,6 +1,6 @@
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import { parsePositiveEntryId } from './fork-context-model.js'
-import { resolveAssistantAnchorEntry } from './timeline-entries.js'
+import { buildActiveEntryIndex, resolveAssistantAnchorEntry } from './timeline-entries.js'
 
 function element(node: Node) {
   return node instanceof Element ? node : node.parentElement
@@ -24,7 +24,7 @@ export function extractMessageSelection(container: HTMLElement, selection: Selec
   if (turnKey === undefined) id = parsePositiveEntryId(entryId)
   else if (!turnLive) {
     const ids = (entryIds ?? entryId ?? '').split(',').map(Number)
-    id = resolveAssistantAnchorEntry(ids, new Map(entries.map(entry => [entry.id, entry])))?.id
+    id = resolveAssistantAnchorEntry(ids, buildActiveEntryIndex(entries))?.id
   }
   const isSplit = container.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') === 'split'
   return { text: selection.toString(), data: { entryId: id, isSplit } }

@@ -1,5 +1,7 @@
 /** Pure fork-context partitioning and folding policy (zero React/DOM deps). */
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
+import { timelineEntryIds } from './timeline-entries.js'
+import { isQueuedTimelineItem } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/
@@ -31,17 +33,9 @@ export function isEntryInInheritedForkContext(entryId: number | undefined, ancho
 }
 
 export function isInheritedTimelineItem(item: TimelineItem, anchorEntryId: number): boolean {
-  if (item.kind === 'human') return item.queuedMode === undefined && isEntryInInheritedForkContext(item.entryId, anchorEntryId)
-  if (item.kind === 'divider') return isEntryInInheritedForkContext(item.entryId, anchorEntryId)
-  if (item.kind === 'plugin-card') {
-    if (item.queuedMode !== undefined) return false
-    if (item.entries !== undefined && item.entries.length > 0) {
-      return item.entries.every((e) => e.id <= anchorEntryId)
-    }
-    return isEntryInInheritedForkContext(item.entryId, anchorEntryId)
-  }
-  if (item.live) return false
-  return item.entryIds.length > 0 && item.entryIds.every((id) => id <= anchorEntryId)
+  if (isQueuedTimelineItem(item) || (item.kind === 'assistant' && item.live)) return false
+  const ids = timelineEntryIds(item)
+  return ids.length > 0 && ids.every(id => id <= anchorEntryId)
 }
 
 export function partitionForkTimelineItems(items: ReadonlyArray<TimelineItem>, forkedFrom: ConversationForkSource | undefined): ForkContextPartition {

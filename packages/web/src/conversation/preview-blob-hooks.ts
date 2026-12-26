@@ -2,8 +2,9 @@
  * Unified preview blob/resource loaders, file-preview text/outline hooks,
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
-import { pickDefinedFields, type PublicArtifactMetadata } from '@helmx/protocol/browser'
+import { pickDefinedFields } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
+import type { PublicArtifactMetadata } from '@helmx/protocol/browser'
 import {
   findOutlineReadingIndex,
   getOutlineReadingLine,

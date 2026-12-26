@@ -1,9 +1,7 @@
 /** Pure tail-message counting for ConversationTimeline unread updates. */
 import type { ConversationEntry } from '@helmx/protocol/browser'
+import { timelineEntryIds } from './timeline-entries.js'
 import type { TimelineItem } from './timeline-model.js'
-
-const messageEntryIds = (item: Exclude<TimelineItem, { kind: 'divider' }>): ReadonlyArray<number> =>
-  item.kind === 'assistant' ? item.entryIds : item.kind === 'plugin-card' && item.entries !== undefined ? item.entries.map((e) => e.id) : item.entryId === undefined ? [] : [item.entryId]
 
 export function newTimelineMessages(
   prevItems: ReadonlyArray<TimelineItem>,
@@ -25,12 +23,12 @@ export function newTimelineMessages(
     if (item.kind === 'divider') continue
     seenKeys.add(item.kind === 'assistant' ? (item.turnKey ?? item.key) : item.key)
     const seen = item.kind === 'assistant' ? seenAssistantIds : seenMessageIds
-    for (const id of messageEntryIds(item)) seen.add(id)
+    for (const id of timelineEntryIds(item)) seen.add(id)
   }
   const added: TimelineItem[] = []
   for (const item of nextItems) {
     if (item.kind === 'divider') continue
-    const ids = messageEntryIds(item)
+    const ids = timelineEntryIds(item)
     const seen = item.kind === 'assistant' ? seenAssistantIds : seenMessageIds
     const key = item.kind === 'assistant' ? (item.turnKey ?? item.key) : item.key
     const existed = seenKeys.has(key) || ids.some((id) => seen.has(id))

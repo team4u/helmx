@@ -17,7 +17,8 @@ import { StarterPromptList } from './StarterPromptList.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
-import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
+import { timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
+import { resolveContainmentClass, supportsTimelineContainment, type ContainmentExclusions } from './timeline-containment-model.js'
 import { collectToolCallsByName } from './timeline-plugins.js'
 import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
 import type { TimelineItem } from './timeline-model.js'
@@ -159,14 +160,13 @@ export function ConversationTimeline({
 
   const renderItem = (item: TimelineItem): ReactNode => {
     const anchorId = timelineAnchorId(item)
-    const ids = item.kind === 'assistant' ? item.entryIds
-      : item.kind === 'plugin-card' && item.entries && item.entries.length > 1 ? item.entries.map(entry => entry.id) : undefined
-    const matches = (target: string) => anchorId === target || ids?.some(id => String(id) === target)
+    const ids = timelineEntryIds(item)
+    const matches = (target: string) => anchorId === target || ids.some(id => String(id) === target)
     const highlighted = (highlightedEntry?.conversationId === conversation.id && matches(String(highlightedEntry.entryId))) ||
       (scroll.localHighlightEntryId !== undefined && matches(scroll.localHighlightEntryId))
     const wrapper = {
       tabIndex: -1, 'data-entry-id': anchorId,
-      'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || (ids && ids.length > 1) ? ids?.join(',') : undefined,
+      'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || ids.length > 1 ? ids.join(',') : undefined,
       className: [item.kind === 'human' && 'timeline-human-wrap', highlighted && 'entry-highlighted',
         resolveContainmentClass(item, cvExclusions, containmentEnabled)].filter(Boolean).join(' '),
     }

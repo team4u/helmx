@@ -5,7 +5,7 @@ import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import { parseHelmxInputData } from './timeline-input.js'
 import type { AssistantTurn, DividerItem, HumanInputItem, PluginCardItem, TimelineItem, ToolTrace } from './timeline-model.js'
-import { timelineAnchorId } from './timeline-containment-model.js'
+import { timelineAnchorId } from './timeline-entries.js'
 import { formatAskUserInlineSummary, parseAskUserToolMeta } from './tool-body-model.js'
 import { toolLinePresentation } from './tool-line.js'
 import { isProcessStep, presentAssistantTurn } from './turn-presentation.js'
@@ -215,7 +215,7 @@ export function buildConversationOutline(
       const h: HumanInputItem = item
       const attachmentCount = h.attachments?.length ?? 0
       const node: OutlineHumanNode = {
-        kind: 'human', key: `outline:human:${h.key}`, entryId: String(h.entryId ?? h.key), turnIndex: ++humanTurnCount,
+        kind: 'human', key: `outline:human:${h.key}`, entryId: timelineAnchorId(h), turnIndex: ++humanTurnCount,
         label: summarizeOutlineText(h.text, attachmentCount, t, h.references), fullText: h.text, origin: h.origin,
         ...(h.createdAt !== undefined ? { createdAt: h.createdAt } : {}),
         ...(h.queuedMode !== undefined ? { queuedMode: h.queuedMode } : {}),
@@ -232,14 +232,14 @@ export function buildConversationOutline(
         ? p.entries.map((entry) => summarizePluginCardEntry(entry, t).searchText).filter(Boolean).join('\n')
         : primary.searchText
       nodes.push({
-        kind: 'card', key: `outline:card:${p.key}`, entryId: String(p.entryId ?? p.key), label: primary.label, searchText,
+        kind: 'card', key: `outline:card:${p.key}`, entryId: timelineAnchorId(p), label: primary.label, searchText,
         ...(lastHumanKey !== undefined ? { parentHumanKey: lastHumanKey } : {}),
       })
     } else if (item.kind === 'divider') {
       const d: DividerItem = item
       lastHumanKey = undefined
       nodes.push({
-        kind: 'divider', key: `outline:divider:${d.key}`, entryId: String(d.entryId ?? d.key), divider: d.divider,
+        kind: 'divider', key: `outline:divider:${d.key}`, entryId: timelineAnchorId(d), divider: d.divider,
         label: t(d.divider === 'reset' ? 'conv.context.resetDone' : d.pending === true ? 'conv.divider.compacting' : 'conv.divider.compacted'),
       })
     }
