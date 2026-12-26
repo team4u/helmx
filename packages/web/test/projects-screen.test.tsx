@@ -151,7 +151,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         case 'close_dispatch': return { closed: true }
         case 'dispatches': return args.orderBy === 'resultAt' ? { total: state.results.length, dispatches: state.results.slice(0, Number(args.limit)) }
           : args.targetConversationId === 4
-          ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
+          ? { total: 1, dispatches: [{ dispatchId: 'review', ownerConversationId:1,revision:1, text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
           : { total: 0, dispatches: [] }
         case 'artifacts': return { total: 0, items: [] }
         case 'activity': {
@@ -510,7 +510,7 @@ test('conversation details support replacing or clearing main, tracking, resolvi
   ])
   await manage(4, 'Close request')
   await click('Close request', confirm())
-  assert.deepEqual(h.last('close_dispatch'), { dispatchId: 'review' })
+  assert.deepEqual(h.last('close_dispatch'), { dispatchId: 'review',conversationId:1,expectedRevision:1 })
   await manage(4, 'Remove from project')
   assert.ok(!h.last('detach'))
   await click('Remove', confirm())

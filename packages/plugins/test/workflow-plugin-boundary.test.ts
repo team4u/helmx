@@ -407,6 +407,7 @@ test('工作归属按版本隔离同会话的派工、中止、通知与已结�
     let revision = 2
     await host.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
       ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+      settlement: () => 'direct',
         resolve: (id, requested) => id === 1 ? { workId: requested ?? workId, revision } : undefined,
       })
     } })
@@ -442,6 +443,9 @@ test('工作归属按版本隔离同会话的派工、中止、通知与已结�
     assert.deepEqual(reports.map(({ parent, meta }) => [parent, meta?.workId, meta?.revision, meta?.backgroundRunId, meta?.kind]),
       [[1, workId, 2, first.runId, 'subagent_report'], [1, workId, 2, graph.id, 'workflow_report'], [1, other, 2, second.runId, 'subagent_report']])
     revision++
+    for (const resume of [structuredOutput.runId,'23']) {
+      await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID,'subagent',{conversationId:1,resume,prompt:'more',workId}), 'work_revision_conflict')
+    }
     await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { resumeFromRunId: first.runId }), 'work_revision_conflict')
     return structuredOutput.runId
   })

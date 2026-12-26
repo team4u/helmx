@@ -638,7 +638,10 @@ dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完
   await h.accept(second.dispatchId,done.reportId)
   assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
   assert.deepEqual(h.blockedScopes(2), [scope])
-  await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId: first.dispatchId })
+  const close = (conversationId: number, expectedRevision = 1) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId:first.dispatchId, expectedRevision },{conversationId})
+  await assertRejectsCode(() => close(3),'work_conflict')
+  await assertRejectsCode(() => close(1,2),'work_revision_conflict')
+  await close(1)
   assert.equal(h.coordination.pending(2), false)
   assert.equal(f.tracking.get(2), 'open')
   assert.deepEqual(h.blockedScopes(2), [])
@@ -1128,4 +1131,72 @@ dispatchTest('等待依赖按验收唤醒一次，暂停、取消与重启不能
   const after = await f.restart(next)
   assert.equal((await after.query({range:'global'})).total,0)
   assert.equal(f.sent.length,1)
+})
+
+dispatchTest('长修订跨重启保留全文，只唤醒一次，取消依赖主动解除等待',async ({f,h}) => {
+  const initial = await h.work('create',{title:'验收',text:'中文'.repeat(16000),requestId:'initial'})
+  const edit = {workId:initial.workId,expectedRevision:1,requestId:'long',operation:'amend',text:'改'.repeat(32000)}
+  assert.equal((await h.work('update',edit)).revision,2)
+  const next = await f.restart(h)
+  assert.equal((await next.work('update',edit)).revision,2)
+  assert.equal((await next.list()).dispatches[0]?.changes?.[0]?.text,edit.text)
+  const child = await next.work('create',{title:'资料',text:'等待上游',requestId:'child'})
+  await next.work('wait',{workId:child.workId,expectedRevision:1,wait:{kind:'work',workIds:[initial.workId]},requestId:'wait'})
+  await next.work('update',{workId:initial.workId,expectedRevision:2,operation:'cancel',requestId:'cancel'})
+  await waitFor(()=>f.sent.length===2)
+  assert.match(f.sent[1]!.text,/已取消或删除/)
+  await f.drain()
+  assert.equal((await next.query()).items[0]?.phase,'active')
+})
+
+dispatchTest('主会话忙碌时先记两份交付，空闲后只唤醒一次并逐笔验收', async ({ h, f }) => {
+  const one = await h.dispatch()
+  const two = await h.dispatch({...request,targetConversationId:3,requestId:'two'})
+  await h.upsert(1,{status:'working'})
+  const a = await h.report(one.dispatchId,'one')
+  const b = await h.report(two.dispatchId,'two',{},3)
+  assert.equal(f.sent.length,2)
+  await h.upsert(1,{status:'done'})
+  assert.equal(f.sent.length,3)
+  assert.equal(f.sent[2]?.opts.quiet,true)
+  for (const id of [a.reportId,b.reportId]) assert.ok(f.sent[2]?.text.includes(id))
+  const restarted = await f.restart(h)
+  await restarted.accept(one.dispatchId,a.reportId)
+  assert.equal((await restarted.query()).items[0]?.reportId,b.reportId)
+  assert.equal(f.sent.length,3)
+})
+
+dispatchTest('父工作暂停与恢复只影响其派生工作，取消不触及同一会话的另一件事',async ({ h })=>{
+  const root = await h.work('create',{title:'parent',text:'parent',requestId:'parent'})
+  const child = await h.dispatch({...request,parentWorkId:root.workId})
+  const other = await h.dispatch({...request,requestId:'other'})
+  for (const [operation,expectedRevision,phase] of [['pause',1,'paused'],['resume',2,'active'],['cancel',3,'cancelled']] as const) {
+    await h.work('update',{workId:root.workId,operation,expectedRevision,requestId:operation})
+    assert.equal((await h.query({workId:child.dispatchId})).items[0]?.phase,phase)
+    assert.equal((await h.query({workId:other.dispatchId})).items[0]?.phase,'active')
+  }
+})
+
+dispatchTest('执行结束缺少交付只提醒一次，再次遗漏转为阻塞，重启不重复提醒',async ({h,f,onTestFinished})=>{
+  const item = await h.dispatch()
+  const target = h.conversations.get(2)!
+  const settle = async (delivery:Delivery) => {
+    const requestId = delivery.opts.requestId!
+    const key=`2/${requestId}`
+    f.submissions.set(key,{...f.submissions.get(key)!,status:'done'})
+    await h.host.runHook('turn_settled',{conversation:target,inputs:[{origin:'agent',id:requestId,meta:delivery.opts.meta,text:'work',createdAt:Date.now()}],outcome:'completed',settledAt:Date.now()})
+  }
+  vi.useFakeTimers({toFake:['Date','setTimeout','clearTimeout']})
+  onTestFinished(()=>{vi.useRealTimers()})
+  await settle(f.sent[0]!)
+  await vi.advanceTimersByTimeAsync(31_000)
+  await f.drain()
+  assert.equal(f.sent[1]?.opts.meta.reason,'nudge')
+  await settle(f.sent[1]!)
+  await vi.advanceTimersByTimeAsync(31_000)
+  await f.drain()
+  assert.equal((await h.query({workId:item.dispatchId})).items[0]?.phase,'blocked')
+  vi.useRealTimers()
+  await f.restart(h)
+  assert.equal(f.sent.filter(d=>d.opts.meta.reason==='nudge').length,1)
 })

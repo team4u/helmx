@@ -7,19 +7,22 @@ import { sameScope, type ConversationReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
 export const submissionKey = (task: Dispatch) => task.inputKey ?? `collaboration:dispatch:${task.dispatchId}`
-export type Wake = { key: string; text: string; reason: 'amend' | 'resume' | 'wait' | 'nudge' | 'review'; recipient: number; error?: string }
+export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; error?: string }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
-export type Report = ReportOutput & ConversationReport & { askKey?: string; attemptedConversationId?: number }
+export type Report = ReportOutput & ConversationReport & { batchKey?:string; askKey?: string; attemptedConversationId?: number }
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status' | 'phase' | 'changes' | 'ownerConversationId'> & {
   title: string
   updatedAt: number
   inputKey?: string
+  priorInputs?: { key: string; id:number }[]
   lastCommand?: WorkCommand
   inputIds?: string[]
   references?: ContextReference[]
   requirement?: string
   paused?: true
+  pausedBy?: string
+  automaticChanges?: string[]
   waiting?: { wait: WorkWait; since: number }
   wake?: Wake
   nudged?: number
@@ -48,7 +51,7 @@ export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : l
 export const unfinished = (task: Dispatch) => !task.decision && task.state !== 'closed'
 
 export const active = (task: Dispatch) => task.state === 'pending' && !task.paused && !task.stopping && status(task) !== 'result'
-export function reportHistory({ askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
+export function reportHistory({ batchKey:_batch, askKey: _ask, attemptedConversationId: _attempt, ...view }: Report) { return view }
 export function reportView(report: Report): ReportOutput {
   const { summary: _summary, createdAt: _createdAt, ...view } = reportHistory(report)
   return view
@@ -161,8 +164,14 @@ export function createLedger(ctx: HelmxPluginContext) {
   }
   async function save(task: Dispatch) {
     const { reports: _, ...row } = task
+    const prior = records.get(task.dispatchId)
+    // Publish a staged transition only after KV accepts the whole head. Keep object identity in secondary indexes.
     tasks.set(task.dispatchId, row)
-    index(task)
+    if (prior && task !== prior) {
+      for (const key of Object.keys(prior)) if (!Object.hasOwn(task,key)) Reflect.deleteProperty(prior,key)
+      Object.assign(prior,task)
+    }
+    index(prior ?? task)
     await tasks.flush()
     // The head is the commit record. A crash before the journal copy is repaired by prepare().
     if (task.lastCommand && !commands.get(task.lastCommand.key)) {

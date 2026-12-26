@@ -65,7 +65,7 @@ function inputMatches({ wait, since }: Pending, { kind, data }: ConversationEntr
 
 export function createWorkWaits({ host }: HelmxPluginContext, deps: {
   list(): Pending[]
-  completed(workId: string): boolean
+  dependency(workId: string): 'completed' | 'pending' | 'unavailable'
   wake(workId: string, revision: number, reason: string): Promise<void>
 }) {
   const clock = defaultSchedulerClock()
@@ -122,8 +122,12 @@ export function createWorkWaits({ host }: HelmxPluginContext, deps: {
     run(w, async () => {
       if (!waiting(w)) return
       if (wait.kind === 'work' || wait.kind === 'online') {
-        const satisfied = wait.kind === 'work' ? wait.workIds.every(id => deps.completed(id)) : host.nodeIpc.isOnline(wait.nodeId)
-        if (satisfied) fire(w)
+        if (wait.kind === 'work') {
+          const states = wait.workIds.map(id => deps.dependency(id))
+          const missing = states.indexOf('unavailable')
+          if (missing >= 0) fire(w, `依赖工作 ${wait.workIds[missing]} 已取消或删除，尚未满足验收条件。请重新核实。`)
+          else if (states.every(s => s === 'completed')) fire(w)
+        } else if (host.nodeIpc.isOnline(wait.nodeId)) fire(w)
         return
       }
       const id = wait.conversationId ?? w.targetConversationId
@@ -212,6 +216,7 @@ export function createWorkWaits({ host }: HelmxPluginContext, deps: {
       refresh()
     },
     refresh,
+    liveTasks: () => live.size ? [`work-wait:${live.size}`] : [],
     async stop() {
       for (const off of unsubscribe.splice(0)) off()
       for (const w of watches.values()) w.timer?.clear()

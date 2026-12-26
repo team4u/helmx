@@ -83,7 +83,8 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
   const sourceTitle = source.title.trim() || t('conv.labelWithId', { id: source.id })
   const title = useMemo(() => ask && !(work && expanded)
     ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : work?.title ?? sourceTitle, [ask, locale, sourceTitle, work, expanded])
-  const context = [item.project, root.id !== source.id && root.title.trim(), (ask || work) && sourceTitle, ask && !expanded && work?.title].filter(Boolean).join(' / ')
+  const context = [...new Set([item.project, root.id !== source.id && root.title.trim(), (ask || work) && sourceTitle, ask && !expanded && work?.title])]
+    .filter(value => value && value !== title).join(' / ')
   const fields = useMemo(() => ask && !work && (expanded || featured) ? previewFields(ask, locale, title) : [], [ask, work, locale, expanded, featured, title])
   const askText = ask?.description ?? ask?.hint
   const text = askText ? resolveLocalizedText(askText, locale) : detail || item.detail

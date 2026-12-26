@@ -75,7 +75,7 @@ export function BranchCard({ relation, work, workReady, refreshWork, peer, incom
     {item && <span className="collab-work-meta tabular-nums">{workMeta(item, t)}</span>}
     {excerpt && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
     {!report && work?.delivery && <span className="collab-delivery">{deliveryLabel({ delivery: work.delivery }, t)}</span>}
-    {report && (!attention || report.delivery !== 'delivered') && <span className="collab-delivery" data-error={report.error ? true : undefined}>
+    {report && !report.automaticAsk && (!attention || report.delivery !== 'delivered') && <span className="collab-delivery" data-error={report.error ? true : undefined}>
       {report.error ? t('Report not delivered', '回报未送达') : deliveryLabel(report, t)}
     </span>}
     {showConclusion && <span className="collab-returned"><HelmxIcon name="check" size={13} />
@@ -141,7 +141,7 @@ function BranchPreview({ work, workReady, refreshWork, conversationId, preview, 
     </Stack>
   </ModalDialog>
   return <ConversationPreview conversationId={id} entryId={entryId} mobile={mobile} title={current.title || `#${id}`}
-    status={<Badge tone={pending ? pending.failed ? 'err' : 'warn' : status.tone}>{pending?.label ?? status.label}</Badge>}
+    status={(!item || view === 'chat') && <Badge tone={pending ? pending.failed ? 'err' : 'warn' : status.tone}>{pending?.label ?? status.label}</Badge>}
     actions={<>
       {view === 'chat' && item && <WorkActions item={item} conversationId={conversationId} ready={workReady} refresh={refreshWork} />}
       <IconButton size="sm" icon="arrow-up-right" label={label} onClick={open} />

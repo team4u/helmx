@@ -12,7 +12,7 @@ import { TRACKING_DOC } from '../src/collaboration/tracking.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
@@ -245,7 +245,7 @@ test('项目预览只列前三条，跟进索引保留全部四条阻塞并随�
   faux.setResponses([fauxAssistantMessage('Acknowledged.')])
   await call('report', { revision: 1, dispatchId: requests.get(finished), kind: 'result', summary: 'Done' }, finished)
   await conversations.waitForIdle(source)
-  await call('close_dispatch', { dispatchId: requests.get(closed) })
+  await call('close_dispatch', { dispatchId: requests.get(closed), expectedRevision: 1 }, source)
   assert.deepEqual(index().attentionScopes, { [remaining]: [scope] })
 })
 
@@ -366,4 +366,32 @@ test('协作 revision 区分跟进与委托更新，回报重放不重复发布�
   await plugins.disable(work)
   await plugins.enable(work)
   assert.notEqual(changes().generation, delivered.generation)
+})
+
+test('静默审核只允许本回合实际收到且已验收的工作发布最终回复',async t => {
+  const {call,source,target,dispatch,conversations,faux} = await fixture(t)
+  const other = await call<{workId:string}>('work_create',{title:'旧工作',text:'旧工作',requestId:'old'},source)
+  await call('work_update',{workId:other.workId,operation:'cancel',expectedRevision:1,requestId:'closed'},source)
+  const {request} = await dispatch()
+  const {dispatchId} = request
+  const publish = (workId:string) => fauxToolMsg('run_action',{actionId:`${work}.work_publish`,input:{workIds:[workId]}})
+  await conversations.updateConversation(source,{unread:false})
+  faux.setResponses([publish(other.workId),fauxAssistantMessage('内部信息')])
+  await call('report',{dispatchId,revision:1,kind:'blocked',summary:'缺少复核'},target)
+  await conversations.waitForIdle(source)
+  assert.equal(conversations.getConversation(source).quiet,true)
+  assert.equal(conversations.getConversation(source).unread,false)
+  let reportId = ''
+  faux.setResponses([async () => {
+    const {dispatches} = await call<DispatchList>('dispatches',{dispatchId},source)
+    reportId = dispatches[0]!.reports.at(-1)!.reportId
+    return fauxToolMsg('run_action',{actionId:`${work}.work_update`,input:{workId:dispatchId,expectedRevision:1,requestId:'accept',operation:'accept',reportId}})
+  },publish(dispatchId),fauxAssistantMessage('已核验')])
+  await call('report',{dispatchId,revision:1,kind:'result',summary:'复核通过'},target)
+  await conversations.waitForIdle(source)
+  const {dispatches} = await call<DispatchList>('dispatches',{dispatchId},source)
+  assert.equal(dispatches[0]?.decision?.reportId,reportId)
+  assert.equal(conversations.getConversation(source).quiet,undefined)
+  assert.equal(conversations.getConversation(source).unread,true)
+  assert.equal(await conversations.getLastAssistantText(source),'已核验')
 })

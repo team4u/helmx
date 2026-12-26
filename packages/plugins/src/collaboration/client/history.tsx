@@ -73,7 +73,7 @@ function WorkRow({ work, select }: { work: WorkView; select: (id: string) => voi
 }
 
 type Request = DispatchList['dispatches'][number]
-const canClose = (task: Request) => !task.local && (!task.phase || task.phase === 'active' || task.phase === 'blocked')
+const canClose = (task: Request) => !!task.ownerConversationId && !task.local && (!task.phase || task.phase === 'active' || task.phase === 'blocked')
   && (task.status === 'pending' || task.status === 'blocked')
 
 function RequestRow({ task, jump, close, pending, inScope, show }: {
@@ -129,7 +129,7 @@ function Requests({ conversationId, scope, members, revision, jump, saved }: {
     <DispatchPager page={offset / limit} more={more} previous={() => setOffset(offset - limit)} next={() => setOffset(offset + limit)} />
     {selected && <ConfirmDialog open danger pending={!history.ready} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}
       description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
-      onConfirm={() => { void action.run('close_dispatch', { dispatchId: selected.dispatchId }); setClosing(undefined) }} />}
+      onConfirm={() => { void action.run('close_dispatch', { dispatchId: selected.dispatchId, conversationId: selected.ownerConversationId, expectedRevision: selected.revision }, { conversationId: selected.ownerConversationId }); setClosing(undefined) }} />}
   </ScreenSection>
 }
 

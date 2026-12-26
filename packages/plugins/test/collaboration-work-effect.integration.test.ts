@@ -76,7 +76,7 @@ async function setup(t: TestContext) {
     }
     return { kernel, host, close, conversationId, submit, list, lookup, pending, answer }
   }
-  return { ...await boot(), boot, changes, submitted, options, adapter, checked, uncertain: () => effects.uncertain(workId) }
+  return { ...await boot(), boot, cancelPending: () => effects.cancelPending(workId), changes, submitted, options, adapter, checked, uncertain: () => effects.uncertain(workId) }
 }
 
 test('work effect pins a real approval and caller, blocks self-approval, duplicate submissions and parameter substitution', async t => {
@@ -261,4 +261,15 @@ test('the durable submission boundary and the receipt flush fail closed on eithe
   f.adapter.lookup = async id => ({ askId: id, receiptId: 'verified' })
   assert.equal((await f.lookup(askId)).status, 'confirmed')
   assert.equal(f.uncertain(), false)
+})
+
+test('停止工作只撤销尚未提交的外部审批',async t => {
+  const f = await setup(t)
+  const submit = f.submit()
+  const original = await f.pending()
+  await f.cancelPending()
+  assert.equal((await submit).status,'superseded')
+  assert.equal(f.kernel.asks.listPendingByConversation(f.conversationId).length,0)
+  assert.equal((await f.list())[0]?.askId,original.id)
+  assert.equal(f.submitted.length,0)
 })

@@ -69,7 +69,7 @@ export function reportMeta(report: ReportOutput) {
 export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   dispatch(input: DispatchInput, context: PluginActionContext): Promise<DispatchIdentity>
   report(input: ReportInput, context: PluginActionContext): Promise<ReportOutput>
-  close(input: { dispatchId: string }): Promise<{ closed: true }>
+  close(input: { dispatchId: string; conversationId?: number; expectedRevision: number }, context:PluginActionContext): Promise<{ closed: true }>
   list(input: Infer<typeof listInput>): DispatchList
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
@@ -97,7 +97,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   })
   ctx.action({
     id: 'close_dispatch', exposeToPrompt: false, description: 'Close a pending request without reporting success. Withdraw an unplaced request. Already running conversations continue.',
-    inputSchema: s.object({ dispatchId: id }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
+    inputSchema: s.object({ dispatchId: id, conversationId:s.optional(cid), expectedRevision:cid }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
   })
   ctx.action<Infer<typeof listInput>, DispatchList>({
     id: 'dispatches', exposeToPrompt: false, description: 'List dispatches with all reports, newest dispatch first. Set orderBy to resultAt for final results only, newest report first, including undelivered results. Scoped results require current target membership. Use limit=0 to count. For resultAt, preview=true shortens text and summary. Pass the last result’s createdAt and dispatchId in afterResult to read older results.',

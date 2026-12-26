@@ -1514,7 +1514,9 @@
       "qualifiedId": "builtin:collaboration:close_dispatch",
       "visibility": "public",
       "inputFields": [
-        "dispatchId"
+        "conversationId",
+        "dispatchId",
+        "expectedRevision"
       ]
     },
     {

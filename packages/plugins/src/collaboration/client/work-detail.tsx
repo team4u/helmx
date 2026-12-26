@@ -40,9 +40,12 @@ export function Changes({ task }: { task: Request }) {
   const t = useText()
   const decision = task.decision
   return <>
-    {task.changes?.map((change, i) => <ScreenSection key={i} rule title={[
+    {task.changes?.filter(c => c.operation !== 'accept').map((change, i) => <ScreenSection key={i} rule title={[
       t(`Rev ${change.revision}`, `第 ${change.revision} 版`), change.actor && `#${change.actor}`, formatTime(change.createdAt),
-    ].filter(Boolean).join(' · ')}><ToolDetailText text={change.text} /></ScreenSection>)}
+    ].filter(Boolean).join(' · ')}><ToolDetailText text={change.operation && change.text === change.operation ? {
+      pause: t('Paused', '暂停工作'), resume: t('Resumed', '继续工作'), cancel: t('Cancelled', '取消工作'), wait: t('Wait registered', '设置等待'),
+      takeover: t('Ownership transferred', '接管工作'), amend: change.text, accept: t('Accepted', '验收通过'),
+    }[change.operation] : change.text} /></ScreenSection>)}
     {decision && <ScreenSection rule title={t(`Accepted by #${decision.actor} · Rev ${decision.revision}`, `会话 #${decision.actor} 验收 · 第 ${decision.revision} 版`)}>
       <div className="text-muted tabular-nums">{formatTime(decision.at)} · {t('Report', '回报')} <MonoId value={decision.reportId} display={decision.reportId.slice(0, 8)} /></div>
       {decision.reason && <ToolDetailText text={decision.reason} />}

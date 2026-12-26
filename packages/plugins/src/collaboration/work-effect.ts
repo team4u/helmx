@@ -101,11 +101,18 @@ async function approve(ctx: HelmxPluginContext, row: Effect, description: string
 export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   check(workId: string, revision: number, conversationId: number): void
   changed(workId: string): void
-}): { uncertain(workId: string): boolean } {
+}) {
   const { host } = ctx
   const records = ctx.sessionDoc<RecordRow[]>('work-effects', [])
   const unresolved = new Map<string, number>()
   const active = new Set<string>()
+  const approvals = new Map<string,{controller:AbortController; done:Promise<void>; askId:string}>()
+  async function cancelPending(workId:string) {
+    const pending = approvals.get(workId)
+    if (!pending) return
+    pending.controller.abort()
+    await pending.done
+  }
   const uncertain = (workId: string) => unresolved.has(workId)
   const rows = (id: number, workId: string) => records.get(id).filter(r => r.workId === workId)
   function safe(text: string) {
@@ -142,7 +149,9 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     description: 'Request original AskDoc approval and execute one opted-in public plugin action for this work revision. Include the exact target in input. Reuse requestId on replay. For uncertain results use work_effect_check only.',
     async handler(raw, callerContext) {
       const context = member(raw.conversationId, callerContext)
-      const { conversationId: id, signal } = context
+      const {conversationId:id} = context
+      const controller = new AbortController()
+      const signal = context.signal ? AbortSignal.any([context.signal,controller.signal]) : controller.signal
       const { workId, expectedRevision: revision, requestId, pluginId, actionId } = raw
       safe(requestId)
       const input = assertJsonSafe(raw.input, { requirePlainObject: true, redact: safe, maxNodes: 2048, maxDepth: 16, maxStringUnits: 16000 })
@@ -169,10 +178,12 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       if (sent) return project(sent)
       const row: RecordRow = { workId, revision, requestId, pluginId, actionId, target: original.target, fingerprint, askId: randomUUID(), status: 'pending' }
       active.add(workId)
+      const done = deferredTask<void>()
+      approvals.set(workId,{controller,done:done.promise,askId:row.askId})
       try {
         try {
           await save(id, row)
-          const answer = await approve(ctx, row, original.description, context)
+          const answer = await approve(ctx, row, original.description, {...context,signal})
           if (answer.id !== row.askId || answer.status !== 'answered' || answer.decision !== 'approve') {
             row.status = answer.status === 'answered' && answer.decision === 'decline' ? 'declined' : 'superseded'
             await save(id, row)
@@ -189,9 +200,12 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
           await save(id, { ...row, status: 'superseded' })
           throw error
         }
+        approvals.delete(workId)
         unresolved.set(workId, id)
         return await settle(id, row, () => original.impl.execute(row.askId, input, context))
       } finally {
+        approvals.delete(workId)
+        done.resolve()
         active.delete(workId)
         deps.changed(workId)
       }
@@ -244,7 +258,8 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
         for (const [workId, owner] of unresolved) if (owner === id) { unresolved.delete(workId); deps.changed(workId) }
       })
     },
+    liveTasks: () => [...active].map(id => `work-effect:${id}`),
     stop() { unsubscribe?.() },
   })
-  return { uncertain }
+  return { uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
 }

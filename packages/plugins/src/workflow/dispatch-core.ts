@@ -118,7 +118,7 @@ function resolveSubagentResume(
   agentType: string | undefined,
   isHumanOwner: boolean,
 ) {
-  const header = workflows.findRunHeader?.(resume)
+  const header = workflows.findRunHeader?.(resume) ?? workflows.findResumedExecution?.(conversationId,resume)
   if (header !== undefined) {
     if (header.conversationId !== conversationId) {
       badArg(`Run '${resume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume`)

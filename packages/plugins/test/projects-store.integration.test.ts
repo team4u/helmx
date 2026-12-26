@@ -324,7 +324,12 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
     const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
     assert.ok(withdrawn?.unplaced)
     const second = await work<DispatchIdentity>('dispatch', input)
-    await work('close_dispatch', { dispatchId: second.dispatchId })
+    await work('close_dispatch', { dispatchId: second.dispatchId, conversationId: sourceConversationId, expectedRevision: 1 })
+    const third = await work<DispatchIdentity>('dispatch', input)
+    const update = {workId:third.dispatchId, conversationId: sourceConversationId}
+    await work('work_update',{...update,requestId:'fix',operation:'amend',expectedRevision:1,text:'Check the other platform too'})
+    await work('work_update',{...update,requestId:'stop',operation:'cancel',expectedRevision:2})
+    assert.ok((await conversations.getConversationSubmission(targetConversationId,`collaboration:dispatch:${third.dispatchId}`))?.unplaced)
   } finally { release.resolve() }
   await conversations.waitForIdle(targetConversationId)
   await waitFor(async () => (await work<{ dispatches: { status: string }[] }>('dispatches', { targetConversationId })).dispatches.every(d => d.status === 'closed'))

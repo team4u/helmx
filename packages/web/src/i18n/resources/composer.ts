@@ -268,7 +268,7 @@ export const composerMessages = defineMessages({
   'composer.ask.shortcutHintMulti': ['↑↓ · Space / 1–9 · Enter · Esc', '↑↓ · Space / 1–9 · Enter · Esc'],
   'composer.ask.shortcutHintStepper': ['↑↓ · ←→ step · Enter · Esc', '↑↓ · ←→ 切题 · Enter · Esc'],
   'composer.ask.openChildTitle': ['Open child conversation #{id} ({title})', '打开子会话 #{id}（{title}）'],
-  'composer.ask.openChildDrawer': ['Open child conversation #{id} drawer', '打开子会话 #{id}抽屉'],
+  'composer.ask.openChildDrawer': ['Open conversation #{id}', '打开会话 #{id}'],
   'composer.ask.fromSource': ['From #{id}', '来自 #{id}'],
   'composer.ask.terminalSnapshot': ['Terminal snapshot (last 40 lines)', '终端快照（最后 40 行）'],
   'composer.ask.modelKeepCurrent': ['Keep current model', '沿用当前模型'],

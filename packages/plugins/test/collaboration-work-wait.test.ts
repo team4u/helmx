@@ -21,7 +21,7 @@ function setup(...conditions: WorkWait[]) {
   const plugin: PluginDefinition = {
     id: 'test:work-wait',
     definePlugin(ctx) {
-      scheduler = createWorkWaits(ctx, { list: () => rows, completed: id => completed.has(id), wake })
+      scheduler = createWorkWaits(ctx, { list: () => rows, dependency: id => completed.has(id) ? 'completed' : 'pending', wake })
       ctx.service({ id: 'wait', start: scheduler.start, stop: scheduler.stop })
     },
   }

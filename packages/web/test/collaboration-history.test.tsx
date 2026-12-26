@@ -23,7 +23,7 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 
-test('scoped history distinguishes the original sender from the actual recipient, and confirms closing by ID alone', async () => {
+test('scoped history distinguishes the original sender from the actual recipient, and pins the owner and work revision when closing', async () => {
   const jumps: string[] = []
   let saves = 0
   const reports = [{ revision: 1, delivery: 'delivered', recipientConversationId: 3, summary: 'Waiting for input' }]
@@ -45,7 +45,7 @@ test('scoped history distinguishes the original sender from the actual recipient
     await actClick(buttonByText(confirm(), 'Close request'))
     assert.deepEqual(h.logs.actions, [
       { pluginId, actionId: 'dispatches', input: { scope, targetConversationId: 2, limit: 10, offset: 0 } },
-      { pluginId, actionId: 'close_dispatch', input: { dispatchId: task.dispatchId } },
+      { pluginId, actionId: 'close_dispatch', input: { dispatchId: task.dispatchId, conversationId:1, expectedRevision:1 } },
     ])
     assert.equal(saves, 1)
     directory = { byConversation: { 1: 'other', 2: scope.id } }

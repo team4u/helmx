@@ -100,6 +100,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
     await assertRejectsCode(() => env.createGroup(id, 'unbound', { workId }), 'work_binding_unavailable')
     await plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
       ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+      settlement: () => 'direct',
         resolve: (conversationId, requested) => conversationId === id && requested === workId ? { workId, revision: 4 } : undefined,
       })
     } })

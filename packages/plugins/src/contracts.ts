@@ -613,7 +613,14 @@ export interface WorkBinding {
 }
 
 export interface WorkBindingCapability {
+  settlement(conversationId: number, workId: string, revision: number): 'internal' | 'direct' | 'retain'
   resolve(conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined
+}
+
+/** Stale executions retain their evidence, but no longer have a live assignment to wake. */
+export function workSettlement(ctx:Pick<HelmxPluginContext,'consume'>, conversationId:number, workId:string, revision:number) {
+  const providers = ctx.consume<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)
+  return providers.length === 1 ? providers[0]!.impl.settlement(conversationId,workId,revision) : 'retain'
 }
 
 export function turnInputIds(context: { conversationId?: number; turnInputs?: readonly { id: string }[] }) {

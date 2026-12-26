@@ -1,7 +1,21 @@
 import {
-  HelmxError, isConversationArchived, pickDefinedFields, s, type HelmxPluginContext, type Infer, type PluginActionContext,
+  HelmxError,
+  isConversationArchived,
+  type ConversationWithdrawResponse,
+  type ContextReference,
+  pickDefinedFields,
+  s,
+  type HelmxPluginContext,
+  type Infer,
+  type PluginActionContext,
 } from '@helmx/protocol'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability } from '../contracts.js'
+import {
+  CONVERSATION_ACTIVITY_CAPABILITY_ID,
+  WORK_BINDING_CAPABILITY_ID,
+  type ConversationActivityCapability,
+  type WorkBindingCapability,
+} from '../contracts.js'
+import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { hiddenMembership, scopeProvider } from './contracts.js'
 import { active, keyOf, latestReport, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
@@ -12,46 +26,69 @@ import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.j
 import { readEntry } from './anchors.js'
 import { assertOnline } from './dispatch-target.js'
 
-const publishInput = s.object({workIds:s.array(workId,{minItems:1,maxItems:50,uniqueItems:true})})
+const publishInput = s.object({ workIds: s.array(workId, { minItems: 1, maxItems: 50, uniqueItems: true }) })
 const waitInput = s.object({ ...mutation, wait: workWaitSchema })
 type WaitInput = Infer<typeof waitInput>
 type Ledger = ReturnType<typeof createLedger>
 type Index = ReturnType<typeof createWorkIndex>
 const conflict = () => new HelmxError('request_id_conflict', 'This request ID was already used with different parameters', 409)
+export function workReferences(...sets: (readonly ContextReference[] | undefined)[]) {
+  const records = new Map<string, ContextReference>()
+  for (const refs of sets) for (const ref of refs ?? []) records.set(JSON.stringify([ref.provider, ref.id]), ref)
+  return [...records.values()]
+}
+
 export function provenance(context: PluginActionContext) {
   const inputs = context.turnInputs?.filter(i => i.origin === 'human') ?? []
   return inputs.length ? { inputIds: inputs.map(i => i.id) } : {}
 }
 
-export function registerWorkActions(ctx: HelmxPluginContext, ledger: Ledger, index: Index, ports: {
-  exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
-  changed(id: string): void
-  allowed(task: Dispatch): boolean
-  track(task: Dispatch, admitted?: boolean): Promise<void>
-  drain(task: Dispatch): Promise<void>
-  uncertain(id: string): boolean
-  verifyEnvironment(task: Dispatch, target: ReturnType<typeof topLevel>): void
-}) {
+export function registerWorkActions(
+  ctx: HelmxPluginContext,
+  ledger: Ledger,
+  index: Index,
+  ports: {
+    exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
+    changed(id: string): void
+    allowed(task: Dispatch): boolean
+    track(task: Dispatch, admitted?: boolean): Promise<void>
+    drain(task: Dispatch): Promise<void>
+    uncertain(id: string): boolean
+    cancelEffect(id: string): Promise<void>
+    verifyEnvironment(task: Dispatch, target: ReturnType<typeof topLevel>): void
+  },
+) {
   const { host } = ctx
   const { exclusive, changed, allowed, track, drain } = ports
-  ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, { resolve: index.binding })
+  ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+    resolve: index.binding,
+    settlement(actor, id, revision) {
+      const task = ledger.records.get(id)
+      if (!task || task.revision !== revision || actor !== task.targetConversationId || !active(task) || !allowed(task) || task.waiting)
+        return 'retain'
+      return task.local ? 'direct' : 'internal'
+    },
+  })
   function validateParent(parentId: string | undefined, source: number, target?: number) {
     const parent = parentId ? index.resolve(parentId) : undefined
-    if (parent) index.check(parent,parent.revision,source)
+    if (parent) index.check(parent, parent.revision, source)
     if (target === undefined) return parent
     const visited = new Set<number>([target])
     const queue = [target]
     // Independent peer conversations are roots. Their execution depth cannot detect a delegation cycle.
     for (const current of queue) {
       if (current === source) throw invalidWork('Delegation would return to an upstream worker', 'work_cycle')
-      for (const t of ledger.open) if (!t.local && index.ownerOf(t) === current && !visited.has(t.targetConversationId)) {
-        queue.push(t.targetConversationId)
-        visited.add(t.targetConversationId)
-      }
+      for (const t of ledger.open)
+        if (!t.local && index.ownerOf(t) === current && !visited.has(t.targetConversationId)) {
+          queue.push(t.targetConversationId)
+          visited.add(t.targetConversationId)
+        }
     }
     return parent
   }
-  function children(t: Dispatch) { return [...ledger.open].filter(v => v.parentWorkId === t.dispatchId) }
+  function children(t: Dispatch) {
+    return [...ledger.open].filter(v => v.parentWorkId === t.dispatchId)
+  }
   function assertNoCycle(t: Dispatch, input: WaitInput) {
     const pending = new Set(waitDependencies(input.wait))
     for (const id of pending) {
@@ -63,15 +100,24 @@ export function registerWorkActions(ctx: HelmxPluginContext, ledger: Ledger, ind
     }
   }
   const waits = createWorkWaits(ctx, {
-    list: () => Array.from(ledger.open).flatMap(t => t.waiting && !t.paused && !t.stopping && allowed(t)
-      ? [{ workId: t.dispatchId, revision: t.revision, targetConversationId: t.targetConversationId, ...t.waiting }] : []),
-    completed: id => !!ledger.records.get(id)?.decision,
-    wake: (id, revision, reason) => exclusive(async () => {
+    list: () =>
+      Array.from(ledger.open).flatMap(t =>
+        t.waiting && !t.paused && !t.stopping && allowed(t)
+          ? [{ workId: t.dispatchId, revision: t.revision, targetConversationId: t.targetConversationId, ...t.waiting }]
+          : [],
+      ),
+    dependency: id => {
       const t = ledger.records.get(id)
-      if (!t?.waiting || !active(t) || revision !== t.revision || !allowed(t)) return
-      delete t.waiting
-      await schedule(t, 'wait', host.redact(reason))
-    },true),
+      return !t || t.state === 'closed' ? 'unavailable' : t.decision ? 'completed' : 'pending'
+    },
+    wake: (id, revision, reason) =>
+      exclusive(async () => {
+        const t = ledger.records.get(id)
+        if (!t?.waiting || !active(t) || revision !== t.revision || !allowed(t)) return
+        const next = { ...t }
+        delete next.waiting
+        await schedule(next, 'wait', host.redact(reason))
+      }, true),
   })
   async function save(t: Dispatch) {
     t.updatedAt = Date.now()
@@ -79,196 +125,358 @@ export function registerWorkActions(ctx: HelmxPluginContext, ledger: Ledger, ind
     changed(t.dispatchId)
     waits.refresh()
   }
-  async function schedule(t: Dispatch, reason: Wake['reason'], text: string, recipient = t.targetConversationId) {
-    t.wake = { key: `work:${keyOf(t.dispatchId,t.revision,reason,t.lastCommand?.key,recipient)}`, reason, recipient, text }
+  async function schedule(t: Dispatch, reason: Wake['reason'], text?: string) {
+    const recipient = t.targetConversationId
+    t.wake = { key: `work:${keyOf(t.dispatchId, t.revision, reason, t.lastCommand?.key, recipient)}`, reason, recipient, ...(text && { text }) }
     await save(t)
-    await flush(t)
+    await flush(index.resolve(t.dispatchId))
   }
   const flushing = new Set<string>()
   async function flush(t: Dispatch) {
     const wake = t.wake
     if (!wake || !unfinished(t) || t.paused || t.stopping || !allowed(t) || flushing.has(wake.key)) return
     const id = wake.recipient
-    if (wake.reason === 'review' && index.ownerOf(t) !== id) return
     flushing.add(wake.key)
     try {
-      const target = topLevel(ctx,id)
-      let receipt = await host.getConversationSubmission(id,wake.key)
+      const target = topLevel(ctx, id)
+      let receipt = await host.getConversationSubmission(id, wake.key)
       if (!receipt) {
         if (target.pendingAskCount || target.status === 'blocked') return
         const busy = target.status === 'working'
         if (busy && wake.reason !== 'amend') return
         const steer = busy && !!target.runSubmissionId && target.runSubmissionId === t.submissionId
-        assertOnline(ctx,target.nodeId ?? 'local')
-        if (id === t.targetConversationId) ports.verifyEnvironment(t,target)
+        assertOnline(ctx, target.nodeId ?? 'local')
+        if (id === t.targetConversationId) ports.verifyEnvironment(t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
-        await host.deliverAgentReport(id, `[Work ${t.dispatchId} revision ${t.revision} · ${wake.reason}]\n${wake.text}\nRead the current work before acting. Do not repeat unconfirmed external actions.`, {
-          requestId: wake.key, whenPendingAsk: 'reject', whenBusy: steer ? 'steer' : busy ? 'followUp' : 'reject', expectedStateSeq: target.stateChangeSeq,
-          meta: {renderer:'collaboration:work', workId:t.dispatchId, revision:t.revision, reason:wake.reason},
-        })
-        receipt = await host.getConversationSubmission(id,wake.key)
+        const content = wake.text ?? (wake.reason === 'amend' ? t.lastCommand?.change.text : undefined) ?? t.requirement ?? t.text
+        await host.deliverAgentReport(
+          id,
+          `[Work ${t.dispatchId} revision ${t.revision} · ${wake.reason}]\n${content}\nRead the original brief and all changes via dispatches before acting. Do not repeat unconfirmed external actions.`,
+          {
+            requestId: wake.key,
+            ...(wake.reason === 'nudge' && { quiet: true }),
+            whenPendingAsk: 'reject',
+            whenBusy: steer ? 'steer' : busy ? 'followUp' : 'reject',
+            expectedStateSeq: target.stateChangeSeq,
+            meta: { renderer: 'collaboration:work', workId: t.dispatchId, revision: t.revision, reason: wake.reason },
+          },
+        )
+        receipt = await host.getConversationSubmission(id, wake.key)
       }
       if (!receipt || receipt.unplaced) throw invalidWork('Work notification not placed. Inspect before continuing.')
-      if (wake.reason !== 'review') {
-        t.inputKey = wake.key
-        t.submissionId = receipt.id
-        delete t.progressDue
-        delete t.turnEnded
-        if (receipt.status === 'done') t.turnEnded = true
-        if (receipt.status === 'queued') ledger.queued.add(t)
+      const priorInputs = []
+      for (const prior of inputsOf(t)) {
+        if (prior.key === wake.key) continue
+        const prev = await host.getConversationSubmission(id, prior.key)
+        if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
       }
-      delete t.wake
-      await save(t)
-    } catch(e) {
-      const diagnostic = host.redact(String(e)).slice(0,300)
-      if (t.wake && wake.error !== diagnostic) { wake.error = diagnostic; await save(t) }
-    } finally { flushing.delete(wake.key) }
+      const next = { ...t, priorInputs, inputKey: wake.key, submissionId: receipt.id }
+      delete next.progressDue
+      delete next.turnEnded
+      if (receipt.status === 'done') next.turnEnded = true
+      delete next.wake
+      await save(next)
+      if (receipt.status === 'queued') ledger.queued.add(t)
+    } catch (e) {
+      const diagnostic = host.redact(String(e)).slice(0, 300)
+      if (t.wake && wake.error !== diagnostic) {
+        wake.error = diagnostic
+        await save(t)
+      }
+    } finally {
+      flushing.delete(wake.key)
+    }
+  }
+  function inputsOf(t: Dispatch) {
+    return [...(t.priorInputs ?? []), ...(t.submissionId ? [{ key: submissionKey(t), id: t.submissionId }] : [])]
+  }
+  async function withdraw(t: Dispatch, abort: boolean, actor?: number) {
+    const id = t.targetConversationId
+    const keys = new Set(inputsOf(t).map(i => i.key))
+    if (t.wake) keys.add(t.wake.key)
+    for (const key of keys) {
+      let sub = await host.getConversationSubmission(id, key)
+      if (!sub && key === t.wake?.key) continue
+      if (!sub) throw invalidWork('Missing admission receipt. Inspect the worker before retrying.')
+      if (sub.status === 'queued') {
+        const result = (await host.invokeAction('core:conversations', 'withdraw', {
+          conversationId: id,
+          submissionId: sub.id,
+        })) as ConversationWithdrawResponse
+        if (result.status === 'withdrawn') continue
+        sub = await host.getConversationSubmission(id, key)
+        if (!sub || sub.status === 'queued') throw invalidWork('Withdrawal could not be confirmed')
+      }
+      if (!abort || sub.status !== 'placed') continue
+      const worker = topLevel(ctx, id)
+      if (worker.status !== 'working' && worker.status !== 'blocked') continue
+      if (actor === id) throw new HelmxError('self_mutation_forbidden', 'Cannot abort your own executing conversation', 409)
+      if (worker.runSubmissionId !== sub.id) throw invalidWork('Shared execution cannot be stopped safely. Inspect the target first.')
+      await host.abortAgentSubmission(id, key, worker.stateChangeSeq)
+    }
   }
   async function stop(t: Dispatch, cancel: boolean, actor: number, bound: boolean) {
-    const w = getConversationOrUndefined(host,t.targetConversationId)
-    const sub = w && t.submissionId ? await host.getConversationSubmission(w.id,submissionKey(t)) : undefined
-    const abortRoot = w && (w.status === 'working' || w.status === 'blocked') && !!w.runSubmissionId && w.runSubmissionId === t.submissionId
-    if (abortRoot && bound && w.id === actor) throw new HelmxError('self_mutation_forbidden','Cannot abort your own executing conversation',409)
-    if (sub?.status === 'placed' && !abortRoot && !t.turnEnded && w && (w.status === 'working' || w.status === 'blocked')) throw invalidWork('Shared execution cannot be stopped safely. Inspect the target first.')
-    const unfinishedChildren = children(t)
-    if (unfinishedChildren.length) throw invalidWork('Resolve or stop related child work before closing this item')
     const revision = t.stopping?.revision ?? t.revision
-    t.stopping = {revision,cancel}
-    delete t.wake
+    t.stopping = { revision, cancel }
     await save(t)
     try {
-      if (sub?.status === 'queued') await host.invokeAction('core:conversations','withdraw',{conversationId:t.targetConversationId,submissionId:sub.id})
-      if (abortRoot) await host.abortAgentSubmission(w.id,submissionKey(t),w.stateChangeSeq)
+      for (const child of children(t)) {
+        if (!cancel && child.paused) continue
+        if (!allowed(child) || index.ownerOf(child) !== t.targetConversationId || ports.uncertain(child.dispatchId))
+          throw invalidWork('A dependent work item needs separate verification')
+        const next = { ...child }
+        await stop(next, cancel, actor, bound)
+        if (!cancel) next.pausedBy = t.dispatchId
+        next.revision++
+        await save(next)
+        await track(child)
+        await drain(child)
+      }
+      await ports.cancelEffect(t.dispatchId)
+      await withdraw(t, true, bound ? actor : undefined)
+      delete t.wake
       const targets = new Set([t.targetConversationId])
-      for (const {impl} of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
-        const revs = new Set(impl.active(targets).filter(a => a.execution.workId === t.dispatchId).map(a => a.execution.revision ?? revision))
+      for (const { impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
+        const revs = new Set(
+          impl
+            .active(targets)
+            .filter(a => a.execution.workId === t.dispatchId)
+            .map(a => a.execution.revision ?? revision),
+        )
         revs.add(revision)
-        for (const rev of revs) await impl.abortWork?.(t.dispatchId,rev)
+        for (const rev of revs) await impl.abortWork?.(t.dispatchId, rev)
       }
       const missing: string[] = []
-      const live = workExecutions(ctx,targets,missing).has(t.dispatchId)
-      const current = getConversationOrUndefined(host,t.targetConversationId)
-      if (live || missing.length || (t.submissionId && current?.runSubmissionId === t.submissionId)) throw invalidWork('Unable to verify stop. Recheck before resuming.')
-      if (cancel) { t.state='closed'; delete t.waiting; delete t.paused }
-      else t.paused = true
+      const live = workExecutions(ctx, targets, missing).has(t.dispatchId)
+      const current = getConversationOrUndefined(host, t.targetConversationId)
+      if (live || missing.length || (t.submissionId && current?.runSubmissionId === t.submissionId))
+        throw invalidWork('Unable to verify stop. Recheck before resuming.')
+      if (cancel) {
+        t.state = 'closed'
+        delete t.waiting
+        delete t.paused
+        delete t.pausedBy
+      } else t.paused = true
       delete t.stopping
-      ledger.unwatch(t)
-    } catch(e) {
-      t.stopping = {revision,cancel,error:host.redact(String(e)).slice(0,300)}
+      ledger.unwatch(index.resolve(t.dispatchId))
+    } catch (e) {
+      t.stopping = { revision, cancel, error: host.redact(String(e)).slice(0, 300) }
       await save(t)
       throw e
     }
   }
+  async function resumeChildren(parent: Dispatch) {
+    for (const child of children(parent)) {
+      if (child.pausedBy !== parent.dispatchId) continue
+      if (!allowed(child) || index.ownerOf(child) !== parent.targetConversationId) throw invalidWork('The owner of a paused child changed')
+      const next = { ...child, revision: child.revision + 1 }
+      delete next.paused
+      delete next.pausedBy
+      await resumeChildren(next)
+      if (next.waiting) await save(next)
+      else await schedule(next, 'resume')
+    }
+  }
   async function apply(input: WorkUpdate | WaitInput, context: PluginActionContext) {
-    const actor = caller(input.conversationId,context)
-    topLevel(ctx,actor)
-    const t = index.resolve(input.workId)
+    const actor = caller(input.conversationId, context)
+    topLevel(ctx, actor)
+    const t = { ...index.resolve(input.workId) }
     const owner = index.ownerOf(t)
     const operation = 'wait' in input ? 'wait' : input.operation
     const text = 'text' in input ? input.text?.trim() : undefined
-    const key = `${t.dispatchId}:${keyOf(actor,input.requestId)}`
-    const fingerprint = keyOf(actor,input.expectedRevision,operation,text,'reportId' in input && input.reportId,'wait' in input && input.wait)
+    const key = `${t.dispatchId}:${keyOf(actor, input.requestId)}`
+    const fingerprint = keyOf(
+      actor,
+      input.expectedRevision,
+      operation,
+      text,
+      'reportId' in input && input.reportId,
+      'wait' in input && input.wait,
+    )
     const cached = ledger.command(key)
     if (cached) {
       if (cached.fingerprint !== fingerprint) throw conflict()
       return index.view(t)
     }
-    assertRevision(t,input.expectedRevision)
+    assertRevision(t, input.expectedRevision)
     if (!unfinished(t) || !allowed(t)) throw invalidWork('Work is closed or unavailable')
     if (t.stopping && operation !== (t.stopping.cancel ? 'cancel' : 'pause')) throw invalidWork('Resolve the pending stop before other changes')
     if (ports.uncertain(t.dispatchId) && operation !== 'cancel') throw invalidWork('Verify the external outcome before changing this work')
     const worker = actor === t.targetConversationId
     const owns = actor === owner
-    if (!owns && !worker) throw new HelmxError('conversation_scope_violation','Only the responsible conversations can change work',403)
+    if (!owns && !worker) throw new HelmxError('conversation_scope_violation', 'Only the responsible conversations can change work', 403)
     if (operation === 'takeover') {
       if (owner || !worker || context.authKind !== 'user') throw invalidWork('A human may take over orphaned work at its target')
       t.takeover = actor
     } else if (operation === 'accept') {
       const report = latestReport(t)
-      if (!owns || !report || report.kind !== 'result' || !('reportId' in input) || input.reportId !== report.reportId || report.delivery === 'pending' || t.paused) throw invalidWork('This report is not ready for acceptance')
-      if (children(t).length || index.view(t).runIds?.length) throw invalidWork('Related work is still running')
-      t.decision = {actor,reportId:report.reportId,revision:t.revision,at:Date.now(),reason:host.redact(text ?? '')}
+      if (
+        !owns ||
+        !report ||
+        report.kind !== 'result' ||
+        !('reportId' in input) ||
+        input.reportId !== report.reportId ||
+        report.delivery === 'pending' ||
+        t.paused
+      )
+        throw invalidWork('This report is not ready for acceptance')
+      const missing: string[] = []
+      const runs = workExecutions(ctx, new Set([t.targetConversationId]), missing)
+      if (missing.length) throw invalidWork(`Cannot verify active executions: ${missing.join(', ')}`)
+      if (children(t).length || runs.has(t.dispatchId) || index.view(t).ask) throw invalidWork('Related work is still running')
+      t.decision = { actor, reportId: report.reportId, revision: t.revision, at: Date.now(), reason: host.redact(text ?? '') }
       delete t.wake
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
       if (t.paused && operation === 'pause') throw invalidWork('Already paused')
-      await stop(t,operation==='cancel',actor,context.authKind !== 'user' && context.conversationId !== undefined)
+      await stop(t, operation === 'cancel', actor, context.authKind !== 'user' && context.conversationId !== undefined)
     } else if ('wait' in input) {
       if (!worker || !active(t) || t.waiting || t.wake) throw invalidWork('Only active work can start waiting')
-      assertNoCycle(t,input)
-      t.waiting = {wait:input.wait,since:Date.now()}
+      assertNoCycle(t, input)
+      t.waiting = { wait: input.wait, since: Date.now() }
     } else {
+      if (t.pausedBy) throw invalidWork('Resume the parent work item first')
       if (operation === 'resume' && !t.paused) throw invalidWork('Only paused work can resume')
       if (operation === 'amend' && (!text || t.paused)) throw invalidWork('An active work item requires a nonempty amendment')
       if (t.state !== 'pending' || t.wake) throw invalidWork('Resolve the pending submission before changing the work')
+      if (operation === 'resume') await resumeChildren(t)
       delete t.paused
       if (operation === 'amend') {
-        t.requirement = host.redact(text!)
+        t.requirement = compactOneLine(host.redact(text!), 220)
+        t.references = workReferences(t.references, context.turnReferences)
         delete t.waiting
       }
     }
     if (operation !== 'accept' && operation !== 'wait' && operation !== 'takeover') t.revision++
-    const change: WorkChange = {operation,revision:t.revision,text:host.redact(text || operation),createdAt:Math.max(Date.now(),(t.lastCommand?.change.createdAt ?? 0)+1),actor,...provenance(context)}
-    t.lastCommand = {key,fingerprint,change}
+    const inputs = provenance(context)
+    if (operation === 'amend' || operation === 'wait') {
+      const fresh = inputs.inputIds?.some(id => !t.inputIds?.includes(id) && !t.lastCommand?.change.inputIds?.includes(id))
+      if (context.authKind === 'user' || fresh) delete t.automaticChanges
+      else {
+        const progress = keyOf(operation, text, 'wait' in input && input.wait, latestReport(t)?.evidence, latestReport(t)?.summary)
+        const recent = t.automaticChanges ?? []
+        if (recent.includes(progress) || recent.length >= 4)
+          throw invalidWork('Automatic changes exhausted. Check new evidence or ask for a decision.', 'work_progress_required')
+        t.automaticChanges = [...recent, progress]
+      }
+    }
+    const change: WorkChange = {
+      operation,
+      revision: t.revision,
+      text: host.redact(text || operation),
+      createdAt: Math.max(Date.now(), (t.lastCommand?.change.createdAt ?? 0) + 1),
+      actor,
+      ...inputs,
+    }
+    t.lastCommand = { key, fingerprint, change }
+    if (operation === 'amend') await ports.cancelEffect(t.dispatchId)
     if (operation === 'amend' && worker && context.turnInputs?.length) {
       // The executing conversation already received this change. Never echo it into a second turn.
       delete t.turnEnded
       await save(t)
     } else if ((operation === 'amend' || operation === 'resume') && !t.waiting) {
-      await schedule(t,operation,text ?? t.requirement ?? t.text)
+      await schedule(t, operation)
     } else await save(t)
-    await track(t)
+    const committed = index.resolve(t.dispatchId)
+    await track(committed)
     if (t.decision || t.state === 'closed') changed(t.dispatchId)
-    await drain(t)
-    return index.view(t)
+    await drain(committed)
+    return index.view(committed)
   }
   ctx.action({
-    id:'work_publish', inputSchema:publishInput, outputSchema:s.object({published:s.literal(true)}),
-    description:'During internal review, make the final reply visible for accepted outcomes or a real decision needed from the user. Combine related outcomes. Omit for internal progress or rework.',
-    handler({workIds}:Infer<typeof publishInput>,context) {
-      const actor = caller(undefined,context)
+    id: 'work_publish',
+    exposeToPrompt: false,
+    inputSchema: publishInput,
+    outputSchema: s.object({ published: s.literal(true) }),
+    description:
+      'During internal review, make the final reply visible for accepted outcomes or a real decision needed from the user. Combine related outcomes. Omit for internal progress or rework.',
+    handler({ workIds }: Infer<typeof publishInput>, context) {
+      const actor = caller(undefined, context)
+      let current = false
       for (const id of workIds) {
         const task = index.resolve(id)
-        const {phase,ownerConversationId} = index.view(task)
-        if (actor !== ownerConversationId || !['completed','blocked','uncertain','cancelled'].includes(phase)) throw invalidWork('Review and accept results before publishing')
+        const { phase, ownerConversationId } = index.view(task)
+        const report = latestReport(task)
+        if (
+          report &&
+          context.turnInputs?.some(i => i.origin === 'agent' && i.id === (report.batchKey ?? `collaboration:report:${report.reportId}`))
+        )
+          current = true
+        if (actor !== ownerConversationId || !['completed', 'blocked', 'uncertain', 'cancelled'].includes(phase))
+          throw invalidWork('Review and accept results before publishing')
       }
-      if (!context.publishTurnReply) throw invalidWork('No current model turn to publish')
+      if (!current || !context.publishTurnReply) throw invalidWork('No current model turn to publish')
       context.publishTurnReply()
-      return {published:true as const}
+      return { published: true as const }
     },
   })
-  ctx.action({ id:'work_update', description:'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume, cancel or explicitly take over orphaned work. Use a stable requestId.',inputSchema:workUpdate,outputSchema:workView,
-    handler:(input:WorkUpdate,context) => exclusive(() => apply(input,context)) })
-  ctx.action({ id:'work_wait', description:'Persist a condition for active work and return. Do not poll. On wake, recheck the actual condition and authority before acting.',inputSchema:waitInput,outputSchema:workView,
-    handler:(input:WaitInput,context) => exclusive(() => apply(input,context)) })
-  ctx.action({ id:'work_create', description:'Record a commitment the current conversation owns across turns. For independent peer work use dispatch instead. Use a stable requestId.',inputSchema:workCreate,outputSchema:workView,
-    handler:(input:Infer<typeof workCreate>,context) => exclusive(async () => {
-      const id = caller(input.conversationId,context)
-      const actor = topLevel(ctx,id)
-      const dispatchId = keyOf(id,input.requestId)
-      const fingerprint = keyOf('local',input.title,input.text,input.parentWorkId,input.sourceEntryId)
-      const previous = ledger.records.get(dispatchId)
-      if (previous) {
-        if (previous.fingerprint !== fingerprint) throw conflict()
-        return index.view(previous)
-      }
-      if (input.sourceEntryId) await readEntry(ctx,id,input.sourceEntryId)
-      const parent = validateParent(input.parentWorkId,id)
-      const provider = scopeProvider(ctx)
-      const group = provider?.impl.resolve(id)
-      if (!input.title.trim()) throw new HelmxError('validation_error','A title is required',400)
-      if (group?.archived || isConversationArchived(actor) || (!provider && hiddenMembership(ctx,id))) throw invalidWork('Scope unavailable or archived')
-      const now = Date.now()
-      const task: Dispatch = {
-        dispatchId, fingerprint, local:true, sourceConversationId:id, targetConversationId:id, revision:1,
-        state:'pending', route:'source', createdAt:now, updatedAt:now, text:host.redact(input.text.trim()),title:host.redact(input.title.trim()),
-        environment:{profileId:actor.profileId,nodeId:actor.nodeId??'local',cwd:actor.cwd},reports:[],
-        ...provenance(context), ...pickDefinedFields(input,'parentWorkId','sourceEntryId'),
-        ...(group && provider ? {scope:{pluginId:provider.pluginId,id:group.id}} : {independent:true}),
-        references:[...context.turnReferences ?? [],...parent?.references ?? []],
-      }
-      await save(task)
-      return index.view(task)
-    }) })
-  return { validateParent, waits, flush, schedule, children }
+  ctx.action({
+    id: 'work_update',
+    exposeToPrompt: false,
+    description:
+      'Change assigned work using its current revision. Amend for corrections or rework, accept the exact verified reportId, pause, resume, cancel or explicitly take over orphaned work. Use a stable requestId.',
+    inputSchema: workUpdate,
+    outputSchema: workView,
+    handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
+  })
+  ctx.action({
+    id: 'work_wait',
+    exposeToPrompt: false,
+    description:
+      'Persist a condition for active work and return. Do not poll. On wake, recheck the actual condition and authority before acting.',
+    inputSchema: waitInput,
+    outputSchema: workView,
+    handler: (input: WaitInput, context) => exclusive(() => apply(input, context)),
+  })
+  ctx.action({
+    id: 'work_create',
+    exposeToPrompt: false,
+    description:
+      'Record a commitment the current conversation owns across turns. For independent peer work use dispatch instead. Use a stable requestId.',
+    inputSchema: workCreate,
+    outputSchema: workView,
+    handler: (input: Infer<typeof workCreate>, context) =>
+      exclusive(async () => {
+        const id = caller(input.conversationId, context)
+        const actor = topLevel(ctx, id)
+        const dispatchId = keyOf(id, input.requestId)
+        const fingerprint = keyOf('local', input.title, input.text, input.parentWorkId, input.sourceEntryId)
+        const previous = ledger.records.get(dispatchId)
+        if (previous) {
+          if (previous.fingerprint !== fingerprint) throw conflict()
+          return index.view(previous)
+        }
+        if (input.sourceEntryId) await readEntry(ctx, id, input.sourceEntryId)
+        const parent = validateParent(input.parentWorkId, id)
+        const provider = scopeProvider(ctx)
+        const group = provider?.impl.resolve(id)
+        if (!input.title.trim()) throw new HelmxError('validation_error', 'A title is required', 400)
+        if (group?.archived || isConversationArchived(actor) || (!provider && hiddenMembership(ctx, id)))
+          throw invalidWork('Scope unavailable or archived')
+        const now = Date.now()
+        const task: Dispatch = {
+          dispatchId,
+          fingerprint,
+          local: true,
+          sourceConversationId: id,
+          targetConversationId: id,
+          revision: 1,
+          state: 'pending',
+          route: 'source',
+          createdAt: now,
+          updatedAt: now,
+          text: host.redact(input.text.trim()),
+          title: host.redact(input.title.trim()),
+          environment: { profileId: actor.profileId, nodeId: actor.nodeId ?? 'local', cwd: actor.cwd },
+          reports: [],
+          ...provenance(context),
+          ...pickDefinedFields(input, 'parentWorkId', 'sourceEntryId'),
+          ...(group && provider ? { scope: { pluginId: provider.pluginId, id: group.id } } : { independent: true }),
+          references: workReferences(context.turnReferences, parent?.references),
+        }
+        await save(task)
+        return index.view(task)
+      }),
+  })
+  return { validateParent, waits, flush, schedule, children, withdraw }
 }

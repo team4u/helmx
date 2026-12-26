@@ -33,6 +33,7 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
       { value: 'artifacts', label: filesLabel },
     ]} />
     {status}
+    {mobile && actions}
   </>
   const body = creating ? <div className="conversation-preview-draft">{draft}</div> : <>
     {visited && <div className="conversation-preview-chat" hidden={!chat}>
@@ -42,5 +43,5 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   </>
   return <ModalDialog open allowFullscreen mobilePreview sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
     className={creating ? undefined : 'conversation-preview'} title={creating ? title : <span className="sr-only">{title}</span>}
-    titleExtra={controls} headerActions={actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
+    titleExtra={controls} headerActions={mobile && !creating ? undefined : actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
 }

@@ -891,6 +891,17 @@ export class WorkflowService {
     return run !== undefined ? this.core.headerWithProgress(run) : this.core.repo.tryGetHeader(runId)
   }
 
+  findResumedExecution(conversationId: number, ref: string): RunHeader | undefined {
+    let latest: RunHeader | undefined
+    for (const header of this.core.repo.listHeaders()) {
+      if (header.kind !== 'subagent' || header.conversationId !== conversationId) continue
+      const execution = header.execution
+      if (execution?.executionId !== ref && (execution?.conversationId === undefined || String(execution.conversationId) !== ref)) continue
+      if (!latest || latest.createdAt < header.createdAt) latest = header
+    }
+    return latest
+  }
+
   listRuns(): WorkflowRunSummary[] {
     const out = Array.from(this.core.activeRuns(), (run) => this.core.liveSummaryOf(run))
     for (const header of this.core.repo.listHeaders()) {

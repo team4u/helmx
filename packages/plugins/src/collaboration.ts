@@ -49,7 +49,7 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination, topics: R
         if (tool) return tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`
       }
       const parts: ExternalAgentContextContribution[] = []
-      if (!archived && !readOnly && resolve('work_create')) parts.push({ id:'collaboration.guidance',scope:'session_open',priority:59,text:guidance })
+      if (!archived && !readOnly && resolve('work_create')) parts.push({ id:'collaboration.guidance',scope:'turn_constraint',priority:59,text:guidance })
       const suggest = !archived && resolve(DISCUSSION_ACTION)
       if (suggest) parts.push({
         id: 'collaboration.discussion', scope: 'session_open', priority: 59,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi, type TestContext } from 'vitest'
+import { createCollaborationPlugin } from '../src/collaboration.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, type ConversationActivityCapability, type WorkBindingCapability, type WorkflowRunSummary } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID, workflowReference } from '../src/workflow/reference-model.js'
@@ -266,6 +267,7 @@ test('委托工作引用在原生、Action 和进程启动时要求真实审批�
   let revision = 1
   await kernel.plugins.register({ id: 'test:binding', name: 'binding', definePlugin(ctx) {
     ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
+      settlement: () => 'direct',
       resolve: () => ({ workId, revision, references: [alpha] }),
     })
   } })
@@ -294,4 +296,24 @@ test('委托工作引用在原生、Action 和进程启动时要求真实审批�
   await answer(asks.listPendingByConversation(id)[0]!, 'reject')
   await refused
   assert.deepEqual(await runs(id), [])
+})
+
+test('工作修订时新引用的工作流跨回合传递审批要求，拒绝后不产生运行', async t => {
+  const {kernel,conversations,newConversation,faux,submitRun,onlyAsk,answer,runs} = await fixture(t)
+  await kernel.plugins.register(createCollaborationPlugin())
+  kernel.refreshPluginTools()
+  const id = await newConversation()
+  const local = await kernel.plugins.invokeAction('builtin:collaboration','work_create',{conversationId:id,text:'审查发布流程',title:'发布预检',requestId:'new'}) as {workId:string}
+  faux.setResponses([fauxToolMsg('run_action',{actionId:'builtin:collaboration.work_update',input:{workId:local.workId,expectedRevision:1,operation:'amend',text:'补充工作流预检',requestId:'change'}}),fauxAssistantMessage('已更新')])
+  await conversations.submitInput(id,'请先用选定流程预检。',{references:[alpha]})
+  await conversations.waitForIdle(id)
+  const binding = kernel.plugins.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl.resolve(id,local.workId)!
+  assert.equal(binding.revision,2)
+  assert.deepEqual(binding.references?.map(r => r.id),['alpha'])
+  await submitRun(id,'native',{workId:local.workId,name:'alpha',background:false},[])
+  const ask = await onlyAsk(id)
+  assert.equal((await runs(id)).length,0)
+  await answer(ask,'reject')
+  await conversations.waitForIdle(id)
+  assert.equal((await runs(id)).length,0)
 })
