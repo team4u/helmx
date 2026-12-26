@@ -1,4 +1,5 @@
 /** End-to-end tests for plugin uninstall cleanup (`purgePluginPersistentData`) against real SQLite `HelmxStore`. */
+import { rejectsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -6,37 +7,17 @@ import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
 import { PluginPackageManager, PluginPackageManagerStore } from '@helmx/plugin-build'
 import { JsonConfigFile } from '@helmx/env-io'
-import { openStoreAt } from './helpers/store-fixture.js'
+import { failSqlRuns, openStoreAt } from './helpers/store-fixture.js'
 import {
   createGlobalDocumentStore,
   createPluginKvStore,
   createPluginSessionDocStore,
 } from '../src/runtime/runtime-host-backend.js'
 import { makeConversationSummary, useTempDir } from './helpers.js'
-import { makeTestPlugin, createTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
 import type { PluginHost } from '../src/plugins/plugin-host.js'
 
-async function openStore(dir: string) {
-  const { database, store } = await openStoreAt(dir)
-  return {
-    store,
-    failNextRun(substr: string) {
-      const db = database.db as unknown as { run: (sql: string, ...params: unknown[]) => Promise<unknown> }
-      const orig = db.run.bind(db)
-      let armed = true
-      db.run = (sql, ...params) => {
-        if (armed && sql.includes(substr)) {
-          armed = false
-          return Promise.reject(new Error('injected SQL failure'))
-        }
-        return orig(sql, ...params)
-      }
-    },
-    close: () => database.close(),
-  }
-}
-
-function makeHost(handle: Awaited<ReturnType<typeof openStore>>, dataDir: string): PluginHost {
+function makeHost(handle: Awaited<ReturnType<typeof openStoreAt>>, dataDir: string): PluginHost {
   return createTestPluginHost({
     dataDir,
     docs: createGlobalDocumentStore(handle.store) as never,
@@ -89,7 +70,7 @@ const makeManager = (base: string, store: PluginPackageManagerStore, host: Plugi
 
 test('purgePluginPersistentData: clears plugin docs/sessionDocs/kv without collateral deletion or restart resurrection', async (t) => {
   const base = useTempDir(t, 'helmx-purge-e2e-')
-  const handle = await openStore(base)
+  const handle = await openStoreAt(base)
   const host = makeHost(handle, join(base, 'plugins'))
 
   await host.register(demoDef())
@@ -112,10 +93,10 @@ test('purgePluginPersistentData: clears plugin docs/sessionDocs/kv without colla
   assert.equal(handle.store.getPluginDoc('__global', 'other:records'), '{"n":2}')
   assert.equal(handle.store.getPluginKv('other', 'cache', 'k1')?.valueJson, '{"count":2}')
   assert.equal(handle.store.getPluginDoc('__global', 'conversation-ownership'), '{"1":"human"}')
-  await handle.close()
+  await handle.database.close()
 
-  const reopened = await openStore(base)
-  t.onTestFinished(() => reopened.close())
+  const reopened = await openStoreAt(base)
+  t.onTestFinished(() => reopened.database.close())
   assert.equal(reopened.store.getPluginDoc('__global', 'demo:records'), undefined)
   assert.equal(reopened.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
   assert.equal(reopened.store.getPluginKv('demo', 'cache', 'k1'), undefined)
@@ -126,7 +107,7 @@ test('purgePluginPersistentData: clears plugin docs/sessionDocs/kv without colla
 for (const injectFailure of [false, true]) {
   test(`PluginPackageManager.remove purges before removing directory and record (retry=${injectFailure})`, async (t) => {
     const base = useTempDir(t, 'helmx-purge-rm-')
-    let handle = await openStore(base)
+    let handle = await openStoreAt(base)
     let host = makeHost(handle, join(base, 'plugins'))
     const install = await seedManagedInstall(base, 'demo')
     let { pkgStore } = install
@@ -134,12 +115,16 @@ for (const injectFailure of [false, true]) {
     await handle.store.flushPublic()
 
     if (injectFailure) {
-      handle.failNextRun('DELETE FROM helmx_plugin_docs')
+      const restore = failSqlRuns(handle.database.db, (sql) => {
+        if (!sql.includes('DELETE FROM helmx_plugin_docs')) return false
+        restore()
+        return true
+      })
       await rejectsCode(makeManager(base, pkgStore, host).remove('demo'), 'store_flush_failed')
       assert.ok(existsSync(install.managed))
       assert.ok(pkgStore.getRecord('demo'))
-      await handle.close()
-      handle = await openStore(base)
+      await handle.database.close()
+      handle = await openStoreAt(base)
       assert.notEqual(handle.store.getPluginDoc('__global', 'demo:records'), undefined)
       pkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
       await pkgStore.load()
@@ -151,10 +136,10 @@ for (const injectFailure of [false, true]) {
     if (injectFailure) assert.equal(removed.wasEnabled, false)
     assert.ok(!existsSync(install.managed))
     assert.equal(pkgStore.getRecord('demo'), undefined)
-    await handle.close()
+    await handle.database.close()
 
-    const verified = await openStore(base)
-    t.onTestFinished(() => verified.close())
+    const verified = await openStoreAt(base)
+    t.onTestFinished(() => verified.database.close())
     assert.equal(verified.store.getPluginDoc('__global', 'demo:records'), undefined)
     assert.equal(verified.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
   })
@@ -162,8 +147,8 @@ for (const injectFailure of [false, true]) {
 
 test('disable leaves durable data intact and re-enable reads back original values', async (t) => {
   const base = useTempDir(t, 'helmx-purge-disable-')
-  const handle = await openStore(base)
-  t.onTestFinished(() => handle.close())
+  const handle = await openStoreAt(base)
+  t.onTestFinished(() => handle.database.close())
   const host = makeHost(handle, join(base, 'plugins'))
 
   await host.register(demoDef(true))

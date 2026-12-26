@@ -6,21 +6,18 @@
  *    pre-crash structured backfill, `:schema-heal` dedup, settled plain text + title preservation) and SIGKILL
  *    with zero duplicate user entries.
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'vitest'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
-import { registerClosableTempDir } from '@helmx/test-kit/node'
+import { fauxAssistantMessage, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import type { AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { fauxToolMsg, deferred } from './helpers.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
-import { openRuntime } from './helpers/runtime-fixture.js'
-import { collectToolResultTexts } from './helpers/spawn-fixture.js'
+import { withResource, fauxToolMsg, createBarrier, useTempDir as allocTempDir } from './helpers.js'
+import { closeWhileGated, openTestRuntime, openRuntime } from './helpers/runtime-fixture.js'
+import { collectToolResultTexts, spawnChild } from './helpers/spawn-fixture.js'
 import { runSeederUntilSigkill } from './helpers/crash-seeder.js'
 
 async function countUserEntries(runtime: KernelRuntime, conversationId: number): Promise<number> {
@@ -52,19 +49,11 @@ async function registerTool(
 }
 
 test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', async (t) => {
-  const runtimes: KernelRuntime[] = []
-  const dir = await registerClosableTempDir(t, 'helmx-reattach-boundary-', async () => {
-    for (const r of runtimes) await r.close().catch(() => {})
-  })
-  const runtime = await openRuntime(dir)
-  runtimes.push(runtime)
+  const dir = allocTempDir(t, 'helmx-reattach-boundary-')
+  const runtime = await openTestRuntime(t, { dir })
 
   runtime.__faux.setResponses([fauxAssistantMessage('initial child done')])
-  let childId = 0
-  await runtime.agentSpawn.spawnAgent({
-    parentConversationId: 1, prompt: 'initial spawn', requestId: 'req-init',
-    onResolved: (info) => { childId = info.conversationId ?? 0 },
-  })
+  const { childId } = await spawnChild(runtime, { prompt: 'initial spawn', requestId: 'req-init' })
   assert.ok(childId > 1)
   const convCountBefore = runtime.conversations.listConversations().length
   const callsBefore = runtime.__faux.state.callCount
@@ -93,11 +82,10 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
   // Concurrent reattach lock: 409 subagent_in_use + activeSpawnExecutions cleanup.
   const childWorkDir = join(dir, 'slow-child')
   mkdirSync(childWorkDir, { recursive: true })
-  const entered = deferred<void>()
-  const gate = deferred<void>()
+  const pause = createBarrier(t)
   await registerTool(runtime, 'test:reattach-lock', [{
     name: 'hold_tool',
-    execute: async () => { entered.resolve(); await gate.promise; return 'released' },
+    execute: async () => { await pause.wait(); return 'released' },
   }])
   runtime.__faux.setResponses([
     fauxToolMsg('hold_tool', {}, { id: 'hold-1' }),
@@ -108,46 +96,38 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
     parentConversationId: 1, prompt: 'run blocking', requestId: 'req-concurrent', cwd: childWorkDir,
     onResolved: (info) => { slowChildId = info.conversationId ?? 0 },
   })
-  await entered.promise
+  await pause.entered
   assert.ok(runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId))
   await rejectsCode(
     () => runtime.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'concurrent', requestId: 'req-concurrent', reattach: { conversationId: slowChildId } }),
     'subagent_in_use', 409,
   )
-  gate.resolve()
+  pause.release()
   assert.equal(await firstRun, 'slow child done')
   assert.equal(runtime.agentSpawn.listActiveSpawnExecutions().some((info) => info.conversationId === slowChildId), false)
 })
 
 test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', async (t) => {
-  const runtimes: KernelRuntime[] = []
-  const closeDir = await registerClosableTempDir(t, 'helmx-plugin-replay-close-', async () => {
-    for (const r of runtimes) await r.close().catch(() => {})
-  })
+  const closeDir = allocTempDir(t, 'helmx-plugin-replay-close-')
 
   // A) Graceful runtime.close() replays replay:'safe' tool.
   let firstCalls = 0, replayCalls = 0
-  const enteredSafe = deferred<void>()
-  const gateFirst = deferred<void>()
-  const r1 = await openRuntime(closeDir, { autoResume: false })
+  const r1 = await openTestRuntime(t, { dir: closeDir, autoResume: false })
+  const firstCall = createBarrier(t)
   const keySchema = { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] }
   await registerTool(r1, 'test:replay-close', [{
     name: 'safe_lookup', replay: 'safe', schema: keySchema,
-    execute: async (input: { key: string }) => { firstCalls += 1; enteredSafe.resolve(); await gateFirst.promise; return `never:${input.key}` },
+    execute: async (input: { key: string }) => { firstCalls += 1; await firstCall.wait(); return `never:${input.key}` },
   }])
   await r1.start()
   r1.__faux.setResponses([fauxToolMsg('safe_lookup', { key: 'alpha' }, { id: 'plugin-call-1' })])
   void r1.conversations.submitInput(1, 'invoke safe plugin tool').catch(() => {})
-  await enteredSafe.promise
-  const closing = r1.close()
-  await delay(60)
-  gateFirst.resolve()
-  await closing
+  await firstCall.entered
+  await closeWhileGated(r1, firstCall.release, 60)
   assert.equal(firstCalls, 1)
 
   let capturedCtx: TranscriptContext | undefined
-  const r2 = await openRuntime(closeDir, { autoResume: false })
-  runtimes.push(r2)
+  const r2 = await openTestRuntime(t, { dir: closeDir, autoResume: false })
   r2.__faux.setResponses([(ctx) => { capturedCtx = ctx; return fauxAssistantMessage('safe plugin tool replayed cleanly') }])
   await registerTool(r2, 'test:replay-close', [{
     name: 'safe_lookup', replay: 'safe', schema: keySchema,
@@ -160,9 +140,8 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
   assert.ok(collectToolResultTexts(capturedCtx).some((tr) => !tr.isError && tr.text.includes('SAFE_REPLAYED:alpha')))
 
   // B) Real SIGKILL crash: safe replays once, unsafe never replays.
-  const killDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-sigkill-'))
-  const seedDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-seed-'))
-  t.onTestFinished(() => { rmSync(seedDir, { recursive: true, force: true }); rmSync(killDir, { recursive: true, force: true }) })
+  const killDir = allocTempDir(t, 'helmx-plugin-replay-sigkill-')
+  const seedDir = allocTempDir(t, 'helmx-plugin-replay-seed-')
   const safeMarker = join(killDir, 'safe_runs.txt')
   const unsafeMarker = join(killDir, 'unsafe_runs.txt')
 
@@ -194,8 +173,7 @@ await new Promise(() => {})
   assert.deepEqual([readFileSync(safeMarker, 'utf8'), readFileSync(unsafeMarker, 'utf8')], ['s', 'u'])
 
   let sigkillCtx: TranscriptContext | undefined
-  const recovered = await openRuntime(killDir, { autoResume: false })
-  try {
+  await withResource(openRuntime(killDir, { autoResume: false }), async (recovered) => {
     recovered.__faux.setResponses([(ctx) => { sigkillCtx = ctx; return fauxAssistantMessage('SIGKILL replay verified') }])
     const itemSchema = { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] }
     await registerTool(recovered, 'test:replay-sigkill', [
@@ -209,9 +187,7 @@ await new Promise(() => {})
     const results = collectToolResultTexts(sigkillCtx)
     assert.ok(results.some((tr) => !tr.isError && tr.text.includes('SIGKILL_SAFE_OK:k1')))
     assert.ok(results.some((tr) => tr.isError && /interrupted/i.test(tr.text)))
-  } finally {
-    await recovered.close()
-  }
+  })
 })
 
 test('spawnAgent(requestId + reattach.conversationId) resumes in-place across runtime.close() (schema+gate / pre-crash backfill / heal / plain)', async (t) => {
@@ -222,50 +198,40 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     additionalProperties: false,
   } as Record<string, unknown>
 
-  const runtimes: KernelRuntime[] = []
-  const closeAll = async () => { for (const r of runtimes) await r.close().catch(() => {}) }
-
   async function runCloseAndReattachScenario(opts: {
     prefix: string
     pluginId: string
     toolName: string
-    firstResponses: Parameters<KernelRuntime['__faux' & never]> extends never ? unknown[] : never
-    secondResponses: unknown[]
-    spawnReq: Record<string, unknown>
+    firstResponses: FauxResponseStep[]
+    secondResponses: FauxResponseStep[]
+    spawnReq: Pick<AgentSpawnRequest, 'prompt' | 'requestId' | 'schema' | 'gate'>
     reattachBeforeStart?: boolean
-    setupDir?: (dir: string) => Record<string, unknown>
+    setupDir?: (dir: string) => { cwd: string }
   }) {
-    const dir = await registerClosableTempDir(t, opts.prefix, closeAll)
+    const dir = allocTempDir(t, opts.prefix)
     const extraReq = opts.setupDir?.(dir) ?? {}
-    const entered = deferred<void>()
-    const gate = deferred<void>()
-
-    const r1 = await openRuntime(dir, { autoResume: false })
-    runtimes.push(r1)
+    const r1 = await openTestRuntime(t, { dir, autoResume: false })
+    const pause = createBarrier(t)
     await registerTool(r1, opts.pluginId, [{
       name: opts.toolName, replay: 'safe',
-      execute: async () => { entered.resolve(); await gate.promise; return 'paused' },
+      execute: async () => { await pause.wait(); return 'paused' },
     }])
     await r1.start()
-    r1.__faux.setResponses(opts.firstResponses as never)
+    r1.__faux.setResponses(opts.firstResponses)
     let childId = 0
     const spawn1 = r1.agentSpawn.spawnAgent({
       parentConversationId: 1,
       ...opts.spawnReq,
       ...extraReq,
       onResolved: (info: AgentExecutionInfo) => { childId = info.conversationId ?? 0 },
-    } as never).catch(() => undefined)
-    await entered.promise
+    }).catch(() => undefined)
+    await pause.entered
     assert.ok(childId > 1)
-    const closing = r1.close()
-    await delay(60)
-    gate.resolve()
-    await closing
+    await closeWhileGated(r1, pause.release, 60)
     await spawn1
 
-    const r2 = await openRuntime(dir, { autoResume: false })
-    runtimes.push(r2)
-    r2.__faux.setResponses(opts.secondResponses as never)
+    const r2 = await openTestRuntime(t, { dir, autoResume: false })
+    r2.__faux.setResponses(opts.secondResponses)
     await registerTool(r2, opts.pluginId, [{ name: opts.toolName, replay: 'safe', execute: () => 'resumed_ok' }])
     let resolved: AgentExecutionInfo | undefined
     let gateRes: AgentGateResult | undefined
@@ -276,7 +242,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
         reattach: { conversationId: childId },
         onResolved: (info: AgentExecutionInfo) => { resolved = info },
         onGateResult: (g: AgentGateResult) => { gateRes = g },
-      } as never)
+      })
     let result: unknown
     if (opts.reattachBeforeStart) {
       const p = doReattach()
@@ -350,24 +316,18 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   assert.equal(await countUserEntries(s3.r2, s3.childId), 2)
 
   // Scenario 4: already-settled plain text turn before close() reads persisted text, preserves title, runs gate with 0 model calls.
-  const dir4 = await registerClosableTempDir(t, 'helmx-reattach-close-plain-', closeAll)
+  const dir4 = allocTempDir(t, 'helmx-reattach-close-plain-')
   writeFileSync(join(dir4, 'plain-gate.txt'), 'pass\n', 'utf8')
-  const r4a = await openRuntime(dir4, { autoResume: true })
-  runtimes.push(r4a)
+  const r4a = await openTestRuntime(t, { dir: dir4, autoResume: true })
   r4a.__faux.setResponses([fauxAssistantMessage('PRE_RESTART_PLAIN_TEXT')])
-  let childId4 = 0
-  assert.equal(
-    await r4a.agentSpawn.spawnAgent({
-      parentConversationId: 1, prompt: 'plain text task', title: 'Original plain task', requestId: 'req-plain-done', cwd: dir4,
-      onResolved: (info) => { childId4 = info.conversationId ?? 0 },
-    }),
-    'PRE_RESTART_PLAIN_TEXT',
-  )
+  const { childId: childId4, result } = await spawnChild(r4a, {
+    prompt: 'plain text task', title: 'Original plain task', requestId: 'req-plain-done', cwd: dir4,
+  })
+  assert.equal(result, 'PRE_RESTART_PLAIN_TEXT')
   assert.equal(r4a.conversations.getConversation(childId4).title, 'Original plain task')
   await r4a.close()
 
-  const r4b = await openRuntime(dir4, { autoResume: true })
-  runtimes.push(r4b)
+  const r4b = await openTestRuntime(t, { dir: dir4, autoResume: true })
   let plainGate: AgentGateResult | undefined
   assert.equal(
     await r4b.agentSpawn.spawnAgent({
@@ -384,9 +344,8 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
 })
 
 test('spawnAgent(requestId + reattach.conversationId) recovers in-place across SIGKILL (before-tool & after-tool backfill + gate)', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-'))
-  const seedDir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-seed-'))
-  t.onTestFinished(() => { rmSync(seedDir, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }) })
+  const dir = allocTempDir(t, 'helmx-reattach-sigkill-')
+  const seedDir = allocTempDir(t, 'helmx-reattach-sigkill-seed-')
   const childWorkDir = join(dir, 'child-workspace')
   const childWorkPost = join(dir, 'work-post')
   mkdirSync(childWorkDir, { recursive: true })
@@ -443,8 +402,7 @@ await new Promise(() => {})
   assert.deepEqual([readFileSync(join(childWorkDir, 'bash_runs.txt'), 'utf8'), readFileSync(join(childWorkPost, 'step.txt'), 'utf8')], ['x', 'y'])
 
   let seenInterruptedBash = false, f2BeforeCallCount = 0
-  const recovered = await openRuntime(dir, { autoResume: false })
-  try {
+  await withResource(openRuntime(dir, { autoResume: false }), async (recovered) => {
     recovered.__faux.setResponses(Array.from({ length: 16 }, () => (ctx) => {
       const promptText = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '')
       if (promptText.includes('submit structured result')) {
@@ -486,7 +444,5 @@ await new Promise(() => {})
     assert.equal(postGate?.ok, true)
     assert.equal(await countUserEntries(recovered, postChildId), 1)
     assert.equal(recovered.conversations.listConversations().length, 3)
-  } finally {
-    await recovered.close()
-  }
+  })
 })

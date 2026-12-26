@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createModels } from '@earendil-works/pi-ai/models'
-import { startHub } from '@helmx/hub-http'
+import { openAuthenticatedHub } from './helpers/http-api.js'
 import type { PluginSessionDocHandle } from '@helmx/protocol'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import type { CleanupRegistrar } from './helpers.js'
@@ -33,12 +33,7 @@ async function openApp(t: CleanupRegistrar): Promise<App> {
   let metrics!: PluginSessionDocHandle<{ n: number }>
   await kernel.plugins.register(makeTestPlugin('p:lifecycle', (ctx) => { metrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true }) }))
   await kernel.start()
-  const hub = await startHub({ kernel: kernel as never, port: 0 })
-  t.onTestFinished(() => hub.close().catch(() => {}))
-  const setup = await fetch(`${hub.url}/api/auth/setup`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'sd-lifecycle-pass' }),
-  })
-  const { token } = (await setup.json()) as { token: string }
+  const { hub, token } = await openAuthenticatedHub(t, kernel, 'sd-lifecycle-pass')
   return { kernel, url: hub.url, token, metrics }
 }
 

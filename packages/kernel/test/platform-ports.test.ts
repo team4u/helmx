@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -53,24 +54,22 @@ function platformWriteEntries(facade: ReturnType<typeof facadeOf>, s: Pick<Platf
   ]
 }
 
-const isHelmx = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
-
 describe('platform ports', () => {
   it('mandatory platform/execution factories and nodeCredentials fail fast with 501 without creating storage', async (t) => {
     const root = useTempDir(t, 'helmx-platform-missing-')
     const openUntyped = KernelRuntime.open as unknown as (opts: Record<string, unknown>) => Promise<KernelRuntime>
 
     const d1 = join(root, 'no-plat')
-    await assert.rejects(() => openUntyped({ execution: createEnvFabric, dataDir: d1, cwd: root, autoResume: false }), isHelmx('platform_unavailable', 501))
+    await assert.rejects(() => openUntyped({ execution: createEnvFabric, dataDir: d1, cwd: root, autoResume: false }), isHelmxError('platform_unavailable', 501))
     assert.equal(existsSync(d1), false)
 
     const d2 = join(root, 'no-exec')
-    await assert.rejects(() => openUntyped({ platform: createPlatform, dataDir: d2, cwd: root, autoResume: false }), isHelmx('env_fabric_unavailable', 501))
+    await assert.rejects(() => openUntyped({ platform: createPlatform, dataDir: d2, cwd: root, autoResume: false }), isHelmxError('env_fabric_unavailable', 501))
     assert.equal(existsSync(d2), false)
 
     await assert.rejects(
       () => openRuntime(join(root, 'no-creds'), { useFaux: false, cwd: root, autoResume: false, platform: (h) => ({ ...createPlatform(h), nodeCredentials: undefined as never }) }),
-      isHelmx('platform_unavailable', 501),
+      isHelmxError('platform_unavailable', 501),
     )
   })
 
@@ -130,7 +129,7 @@ describe('platform ports', () => {
     const entries = platformWriteEntries(facadeOf(built[0]!), built[0]!)
     assert.deepEqual(entries.map(([n]) => n), PLATFORM_WRITE_ENTRY_NAMES)
     for (const [entry, write] of entries) {
-      await assertRejectedWriteLeavesDirUnchanged(dataDir, write, isHelmx('runtime_closed', 503), `closed ${entry}`)
+      await assertRejectedWriteLeavesDirUnchanged(dataDir, write, isHelmxError('runtime_closed', 503), `closed ${entry}`)
     }
     assert.deepEqual(await kernel.credentials.listAll(), { [GATEWAY.id]: 'sk-gw-fixture' })
 
@@ -153,10 +152,10 @@ describe('platform ports', () => {
         return services
       },
     })
-    assert.ok(isHelmx('internal_error', 500)(report.directGuardError))
-    assert.ok(isHelmx('internal_error', 500)(report.directRedactionError))
+    assert.ok(isHelmxError('internal_error', 500)(report.directGuardError))
+    assert.ok(isHelmxError('internal_error', 500)(report.directRedactionError))
     for (const { entry, error, before, after } of report.entries) {
-      assert.ok(isHelmx('internal_error', 500)(error), entry)
+      assert.ok(isHelmxError('internal_error', 500)(error), entry)
       assert.deepEqual(after, before, entry)
       assert.ok(Object.keys(after).every((f) => !/^(providers|credentials|templates|config)\.json$/.test(f) && !f.startsWith('profiles/') && !f.startsWith('skills/')))
     }
@@ -188,7 +187,7 @@ describe('platform ports', () => {
     const before1 = await snapshotFiles(d1)
     release.resolve()
     await holding
-    await assert.rejects(pendingCred, isHelmx('runtime_closed', 503))
+    await assert.rejects(pendingCred, isHelmxError('runtime_closed', 503))
     assert.deepEqual(await snapshotFiles(d1), before1)
     assert.equal(existsSync(join(d1, 'credentials.json')), false)
 
@@ -201,7 +200,7 @@ describe('platform ports', () => {
     ]
     await k2.close()
     const before2 = await snapshotFiles(d2)
-    for (const outcome of pendingQ) assert.ok(isHelmx('runtime_closed', 503)(await outcome))
+    for (const outcome of pendingQ) assert.ok(isHelmxError('runtime_closed', 503)(await outcome))
     assert.deepEqual(await snapshotFiles(d2), before2)
     assert.equal(existsSync(join(d2, 'providers.json')), false)
     assert.equal(existsSync(join(d2, 'templates.json')), false)
@@ -214,7 +213,7 @@ describe('platform ports', () => {
     boot.bindPlatformHost(() => undefined, () => { guardCalls += 1; throw new HelmxError('runtime_closed', 'closing', 503) }, () => () => {})
     const before3 = await snapshotFiles(d3)
     const entries = platformWriteEntries(facadeOf(boot.platform), boot.platform)
-    for (const [entry, write] of entries) await assert.rejects(write, isHelmx('runtime_closed', 503), entry)
+    for (const [entry, write] of entries) await assert.rejects(write, isHelmxError('runtime_closed', 503), entry)
     assert.equal(guardCalls, entries.length)
     assert.deepEqual(await snapshotFiles(d3), before3)
   })

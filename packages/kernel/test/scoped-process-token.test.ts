@@ -1,10 +1,11 @@
+import { throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { PluginActionContext, ScopedProcessTokenHandle } from '@helmx/protocol'
 import { MAX_SCOPED_ALLOW_ACTIONS, ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { SecretStash } from '../src/services/index.js'
 import { useTempDir } from './helpers.js'
-import { makeTestPlugin, createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
 
 const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
 const ANY_OBJ = { type: 'object', additionalProperties: true } as const

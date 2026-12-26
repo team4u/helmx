@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
 import { CONVERSATION_STATUSES, HelmxError, REQUEST_SCHEMAS } from '@helmx/protocol'
@@ -161,8 +162,8 @@ describe('shared ConversationSummary and ConversationInput DTO parity', () => {
       { origin: 'system' }, { whenBusy: 'queue' }, { whenPendingAsk: 'steer' }, { createdAt: -1 },
       { meta: [] }, { attachments: ['a'] }, { attachments: [{ id: ' ', name: 'n', mimeType: 'text/plain', size: 1 }] },
     ]) {
-      assert.throws(() => assertHookPayload('input', { conversationId: 1, input: { ...input, ...over } }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_hook_result')
-      assert.throws(() => assertHookPayload('before_turn', { conversation: BASE_SUMMARY, inputs: [{ ...input, ...over }], tools: [], sections: [], messages: [] }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_hook_result')
+      assert.throws(() => assertHookPayload('input', { conversationId: 1, input: { ...input, ...over } }), isHelmxError('invalid_hook_result'))
+      assert.throws(() => assertHookPayload('before_turn', { conversation: BASE_SUMMARY, inputs: [{ ...input, ...over }], tools: [], sections: [], messages: [] }), isHelmxError('invalid_hook_result'))
     }
   })
 })

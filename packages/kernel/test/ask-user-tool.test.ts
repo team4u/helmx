@@ -22,9 +22,9 @@ import {
   createAskUserTool,
 } from '../src/runtime/tools.js'
 import { SecretStash } from '../src/services/index.js'
-import { fauxToolMsg, assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
+import { withResource, fauxToolMsg, assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
 import { extractContentText, recordUpserts } from './helpers/conv-fixture.js'
-import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, waitForPendingAsk } from './helpers/runtime-fixture.js'
 import { guardToolExecutionResult } from '../src/runtime/tools/tool-result-contract.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
@@ -162,22 +162,19 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     ])
 
     await runtime.conversations.submitInput(1, 'Pick cache')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { q1: 'Redis' } })
+    await runtime.asks.answerAsk((await waitForPendingAsk(runtime)).id, { answers: { q1: 'Redis' } })
     await runtime.conversations.waitForIdle(1)
     assert.ok(results[0]!.includes('User answers:\\n- Which cache?: Redis"'), results[0])
     assert.equal(results[0]!.includes('Redis (custom)'), false)
 
     await runtime.conversations.submitInput(1, 'Pick cache and extras')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { q1: 'SQLite', q2: ['AOF', 'Replica'] } })
+    await runtime.asks.answerAsk((await waitForPendingAsk(runtime)).id, { answers: { q1: 'SQLite', q2: ['AOF', 'Replica'] } })
     await runtime.conversations.waitForIdle(1)
     assert.ok(results[1]!.includes('User answers:\\n- Which cache?: SQLite (custom)\\n- Which extras?: AOF, Replica (custom)"'), results[1])
 
     // Without allowCustom the AskService refuses answers that are not labels, so no opaque identifier can leak through.
     await runtime.conversations.submitInput(1, 'Pick cache strictly')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    const strictAsk = runtime.asks.listAsks('pending')[0]!
+    const strictAsk = await waitForPendingAsk(runtime)
     assert.ok((strictAsk.inputSchema['properties'] as Record<string, Record<string, unknown>>)['q1']?.['oneOf'])
     await assertRejectsCode(() => runtime.asks.answerAsk(strictAsk.id, { answers: { q1: 'SQLite' } }), 'validation_error')
     assert.equal(runtime.asks.getAsk(strictAsk.id)?.status, 'pending')
@@ -226,8 +223,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     ])
 
     await runtime.conversations.submitInput(1, 'Pick cache layer')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    const pendingId = runtime.asks.listAsks('pending')[0]!.id
+    const pendingId = (await waitForPendingAsk(runtime)).id
 
     await assertRejectsCode(
       () => runtime.conversations.submitInput(1, 'Should reject', { origin: 'human', whenBusy: 'reject' }),
@@ -250,8 +246,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       (context) => { cancelledMessages = JSON.stringify(context.messages); return fauxAssistantMessage('Cancelled.') },
     ])
     await runtime.conversations.submitInput(1, 'Maybe delete data')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.cancelAsk(runtime.asks.listAsks('pending')[0]!.id, 'cancelled')
+    await runtime.asks.cancelAsk((await waitForPendingAsk(runtime)).id, 'cancelled')
     await runtime.conversations.waitForIdle(1)
     assert.match(cancelledMessages, /skipped or cancelled/i)
     assert.match(cancelledMessages, /Do not treat this as approval or confirmation/i)
@@ -267,8 +262,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await submitAndWait(runtime.conversations, 1, 'Initial message', { whenPendingAsk: 'reject' })
 
     await runtime.conversations.submitInput(1, 'Trigger ask')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    const activeAskId = runtime.asks.listAsks('pending')[0]!.id
+    const activeAskId = (await waitForPendingAsk(runtime)).id
 
     const rejectedErr = (await assertRejectsCode(
       () => runtime.conversations.submitInput(1, 'Blocked while pending', { origin: 'human', whenPendingAsk: 'reject' }),
@@ -386,12 +380,10 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
   it('aborting conversation cancels pending ask_user; restart sweeps orphaned core:ask_user asks', async (t) => {
     const dir = useTempDir(t, 'helmx-ask-abort-')
-    const r1 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (r1) => {
       r1.__faux.setResponses([() => askToolMsg({ questions: [{ question: 'Confirm?' }] })])
       await r1.conversations.submitInput(1, 'Ask me something')
-      await waitFor(() => r1.asks.listAsks('pending').length === 1)
-      const cancelledId = r1.asks.listAsks('pending')[0]!.id
+      const cancelledId = (await waitForPendingAsk(r1)).id
 
       await r1.conversations.abortConversation(1)
       await r1.conversations.waitForIdle(1)
@@ -403,9 +395,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
         kind: 'question', title: 'Orphaned question', inputSchema: { type: 'object', additionalProperties: false, properties: { q: { type: 'string', title: 'Question' } } },
       }).catch(() => {})
       await waitFor(() => r1.asks.listAsks('pending').length === 1)
-    } finally {
-      await r1.close()
-    }
+    })
 
     const r2 = await openTestRuntime(t, { dir })
     assert.equal(r2.asks.listAsks('pending').length, 0)
@@ -499,8 +489,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       (ctx) => { modelReply = JSON.stringify(ctx.messages); return fauxAssistantMessage('Received settings.') },
     ])
     await runtime.conversations.submitInput(1, 'Ask for settings')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    const [ask] = runtime.asks.listAsks('pending')
+    const ask = await waitForPendingAsk(runtime)
     assert.equal(ask?.kind, 'question')
     assert.equal(ask?.decisions, undefined)
     assert.deepEqual(ask?.initialValues, { enabled: false })
@@ -512,8 +501,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       redact: (text) => text, getConversation: (id) => runtime.conversations.getConversation(id), asks: runtime.asks,
     })
     const pending = tool.execute({ title: 'Settings', inputSchema: { type: 'object' } }, { conversationId: 1 } as never, {} as never)
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { count: 4, enabled: false } })
+    await runtime.asks.answerAsk((await waitForPendingAsk(runtime)).id, { answers: { count: 4, enabled: false } })
     assert.deepEqual((await pending).structuredOutput, { outcome: 'answered', answers: { count: 4, enabled: false } })
   })
 

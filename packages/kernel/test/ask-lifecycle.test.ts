@@ -2,17 +2,16 @@
  * AskService lifecycle contract tests: synchronous/async settlement, persistence error boundaries,
  * pre-allocated IDs, CAS `expectedStateSeq` atomicity, field/question validation, and secret redaction.
  */
+import { isHelmxError, rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { HelmxError, type AskAnswers } from '@helmx/protocol'
 import { withTimeout } from '@helmx/test-kit'
 import { AskService } from '../src/runtime/asks.js'
-import type { HelmxStore } from '../src/runtime/store.js'
 import { SecretStash } from '../src/services/index.js'
 import { assertRejectsCode, deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
-import { createTempDir, openStoreAt } from './helpers/runtime-fixture.js'
+import { failSqlRuns, openTestStore } from './helpers/store-fixture.js'
 
 const BASE_SPEC = {
   conversationId: 1,
@@ -30,12 +29,7 @@ async function openService(
     onError?: (error: unknown) => void
   } = {},
 ) {
-  const dir = await createTempDir(t, 'helmx-ask-lifecycle-')
-  const { store, database } = await openStoreAt(dir, { onError: options.onError })
-  t.onTestFinished(async () => {
-    await store.close().catch(() => {})
-    await database.close().catch(() => {})
-  })
+  const { store, database } = await openTestStore(t, 'helmx-ask-lifecycle-', { onError: options.onError })
   const events: Array<{ type: string; payload: unknown }> = []
   const pendingChanged: number[] = []
   const service = new AskService({
@@ -63,13 +57,6 @@ async function openService(
 
 const settlesWithin = <T>(p: Promise<T>, label: string, ms = 2_000): Promise<T> =>
   withTimeout(p, ms, `${label}: promise did not settle within ${ms}ms (hang regression)`)
-
-function patchDbRun(store: HelmxStore, shouldFail: (sql: string, params: unknown[]) => boolean): void {
-  const internals = store as unknown as { db: { run: (sql: string, ...params: unknown[]) => Promise<void> } }
-  const original = internals.db.run.bind(internals.db)
-  internals.db.run = (sql: string, ...params: unknown[]) =>
-    shouldFail(sql, params) ? Promise.reject(new Error('injected SQL failure')) : original(sql, ...params)
-}
 
 describe('Ask lifecycle: synchronous & async settlement', () => {
   it('synchronous cancelAsk(superseded) and answerAsk inside ask.upsert settle without hanging', async (t) => {
@@ -169,8 +156,8 @@ it('serializes new requests behind model input admission and drops cancelled cre
 describe('Ask persistence & event publish failures: never return false success', () => {
   it('creation INSERT failure rejects createAsk, suppresses ask.upsert, and enters broken store state', async (t) => {
     const reported: unknown[] = []
-    const { service, store, events } = await openService(t, { onError: (e) => reported.push(e) })
-    patchDbRun(store, (sql) => sql.includes('INSERT INTO helmx_asks'))
+    const { service, database, events } = await openService(t, { onError: (e) => reported.push(e) })
+    failSqlRuns(database.db, (sql) => sql.includes('INSERT INTO helmx_asks'))
     await assertRejectsCode(() => service.createAsk(BASE_SPEC), 'store_flush_failed')
     assert.equal(events.find((e) => e.type === 'ask.upsert'), undefined)
     await assert.rejects(
@@ -212,15 +199,15 @@ describe('Ask persistence & event publish failures: never return false success',
     assert.equal(await database.db.get("SELECT id FROM helmx_asks WHERE id = 'unpublished'"), undefined)
     await assertRejectsCode(() => service.answerAsk('unpublished', { answers: {} }), 'not_found', 404)
 
-    patchDbRun(store, (sql) => sql.startsWith('DELETE FROM helmx_asks'))
+    failSqlRuns(database.db, (sql) => sql.startsWith('DELETE FROM helmx_asks'))
     await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'failed-cleanup' }), 'store_flush_failed', 500)
     assert.match(String(store.error), /injected SQL failure/)
   })
 
   it('settlement UPDATE failure rejects answerAsk & createAsk waiter without ask.resolved; cancelByConversation rejects batch', async (t) => {
     const reported: unknown[] = []
-    const { service, pending, store, events } = await openService(t, { onError: (e) => reported.push(e) })
-    patchDbRun(store, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
+    const { service, pending, database, events } = await openService(t, { onError: (e) => reported.push(e) })
+    failSqlRuns(database.db, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
 
     const { id: askId, result: askP } = await pending()
     await assertRejectsCode(() => service.answerAsk(askId, { answers: { x: 'real answer' } }), 'store_flush_failed')
@@ -228,14 +215,14 @@ describe('Ask persistence & event publish failures: never return false success',
     assert.equal(events.find((e) => e.type === 'ask.resolved'), undefined)
     assert.ok(reported.length >= 1)
 
-    const { service: s2, store: st2, pending: pending2 } = await openService(t)
+    const { service: s2, database: db2, pending: pending2 } = await openService(t)
     const { result: p1 } = await pending2()
     const { result: p2 } = await pending2({ ...BASE_SPEC, title: 'second' })
-    patchDbRun(st2, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
+    const restore = failSqlRuns(db2.db, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
     await assertRejectsCode(() => s2.cancelByConversation(1), 'store_flush_failed')
     const outcomes = await Promise.allSettled([p1, p2])
     assert.ok(outcomes.some((o) => o.status === 'rejected'))
-    patchDbRun(st2, () => false)
+    restore()
   })
 
   it('terminal sync putAsk throw and ask.resolved publish throw both reject caller and createAsk waiter without hanging', async (t) => {
@@ -342,13 +329,13 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     const asksMap = (store as unknown as { askRepo: { rows: Map<string, { id: string; conversationId: number; specJson: string; status: string; createdAt: number }> } }).askRepo.rows
 
     asksMap.set('corrupt-1', { id: 'corrupt-1', conversationId: 1, specJson: '{"not":"an-ask-spec"}', status: 'pending', createdAt: 1 })
-    assert.throws(() => service.getAsk('corrupt-1'), (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted')
+    assert.throws(() => service.getAsk('corrupt-1'), isHelmxError('store_data_corrupted'))
     await assertRejectsCode(() => service.answerAsk('corrupt-1', { answers: { x: 'v' } }), 'store_data_corrupted')
 
     const valid = { id: 'skew-1', conversationId: 1, title: 'skewed', kind: 'approval', status: 'answered', createdAt: 1, inputSchema: { type: 'object' }, initialValues: {} }
     for (const specJson of [JSON.stringify(valid), JSON.stringify({ ...valid, status: 'pending', conversationId: 2 })]) {
       asksMap.set('skew-1', { id: 'skew-1', conversationId: 1, specJson, status: 'pending', createdAt: 1 })
-      assert.throws(() => service.getAsk('skew-1'), (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted')
+      assert.throws(() => service.getAsk('skew-1'), isHelmxError('store_data_corrupted'))
     }
     asksMap.delete('skew-1')
   })

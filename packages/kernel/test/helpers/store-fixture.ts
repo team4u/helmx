@@ -2,24 +2,51 @@
  * Shared SQLite `HelmxStore`, temp directory, profile, and skill fixtures for `@helmx/kernel` tests.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { SqliteExecutor, SqliteValue } from '@earendil-works/chord/sqlite'
 import { openHelmxDatabase, type HelmxDatabase } from '../../src/runtime/sqlite.js'
 import { HelmxStore } from '../../src/runtime/store.js'
-import { cleanupDir, makeTempDir, type CleanupRegistrar } from '../helpers.js'
+import { useTempDir as allocTempDir, type CleanupRegistrar } from '../helpers.js'
 
 export function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
   const db = new DatabaseSync(dbPath, { readOnly })
   try { return fn(db) } finally { db.close() }
 }
 
-/** Creates a fresh temp directory and registers `t.onTestFinished` to remove it after the test. */
-export async function createTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): Promise<string> {
-  const dir = await makeTempDir(prefix)
-  t.onTestFinished(() => cleanupDir(dir))
-  return dir
+/** Fail matching writes until restored. Keep normal statements on the real connection. */
+export function failSqlRuns(
+  db: SqliteExecutor, matches: (sql: string, params: SqliteValue[]) => boolean, message = 'injected SQL failure',
+) {
+  const run = db.run
+  db.run = (sql, ...params) => matches(sql, params) ? Promise.reject(new Error(message)) : run.call(db, sql, ...params)
+  return () => { db.run = run }
+}
+
+/** Transaction statements use a separate executor. Arm a single failure across both executors. */
+export function failNextWrite({ db }: HelmxDatabase, fragment: string) {
+  const { transaction, exec } = db
+  const restoreRun = failSqlRuns(db, matches)
+  let armed = true
+  function matches(sql: string) {
+    if (!armed || !sql.includes(fragment)) return false
+    armed = false
+    restoreRun()
+    db.exec = exec
+    db.transaction = transaction
+    return true
+  }
+  function interceptExec(target: SqliteExecutor) {
+    const execute = target.exec.bind(target)
+    target.exec = (sql) => matches(sql) ? Promise.reject(new Error('injected SQL failure')) : execute(sql)
+  }
+  interceptExec(db)
+  const begin = transaction.bind(db)
+  db.transaction = (callback) => begin((tx) => {
+    failSqlRuns(tx, matches)
+    interceptExec(tx)
+    return callback(tx)
+  })
 }
 
 /** Opens a real SQLite-backed `HelmxStore` at `dir` and loads its snapshot. */
@@ -30,25 +57,24 @@ export async function openStoreAt(dir: string, options?: ConstructorParameters<t
     await database.close()
     throw error
   }
-  return { store, database }
+  async function close() {
+    try {
+      await store.close()
+    } finally {
+      await database.close()
+    }
+  }
+  return { store, database, close }
 }
 
 /** Opens a temporary SQLite `HelmxStore` auto-cleaned via `t.onTestFinished`. */
-export async function openTestStore(
-  t: CleanupRegistrar,
-  options: { parentDir?: string; prefix?: string } = {},
-) {
-  const dir = await mkdtemp(join(options.parentDir ?? tmpdir(), options.prefix ?? 'helmx-store-'))
-  const openDbs: HelmxDatabase[] = []
+export async function openTestStore(t: CleanupRegistrar, prefix: string, options?: Parameters<typeof openStoreAt>[1]) {
+  const dir = allocTempDir(t, prefix)
   const reopen = async () => {
-    const opened = await openStoreAt(dir)
-    openDbs.push(opened.database)
+    const opened = await openStoreAt(dir, options)
+    t.onTestFinished(() => opened.close().catch(() => {}))
     return opened
   }
-  t.onTestFinished(async () => {
-    for (const db of openDbs.reverse()) await db.close().catch(() => {})
-    await cleanupDir(dir)
-  })
   return { dir, ...await reopen(), reopen }
 }
 

@@ -10,15 +10,15 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { HelmxError } from '@helmx/protocol'
 import type {
   ConversationLive,
+  InputHookPayload,
   ConversationSummary,
-  HelmxEventFrame,
   TurnSettledPayload,
 } from '@helmx/protocol'
 import { ConversationTracker, type TrackerEvents } from '../../src/runtime/conversations.js'
 import type { KernelRuntime } from '../../src/runtime/index.js'
 import { getSdkConversation } from '../../src/runtime/sdk-ids.js'
 import { initialConversationState, type ConvMeta } from '../../src/runtime/store/conversation-repo.js'
-import { deferred, makeFauxModels, type CleanupRegistrar } from '../helpers.js'
+import { createBarrier, deferred, makeFauxModels, type CleanupRegistrar } from '../helpers.js'
 import type { TestRuntime } from './runtime-fixture.js'
 import { openStoreAt } from './store-fixture.js'
 
@@ -117,6 +117,22 @@ export function harnessOf(kernel: KernelRuntime): Harness {
   return kernel['harness']
 }
 
+/** Keep the input hook suspended while a second write advances the conversation. */
+export async function pauseInput(
+  t: CleanupRegistrar, kernel: KernelRuntime, id: string, matches: (payload: InputHookPayload) => boolean,
+) {
+  const barrier = createBarrier(t)
+  await kernel.plugins.register({
+    id,
+    definePlugin(ctx) {
+      ctx.hook.onInput(async (payload) => {
+        if (matches(payload)) await barrier.wait()
+      })
+    },
+  })
+  return barrier
+}
+
 /** Pause an SDK lookup before I/O. Restore it on failure as well as explicit release. */
 export function pauseLookup(
   t: CleanupRegistrar, kernel: KernelRuntime, slot: 'conversation' | 'submission', target?: number,
@@ -124,23 +140,21 @@ export function pauseLookup(
   type Lookup = (id: never, ctx: Parameters<Harness['conversation']>[1]) => Promise<unknown>
   const harness: Record<typeof slot, Lookup> = harnessOf(kernel)
   const original = harness[slot]
-  const entered = deferred<void>()
-  const gate = deferred<void>()
+  const barrier = createBarrier()
   const lookup = original.bind(harness)
   let armed = true
   const paused: Lookup = (id, ctx) => {
     if (!armed || (target !== undefined && target !== Number(id))) return lookup(id, ctx)
     armed = false
-    entered.resolve()
-    return gate.promise.then(() => lookup(id, ctx))
+    return barrier.wait().then(() => lookup(id, ctx))
   }
   harness[slot] = paused
   const release = () => {
     if (harness[slot] === paused) harness[slot] = original
-    gate.resolve()
+    barrier.release()
   }
   t.onTestFinished(release)
-  return { entered: entered.promise, release }
+  return { entered: barrier.entered, release }
 }
 
 export function trackerOf(kernel: KernelRuntime): ConversationTracker {
@@ -205,26 +219,22 @@ export async function collectSettled(
   return settled
 }
 
-/** Subscribes to `conversation.upsert` frames for `conversationId` (or all conversations when omitted). */
-export function recordUpserts(
-  kernel: KernelRuntime,
-  conversationId?: number,
-): {
-  frames: ConversationSummary[]
-  events: Array<{ conversation: ConversationSummary; seq: number }>
-  stop: () => void
-} {
+/** Compare just the stated fields, including explicit expectations of undefined. */
+export function assertConvFields(summary: ConversationSummary, expected: Partial<ConversationSummary>) {
+  for (const key of Object.keys(expected) as (keyof ConversationSummary)[]) {
+    assert.deepEqual(summary[key], expected[key], `conversation ${summary.id}.${key}`)
+  }
+}
+
+/** Pass a test context for automatic cleanup, or unsubscribe explicitly before a restart. */
+export function recordUpserts(kernel: KernelRuntime, conversationId?: number, t?: CleanupRegistrar) {
   const frames: ConversationSummary[] = []
-  const events: Array<{ conversation: ConversationSummary; seq: number }> = []
-  const stop = kernel.events.subscribe((frame: HelmxEventFrame) => {
-    if (frame.event.type !== 'conversation.upsert') return
-    const conversation = (frame.event as { conversation?: ConversationSummary }).conversation
-    if (!conversation) return
-    if (conversationId !== undefined && conversation.id !== conversationId) return
-    frames.push(conversation)
-    events.push({ conversation, seq: frame.seq })
+  const stop = kernel.events.subscribe(({ event }) => {
+    if (event.type !== 'conversation.upsert' || !('conversation' in event)) return
+    if (conversationId === undefined || event.conversation.id === conversationId) frames.push(event.conversation)
   })
-  return { frames, events, stop }
+  t?.onTestFinished(stop)
+  return { frames, stop }
 }
 
 /** Extracts plain text from either a string or a pi-ai content block array. */
@@ -260,12 +270,7 @@ export async function registerHoldTool(
   toolName: string,
   result = 'step-ok',
 ) {
-  const started = deferred<void>()
-  const gate = deferred<void>()
-  t.onTestFinished(() => {
-    started.resolve()
-    gate.resolve()
-  })
+  const gate = createBarrier(t)
   await kernel.plugins.register({
     id: pluginId,
     definePlugin(ctx) {
@@ -274,15 +279,14 @@ export async function registerHoldTool(
         description: 'holds turn open until gate opens',
         inputSchema: { type: 'object', additionalProperties: false },
         execute: async () => {
-          started.resolve()
-          await gate.promise
+          await gate.wait()
           return result
         },
       })
     },
   })
   kernel.refreshPluginTools()
-  return { started: started.promise, release: () => gate.resolve() }
+  return { started: gate.entered, release: gate.release }
 }
 
 interface TrackerHarnessOptions {
@@ -298,7 +302,6 @@ type TrackerHarness = Awaited<ReturnType<typeof openStoreAt>> & {
   tracker: ConversationTracker
   faux: ReturnType<typeof makeFauxModels>['faux']
   createConv(meta?: Partial<ConvMeta>): Promise<{ conv: SdkConversation; id: number }>
-  close(): Promise<void>
 }
 
 /** Keep resume, mirror creation and observation separate for the restart and history tests. */

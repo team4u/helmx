@@ -2,6 +2,7 @@
  * Server-persisted UI preferences (`UiPreferencesStore`, `/api/preferences/ui`,
  * `core:preferences.{ui_get,ui_update}`, SSE `snapshot.uiPreferences` & `ui_preferences.changed`).
  */
+import { rejectsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -12,7 +13,6 @@ import { assembleHelmxEvent } from '../src/runtime/event-validation.js'
 import { UiPreferencesStore, type EventStreamFrame } from '../src/runtime/index.js'
 import { useTempDir } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 const DECODER = new TextDecoder()

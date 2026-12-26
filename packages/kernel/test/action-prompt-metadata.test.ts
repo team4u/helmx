@@ -1,3 +1,4 @@
+import { isHelmxError } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, type ConversationSummary, type PluginActionSpec, type PluginToolSpec } from '@helmx/protocol'
@@ -138,7 +139,7 @@ test('actionToolResult supports formatOutput with redaction, validation, and thr
   for (const formatOutput of [() => undefined as never, () => [{ type: 'image', data: 'abc' }] as never]) {
     assert.throws(
       () => actionToolResult({ id: 'item-3', note: 'ok' }, {}, redact, { toolName: 'demo_tool', formatOutput }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.status === 500,
+      isHelmxError('invalid_tool_result', 500),
     )
   }
 })

@@ -5,7 +5,24 @@
  * frames in delivery order. No SSE bytes here: framing, headers, keepalive and byte budgets belong to `@helmx/hub-http`
  * (covered by its own transport tests); these helpers only assert kernel stream semantics.
  */
-import type { EventStreamFrame, EventStreamHandle, EventStreamSink } from '../../src/runtime/events.js'
+import { EventHub, type EventStreamFrame, type EventStreamHandle, type EventStreamSink, type SnapshotProvider } from '../../src/runtime/events.js'
+
+export function emptySnapshot(seq = 0): ReturnType<SnapshotProvider> {
+  return { seq, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }
+}
+
+/** Tests that mutate a snapshot between publications provide a stable snapshot object. */
+export function makeEventHub(options: Partial<ConstructorParameters<typeof EventHub>[0]> = {}) {
+  const persistedSeqs: number[] = []
+  const { initialSeq = 0, snapshot = () => emptySnapshot(initialSeq), persistSeq, ...rest } = options
+  const hub = new EventHub({
+    ...rest,
+    initialSeq,
+    snapshot,
+    persistSeq: persistSeq ?? ((seq) => persistedSeqs.push(seq)),
+  })
+  return { hub, persistedSeqs }
+}
 
 export interface RecordedFrame {
   readonly name: string
@@ -57,16 +74,12 @@ export class RejectingLiveSink extends RecordingEventSink {
  * live. Returns `false` when the stream closed before going live (the handle is closed in that case).
  */
 export function startStream(handle: EventStreamHandle, sink: RecordingEventSink): boolean {
-  for (const frame of handle.handshake) {
-    if (!sink.send(frame)) {
-      handle.close()
-      return false
-    }
-  }
-  for (const frame of handle.replay) {
-    if (!sink.send(frame)) {
-      handle.close()
-      return false
+  for (const frames of [handle.handshake, handle.replay]) {
+    for (const frame of frames) {
+      if (!sink.send(frame)) {
+        handle.close()
+        return false
+      }
     }
   }
   return handle.goLive()

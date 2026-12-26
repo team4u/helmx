@@ -2,13 +2,13 @@
  * Native subagent cwd normalization (`runNativeSpawn`), `resolveSpawnTarget`, `resolveSpawnTargetChain`,
  * and `spawnAgent` `Profile.restrictToCwd` + target-directory existence validation contracts.
  */
+import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { resolveSpawnTargetChain, resolveSpawnTargetNodeId } from '../src/runtime/spawn-target.js'
-import { rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 import { createSpawnTargetStub, useNativeSpawnEnv } from './helpers/spawn-fixture.js'
 
 test('fresh spawn: local canonical, remote win32 WSL, unmappable POSIX reject, unknown passthrough, relative reject', async (t) => {
@@ -17,14 +17,8 @@ test('fresh spawn: local canonical, remote win32 WSL, unmappable POSIX reject, u
   const wtRoot = join(localEnv.defaultCwd, 'wt/a/c')
   mkdirSync(wtRoot, { recursive: true })
   localEnv.faux.setResponses([fauxAssistantMessage('ok')])
-  let resolved: { effectiveCwd?: string; nodeId?: string } | undefined
-  await localEnv.run({
-    parentConversationId: 1,
-    prompt: 'dry',
-    cwd: `${localEnv.defaultCwd}/wt/a/./b/../c`,
-    onResolved: (info: { effectiveCwd?: string; nodeId?: string }) => { resolved = info },
-  })
-  assert.equal(resolved?.effectiveCwd, wtRoot)
+  const resolved = await localEnv.resolve({ prompt: 'dry', cwd: `${localEnv.defaultCwd}/wt/a/./b/../c` })
+  assert.equal(resolved.effectiveCwd, wtRoot)
   assert.equal([...localEnv.mirrors.values()].at(-1)!.cwd, wtRoot)
 
   // 2. Relative cwd rejects without creating child mirror.
@@ -42,14 +36,8 @@ test('fresh spawn: local canonical, remote win32 WSL, unmappable POSIX reject, u
     prefix: 'helmx-spawn-cwd-',
   })
   winEnv.faux.setResponses([fauxAssistantMessage('ok')])
-  let winResolved: { nodeId?: string; effectiveCwd?: string } | undefined
-  await winEnv.run({
-    parentConversationId: 1,
-    prompt: 'dry',
-    cwd: '/mnt/c/repo/helmx',
-    onResolved: (info: { nodeId?: string; effectiveCwd?: string }) => { winResolved = info },
-  })
-  assert.deepEqual({ nodeId: winResolved?.nodeId, effectiveCwd: winResolved?.effectiveCwd }, { nodeId: 'win-build', effectiveCwd: 'C:\\repo\\helmx' })
+  const winResolved = await winEnv.resolve({ prompt: 'dry', cwd: '/mnt/c/repo/helmx' })
+  assert.deepEqual({ nodeId: winResolved.nodeId, effectiveCwd: winResolved.effectiveCwd }, { nodeId: 'win-build', effectiveCwd: 'C:\\repo\\helmx' })
   const winMirror = [...winEnv.mirrors.values()].at(-1)!
   assert.deepEqual({ cwd: winMirror.cwd, nodeId: winMirror.nodeId }, { cwd: 'C:\\repo\\helmx', nodeId: 'win-build' })
 
@@ -154,24 +142,16 @@ test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote m
 
   // 1. Dynamic remote nodeId on local profile + WSL path normalization.
   env.faux.setResponses([fauxAssistantMessage('ok-remote')])
-  let resolved: { nodeId?: string; effectiveCwd?: string; conversationId?: number } | undefined
-  await env.run({
-    parentConversationId: 1, prompt: 'run on win', nodeId: 'win-build', cwd: '/mnt/c/work/proj',
-    onResolved: (info: { nodeId?: string; effectiveCwd?: string; conversationId?: number }) => { resolved = info },
-  })
-  assert.equal(resolved?.nodeId, 'win-build')
-  assert.equal(resolved?.effectiveCwd, 'C:\\work\\proj')
-  const remoteChildId = resolved!.conversationId!
+  const resolved = await env.resolve({ prompt: 'run on win', nodeId: 'win-build', cwd: '/mnt/c/work/proj' })
+  assert.equal(resolved.nodeId, 'win-build')
+  assert.equal(resolved.effectiveCwd, 'C:\\work\\proj')
+  const remoteChildId = resolved.conversationId!
   assert.deepEqual({ nodeId: env.mirrors.get(remoteChildId)?.nodeId, cwd: env.mirrors.get(remoteChildId)?.cwd }, { nodeId: 'win-build', cwd: 'C:\\work\\proj' })
 
   // 2. Explicit nodeId='local' overrides remote Profile and falls back to defaultCwd.
   env.faux.setResponses([fauxAssistantMessage('ok-local')])
-  let resolvedLocal: { nodeId?: string; effectiveCwd?: string } | undefined
-  await env.run({
-    parentConversationId: 1, agentType: 'remote-win', prompt: 'force local', nodeId: 'local',
-    onResolved: (info: { nodeId?: string; effectiveCwd?: string }) => { resolvedLocal = info },
-  })
-  assert.deepEqual(resolvedLocal && { nodeId: resolvedLocal.nodeId, effectiveCwd: resolvedLocal.effectiveCwd }, { nodeId: 'local', effectiveCwd: env.defaultCwd })
+  const resolvedLocal = await env.resolve({ agentType: 'remote-win', prompt: 'force local', nodeId: 'local' })
+  assert.deepEqual({ nodeId: resolvedLocal.nodeId, effectiveCwd: resolvedLocal.effectiveCwd }, { nodeId: 'local', effectiveCwd: env.defaultCwd })
 
   // 3. Remote nodeId without cwd rejects 400 without creating conversation.
   const countBefore = env.mirrors.size

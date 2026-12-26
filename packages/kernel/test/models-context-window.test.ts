@@ -11,8 +11,7 @@ type WindowedModel = Model<string> & { helmxContextWindowKnown?: boolean }
 
 test('catalog contextWindow projection and models.changed backfill: unknown -> known -> cleared, keeping stateChangeSeq unchanged', async (t) => {
   const kernel = await openTestRuntime(t, { useFaux: false, autoResume: false, prefix: 'helmx-models-window-' })
-  const upserts = recordUpserts(kernel)
-  t.onTestFinished(upserts.stop)
+  const upserts = recordUpserts(kernel, undefined, t)
 
   const { faux } = makeFauxModels({ provider: 'win', models: [{ id: 'm-ctx' }, { id: 'm-bad' }] })
   const unknownModel: WindowedModel = { ...faux.getModel('m-ctx')!, contextWindow: 128_000, helmxContextWindowKnown: false }

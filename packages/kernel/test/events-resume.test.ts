@@ -1,35 +1,16 @@
+import { isHelmxError } from './helpers/errors.js'
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
 import {
-  HelmxError,
   type ConversationSummary,
   type HelmxEventFrame,
   type HelmxResumedFrame,
   type HelmxSnapshot,
 } from '@helmx/protocol'
-import { EventHub, type EventResumeCredentials, type HostDispatchedEvent } from '../src/runtime/events.js'
+import { type EventHub, type EventResumeCredentials, type HostDispatchedEvent } from '../src/runtime/events.js'
 import { SecretStash } from '../src/services/secret-stash.js'
-import { RecordingEventSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
+import { makeEventHub, RecordingEventSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { waitFor } from './helpers.js'
-
-function makeHub(opts?: {
-  bootId?: string
-  initialSeq?: number
-  ringMaxFrames?: number
-  ringMaxBytes?: number
-  persistSeq?: (seq: number) => void
-}) {
-  const persisted: number[] = []
-  const hub = new EventHub({
-    initialSeq: opts?.initialSeq ?? 0,
-    bootId: opts?.bootId,
-    snapshot: () => ({ seq: opts?.initialSeq ?? 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
-    persistSeq: opts?.persistSeq ?? ((seq) => persisted.push(seq)),
-    ...(opts?.ringMaxFrames !== undefined ? { ringMaxFrames: opts.ringMaxFrames } : {}),
-    ...(opts?.ringMaxBytes !== undefined ? { ringMaxBytes: opts.ringMaxBytes } : {}),
-  })
-  return { hub, persisted }
-}
 
 function connect(hub: EventHub, resume?: EventResumeCredentials) {
   const sink = new RecordingEventSink()
@@ -86,13 +67,13 @@ function assertReplay(hub: EventHub, afterSeq: number, expected: readonly number
 
 describe('EventHub resume: same-process catch-up and bootId semantics', () => {
   it('zero-event resume (0 and non-zero initialSeq), bootId UUIDs, serverTime, and subscriber cleanup', async () => {
-    const a = makeHub()
-    const b = makeHub()
+    const a = makeEventHub()
+    const b = makeEventHub()
     assert.match(a.hub.bootId, /^[0-9a-f-]{36}$/)
     assert.notEqual(a.hub.bootId, b.hub.bootId)
     assert.equal(a.hub.currentSnapshot().bootId, a.hub.bootId)
 
-    const { hub } = makeHub({ bootId: 'b1' })
+    const { hub } = makeEventHub({ bootId: 'b1' })
     const t0 = Date.now()
     const first = connect(hub)
     await waitFor(() => first.frames.length >= 1)
@@ -116,7 +97,7 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
     assert.equal(hub.subscriberCount, 0)
 
     // Non-zero initialSeq zero-event resume
-    const { hub: hub7 } = makeHub({ bootId: 'b1', initialSeq: 7 })
+    const { hub: hub7 } = makeEventHub({ bootId: 'b1', initialSeq: 7 })
     const r7 = connect(hub7, { afterSeq: 7, bootId: 'b1' })
     await waitFor(() => r7.frames.length >= 1)
     assertResumedFrame(r7.frames[0], { bootId: 'b1', seq: 7, headSeq: 7, conversationLives: [] })
@@ -124,7 +105,7 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
   })
 
   it('redacts replayed AskDoc copy and sends a fresh snapshot if a replayed answer is now secret', () => {
-    const { hub } = makeHub()
+    const { hub } = makeEventHub()
     const stash = new SecretStash()
     hub.redactFn = (text) => stash.redact(text)
     hub.publish('ask.upsert', {
@@ -153,7 +134,7 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
   })
 
   it('catches up 5 buffered frames plus 2 overlapping live publishes without gaps or duplicates', async () => {
-    const { hub } = makeHub({ bootId: 'b1' })
+    const { hub } = makeEventHub({ bootId: 'b1' })
     publishNotes(hub, 5)
     assert.equal(hub.seq, 5)
     const resumed = connect(hub, { afterSeq: 0, bootId: 'b1' })
@@ -172,9 +153,9 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
 
 describe('EventHub resume: snapshot fallbacks (cross-process, eviction, oversized, future, unknown bootId)', () => {
   it('cross-instance bootId, unknown bootId, and future seq fall back to snapshot', () => {
-    const { hub: hub1 } = makeHub({ bootId: 'b1' })
+    const { hub: hub1 } = makeEventHub({ bootId: 'b1' })
     publishNotes(hub1, 5)
-    const { hub: hub2 } = makeHub({ bootId: 'b2', initialSeq: 5 })
+    const { hub: hub2 } = makeEventHub({ bootId: 'b2', initialSeq: 5 })
     publishNotes(hub2, 2, { startTitle: 6 })
 
     const cross = assertSnapshot(hub2, 5, 'b1')
@@ -185,11 +166,11 @@ describe('EventHub resume: snapshot fallbacks (cross-process, eviction, oversize
   })
 
   it('eviction by frame count, byte budget, and oversized frame force snapshot for gaps while covered ranges resume', () => {
-    const { hub: count } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
+    const { hub: count } = makeEventHub({ bootId: 'b1', ringMaxFrames: 3 })
     publishNotes(count, 5)
-    const { hub: bytes } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
+    const { hub: bytes } = makeEventHub({ bootId: 'b1', ringMaxBytes: 1500 })
     publishNotes(bytes, 3, { bodyLength: 950 })
-    const { hub: big } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
+    const { hub: big } = makeEventHub({ bootId: 'b1', ringMaxBytes: 1500 })
     publishNotes(big, 2)
     big.publish('notification', { level: 'info', title: 'big', body: 'x'.repeat(2000) })
     publishNotes(big, 2, { startTitle: 4 })
@@ -205,7 +186,7 @@ describe('EventHub persistence ordering and ring contiguity defense-in-depth', (
   it('persistSeq failure leaves state untouched and next publishes resume contiguously', () => {
     const successes: number[] = []
     let failNext = true
-    const { hub } = makeHub({
+    const { hub } = makeEventHub({
       bootId: 'b1',
       persistSeq: (seq) => {
         if (failNext) { failNext = false; throw new Error('disk full') }
@@ -228,17 +209,17 @@ describe('EventHub persistence ordering and ring contiguity defense-in-depth', (
   })
 
   it('middle hole, dropped tail, and non-contiguous append defend ring integrity', () => {
-    const { hub: mid } = makeHub({ bootId: 'b1' })
+    const { hub: mid } = makeEventHub({ bootId: 'b1' })
     publishNotes(mid, 4)
     ringOf(mid).splice(1, 1)
     assertSnapshot(mid, 1)
 
-    const { hub: tail } = makeHub({ bootId: 'b1' })
+    const { hub: tail } = makeEventHub({ bootId: 'b1' })
     publishNotes(tail, 3)
     ringOf(tail).pop()
     assertSnapshot(tail, 0)
 
-    const { hub: reset } = makeHub({ bootId: 'b1' })
+    const { hub: reset } = makeEventHub({ bootId: 'b1' })
     publishNotes(reset, 2)
     ringOf(reset).pop()
     publishNotes(reset, 1, { startTitle: 3 })
@@ -249,11 +230,11 @@ describe('EventHub persistence ordering and ring contiguity defense-in-depth', (
 
 describe('EventHub transient conversation.live separation and default ring capacity', () => {
   it('publish refuses conversation.live while publishTransientLive bypasses seq/persistSeq/ring and redacts+dispatches', async () => {
-    const { hub, persisted } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
+    const { hub, persistedSeqs: persisted } = makeEventHub({ bootId: 'b1', ringMaxFrames: 3 })
     try {
       assert.throws(
         () => hub.publish('conversation.live' as never, { live: { conversationId: 1, text: 'x', tools: [] } } as never),
-        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_event',
+        isHelmxError('invalid_event'),
       )
       assert.equal(hub.seq, 0)
       assert.deepEqual(persisted, [])
@@ -283,7 +264,7 @@ describe('EventHub transient conversation.live separation and default ring capac
     }
 
     // Redaction + hostDispatcher delivery
-    const { hub: hRedact } = makeHub({ bootId: 'b1' })
+    const { hub: hRedact } = makeEventHub({ bootId: 'b1' })
     hRedact.redactFn = (text) => text.replaceAll('sk-secret-xyz', '[REDACTED]')
     const dispatched: HostDispatchedEvent[] = []
     hRedact.setHostDispatcher((evt) => { dispatched.push(evt) })
@@ -307,7 +288,7 @@ describe('EventHub transient conversation.live separation and default ring capac
   })
 
   it('reconciles resumed.conversationLives across terminal/queued/deleted/inactive states and retains 300 frames in default ring', async () => {
-    const { hub } = makeHub({ bootId: 'b1' })
+    const { hub } = makeEventHub({ bootId: 'b1' })
     try {
       hub.publishTransientLive({ conversationId: 1, text: 'working-1', tools: [], updatedAt: 1001 })
       hub.publishTransientLive({
@@ -338,7 +319,7 @@ describe('EventHub transient conversation.live separation and default ring capac
       hub.close()
     }
 
-    const { hub: h300 } = makeHub({ bootId: 'b1' })
+    const { hub: h300 } = makeEventHub({ bootId: 'b1' })
     try {
       publishNotes(h300, 300)
       assertReplay(h300, 0, Array.from({ length: 300 }, (_, i) => i + 1))

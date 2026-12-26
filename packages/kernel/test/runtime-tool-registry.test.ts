@@ -2,6 +2,7 @@
  * Unit tests for `RuntimeToolRegistry`, `wrapToolExecute`, `pluginToolResult`, `actionToolResult`,
  * `guardToolExecutionResult`, `HookBridge.afterTool`, `setAbortFallback`, and `CONVERSATION_ACTION_GUARD_CAPABILITY_ID`.
  */
+import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import type { Extension } from '@earendil-works/pi-durable'
@@ -379,7 +380,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     cap.registerTool('demo', { name: 'default_tool', description: 'default', inputSchema: OBJ_SCHEMA, execute: exec })
     assert.throws(
       () => cap.registerTool('demo', { name: 'bad_replay_tool', description: 'bad', inputSchema: OBJ_SCHEMA, replay: 'always' as never, execute: exec }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'invalid_tool_spec' && e.status === 400,
+      isHelmxError('invalid_tool_spec', 400),
     )
     const { installed: repInst } = setupRegistry({ host: makeFakeHost({ listTools: () => cap.listTools(['demo']) }), installPlugins: true })
     const repByName = new Map(repInst[0]!.tools!.map((t) => [t.name, t]))
@@ -534,7 +535,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     }
 
     for (const details of [{ n: Number.NaN }, { u: undefined }, JSON.parse('{"__proto__":1}')]) {
-      await assert.rejects(() => prepareToolResultWith(artifacts, redact, 1, { output: okOut as never, details: details as never }), (e: unknown) => e instanceof HelmxError && e.code === 'invalid_tool_result')
+      await assert.rejects(() => prepareToolResultWith(artifacts, redact, 1, { output: okOut as never, details: details as never }), isHelmxError('invalid_tool_result'))
     }
 
     let detailsGetterCalled = false

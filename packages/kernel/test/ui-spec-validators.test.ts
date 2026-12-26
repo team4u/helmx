@@ -3,10 +3,10 @@
  * invalid field diagnostics, reserved words/shortcuts, duplicate 409 conflicts, prototype-key
  * guards, `workspaceTabs` subset invariants, and `screen.activity`.
  */
+import { throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import { UI_SURFACES, type PluginUiContribution, type UiSurfaceName } from '@helmx/protocol'
 import { UiSpecValidation } from '../src/plugins/ui-spec-validators.js'
-import { throwsCode } from './helpers/plugin-fixture.js'
 
 const PROTOTYPE_KEYS = ['__proto__', 'constructor', 'prototype'] as const
 const VALID_CLIENT = { module: 'a.tsx', export: 'X' }

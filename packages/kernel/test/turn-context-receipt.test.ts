@@ -9,6 +9,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationTurnContextEvent, type HelmxEventFrame } from '@helmx/protocol'
 import { estimateTokens } from '../src/runtime/context-usage.js'
 import { EventHub } from '../src/runtime/events.js'
+import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { buildTurnContextEvent } from '../src/runtime/turn-context-receipt.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
@@ -79,7 +80,7 @@ describe('buildTurnContextEvent & EventHub.dispatchTransientTurnContext', () => 
   })
 
   it('dispatchTransientTurnContext delivers internally with seq=0 and zero SSE broadcast, while publish rejects it', () => {
-    const hub = new EventHub({ initialSeq: 0, snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }) })
+    const hub = new EventHub({ initialSeq: 0, snapshot: emptySnapshot })
     const durable: HelmxEventFrame[] = []
     const internal: unknown[] = []
     hub.subscribe((f) => durable.push(f))

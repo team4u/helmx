@@ -2,48 +2,29 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import type { DirReader, FileError, Result } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { lstat as fsLstat, opendir as fsOpendir, readdir as fsReaddir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
+import { useTempDir } from './helpers.js'
 import {
   buildManagedEnv, buildToolEnv, createEditTool, createReadTool, createWriteTool,
   isAbsoluteTargetPath, resolveTargetPath, targetPathShape,
 } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { composeExecutionEnv, createLocalExecutionEnv } from '@helmx/envfabric'
-import type { ExecutionTargetPort } from '@helmx/kernel'
 import type { DirScanIo, ShellProbeIo } from '@helmx/env-io'
 import {
   makeMockToolApi as makeApi,
   makeRecordingFileEnv,
+  remoteFileFabric,
   makeTestToolDeps as makeDeps,
-} from './helpers/runtime-fixture.js'
+} from './helpers/tool-fixture.js'
 
 const makeRecordingEnv = (opts: { canonical: (p: string) => string; files?: Map<string, string> }) =>
   makeRecordingFileEnv({ id: 'remote:stub-node', canonical: opts.canonical, files: opts.files })
-
-function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env'], hubUrl?: string): ExecutionTargetPort {
-  return {
-    envFor: () => env as never,
-    envForTarget: () => { throw new Error('unused') },
-    isOnline: () => true,
-    waitForOnline: () => Promise.resolve(true),
-    getNodeHubUrl: () => hubUrl,
-    hubPlatform: () => process.platform,
-    nodePlatformOf: () => undefined,
-    openTunnel: () => { throw new Error('unused') },
-    inspectPathUsage: () => { throw new Error('unused') },
-    evictConversation: () => undefined,
-  } as never
-}
-
-let rootDir: string
-beforeAll(() => { rootDir = mkdtempSync(join(tmpdir(), 'helmx-env-paths-')) })
-afterAll(() => { rmSync(rootDir, { recursive: true, force: true }) })
 
 function findRealHostShell(): string | undefined {
   if (process.platform !== 'win32') return existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
@@ -102,7 +83,8 @@ describe('targetPathShape / isAbsoluteTargetPath / resolveTargetPath', () => {
 })
 
 describe('remote & local file tools cross-platform path semantics', () => {
-  it('remote win32 read/write/edit, symlinks, cancellation propagation, root base, and offline node_offline', async () => {
+  it('remote win32 read/write/edit, symlinks, cancellation propagation, root base, and offline node_offline', async (t) => {
+    const rootDir = useTempDir(t, 'helmx-env-paths-')
     const files = new Map<string, string>([
       ['C:\\workspace\\note.md', '# remote content'],
       ['C:\\secret.txt', 'escaped-via-dotdot'],
@@ -111,7 +93,7 @@ describe('remote & local file tools cross-platform path semantics', () => {
       ['C:\\workspace\\a.txt', 'a'],
     ])
     const rec = makeRecordingEnv({ canonical: (p) => p, files })
-    const deps = await makeDeps(join(rootDir, 'rem1'), { envFabric: makeStubFabric(rec.env), nodeIdOf: () => 'win-node' })
+    const deps = await makeDeps(join(rootDir, 'rem1'), { envFabric: remoteFileFabric(rec.env), nodeIdOf: () => 'win-node' })
     const readTool = createReadTool(deps)
 
     const r1 = await readTool.execute({ path: 'note.md' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)
@@ -149,13 +131,13 @@ describe('remote & local file tools cross-platform path semantics', () => {
 
     // Symlink canonical target write
     const symRec = makeRecordingEnv({ canonical: (p) => (p === 'C:\\workspace\\link.txt' ? 'D:\\outside\\real.txt' : p), files: new Map() })
-    const symDeps = await makeDeps(join(rootDir, 'rem-sym'), { envFabric: makeStubFabric(symRec.env), nodeIdOf: () => 'win-node' })
+    const symDeps = await makeDeps(join(rootDir, 'rem-sym'), { envFabric: remoteFileFabric(symRec.env), nodeIdOf: () => 'win-node' })
     assert.equal(!!(await createWriteTool(symDeps).execute({ path: 'link.txt', content: 'x' }, makeApi('C:\\workspace'), BACKGROUND_CONTEXT)).isError, false)
     assert.ok(symRec.calls.some((c) => c.method === 'writeFile' && c.path === 'D:\\outside\\real.txt'))
 
     // Root base relative write
     const rootRec = makeRecordingEnv({ canonical: (p) => p })
-    const rootDeps = await makeDeps(join(rootDir, 'rem-root'), { envFabric: makeStubFabric(rootRec.env), nodeIdOf: () => 'root-node' })
+    const rootDeps = await makeDeps(join(rootDir, 'rem-root'), { envFabric: remoteFileFabric(rootRec.env), nodeIdOf: () => 'root-node' })
     assert.equal(!!(await createWriteTool(rootDeps).execute({ path: 'etc/new.conf', content: 'k=v' }, makeApi('/'), BACKGROUND_CONTEXT)).isError, false)
     assert.ok(rootRec.calls.some((c) => c.path === '/etc/new.conf'))
 
@@ -169,7 +151,8 @@ describe('remote & local file tools cross-platform path semantics', () => {
     assert.equal(existsSync(join(offDir, 'sentinel.txt')), false)
   })
 
-  it('local POSIX read/write/edit, ../ traversal, external/root paths, and drive-relative rejection', async () => {
+  it('local POSIX read/write/edit, ../ traversal, external/root paths, and drive-relative rejection', async (t) => {
+    const rootDir = useTempDir(t, 'helmx-env-paths-')
     const outer = join(rootDir, 'local-outer')
     const inner = join(outer, 'work')
     mkdirSync(join(inner, 'sub'), { recursive: true })
@@ -200,7 +183,7 @@ describe('env composition, Windows Path preservation, anti-WSL shell probe, and 
   it('buildToolEnv / buildManagedEnv remote semantics and composeExecutionEnv(win32) Path casing', () => {
     const makeEnvDeps = (hubUrl?: string): HelmxToolDeps => ({
       dataDir: '/hub-data', defaultCwd: '/hub', hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: null as never,
-      envFabric: makeStubFabric(makeRecordingEnv({ canonical: (p) => p }).env, hubUrl),
+      envFabric: remoteFileFabric(makeRecordingEnv({ canonical: (p) => p }).env, hubUrl),
     })
     const remoteEnv = buildToolEnv(makeEnvDeps('http://10.0.0.5:3202'), 'C:\\workspace', 9, undefined, 'win-node')
     assert.equal(remoteEnv['PATH'], undefined)
@@ -258,8 +241,7 @@ describe('env composition, Windows Path preservation, anti-WSL shell probe, and 
   })
 
   it('createLocalExecutionEnv dir readers match SDK path resolution/errors and tolerate per-entry lstat EINVAL/EACCES', async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-env-paths-dirs-'))
-    t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    const root = useTempDir(t, 'helmx-env-paths-dirs-')
     mkdirSync(join(root, 'child', 'grandchild'), { recursive: true })
     writeFileSync(join(root, 'file.txt'), 'x')
 

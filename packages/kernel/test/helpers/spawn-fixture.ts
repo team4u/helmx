@@ -13,7 +13,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { createEnvFabric } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import { HelmxError, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
 import type { KernelRuntime } from '../../src/runtime/index.js'
 import { readLatestAssistantText } from '../../src/runtime/conversation-tracker-helpers.js'
 import { parseModelRef } from '../../src/runtime/models.js'
@@ -22,7 +22,7 @@ import { RuntimeAgentSpawn } from '../../src/runtime/runtime-agent-spawn.js'
 import { runNativeSpawn, type NativeSpawnDeps } from '../../src/runtime/spawn.js'
 import type { TrustedPlatformHost } from '../../src/runtime/target-cwd.js'
 import { ArtifactService, SecretStash } from '../../src/services/index.js'
-import { cleanupDir, makeConversationSummary, makeFauxModels, makeTempDir, type CleanupRegistrar } from '../helpers.js'
+import { makeConversationSummary, makeFauxModels, useTempDir as allocTempDir, type CleanupRegistrar } from '../helpers.js'
 
 export interface NativeSpawnEnvOptions {
   platforms?: Record<string, string>
@@ -57,11 +57,10 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
   const profiles = new Map(Object.entries(options.profiles ?? { assistant: {} }))
   const mirrors = new Map<number, ConversationSummary>()
   const updates: Array<{ id: number; patch: Record<string, unknown> }> = []
-  const dataDir = await makeTempDir(options.prefix ?? 'helmx-spawn-')
+  const dataDir = allocTempDir(t, options.prefix ?? 'helmx-spawn-')
   t.onTestFinished(async () => {
     await harness.close(BACKGROUND_CONTEXT)
     await storage.close(BACKGROUND_CONTEXT)
-    await cleanupDir(dataDir)
   })
   const defaultCwd = join(dataDir, 'default-cwd')
   mkdirSync(defaultCwd, { recursive: true })
@@ -89,6 +88,7 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
     ? (platformHostOf(options.platforms ?? {}, options.hubPlatform, envFor) as unknown as ExecutionTargetPort)
     : createEnvFabric({}).execution
 
+  const sessions = new Map<string, number>()
   const deps: NativeSpawnDeps = {
     dataDir,
     defaultCwd,
@@ -102,7 +102,7 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
       return conv && readLatestAssistantText((query, limit, cursor) => conv.entries(query, limit, cursor, BACKGROUND_CONTEXT))
     },
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
-    agentSessions: new Map(),
+    agentSessions: sessions,
     structuredOutputSessions: new Map(),
     registerChildConversation: async ({ childId, parentId, profileId, childCwd, nodeId, modelMirror }) => {
       mirrors.set(childId, makeConversationSummary({
@@ -143,7 +143,14 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
     dataDir,
     mirrors,
     updates,
-    run: (request: Record<string, unknown>) => runNativeSpawn(deps, request as never),
+    sessions,
+    run: (request: AgentSpawnRequest) => runNativeSpawn(deps, request),
+    async resolve(request: Omit<AgentSpawnRequest, 'parentConversationId' | 'onResolved'>) {
+      let resolved: AgentExecutionInfo | undefined
+      await runNativeSpawn(deps, { parentConversationId: 1, ...request, onResolved: (info) => { resolved = info } })
+      assert.ok(resolved)
+      return resolved
+    },
   }
 }
 
@@ -193,12 +200,12 @@ export function createSpawnTargetStub(options: {
 
 /** Capture the ID reported by the native spawn path, including when the result is plain text. */
 export async function spawnChild(kernel: KernelRuntime, request: Omit<AgentSpawnRequest, 'parentConversationId' | 'onResolved'>) {
-  let childId = 0
+  let resolved: AgentExecutionInfo | undefined
   const result = await kernel.agentSpawn.spawnAgent({
-    parentConversationId: 1, ...request, onResolved: (info) => { childId = info.conversationId ?? 0 },
+    parentConversationId: 1, ...request, onResolved: (info) => { resolved = info },
   })
-  assert.ok(childId > 0)
-  return { childId, result }
+  assert.ok(resolved && resolved.conversationId !== undefined && resolved.conversationId > 0)
+  return { childId: resolved.conversationId, result, resolved }
 }
 
 /** Tracks newly spawned child conversations under `parentId` and returns each new child one by one. */

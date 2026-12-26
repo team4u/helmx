@@ -14,7 +14,7 @@ import {
 import {
   assertRejectsCode,
   cleanupDir,
-  makeTempDir as kitMakeTempDir,
+  makeTempDir,
   useTempDir,
   waitFor as kitWaitFor,
   type CleanupRegistrar,
@@ -22,7 +22,7 @@ import {
 } from '@helmx/test-kit/node'
 import { createPluginManagement, doctorPluginDir as buildDoctorPluginDir } from '@helmx/plugin-build'
 import type { PluginBuildProvider, PluginDoctorReport, PluginManagementPort, PluginPackagesConfigPort } from '@helmx/protocol'
-import { createPluginDoctorHost, type PluginDocStore, type PluginHost } from '../src/plugins/index.js'
+import { createPluginDoctorHost, type PluginHost } from '../src/plugins/index.js'
 
 /** In-memory install-record store (`config.json` `pluginPackages` equivalent) for tests that never restart the kernel. */
 function inMemoryPackagesConfig(): PluginPackagesConfigPort {
@@ -40,12 +40,14 @@ function inMemoryPackagesConfig(): PluginPackagesConfigPort {
  * Real `@helmx/plugin-build` management port over a test `PluginHost` — the production wiring of
  * `KernelRuntime.initialize()` (`managementHost()` + `attachManagedPackages`), minus record warming.
  */
-export function createPluginManagementFor(host: PluginHost, dataDir: string): PluginManagementPort {
+export function createPluginManagementFor(
+  host: PluginHost, dataDir: string, cwd = dataDir, config: PluginPackagesConfigPort = inMemoryPackagesConfig(),
+): PluginManagementPort {
   const buildProvider = host.getBuildProvider()
   const management = createPluginManagement({
     dataDir,
-    cwd: dataDir,
-    config: inMemoryPackagesConfig(),
+    cwd,
+    config,
     host: host.managementHost(),
     ...(buildProvider !== undefined ? { buildProvider } : {}),
   })
@@ -65,11 +67,6 @@ export function doctorPluginDir(
     ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
     createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, options.buildProvider),
   })
-}
-
-/** Creates an isolated temporary data directory for each test suite (for real filesystem tests). */
-export async function makeTempDir(prefix = 'helmx-services-test-'): Promise<string> {
-  return kitMakeTempDir(prefix)
 }
 
 /** Polls until predicate returns true (accepts positional `(predicate, timeoutMs, intervalMs)` or an options object). */
@@ -110,9 +107,38 @@ export {
   makeConversationSummary,
   makePluginSummary,
   makeProfile,
+  makeTempDir,
   sleep,
   useTempDir,
   type CleanupRegistrar,
   type Deferred,
   type WaitForOptions,
+}
+
+/** Signal entry synchronously and hold the operation until the test releases or fails it. */
+export function createBarrier(t?: CleanupRegistrar) {
+  const entered = deferred<void>()
+  const gate = deferred<void>()
+  t?.onTestFinished(gate.resolve)
+  return {
+    entered: entered.promise,
+    wait() {
+      entered.resolve()
+      return gate.promise
+    },
+    release: gate.resolve,
+    reject: gate.reject,
+  }
+}
+
+/** Complete a restart phase, including a strict close before inspecting or reopening the database. */
+export async function withResource<R extends { close(): Promise<void> }, T>(
+  opening: Promise<R>, run: (resource: R) => Promise<T>,
+): Promise<T> {
+  const resource = await opening
+  try {
+    return await run(resource)
+  } finally {
+    await resource.close()
+  }
 }

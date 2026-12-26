@@ -11,11 +11,11 @@ import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxError, type HelmxEventFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
+import { withResource, fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { withRawDb, submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { openStoreAt, withRawDb } from './helpers/store-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 describe('KernelRuntime basic lifecycle', () => {
@@ -96,13 +96,13 @@ describe('KernelRuntime basic lifecycle', () => {
 describe('restart recovery & event stream', () => {
   it('reopening preserves conversations/titles/seq/FTS; deleted #1 stays tombstoned', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-restart-')
-    const k1 = await openRuntime(dir)
-    k1.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
-    const fresh = await k1.conversations.createConversation({})
-    await submitAndWait(k1.conversations, fresh.id, 'pre-restart question')
-    const seqBefore = k1.conversations.getConversation(fresh.id).stateChangeSeq
-    const eventSeqBefore = k1.events.seq
-    await k1.close()
+    const { fresh, seqBefore, eventSeqBefore } = await withResource(openRuntime(dir), async (k1) => {
+      k1.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
+      const fresh = await k1.conversations.createConversation({})
+      await submitAndWait(k1.conversations, fresh.id, 'pre-restart question')
+      const seqBefore = k1.conversations.getConversation(fresh.id).stateChangeSeq
+      return { fresh, seqBefore, eventSeqBefore: k1.events.seq }
+    })
 
     const k2 = await openTestRuntime(t, { dir })
     assert.equal(k2.conversations.getConversation(fresh.id).title, 'pre-restart question')
@@ -110,14 +110,11 @@ describe('restart recovery & event stream', () => {
     assert.ok(k2.events.seq >= eventSeqBefore)
 
     await k2.conversations.deleteConversation(1)
-    const k3 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (k3) => {
       const ids = k3.conversations.listConversations().map((c) => c.id)
       assert.equal(ids.includes(1), false)
       assert.equal(ids.includes(fresh.id), true)
-    } finally {
-      await k3.close()
-    }
+    })
 
     const { hits } = await k2.conversations.search('pre-restart question')
     assert.ok(hits.length >= 1 && Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
@@ -178,23 +175,19 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
   it('startup auto-rebuilds FTS once on legacy DDL, skips steady-state rebuild, and fails closed on missing mirror', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-fts-')
     const dbPath = join(dir, 'state.sqlite')
-    const k1 = await openRuntime(dir)
-    let convId = 0
-    try {
-      convId = (await k1.conversations.createConversation({ title: '数据库排障指南' })).id
+    const convId = await withResource(openRuntime(dir), async (k1) => {
+      const convId = (await k1.conversations.createConversation({ title: '数据库排障指南' })).id
       k1.__faux.setResponses([fauxAssistantMessage('排查确认是数据库连接池超时导致登录失败，建议调大上限。')])
       await submitAndWait(k1.conversations, convId, '帮我定位数据库连接池和登录报错原因')
-    } finally {
-      await k1.close()
-    }
+      return convId
+    })
 
     withRawDb(dbPath, (raw) => {
       raw.exec('DROP TABLE helmx_conversation_fts')
       raw.exec(`DELETE FROM helmx_seq WHERE key = '${FTS_SCHEMA_VERSION_KEY}'`)
     })
 
-    const k2 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (k2) => {
       const { hits: triHits } = await k2.conversations.search('连接池')
       const firstHit = triHits.find((h) => h.conversationId === convId)!
       assert.ok(firstHit && firstHit.title === '数据库排障指南' && Array.isArray(firstHit.highlights) && firstHit.highlights.length >= 1)
@@ -214,9 +207,7 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
         const u = rows.find((r) => r.body.includes('连接池')), a = rows.find((r) => r.body.includes('登录失败'))
         assert.ok(u && a && u.entry_id !== a.entry_id)
       }, true)
-    } finally {
-      await k2.close()
-    }
+    })
 
     // Sentinel row confirms steady-state restart skips redundant rebuild
     withRawDb(dbPath, (db) => {
@@ -224,14 +215,11 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
         convId, 999999, 'probe', 'sentinel_no_repeat_rebuild_marker',
       )
     })
-    const k3 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (k3) => {
       const { hits } = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
       assert.equal(hits.length, 1)
       assert.equal(hits[0]?.entryId, 999999)
-    } finally {
-      await k3.close()
-    }
+    })
 
     // Missing FTS + empty mirror + existing pi history fails closed until mirror restored
     const backupRows = withRawDb(dbPath, (raw) => {
@@ -239,15 +227,9 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
       raw.exec('DROP TABLE helmx_conversation_fts; DELETE FROM helmx_conversations; DELETE FROM helmx_seq')
       return rows
     })
-    const preDb = await openHelmxDatabase(dir)
-    const preStore = new HelmxStore(preDb)
-    try {
-      await preStore.load()
-      assert.equal(preStore.needsFtsRebuild, true)
-    } finally {
-      await preStore.close()
-      await preDb.close()
-    }
+    await withResource(openStoreAt(dir), async ({ store }) => {
+      assert.equal(store.needsFtsRebuild, true)
+    })
     await assertRejectsCode(() => openRuntime(dir), 'store_data_corrupted')
 
     withRawDb(dbPath, (db) => {
@@ -264,18 +246,15 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
 
   it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-orphan-')
-    const k1 = await openRuntime(dir)
-    let orphanId = 0, forkOrphanId = 0
-    try {
+    const { orphanId, forkOrphanId } = await withResource(openRuntime(dir), async (k1) => {
       const parent = await k1.conversations.createConversation({ title: 'Parent with turn', ownedBy: 'helmx' })
       k1.__faux.setResponses([fauxAssistantMessage('parent turn ok')])
       await submitAndWait(k1.conversations, parent.id, 'seed parent')
 
-      orphanId = (await k1.conversations.createConversation({ title: 'Remote Helmx Orphan', nodeId: 'remote-orphan', cwd: '/remote/work', ownedBy: 'helmx' })).id
-      forkOrphanId = (await k1.conversations.forkConversation(parent.id, { title: 'Forked Zero Own Entry Orphan', ownedBy: 'helmx' })).id
-    } finally {
-      await k1.close()
-    }
+      const orphanId = (await k1.conversations.createConversation({ title: 'Remote Helmx Orphan', nodeId: 'remote-orphan', cwd: '/remote/work', ownedBy: 'helmx' })).id
+      const forkOrphanId = (await k1.conversations.forkConversation(parent.id, { title: 'Forked Zero Own Entry Orphan', ownedBy: 'helmx' })).id
+      return { orphanId, forkOrphanId }
+    })
 
     withRawDb(join(dir, 'state.sqlite'), (raw) => {
       raw.prepare('DELETE FROM helmx_conversations WHERE id IN (?, ?)').run(orphanId, forkOrphanId)
@@ -428,42 +407,32 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
 
   it('peer fork artifact lineage survives restart & GC on last live descendant; missing fork mirror fails closed', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-fork-lineage-')
-    let convSId = 0, fork1Id = 0, fork2Id = 0, artSId = '', artF1Id = ''
-
-    const k1 = await openRuntime(dir)
-    try {
+    const { convSId, fork1Id, fork2Id, artSId, artF1Id } = await withResource(openRuntime(dir), async (k1) => {
       const convS = await k1.conversations.createConversation({ title: 'source S' })
-      convSId = convS.id
-      artSId = (await k1.artifacts.writeUploaded(convS.id, { name: 's.txt', mimeType: 'text/plain', bytes: Buffer.from('from-source-S', 'utf8') })).id
+      const artSId = (await k1.artifacts.writeUploaded(convS.id, { name: 's.txt', mimeType: 'text/plain', bytes: Buffer.from('from-source-S', 'utf8') })).id
       k1.__faux.setResponses([fauxAssistantMessage('reply from S'), fauxAssistantMessage('reply from F1'), fauxAssistantMessage('fork2 reply')])
       await submitAndWait(k1.conversations, convS.id, 'seed S')
 
       const fork1 = await k1.conversations.forkConversation(convS.id, { title: 'fork F1' })
-      fork1Id = fork1.id
       assert.equal(fork1.parentConversationId, undefined)
-      artF1Id = (await k1.artifacts.writeUploaded(fork1.id, { name: 'f1.txt', mimeType: 'text/plain', bytes: Buffer.from('from-fork-F1', 'utf8') })).id
+      const artF1Id = (await k1.artifacts.writeUploaded(fork1.id, { name: 'f1.txt', mimeType: 'text/plain', bytes: Buffer.from('from-fork-F1', 'utf8') })).id
       await submitAndWait(k1.conversations, fork1.id, 'seed F1')
 
       const fork2 = await k1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
-      fork2Id = fork2.id
       assert.equal(fork2.parentConversationId, undefined)
       await submitAndWait(k1.conversations, fork2.id, 'seed F2')
 
       await k1.conversations.deleteConversation(convS.id)
       await k1.conversations.deleteConversation(fork1.id)
-    } finally {
-      await k1.close()
-    }
+      return { convSId: convS.id, fork1Id: fork1.id, fork2Id: fork2.id, artSId, artF1Id }
+    })
 
-    const k2 = await openRuntime(dir)
-    try {
+    await withResource(openRuntime(dir), async (k2) => {
       assert.equal(k2.conversations.getConversation(fork2Id).parentConversationId, undefined)
       assert.equal(Buffer.from((await k2.conversations.readAuthorizedArtifact(fork2Id, artSId)).bytes).toString('utf8'), 'from-source-S')
       assert.equal(Buffer.from((await k2.conversations.readAuthorizedArtifact(fork2Id, artF1Id)).bytes).toString('utf8'), 'from-fork-F1')
       assert.equal((await k2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId, artF1Id])).length, 2)
-    } finally {
-      await k2.close()
-    }
+    })
 
     // Missing mirror row for live peer fork fails closed
     const backup = withRawDb(join(dir, 'state.sqlite'), (db) => {
