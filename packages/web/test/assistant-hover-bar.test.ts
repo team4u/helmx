@@ -237,6 +237,39 @@ test('默认列表逐行查阅文件和运行命令，更新输出时保持原�
   })
 })
 
+test('四行预览中思考结束后原位显示耗时，工具接续和回合结束保留原行与详情', async () => {
+  const conv = makeConv({ status: 'working' })
+  const entries = [makeUserEntry('检查文件', { id: 1 })]
+  const thinking = '核对文件内容'
+  const frame = (live?: ConversationLive, settled = false) => renderTimelineTree(
+    settled ? { ...conv, status: 'idle' } : conv, [...entries], { locale: 'zh-CN', live },
+  )
+  await withMountedRoot(frame({ conversationId: 1, updatedAt: 1, thinking, text: '', tools: [] }), async ({ host, rerender }) => {
+    const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>('.conv-activity-feed button'))
+    const original = buttons()[0]!
+    assert.ok(original.querySelector('.spin-slow') && original.textContent?.includes('思考中'))
+    await actClick(original)
+    const detail = findDetail()!
+    const input = { path: 'a.ts' }
+    entries.push({ id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', durationMs: 3200,
+      content: [{ type: 'thinking', thinking }, toolCall('r', 'read', input)] }] })
+    await rerender(frame({ conversationId: 1, updatedAt: 2, text: '', tools: [{ callId: 'r', toolName: 'read', input, status: 'running' }] }))
+    assert.ok(buttons()[0] === original && buttons().length === 2)
+    assert.ok(!original.querySelector('.spin-slow') && !original.textContent?.includes(thinking))
+    assert.match(original.textContent ?? '', /思考.*3\.2s/)
+    assert.ok(detail === findDetail() && detail.textContent?.includes(thinking))
+    await closeDetail()
+    entries.push(toolRes(3, 'r', 'read', { text: 'file contents' }), makeAssistantEntry('完成', { id: 4 }))
+    await rerender(frame(undefined, true))
+    assert.ok(buttons()[0] === original && buttons()[1]?.textContent?.includes('a.ts'))
+    await actClick(original)
+    assert.match(findDetail()?.textContent ?? '', /核对文件内容/)
+    await actClick(findDetail()?.querySelector('.helmx-timeline-detail-navigation button:last-child'))
+    assert.match(findDetail()?.textContent ?? '', /file contents/)
+    await closeDetail()
+  })
+})
+
 test('实时思考落库后原详情保持打开，聚焦的动态行滚出时回到标题', async () => {
   const conv = makeConv({ status: 'working' })
   const user = makeUserEntry('检查', { id: 1 })

@@ -65,6 +65,11 @@ test('未打开会话时，单行动态仍实时显示思考、工具参数、�
       assert.ok(line().getAttribute('title')?.includes(expected))
     }
     await withStoreRoot(activityStore, e(ConversationActivityLine, { conversationId: 45, status: 'working', maxLines: 3 }), async ({ host }) => {
+      await publish({ ...baseLive, thinking: 'First pass', tools: [read] })
+      const thought = host.querySelector('.conv-activity-line[data-activity="thinking"]')!
+      assert.ok(thought.querySelector('.lucide-check') && !thought.querySelector('.spin-slow'))
+      assert.ok(!thought.textContent?.includes('First pass'))
+      assert.equal(body(), '/repo/config.ts')
       await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, {
         callId: 'c2', toolName: 'bash', input: { command: 'cd /repo && pnpm typecheck' }, status: 'running', result: 'Loading…\nChecking 1/3\nChecking 2/3',
       }] })

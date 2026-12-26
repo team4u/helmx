@@ -1,4 +1,6 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { formatDurationMs } from '../lib/format.js'
 import { isActionTool, isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
@@ -97,6 +99,15 @@ export function stepActivity(step: FoldableStep): ActivityRow {
   return { kind: 'thinking', key, text: '', active, durationMs: responseDurationMs }
 }
 
+export function thinkingLinePresentation(row: Extract<ConversationActivity, { kind: 'thinking' }>, t: WebMessageTranslator) {
+  return {
+    title: t(row.active ? 'status.thinking' : 'conv.thinking.label'),
+    icon: row.active ? 'loader' : 'check',
+    spinning: row.active,
+    trailing: !row.active && row.durationMs ? formatDurationMs(row.durationMs) : undefined,
+  }
+}
+
 function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 'tool' }> {
   return row.kind === 'tool' && row.tool.status === 'running'
 }
@@ -105,8 +116,6 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number) {
   const recent: ActivityRow[] = []
   let count = 0
-  let lastThought: ActivityRow | undefined
-  let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
   const add = (row: ActivityRow) => {
     recent.push(row)
     if (recent.length > maxLines) recent.splice(Math.max(0, recent.findIndex(item => !isRunningTool(item))), 1)
@@ -115,21 +124,16 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
     if (block.kind === 'text') {
       const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (text) add({ kind: 'note', key: block.key, text })
-    } else if (block.kind === 'tool') {
-      count++
-      const { tool } = block
-      if (tool.toolView?.spec.placement !== 'log' || tool.isError || tool.status === 'error') add(stepActivity(block))
-    } else if (block.kind === 'thinking') {
-      lastThought = stepActivity(block)
-      if (block.thinking.active) thinking = { kind: 'thinking', key: block.key, text: block.thinking.text, active: true }
+    } else if (block.kind === 'tool' || block.kind === 'thinking') {
+      if (block.kind === 'tool') {
+        count++
+        const { tool } = block
+        if (tool.toolView?.spec.placement === 'log' && !tool.isError && tool.status !== 'error') continue
+      }
+      add(stepActivity(block))
     }
   }
-  const running = recent.findLast(isRunningTool)
-  if (!running && thinking) add({ ...thinking, text: '' })
-  else if (!recent.length && lastThought) add(lastThought)
-  const latest = recent.at(-1)
-  const active = running ?? thinking
-  return { rows: recent, count, active, latest }
+  return { rows: recent, count }
 }
 
 // Only a dedicated background activity surface can spend spare rows on output.
@@ -148,8 +152,13 @@ function withCommandProgress(rows: ActivityRow[], maxLines: number) {
 }
 
 export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
-  const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines)
-  if (maxLines > 1 && active?.kind === 'tool') withCommandProgress(rows, maxLines)
+  const { rows } = recentConversationActivity(turn?.segments ?? [], maxLines)
+  const latest = rows.at(-1)
+  const running = rows.findLast(isRunningTool)
+  // Only the current-activity line uses a live excerpt. Ordered rows never need the thought body.
+  const thought = !running && turn?.segments.findLast(s => s.kind === 'thinking' && s.thinking.active)
+  const active = running ?? (thought && thought.kind === 'thinking' ? { kind: 'thinking' as const, ...thought.thinking } : undefined)
+  if (maxLines > 1 && running) withCommandProgress(rows, maxLines)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined

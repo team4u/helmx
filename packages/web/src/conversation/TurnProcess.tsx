@@ -5,7 +5,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatDurationMs } from '../lib/format.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { appliedDiffTotals, type TurnBlock, type AssistantTurnPresentation } from './tool-execution-model.js'
-import { commandProgress, recentConversationActivity, stepActivity, type ActivityRow } from './conversation-activity-model.js'
+import { commandProgress, recentConversationActivity, stepActivity, thinkingLinePresentation, type ActivityRow } from './conversation-activity-model.js'
 import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceRow } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
@@ -80,9 +80,8 @@ export function TurnProcess({ presentation, conversationId, elapsed, showShortcu
     if (row.kind === 'tool') return <TraceRow tool={row.tool} conversationId={conversationId} onOpenDetail={inspect}
       activity={open ? 'expanded' : 'compact'} />
     if (row.kind === 'thinking') {
-      const label = t(row.active ? 'status.thinking' : 'conv.thinking.label')
-      return <TimelineRow title={label} icon={row.active ? 'loader' : 'lightbulb'} spinning={row.active} trailing={!row.active && row.durationMs ? formatDurationMs(row.durationMs) : undefined}
-        detail={{ label, onOpen: trigger => inspect(row.key, trigger) }} />
+      const line = thinkingLinePresentation(row, t)
+      return <TimelineRow {...line} detail={{ label: line.title, onOpen: trigger => inspect(row.key, trigger) }} />
     }
     if (row.kind === 'output' || row.kind === 'note') {
       const output = row.kind === 'output'

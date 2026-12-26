@@ -112,7 +112,7 @@ export const conversationMessages = defineMessages({
   'conv.exec.prevStep': ['Previous step', '上一步'],
   'conv.exec.nextStep': ['Next step', '下一步'],
   'conv.thinking.toggleShortcutHint': ['Toggle process steps (Ctrl+O)', '展开 / 收起过程步骤 (Ctrl+O)'],
-  'conv.thinking.label': ['Thinking', '思考过程'],
+  'conv.thinking.label': ['Thinking', '思考'],
   'conv.thinking.toolsWallWithCumulative': ['Tools {wall} (parallel cumulative {cumulative})', '工具 {wall}（并行累计 {cumulative}）'],
   'conv.thinking.totalTimeTitle': ['Recorded cumulative time, not elapsed time; parallel tools count separately.', '已记录的累计耗时；并行工具分别计时，并非实际经过时间。'],
   'conv.model.boundarySwitchedTo': ['Effective model switched to {model}', '实际生成模型切换为 {model}'],

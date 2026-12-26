@@ -285,6 +285,24 @@ test('收起时按调用顺序保留在途操作，单独的后台活动仍可�
   assert.ok(banner.current.kind === 'tool' && banner.current.tool.key === 'next')
 })
 
+test('思考与工具共用四行窗口，结算不换行，超出时优先保留运行中的命令', () => {
+  const first = { key: 'a', text: 'first', active: false }
+  const second = { key: 'b', text: 'second', active: true }
+  const segments: AssistantSegment[] = [
+    { kind: 'tool', key: 'build', tool: trace({ key: 'build', status: 'running' }) },
+    { kind: 'thinking', key: 'a', thinking: first },
+    { kind: 'tool', key: 'read', tool: trace({ key: 'read' }) },
+    { kind: 'thinking', key: 'b', thinking: second },
+  ]
+  const preview = () => recentConversationActivity(segments, 4).rows.map(row => row.key)
+  assert.deepEqual(preview(), ['build', 'a', 'read', 'b'])
+  second.active = false
+  assert.deepEqual(preview(), ['build', 'a', 'read', 'b'])
+  segments.push({ kind: 'tool', key: 'next', tool: trace({ key: 'next' }) })
+  assert.deepEqual(preview(), ['build', 'read', 'b', 'next'])
+  assert.equal(recentConversationActivity(segments, 4).count, 3)
+})
+
 test('动态窗口按调用键滚动，并发和命令输出不能遮住当前命令', () => {
   const plugin = { pluginId: 'demo', spec: { id: 'phase', placement: 'log' as const, toolNames: ['sample'] } }
   const steps: AssistantSegment[] = [
@@ -296,7 +314,7 @@ test('动态窗口按调用键滚动，并发和命令输出不能遮住当前�
     ...steps,
   ]
   const preview = () => recentConversationActivity(segments, 4)
-  assert.deepEqual(preview().rows, [{ kind: 'note', key: 'progress', text: '最近进度' }])
+  assert.deepEqual(preview().rows.map(row => [row.key, row.kind === 'tool' ? '' : row.text]), [['progress', '最近进度'], ['why', '']])
   const run = (key: string, command: string, status: ToolTrace['status']) => {
     const tool = trace({ key, toolName: 'bash', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
     segments.push({ kind: 'tool', key, tool })

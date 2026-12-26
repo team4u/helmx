@@ -6,7 +6,7 @@ import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/s
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
-import { activityExcerpt, hasToolTiming, selectConversationActivity, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
+import { activityExcerpt, hasToolTiming, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
 import { toolLinePresentation } from './tool-execution-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 
@@ -99,11 +99,18 @@ export function ConversationActivityLineView({ activity, className, diagnostic, 
     title = activity.kind === 'output' ? t('conv.tool.output') : ''
     label = <HelmxIcon name={activity.kind === 'output' ? 'corner-down-right' : 'message-square'} size={12} aria-hidden="true" />
     text = activity.text
+  } else if (activity.kind === 'thinking') {
+    const line = thinkingLinePresentation(activity, t)
+    title = line.title
+    label = <>
+      <span className="helmx-timeline-row-icon" aria-hidden="true"><HelmxIcon name={line.icon} size={12} className={line.spinning ? 'spin-slow' : undefined} /></span>
+      <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
+    </>
+    if (activity.active) text = activityExcerpt(activity.text)
+    else if (detailed && line.trailing) elapsed = <span className="conv-activity-elapsed mono tabular-nums">{line.trailing}</span>
   } else {
-    title = t(activity.kind === 'thinking' ? 'status.thinking' : activity.kind === 'blocked' ? 'status.awaitingApproval' : 'status.generating')
-    label = activity.kind === 'thinking'
-      ? <><span className="helmx-timeline-row-icon" aria-hidden="true"><HelmxIcon name="loader" size={12} className="spin-slow" /></span><span className="conv-activity-label helmx-timeline-row-title">{title}</span></>
-      : <TurnLiveIndicator status={activity.kind === 'blocked' ? 'awaitingApproval' : 'generating'} />
+    title = t(activity.kind === 'blocked' ? 'status.awaitingApproval' : 'status.generating')
+    label = <TurnLiveIndicator status={activity.kind === 'blocked' ? 'awaitingApproval' : 'generating'} />
     text = activityExcerpt(activity.text)
   }
   return (
