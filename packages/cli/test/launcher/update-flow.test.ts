@@ -270,14 +270,24 @@ describe('update-flow', { concurrent: true }, () => {
     await stopStartedFixtureHub(root, io, started.pid);
   });
 
-  test('a busy Hub stages a candidate without stopping or committing', async (t) => {
+  test.for([
+    { when: 'before', counts: { activeConversations: 2, activeCompactions: 1, queuedConversations: 3, settlingConversations: 0 } },
+    { when: 'during', counts: { activeConversations: 1, activeCompactions: 0, queuedConversations: 0, settlingConversations: 1 } },
+  ] as const)('busy $when staging defers without stopping or committing, then reuses the candidate', async ({ when, counts }, t) => {
     if (process.platform !== 'linux') t.skip(LINUX_ONLY);
-    const busyCounts = { activeConversations: 2, activeCompactions: 1, queuedConversations: 3, settlingConversations: 0 };
-    const h = await setupRunningHub(t, 'helmx-launcher-gate-', { gateState: { mode: 'busy', counts: busyCounts } });
-
+    const busy = { mode: 'busy', counts };
+    const h = await setupRunningHub(t, 'helmx-launcher-gate-', { gateState: when === 'before' ? busy : { mode: 'idle' } });
+    if (when === 'during') {
+      const runNpm = h.core.runNpm.bind(h.core);
+      h.core.runNpm = async (...args) => {
+        await h.setState(busy);
+        await forceActivityCounts(h.dataDir, counts);
+        return runNpm(...args);
+      };
+    }
     h.core.npmCalls.length = 0;
     const outcome = await h.updateRunning();
-    assert.deepEqual(outcome.deferred, { reason: 'hub_busy', counts: busyCounts });
+    assert.deepEqual(outcome.deferred, { reason: 'hub_busy', counts });
     assert.deepEqual([outcome.changed, outcome.restarted, outcome.started, h.core.npmCalls.length], [false, false, false, 1]);
     assert.deepEqual([(await readCurrentRelease(h.root))?.version, await readBlockedRelease(h.root)], ['1.0.0', null]);
     assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
@@ -285,9 +295,10 @@ describe('update-flow', { concurrent: true }, () => {
     await h.setState({ mode: 'idle' });
     await waitForActivityIdle(h.dataDir);
     const ok = await h.updateRunning({ healthTimeoutMs: 10_000 });
-    assert.deepEqual([ok.changed, ok.restarted], [true, true]);
+    assert.deepEqual([ok.changed, ok.restarted, h.core.npmCalls.length], [true, true, 1]);
     t.onTestFinished(() => cleanupPid(ok.pid!));
     await waitUntilDead(h.started.pid);
+    if (when === 'during') return stopStartedFixtureHub(h.root, h.io, ok.pid!);
 
     await h.addPayload('1.2.0');
     await h.setState({ mode: 'busy', counts: { activeConversations: 5 } });
@@ -297,30 +308,6 @@ describe('update-flow', { concurrent: true }, () => {
     await waitUntilDead(ok.pid!);
     assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.2.0' });
     await stopStartedFixtureHub(h.root, h.io, forced.pid!);
-  });
-
-  test('a Hub that becomes busy during staging defers the switch and reuses the candidate', async (t) => {
-    if (process.platform !== 'linux') t.skip(LINUX_ONLY);
-    const h = await setupRunningHub(t, 'helmx-launcher-gate2-', { gateState: { mode: 'idle' } });
-    const realRunNpm = h.core.runNpm.bind(h.core);
-    const busyCounts = { activeConversations: 1, activeCompactions: 0, queuedConversations: 0, settlingConversations: 1 };
-    h.core.runNpm = async (args: readonly string[], cwd: string, timeoutMs: number) => {
-      await h.setState({ mode: 'busy', counts: busyCounts });
-      await forceActivityCounts(h.dataDir, busyCounts);
-      return realRunNpm(args, cwd, timeoutMs);
-    };
-
-    const outcome = await h.updateRunning();
-    assert.deepEqual([outcome.deferred?.reason, outcome.deferred?.counts.settlingConversations, outcome.changed], ['hub_busy', 1, false]);
-    assert.ok(h.core.npmCalls.length >= 1 && (await readCurrentRelease(h.root))?.version === '1.0.0' && (await readBlockedRelease(h.root)) === null);
-    assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
-
-    await h.setState({ mode: 'idle' });
-    await waitForActivityIdle(h.dataDir);
-    const npmCallsAfterStage = h.core.npmCalls.length;
-    const ok = await h.updateRunning({ healthTimeoutMs: 10_000 });
-    assert.deepEqual([ok.changed, h.core.npmCalls.length], [true, npmCallsAfterStage]);
-    await stopStartedFixtureHub(h.root, h.io, ok.pid!);
   });
 
   test('a stale or missing heartbeat fails closed (unknown) and keeps the hub serving', async (t) => {

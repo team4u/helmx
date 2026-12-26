@@ -16,14 +16,10 @@ const EXIT_DEPS_MISSING = 3;
 const INSTALL_HINT = '[payload] this directory does not bundle node_modules; run `npm install --omit=dev --ignore-scripts` in the payload root and retry.';
 const ENTRY_DEFAULTS = [
   ['hub', 'node_modules/@helmx/hub/dist/main.js'],
-  ['hubHttp', 'node_modules/@helmx/hub-http/dist/index.js'],
-  ['kernel', 'node_modules/@helmx/kernel/dist/index.js'],
-  ['platform', 'node_modules/@helmx/platform/dist/index.js'],
-  ['plugins', 'node_modules/@helmx/plugins/dist/index.js'],
-  ['pluginBuild', 'node_modules/@helmx/plugin-build/dist/index.js'],
-  ['envFabric', 'node_modules/@helmx/envfabric/dist/index.js'],
-  ['envIo', 'node_modules/@helmx/env-io/dist/index.js'],
-  ['protocol', 'node_modules/@helmx/protocol/dist/index.js'],
+  ...Object.entries({
+    hubHttp: 'hub-http', kernel: 'kernel', platform: 'platform', plugins: 'plugins',
+    pluginBuild: 'plugin-build', envFabric: 'envfabric', envIo: 'env-io', protocol: 'protocol',
+  }).map(([key, dir]) => [key, `node_modules/@helmx/${dir}/dist/index.js`]),
   ['cli', 'cli/dist/index.js'],
 ];
 
@@ -133,41 +129,35 @@ async function probeRuntimeCapabilities(entries) {
   return failures;
 }
 
-async function runPreflight(logSuccess) {
+async function runPreflight(check) {
   const manifest = loadManifest();
   checkLayout(manifest);
   const { entries } = manifest;
-  const result = resolveProdDeps(entries);
-  if (result.missing.length) {
-    fail(`missing runtime dependencies (${result.missing.length}): ${result.missing.join(', ')}`, EXIT_DEPS_MISSING, INSTALL_HINT);
+  const { total, missing } = resolveProdDeps(entries);
+  if (missing.length) {
+    fail(`missing runtime dependencies (${missing.length}): ${missing.join(', ')}`, EXIT_DEPS_MISSING, INSTALL_HINT);
   }
-  if (logSuccess) console.log(`[payload] all production dependencies resolved (${result.total}/${result.total} across ${ENTRY_DEFAULTS.length} entry points)`);
+  if (check) console.log(`[payload] all production dependencies resolved (${total}/${total} across ${ENTRY_DEFAULTS.length} entry points)`);
   const failures = await probeRuntimeCapabilities(entries);
-  if (failures.length > 0) {
-    fail(`runtime capability check failed:\n${failures.map((f) => `- ${f}`).join('\n')}`, EXIT_DEPS_MISSING);
-  }
-  if (logSuccess) console.log('[payload] runtime capability check passed (node:sqlite + esbuild transform)');
+  if (failures.length) fail(`runtime capability check failed:\n${failures.map(f => `- ${f}`).join('\n')}`, EXIT_DEPS_MISSING);
+  if (check) console.log('[payload] runtime capability check passed (node:sqlite + esbuild transform)');
   return entries;
 }
 
 const command = process.argv[2];
-if (command === 'check') {
-  await runPreflight(true);
-  process.exit(0);
-} else if (command === 'start') {
-  const entries = await runPreflight(false);
-  const childEnv = { ...process.env };
-  childEnv.HELMX_CLI_ENTRY ??= path.resolve(payloadRoot, entries.cli);
-  if (childEnv.HELMX_WEB_DIST_DIR === undefined && existsSync(path.join(payloadRoot, 'web/dist'))) {
-    childEnv.HELMX_WEB_DIST_DIR = path.resolve(payloadRoot, 'web/dist');
-  }
-  if (childEnv.HELMX_HUB_CHANGELOG === undefined && existsSync(path.join(payloadRoot, 'CHANGELOG.md'))) {
-    childEnv.HELMX_HUB_CHANGELOG = path.resolve(payloadRoot, 'CHANGELOG.md');
-  }
-  const child = spawn(process.execPath, [path.resolve(payloadRoot, entries.hub)], { stdio: 'inherit', env: childEnv });
-  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
-  child.on('exit', (code, signal) => process.exit(code ?? (signal ? 128 : EXIT_ERROR)));
-} else {
+if (command !== 'check' && command !== 'start') {
   console.error('Usage: node start.mjs <check|start>');
   process.exit(EXIT_ERROR);
 }
+const entries = await runPreflight(command === 'check');
+if (command === 'check') process.exit(0);
+
+const childEnv = { ...process.env };
+childEnv.HELMX_CLI_ENTRY ??= path.resolve(payloadRoot, entries.cli);
+for (const [key, rel] of [['HELMX_WEB_DIST_DIR', 'web/dist'], ['HELMX_HUB_CHANGELOG', 'CHANGELOG.md']]) {
+  const file = path.join(payloadRoot, rel);
+  if (childEnv[key] === undefined && existsSync(file)) childEnv[key] = file;
+}
+const child = spawn(process.execPath, [path.resolve(payloadRoot, entries.hub)], { stdio: 'inherit', env: childEnv });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
+child.on('exit', (code, signal) => process.exit(code ?? (signal ? 128 : EXIT_ERROR)));

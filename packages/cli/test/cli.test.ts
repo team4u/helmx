@@ -6,6 +6,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   assertMatches,
+  checkQueries,
   makeConversationSummary,
   makePluginSummary,
   openMockHubCli,
@@ -13,24 +14,15 @@ import {
 } from './helpers/cli-harness.js'
 
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
-  const routes = [
-    [['conversations', 'list'], '/api/conversations'],
-    [['conversations', 'list', '--conversation-ids', '[3,2]', '--sort', 'createdAt'], '/api/conversations?conversationIds=%5B3%2C2%5D&sort=createdAt'],
-    [['conversations', 'list', '--parent', '3'], '/api/conversations?parentConversationId=3'],
-    [['conversations', 'list', '--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3'],
-    [['conversations', 'list', '--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top'],
-    [['conversations', 'list', '--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2'],
-  ] as const
   const page = { conversations: [makeConversationSummary({ id: 9, title: 'Example' })], nextCursor: 'page2' }
-  const { hub, jsonRequest, fail, run } = await openMockHubCli(t,
-    Object.fromEntries(routes.map(([, path]) => [`GET ${path}`, () => ({ body: page })])),
-  )
-  for (const [argv, path] of routes) {
-    assert.deepEqual(await jsonRequest(argv, { method: 'GET', path }), page)
-  }
-  const human = await run(['conversations', 'list'])
-  assert.equal(human.code, 0)
-  assert.match(human.out, /more: --cursor page2/)
+  const { hub, fail, run } = await checkQueries(t, ['conversations', 'list'], [
+    [[], '/api/conversations', page, { human: [/more: --cursor page2/] }],
+    [['--conversation-ids', '[3,2]', '--sort', 'createdAt'], '/api/conversations?conversationIds=%5B3%2C2%5D&sort=createdAt', page],
+    [['--parent', '3'], '/api/conversations?parentConversationId=3', page],
+    [['--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3', page],
+    [['--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top', page],
+    [['--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2', page],
+  ])
   for (const bad of ['abc', '0', '-1', '2.5']) {
     const r = await run(['conversations', 'list', '--parent', bad, '--json'])
     assert.equal(r.code, 1)
@@ -71,7 +63,7 @@ test('thinkingLevel CLI passthrough: global default, per-model, conversation ove
 })
 
 test('conversations create/send/abort/update/delete paths, bodies, validation, and --current', async (t) => {
-  const { hub, ok, json, jsonRequest, fail, run, lastHit, requestBody } = await openMockHubCli(t, {
+  const { hub, ok, json, jsonRequest, fail, run, lastHit, requestBody, writes, rejectJson } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
     'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
     'POST /api/conversations/7/abort': () => ({ body: { ok: true } }),
@@ -100,34 +92,28 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   for (const bad of ['0', '-1', '1.5', 'abc', '9007199254740992']) await fail(['conversations', 'create', '--parent-conversation-id', bad], 'invalid_flag_value')
   assert.equal(hub.hits.length, hitsBeforeBad)
 
-  for (const [argv, expectedBody] of [
-    [['send', '7', '你好 世界', '--when-busy', 'followUp'], { text: '你好 世界', whenBusy: 'followUp' }],
-    [['send', '7', 'think once', '--model', 'tier/deep', '--thinking', 'high'], { text: 'think once', model: 'tier/deep', thinkingLevel: 'high' }],
-    [['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
-  ] as const) {
-    await jsonRequest(argv, { method: 'POST', path: '/api/conversations/7/input', body: expectedBody })
-  }
-  for (const argv of [
-    ['send', '7', 'x', '--model-scope', 'session'],
-    ['send', '7', 'x', '--model', 'tier/deep', '--model-scope', 'forever'],
-    ['send', '7', 'x', '--model', 'noslash'],
-    ['send', '7', 'x', '--thinking', 'ultra'],
-  ]) await fail(argv, 'invalid_flag_value')
-
+  await writes(['send', '7'], 'POST', '/api/conversations/7/input', [
+    [['你好 世界', '--when-busy', 'followUp'], { text: '你好 世界', whenBusy: 'followUp' }],
+    [['think once', '--model', 'tier/deep', '--thinking', 'high'], { text: 'think once', model: 'tier/deep', thinkingLevel: 'high' }],
+    [['switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
+  ])
+  await rejectJson(['send', '7', 'x'], [
+    [['--model-scope', 'session'], 'invalid_flag_value'],
+    [['--model', 'tier/deep', '--model-scope', 'forever'], 'invalid_flag_value'],
+    [['--model', 'noslash'], 'invalid_flag_value'],
+    [['--thinking', 'ultra'], 'invalid_flag_value'],
+  ])
   await jsonRequest(['send', '--current', 'hi'], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi' } }, cur7)
   await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
-
-  for (const [argv, expectedBody] of [
-    [['conversations', 'update', '7', '--pinned', '--unread=false'], { pinned: true, unread: false }],
-    [['conversations', 'update', '7', '--clear-error'], { clearError: true }],
-    [['conversations', 'update', '7', '--clear-error=false'], { clearError: false }],
-    [['conversations', 'update', '7', '--tags', 'archived, review'], { tags: ['archived', 'review'] }],
-    [['conversations', 'update', '7', '--tags', '[]'], { tags: [] }],
-    [['conversations', 'update', '7', '--model', 'null'], { model: null }],
-    [['conversations', 'update', '7', '--model', 'openai/gpt-4o'], { model: 'openai/gpt-4o' }],
-  ] as const) {
-    await jsonRequest(argv, { method: 'PATCH', path: '/api/conversations/7', body: expectedBody })
-  }
+  await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [
+    [['--pinned', '--unread=false'], { pinned: true, unread: false }],
+    [['--clear-error'], { clearError: true }],
+    [['--clear-error=false'], { clearError: false }],
+    [['--tags', 'archived, review'], { tags: ['archived', 'review'] }],
+    [['--tags', '[]'], { tags: [] }],
+    [['--model', 'null'], { model: null }],
+    [['--model', 'openai/gpt-4o'], { model: 'openai/gpt-4o' }],
+  ])
 
   assert.deepEqual(await json(['conversations', 'delete', '7']), { deleted: [7], failures: [] })
   assert.deepEqual(lastHit()?.body, { ids: [7] })
@@ -221,14 +207,6 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     thinkingLevels: {},
   }
   const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
-    'GET /api/search?q=hello+world': () => ({ body: { hits: [{ conversationId: 1, entryId: 2, title: 'Greeting', snippet: 'hello world snippet', highlights: [{ start: 0, end: 5 }, { start: 6, end: 11 }] }], hasMore: false } }),
-    'GET /api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
-    'GET /api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({ body: { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false } }),
-    'GET /api/search?q=hello&conversationIds=%5B1%2C2%2C1%5D&limit=5': () => ({ body: { hits: [], hasMore: false } }),
-    'GET /api/search?q=hello&conversationIds=%5B%5D': () => ({ body: { hits: [], hasMore: false } }),
-    'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({ body: { hits: [], hasMore: false } }),
-    'GET /api/search?q=hello&maxPerConversation=20': () => ({ body: { hits: [], hasMore: false } }),
-    'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
     'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', label: 'Claude Sonnet', available: true }], thinkingLevels: {} } }),
     'GET /api/models/providers': () => ({ body: [{ id: 'deepseek', name: 'DeepSeek', modelCount: 2, authMethods: [{ type: 'api_key', label: 'API Key' }] }] }),
     'POST /api/models/refresh': (body) => {
@@ -246,28 +224,24 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
     'POST /api/conversations': (body) => ({ body: { id: 42, ...(body as object) } }),
   })
 
-  // search
-  const s = await json<{ hits: Array<{ entryId?: unknown; highlights?: unknown }>; hasMore: boolean }>(['search', 'hello', 'world'])
-  assert.equal(lastHit()?.path, '/api/search?q=hello+world')
-  assert.equal(s.hasMore, false)
-  assert.equal(s.hits[0]?.entryId, 2)
-  assert.deepEqual(s.hits[0]?.highlights, [{ start: 0, end: 5 }, { start: 6, end: 11 }])
-
-  const sHuman = (await ok(['search', 'hello', 'world'])).out
-  assertMatches(sHuman, ['Greeting', 'hello world snippet'])
-  assert.ok(!sHuman.includes('highlights'))
-
-  for (const [argv, expectedPath] of [
-    [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10'], '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
-    [['search', 'hello', '--owned-by', 'human', '--limit', '5'], '/api/search?q=hello&limit=5&ownedBy=human'],
-    [['search', 'hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10', '--max-per-conversation', '3'], '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true'],
-    [['search', 'hello', '--conversation-ids', '[1, 2, 1]', '--limit', '5'], '/api/search?q=hello&conversationIds=%5B1%2C2%2C1%5D&limit=5'],
-    [['search', 'hello', '--conversation-ids', '[]'], '/api/search?q=hello&conversationIds=%5B%5D'],
-    [['search', 'hello', '--max-per-conversation=20'], '/api/search?q=hello&maxPerConversation=20'],
-  ] as const) {
-    await json(argv)
-    assert.equal(lastHit()?.path, expectedPath)
+  // Search JSON must retain highlights, while human mode only displays the snippet.
+  const empty = { hits: [], hasMore: false }
+  const greeting = {
+    conversationId: 1, entryId: 2, title: 'Greeting', snippet: 'hello world snippet',
+    highlights: [{ start: 0, end: 5 }, { start: 6, end: 11 }],
   }
+  const worker = { hits: [{ conversationId: 2, entryId: 5, title: 'Worker', snippet: 'hello world worker', highlights: [{ start: 0, end: 11 }] }], hasMore: false }
+  const workerQuery = ['hello', 'world', '--profile', 'worker', '--owned-by', 'helmx', '--top-level', '--limit', '10']
+  await checkQueries(t, ['search'], [
+    [['hello', 'world'], '/api/search?q=hello+world', { hits: [greeting], hasMore: false }, { human: ['Greeting', 'hello world snippet'], omit: ['highlights'] }],
+    [workerQuery, '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true', worker],
+    [['hello', '--owned-by', 'human', '--limit', '5'], '/api/search?q=hello&limit=5&ownedBy=human', empty],
+    [[...workerQuery, '--max-per-conversation', '3'], '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true', worker],
+    [['hello', '--conversation-ids', '[1, 2, 1]', '--limit', '5'], '/api/search?q=hello&conversationIds=%5B1%2C2%2C1%5D&limit=5', empty],
+    [['hello', '--conversation-ids', '[]'], '/api/search?q=hello&conversationIds=%5B%5D', empty],
+    [['hello', '--max-per-conversation=20'], '/api/search?q=hello&maxPerConversation=20', empty],
+    [['q', '--limit', '25'], '/api/search?q=q&limit=25', empty],
+  ])
 
   const hitsBeforeBadSearch = hub.hits.length
   for (const argv of [
@@ -327,7 +301,6 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
 
   // strict numeric & value preservation
   for (const raw of ['', '   ', '0x10', ' 1e3 ', '010', '+5', 'Infinity']) await fail(['search', 'q', `--limit=${raw}`], 'invalid_flag_value')
-  await json(['search', 'q', '--limit', '25'])
   assert.equal((await json<{ title: string }>(['conversations', 'create', '--title', '-h'])).title, '-h')
   const titleHelp = await run(['conversations', 'create', '--title', '--help'])
   assert.equal(titleHelp.code, 1)
@@ -351,12 +324,11 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
   assert.deepEqual(await readCli.json(['models', 'filter', '--provider', 'faux']), catalog)
   assert.equal(readCli.hits.every((h) => h.method === 'GET'), true)
 
-  await filterCli.json(['models', 'filter', '--provider', 'faux', '--disable', 'faux-2', '--disable', 'faux-1'])
-  assert.deepEqual(filterCli.lastHit()?.body, { provider: 'faux', disabledModels: ['faux-2', 'faux-1'] })
-  await filterCli.json(['models', 'filter', '--provider', 'faux', '--clear'])
-  assert.deepEqual(filterCli.lastHit()?.body, { provider: 'faux', disabledModels: [] })
-  await filterCli.json(['models', 'filter', '--clear'])
-  assert.deepEqual(filterCli.lastHit()?.body, { disabledModels: [] })
+  await filterCli.writes(['models', 'filter'], 'PUT', '/api/models/filter', [
+    [['--provider', 'faux', '--disable', 'faux-2', '--disable', 'faux-1'], { provider: 'faux', disabledModels: ['faux-2', 'faux-1'] }],
+    [['--provider', 'faux', '--clear'], { provider: 'faux', disabledModels: [] }],
+    [['--clear'], { disabledModels: [] }],
+  ])
   assert.notEqual((await filterCli.run(['models', 'filter', '--disable', 'faux-1'])).code, 0)
   assert.notEqual((await filterCli.run(['models', 'filter', '--provider', 'faux', '--clear', '--disable', 'faux-1'])).code, 0)
 })

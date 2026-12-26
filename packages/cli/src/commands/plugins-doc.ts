@@ -12,8 +12,7 @@ import { assertNoExtraPositionals, errMessage, printPlainText, printResult, requ
 
 const PLUGIN_DOC_SPEC = operation('plugins.doc')
 
-export const pluginsDocCommand: CommandSpec = {
-  path: ['plugins', 'doc'],
+export const pluginsDocCommand: Omit<CommandSpec, 'path'> = {
   description: 'Read a public plugin document (GET /api/plugins/:id/docs/:name; --conversation/--current reads a session doc; --watch subscribes to SSE)',
   flags: [
     schemaFlag(PLUGIN_DOC_SPEC, 'conversation', { help: 'target conversation ID for session document (mutually exclusive with --current)' }),

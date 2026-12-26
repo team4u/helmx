@@ -4,7 +4,7 @@ import { booleanPositionalHint, flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { runWithSignalAbort } from '../stream.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { printResult, resolveConversationTarget } from './shared.js'
+import { isPositiveInt, printResult, resolveConversationTarget } from './shared.js'
 
 type Exit = Pick<EnvExecResponse, 'ok' | 'exitCode' | 'timedOut'>
 const isExitCode = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0)
@@ -106,7 +106,7 @@ export const envCommand: CommandSpec = {
     }
     if (cwd !== undefined) body.cwd = cwd
     if (timeout !== undefined) {
-      if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new CliError(`--timeout must be a positive integer, got "${String(timeout)}"`, 'invalid_flag_value')
+      if (!isPositiveInt(timeout)) throw new CliError(`--timeout must be a positive integer, got "${String(timeout)}"`, 'invalid_flag_value')
       if (timeout > ENV_EXEC_MAX_TIMEOUT_MS) throw new CliError(`--timeout cannot exceed ${ENV_EXEC_MAX_TIMEOUT_MS}ms`, 'validation_error', 2)
       body.timeoutMs = timeout
     }

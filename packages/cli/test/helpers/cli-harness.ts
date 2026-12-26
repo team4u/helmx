@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
+import type { ActionManifest } from '@helmx/protocol'
 import { runCli } from '../../src/index.js'
 import { buildIo, type RunCliOptions, type StdinSource } from '../../src/options.js'
 import type { CommandContext } from '../../src/commands/shared.js'
@@ -155,7 +156,7 @@ export function ndjsonRoute(
   }
 }
 
-export function makeActionManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+export function makeActionManifest(overrides: Partial<ActionManifest> = {}): ActionManifest {
   return {
     pluginId: 'builtin:gadget',
     id: 'deploy',
@@ -204,6 +205,10 @@ export function openOfflineCli(t: CleanupRegistrar, options: Omit<OpenMockHubCli
   return bindRunner(makeDir(t, options.prefix ?? 'helmx-cli-'), 'http://127.0.0.1:1', options)
 }
 
+type Args = readonly string[]
+type Rejection = readonly [args: Args, code: string, options?: CliRunOpts & { match?: RegExp }]
+type WriteCase = readonly [args: Args, body: unknown, options?: CliRunOpts]
+
 export async function openMockHubCli(
   t: CleanupRegistrar, routes: Record<string, MockRouteHandler>, options: OpenMockHubCliOptions = {},
 ) {
@@ -229,10 +234,50 @@ export async function openMockHubCli(
   async function requestBody(argv: readonly string[], opts?: CliRunOpts) {
     return (await jsonHit(argv, opts)).hit.body
   }
-  async function rejectLocal(cases: readonly (readonly [readonly string[], RegExp, NodeJS.ProcessEnv?])[]) {
+  async function writes(prefix: Args, method: 'POST' | 'PUT' | 'PATCH', path: string, cases: readonly WriteCase[]) {
+    for (const [args, body, opts] of cases) {
+      const argv = [...prefix, ...args]
+      const before = hits.length
+      await jsonRequest(argv, { method, path, body }, opts)
+      assert.equal(hits.slice(before).filter(hit => hit.method !== 'GET').length, 1, argv.join(' '))
+    }
+  }
+  async function rejectJson(prefix: Args, cases: readonly Rejection[], allowDiscovery = false) {
+    for (const [args, code, opts] of cases) {
+      const argv = [...prefix, ...args]
+      const before = hits.length
+      await runner.fail(argv, code, opts)
+      const sent = hits.slice(before).filter(hit => !(allowDiscovery && hit.method === 'GET' && hit.path === '/api/actions'))
+      assert.deepEqual(sent, [], argv.join(' '))
+    }
+  }
+  async function rejectLocal(cases: readonly (readonly [Args, RegExp, NodeJS.ProcessEnv?])[], prefix: Args = []) {
     const before = hits.length
-    for (const [argv, match, extraEnv] of cases) await runner.humanError(argv, match, { extraEnv })
+    for (const [argv, match, extraEnv] of cases) await runner.humanError([...prefix, ...argv], match, { extraEnv })
     assert.equal(hits.length, before)
   }
-  return { ...runner, hub, hits, url, lastHit, jsonRequest, requestBody, rejectLocal }
+  return { ...runner, hub, hits, url, lastHit, jsonRequest, requestBody, writes, rejectLocal, rejectJson }
+}
+
+/** The expected GET path doubles as the only accepted route. Verify the wire request and raw
+ * JSON independently of the optional human display, including the absence of discovery calls. */
+export async function checkQueries(t: CleanupRegistrar, prefix: Args, cases: readonly (readonly [
+  args: Args, path: `/api/${string}`, response: unknown,
+  opts?: CliRunOpts & { human?: readonly (RegExp | string)[]; omit?: readonly (RegExp | string)[] },
+])[]) {
+  const routes = Object.fromEntries(cases.map(([, path, body]) => [`GET ${path}`, () => ({ body })]))
+  const cli = await openMockHubCli(t, routes)
+  for (const [args, path, response, opts] of cases) {
+    const argv = [...prefix, ...args]
+    const before = cli.hits.length
+    assert.deepEqual(await cli.jsonRequest(argv, { method: 'GET', path }, opts), response, argv.join(' '))
+    assert.equal(cli.hits.length, before + 1, argv.join(' '))
+    if (opts?.human) {
+      const { out } = await cli.ok(argv, opts)
+      assertMatches(out, opts.human, argv.join(' '))
+      assertNotMatches(out, opts.omit ?? [], argv.join(' '))
+      assert.equal(cli.lastHit()?.path, path)
+    }
+  }
+  return cli
 }

@@ -61,14 +61,15 @@ export function resolveDisplayString(value: unknown): string {
   return parsed !== undefined ? (typeof parsed === 'string' ? parsed : humanDisplayCopy(parsed)) : toCell(value)
 }
 
-export interface TableColumn<T> {
-  label: string
-  value: (row: T) => string
-}
+// Preserve order and repeated headings (forwarding has both a listen and a target port).
+type TextField<T> = { [K in keyof T]-?: T[K] extends string ? K : never }[keyof T] & string
+type TableColumn<T> = TextField<T> | readonly [label: string, value: (row: T) => string]
 
 export function printTableColumns<T>(io: Io, rows: readonly T[], columns: readonly TableColumn<T>[]): void {
   if (rows.length === 0) return io.out('(empty)\n')
-  renderTable(io, columns.map((c) => c.label), rows.map((r) => columns.map((c) => truncate(c.value(r)))))
+  const labels = columns.map(col => typeof col === 'string' ? col : col[0])
+  const values = columns.map(col => typeof col === 'string' ? (row: T) => row[col] as string : col[1])
+  renderTable(io, labels, rows.map(row => values.map(value => truncate(value(row)))))
 }
 
 export function formatTableHuman<T>(

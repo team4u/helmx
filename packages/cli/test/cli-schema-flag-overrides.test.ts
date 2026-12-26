@@ -11,7 +11,7 @@ import {
   PLUGIN_CORE_OPERATIONS,
   type CoreOperationSpec,
 } from '@helmx/protocol'
-import { parseFlags, type FlagType } from '../src/args.js'
+import { scanArgs, type FlagType } from '../src/args.js'
 import { coreCommands } from '../src/commands/index.js'
 import { commandsFromOperations, schemaFlag, schemaFlagsForOperation } from '../src/commands/from-operations.js'
 import { CliError } from '../src/errors.js'
@@ -133,18 +133,18 @@ test('composite commands expose protocol-derived flag types, offline --help, des
 })
 
 test('formatTableHuman & commandsFromOperations inputSchema pre-validation', async () => {
-  const renderStatic = formatTableHuman<{ id: string; count: number }>([{ label: 'id', value: (r) => r.id }, { label: 'count', value: (r) => String(r.count) }])
+  const renderStatic = formatTableHuman<{ id: string; count: number }>(['id', ['count', (r) => String(r.count)]])
   const s = capture(); renderStatic(s.ctx, [{ id: 'a', count: 3 }]); assert.equal(s.read(), 'id  count\n--  -----\na   3    \n')
   const fb = capture(); renderStatic(fb.ctx, { ok: true }); assert.equal(fb.read(), 'ok  true\n')
 
   const d = capture()
   formatTableHuman<{ id: string; note?: string }>((rows) => [
-    { label: 'id', value: (r) => r.id },
-    ...(rows.some((r) => r.note !== undefined) ? [{ label: 'note', value: (r: { id: string; note?: string }) => r.note ?? '' }] : []),
+    'id',
+    ...(rows.some((r) => r.note !== undefined) ? [['note', (r: { note?: string }) => r.note ?? ''] as const] : []),
   ])(d.ctx, [{ id: 'only-id' }])
   assert.doesNotMatch(d.read(), /note/)
 
-  const renderWrapped = formatTableHuman<{ name: string }>([{ label: 'name', value: (r) => r.name }], (res) =>
+  const renderWrapped = formatTableHuman<{ name: string }>(['name'], (res) =>
     res && typeof res === 'object' && Array.isArray((res as { items?: unknown }).items) ? (res as { items: { name: string }[] }).items : undefined,
   )
   const w = capture(); renderWrapped(w.ctx, { items: [{ name: 'alpha' }] }); assert.equal(w.read(), 'name \n-----\nalpha\n')
@@ -163,7 +163,7 @@ test('formatTableHuman & commandsFromOperations inputSchema pre-validation', asy
     throw new CliError('hub_called', 'hub_called')
   } })
   const runCmd = (cmd: ReturnType<typeof commandsFromOperations>[number], argv: string[]) =>
-    cmd.run({ ...ctx, ...parseFlags(cmd.flags ?? [], argv) })
+    cmd.run({ ...ctx, ...scanArgs(argv, cmd.flags ?? []).parse() })
 
   const [strictCmd] = commandsFromOperations(ops)
   for (const argv of [['--count', '99', '--mode', 'fast'], ['--count', '5', '--mode', 'bogus']]) {

@@ -2,7 +2,6 @@
 import path from 'node:path'
 import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
-import { commandsFromOperations, operation } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals, CURRENT_CONVERSATION_FLAG, downloadOrReadText, errMessage,
@@ -57,8 +56,4 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
   },
 }
 
-export function artifactsCommands(): CommandSpec[] {
-  return commandsFromOperations([operation('conversations.artifacts_list')], {
-    extraCommands: [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND],
-  })
-}
+export const artifactTransfers = [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND]

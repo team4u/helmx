@@ -1,4 +1,5 @@
 /** Install-root layout and defaults for the Hub launcher. */
+import { readLaunchConfig, resolveEffectiveLaunchConfig, type LaunchConfig } from '@helmx/env-io'
 import os from 'node:os'
 import path from 'node:path'
 export const DEFAULT_PAYLOAD_PACKAGE = '@helmx/hub'
@@ -24,4 +25,9 @@ export function resolvePayloadPackageName(env: NodeJS.ProcessEnv): string {
     throw new Error(`invalid payload package name: "${value}"`)
   }
   return value
+}
+
+/** Read afresh for each phase: the saved config may change while an update is staging. */
+export async function launchConfig(root: string, env: NodeJS.ProcessEnv, flags?: LaunchConfig) {
+  return resolveEffectiveLaunchConfig({ flags, env, saved: await readLaunchConfig(root) })
 }

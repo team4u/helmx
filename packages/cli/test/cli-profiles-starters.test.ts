@@ -16,7 +16,7 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
     { id: 'quick-temp', label: 'Quick Temp', prompt: 'Check once', model: 'openai/gpt-4o' },
     { id: 'plain-tpl', label: 'Plain', prompt: 'No model preset' },
   ]
-  const { hub, ok, json, run, lastHit, requestBody } = await openMockHubCli(t, {
+  const { ok, json, rejectLocal, lastHit, requestBody } = await openMockHubCli(t, {
     'POST /api/profiles': (body) => ({ body }),
     'GET /api/profiles/worker': () => ({ body: existing }),
     'PUT /api/profiles/worker': (body) => ({ body }),
@@ -53,31 +53,26 @@ test('profiles --starters: create/update/clear/normalization, 20-item limit, val
   }
 
   // Local validation rejects invalid starters with zero Hub hits
-  const hitsBeforeBad = hub.hits.length
-  const badCases: Array<[string[], RegExp]> = [
-    [['profiles', 'create', 'w', '--starters', '{"label":"x","prompt":"y"}'], /--starters must be a JSON array/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x"}]'], /--starters\[0\]\.prompt must be a string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":" ","prompt":"y"}]'], /--starters\[0\]\.label cannot be empty after trimming/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":""}]'], /--starters\[0\]\.prompt cannot be pure whitespace/],
-    [['profiles', 'create', 'w', '--starters', JSON.stringify([{ label: 'x'.repeat(25), prompt: 'p' }])], /--starters\[0\]\.label at most 24 Unicode code points/],
-    [['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))], /--starters at most 20 items/],
+  await rejectLocal([
+    [['{"label":"x","prompt":"y"}'], /--starters must be a JSON array/],
+    [['[{"label":"x"}]'], /--starters\[0\]\.prompt must be a string/],
+    [['[{"label":" ","prompt":"y"}]'], /--starters\[0\]\.label cannot be empty after trimming/],
+    [['[{"label":"x","prompt":""}]'], /--starters\[0\]\.prompt cannot be pure whitespace/],
+    [[JSON.stringify([{ label: 'x'.repeat(25), prompt: 'p' }])], /--starters\[0\]\.label at most 24 Unicode code points/],
+    [[JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))], /--starters at most 20 items/],
+    [['[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
+    [['[{"label":"x","prompt":"y","autoSend":"yes"}]'], /autoSend must be a boolean/],
+    [['[{"label":"x","prompt":"Check {{topic}}","autoSend":true}]'], /autoSend cannot be enabled when prompt contains template slots/],
+    [['[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
+    [['[{"label":"x","prompt":"y","model":"no-slash"}]'], /model must be in provider\/model format or an empty string/],
+    [['[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
+    [['[{"label":"x","prompt":"y","thinkingLevel":"ultra"}]'], /thinkingLevel is invalid \(valid values: off \| minimal \| low \| medium \| high \| xhigh \| max\)/],
+    [['[{"label":"x","prompt":"y","model":"tier/fast","modelScope":"forever"}]'], /modelScope is invalid \(valid values: nextTurn \| session\)/],
+    [['[{"label":"x","prompt":"y","modelScope":"session"}]'], /modelScope requires model or thinkingLevel/],
+  ], ['profiles', 'create', 'w', '--starters'])
+  await rejectLocal([
     [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /--starters\[0\] may only accept label, prompt, pinToEmpty, autoSend, model, thinkingLevel, and modelScope fields/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","autoSend":"yes"}]'], /autoSend must be a boolean/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"Check {{topic}}","autoSend":true}]'], /autoSend cannot be enabled when prompt contains template slots/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"no-slash"}]'], /model must be in provider\/model format or an empty string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":"ultra"}]'], /thinkingLevel is invalid \(valid values: off \| minimal \| low \| medium \| high \| xhigh \| max\)/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"tier/fast","modelScope":"forever"}]'], /modelScope is invalid \(valid values: nextTurn \| session\)/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","modelScope":"session"}]'], /modelScope requires model or thinkingLevel/],
-  ]
-  for (const [argv, pattern] of badCases) {
-    const r = await run(argv)
-    assert.notEqual(r.code, 0, argv.join(' '))
-    assert.match(r.err, pattern)
-  }
-  assert.equal(hub.hits.length, hitsBeforeBad)
+  ])
 
   // templates list / save / delete
   assert.deepEqual(await json(['templates', 'list']), savedTemplates)

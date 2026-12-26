@@ -1,17 +1,15 @@
 /** Plugin commands: lifecycle, config, doc, client, local DX (init/types/build), and actions list. */
 import {
-  PLUGIN_CORE_OPERATIONS,
   isAbsoluteTargetPath,
-  isCoreNamespace,
-  stripBuiltinNamespace,
   type ActionManifest,
   type PluginConfigCatalogEntry,
   type PluginSummary,
   type PluginUpdateResult,
 } from '@helmx/protocol'
+import { actionPath } from '../actions.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman, resolveDisplayString } from '../output.js'
-import { commandsFromOperations, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
+import { type OperationCommands, operation, requestCoreRoute, schemaFlag } from './from-operations.js'
 import { pluginsBuildCommand } from './plugins-build.js'
 import { pluginsClientCommand, pluginsDocCommand } from './plugins-doc.js'
 import { pluginsInitCommand } from './plugins-init.js'
@@ -28,16 +26,12 @@ import {
 } from './shared.js'
 
 const renderActionsTable = formatTableHuman<ActionManifest>([
-  { label: 'action', value: (a) => `${a.pluginId}.${a.id}` },
-  {
-    label: 'cli',
-    value: (a) => {
-      if (a.cli?.hidden === true || a.visibility === 'ui' || a.visibility === 'internal') return '(hidden)'
-      if (isCoreNamespace(a.pluginId)) return a.cli?.command?.length ? `helmx ${a.cli.command.join(' ')}` : '(hidden)'
-      return `helmx ${(a.cli?.command ?? [stripBuiltinNamespace(a.pluginId), a.id]).join(' ')}`
-    },
-  },
-  { label: 'description', value: (a) => a.cli?.description ?? a.description },
+  ['action', (a) => `${a.pluginId}.${a.id}`],
+  ['cli', action => {
+    const path = actionPath(action)
+    return path ? `helmx ${path.join(' ')}` : '(hidden)'
+  }],
+  ['description', (a) => a.cli?.description ?? a.description],
 ])
 
 const ACTIONS_LIST_COMMAND: CommandSpec = {
@@ -152,131 +146,128 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
   if (failed > 0) throw new CliError(`${failed} of ${managed.length} plugin update(s) failed`, 'plugin_update_partial_failed')
 }
 
-export function pluginsCommands(): CommandSpec[] {
-  return commandsFromOperations(PLUGIN_CORE_OPERATIONS, {
-    'plugins.doctor': {
-      positional: '[<id> | <dir>]',
-      parsePositionals: (input, ctx) => {
-        const positional = ctx.positionals[0]
-        const posIsPath = positional !== undefined && isAbsoluteTargetPath(positional)
-        const pathDir = typeof input['path'] === 'string' && input['path'] ? input['path'] : posIsPath ? positional : undefined
-        const id = typeof input['id'] === 'string' && input['id'] ? input['id'] : !posIsPath ? positional : undefined
-        if (!pathDir && !id) throw new CliError('missing target: provide <id>, --path <dir>, or an absolute-path positional', 'missing_id')
-        if (pathDir && id) throw new CliError('id and directory path cannot both be provided', 'conflicting_flags')
-        assertNoExtraPositionals(ctx.positionals, positional !== undefined && (posIsPath ? pathDir === positional : id === positional) ? 1 : 0)
-        delete input['path']
-        delete input['id']
-        if (pathDir) input['path'] = pathDir
-        else input['id'] = id
-      },
-      skipSchemaValidation: true,
-      formatResult: (ctx, report) => {
-        if (ctx.json) printResult(ctx, report)
-        else {
-          ctx.io.out(`Plugin doctor: ${report.dir}${report.pluginId ? ` (id: ${report.pluginId})` : ''}${report.requestedId ? ` (target id: ${report.requestedId})` : ''}\n`)
-          for (const c of report.checks) {
-            ctx.io.out(c.error === undefined ? `  [ok] ${c.id} — ${c.label}\n` : `  [!!] ${c.id} — ${c.label}\n        ${c.error.code}: ${c.error.message}\n`)
-          }
-          ctx.io.out(report.ok ? 'Result: all checks passed\n' : 'Result: failed checks found (see above)\n')
+export const plugins = {
+  'plugins.doctor': {
+    positional: '[<id> | <dir>]',
+    parsePositionals: (input, ctx) => {
+      const positional = ctx.positionals[0]
+      const posIsPath = positional !== undefined && isAbsoluteTargetPath(positional)
+      const pathDir = typeof input['path'] === 'string' && input['path'] ? input['path'] : posIsPath ? positional : undefined
+      const id = typeof input['id'] === 'string' && input['id'] ? input['id'] : !posIsPath ? positional : undefined
+      if (!pathDir && !id) throw new CliError('missing target: provide <id>, --path <dir>, or an absolute-path positional', 'missing_id')
+      if (pathDir && id) throw new CliError('id and directory path cannot both be provided', 'conflicting_flags')
+      assertNoExtraPositionals(ctx.positionals, positional !== undefined && (posIsPath ? pathDir === positional : id === positional) ? 1 : 0)
+      delete input['path']
+      delete input['id']
+      if (pathDir) input['path'] = pathDir
+      else input['id'] = id
+    },
+    skipSchemaValidation: true,
+    formatResult: (ctx, report) => {
+      if (ctx.json) printResult(ctx, report)
+      else {
+        ctx.io.out(`Plugin doctor: ${report.dir}${report.pluginId ? ` (id: ${report.pluginId})` : ''}${report.requestedId ? ` (target id: ${report.requestedId})` : ''}\n`)
+        for (const c of report.checks) {
+          ctx.io.out(c.error === undefined ? `  [ok] ${c.id} — ${c.label}\n` : `  [!!] ${c.id} — ${c.label}\n        ${c.error.code}: ${c.error.message}\n`)
         }
-        if (!report.ok) {
-          throw new CliError(`plugin doctor found failures (${report.checks.filter((c) => c.error !== undefined).length} check(s))`, 'doctor_failed')
-        }
-      },
+        ctx.io.out(report.ok ? 'Result: all checks passed\n' : 'Result: failed checks found (see above)\n')
+      }
+      if (!report.ok) {
+        throw new CliError(`plugin doctor found failures (${report.checks.filter((c) => c.error !== undefined).length} check(s))`, 'doctor_failed')
+      }
     },
-    'plugins.remove': {
-      extraFlags: [{ name: 'yes', type: 'boolean', help: 'skip confirmation prompt (non-interactive)' }],
-      skipSchemaValidation: true,
-      validateInput: async (input, ctx) => {
-        await confirmRemove(ctx, ctx.flags.get('yes') === true, String(input['id']))
-        return { id: input['id'] }
-      },
-      formatHuman: (ctx, r) => {
-        ctx.io.out(`Removed ${r.pluginId} (install record ${r.installId}; was ${r.wasEnabled ? 'enabled' : 'disabled'})\nRemoved directory (Hub host): ${r.installPath}\n`)
-      },
+  },
+  'plugins.remove': {
+    extraFlags: [{ name: 'yes', type: 'boolean', help: 'skip confirmation prompt (non-interactive)' }],
+    skipSchemaValidation: true,
+    validateInput: async (input, ctx) => {
+      await confirmRemove(ctx, ctx.flags.get('yes') === true, String(input['id']))
+      return { id: input['id'] }
     },
-    'plugins.disable': {
-      skipSchemaValidation: true,
-      validateInput: ({ id, force }) => force === true ? { id, force } : { id },
-      onError: (err, input) => (input['force'] === true ? err : enrichPluginInUseError(err)),
+    formatHuman: (ctx, r) => {
+      ctx.io.out(`Removed ${r.pluginId} (install record ${r.installId}; was ${r.wasEnabled ? 'enabled' : 'disabled'})\nRemoved directory (Hub host): ${r.installPath}\n`)
     },
-    'plugins.install': {
-      skipSchemaValidation: true,
-      validateInput: (input) => {
-        if (typeof input['source'] !== 'string' || input['source'].trim() === '') {
-          throw new CliError('<source> cannot be empty (npm:<spec> / git:<repo>@<ref> / HTTPS Git URL / local path; parsed by Hub)', 'invalid_flag_value')
-        }
-        return input['enable'] === true ? { source: input['source'], enable: true } : { source: input['source'] }
-      },
-      formatResult: (ctx, r, input) => {
-        if (ctx.json) { printResult(ctx, r); return r.enableError !== undefined ? 1 : 0 }
-        const pluginId = r.summary?.id ?? '(unknown)'
-        ctx.io.out(`Installed ${pluginId}${r.record?.version ? ` ${r.record.version}` : ''} (source: ${r.record?.source?.raw ?? String(input['source'])})\n`)
-        if (r.record?.installPath !== undefined) ctx.io.out(`Install directory (Hub host): ${r.record.installPath}\n`)
-        if (r.enableError !== undefined) {
-          ctx.io.err(`Status: installed, but --enable failed [${r.enableError.code}]: ${r.enableError.message}\n`)
-          throw new CliError(`installed ${pluginId}, but enable failed (${r.enableError.code}): ${r.enableError.message}`, r.enableError.code, 1, r.enableError)
-        }
-        ctx.io.out(r.summary?.enabled === true ? 'Status: enabled\n' : `Status: disabled (enable with: helmx plugins enable ${pluginId})\n`)
-      },
+  },
+  'plugins.disable': {
+    skipSchemaValidation: true,
+    validateInput: ({ id, force }) => force === true ? { id, force } : { id },
+    onError: (err, input) => (input['force'] === true ? err : enrichPluginInUseError(err)),
+  },
+  'plugins.install': {
+    skipSchemaValidation: true,
+    validateInput: (input) => {
+      if (typeof input['source'] !== 'string' || input['source'].trim() === '') {
+        throw new CliError('<source> cannot be empty (npm:<spec> / git:<repo>@<ref> / HTTPS Git URL / local path; parsed by Hub)', 'invalid_flag_value')
+      }
+      return input['enable'] === true ? { source: input['source'], enable: true } : { source: input['source'] }
     },
-    'plugins.list': {
-      formatHuman: formatTableHuman<PluginSummary>((rows) => [
-        { label: 'id', value: (p) => p.id },
-        { label: 'status', value: (p) => p.status ?? (p.enabled ? 'active' : 'disabled') },
-        { label: 'name', value: (p) => resolveDisplayString(p.name) },
-        ...(rows.some((p) => p.humanChannel !== undefined) ? [{ label: 'channel', value: (p: PluginSummary) => (p.humanChannel ? resolveDisplayString(p.humanChannel.label) : '') }] : []),
-        { label: 'description', value: (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '') },
-        { label: 'error', value: (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '') },
-      ]),
+    formatResult: (ctx, r, input) => {
+      if (ctx.json) { printResult(ctx, r); return r.enableError !== undefined ? 1 : 0 }
+      const pluginId = r.summary?.id ?? '(unknown)'
+      ctx.io.out(`Installed ${pluginId}${r.record?.version ? ` ${r.record.version}` : ''} (source: ${r.record?.source?.raw ?? String(input['source'])})\n`)
+      if (r.record?.installPath !== undefined) ctx.io.out(`Install directory (Hub host): ${r.record.installPath}\n`)
+      if (r.enableError !== undefined) {
+        ctx.io.err(`Status: installed, but --enable failed [${r.enableError.code}]: ${r.enableError.message}\n`)
+        throw new CliError(`installed ${pluginId}, but enable failed (${r.enableError.code}): ${r.enableError.message}`, r.enableError.code, 1, r.enableError)
+      }
+      ctx.io.out(r.summary?.enabled === true ? 'Status: enabled\n' : `Status: disabled (enable with: helmx plugins enable ${pluginId})\n`)
     },
-    'plugins.config_catalog': {
-      formatHuman: formatTableHuman<PluginConfigCatalogEntry>([
-        { label: 'pluginId', value: (e) => e.pluginId },
-        { label: 'name', value: (e) => resolveDisplayString(e.pluginName) },
-        { label: 'enabled', value: (e) => (e.enabled ? 'enabled' : 'disabled') },
-        { label: 'fields', value: (e) => e.fields.map((f) => f.key).join(', ') },
-      ]),
+  },
+  'plugins.list': {
+    formatHuman: formatTableHuman<PluginSummary>((rows) => [
+      'id',
+      ['status', (p) => p.status ?? (p.enabled ? 'active' : 'disabled')],
+      ['name', (p) => resolveDisplayString(p.name)],
+      ...(rows.some(p => p.humanChannel !== undefined) ? [['channel', (p: PluginSummary) => p.humanChannel ? resolveDisplayString(p.humanChannel.label) : ''] as const] : []),
+      ['description', (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '')],
+      ['error', (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '')],
+    ]),
+  },
+  'plugins.config_catalog': {
+    formatHuman: formatTableHuman<PluginConfigCatalogEntry>([
+      'pluginId',
+      ['name', (e) => resolveDisplayString(e.pluginName)],
+      ['enabled', (e) => (e.enabled ? 'enabled' : 'disabled')],
+      ['fields', (e) => e.fields.map((f) => f.key).join(', ')],
+    ]),
+  },
+  'plugins.reload': {
+    formatHuman: (ctx, r) => {
+      ctx.io.out(`Reloaded ${r.pluginId} (generation ${r.generation}, enabled state preserved: ${r.wasEnabled ? 'enabled' : 'disabled'})\n`)
+      printResult(ctx, r.summary)
     },
-    'plugins.reload': {
-      formatHuman: (ctx, r) => {
-        ctx.io.out(`Reloaded ${r.pluginId} (generation ${r.generation}, enabled state preserved: ${r.wasEnabled ? 'enabled' : 'disabled'})\n`)
-        printResult(ctx, r.summary)
-      },
+  },
+  'plugins.rescan': {
+    formatHuman: (ctx, r) => {
+      if (r.registered.length === 0) ctx.io.out('No new plugins found (already registered plugins and data-only directories are unchanged)\n')
+      else {
+        ctx.io.out(`Registered ${r.registered.length} new plugin(s) (disabled by default):\n`)
+        for (const id of r.registered) ctx.io.out(`  - ${id}\n`)
+        ctx.io.out('Enable with: helmx plugins enable <id>\n')
+      }
+      ctx.io.out(`(skipped ${r.skipped} directory(ies); ${r.plugins.length} plugin(s) total)\n`)
     },
-    'plugins.rescan': {
-      formatHuman: (ctx, r) => {
-        if (r.registered.length === 0) ctx.io.out('No new plugins found (already registered plugins and data-only directories are unchanged)\n')
-        else {
-          ctx.io.out(`Registered ${r.registered.length} new plugin(s) (disabled by default):\n`)
-          for (const id of r.registered) ctx.io.out(`  - ${id}\n`)
-          ctx.io.out('Enable with: helmx plugins enable <id>\n')
-        }
-        ctx.io.out(`(skipped ${r.skipped} directory(ies); ${r.plugins.length} plugin(s) total)\n`)
-      },
-    },
-    customHandlers: {
-      'plugins config': {
-        description: 'View or patch plugin config (GET/PUT)',
-        flags: [
-          { name: 'input', type: 'json', required: false, help: 'nested JSON patch (null resets a leaf, arrays and dictionaries replace the whole value)' },
-          { name: 'set', type: 'string', repeated: true, help: 'set a top-level scalar key=value (repeatable, overrides --input)' },
-          { name: 'unset', type: 'string', repeated: true, help: 'reset a top-level leaf to its default (repeatable, overrides --input)' },
-        ],
-        positional: '<id>',
-        run: runPluginsConfig,
-      },
-      'plugins doc': pluginsDocCommand,
-      'plugins update': {
-        description: 'Update an installed external plugin package (or --all managed packages) and reload',
-        flags: [
-          { name: 'all', type: 'boolean', help: 'update all managed external plugins sequentially (mutually exclusive with <id> and --source)' },
-          schemaFlag(operation('plugins.update'), 'source', { help: 'optional new package source to switch/upgrade to (single plugin only)' }),
-        ],
-        positional: '[<id>]',
-        run: runPluginsUpdate,
-      },
-    },
-    extraCommands: [pluginsClientCommand, pluginsInitCommand, pluginsTypesCommand, pluginsBuildCommand, ACTIONS_LIST_COMMAND],
-  })
-}
+  },
+  'plugins.config_get': {
+    description: 'View or patch plugin config (GET/PUT)',
+    flags: [
+      { name: 'input', type: 'json', required: false, help: 'nested JSON patch (null resets a leaf, arrays and dictionaries replace the whole value)' },
+      { name: 'set', type: 'string', repeated: true, help: 'set a top-level scalar key=value (repeatable, overrides --input)' },
+      { name: 'unset', type: 'string', repeated: true, help: 'reset a top-level leaf to its default (repeatable, overrides --input)' },
+    ],
+    positional: '<id>',
+    run: runPluginsConfig,
+  },
+  'plugins.doc': pluginsDocCommand,
+  'plugins.update': {
+    description: 'Update an installed external plugin package (or --all managed packages) and reload',
+    flags: [
+      { name: 'all', type: 'boolean', help: 'update all managed external plugins sequentially (mutually exclusive with <id> and --source)' },
+      schemaFlag(operation('plugins.update'), 'source', { help: 'optional new package source to switch/upgrade to (single plugin only)' }),
+    ],
+    positional: '[<id>]',
+    run: runPluginsUpdate,
+  },
+} satisfies OperationCommands
+
+export const pluginsLocal = [pluginsClientCommand, pluginsInitCommand, pluginsTypesCommand, pluginsBuildCommand, ACTIONS_LIST_COMMAND]

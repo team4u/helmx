@@ -21,10 +21,7 @@ import {
 } from './helpers/cli-harness.js'
 
 const action = (cli: unknown, properties: Record<string, unknown> = {}, required: string[] = []) =>
-  makeActionManifest({
-    inputSchema: { type: 'object', properties, required, additionalProperties: false },
-    cli,
-  })
+  ({ ...makeActionManifest({ inputSchema: { type: 'object', properties, required, additionalProperties: false } }), cli })
 
 const READ_FILE_MANIFEST = action(
   { command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'payload' }, { field: 'replicas' }] },
@@ -46,28 +43,28 @@ test('manifest validation: positional existence, readFileInto, duplicates, order
   let manifests: unknown[] = []
   const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests }) })
 
-  const invalidCases: Array<[unknown, Record<string, unknown>, RegExp]> = [
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'ghost' }] }, {}, /ghost/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'missing' }] }, { src: { type: 'string' } }, /missing.*does not exist in inputSchema\.properties/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'payload' }] }, { src: { type: 'string' }, payload: { type: 'object' } }, /must be a type: string property/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'mode' }] }, { src: { type: 'string' }, mode: { enum: ['a', 'b'] } }, /must be a type: string property/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src' }, { field: 'src' }] }, { src: { type: 'string' } }, /writes duplicate field "src"/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'payload' }, { field: 'payload' }] }, { src: { type: 'string' }, payload: { type: 'string' } }, /writes duplicate field "payload"/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'a', readFileInto: 'payload' }, { field: 'b', readFileInto: 'payload' }] }, { a: { type: 'string' }, b: { type: 'string' }, payload: { type: 'string' } }, /writes duplicate field "payload"/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'opt' }, { field: 'req', required: true }] }, { opt: { type: 'string' }, req: { type: 'string' } }, /req.*cannot appear after an optional positional/],
-    [{ command: ['gadget', 'deploy'], timeoutMs: -1 }, {}, /timeoutMs/],
-    [{ command: ['gadget', 'deploy'], timeoutMs: Number.POSITIVE_INFINITY }, {}, /timeoutMs/],
-    [{ command: ['gadget', 'deploy'], timeoutMs: 'fast' }, {}, /timeoutMs/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'current' }] }, { current: { type: 'string' } }, /collides with a reserved flag name/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'toString' }] }, {}, /toString.*does not exist in inputSchema\.properties/],
-    [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', dest: 'payload' }] }, { src: { type: 'string' } }, /unknown key .?dest/],
-    ...['__proto__', 'constructor', 'prototype'].flatMap((bad): Array<[unknown, Record<string, unknown>, RegExp]> => [
-      [{ command: ['gadget', 'deploy'], positional: [{ field: bad }] }, {}, /prototype-polluting key/],
-      [{ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: bad }] }, { src: { type: 'string' } }, /prototype-polluting key/],
+  const invalidCases: Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> = [
+    [{ positional: [{ field: 'ghost' }] }, {}, /ghost/],
+    [{ positional: [{ field: 'src', readFileInto: 'missing' }] }, { src: { type: 'string' } }, /missing.*does not exist in inputSchema\.properties/],
+    [{ positional: [{ field: 'src', readFileInto: 'payload' }] }, { src: { type: 'string' }, payload: { type: 'object' } }, /must be a type: string property/],
+    [{ positional: [{ field: 'src', readFileInto: 'mode' }] }, { src: { type: 'string' }, mode: { enum: ['a', 'b'] } }, /must be a type: string property/],
+    [{ positional: [{ field: 'src' }, { field: 'src' }] }, { src: { type: 'string' } }, /writes duplicate field "src"/],
+    [{ positional: [{ field: 'src', readFileInto: 'payload' }, { field: 'payload' }] }, { src: { type: 'string' }, payload: { type: 'string' } }, /writes duplicate field "payload"/],
+    [{ positional: [{ field: 'a', readFileInto: 'payload' }, { field: 'b', readFileInto: 'payload' }] }, { a: { type: 'string' }, b: { type: 'string' }, payload: { type: 'string' } }, /writes duplicate field "payload"/],
+    [{ positional: [{ field: 'opt' }, { field: 'req', required: true }] }, { opt: { type: 'string' }, req: { type: 'string' } }, /req.*cannot appear after an optional positional/],
+    [{ timeoutMs: -1 }, {}, /timeoutMs/],
+    [{ timeoutMs: Number.POSITIVE_INFINITY }, {}, /timeoutMs/],
+    [{ timeoutMs: 'fast' }, {}, /timeoutMs/],
+    [{ positional: [{ field: 'current' }] }, { current: { type: 'string' } }, /collides with a reserved flag name/],
+    [{ positional: [{ field: 'toString' }] }, {}, /toString.*does not exist in inputSchema\.properties/],
+    [{ positional: [{ field: 'src', dest: 'payload' }] }, { src: { type: 'string' } }, /unknown key .?dest/],
+    ...['__proto__', 'constructor', 'prototype'].flatMap((bad): Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> => [
+      [{ positional: [{ field: bad }] }, {}, /prototype-polluting key/],
+      [{ positional: [{ field: 'src', readFileInto: bad }] }, { src: { type: 'string' } }, /prototype-polluting key/],
     ]),
   ]
   for (const [cli, props, match] of invalidCases) {
-    manifests = [action(cli, props)]
+    manifests = [action({ command: ['gadget', 'deploy'], ...cli }, props)]
     await fail(['gadget', 'deploy', 'a', 'b'], 'invalid_action_manifest', { match })
   }
 
@@ -82,15 +79,13 @@ test('positional type coercion: strict booleans, JSON parsing, raw strings, and 
     { command: ['gadget', 'deploy'], positional: [{ field: 'name' }, { field: 'dryRun' }, { field: 'labels' }, { field: 'spec' }, { field: 'anything' }] },
     { name: { type: 'string' }, dryRun: { type: 'boolean' }, labels: { type: 'array', items: { type: 'string' } }, spec: { type: 'object' }, anything: {} },
   )
-  const { ok, fail, run, lastHit } = await openActionsCli(t, [manifest])
+  const { ok, fail, humanError, lastHit } = await openActionsCli(t, [manifest])
   await ok(['gadget', 'deploy', 'demo', 'true', ' ["a","b"] ', '{"k":1}', '[1,2]'])
   assert.deepEqual((lastHit()?.body as { input: unknown }).input, { name: 'demo', dryRun: true, labels: ['a', 'b'], spec: { k: 1 }, anything: [1, 2] })
 
   await fail(['gadget', 'deploy', 'demo', 'yes', '[]', '{}', 'null'], 'invalid_flag_value', { match: /dryRun.*true\/false/ })
   await fail(['gadget', 'deploy', 'demo', 'true', 'not-json', '{}', 'null'], 'invalid_flag_value', { match: /labels.*JSON/ })
-  const humanBad = await run(['gadget', 'deploy', 'demo', 'true', 'not-json', '{}', 'null'])
-  assert.equal(humanBad.code, 1)
-  assert.match(humanBad.err, /positional argument/)
+  await humanError(['gadget', 'deploy', 'demo', 'true', 'not-json', '{}', 'null'], /positional argument/)
 
   const numCli = await openActionsCli(t, [READ_FILE_MANIFEST])
   for (const [raw, expected] of [['2.5', 2.5], ['-1', -1], ['0', 0]] as const) {
@@ -229,7 +224,7 @@ test('LocalizedText rendering, visibility filtering, enum/const typing, and core
   ])
   await visCli.json(['gadget', 'deploy'])
   for (const hiddenId of ['ui_edit', 'internal_sync']) await visCli.fail(['gadget', hiddenId], 'unknown_command')
-  const badVisCli = await openActionsCli(t, [makeActionManifest({ id: 'broken', visibility: 'secret' })])
+  const badVisCli = await openActionsCli(t, [{ ...makeActionManifest({ id: 'broken' }), visibility: 'secret' }])
   await badVisCli.fail(['gadget', 'broken'], 'invalid_manifest')
 
   // enum/const typing
@@ -259,7 +254,7 @@ test('LocalizedText rendering, visibility filtering, enum/const typing, and core
   // core:* exclusion
   const coreSearch = makeActionManifest({ pluginId: 'core:conversations', id: 'search', exposeToPrompt: false, idempotent: true, inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] }, outputSchema: { type: 'array', items: { type: 'object' } }, cli: { command: ['search'] } })
   const coreList = makeActionManifest({ pluginId: 'core:conversations', id: 'list', exposeToPrompt: false, idempotent: true, inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'array', items: { type: 'object' } }, cli: { command: ['conversations', 'list'] } })
-  assert.throws(() => dynamicCommandOf(coreSearch as never), (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'core_action')
+  assert.throws(() => dynamicCommandOf(coreSearch), (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'core_action')
   const coreCli = await openActionsCli(t, [coreSearch, coreList, action({ command: ['gadget', 'deploy'] }, { name: { type: 'string' } })], {
     'GET /api/search?q=hello': () => ({ body: { hits: [], hasMore: false } }),
   })
@@ -325,7 +320,7 @@ test('fault isolation: bad manifests warn without blocking valid actions; path c
 
 test('offline manifest validation: dynamicCommandOf wraps shared CLI extension errors', () => {
   const baseProps = { name: { type: 'string' }, cwd: { type: 'string' }, args: {}, wait: { type: 'boolean' }, current: { type: 'string' }, resultOnly: { type: 'boolean' } }
-  const cases: Array<[unknown, Record<string, unknown>, RegExp]> = [
+  const cases: Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> = [
     [{ command: ['gadget', 'deploy'], positional: [{ field: 'name', readFileInto: 'current' }] }, baseProps, /collides with a reserved flag name/],
     [{ command: ['gadget', 'deploy'], defaultCwd: { field: 'wait' } }, baseProps, /cli\.defaultCwd\.field "wait" must be a type: string property/],
     [{ command: ['gadget', 'deploy'], defaultCwd: { field: 'cwd', bogus: 1 } }, baseProps, /cli\.defaultCwd contains unknown key "bogus"/],
@@ -336,8 +331,20 @@ test('offline manifest validation: dynamicCommandOf wraps shared CLI extension e
   ]
   for (const [cli, props, match] of cases) {
     assert.throws(
-      () => dynamicCommandOf(action(cli, props) as never),
+      () => dynamicCommandOf(action(cli, props) as ReturnType<typeof makeActionManifest>),
       (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'invalid_action_manifest' && match.test(err.message),
     )
   }
+})
+
+
+test.for([
+  { first: ['demo'], next: ['demo', 'read'] },
+  { first: ['demo', 'read'], next: ['demo'] },
+  { first: ['demo', 'read', 'all'], next: ['demo', 'read'] },
+])('plugin path prefix conflict $first / $next is fatal before dispatch', async ({ first, next }, t) => {
+  const cli = await openActionsCli(t, [action({ command: first }), action({ command: next })])
+  const { err } = await cli.fail(next, 'command_conflict')
+  assert.equal(err.message, `plugin action command "helmx ${next.join(' ')}" has a path prefix conflict with existing command "helmx ${first.join(' ')}"`)
+  assert.deepEqual(cli.hits.map(hit => hit.method), ['GET'])
 })

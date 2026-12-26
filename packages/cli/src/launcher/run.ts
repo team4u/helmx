@@ -2,10 +2,11 @@
 import type { ChildProcess } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import process from 'node:process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { hubLogPath, readCurrentRelease, readLogFrom, readLogTailBounded, readHubPidRecord, removeHubPidRecordIfMatch } from '@helmx/env-io'
 import { DEFAULTS } from './layout.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
-import { refuseIfHubRunning, startHub, stopHubGraceful, terminateHubPid } from './process.js'
+import { refuseIfHubRunning, startHub, stopBudgets, stopHubGraceful, terminateHubPid } from './process.js'
 import { performHubUpdate, type PerformUpdateOptions, type UpdateSource } from './update.js'
 
 type LaunchOptions = Pick<PerformUpdateOptions, 'io' | 'root' | 'launchFlags' | 'healthTimeoutMs' | 'fetchFn' | 'pollMs'>
@@ -31,12 +32,11 @@ async function followLog(state: FollowState, io: LauncherIo, isAlive: (pid: numb
     const chunk = await readLogFrom(state.logPath, state.logOffset)
     state.logOffset = chunk.offset
     if (chunk.text !== '') io.out(chunk.text)
-    if (signal.aborted) return
-    await new Promise<void>((resolve) => {
-      const onAbort = (): void => { clearTimeout(timer); resolve() }
-      const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, DEFAULTS.healthPollMs)
-      signal.addEventListener('abort', onAbort, { once: true })
-    })
+    try {
+      await delay(DEFAULTS.healthPollMs, undefined, { signal })
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
   }
 }
 
@@ -71,10 +71,9 @@ async function stopHubOnShutdown(state: FollowState, options: RunHubOptions, isA
   if (state.child && state.child.pid === state.pid) {
     try {
       const record = await readHubPidRecord(options.root)
-      await terminateHubPid(options.root, state.pid, isAlive, {
-        stopTimeoutMs: options.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
-        escalationWaitMs: options.stopEscalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
-      })
+      await terminateHubPid(options.root, state.pid, isAlive, stopBudgets({
+        stopTimeoutMs: options.stopTimeoutMs, escalationWaitMs: options.stopEscalationWaitMs,
+      }))
       if (record && record.pid === state.pid) await removeHubPidRecordIfMatch(options.root, record)
       return { exitCode: 0, exitMessage: `hub pid ${state.pid} stopped` }
     } catch (error) {

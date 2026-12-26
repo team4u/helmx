@@ -1,10 +1,10 @@
 /** Profile commands: list / get / create / update / delete. */
-import { PROFILE_CORE_OPERATIONS, PROFILE_STARTERS_MAX_ITEMS, validateProfileStarters, type Profile } from '@helmx/protocol'
+import { PROFILE_STARTERS_MAX_ITEMS, validateProfileStarters, type Profile } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
-import type { CommandContext, CommandSpec } from './shared.js'
+import { type OperationCommands, requestCoreRoute } from './from-operations.js'
+import type { CommandContext } from './shared.js'
 import { coerceMetaFlag, coerceTags, readLocalTextFile } from './shared.js'
 
 const PROFILE_EXTRA_FLAGS: readonly FlagSpec[] = [
@@ -69,25 +69,24 @@ async function buildProfilePayload(
   return { ...body, profileId: id, id }
 }
 
-export function profilesCommands(): CommandSpec[] {
-  const mutation = (mode: 'create' | 'update') => ({
-    omitFlags: mode === 'create' ? ['managedByPlugin'] : ['managedByPlugin', 'profileId'],
-    extraFlags: PROFILE_EXTRA_FLAGS,
-    mutuallyExclusive: [['skills', 'all-skills']] as const,
-    skipSchemaValidation: true,
-    validateInput: (input: Record<string, unknown>, ctx: CommandContext) => buildProfilePayload(input, ctx, mode),
-  })
-  return commandsFromOperations(PROFILE_CORE_OPERATIONS, {
-    'profiles.create': mutation('create'),
-    'profiles.update': mutation('update'),
-    'profiles.list': {
-      formatHuman: formatTableHuman<Profile>([
-        { label: 'id', value: (p) => p.id },
-        { label: 'name', value: (p) => p.name ?? '' },
-        { label: 'model', value: (p) => p.model ?? '' },
-        { label: 'node', value: (p) => p.nodeId ?? 'local' },
-        { label: 'cwd', value: (p) => p.cwd ?? '' },
-      ]),
-    },
-  })
-}
+const mutation = (mode: 'create' | 'update') => ({
+  omitFlags: mode === 'create' ? ['managedByPlugin'] : ['managedByPlugin', 'profileId'],
+  extraFlags: PROFILE_EXTRA_FLAGS,
+  mutuallyExclusive: [['skills', 'all-skills']] as const,
+  skipSchemaValidation: true,
+  validateInput: (input: Record<string, unknown>, ctx: CommandContext) => buildProfilePayload(input, ctx, mode),
+})
+
+export const profiles = {
+  'profiles.create': mutation('create'),
+  'profiles.update': mutation('update'),
+  'profiles.list': {
+    formatHuman: formatTableHuman<Profile>([
+      'id',
+      ['name', p => p.name ?? ''],
+      ['model', p => p.model ?? ''],
+      ['node', p => p.nodeId ?? 'local'],
+      ['cwd', p => p.cwd ?? ''],
+    ]),
+  },
+} satisfies OperationCommands

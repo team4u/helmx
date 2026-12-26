@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { buildNodeConnectGuide, type CoreOperationSpec } from '@helmx/protocol'
-import { parseFlags } from '../src/args.js'
+import { scanArgs } from '../src/args.js'
 import { commandsFromOperations } from '../src/commands/from-operations.js'
 import { coreCommands } from '../src/commands/index.js'
 import { parsePositiveInt } from '../src/commands/shared.js'
@@ -18,6 +18,7 @@ import {
   assertMatches,
   assertNotMatches,
   captureCommand,
+  checkQueries,
   ndjsonRoute,
   openMockHubCli,
   parseCliError,
@@ -182,29 +183,16 @@ test('nodes endpoints, dirs (--include-files), and remove', async (t) => {
       { name: 'link.env', path: '/work/link.env', kind: 'file' as const, isSymlink: true },
     ],
   }
-  const { ok, json, fail, lastHit } = await openMockHubCli(t, {
-    'GET /api/nodes/endpoints': () => ({ body: info }),
-    'GET /api/nodes/local/dirs?path=%2Fwork': () => ({ body: dirsOnly }),
-    'GET /api/nodes/local/dirs?path=%2Fwork&includeFiles=true': () => ({ body: withFiles }),
-    'GET /api/nodes/local/dirs?path=%2Fempty&includeFiles=true': () => ({ body: { ...withFiles, path: '/empty', entries: [] } }),
-    'DELETE /api/nodes/gpu-box': () => ({ status: 204 }),
-  })
-
-  assert.deepEqual(await json(['nodes', 'endpoints']), info)
-  assertMatches((await ok(['nodes', 'endpoints'])).out, [/Listening on 0\.0\.0\.0:3202/, /http:\/\/192\.168\.1\.10:3202/, /eth0/, /127\.0\.0\.1/])
+  await checkQueries(t, ['nodes'], [
+    [['endpoints'], '/api/nodes/endpoints', info, { human: [/Listening on 0\.0\.0\.0:3202/, /http:\/\/192\.168\.1\.10:3202/, /eth0/, /127\.0\.0\.1/] }],
+    [['dirs', 'local', '--path', '/work'], '/api/nodes/local/dirs?path=%2Fwork', dirsOnly, { human: ['local:/work', 'repo/', 'link-dir/ @'] }],
+    [['dirs', 'local', '--path', '/work', '--include-files'], '/api/nodes/local/dirs?path=%2Fwork&includeFiles=true', withFiles, {
+      human: ['local:/work', 'repo/', '\n  config.json\n', 'link.env @'], omit: ['config.json/', 'link.env/'],
+    }],
+    [['dirs', 'local', '--path', '/empty', '--include-files'], '/api/nodes/local/dirs?path=%2Fempty&includeFiles=true', { ...withFiles, path: '/empty', entries: [] }, { human: ['(empty)'] }],
+  ])
+  const { ok, fail, lastHit } = await openMockHubCli(t, { 'DELETE /api/nodes/gpu-box': () => ({ status: 204 }) })
   await fail(['nodes', 'endpoints', 'extra'], 'unexpected_positional')
-
-  assert.deepEqual(await json(['nodes', 'dirs', 'local', '--path', '/work']), dirsOnly)
-  assert.equal(lastHit()?.path, '/api/nodes/local/dirs?path=%2Fwork')
-  assertMatches((await ok(['nodes', 'dirs', 'local', '--path', '/work'])).out, [/local:\/work/, /repo\//, /link-dir\/ @/])
-
-  assert.deepEqual(await json(['nodes', 'dirs', 'local', '--path', '/work', '--include-files']), withFiles)
-  assert.equal(lastHit()?.path, '/api/nodes/local/dirs?path=%2Fwork&includeFiles=true')
-  const filesHuman = (await ok(['nodes', 'dirs', 'local', '--path', '/work', '--include-files'])).out
-  assertMatches(filesHuman, [/local:\/work/, /repo\//, /\n  config\.json\n/, /link\.env @/])
-  assertNotMatches(filesHuman, [/config\.json\//, /link\.env\//])
-  assert.match((await ok(['nodes', 'dirs', 'local', '--path', '/empty', '--include-files'])).out, /\(empty\)/)
-
   await ok(['nodes', 'remove', 'gpu-box', '--json'])
   assert.equal(lastHit()?.method, 'DELETE')
   assert.equal(lastHit()?.path, '/api/nodes/gpu-box')
@@ -254,7 +242,7 @@ test('commandsFromOperations: deduplicates extraFlags, applies flagHelp, interpo
 
   const { dir, hub, env } = await openMockHubCli(t, { 'POST /api/items/42?parent=7': () => ({ body: { ok: true } }) })
   const { ctx } = captureCommand({ env, json: true, dataDir: dir, cwd: dir })
-  const runCmd = (args: string[], hub: () => Promise<HubClient>) => cmd.run({ ...ctx, hub, ...parseFlags(cmd.flags!, args) })
+  const runCmd = (args: string[], hub: () => Promise<HubClient>) => cmd.run({ ...ctx, hub, ...scanArgs(args, cmd.flags ?? []).parse() })
 
   await runCmd(['42', '--parent', '7', '--tags', 'alpha,beta'], async () => new HubClient({ baseUrl: hub.url, token: 'test-token' }, ctx.io))
   assert.equal(hub.hits[0]?.path, '/api/items/42?parent=7')
@@ -387,7 +375,7 @@ test('env exec --stream: NDJSON human/json streaming, failure exitCode, and abor
 })
 
 test('env exec -- boundary, boolean help rendering, missing_value for --, and non-greedy boolean grammar', async (t) => {
-  const { hub, ok, fail, json, lastHit } = await openMockHubCli(t, {
+  const { ok, rejectJson, json, lastHit } = await openMockHubCli(t, {
     'POST /api/env/exec': (body, _req, res) =>
       (body as { stream?: boolean }).stream === true
         ? ndjsonRoute([{ type: 'output', stream: 'stdout', text: 'streamed\n' }, { type: 'exit', ok: true, exitCode: 0, timedOut: false }])(body, _req, res)
@@ -399,19 +387,17 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and no
   assertMatches(help.out, [/--stream\[=true\|false\]/, /--current\[=true\|false\]/])
   assertNotMatches(help.out, [/<boolean>/])
 
-  const hitsBefore = hub.hits.length
-  const badCases: Array<[string[], string, RegExp?]> = [
-    [['env', 'exec', '--stream', 'true', '--', 'echo', 'hi'], 'unexpected_positional', /before "--"[\s\S]*--flag=true\|false/],
-    [['env', 'exec', '--stream', 'false', '--', 'echo', 'hi'], 'unexpected_positional', /before "--"[\s\S]*--flag=true\|false/],
-    [['env', 'exec', 'gpu-1', '--', 'echo', 'hi'], 'unexpected_positional', /before "--"/],
-    [['env', 'exec', 'echo', 'hi'], 'unexpected_positional', /missing "--" separator/],
-    [['env', 'exec', '--stream', 'true'], 'unexpected_positional', /missing "--" separator/],
-    [['env', 'exec', '--stream', '--'], 'missing_command_target'],
-    [['env', 'exec', '--json', '--node', '--', 'echo', 'hi'], 'missing_value', /--node is missing a value/],
-    [['conversations', 'list', '--json', '--level'], 'missing_value', /--level is missing a value/],
-  ]
-  for (const [argv, code, match] of badCases) await fail(argv, code, { match })
-  assert.equal(hub.hits.length, hitsBefore, 'CLI boundary rejections must make zero Hub requests')
+  // CLI boundary rejections must make zero Hub requests.
+  await rejectJson(['env', 'exec'], [
+    [['--stream', 'true', '--', 'echo', 'hi'], 'unexpected_positional', { match: /before "--"[\s\S]*--flag=true\|false/ }],
+    [['--stream', 'false', '--', 'echo', 'hi'], 'unexpected_positional', { match: /before "--"[\s\S]*--flag=true\|false/ }],
+    [['gpu-1', '--', 'echo', 'hi'], 'unexpected_positional', { match: /before "--"/ }],
+    [['echo', 'hi'], 'unexpected_positional', { match: /missing "--" separator/ }],
+    [['--stream', 'true'], 'unexpected_positional', { match: /missing "--" separator/ }],
+    [['--stream', '--'], 'missing_command_target'],
+    [['--json', '--node', '--', 'echo', 'hi'], 'missing_value', { match: /--node is missing a value/ }],
+  ])
+  await rejectJson(['conversations', 'list'], [[['--json', '--level'], 'missing_value', { match: /--level is missing a value/ }]])
 
   const streamed = await ok(['env', 'exec', '--stream=true', '--', 'echo', 'hi'])
   assert.equal(streamed.out, 'streamed\n')
@@ -436,7 +422,7 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
     id: 'worker', name: 'old name', model: 'old/m', nodeId: 'gpu-box', cwd: '/workspace',
     tags: ['a', 'b'], runtime: { kind: 'herdr', agent: 'agy' }, system: '# full system prompt',
   }
-  const { dir, hub, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
+  const { dir, hub, json, fail, lastHit, requestBody, writes } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
     'PATCH /api/conversations/7': (body) => ({ body: { id: 7, ...(body as object) } }),
     'POST /api/profiles': (body) => ({ body }),
@@ -452,16 +438,14 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   })
 
   // conversations create/update --node
-  assert.deepEqual(
-    await requestBody(['conversations', 'create', '--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train']),
-    { nodeId: 'gpu-box', cwd: '/workspace', title: 'train' },
-  )
-  assert.deepEqual(
-    await requestBody(['conversations', 'create', '--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b']),
-    { profileId: 'worker', model: 'openai/gpt', tags: ['a', 'b'] },
-  )
-  assert.deepEqual(await requestBody(['conversations', 'update', '7', '--node', 'gpu-box']), { nodeId: 'gpu-box' })
-  assert.deepEqual(await requestBody(['conversations', 'update', '7', '--node', 'laptop', '--cwd', '/x', '--pinned']), { nodeId: 'laptop', cwd: '/x', pinned: true })
+  await writes(['conversations', 'create'], 'POST', '/api/conversations', [
+    [['--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train'], { nodeId: 'gpu-box', cwd: '/workspace', title: 'train' }],
+    [['--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b'], { profileId: 'worker', model: 'openai/gpt', tags: ['a', 'b'] }],
+  ])
+  await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [
+    [['--node', 'gpu-box'], { nodeId: 'gpu-box' }],
+    [['--node', 'laptop', '--cwd', '/x', '--pinned'], { nodeId: 'laptop', cwd: '/x', pinned: true }],
+  ])
 
   // profiles create: semantic flags, --system-file, --input override, empty rejection
   assert.deepEqual(
@@ -478,55 +462,28 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   await fail(['profiles', 'create'], 'missing_update_fields')
 
   // profiles update: standalone --input skips GET; semantic flags GET-then-PUT without echoing system
-  const hitsBeforeWhole = hub.hits.length
-  await json(['profiles', 'update', 'worker', '--input', '{"name":"full replace","model":"m"}'])
-  assert.ok(!hub.hits.slice(hitsBeforeWhole).some((h) => h.method === 'GET'))
-  assert.deepEqual(lastHit()?.body, { name: 'full replace', model: 'm', id: 'worker' })
-
-  const hitsBeforeMerge = hub.hits.length
-  await json(['profiles', 'update', 'worker', '--model', 'anthropic/sonnet'])
-  const mergeHits = hub.hits.slice(hitsBeforeMerge)
-  assert.deepEqual(mergeHits.map((h) => h.method), ['GET', 'PUT'])
-  assert.deepEqual(mergeHits[1]!.body, {
-    id: 'worker', name: 'old name', model: 'anthropic/sonnet', nodeId: 'gpu-box', cwd: '/workspace',
-    tags: ['a', 'b'], runtime: { kind: 'herdr', agent: 'agy' },
-  })
-  assert.ok(!('system' in (mergeHits[1]!.body as Record<string, unknown>)))
-
-  await json(['profiles', 'update', 'worker', '--name', 'new name'])
-  const renameBody = lastHit((h) => h.method === 'PUT')!.body as Record<string, unknown>
-  assert.equal(renameBody['name'], 'new name')
-  assert.equal(renameBody['nodeId'], 'gpu-box')
-  assert.equal(renameBody['cwd'], '/workspace')
-  assert.ok(!('system' in renameBody))
-
-  await json(['profiles', 'update', 'worker', '--system', 'new system prompt', '--node', 'laptop'])
-  const sysBody = lastHit((h) => h.method === 'PUT')!.body as Record<string, unknown>
-  assert.equal(sysBody['system'], 'new system prompt')
-  assert.equal(sysBody['nodeId'], 'laptop')
-  assert.equal(sysBody['name'], 'old name')
-
-  await json(['profiles', 'update', 'worker', '--input', '{"name":"custom name","cwd":"/new-cwd"}', '--model', 'new/m'])
-  assert.deepEqual(lastHit((h) => h.method === 'PUT')!.body, {
-    id: 'worker', name: 'custom name', model: 'new/m', nodeId: 'gpu-box', cwd: '/new-cwd',
-    tags: ['a', 'b'], runtime: { kind: 'herdr', agent: 'agy' },
-  })
-
+  const { system: _system, ...base } = existingProfile
+  for (const [args, expected, methods] of [
+    [['--input', '{"name":"full replace","model":"m"}'], { name: 'full replace', model: 'm', id: 'worker' }, ['PUT']],
+    [['--model', 'anthropic/sonnet'], { ...base, model: 'anthropic/sonnet' }, ['GET', 'PUT']],
+    [['--name', 'new name'], { ...base, name: 'new name' }, ['GET', 'PUT']],
+    [['--system', 'new system prompt', '--node', 'laptop'], { ...base, system: 'new system prompt', nodeId: 'laptop' }, ['GET', 'PUT']],
+    [['--input', '{"name":"custom name","cwd":"/new-cwd"}', '--model', 'new/m'], { ...base, name: 'custom name', model: 'new/m', cwd: '/new-cwd' }, ['GET', 'PUT']],
+  ] as const) {
+    const before = hub.hits.length
+    const body = await requestBody(['profiles', 'update', 'worker', ...args])
+    assert.deepEqual(hub.hits.slice(before).map(hit => hit.method), methods, args.join(' '))
+    assert.deepEqual(body, expected, args.join(' '))
+  }
   await fail(['profiles', 'update', 'ghost', '--name', 'x'], 'not_found')
   await fail(['profiles', 'update', 'worker'], 'missing_update_fields')
 
   // plugins config --set
-  await json(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--set', 'verbose=true', '--set', 'label=herdr host'])
-  assert.equal(lastHit()?.method, 'PUT')
-  assert.deepEqual(lastHit()?.body, { values: { retries: 5, verbose: true, label: 'herdr host' } })
-  assert.deepEqual(
-    await requestBody(['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1']),
-    { values: { retries: 1, other: 'keep' } },
-  )
-  assert.deepEqual(
-    await requestBody(['plugins', 'config', 'builtin:herdr', '--input', '{"network":{"port":null,"nodes":[{"id":"local"}]}}']),
-    { values: { network: { port: null, nodes: [{ id: 'local' }] } } },
-  )
+  await writes(['plugins', 'config', 'builtin:herdr'], 'PUT', '/api/plugins/builtin%3Aherdr/config', [
+    [['--set', 'retries=5', '--set', 'verbose=true', '--set', 'label=herdr host'], { values: { retries: 5, verbose: true, label: 'herdr host' } }],
+    [['--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1'], { values: { retries: 1, other: 'keep' } }],
+    [['--input', '{"network":{"port":null,"nodes":[{"id":"local"}]}}'], { values: { network: { port: null, nodes: [{ id: 'local' }] } } }],
+  ])
   assert.deepEqual(await json(['plugins', 'config', 'builtin:herdr']), { values: { retries: 3 }, schema: {} })
   assert.equal(lastHit()?.method, 'GET')
   await fail(['plugins', 'config', 'builtin:herdr', '--set', 'novalue'], 'invalid_flag_value')

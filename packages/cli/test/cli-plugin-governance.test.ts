@@ -5,7 +5,7 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { assertMatches, makePluginSummary, openMockHubCli } from './helpers/cli-harness.js'
+import { assertMatches, checkQueries, makePluginSummary, openMockHubCli } from './helpers/cli-harness.js'
 
 const inUseResponse = (usages: Array<{ kind: string; id: string; label: string }>) => ({
   status: 409,
@@ -93,35 +93,15 @@ test('plugins list, manifest, humanChannel, and config-catalog: LocalizedText hu
     fields: [{ key: 'defaultTimezone', type: 'string', secret: false, required: false, default: 'UTC' }, { key: 'signingSecret', type: 'string', secret: true, required: false }],
   }]
 
-  const { ok, json, run, lastHit } = await openMockHubCli(t, {
-    'GET /api/plugins': () => ({ body: summaries }),
-    'GET /api/plugins/builtin%3Atriggers/manifest': () => ({ body: trigManifest }),
-    'GET /api/plugins/ext%3Awechat/manifest': () => ({ body: wechatManifest }),
-    'GET /api/plugins/config-catalog': () => ({ body: catalog }),
-  })
-
-  assert.deepEqual(await json(['plugins', 'list']), summaries)
-  const lh = (await ok(['plugins', 'list'])).out
-  assertMatches(lh, ['failed', 'plugin_load_failed', 'Dashboard Plugin', '仅中文描述', 'channel', 'WeChat'])
-  assert.ok(!lh.includes('"zh-CN"'))
-
-  assert.deepEqual(await json(['plugins', 'manifest', 'builtin:triggers']), trigManifest)
-  assert.equal(lastHit()?.path, '/api/plugins/builtin%3Atriggers/manifest')
-  const mh1 = (await ok(['plugins', 'manifest', 'builtin:triggers'])).out
-  assertMatches(mh1, ['Triggers', '定时与回调'])
-  assert.ok(!mh1.includes('"zh-CN"'))
+  const omit = ['"zh-CN"']
+  const { run } = await checkQueries(t, ['plugins'], [
+    [['list'], '/api/plugins', summaries, { human: ['failed', 'plugin_load_failed', 'Dashboard Plugin', '仅中文描述', 'channel', 'WeChat'], omit }],
+    [['manifest', 'builtin:triggers'], '/api/plugins/builtin%3Atriggers/manifest', trigManifest, { human: ['Triggers', '定时与回调'], omit }],
+    [['manifest', 'ext:wechat'], '/api/plugins/ext%3Awechat/manifest', wechatManifest, { human: ['humanChannel', 'WeChat'], omit }],
+    [['config-catalog'], '/api/plugins/config-catalog', catalog, { human: ['builtin:triggers', 'Triggers', 'defaultTimezone, signingSecret'], omit }],
+  ])
   assert.notEqual((await run(['plugins', 'manifest', '--json'])).code, 0)
   assert.notEqual((await run(['plugins', 'manifest', 'builtin:triggers', 'extra', '--json'])).code, 0)
-
-  const mh2 = (await ok(['plugins', 'manifest', 'ext:wechat'])).out
-  assertMatches(mh2, ['humanChannel', 'WeChat'])
-  assert.ok(!mh2.includes('"zh-CN"'))
-
-  assert.deepEqual(await json(['plugins', 'config-catalog']), catalog)
-  assert.equal(lastHit()?.path, '/api/plugins/config-catalog')
-  const ch = (await ok(['plugins', 'config-catalog'])).out
-  assertMatches(ch, ['builtin:triggers', 'Triggers', 'defaultTimezone, signingSecret'])
-  assert.ok(!ch.includes('"zh-CN"'))
 })
 
 test('omnibox search & suggest: context flags, degraded warnings, and client-side validation precedence', async (t) => {

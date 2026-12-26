@@ -16,50 +16,51 @@ const LAUNCH_FLAGS: readonly FlagSpec[] = [
   { name: 'health-timeout', type: 'string', help: 'Hub readiness timeout in milliseconds' },
 ]
 
-function readNonEmptyFlag(flags: Map<string, unknown>, name: string): string | undefined {
-  const value = flagValue<string>(flags, name)
-  if (value?.trim() === '') throw new CliError(`--${name} requires a non-empty value`, 'invalid_flag_value')
-  return value
-}
-
-function readBoundedIntFlag(flags: Map<string, unknown>, name: string, max: number): number | undefined {
-  const value = readNonEmptyFlag(flags, name)
-  if (value === undefined) return undefined
-  const n = parsePositiveInt(value, `--${name}`, 'invalid_flag_value')
-  if (n > max) throw new CliError(`--${name} must be at most ${max}`, 'invalid_flag_value')
-  return n
-}
-
-const readLaunchOptions = (flags: Map<string, unknown>, cwd: string) => {
-  const registry = readNonEmptyFlag(flags, 'registry')
-  const dataDir = readNonEmptyFlag(flags, 'data-dir')
-  return {
-    registry,
-    port: readBoundedIntFlag(flags, 'port', 65_535),
-    host: readNonEmptyFlag(flags, 'host'),
-    dataDir: dataDir === undefined ? undefined : path.resolve(cwd, dataDir),
-    model: readNonEmptyFlag(flags, 'model'),
-    webDistDir: readNonEmptyFlag(flags, 'web-dist-dir'),
-    healthTimeoutMs: readBoundedIntFlag(flags, 'health-timeout', 2_147_483_647),
-  }
-}
-
-function runLocal(action: 'cmdStart' | 'cmdStop' | 'cmdRestart'): CommandSpec['run'] {
+function runLocal(action: 'cmdStart' | 'cmdStop' | 'cmdRestart' | 'cmdUpdate'): CommandSpec['run'] {
   return async ({ flags, positionals, io, json, cwd }) => {
     assertNoExtraPositionals(positionals, 0)
-    const launcher = await import('../launcher/index.js')
-    const local = launcher.launcherContext(io)
-    if (action === 'cmdStop') return launcher.cmdStop(local, { json })
-    return launcher[action](local, {
-      json,
+    const text = (name: string) => {
+      const value = flagValue<string>(flags, name)
+      if (value?.trim() === '') throw new CliError(`--${name} requires a non-empty value`, 'invalid_flag_value')
+      return value
+    }
+    const integer = (name: string, max: number) => {
+      const value = text(name)
+      if (value === undefined) return undefined
+      const n = parsePositiveInt(value, `--${name}`, 'invalid_flag_value')
+      if (n > max) throw new CliError(`--${name} must be at most ${max}`, 'invalid_flag_value')
+      return n
+    }
+    const version = text('version')
+    const tag = text('channel')
+    const tarball = text('tarball')
+    if (version !== undefined && !isStrictSemver(version)) throw new CliError('--version requires strict SemVer, such as 1.2.3', 'invalid_version')
+    if (tarball !== undefined && version === undefined) throw new CliError('--tarball requires --version', 'tarball_requires_version')
+    assertMutuallyExclusive(flags, [['channel', 'version']])
+    const check = flags.get('check') === true
+    if (check) {
+      for (const name of flags.keys()) {
+        if (!['check', 'channel', 'registry'].includes(name)) throw new CliError(`--${name} is not supported with --check`, 'invalid_option_for_command')
+      }
+    }
+    const registry = text('registry')
+    const dataDir = text('data-dir')
+    const options = {
+      json, version, tag, registry,
       detached: flags.get('detached') === true,
-      tag: readNonEmptyFlag(flags, 'channel'),
-      ...readLaunchOptions(flags, cwd),
-    })
+      force: flags.get('force') === true,
+      tarball: tarball === undefined ? undefined : path.resolve(cwd, tarball),
+      port: integer('port', 65_535),
+      host: text('host'),
+      dataDir: dataDir === undefined ? undefined : path.resolve(cwd, dataDir),
+      model: text('model'),
+      webDistDir: text('web-dist-dir'),
+      healthTimeoutMs: integer('health-timeout', 2_147_483_647),
+    }
+    const launcher = await import('../launcher/index.js')
+    return launcher[check ? 'cmdCheck' : action](launcher.launcherContext(io), options)
   }
 }
-
-const CHECK_ALLOWED = new Set(['check', 'channel', 'registry', 'json', 'help'])
 
 export const startCommands: CommandSpec[] = [
   {
@@ -73,29 +74,7 @@ export const startCommands: CommandSpec[] = [
       { name: 'force', type: 'boolean', help: 'reinstall, allow a downgrade, or update even when the Hub is busy' },
       ...LAUNCH_FLAGS,
     ],
-    async run(ctx) {
-      assertNoExtraPositionals(ctx.positionals, 0)
-      const version = readNonEmptyFlag(ctx.flags, 'version')
-      const tag = readNonEmptyFlag(ctx.flags, 'channel')
-      const tarball = readNonEmptyFlag(ctx.flags, 'tarball')
-      if (version !== undefined && !isStrictSemver(version)) throw new CliError('--version requires strict SemVer, such as 1.2.3', 'invalid_version')
-      if (tarball !== undefined && version === undefined) throw new CliError('--tarball requires --version', 'tarball_requires_version')
-      assertMutuallyExclusive(ctx.flags, [['channel', 'version']])
-      const checkOnly = ctx.flags.get('check') === true
-      if (checkOnly) {
-        for (const name of ctx.flags.keys()) {
-          if (!CHECK_ALLOWED.has(name)) throw new CliError(`--${name} is not supported with --check`, 'invalid_option_for_command')
-        }
-      }
-      const flags = {
-        version, tag, tarball: tarball === undefined ? undefined : path.resolve(ctx.cwd, tarball),
-        json: ctx.json,
-        force: ctx.flags.get('force') === true,
-        ...readLaunchOptions(ctx.flags, ctx.cwd),
-      }
-      const { cmdCheck, cmdUpdate, launcherContext } = await import('../launcher/index.js')
-      return (checkOnly ? cmdCheck : cmdUpdate)(launcherContext(ctx.io), flags)
-    },
+    run: runLocal('cmdUpdate'),
   },
   {
     path: ['start'],

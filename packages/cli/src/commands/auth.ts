@@ -1,13 +1,13 @@
 /** Auth commands: setup / login / status. */
 import { existsSync } from 'node:fs'
-import { AUTH_CORE_OPERATIONS, type AuthStatus, type AuthToken } from '@helmx/protocol'
+import { type AuthStatus, type AuthToken } from '@helmx/protocol'
 import { flagValue } from '../args.js'
 import { credentialsPath, updateCliCredentials } from '../credentials.js'
 import { CliError } from '../errors.js'
 import type { LocalHubSnapshot } from '../launcher/index.js'
 import { printValue } from '../output.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
-import type { CommandContext, CommandSpec } from './shared.js'
+import { type OperationCommands, requestCoreRoute } from './from-operations.js'
+import type { CommandContext } from './shared.js'
 import { assertNoExtraPositionals, printResult, resolveSecretValue } from './shared.js'
 
 function formatLocalHubLines(s: LocalHubSnapshot | null): string[] {
@@ -37,39 +37,36 @@ async function saveAuthTokenResult(ctx: CommandContext, result: unknown): Promis
   else ctx.io.out(`Logged in to ${hub.baseUrl} (credentials saved to ${credentialsPath(ctx.dataDir)})\n`)
 }
 
-export function authCommands(): CommandSpec[] {
-  const login = {
-    extraFlags: PASSWORD_FLAG, auth: false, skipSchemaValidation: true,
-    validateInput: resolvePasswordInput, formatResult: saveAuthTokenResult,
-  } as const
-  return commandsFromOperations(AUTH_CORE_OPERATIONS, {
-    'auth.setup': login,
-    'auth.login': login,
-    customHandlers: {
-      status: {
-        description: 'View authentication status (GET /api/auth/status) plus local Hub snapshot',
-        async run(ctx: CommandContext) {
-          assertNoExtraPositionals(ctx.positionals, 0)
-          const { readLocalHubSnapshot, launcherContext } = await import('../launcher/index.js')
-          const local = launcherContext(ctx.io)
-          const readSnapshot = async () => existsSync(local.root) ? readLocalHubSnapshot(local) : null
-          const hub = await ctx.hub()
-          let res: AuthStatus
-          try {
-            res = await requestCoreRoute(hub, 'auth.status', {}, { auth: 'optional' })
-          } catch (err) {
-            if (!(err instanceof CliError) || err.code !== 'hub_unreachable') throw err
-            const snapshot = await readSnapshot().catch(() => null)
-            if (ctx.json) throw new CliError(err.message, err.code, 1, { hubUrl: hub.baseUrl, ...(snapshot ? { localHub: snapshot } : {}) })
-            ctx.io.out([`hub:        unreachable (${hub.baseUrl})`, `detail:     ${err.message}`, ...formatLocalHubLines(snapshot), 'hint:       run "helmx start" to start the local Hub, or check HELMX_HUB_URL'].join('\n') + '\n')
-            return 1
-          }
-          const snapshot = await readSnapshot()
-          if (ctx.json) return printResult(ctx, { ...res, ...(snapshot ? { localHub: snapshot } : {}) })
-          printResult(ctx, res)
-          ctx.io.out(`${formatLocalHubLines(snapshot).join('\n')}\n`)
-        },
-      },
+const login = {
+  extraFlags: PASSWORD_FLAG, auth: false, skipSchemaValidation: true,
+  validateInput: resolvePasswordInput, formatResult: saveAuthTokenResult,
+} as const
+
+export const auth = {
+  'auth.setup': login,
+  'auth.login': login,
+  'auth.status': {
+    description: 'View authentication status (GET /api/auth/status) plus local Hub snapshot',
+    async run(ctx: CommandContext) {
+      assertNoExtraPositionals(ctx.positionals, 0)
+      const { readLocalHubSnapshot, launcherContext } = await import('../launcher/index.js')
+      const local = launcherContext(ctx.io)
+      const readSnapshot = async () => existsSync(local.root) ? readLocalHubSnapshot(local) : null
+      const hub = await ctx.hub()
+      let res: AuthStatus
+      try {
+        res = await requestCoreRoute(hub, 'auth.status', {}, { auth: 'optional' })
+      } catch (err) {
+        if (!(err instanceof CliError) || err.code !== 'hub_unreachable') throw err
+        const snapshot = await readSnapshot().catch(() => null)
+        if (ctx.json) throw new CliError(err.message, err.code, 1, { hubUrl: hub.baseUrl, ...(snapshot ? { localHub: snapshot } : {}) })
+        ctx.io.out([`hub:        unreachable (${hub.baseUrl})`, `detail:     ${err.message}`, ...formatLocalHubLines(snapshot), 'hint:       run "helmx start" to start the local Hub, or check HELMX_HUB_URL'].join('\n') + '\n')
+        return 1
+      }
+      const snapshot = await readSnapshot()
+      if (ctx.json) return printResult(ctx, { ...res, ...(snapshot ? { localHub: snapshot } : {}) })
+      printResult(ctx, res)
+      ctx.io.out(`${formatLocalHubLines(snapshot).join('\n')}\n`)
     },
-  })
-}
+  },
+} satisfies OperationCommands

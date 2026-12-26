@@ -272,6 +272,13 @@ test('credential lock EACCES preserves files; update --check & update/start/stop
   for (const [argv, code] of [
     [['update', '--channel', 'beta', '--version', '1.2.0'], 'conflicting_flags'],
     [['update', '--check', '--force'], 'invalid_option_for_command'],
+    [['update', '--check', '--force=false'], 'invalid_option_for_command'],
+    [['update', '--check', '--port', '3202'], 'invalid_option_for_command'],
+    [['update', '--check', '--channel', ' '], 'invalid_flag_value'],
+    [['restart', '--port', '65536'], 'invalid_flag_value'],
+    [['start', '--health-timeout', '2147483648'], 'invalid_flag_value'],
+    [['start', '--data-dir='], 'invalid_flag_value'],
+    [['start', '--json'], 'json_not_supported_for_foreground_start'],
     [['update', '--watch'], 'unknown_flag'],
     [['update', '--interval-ms', '900000'], 'unknown_flag'],
     [['update', '--tarball', 'payload.tgz'], 'tarball_requires_version'],

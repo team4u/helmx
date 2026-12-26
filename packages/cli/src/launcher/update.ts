@@ -3,10 +3,10 @@ import { pickDefinedFields, compareStrictSemver, isStrictSemver, type HubActivit
 import {
   commitAndSwitchHubRelease, isBlockedVersionActive, readBlockedRelease, readCurrentRelease,
   hubLogPath, resolveBlockedCooldownMs, withUpdateLock,
-  readLaunchConfig, readHubPidRecord, resolveEffectiveLaunchConfig, type LaunchConfig,
+  readHubPidRecord, type LaunchConfig,
 } from '@helmx/env-io'
 import { defaultHubUpdateCore, stageHubRelease, type HubUpdateCore } from '@helmx/env-io/hub-payload'
-import { defaultHubDataDir } from './layout.js'
+import { defaultHubDataDir, launchConfig } from './layout.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
 import { startHubLocked, stopHubGracefulLocked, withLifecycleLock } from './process.js'
 import { readHubActivityGate } from './activity.js'
@@ -45,13 +45,6 @@ export interface UpdateOutcome {
   url?: string
 }
 
-export interface HubUpgradeCheckResult {
-  currentVersion: string | null
-  latestVersion: string
-  updateAvailable: boolean
-  blocked: { version: string; reason: string; at: string } | null
-}
-
 async function fetchLatestSemver(opts: UpdateSource): Promise<string> {
   const latest = await (opts.core ?? defaultHubUpdateCore()).fetchLatestVersion(opts.pkgName, pickDefinedFields(opts, 'registryUrl', 'fetchFn', 'tag'))
   if (!isStrictSemver(latest)) throw new Error(`registry latest version is not strict SemVer: "${latest}"`)
@@ -77,26 +70,20 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
 
     const current = await readCurrentRelease(root)
     const previousVersion = current?.version ?? null
-    if (previousVersion === targetVersion && options.force !== true) {
-      return { previousVersion, targetVersion, changed: false, restarted: false, started: false }
-    }
+    const unchanged = { previousVersion, targetVersion, changed: false, restarted: false, started: false }
+    if (previousVersion === targetVersion && options.force !== true) return unchanged
     if (previousVersion !== null && compareStrictSemver(targetVersion, previousVersion) < 0 && options.force !== true) {
       throw new UsageError(`target version ${targetVersion} is older than current ${previousVersion}; pass --force to downgrade deliberately`, 'downgrade_rejected')
     }
 
-    const effectiveDataDir = resolveEffectiveLaunchConfig({
-      flags: options.launchFlags,
-      env: io.env,
-      saved: await readLaunchConfig(root),
-    }).dataDir ?? defaultHubDataDir(io.env)
-
+    const config = await launchConfig(root, io.env, options.launchFlags)
     const staged = await stageHubRelease({
       env: io.env,
       core,
       root,
       version: targetVersion,
       pkgName: options.pkgName,
-      dataDir: effectiveDataDir,
+      dataDir: config.dataDir ?? defaultHubDataDir(io.env),
       ...pickDefinedFields(options, 'registryUrl', 'tarballPath', 'fetchFn', 'payloadCheckTimeoutMs'),
       ...(options.force ? { force: true } : {}),
     })
@@ -110,16 +97,11 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
           throw new UsageError(`cannot verify hub activity before stopping: ${gate.detail}. The candidate remains staged and the running hub was left alone (pass --force to bypass explicitly)`, 'hub_activity_unverifiable')
         }
         if (gate.kind === 'busy') {
-          return { previousVersion, targetVersion, changed: false, restarted: false, started: false, deferred: { reason: 'hub_busy', counts: gate.counts } }
+          return { ...unchanged, deferred: { reason: 'hub_busy', counts: gate.counts } }
         }
       }
       if (wasRunning) await stopHubGracefulLocked(root, io, pickDefinedFields(options, 'stopTimeoutMs', 'fetchFn'))
 
-      const startOpts = {
-        flags: options.launchFlags,
-        ...pickDefinedFields(options, 'healthTimeoutMs', 'pollMs', 'fetchFn'),
-      }
-      const rollbackStartOpts = options.rollbackHealthTimeoutMs !== undefined ? { ...startOpts, healthTimeoutMs: options.rollbackHealthTimeoutMs } : startOpts
       const { started } = await commitAndSwitchHubRelease({
         root,
         targetVersion,
@@ -128,20 +110,24 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
         shouldStart: wasRunning || options.startIfNotRunning === true,
         restartPreviousOnRollback: wasRunning,
         logPathHint: hubLogPath(root),
-        startRelease: ({ phase }) => startHubLocked(root, io, phase === 'rollback' ? rollbackStartOpts : startOpts),
+        startRelease: ({ phase }) => startHubLocked(root, io, {
+          flags: options.launchFlags,
+          healthTimeoutMs: phase === 'rollback' ? options.rollbackHealthTimeoutMs ?? options.healthTimeoutMs : options.healthTimeoutMs,
+          ...pickDefinedFields(options, 'pollMs', 'fetchFn'),
+        }),
         formatRestored: (oldStart, prev) => `rolled back to ${prev.version} (pid ${oldStart.pid}, ${oldStart.url})`,
         onStartError: (healthError) =>
           healthError instanceof UsageError && healthError.code === 'hub_already_running'
             ? new UsageError(`current.json was committed to ${targetVersion}, but another hub instance was started concurrently and was not restarted by this update; stop or restart it manually when convenient`, 'update_race_with_start')
             : 'rollback',
       })
-      if (!started) return { previousVersion, targetVersion, changed: true, restarted: false, started: false }
+      if (!started) return { ...unchanged, changed: true }
       return { previousVersion, targetVersion, changed: true, restarted: wasRunning, started: !wasRunning, pid: started.pid, url: started.url }
     })
   })
 }
 
-export async function checkHubUpgrade(options: UpdateSource): Promise<HubUpgradeCheckResult> {
+export async function checkHubUpgrade(options: UpdateSource) {
   const latestVersion = await fetchLatestSemver(options)
   const [current, blocked] = await Promise.all([readCurrentRelease(options.root), readBlockedRelease(options.root)])
   return { currentVersion: current?.version ?? null, latestVersion, updateAvailable: !current || compareStrictSemver(latestVersion, current.version) > 0, blocked }

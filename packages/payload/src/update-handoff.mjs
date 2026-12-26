@@ -2,7 +2,7 @@
 /**
  * Detached update handoff for a payload-managed Hub, delegating switch mechanics to @helmx/env-io.
  */
-import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -25,7 +25,6 @@ import { clearUpdateReady, readUpdateReady } from '@helmx/env-io/hub-payload';
 const env = process.env;
 const ROOT = env.HELMX_HANDOFF_ROOT ?? '';
 const DATA_DIR = env.HELMX_HANDOFF_DATA_DIR ?? '';
-const LAUNCH_ID = env.HELMX_HANDOFF_LAUNCH_ID || randomUUID();
 const posNum = (raw, fallback, allowZero = false) => {
   const n = Number(raw);
   return Number.isFinite(n) && (allowZero ? n >= 0 : n > 0) ? n : fallback;
@@ -46,10 +45,42 @@ const fail = (message) => {
   process.exit(1);
 };
 
-async function resolveEntryFile(version, rawEntry) {
-  const resolved = path.isAbsolute(rawEntry) ? rawEntry : path.join(ROOT, 'releases', version, rawEntry);
-  try { await fsp.access(resolved); } catch { throw new Error(`release entry missing: ${resolved}`); }
-  return resolved;
+async function startRelease({ version, entryPath }, config, target, entry) {
+  if (version === target) entryPath = path.resolve(entry);
+  else {
+    if (!path.isAbsolute(entryPath)) entryPath = path.join(ROOT, 'releases', version, entryPath);
+    try { await fsp.access(entryPath); } catch { throw new Error(`release entry missing: ${entryPath}`); }
+  }
+  const spawned = await spawnDetachedHubRelease({
+    root: ROOT, entryPath, config, env,
+    launchId: version === target ? env.HELMX_HANDOFF_LAUNCH_ID : undefined,
+    timeoutMs: READY_TIMEOUT_MS,
+    pollMs: 250,
+  });
+  try {
+    await writeHubPidRecord(ROOT, {
+      pid: spawned.pid,
+      launchId: spawned.launchId,
+      version,
+      entryPath,
+      port: config.port,
+      host: config.host,
+      dataDir: config.dataDir,
+      startedAt: new Date().toISOString(),
+      ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
+    });
+  } catch (error) {
+    // Confirm the kill through the process handle, not the pid: Windows recycles a dead pid
+    // immediately, so a pid poll could report an unrelated process (or miss the exit) here.
+    const exited = await killChildProcessTree(spawned.child, 5_000);
+    const unconfirmed = `still alive 5000ms after its kill was issued (it may still hold port ${config.port})`;
+    log(exited
+      ? `writeHubPidRecord failed for ${version}; killed spawned hub pid ${spawned.pid} (exit confirmed) before rollback`
+      : `writeHubPidRecord failed for ${version}; spawned hub pid ${spawned.pid} is ${unconfirmed}; rolling back anyway`);
+    if (!exited && error instanceof Error) error.message += `; spawned hub pid ${spawned.pid} could not be confirmed dead before rollback (${unconfirmed})`;
+    throw error;
+  }
+  return spawned;
 }
 
 function required(name) {
@@ -74,7 +105,7 @@ async function main() {
   if (ready === null || ready.version !== TARGET) {
     fail(`update-ready.json does not describe target ${TARGET} (found: ${ready === null ? 'none' : ready.version}); refusing to switch`);
   }
-  if (GRACE_MS > 0) await new Promise((resolve) => setTimeout(resolve, GRACE_MS));
+  if (GRACE_MS > 0) await delay(GRACE_MS);
 
   await withCrossProcessFileLock(
     hubLifecycleLockPath(ROOT),
@@ -96,7 +127,6 @@ async function main() {
         saved: await readLaunchConfig(ROOT),
         ...(DATA_DIR !== '' ? { flags: { dataDir: DATA_DIR } } : {}),
       });
-      const effectiveTargetEntry = path.resolve(ENTRY);
 
       const { started } = await commitAndSwitchHubRelease({
         root: ROOT,
@@ -109,42 +139,7 @@ async function main() {
         logPathHint: hubLogPath(ROOT),
         onLog: log,
         formatRestored: (restored, prev) => `rolled back to ${prev.version} (pid ${restored.pid})`,
-        startRelease: async ({ version, entryPath }) => {
-          const entry = version === TARGET ? effectiveTargetEntry : await resolveEntryFile(version, entryPath);
-          const spawned = await spawnDetachedHubRelease({
-            root: ROOT,
-            entryPath: entry,
-            config,
-            env,
-            launchId: version === TARGET ? LAUNCH_ID : randomUUID(),
-            timeoutMs: READY_TIMEOUT_MS,
-            pollMs: 250,
-          });
-          try {
-            await writeHubPidRecord(ROOT, {
-              pid: spawned.pid,
-              launchId: spawned.launchId,
-              version,
-              entryPath: entry,
-              port: config.port,
-              host: config.host,
-              ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
-              startedAt: new Date().toISOString(),
-              ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
-            });
-          } catch (error) {
-            // Confirm the kill through the process handle, not the pid: Windows recycles a dead pid
-            // immediately, so a pid poll could report an unrelated process (or miss the exit) here.
-            const exited = await killChildProcessTree(spawned.child, 5_000);
-            const unconfirmed = `still alive 5000ms after its kill was issued (it may still hold port ${config.port})`;
-            log(exited
-              ? `writeHubPidRecord failed for ${version}; killed spawned hub pid ${spawned.pid} (exit confirmed) before rollback`
-              : `writeHubPidRecord failed for ${version}; spawned hub pid ${spawned.pid} is ${unconfirmed}; rolling back anyway`);
-            if (!exited && error instanceof Error) error.message += `; spawned hub pid ${spawned.pid} could not be confirmed dead before rollback (${unconfirmed})`;
-            throw error;
-          }
-          return spawned;
-        },
+        startRelease: release => startRelease(release, config, TARGET, ENTRY),
       });
 
       await clearUpdateReady(ROOT);

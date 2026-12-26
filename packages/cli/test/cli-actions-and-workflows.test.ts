@@ -7,6 +7,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import {
   assertMatches,
+  checkQueries,
   makeActionManifest,
   openMockHubCli,
   parseCliStderrLines,
@@ -125,20 +126,7 @@ test('core commands survive shadowing dynamic manifests; conflicts only fail dyn
 test('conversations entry / get / list and send --meta / --wait', async (t) => {
   const sendWaitResult = { status: 'completed', conversationId: 7, submissionId: 9, entryId: 1, text: 'answer body' }
   let failWait = false
-  const { hub, ok, json, fail, lastHit, requestBody } = await openMockHubCli(t, {
-    'GET /api/conversations/7/entries/42': () => ({ body: { id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
-    'GET /api/conversations/9/entries/42': () => ({ body: { id: 42, kind: 'pi.assistant' } }),
-    'GET /api/conversations/7': () => ({ body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' } }),
-    'GET /api/conversations/7?view=summary': () => ({ body: { id: 7, title: 'x' } }),
-    'GET /api/conversations/7?limit=10': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations/7?turns=5': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations/7?cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations': () => ({ body: { conversations: [] } }),
-    'GET /api/conversations?profileId=worker': () => ({ body: { conversations: [] } }),
-    'GET /api/conversations?status=idle': () => ({ body: { conversations: [] } }),
-    'GET /api/conversations?profileId=worker&status=working': () => ({ body: { conversations: [] } }),
+  const { ok, json, fail, lastHit, requestBody, rejectJson } = await openMockHubCli(t, {
     'POST /api/conversations/7/input': () => ({ status: 202, body: { status: 'accepted', submissionId: 9 } }),
     'POST /api/conversations/7/input?wait=1': () =>
       failWait ? { status: 409, body: { error: { code: 'input_unanswered', message: 'input did not receive an answer (aborted)' } } } : { body: sendWaitResult },
@@ -146,66 +134,50 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
   const cur9 = { extraEnv: { HELMX_CONVERSATION_ID: '9' } }
   const cur7 = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
 
-  // entry
-  assert.equal((await json<{ id: number }>(['conversations', 'entry', '7', '42'])).id, 42)
-  assert.equal(lastHit()?.path, '/api/conversations/7/entries/42')
-  await json(['conversations', 'entry', '--current', '42'], cur9)
-  assert.equal(lastHit()?.path, '/api/conversations/9/entries/42')
-
-  const entryErrors: Array<[string[], string, Record<string, string>?]> = [
-    [['conversations', 'entry', '7'], 'missing_conversation_target'],
-    [['conversations', 'entry', 'bad'], 'missing_conversation_target'],
-    [['conversations', 'entry', '--current', 'bad'], 'current_conversation_missing'],
-    [['conversations', 'entry', '--current', 'bad'], 'invalid_id', { HELMX_CONVERSATION_ID: '9' }],
-    [['conversations', 'entry', '7', 'abc'], 'invalid_id'],
-    [['conversations', 'entry', '7', '0'], 'invalid_id'],
-    [['conversations', 'entry'], 'missing_positional'],
-    [['conversations', 'entry', '--current', '7', '42'], 'conflicting_flags', { HELMX_CONVERSATION_ID: '9' }],
-    [['conversations', 'entry', '--current', '42'], 'current_conversation_missing'],
-    [['conversations', 'entry', '7', '42', 'x'], 'unexpected_positional'],
-    [['conversations', 'entry', '--current', '7', '42', 'x'], 'unexpected_positional', { HELMX_CONVERSATION_ID: '9' }],
-    [['conversations', 'get', 'bad', 'extra'], 'invalid_id'],
-  ]
-  for (const [argv, code, extraEnv] of entryErrors) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
+  const page = { id: 7, entries: [] }
+  const list = { conversations: [] }
+  await checkQueries(t, ['conversations'], [
+    [['entry', '7', '42'], '/api/conversations/7/entries/42', {
+      id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }],
+    }],
+    [['entry', '--current', '42'], '/api/conversations/9/entries/42', { id: 42, kind: 'pi.assistant' }, cur9],
+    [['get', '7'], '/api/conversations/7', { ...page, title: 'x', nextCursor: '{"a":1}' }],
+    [['get', '7', '--view', 'summary'], '/api/conversations/7?view=summary', { id: 7, title: 'x' }],
+    [['get', '7', '--limit', '10'], '/api/conversations/7?limit=10', page],
+    [['get', '7', '--turns', '5'], '/api/conversations/7?turns=5', page],
+    [['get', '7', '--cursor', '{"a":1}'], '/api/conversations/7?cursor=%7B%22a%22%3A1%7D', page],
+    [['get', '--current', '--limit', '10', '--cursor', '{"a":1}'], '/api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D', page, cur7],
+    [['get', '--current', '--turns', '5', '--cursor', '{"a":1}'], '/api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D', page, cur7],
+    [['list', '--profile', 'worker'], '/api/conversations?profileId=worker', list],
+    [['list', '--status', 'idle'], '/api/conversations?status=idle', list],
+    [['list', '--profile', 'worker', '--status', 'working'], '/api/conversations?profileId=worker&status=working', list],
+  ])
+  await rejectJson(['conversations', 'entry'], [
+    [['7'], 'missing_conversation_target'],
+    [['bad'], 'missing_conversation_target'],
+    [['--current', 'bad'], 'current_conversation_missing'],
+    [['--current', 'bad'], 'invalid_id', cur9],
+    [['7', 'abc'], 'invalid_id'],
+    [['7', '0'], 'invalid_id'],
+    [[], 'missing_positional'],
+    [['--current', '7', '42'], 'conflicting_flags', cur9],
+    [['--current', '42'], 'current_conversation_missing'],
+    [['7', '42', 'x'], 'unexpected_positional'],
+    [['--current', '7', '42', 'x'], 'unexpected_positional', cur9],
+  ])
+  await rejectJson(['conversations', 'get'], [
+    [['bad', 'extra'], 'invalid_id'],
+    [['7', '--limit', '0'], 'invalid_flag_value'],
+    [['7', '--limit', '501'], 'invalid_flag_value'],
+    [['7', '--limit', '1.5'], 'invalid_flag_value'],
+    [['7', '--turns', '0'], 'invalid_flag_value'],
+    [['7', '--turns', '51'], 'invalid_flag_value'],
+    [['7', '--turns', '1.5'], 'invalid_flag_value'],
+    [['7', '--limit', '10', '--turns', '5'], 'invalid_flag_value'],
+  ])
+  await fail(['conversations', 'list', '--status', 'bogus'], 'invalid_flag_value', { match: /status/ })
   const { err: fileErr } = await fail(['conversations', 'file'], 'missing_positional')
   assert.equal(fileErr.message, 'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)')
-
-  // get
-  for (const [argv, expectedPath, opts] of [
-    [['conversations', 'get', '7'], '/api/conversations/7'],
-    [['conversations', 'get', '7', '--view', 'summary'], '/api/conversations/7?view=summary'],
-    [['conversations', 'get', '7', '--limit', '10'], '/api/conversations/7?limit=10'],
-    [['conversations', 'get', '7', '--turns', '5'], '/api/conversations/7?turns=5'],
-    [['conversations', 'get', '7', '--cursor', '{"a":1}'], '/api/conversations/7?cursor=%7B%22a%22%3A1%7D'],
-    [['conversations', 'get', '--current', '--limit', '10', '--cursor', '{"a":1}'], '/api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D', cur7],
-    [['conversations', 'get', '--current', '--turns', '5', '--cursor', '{"a":1}'], '/api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D', cur7],
-  ] as const) {
-    assert.equal((await json<{ id: number }>(argv, opts)).id, 7)
-    assert.equal(lastHit()?.path, expectedPath)
-  }
-  const hitsBeforeBadGet = hub.hits.length
-  for (const argv of [
-    ['conversations', 'get', '7', '--limit', '0'],
-    ['conversations', 'get', '7', '--limit', '501'],
-    ['conversations', 'get', '7', '--limit', '1.5'],
-    ['conversations', 'get', '7', '--turns', '0'],
-    ['conversations', 'get', '7', '--turns', '51'],
-    ['conversations', 'get', '7', '--turns', '1.5'],
-    ['conversations', 'get', '7', '--limit', '10', '--turns', '5'],
-  ]) await fail(argv, 'invalid_flag_value')
-  assert.equal(hub.hits.length, hitsBeforeBadGet)
-
-  // list --profile / --status
-  for (const [argv, expectedPath] of [
-    [['conversations', 'list', '--profile', 'worker'], '/api/conversations?profileId=worker'],
-    [['conversations', 'list', '--status', 'idle'], '/api/conversations?status=idle'],
-    [['conversations', 'list', '--profile', 'worker', '--status', 'working'], '/api/conversations?profileId=worker&status=working'],
-  ] as const) {
-    await json(argv)
-    assert.equal(lastHit()?.path, expectedPath)
-  }
-  const { err: statusErr } = await fail(['conversations', 'list', '--status', 'bogus'], 'invalid_flag_value')
-  assert.match(statusErr.message, /status/)
 
   // send --meta / --wait
   assert.deepEqual(await requestBody(['send', '7', '你好', '--meta', '{"source":"cron","n":1}']), { text: '你好', meta: { source: 'cron', n: 1 } })

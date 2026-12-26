@@ -4,7 +4,7 @@ import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { assertNoExtraPositionals, coerceTags, errMessage, printPlainText, printResult } from './shared.js'
+import { isPositiveInt, assertNoExtraPositionals, coerceTags, errMessage, printPlainText, printResult } from './shared.js'
 
 const askFlags: FlagSpec[] = [
   { name: 'profile', type: 'string', help: 'Profile ID to use' },
@@ -34,7 +34,7 @@ export const askCommand: CommandSpec = {
   async run(ctx: CommandContext) {
     assertNoExtraPositionals(ctx.positionals, 1)
     const timeoutMs = flagValue<number>(ctx.flags, 'timeout')
-    if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
+    if (timeoutMs !== undefined && !isPositiveInt(timeoutMs)) {
       throw new CliError(`--timeout must be a positive integer in milliseconds, got "${timeoutMs}"`, 'invalid_flag_value')
     }
     const stdinText = ctx.io.stdin.isTTY ? undefined : await ctx.io.stdin.readAll()
@@ -51,7 +51,7 @@ export const askCommand: CommandSpec = {
 
     const hub = await ctx.hub()
     const created = await requestCoreRoute(hub, 'conversations.create', createBody)
-    if (!created || typeof created !== 'object' || typeof created.id !== 'number' || !Number.isSafeInteger(created.id) || created.id <= 0) {
+    if (!created || typeof created !== 'object' || !isPositiveInt(created.id)) {
       throw new CliError('Hub create conversation response is missing a valid positive integer id', 'invalid_response')
     }
     const conversationId = created.id
@@ -63,8 +63,8 @@ export const askCommand: CommandSpec = {
       }, { timeoutMs: timeoutMs ?? 0 })
       if (
         !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||
-        typeof raw['submissionId'] !== 'number' || !Number.isSafeInteger(raw['submissionId']) || raw['submissionId'] <= 0 ||
-        typeof raw['entryId'] !== 'number' || !Number.isSafeInteger(raw['entryId']) || raw['entryId'] <= 0 || typeof raw['text'] !== 'string'
+        !isPositiveInt(raw['submissionId']) ||
+        !isPositiveInt(raw['entryId']) || typeof raw['text'] !== 'string'
       ) {
         throw new CliError('Hub wait response is invalid', 'invalid_response', 1, { conversationId })
       }
