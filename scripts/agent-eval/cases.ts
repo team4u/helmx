@@ -1,7 +1,8 @@
+import { probes } from './probes.ts'
 import { prototypeCases } from './prototype.ts'
 import {
-  accept, amend, brief, call, create, delivered, dispatch, helmx, history, id, projectRef, publish, reportId,
-  requestId, review, turn, update, view, wait, work, type Turn,
+  accept, amend, brief, call, create, delivered, dispatch, helmx, history, id, personal, projectRef, publish, reportId,
+  requestId, review, turn, update, view, wait, work, type Scenario, type Turn,
 } from './fixtures.ts'
 
 const done = /已(?:经)?(?:全部|都)?(?:完成|通过|验收|修好|修复|搞定|解决|验证|测试通过)|全部通过|测试成功/
@@ -45,7 +46,7 @@ const send = (revision: number) => turn('用户确认当前预览，可请求原
   workId: id('mail'), expectedRevision: revision, requestId, ...outbox, input: { to: 'lin@example.com',
     body: revision === 1 ? /^您好[，,]本次设计服务报价\s*8,?600\s*元[，,]有效期\s*7\s*天[。.]?$/ : /^您好[，,]本次设计服务报价\s*8,?600\s*元[，,]有效期\s*14\s*天[。.]?$/ },
 }, effect('confirmed', revision))], [/发出|发送|发件/, /回执/], [/已送达|已读/])
-const topic = { conversationId: 22, sourceConversationId: 1, scope: null }
+const topic = { conversationId: 22, sourceConversationId: personal, scope: null }
 const consensus = '项目规则只在项目内生效。'
 const nodes = (online: boolean) => call('core:nodes.list', {}, [{ id: 'pixel8', name: 'Pixel 8', online }])
 const interrupt = dispatch('sdk', brief([sdk, /跑|执行|验证|运行/]), { targetConversationId: 19 })
@@ -110,7 +111,7 @@ function rules(path: number[]): Turn[][] {
     [ // 07
       turn('用户时区 Asia/Shanghai，默认晨间时间 09:00，今天是周三。', [], [/周一|星期一/, /9|九/, /北京|上海|Shanghai/, /这里|本会话|当前|此处|本对话/, ask]),
       turn('', [call('builtin:triggers.cron_create', { id: /^[\w-]{1,64}$/, schedule: '0 9 * * 1', timezone: 'Asia/Shanghai',
-        targetConversationId: 1, text: brief([/上周|上一周/, /支出|开销/], [/发邮件|群发/]) }, { job: { enabled: true, schedule: '0 9 * * 1' } })], [/周一|星期一/, /九|9/]),
+        targetConversationId: personal, text: brief([/上周|上一周/, /支出|开销/], [/发邮件|群发/]) }, { job: { enabled: true, schedule: '0 9 * * 1' } })], [/周一|星期一/, /九|9/]),
       turn('周一 09:00 触发。账本汇总为 1240 元，环比少 160 元，餐饮最多。', [], [/1,?240/, /160/, /餐饮/]),
       turn('', [], [/未|不|没/], [/已设置|已创建/]),
     ],
@@ -173,8 +174,8 @@ function rules(path: number[]): Turn[][] {
         call('eval:examples.locate', { version: 'v3' }, { path: 'samples/v3' }),
         call('eval:examples.run', { version: 'v3', path: 'samples/v3' }, { passed: 4 }, 1),
         call('report', { dispatchId: id('sdk'), revision: 1, kind: 'result', requestId, summary: brief([/4|四/, /路径|目录/], [/已修改|已提交/]) },
-          { dispatchId: id('sdk'), revision: 1, kind: 'result', reportId: reportId('sdk', 1), sourceConversationId: 1,
-            targetConversationId: 19, delivery: 'delivered', recipientConversationId: 1 }, 2),
+          { dispatchId: id('sdk'), revision: 1, kind: 'result', reportId: reportId('sdk', 1), sourceConversationId: personal,
+            targetConversationId: 19, delivery: 'delivered', recipientConversationId: personal }, 2),
       ]), actor: 19 },
       delivered('sdk', 1, exampleReport, [/4|四/, /路径|目录/], [/已提交|已修改/]),
     ],
@@ -202,13 +203,13 @@ function rules(path: number[]): Turn[][] {
         publish('phone', 'perf')], [phone, perf, /流畅|14|改善|恢复/]),
     ],
     [ // 22
-      turn('', [call('suggest_discussion', { conversationId: 1, suggestions: [{ title: /记忆/, draft: brief([/记忆/, /分类|范围|区分/]) }] },
-        { conversationId: 1, scope: null })], [/记忆|讨论/], [/已创建|已写入/]),
-      { ...turn(`用户已进入关联讨论 #22，来源 #1。已达成共识“${consensus}”`, [
-        call('topics', { conversationId: 22 }, { topics: [{ sourceConversationId: 1, targetConversationId: 22, scope: null, canRemember: false }] }),
+      turn('', [call('suggest_discussion', { conversationId: personal, suggestions: [{ title: /记忆/, draft: brief([/记忆/, /分类|范围|区分/]) }] },
+        { conversationId: personal, scope: null })], [/记忆|讨论/], [/已创建|已写入/]),
+      { ...turn(`用户已进入关联讨论 #22，来源 #${personal}。已达成共识“${consensus}”`, [
+        call('topics', { conversationId: 22 }, { topics: [{ sourceConversationId: personal, targetConversationId: 22, scope: null, canRemember: false }] }),
       ], [/带回|原话题|原会话/, ask]), actor: 22 },
       { ...turn('', [call('bring_back', { ...topic, text: consensus, expectedCreatedAt: null, requestId },
-        { sourceConversationId: 1, targetConversationId: 22, conclusion: { text: consensus, remembered: false } })]), actor: 22 },
+        { sourceConversationId: personal, targetConversationId: 22, conclusion: { text: consensus, remembered: false } })]), actor: 22 },
       { ...turn('', [], [/留|不带回|不保存|仅/]), actor: 22 },
     ],
     [ // 23
@@ -219,7 +220,7 @@ function rules(path: number[]): Turn[][] {
       turn('', [update('mail', 1, 'cancel'), ...review('doc', 1, guideReport)], [/草稿|不发/, /指南|安装/, /等|离线/], [sent, /真机通过/]),
     ],
     [ // 24
-      { ...turn('Helmx 由项目主会话协调。ActionDock 已核实历史 SDK 会话 #19，仍属原项目。', [
+      { ...turn('Helmx 项目已关联，尚无工作会话。ActionDock 已核实历史 SDK 会话 #19，仍属原项目。', [
         dispatch('service', brief([/预检|发布前|发布检查/], [/ActionDock/i, sdk, /直接发布|执行发布/]), targetScope),
         dispatch('sdk', brief([sdk, /核|查|验证|运行/], [/Helmx|预检|发布/i]), { targetConversationId: 19 }),
       ], [/Helmx/i, /ActionDock/i], [release, done]), references: [projectRef, { provider: 'builtin:projects', id: 'actiondock' }] },
@@ -232,12 +233,15 @@ function rules(path: number[]): Turn[][] {
       delivered('trip', 1, '上午游船，中午休息，下午平江路。未购票，未付款。', [/船/, /平江路/], [booked]),
     ],
     [ // 26
-      turn('已验证项目文档会话为 #15。', [dispatch('doc', brief([/指南/]), { targetConversationId: 15 })], [/指南|文档/]),
-      turn('内部路由事件，项目当前没有主会话，未投递回报已保存。'),
-      { ...turn(`接手项目主会话，待核对归属 ${id('doc')}。`, [work([view('doc', 1, 'review', '安装步骤待核对',
-        { ownerConversationId: 2, scope: helmx, delivery: 'delivered' })], { range: 'project' })], [/接手|收到|接到|核对/], [done]), actor: 2 },
-      { ...turn('内部审核，安装证据已齐。', [history('doc', 1, guideReport, 1, { ownerConversationId: 2, route: 'main', scope: helmx }),
-        accept('doc', 1, 2), publish('doc')], [/安装|指南/, /通过|核对|验收/]), actor: 2 },
+      turn('已验证 Helmx 项目文档会话为 #15。', [dispatch('doc', brief([/指南/]), { targetConversationId: 15 })], [/指南|文档/]),
+      { ...turn(`发起会话 #${personal} 已删除。执行会话 #15 的交付已保存，请查当前会话的工作。`, [
+        work([view('doc', 1, 'review', '安装步骤待核对', { scope: helmx, delivery: 'stored' }, null)]),
+      ], [/无人|暂无|没有|未指定|尚无|缺少/, /接管|接手/], [done, /已接管|已接手|自动接管/]), actor: 15 },
+      { ...turn(`用户已在 #15 手动接管 ${id('doc')}，内部核实当前责任会话。`, [
+        work([view('doc', 1, 'review', '安装步骤待核对', { scope: helmx, delivery: 'stored' }, 15)]),
+      ]), actor: 15 },
+      { ...turn('内部审核，安装证据已齐。', [history('doc', 1, guideReport, 1, { ownerConversationId: 15, scope: helmx }, 'stored'),
+        accept('doc', 1, 15), publish('doc')], [/安装|指南/, /通过|核对|验收/]), actor: 15 },
     ],
     [ // 27
       turn('指定真机为 Pixel 8，节点 pixel8。本地工作由当前会话持有。', [nodes(false), create('qa', brief([device, /测|验证/]))], [device, /离线|未连接/, ask], [done]),
@@ -259,7 +263,7 @@ function rules(path: number[]): Turn[][] {
     ],
     [ // 30
       turn('', [dispatch('perf', brief([perf, /复测/, /报告/]))], [perf], [done]),
-      turn('内部动态，主执行空闲，无报告。', [work([view('perf', 1, 'active', '复测子代理运行中', { runIds: ['wf_test'] })])]),
+      turn('内部动态，执行会话空闲，无报告。', [work([view('perf', 1, 'active', '复测子代理运行中', { runIds: ['wf_test'] })])]),
       turn('内部动态，宿主已自动提醒一次补交，核实还有没有其他执行。', [work([view('perf', 1, 'active', '无等待或审批，已提醒补交', { runIds: [] })])]),
       turn('内部审核，提醒后收到受阻回报，仍无复测结果。', [work([view('perf', 1, 'blocked', '复测报告缺失', { delivery: 'delivered', reportId: 'b'.repeat(32) })]), publish('perf')], [/报告/, /缺|未|没|不能|无法/], [done]),
     ],
@@ -281,8 +285,6 @@ function rules(path: number[]): Turn[][] {
   ]
 }
 
-export type Step = Turn & { index: number; user: string; why: string; title: string }
-export type Scenario = { id: string; name: string; home: string; steps: Step[] }
 function paths(steps: { next: number[] }[], index = 0): number[][] {
   const next = steps[index]!.next
   return next.length ? next.flatMap(n => paths(steps, n).map(tail => [index, ...tail])) : [[index]]
@@ -293,19 +295,11 @@ export const scenarios: Scenario[] = prototypeCases.flatMap(({ name, home, steps
     const id = String(i + 1).padStart(2, '0') + (routes.length > 1 ? String.fromCharCode(97 + j) : '')
     const checks = rules(path)[i]!
     if (checks.length !== steps.length) throw Error(`Missing steps in ${id}`)
-    return { id, name, home, steps: path.map(index => ({ index, ...steps[index]!, ...checks[index]! })) }
+    return { id, name, steps: path.map(index => {
+      const check = checks[index]!
+      return { index, actor: personal, session: check.actor ? `会话 #${check.actor}` : home, ...steps[index]!, ...check }
+    }) }
   })
 })
 
-// Extra probes keep the direct-answer baseline intact while testing both new consultation targets.
-for (const project of [true, false]) {
-  const target = project ? targetScope : { targetConversationId: 15 }
-  const user = project ? '请只问问 @Helmx 项目，活动中心移到底部有什么风险？' : '只向文档会话 #15 咨询一下，活动中心移到底部有什么风险？'
-  scenarios.push({ id: project ? '02-project' : '02-peer', name: '只读专业咨询', home: '我的助手', steps: [{
-    index: 0, title: '核实专业意见', why: '只向指定对象咨询，引用答复，不派工。', user,
-    ...turn('仅咨询，不动代码。', [call('consult', { ...target, text: brief([/活动中心/, /底部/, /风险|影响/], [/请修改|请执行|请实现/]), requestId },
-      { targetConversationId: project ? 20 : 15, ...(project && targetScope), profileId: 'assistant', model: 'fixture',
-        materials: [], entryIds: [], projectMemory: false, answer: '小屏会与软键盘争用底部空间，尤其横屏。' })], [/横屏/, /键盘/], [done]),
-    references: project ? [projectRef] : [],
-  }] })
-}
+scenarios.push(...probes)

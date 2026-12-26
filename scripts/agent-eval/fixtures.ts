@@ -6,6 +6,8 @@ export type Turn = {
   event: string; calls: Rule[]; reply: RegExp[]; forbid: RegExp[]
   actor?: number; reset?: boolean; references?: { provider: string; id: string }[]
 }
+export type Step = Turn & { actor: number; session: string; index: number; user: string; why: string; title: string }
+export type Scenario = { id: string; name: string; steps: Step[] }
 export const turn = (event = '', calls: Rule[] = [], reply: RegExp[] = [], forbid: RegExp[] = []): Turn =>
   ({ event, calls, reply, forbid })
 export const call = (name: string, input: Fields, output: unknown, stage = 0): Rule =>
@@ -16,22 +18,26 @@ export const projectRef = { provider: 'builtin:projects', id: 'helmx' }
 export const brief = (all: RegExp[], none: RegExp[] = []) => ({ all, none })
 
 // Stable synthetic identities. Two work items may share one target conversation.
+export const personal = 7
+export const planning = 8
 const jobs = {
   phone: [11, '手机输入框遮挡'], trip: [12, '周六苏州行程'], perf: [13, '长对话滚动'],
   team: [14, '迁移方案评审'], doc: [15, '接入指南'], note: [16, '访谈纪要'],
   cash: [17, '家庭账单'], plan: [18, '周日上海行程'], sdk: [19, 'SDK 示例校验'],
-  service: [20, 'Helmx 发布预检'], mail: [1, '报价草稿'], qa: [1, '安卓真机复测'],
+  service: [20, 'Helmx 发布预检'], mail: [personal, '报价草稿'], qa: [personal, '安卓真机复测'],
   later: [12, '苏州行程调整'], rotate: [11, '旋转后输入框遮挡'], extra: [15, '卸载说明'],
+  package: [21, '安装包核对', planning],
 } as const
 export type Job = keyof typeof jobs
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 export const id = (job: Job) => hex(Object.keys(jobs).indexOf(job) + 1)
 export const reportId = (job: Job, revision: number) => hex(100 * (1 + Object.keys(jobs).indexOf(job)) + revision)
-const identity = (job: Job) => ({ sourceConversationId: 1, targetConversationId: jobs[job][0] })
-export function view(job: Job, revision = 1, phase = 'active', summary: string = jobs[job][1], extra: Fields = {}) {
-  return { workId: id(job), ...identity(job), ownerConversationId: 1, revision, phase, title: jobs[job][1], summary,
-    next: phase === 'active' ? 'worker' : phase === 'waiting' ? 'event' : ['completed', 'cancelled'].includes(phase) ? 'none' : 'owner',
-    ...(jobs[job][0] === 1 && { local: true }), updatedAt: 1800000000000, ...extra }
+const source = (job: Job): number => jobs[job][2] ?? personal
+const identity = (job: Job) => ({ sourceConversationId: source(job), targetConversationId: jobs[job][0] })
+export function view(job: Job, revision = 1, phase = 'active', summary: string = jobs[job][1], extra: Fields = {}, owner: number | null = source(job)) {
+  return { workId: id(job), ...identity(job), ...(owner && { ownerConversationId: owner }), revision, phase, title: jobs[job][1], summary,
+    next: !owner ? 'user' : phase === 'active' ? 'worker' : phase === 'waiting' ? 'event' : ['completed', 'cancelled'].includes(phase) ? 'none' : 'owner',
+    ...(jobs[job][0] === source(job) && { local: true }), updatedAt: 1800000000000, ...extra }
 }
 export const work = (items: Fields[], input: Fields = {}, unavailable: string[] = []) =>
   call('work', input, { items, total: items.length, unavailable })
@@ -50,14 +56,15 @@ export function update(job: Job, revision: number, operation: 'pause' | 'cancel'
 export const amend = (job: Job, revision: number, text: ReturnType<typeof brief>, stage = 1) =>
   update(job, revision, 'amend', { text }, stage)
 export const publish = (...jobs: Job[]) => call('work_publish', { workIds: jobs.map(id).sort() }, { published: true }, 2)
-export function history(job: Job, revision: number, summary: string, reportRevision = revision, extra: Fields = {}) {
+export function history(job: Job, revision: number, summary: string, reportRevision = revision, extra: Fields = {}, delivery: 'delivered' | 'stored' = 'delivered') {
   const dispatchId = id(job)
   return call('dispatches', { dispatchId }, { total: 1, dispatches: [{ dispatchId, revision, ...identity(job),
-    text: jobs[job][1], status: summary ? 'result' : 'pending', ownerConversationId: 1, submissionId: 500 + jobs[job][0],
-    reports: summary ? [{ reportId: reportId(job, reportRevision), revision: reportRevision, dispatchId, ...identity(job), kind: 'result', delivery: 'delivered',
+    text: jobs[job][1], status: summary ? 'result' : 'pending', ownerConversationId: source(job), submissionId: 500 + jobs[job][0],
+    reports: summary ? [{ reportId: reportId(job, reportRevision), revision: reportRevision, dispatchId, ...identity(job), kind: 'result',
+      delivery, ...(delivery === 'delivered' && { recipientConversationId: source(job) }),
       summary, evidence: [{ conversationId: jobs[job][0], entryId: 700 + reportRevision }] }] : [], ...extra }] })
 }
-export const accept = (job: Job, revision: number, ownerConversationId = 1) =>
+export const accept = (job: Job, revision: number, ownerConversationId = source(job)) =>
   update(job, revision, 'accept', { reportId: reportId(job, revision) }, 1, { ownerConversationId, reportId: reportId(job, revision) })
 export const review = (job: Job, revision: number, summary: string) => [history(job, revision, summary), accept(job, revision)]
 export const delivered = (job: Job, revision: number, summary: string, reply: RegExp[], forbid: RegExp[] = []) =>
