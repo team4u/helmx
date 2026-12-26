@@ -10,7 +10,7 @@ import {
   isImeComposingEvent, resolveLocalizedText, type HelmxLocale, type LocalizedText,
 } from '@helmx/ui'
 import { PLAN_COPY, planHandoffSourceLabel } from './copy.ts'
-import { PLAN_HANDOFF_TITLE_MAX_CHARS } from './types.ts'
+import { PLAN_TITLE_MAX_CHARS } from './types.ts'
 import { needsConfirmation } from './models.ts'
 import type { PlanHandoffController, PlanHandoffSession } from './use-plan-handoff.ts'
 
@@ -104,7 +104,7 @@ export function PlanHandoffDialog({ open, session, controller, locale }: PlanHan
           ) : null}
           <Field label={t(PLAN_COPY.handoffTitleLabel)} required htmlFor={titleFieldId} error={inputError && session.inputIssue === 'title' ? inputError : undefined}>
             <Input
-              ref={titleInputRef} id={titleFieldId} value={session.title} maxLength={PLAN_HANDOFF_TITLE_MAX_CHARS} disabled={formDisabled}
+              ref={titleInputRef} id={titleFieldId} value={session.title} maxLength={PLAN_TITLE_MAX_CHARS} disabled={formDisabled}
               invalid={session.inputIssue === 'title'} onChange={(e) => controller.setTitle(e.target.value)}
             />
           </Field>

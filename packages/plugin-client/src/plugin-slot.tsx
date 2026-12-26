@@ -3,7 +3,7 @@
  * Exports only components and TS types (Fast Refresh compliant).
  */
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import type { ComposerController, ConversationScopeTarget } from '@helmx/protocol/browser'
+import { slotTargetIssue, type ComposerController, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginClientHost, type PluginSlotPortItem } from './host-port.js'
 import { usePluginTranslator } from './i18n.js'
@@ -32,12 +32,6 @@ interface SlotAncestry {
 }
 
 const SlotAncestryContext = createContext<SlotAncestry>({ chain: [], depth: 0 })
-
-function isValidQualifiedSlotTarget(target: string): boolean {
-  const slash = target.indexOf('/')
-  if (slash <= 0 || slash >= target.length - 1 || target.indexOf('/', slash + 1) >= 0) return false
-  return /^[A-Za-z0-9:_-]+$/.test(target.slice(0, slash)) && /^[A-Za-z0-9._-]+$/.test(target.slice(slash + 1))
-}
 
 function SlotWarnCallout({ text, slot, cycle }: { text: string; slot?: string; cycle?: string }): ReactNode {
   return (
@@ -86,7 +80,7 @@ export function PluginSlot({
 
   const hasValidOwner = owner !== undefined && owner.trim().length > 0
   const qualified = hasValidOwner ? (name.includes('/') ? name : `${owner}/${name}`) : ''
-  const validQualified = hasValidOwner && isValidQualifiedSlotTarget(qualified) ? qualified : null
+  const validQualified = hasValidOwner && slotTargetIssue(qualified) === undefined ? qualified : null
 
   const items = useMemo(() => {
     void pluginsSnapshot; void summary; void detailFallback

@@ -2,7 +2,7 @@
  * Pure data models, boundary parsers, and URL/path helpers for `builtin:changes`.
  * Zero React/DOM dependencies; self-contained inside `changes/client/` (Fast Refresh compliant).
  */
-import { asRecord, isNonNegInt } from '@helmx/plugin-client'
+import { asRecord, isNonNegInt, parseStrictArray } from '@helmx/plugin-client'
 import {
   GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS,
   NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES,
@@ -52,16 +52,6 @@ const oneOf = <T extends string>(...values: readonly T[]): Decoder<T> => {
   return (value) => typeof value === 'string' && choices.has(value as T) ? value as T : undefined
 }
 
-function parseStrictArray<T>(raw: unknown, parse: Decoder<T>): T[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const items: T[] = []
-  for (const item of raw) {
-    const parsed = parse(item)
-    if (parsed === undefined) return undefined
-    items.push(parsed)
-  }
-  return items
-}
 
 type Fields = Record<string, Decoder<unknown>>
 type Decoded<F extends Fields> = { [K in keyof F]: Exclude<ReturnType<F[K]>, undefined> }

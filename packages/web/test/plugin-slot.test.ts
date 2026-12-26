@@ -5,7 +5,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import type { PluginUiContribution } from '@helmx/protocol'
+import { slotTargetIssue, type PluginUiContribution } from '@helmx/protocol'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 
@@ -13,7 +13,7 @@ ensureHappyDom()
 const React = await import('react')
 const { PluginClientContext, createPluginClientContext, usePluginContext, PluginSlot } = await import('@helmx/plugin-client')
 const { matchesUiScope } = await import('../src/lib/types.js')
-const { collectSlotItems, isValidSlotTarget } = await import('../src/ui/plugin-slot-model.js')
+const { collectSlotItems } = await import('../src/ui/plugin-slot-model.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
@@ -43,10 +43,10 @@ const withSlot = <T>(store: ReturnType<typeof makeTestStore>, slot: React.ReactE
   return withStoreRoot(store, e(PluginClientContext.Provider, { value: owner }, slot), ({ host }) => run(host))
 }
 
-test('isValidSlotTarget / collectSlotItems / matchesUiScope 纯函数契约', () => {
-  assert.equal(isValidSlotTarget('builtin:herdr/overview-header'), true)
+test('slotTargetIssue / collectSlotItems / matchesUiScope 纯函数契约', () => {
+  assert.equal(slotTargetIssue('builtin:herdr/overview-header'), undefined)
   for (const bad of ['a/b/c', '/b', 'a/', 'ow ner/panel', 'owner/panel x', '']) {
-    assert.equal(isValidSlotTarget(bad), false)
+    assert.notEqual(slotTargetIssue(bad), undefined)
   }
 
   const items = [

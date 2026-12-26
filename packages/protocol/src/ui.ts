@@ -250,6 +250,13 @@ export const CONVERSATION_SELECTION_SLOT = 'builtin:conversation/selection' as c
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 
+export function slotTargetIssue(target: string): 'separator' | 'identifier' | undefined {
+  const slash = target.indexOf('/')
+  if (slash <= 0 || slash !== target.lastIndexOf('/')) return 'separator'
+  if (!/^[A-Za-z0-9:_-]+$/.test(target.slice(0, slash)) || !/^[A-Za-z0-9._-]+$/.test(target.slice(slash + 1))) return 'identifier'
+  return undefined
+}
+
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
@@ -850,7 +857,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationComparison', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
-  'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',
+  'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
   'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings', 'readEnumValue',
   'formatErrorMessage', 'utf8ByteLength', 'truncateText', 'pad2',
   'getBoundedCacheEntry', 'putBoundedCacheEntry',

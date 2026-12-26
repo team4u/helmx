@@ -15,7 +15,7 @@ import { CoreRpcError } from '@helmx/protocol/browser'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
   PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID,
-  PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS,
+  PLAN_HANDOFF_MAX_BYTES, PLAN_TITLE_MAX_CHARS,
 } from '../../plugins/src/plan/client/types.ts'
 import { PLAN_COPY, planHandoffSourceLabel } from '../../plugins/src/plan/client/copy.ts'
 import {
@@ -138,7 +138,7 @@ const PlanToolbarButton = rawModule.PlanToolbarButton as (p: ComposerToolbarSlot
 
 describe('plan-handoff-client', () => {
   test('pure: draft decoding (goal always needs an opening message), input bounds, and copy', () => {
-    assert.deepEqual([PLAN_ACTION_HANDOFF_DRAFT, PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS], ['handoff_draft', 131_072, 120])
+    assert.deepEqual([PLAN_ACTION_HANDOFF_DRAFT, PLAN_HANDOFF_MAX_BYTES, PLAN_TITLE_MAX_CHARS], ['handoff_draft', 131_072, 120])
 
     assert.equal(parseHandoffDraft(undefined), undefined)
     assert.equal(parseHandoffDraft({ ...GOAL_DRAFT, kind: 'bogus' }), undefined)
@@ -152,9 +152,9 @@ describe('plan-handoff-client', () => {
     assert.equal(utf8ByteLength('计划'), 6)
     for (const [title, body, expected] of [
       ['  ', 'body', 'title'], ['x'.repeat(121), 'body', 'title'], ['Title', '   ', 'draft'],
-      ['Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES), undefined],
-      ['Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES + 1), 'draft'],
-      ['标题', '好'.repeat(Math.ceil(PLAN_HANDOFF_DRAFT_MAX_BYTES / 3) + 1), 'draft'],
+      ['Title', 'x'.repeat(PLAN_HANDOFF_MAX_BYTES), undefined],
+      ['Title', 'x'.repeat(PLAN_HANDOFF_MAX_BYTES + 1), 'draft'],
+      ['标题', '好'.repeat(Math.ceil(PLAN_HANDOFF_MAX_BYTES / 3) + 1), 'draft'],
     ] as const) assert.equal(validateHandoffDraftInput(title, body), expected)
     assert.deepEqual([errorMessage(new Error('boom')), errorMessage('plain')], ['boom', 'plain'])
 

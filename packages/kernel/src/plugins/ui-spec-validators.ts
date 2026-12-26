@@ -11,6 +11,7 @@ import {
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
   TOOL_VIEW_PLACEMENTS,
+  slotTargetIssue,
   UI_SPEC_PATTERNS,
   UI_SPEC_SCHEMAS,
   UI_SURFACES,
@@ -276,11 +277,11 @@ export class UiSpecValidation {
       if (spec.target !== OVERVIEW_CARD_META_SLOT) this.fail(`trackingDoc requires target ${OVERVIEW_CARD_META_SLOT}`);
     }
     const target = spec.target as string;
-    const slash = target.indexOf('/');
-    if (slash <= 0 || slash !== target.lastIndexOf('/')) {
+    const issue = slotTargetIssue(target);
+    if (issue === 'separator') {
       this.fail(` target "${target}" must exactly contains a '/'(<ownerPluginId>/<slotName>)`, { target });
     }
-    if (!UI_SPEC_PATTERNS.slotOwnerPluginId.test(target.slice(0, slash)) || !UI_SPEC_PATTERNS.slotName.test(target.slice(slash + 1))) {
+    if (issue === 'identifier') {
       this.fail(` target "${target}" segment identifier illegal (ownerPluginId allows : _ -,slotName allows . _ -)`, { target });
     }
     if (spec.client === undefined) this.fail('must declare client component reference', { target });

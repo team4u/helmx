@@ -8,7 +8,7 @@ import {
 import type { BadgeTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  PLAN_HANDOFF_DRAFT_MAX_BYTES, PLAN_HANDOFF_TITLE_MAX_CHARS, PLAN_PLUGIN_ID,
+  PLAN_HANDOFF_MAX_BYTES, PLAN_TITLE_MAX_CHARS,
   type PlanApprovedInfo, type PlanDraftSummary, type PlanHandoffDraft, type PlanHandoffKind,
   type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView,
 } from './types.ts'
@@ -26,12 +26,6 @@ export const isPlanEligibleConversation = (
   conversation: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
 ): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> =>
   conversation !== undefined && conversation.parentConversationId === undefined
-
-export function isStandbyPlanArmed(draftMeta: Readonly<Record<string, unknown>> | undefined): boolean {
-  if (!isPlainObject(draftMeta) || !Object.hasOwn(draftMeta, PLAN_PLUGIN_ID)) return false
-  const entry = draftMeta[PLAN_PLUGIN_ID]
-  return isPlainObject(entry) && Object.hasOwn(entry, 'mode') && entry['mode'] === 'planning'
-}
 
 function parseHandoffFields(raw: Record<string, unknown>) {
   const executionModel = nonEmpty(raw['executionModel'])
@@ -149,8 +143,8 @@ export type PlanHandoffInputIssue = 'title' | 'draft'
 /** Validate the user-confirmed opening message against the server's `handoff` input bounds before submitting. */
 export function validateHandoffDraftInput(title: string, text: string): PlanHandoffInputIssue | undefined {
   const trimmedTitle = title.trim()
-  if (trimmedTitle === '' || trimmedTitle.length > PLAN_HANDOFF_TITLE_MAX_CHARS) return 'title'
-  if (text.trim() === '' || utf8ByteLength(text) > PLAN_HANDOFF_DRAFT_MAX_BYTES) return 'draft'
+  if (trimmedTitle === '' || trimmedTitle.length > PLAN_TITLE_MAX_CHARS) return 'title'
+  if (text.trim() === '' || utf8ByteLength(text) > PLAN_HANDOFF_MAX_BYTES) return 'draft'
   return undefined
 }
 

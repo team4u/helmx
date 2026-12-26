@@ -2,7 +2,7 @@
  * Pure domain models and strict boundary parsers for builtin:swarm client surfaces (Fast Refresh compliant).
  */
 import {
-  isNonNegInt, isPosInt, isRecord, readEnumValue, readNonEmptyString,
+  isNonNegInt, parseStrictArray, isPosInt, isRecord, readEnumValue, readNonEmptyString,
 } from '@helmx/plugin-client'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { BOARD_POST_KINDS, MEMBER_LIVE_STATES, hasStandbyBrief, MAX_INDEX_CLOSED_GROUPS, type StandbyMember } from '../contracts-types.js'
@@ -170,12 +170,6 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   }
 }
 
-function parseStrictArray<T>(raw: unknown, itemParser: (item: unknown) => T | undefined): T[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: T[] = []
-  for (const item of raw) { const parsed = itemParser(item); if (parsed === undefined) return undefined; out.push(parsed) }
-  return out
-}
 
 export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.group) || !isPlainObject(raw.headline)) return undefined

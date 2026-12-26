@@ -27,8 +27,6 @@ export const UI_SPEC_PATTERNS = Object.freeze({
   markdownLanguage: /^[a-z0-9][a-z0-9-]{0,31}$/,
   completerDocName: /^[A-Za-z0-9._-]+$/,
   completerItemsField: /^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/,
-  slotOwnerPluginId: /^[A-Za-z0-9:_-]+$/,
-  slotName: /^[A-Za-z0-9._-]+$/,
   screenParamKey: /^[A-Za-z0-9._-]+$/,
 })
 

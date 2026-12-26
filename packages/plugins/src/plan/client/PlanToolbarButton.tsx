@@ -7,9 +7,9 @@ import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { HelmxIcon, StatusLight, resolveLocalizedText } from '@helmx/ui'
 import { useComposerCommand, usePluginLocale } from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
-import { isPlanEligibleConversation, isStandbyPlanArmed, resolvePlanVisualState } from './models.ts'
+import { isPlanEligibleConversation, resolvePlanVisualState } from './models.ts'
 import { PlanHandoffDialog } from './PlanHandoffDialog.tsx'
-import { PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID, type PlanMode } from './types.ts'
+import { PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID, hasPlanModeInputMeta, type PlanMode } from './types.ts'
 import { usePlanHandoff } from './use-plan-handoff.ts'
 import { usePlanConversationToggle } from './use-plan-toggle.ts'
 
@@ -66,7 +66,7 @@ function PlanToolbarButtonStandby({ draftMeta, setDraftMeta, disabled }: {
   draftMeta?: Readonly<Record<string, unknown>>; setDraftMeta: (key: string, value: unknown) => void; disabled: boolean
 }): ReactNode {
   const locale = usePluginLocale()
-  const armed = isStandbyPlanArmed(draftMeta)
+  const armed = hasPlanModeInputMeta(draftMeta)
   useComposerCommand(PLAN_COMMAND_ID, () => { if (!disabled) setDraftMeta(PLAN_PLUGIN_ID, armed ? undefined : { mode: 'planning' }) })
   if (!armed) return null
   return (

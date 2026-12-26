@@ -4,7 +4,7 @@
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import {
-  asRecord, formatErrorMessage, formatModelShortName, isNonNegInt, isPosInt, readEnumValue,
+  asRecord, formatErrorMessage, formatModelShortName, isNonNegInt, parseStrictArray, isPosInt, readEnumValue,
   readNonEmptyString, readString, readTrimmedString, readTrimmedStrings, truncateText,
 } from '@helmx/plugin-client'
 import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
@@ -32,19 +32,9 @@ const nonNegInt = (v: unknown): number | undefined => (isNonNegInt(v) ? v : unde
 const bool = (r: Rec, k: string): boolean | undefined => (typeof r[k] === 'boolean' ? r[k] : undefined)
 const enm = readEnumValue
 const pickStr = readTrimmedStrings
-function arr<T>(v: unknown, parseItem: (item: unknown) => T | undefined): T[] | undefined {
-  if (!Array.isArray(v)) return undefined
-  const out: T[] = []
-  for (const item of v) {
-    const p = parseItem(item)
-    if (p === undefined) return undefined
-    out.push(p)
-  }
-  return out
-}
 const strictFieldList = <T>(raw: unknown, key: string, parseItem: (item: unknown) => T | undefined): T[] | undefined => {
   const r = rec(raw)
-  return r ? arr(r[key], parseItem) : undefined
+  return r ? parseStrictArray(r[key], parseItem) : undefined
 }
 const createdEnvelope = <K extends string, T>(raw: unknown, key: K, parseItem: (item: unknown) => T | undefined): ({ created: boolean } & Record<K, T>) | undefined => {
   const r = rec(raw), created = r ? bool(r, 'created') : undefined, item = r && created !== undefined ? parseItem(r[key]) : undefined
@@ -166,7 +156,7 @@ export function parseBackgroundReportEntry(entry: TimelineRendererProps['entry']
     execution = parseSubagentExecutionInfo(r)
     if ((exec['worktree'] !== undefined && !execution?.worktree) || (exec['executionId'] !== undefined && !execution?.executionId)) return invalidTraceEntry(entry)
   }
-  const otherRunningTasks = r['otherRunningTasks'] === undefined ? [] : arr(r['otherRunningTasks'], (item) => {
+  const otherRunningTasks = r['otherRunningTasks'] === undefined ? [] : parseStrictArray(r['otherRunningTasks'], (item) => {
     const t = rec(item), tId = t ? rawStr(t, 'runId') : undefined, tName = t ? rawStr(t, 'name') : undefined, tKind = t ? rawStr(t, 'kind') : undefined
     return tId !== undefined && tName !== undefined && tKind !== undefined ? { runId: tId, name: tName, kind: tKind } : undefined
   })
@@ -207,7 +197,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
   if (!name || updatedAt === undefined || size === undefined) return undefined
   let phases: Array<{ title: string; detail?: string; model?: string }> | undefined
   if (r['phases'] !== undefined) {
-    const parsed = arr(r['phases'], (p) => {
+    const parsed = parseStrictArray(r['phases'], (p) => {
       const pr = rec(p)
       const title = pr ? str(pr, 'title') : undefined
       return pr && title ? { title, ...pickStr(pr, ['detail', 'model']) } : undefined
@@ -250,11 +240,11 @@ export const buildWorkflowEditRequest = (name: string, detail?: { description?: 
 export function parseResumeFailedResult(raw: unknown) {
   const r = rec(raw)
   if (!r) return undefined
-  const resumed = arr(r['resumed'], (i) => {
+  const resumed = parseStrictArray(r['resumed'], (i) => {
     const o = rec(i)
     return o && nonEmpty(o, 'id') ? true : undefined
   })
-  const skipped = arr(r['skipped'], (i) => {
+  const skipped = parseStrictArray(r['skipped'], (i) => {
     const o = rec(i)
     if (!o) return undefined
     const runId = nonEmpty(o, 'runId'), reason = rawStr(o, 'reason'), kind = o['kind']

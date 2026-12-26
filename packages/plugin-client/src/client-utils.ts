@@ -27,6 +27,18 @@ export const isPosInt = (value: unknown): value is number =>
 export const isNonNegInt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
+/** Reject the whole array as soon as one item fails to decode. */
+export function parseStrictArray<T>(raw: unknown, parse: (item: unknown) => T | undefined): T[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const items: T[] = []
+  for (const item of raw) {
+    const parsed = parse(item)
+    if (parsed === undefined) return undefined
+    items.push(parsed)
+  }
+  return items
+}
+
 export function readString(rec: Readonly<Record<string, unknown>>, key: string): string | undefined {
   const value = rec[key]
   return typeof value === 'string' ? value : undefined

@@ -5,7 +5,7 @@ import * as PureSDK from '../src/pure.js'
 
 test('client-utils exports match across main and pure entries', () => {
   const names = [
-    'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',
+    'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
     'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings',
     'readEnumValue', 'formatErrorMessage', 'utf8ByteLength', 'truncateText',
     'pad2', 'getBoundedCacheEntry', 'putBoundedCacheEntry',
@@ -14,6 +14,14 @@ test('client-utils exports match across main and pure entries', () => {
     assert.ok(typeof SDK[name] === 'function', `SDK.${name} must be a function`)
     assert.equal(SDK[name], PureSDK[name], `${name} must be shared between index and pure`)
   }
+})
+
+test('strict array decoding preserves order and rejects partial results', () => {
+  const decode = (item: unknown) => SDK.isNonNegInt(item) ? item : undefined
+  assert.deepEqual(SDK.parseStrictArray([], decode), [])
+  assert.deepEqual(SDK.parseStrictArray([2, 0, 1], decode), [2, 0, 1])
+  assert.equal(SDK.parseStrictArray([1, '2', 3], decode), undefined)
+  assert.equal(SDK.parseStrictArray({ 0: 1 }, decode), undefined)
 })
 
 test('record, integer, string, and enum decoders enforce exact boundaries', () => {

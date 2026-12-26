@@ -1,10 +1,12 @@
 /**
  * builtin:plan shared contracts, constants, JSON schemas, and pure boundary guards.
  */
-import { isJsonObject, s, type ConversationScope, type ConversationSummary, type Infer } from '@helmx/protocol/browser'
+import { s, type ConversationScope, type ConversationSummary, type Infer } from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId } from '../shared-helpers.js'
+import { PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_TITLE_MAX_CHARS } from './plan-values.js'
 
+export * from './plan-values.js'
 export { asConversationEntryEvent, asDeletedConversationId as asPlanDeletedConversationId }
 
 export const READ_ONLY_PLANNING_BASE_TOOLS: ReadonlySet<string> = new Set([
@@ -14,27 +16,12 @@ export const READ_ONLY_PLANNING_BASE_TOOLS: ReadonlySet<string> = new Set([
 export const READ_ONLY_PLANNING_INSPECTION_RULE =
   '1. Research only: use `read`, `read_artifact`, and `load_skill` to inspect files and artifacts. Use `bash` strictly for read-only observation (code search, builds, typecheck, tests, `git status`/`log`/`diff`) and `run_action` strictly for read-only queries (`discover`, `describe`, and read-only status/inspection actions). Never edit files, redirect output into workspace files, create commits, or mutate external/host state.'
 
-export const PLAN_PLUGIN_ID = 'builtin:plan' as const
-export const PLAN_SESSION_DOC = 'plan' as const
-export const PLAN_BADGES_DOC = 'plan-badges' as const
-export const PLAN_PANEL_ID = 'plan' as const
-export const PLAN_COMMAND_ID = 'toggle-plan' as const
-export const PLAN_COMMAND_SLASH = 'plan' as const
-export const PLAN_ACTION_HANDOFF = 'handoff' as const
-export const PLAN_ACTION_HANDOFF_DRAFT = 'handoff_draft' as const
-export const PLAN_HANDOFF_COMMAND_ID = 'handoff' as const
-export const PLAN_HANDOFF_COMMAND_SLASH = 'handoff' as const
 export const PLAN_ELIGIBLE_SCOPE: ConversationScope = { topLevelOnly: true }
-export const PLAN_TOOL_SAVE = 'plan_save' as const
-export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
 export const PLAN_RECORD_DOC = 'plan-record' as const
 export const PLAN_MODE_SECTION_ID = 'plan.mode' as const
-export const PLAN_INPUT_META_KEY = PLAN_PLUGIN_ID
 
-export const PLAN_TITLE_MAX_CHARS = 120
 export const PLAN_MARKDOWN_MAX_BYTES = 98_304
 export const PLAN_SUMMARY_MAX_CHARS = 300
-export const PLAN_HANDOFF_MAX_BYTES = 131_072
 export const PLAN_HANDOFF_ARGS_MAX_CHARS = 8_000
 export const PLAN_HANDOFF_GOAL_MAX_CHARS = 4_000
 /** A distilled briefing must stay well below `PLAN_HANDOFF_MAX_BYTES`, the bound shared by `handoff_draft` output and `handoff` draft input. */
@@ -198,13 +185,6 @@ export function parseHandoffSlashArgs(rawArgs: string): { profileId?: string; go
     return goal !== '' ? { goal } : {}
   }
   return { goal: trimmed }
-}
-
-/** Check whether `input.meta['builtin:plan']` explicitly requests entering planning mode. */
-export function hasPlanModeInputMeta(meta: unknown): boolean {
-  if (!isJsonObject(meta) || !Object.hasOwn(meta, PLAN_INPUT_META_KEY)) return false
-  const entry = meta[PLAN_INPUT_META_KEY]
-  return isJsonObject(entry) && Object.hasOwn(entry, 'mode') && entry['mode'] === 'planning'
 }
 
 function checkDraftBounds(title: string, markdown: string, afterRedaction: boolean): string | undefined {
