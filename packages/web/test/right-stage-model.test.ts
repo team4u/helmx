@@ -20,7 +20,7 @@ import {
 import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import {
   buildRightStageTabStripItems, resolveRightFrameLabel,
-  resolveRightFrameParentInfo, resolveRightFrameSwapEligibility, resolveRightFrameSwapTooltip,
+  resolveRightFrameParentInfo,
 } from '../src/conversation/right-stage-view-model.js'
 
 const keysOf = (stage: typeof EMPTY_RIGHT_STAGE) => stage.tabs.map(rightStageFrameKey)
@@ -202,7 +202,7 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
   assert.deepEqual(keysOf(prunedPlugins), ['wb:primary:artifacts'])
 })
 
-test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁定/子任务/交换守卫', () => {
+test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁定/子任务', () => {
   // replaceRightStageTab
   const base = activateRightStageTab(
     openRightStageTab(
@@ -267,13 +267,7 @@ test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁
   const items = buildRightStageTabStripItems({ rightStage: openRightStageTab(EMPTY_RIGHT_STAGE, subtaskFrame), conversations, primaryConversationId: 20, groupedUi, locale: 'en', t: en })
   assert.match(items[0]?.title ?? '', /Subtask of #10 Parent Task/)
 
-  const wbElig = resolveRightFrameSwapEligibility({ frame: unscopedWb })
-  assert.ok(!wbElig.eligible && wbElig.reason === 'unsupported')
-  assert.match(resolveRightFrameSwapTooltip(wbElig, en), /cannot be swapped/)
-  const dirtyElig = resolveRightFrameSwapEligibility({ frame: subtaskFrame, primaryDirty: true, rightDirty: false })
-  assert.ok(!dirtyElig.eligible && dirtyElig.reason === 'dirty')
-  assert.match(resolveRightFrameSwapTooltip(dirtyElig, en), /unsaved edits/)
-  assert.deepEqual(resolveRightFrameSwapEligibility({ frame: subtaskFrame, primaryDirty: false, rightDirty: false }), { eligible: true })
+
 })
 
 

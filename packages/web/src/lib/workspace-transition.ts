@@ -1,12 +1,12 @@
 import type { ScreenTabMetaUpdate } from '@helmx/ui'
 import {
-  detachWorkspaceTab, syncWorkspacePrimaryTarget, resolveLockedRightStageForTarget, resolveWorkspaceTabTarget,
+  detachWorkspaceTab, resolveLockedRightStageForTarget, resolveWorkspaceTabTarget,
   targetToWorkspaceTabKey, type WorkspaceTabsCatalog, type WorkspaceTabsControllerState,
 } from '../shell/workspace-tabs-model.js'
 import {
   annotateRightStageFrame, closeRightStageTab, EMPTY_RIGHT_STAGE, excludePrimaryTargetFrame,
-  isDuplicateOfPrimaryTarget, openRightStageTab, provisionalRightStageFrame, replaceRightStageTab,
-  restoreRememberedRightStage, rightStageFrameAsResolvedTarget, rightStageFrameKey, setRememberedTabRightStage,
+  isDuplicateOfPrimaryTarget, openRightStageTab, provisionalRightStageFrame,
+  restoreRememberedRightStage, rightStageFrameKey, setRememberedTabRightStage,
   type RememberedTabRightStage, type RightStageFrame, type RightStageState,
 } from './right-stage-model.js'
 import type { NavigationChange, NavSlice } from './store/types.js'
@@ -19,8 +19,7 @@ export interface RightLayout {
   readonly rightStage: RightStageState
   readonly rightCollapsed: boolean
   readonly rightMaximized: boolean
-  readonly rightLocked: boolean
-  readonly suspendedLockedRight?: Placement
+  readonly rightLockKey: string | null
 }
 
 export interface PrimaryOpenIntent {
@@ -34,13 +33,12 @@ export interface PrimaryOpenIntent {
   readonly reveal?: boolean
 }
 
-export function rightLayout(entry?: Placement | null, locked = false, suspendedLockedRight?: Placement): RightLayout {
+export function rightLayout(entry?: Placement | null, rightLockKey: string | null = null): RightLayout {
   return {
     rightStage: entry?.stage ?? EMPTY_RIGHT_STAGE,
     rightCollapsed: entry?.collapsed ?? false,
     rightMaximized: entry?.maximized ?? false,
-    rightLocked: locked && !!entry?.stage.tabs.length,
-    ...(suspendedLockedRight && { suspendedLockedRight }),
+    rightLockKey,
   }
 }
 
@@ -66,7 +64,6 @@ export function selectLocationFrame(
 
 export interface Ownership {
   memory: Map<string, Placement>
-  suspended?: Placement
   autoCollapsed: boolean
 }
 
@@ -82,8 +79,6 @@ export function transitionPrimary(
   const changed = !isSameResolvedTarget(nav.primaryTarget, target)
   const { rightStage: live, rightLocked: locked } = nav
   const { external, landing, promotedRightFrameKey } = intent
-  const resume = nav.primaryTarget.kind === 'group' && previous.suspended
-  const group = target.kind === 'group'
   const patch: NavigationChange = {
     primaryTarget: target,
     restoredRightStage: !!external || !!landing || (same && nav.restoredRightStage),
@@ -115,29 +110,12 @@ export function transitionPrimary(
     return rightLayout(restoreRememberedRightStage(entry, target, inline, facts))
   }
   function select(): RightLayout | undefined {
-    if (group) {
-      if (nav.primaryTarget.kind !== 'group') {
-        const entry = currentPlacement(nav, true)
-        if (locked && entry) {
-          next.suspended = previous.autoCollapsed ? { ...entry, collapsed: false } : entry
-          next.autoCollapsed = false
-        } else park(entry)
-      }
-      if (landing?.suspendedLockedRight) next.suspended = landing.suspendedLockedRight
-      return rightLayout()
+    if (landing) {
+      forget(landing.rightLockKey ?? incoming)
+      return landing
     }
-    if (resume) {
-      next.suspended = undefined
-      const result = resolveLockedRightStageForTarget(resume.stage, target, screens)
-      const stage = result.kind === 'switch' ? result.stage : resume.stage
-      const frame = external?.rightFrame
-      const placement = frame && !isDuplicateOfPrimaryTarget(frame, target, screens)
-        ? selectLocationFrame(stage, target, frame, inline && resume.maximized, screens, protectedKeys)
-        : { stage, collapsed: result.kind === 'all-duplicate' || resume.collapsed, maximized: inline && resume.maximized }
-      next.autoCollapsed = placement.collapsed && !resume.collapsed
-      return rightLayout(placement, true)
-    }
-    if (intent.keepRightStage || landing) return landing
+    if (intent.keepRightStage) return
+    if (locked && replace === nav.rightLockKey) patch.rightLockKey = incoming
     if (promotedRightFrameKey !== undefined) {
       next.autoCollapsed = false
       const stage = closeRightStageTab(live, promotedRightFrameKey)
@@ -151,7 +129,7 @@ export function transitionPrimary(
       const stage = locked ? base : excludePrimaryTargetFrame(base, target, facts)
       if (!locked) forget(incoming)
       next.autoCollapsed = false
-      return rightLayout(selectLocationFrame(stage, target, external.rightFrame, false, screens, protectedKeys), locked)
+      return rightLayout(selectLocationFrame(stage, target, external.rightFrame, false, screens, protectedKeys), nav.rightLockKey)
     }
     if (locked) {
       const result = resolveLockedRightStageForTarget(live, target, screens)
@@ -179,9 +157,9 @@ export function transitionPrimary(
   }
   const layout = select()
   if (layout) {
-    const { rightStage, rightCollapsed, rightMaximized, rightLocked } = layout
-    Object.assign(patch, { rightStage, rightCollapsed, rightMaximized, rightLocked })
-    if (nav.focusMode && changed && !same && (!locked || group || resume)) {
+    const { rightStage, rightCollapsed, rightMaximized, rightLockKey } = layout
+    Object.assign(patch, { rightStage, rightCollapsed, rightMaximized, rightLockKey })
+    if (nav.focusMode && changed && !same && !locked) {
       patch.focusModeSnapshot = {
         sidebarCollapsed: nav.focusModeSnapshot?.sidebarCollapsed ?? nav.sidebarCollapsed,
         rightCollapsed, rightMaximized, focusedPanel: rightMaximized ? 'split' : 'primary',
@@ -193,39 +171,38 @@ export function transitionPrimary(
   return { patch, next }
 }
 
-/** Moves and swaps transfer a view. Neither operation adds a recently-closed entry. */
+/** Moving a tab must not record a close. */
 export function transferToRight(
-  nav: NavSlice, state: WorkspaceTabsControllerState, owner: Ownership, key: string, swap: RightStageFrame | undefined,
+  nav: NavSlice, state: WorkspaceTabsControllerState, owner: Ownership, key: string,
   catalog: WorkspaceTabsCatalog, dynamicMetaByKey: ReadonlyMap<string, ScreenTabMetaUpdate>, protectedKeys: readonly string[],
 ) {
   const { screens } = catalog.groupedUi
   const active = key === state.strip.activeKey
   const moved = active ? nav.primaryTarget : resolveWorkspaceTabTarget(state, key)
-  if (!moved || moved.kind === 'group' || nav.primaryTarget.kind === 'group') return
+  if (!moved) return
   if (!active && isDuplicateOfPrimaryTarget(moved, nav.primaryTarget, screens)) return
   const frame = annotateRightStageFrame(moved, screens)
   const memory = new Map(owner.memory)
   memory.delete(key)
-  const patch: NavigationChange = { rightCollapsed: false, rightMaximized: false, focusedPanel: swap ? 'primary' : 'split' }
-  if (active) patch.workbenchParams = null
-  if (swap) {
-    const incoming = rightStageFrameAsResolvedTarget(swap)
-    if (!incoming || !active || !nav.rightOpen || !nav.rightStage.tabs.includes(swap)) return
-    const tabs = syncWorkspacePrimaryTarget(state, incoming, catalog, { replaceTabKey: key, mode: 'pinned', dynamicMetaByKey })
-    memory.delete(targetToWorkspaceTabKey(incoming, screens))
-    patch.primaryTarget = incoming
-    patch.rightStage = replaceRightStageTab(nav.rightStage, rightStageFrameKey(swap), frame, { mode: 'pinned' })
-    if (nav.focusMode) Object.assign(patch, { focusMode: false, focusModeSnapshot: null })
-    return { tabs, patch, next: { ...owner, memory, autoCollapsed: false } }
+  const patch: NavigationChange = { rightCollapsed: false, rightMaximized: false, focusedPanel: 'split' }
+  if (key === nav.rightLockKey) {
+    patch.rightLockKey = null
+    if (!active) {
+      const saved = memory.get(state.strip.activeKey)
+      memory.delete(state.strip.activeKey)
+      patch.rightStage = saved?.stage ?? EMPTY_RIGHT_STAGE
+    }
   }
+  if (active) patch.workbenchParams = null
   const tabs = detachWorkspaceTab(state, key, catalog, dynamicMetaByKey)
   if (tabs === state || !tabs.strip.activeKey) return
-  let stage = nav.rightStage
+  let stage = patch.rightStage ?? nav.rightStage
   if (active) {
     const fallback = resolveWorkspaceTabTarget(tabs, tabs.strip.activeKey)
-    if (!fallback || fallback.kind === 'group' || isSameResolvedTarget(fallback, moved)) return
+    if (!fallback || isSameResolvedTarget(fallback, moved)) return
     patch.primaryTarget = fallback
-    if (!nav.rightLocked) {
+    if (!nav.rightLocked || nav.rightLockKey === key) {
+      patch.rightLockKey = null
       const saved = memory.get(tabs.strip.activeKey)
       memory.delete(tabs.strip.activeKey)
       stage = excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, fallback, { screens, protectedKeys })

@@ -13,10 +13,9 @@ import {
 import type { OmniboxScope } from '../omnibox/types.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import type { ModelDescriptor } from './api.js'
-import type { RightStageFrame, RightStageState, RightStageTabMode, RightStageTarget } from './right-stage-model.js'
-import type { WorkspaceGroup } from './split-group-model.js'
+import type { RightStageFrame, RightStageState, RightStageTabMode } from './right-stage-model.js'
 import type { SessionDocKey } from './session-docs.js'
-import { isValidSplitGroupId, parseTargetValue } from './target-path-model.js'
+import { parseTargetValue } from './target-path-model.js'
 
 export { isPrototypeParamKey, parseScreenTargetQuery, SCREEN_PARAM_KEY_PATTERN }
 export type { RightStageFrame, RightStageState, RightStageTabMode, SessionDocKey }
@@ -41,7 +40,6 @@ export type ResolvedTarget =
   | { kind: 'conversation'; conversationId: number; entryId?: number; view?: 'map' }
   | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string; draftScope?: DraftScope }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
-  | { kind: 'group'; groupId: string }
   | { kind: 'assistant' }
   | { kind: 'overview'; params?: Record<string, string> }
   | { kind: 'plugins'; pluginId?: string; tab?: PluginsCenterTab; coreOwner?: string; coreAction?: string }
@@ -136,10 +134,6 @@ export const CENTER_TARGETS = Object.keys(CENTER_META) as readonly (keyof typeof
 
 export function resolveTargetString(rawTarget: string, conversations: ReadonlyArray<ConversationSummary>): ResolvedTarget | null {
   const target = rawTarget.trim()
-  if (target.startsWith('group:')) {
-    const groupId = target.slice(6)
-    return isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
-  }
   if (target === 'assistant') return { kind: 'assistant' }
   if (target === 'overview') return { kind: 'overview' }
   if (target.startsWith('overview?')) {
@@ -181,7 +175,6 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
         a.draftScope?.pluginId === x.draftScope?.pluginId && a.draftScope?.id === x.draftScope?.id
     }
     case 'screen': { const x = b as typeof a; return a.pluginId === x.pluginId && a.screenId === x.screenId && sameParams(a.params, x.params) }
-    case 'group': return a.groupId === (b as typeof a).groupId
     case 'assistant': return true
     case 'overview': return sameParams(a.params, (b as typeof a).params)
     case 'plugins': {
@@ -282,9 +275,8 @@ export interface HelmxStoreValue extends HelmxStoreActions, Pick<LiveState,
   templates: PromptTemplate[]
   primaryTarget: ResolvedTarget
   workspaceTabs: WorkspaceTabsControllerState
-  splitGroups: Readonly<Record<string, WorkspaceGroup>>
   rightStage: RightStageState
-  rightTarget: RightStageTarget | null
+  rightTarget: ResolvedTarget | null
   rightOpen: boolean
   rightCollapsed: boolean
   rightMaximized: boolean

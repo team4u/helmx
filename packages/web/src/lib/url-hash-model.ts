@@ -179,8 +179,7 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     return artifactId ? { kind: 'artifact', artifactId, ...(conversationId && { conversationId }) } : null
   }
   const target = parseTargetValue(path)
-  const frame = target && applyQuery(target, params, SPLIT_SCREEN_PARAM_PREFIX, true)
-  return frame?.kind === 'group' ? null : frame
+  return target && applyQuery(target, params, SPLIT_SCREEN_PARAM_PREFIX, true)
 }
 
 function fileTarget<K extends 'file' | 'workspace-file'>(kind: K, conversationId: number | null, params: URLSearchParams) {
@@ -223,7 +222,7 @@ function readLocation(target: ResolvedTarget | null, params: URLSearchParams): W
   const primary = applyQuery(target ?? DEFAULT_PRIMARY, params, PRIMARY_SCREEN_PARAM_PREFIX, true)
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
-  const tokens = primary.kind === 'group' ? [] : params.getAll('right')
+  const tokens = params.getAll('right')
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const parsed = parseRightFrameToken(tokens[i]!)
     if (parsed) {
@@ -244,7 +243,7 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     ...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX),
   ]
   if (state.primaryTarget.kind === 'conversation' && state.primaryTarget.view && !state.primaryTarget.entryId) query.push(['view', state.primaryTarget.view])
-  if (state.rightFrame && state.primaryTarget.kind !== 'group') {
+  if (state.rightFrame) {
     const norm = normalizeRightStageFrame(state.rightFrame)
     query.push(['right', formatRightFrameToken(norm)])
     if (norm.kind === 'screen' || norm.kind === 'overview' || norm.kind === 'workbench') query.push(...formatScreenParams(norm, SPLIT_SCREEN_PARAM_PREFIX))
@@ -285,7 +284,7 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 
 function primarySlotKey(target: ResolvedTarget): string {
   switch (target.kind) {
-    case 'conversation': case 'agent': case 'screen': case 'group': case 'overview': case 'assistant': return formatTargetValue(target)
+    case 'conversation': case 'agent': case 'screen': case 'overview': case 'assistant': return formatTargetValue(target)
     default: return `settings/${target.kind}`
   }
 }

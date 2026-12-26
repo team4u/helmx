@@ -3,25 +3,23 @@ import assert from 'node:assert/strict'
 import { createViewport } from './helpers/shell-viewport.js'
 import { afterAll, afterEach, describe, it, onTestFinished } from 'vitest'
 import React, { act, useState } from 'react'
-import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile, ScreenSpec } from '@helmx/protocol/browser'
+import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol/browser'
 import { UiStateScope, UiStateStore, usePersistedState, type UiStateStorageLike } from '@helmx/ui'
 import { archiveConversationTags } from '../src/conversation/archive-model.js'
 import { HelmxExternalStore, type AuthSlice, type CatalogSlice } from '../src/lib/helmx-store.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../src/lib/store-context.js'
 import { emptyLiveState } from '../src/lib/live-state.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import {
   EMPTY_RIGHT_STAGE, openRightStageTab, rightStageFrameKey, type RightStageFrame,
 } from '../src/lib/right-stage-model.js'
-import type { WorkspaceGroup } from '../src/lib/split-group-model.js'
 import { groupUiContributions, type ResolvedTarget } from '../src/lib/types.js'
 import {
   formatLocationHash, formatResolvedTargetToken, formatRightFrameToken,
   parseLocationHash, parseResolvedTargetToken, parseRightFrameToken, shouldPushLocationHistory,
 } from '../src/lib/url-hash-model.js'
 import {
-  hydrateTabRightMemoryFromScene, loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
+  loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
   saveWorkspaceScene, serializeWorkspaceSceneSnapshot, WORKSPACE_SCENE_ADDRESS, WORKSPACE_SCENE_MAX_BYTES,
 } from '../src/lib/workspace-scene-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsCatalog } from '../src/shell/workspace-tabs-model.js'
@@ -29,12 +27,11 @@ import { Sidebar } from '../src/shell/Sidebar.js'
 import { RightStageShell } from '../src/conversation/RightStageShell.js'
 import { PluginClientLoader } from '../src/ui/PluginClientLoader.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { actClick, ensureHappyDom, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin as makeBasePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { clearWindowUiStateStorage, createMemoryUiStateStorage } from './helpers/store.js'
-import { snapshotRoute } from './helpers/shell-api.js'
 
 ensureHappyDom()
 
@@ -49,6 +46,7 @@ const UI_CONTRIBUTIONS = [
   { pluginId: 'plan', surface: 'screen', spec: { id: 'board', label: 'Plan Board', client: { module: 'client.js', export: 'PlanBoard' } } },
   { pluginId: 'plan', surface: 'workbench.panel', spec: { id: 'panel', label: 'Plan', client: { module: 'client.js', export: 'PlanPanel' } } },
 ] as unknown as PluginUiContribution[]
+const noteScreen = (note: string) => ({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note } } as const)
 const GROUPED_UI = groupUiContributions(UI_CONTRIBUTIONS)
 const makeConv = (id: number, title: string, extra?: Partial<ConversationSummary>): ConversationSummary =>
   makeConversation({ id, title, profileId: 'coder', createdAt: id * 1000, updatedAt: id * 1000, ...extra })
@@ -145,10 +143,10 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 
   it('rejects prototype pollution, invalid/duplicate entries, oversized payloads, and mismatched multi-doc keys', () => {
     assert.equal(parseWorkspaceSceneSnapshot(null), undefined)
-    assert.equal(parseWorkspaceSceneSnapshot({ version: 2, tabs: [] }), undefined)
+    assert.equal(parseWorkspaceSceneSnapshot({ version: 99, tabs: [] }), undefined)
 
     const raw = JSON.parse(`{
-      "version": 1, "activeKey": "c/1",
+      "version": 2, "activeKey": "c/1",
       "tabs": [
         { "key": "__proto__", "label": "bad", "targetToken": "c/1" },
         { "key": "constructor", "label": "bad", "targetToken": "c/1" },
@@ -198,7 +196,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     // Multi-doc screen tab keys and companion right stages before screens catalog loads
     const docKey = 'screen:notes/library?path=inbox%2Fwelcome.md&vault=work'
     const multiDoc = parseWorkspaceSceneSnapshot({
-      version: 1, activeKey: docKey,
+      version: 2, activeKey: docKey,
       tabs: [
         { key: docKey, label: 'Welcome Note', targetToken: 'views/notes/library?sp.path=inbox%2Fwelcome.md&sp.vault=work',
           right: { tabs: ['wb/artifacts'], activeKey: 'wb:primary:artifacts', mru: ['wb:primary:artifacts'], collapsed: false, maximized: false } },
@@ -218,7 +216,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 
   it('merges explicit URL vs Scene and resolves bare #/ cold-boot landing with archive/narrow guards', () => {
     const snapshot = parseWorkspaceSceneSnapshot({
-      version: 1, activeKey: 'c/1', mru: ['c/1'], recentlyClosed: [],
+      version: 2, activeKey: 'c/1', mru: ['c/1'], recentlyClosed: [],
       tabs: [{
         key: 'c/1', label: 'Alpha', targetToken: 'c/1',
         right: { tabs: ['wb@1/artifacts', 'views/notes/library?ssp.note=side.md'], activeKey: 'views:notes/library',
@@ -410,6 +408,37 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
   })
 
   // Retain the same storage through desktop, StrictMode remount, narrow and archived boots.
+  it.each(['unlock', 'close source', 'close last right tab', 'delete source'])('restores each workbench after reload and %s', operation => {
+    setViewportWidth(1280)
+    const reload = browserTab()
+    const writer = reload('#/c/1')
+    writer.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1 })
+    writer.actions.openTarget('conversation:2')
+    writer.actions.openRightWorkbench({ tab: 'files', conversationId: 2 })
+    writer.actions.activateWorkspaceTab('c/1')
+    writer.actions.setRightLocked(true)
+    writer.actions.activateWorkspaceTab('c/2')
+    const hash = formatLocationHash(writer.getLocationState())
+    writer.dispose()
+    const store = reload(hash)
+    onTestFinished(() => store.dispose())
+    assert.equal(store.getNavSlice().rightLockKey, 'c/1')
+    expectStage(store, 1, false, 'wb:1:artifacts')
+    switch (operation) {
+      case 'unlock': store.actions.setRightLocked(false); break
+      case 'close source': store.actions.closeWorkspaceTab('c/1'); break
+      case 'close last right tab': store.actions.closeRightStage(); break
+      case 'delete source': store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 1) })); break
+    }
+    assert.equal(store.getNavSlice().rightLocked, false)
+    expectStage(store, 1, false, 'wb:2:files')
+    if (operation === 'delete source') return
+    if (operation === 'close source') store.actions.reopenLastClosedWorkspaceTab()
+    else store.actions.activateWorkspaceTab('c/1')
+    if (operation === 'close last right tab') expectStage(store, 0, false)
+    else expectStage(store, 1, false, 'wb:1:artifacts')
+  })
+
   it('lands only after the catalog is ready and skips archived conversations', () => {
     const load = browserTab()
     const writer = load('#/c/1')
@@ -469,9 +498,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
     }
     const split = '#/c/1?right=c%2F2'
-    store.registerWorkspaceTabCloseGuard('c/2', () => false)
-    step(() => actions.moveWorkspaceTabToRightStage())
-    store.registerWorkspaceTabCloseGuard('c/2', null)
+    store.registerWorkspaceTabCloseGuard('c/2', () => assert.fail('moving is not closing'))
     step(() => actions.moveWorkspaceTabToRightStage(), split)
     step(actions.collapseRightStage, '#/c/1')
     step(actions.expandRightStage, split)
@@ -522,416 +549,6 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     assert.equal(uiState.get({ owner: 'plugin:changes', scopeKey: 'conv:2', key: 'selection' }, 'cleared', { tier: 'session' }), 'cleared')
     assert.ok(local.length === 0 && session.length === 0)
     store.dispose()
-  })
-})
-
-function activeSplitGroup(store: HelmxExternalStore): WorkspaceGroup {
-  const target = store.getPrimaryTarget()
-  assert.ok(target.kind === 'group')
-  const group = store.getState().splitGroups[target.groupId]
-  assert.ok(group)
-  return group
-}
-
-const noteScreen = (note: string, section?: string): Extract<RightStageFrame, { kind: 'screen' }> => ({
-  kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note, ...(section ? { section } : {}) },
-})
-const noteDocContributions = UI_CONTRIBUTIONS.map((entry) => entry.pluginId === 'notes' && entry.surface === 'screen'
-  ? { ...entry, spec: { ...(entry.spec as ScreenSpec), workspaceTabs: { keyParams: ['note'], itemStatus: { pruneMissing: true, doc: 'library', keyParam: 'note' } } } }
-  : entry)
-
-describe('Split groups in the workspace scene', () => {
-  function groupStore(hash = '#/c/1', uiContributions = UI_CONTRIBUTIONS) {
-    const store = seedAuthenticatedStore(hash, { uiContributions })
-    onTestFinished(() => store.dispose())
-    return store
-  }
-
-  it('keeps group identity in the primary hash and rejects group and implicit-workbench panes from storage', () => {
-    const location = parseLocationHash('#/group/a%20b?right=c/2')
-    assert.deepEqual(location, { primaryTarget: { kind: 'group', groupId: 'a b' }, rightFrame: null, activeModal: null })
-    assert.equal(formatLocationHash({ ...location, rightFrame: { kind: 'conversation', conversationId: 1 } }), '#/group/a%20b')
-    assert.equal(parseRightFrameToken('group/a%20b'), null)
-    assert.equal(parseResolvedTargetToken('group/__proto__'), null)
-    assert.equal(shouldPushLocationHistory(location, parseLocationHash('#/group/other')), true)
-    assert.equal(shouldPushLocationHistory(location, parseLocationHash('#/group/a%20b')), false)
-
-    const scene = parseWorkspaceSceneSnapshot({
-      version: 1, activeKey: 'group:a', mru: ['group:a', 'group:b'],
-      tabs: [
-        { key: 'group:a', targetToken: 'group/a', label: 'A', preview: true },
-        { key: 'group:b', targetToken: 'group/b', label: 'Missing' },
-      ],
-      splitGroups: {
-        a: { id: 'a', title: 'A', mode: 'single', layout: 'columns', focusedId: 'invalid', maximizedId: 'nested', ratios: [1, 1], panes: [
-          { id: 'good', targetToken: 'wb@2/files' },
-          { id: 'invalid', targetToken: 'wb/files' },
-          { id: 'nested', targetToken: 'group/b' },
-        ] },
-        orphan: { id: 'orphan', title: 'Unused', mode: 'tiled', layout: 'auto', focusedId: 'c', panes: [{ id: 'c', targetToken: 'c/1' }] },
-      },
-    })!
-    assert.deepEqual(scene.tabs, [{ key: 'group:a', targetToken: 'group/a', label: 'A' }])
-    assert.deepEqual(scene.splitGroups, {
-      a: { id: 'a', title: 'A', mode: 'single', layout: 'columns', focusedId: 'good', panes: [{ id: 'good', targetToken: 'wb@2/files' }] },
-    })
-  })
-
-  it('vetoes tiling and grouping when the right panel contains a dirty workbench even if hidden or locked', () => {
-    const store = groupStore()
-    const chat = { kind: 'conversation', conversationId: 1 } as const
-    store.actions.openRightWorkbench({ conversationId: 1, tab: 'plugin:plan/panel' })
-    const frame = store.getRightStage().tabs[0]!
-    assert.equal(frame.kind, 'workbench')
-    store.setWorkspaceTabDynamicMeta(store.getRightStage().activeKey, { dirty: true }, 'split')
-    store.actions.openRightConversation(2)
-    const stage = store.getRightStage()
-    store.actions.createSplitGroup([chat, frame])
-    assert.equal(store.getPrimaryTarget().kind, 'conversation')
-    assert.deepEqual(store.getRightStage(), stage)
-    store.actions.setRightLocked(true)
-    store.actions.groupWorkspaceTabs(['c/1'], 'single')
-    assert.deepEqual(store.getState().splitGroups, {})
-    assert.deepEqual(store.getRightStage(), stage)
-  })
-
-  it('returns both the active and background tabs with their own right panel after grouping and reload', () => {
-    const store = groupStore()
-    store.actions.openRightWorkbench({ conversationId: 1, tab: 'files' })
-    store.actions.openRightConversation(2)
-    store.actions.collapseRightStage()
-    const first = store.getRightStage()
-    store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
-    store.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
-    const second = store.getRightStage()
-    store.actions.groupWorkspaceTabs(['c/1', 'c/2'], 'single')
-    const group = activeSplitGroup(store)
-    const snapshot = loadWorkspaceScene(store.uiState)!
-    const restored = hydrateTabRightMemoryFromScene(snapshot)
-    assert.deepEqual(restored.get('c/1')?.stage, first)
-    assert.deepEqual(restored.get('c/2')?.stage, second)
-    store.actions.dissolveGroup(group.id)
-    assert.deepEqual(store.getRightStage(), second)
-    store.actions.activateWorkspaceTab('c/1')
-    assert.deepEqual(store.getRightStage(), first)
-    assert.ok(store.getNavSlice().rightCollapsed)
-  })
-
-  it('preserves the independent tab route when dissolving a background group with a stale member', () => {
-    const store = groupStore()
-    const before = noteScreen('same.md', 'list'), current = noteScreen('same.md', 'detail')
-    assert.ok(current.kind === 'screen')
-    store.actions.createSplitGroup([before])
-    const group = activeSplitGroup(store)
-    store.actions.openTarget(current, { tabMode: 'pinned' })
-    const key = store.getWorkspaceTabs().strip.activeKey
-    store.actions.dissolveGroup(group.id)
-    assert.deepEqual(store.getPrimaryTarget(), current)
-    assert.deepEqual(store.getWorkspaceTabs().targetByKey[key], current)
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, key)
-  })
-
-  it('moves selected tabs in strip order, restores their position and never records transfers as closes', () => {
-    const store = groupStore()
-    const open = (conversationId: number) => store.actions.openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
-    open(2)
-    const keys = () => store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key)
-    const before = keys()
-    const closed = store.getWorkspaceTabs().recentlyClosed
-    store.actions.groupWorkspaceTabs(['c/2', 'c/1', 'c/2'], 'single')
-    const group = activeSplitGroup(store)
-    assert.equal(group.mode, 'single')
-    assert.equal(group.focusedId, group.panes[1]!.id)
-    assert.deepEqual(group.panes.map((p) => p.target.kind === 'conversation' && p.target.conversationId), [1, 2])
-    assert.deepEqual(keys(), before.filter((key) => key !== 'c/2').map((key) => key === 'c/1' ? `group:${group.id}` : key))
-    store.actions.dissolveGroup(group.id)
-    assert.deepEqual(keys(), before)
-    assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, closed)
-    assert.deepEqual(store.getState().splitGroups, {})
-    assert.equal(store.getPrimaryTarget().kind, 'conversation')
-  })
-
-  it('refuses a partial selection, suspends a locked right stage and restores it on collapse', () => {
-    const store = groupStore()
-    store.actions.openRightConversation(2)
-    store.actions.setRightLocked(true)
-    const before = store.getWorkspaceTabs()
-    store.actions.groupWorkspaceTabs(['c/1', 'missing'], 'single')
-    assert.equal(store.getWorkspaceTabs(), before)
-    store.actions.groupWorkspaceTabs(['c/1'], 'single')
-    const group = activeSplitGroup(store)
-    assert.equal(group.panes.length, 1)
-    assert.equal(store.getRightStage().tabs.length, 0)
-    store.actions.openRightConversation(2)
-    const expanded = activeSplitGroup(store)
-    assert.equal(expanded.focusedId, expanded.panes[1]!.id)
-    assert.equal(store.getRightStage().tabs.length, 0)
-    store.actions.updateSplitGroup({ ...expanded, panes: expanded.panes.slice(0, 1) })
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
-    assert.equal(store.getRightStage().activeKey, 'c:2')
-    assert.equal(store.getNavSlice().rightLocked, true)
-    assert.deepEqual(store.getState().splitGroups, {})
-  })
-
-  it('protects a companion draft and does not close the primary editor during a move', () => {
-    const store = groupStore()
-    const draft = noteScreen('draft.md')
-    assert.ok(draft.kind === 'screen')
-    store.actions.openTarget(draft, { split: true })
-    const key = store.getRightStage().activeKey
-    store.setWorkspaceTabDynamicMeta(key, { dirty: true }, 'split')
-    store.actions.groupWorkspaceTabs(['c/1'], 'single')
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
-    assert.equal(store.getRightStage().activeKey, key)
-    assert.deepEqual(store.getState().splitGroups, {})
-    store.setWorkspaceTabDynamicMeta(key, null, 'split')
-    let closes = 0
-    store.registerWorkspaceTabCloseGuard('c/1', () => { closes++; return false }, 'primary')
-    store.actions.groupWorkspaceTabs(['c/1'], 'single')
-    const group = activeSplitGroup(store)
-    assert.equal(closes, 0)
-    store.actions.dissolveGroup(group.id)
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
-  })
-
-  it('reuses independent and grouped references without losing focus or creating closed entries', () => {
-    const store = groupStore()
-    const first = { kind: 'conversation', conversationId: 1 } as const
-    const second = { kind: 'conversation', conversationId: 2 } as const
-    store.actions.createSplitGroup([first, second])
-    const source = activeSplitGroup(store)
-    assert.ok(store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === 'c/1'))
-    store.actions.createSplitGroup([first])
-    const destination = activeSplitGroup(store)
-    store.actions.transferGroupPane(source.id, source.panes[0]!.id, destination.id)
-    assert.deepEqual(activeSplitGroup(store).panes, destination.panes)
-    assert.equal(store.getState().splitGroups[source.id], undefined)
-    store.actions.dissolveGroup(destination.id)
-    assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/1', 'c/2'])
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
-    assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
-  })
-
-  it('transfers a member in one batch and keeps a lone companion hosted', () => {
-    const store = groupStore()
-    const report = { kind: 'artifact', artifactId: 'report' } as const
-    store.actions.groupWorkspaceTabs(['c/1'], 'single', undefined, [report])
-    const source = activeSplitGroup(store)
-    store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 2 }])
-    const destination = activeSplitGroup(store)
-    assert.equal(destination.mode, 'tiled')
-    store.actions.transferGroupPane(source.id, source.panes[0]!.id, destination.id)
-    assert.deepEqual(store.getState().splitGroups[source.id]?.panes.map((item) => item.target), [report])
-    const updated = activeSplitGroup(store)
-    assert.equal(updated.id, destination.id)
-    assert.equal(updated.panes.length, 2)
-    store.actions.dissolveGroup(source.id)
-    assert.ok(store.getState().splitGroups[source.id])
-    assert.ok(store.actions.moveSplitPaneToTab(updated.panes[0]!.id))
-    assert.equal(store.getState().splitGroups[destination.id], undefined)
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/2')
-    store.actions.groupWorkspaceTabs(['c/2'], 'tiled', source.id)
-    assert.equal(activeSplitGroup(store).mode, 'single')
-    assert.equal(activeSplitGroup(store).panes.length, 2)
-  })
-
-  it('opens an independent pinned group, deduplicates document targets and updates label, count and focus', () => {
-    const store = groupStore('#/c/1', noteDocContributions)
-    store.updateLive((prev) => ({ ...prev, pluginDocs: { 'notes/library': { items: [{ id: 'a.md' }, { id: 'b.md' }] } } }))
-    store.actions.createSplitGroup([
-      { kind: 'overview' },
-      { kind: 'workbench', tab: 'files' },
-      noteScreen('a.md', 'intro'), noteScreen('b.md'), noteScreen('a.md', 'heading'),
-      { kind: 'workbench', tab: 'files', conversationId: 2 },
-      { kind: 'file', path: 'src/app.ts', conversationId: 1 },
-      { kind: 'artifact', artifactId: 'report', conversationId: 1 },
-      { kind: 'conversation', conversationId: 2 },
-    ], 'Reading')
-    const group = activeSplitGroup(store)
-    const key = `group:${group.id}`
-    assert.deepEqual(group.panes.map((pane) => pane.target.kind), ['screen', 'screen', 'workbench', 'file', 'artifact', 'conversation'])
-    assert.equal(group.focusedId, group.panes[0]!.id)
-    assert.equal(formatLocationHash(store.getLocationState()), `#/${key.replace(':', '/')}`)
-    const item = () => store.getWorkspaceTabs().strip.tabs.find((tab) => tab.key === key)
-    assert.equal(item()?.label, 'Reading')
-    assert.equal(item()?.preview, false)
-    store.actions.updateSplitGroup({ ...group, title: 'Inbox', layout: 'primary', focusedId: 'duplicate', maximizedId: 'duplicate', panes: [
-      ...group.panes.slice(0, 2), { id: 'duplicate', target: noteScreen('b.md', 'heading') },
-    ] })
-    assert.equal(activeSplitGroup(store).focusedId, group.panes[1]!.id)
-    assert.equal(activeSplitGroup(store).maximizedId, group.panes[1]!.id)
-    assert.equal(item()?.label, 'Inbox')
-    assert.equal(item()?.title, 'Inbox')
-    assert.equal(item()?.subtitle, '2 members')
-    store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
-    store.actions.openTarget({ kind: 'group', groupId: group.id }, { split: true })
-    store.actions.moveWorkspaceTabToRightStage(key)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.equal(store.getRightStage().tabs.length, 0)
-    assert.ok(item())
-  })
-
-  it('restores group state across refresh, forward, back, closed-tab reopen, and a separate tab', () => {
-    setViewportWidth(1280)
-    const local = createMemoryUiStateStorage()
-    const load = browserTab(local)
-    const store = load('#/c/1')
-    store.actions.openRightConversation(2)
-    store.actions.setRightLocked(true)
-    store.actions.setRightMaximized(true)
-    const previous = store.getLocationState()
-    store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }, { kind: 'artifact', artifactId: 'report' }])
-    const group = activeSplitGroup(store)
-    const key = `group:${group.id}`
-    const hash = formatLocationHash(store.getLocationState())
-    assert.equal(store.getNavSlice().rightOpen, false)
-    assert.equal(store.getNavSlice().rightLocked, false)
-    store.actions.updateSplitGroup({ ...group, title: 'My panes', layout: 'columns', ratios: [2, 3], maximizedId: group.panes[1]!.id, focusedId: group.panes[1]!.id })
-    store.dispose()
-
-    const coldBoot = browserTab(local)('#/')
-    coldBoot.settleHomeLanding()
-    assert.equal(activeSplitGroup(coldBoot).id, group.id)
-    assert.equal(coldBoot.getRightStage().tabs.length, 0)
-    coldBoot.actions.openTarget({ kind: 'conversation', conversationId: 1 })
-    assert.equal(coldBoot.getRightStage().activeKey, 'c:2')
-    assert.equal(coldBoot.getNavSlice().rightLocked, true)
-    coldBoot.dispose()
-
-    const refreshed = load(hash)
-    const restored = activeSplitGroup(refreshed)
-    assert.deepEqual(restored.ratios, [2, 3])
-    assert.equal(restored.maximizedId, group.panes[1]!.id)
-    assert.equal(restored.focusedId, group.panes[1]!.id)
-    assert.equal(refreshed.getRightStage().tabs.length, 0)
-    refreshed.navActions.applyExternalLocation(previous)
-    assert.equal(refreshed.getRightStage().activeKey, 'c:2')
-    assert.equal(refreshed.getNavSlice().rightMaximized, true)
-    assert.equal(refreshed.getNavSlice().rightLocked, true)
-    refreshed.navActions.applyExternalLocation(parseLocationHash(hash))
-    assert.deepEqual(activeSplitGroup(refreshed), restored)
-    assert.equal(refreshed.getRightStage().tabs.length, 0)
-
-    let allowClose = false
-    refreshed.registerWorkspaceTabCloseGuard(key, () => allowClose, 'primary')
-    refreshed.actions.closeWorkspaceTab(key)
-    assert.deepEqual(activeSplitGroup(refreshed), restored)
-    allowClose = true
-    refreshed.actions.closeWorkspaceTab(key)
-    assert.equal(refreshed.getWorkspaceTabs().recentlyClosed[0]?.key, key)
-    assert.equal(refreshed.getNavSlice().rightLocked, true)
-    refreshed.dispose()
-
-    const anotherTab = browserTab(local)('#/c/1')
-    assert.equal(anotherTab.getWorkspaceTabs().recentlyClosed[0]?.label, 'My panes')
-    anotherTab.actions.reopenLastClosedWorkspaceTab()
-    assert.deepEqual(activeSplitGroup(anotherTab), restored)
-    assert.equal(anotherTab.getRightStage().tabs.length, 0)
-    anotherTab.dispose()
-  })
-
-  it('restores an expanded locked right stage when leaving a group on a narrow viewport', () => {
-    setViewportWidth(800)
-    const store = groupStore()
-    store.actions.openRightConversation(2)
-    store.actions.setRightLocked(true)
-    store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }])
-    assert.equal(store.getNavSlice().rightOpen, false)
-    store.actions.activateWorkspaceTab('c/1')
-    assert.equal(store.getNavSlice().rightOpen, true)
-    assert.equal(store.getNavSlice().rightLocked, true)
-    assert.equal(store.getRightStage().activeKey, 'c:2')
-  })
-
-  it('prunes deleted conversations, disabled plugin contributions, and removed screen documents from open and closed groups', () => {
-    const store = groupStore('#/c/2', noteDocContributions)
-    store.updateLive((state) => ({ ...state, pluginDocs: { 'notes/library': { items: [{ id: 'a.md' }, { id: 'b.md' }] } } }))
-    store.actions.createSplitGroup([
-      { kind: 'conversation', conversationId: 1 },
-      { kind: 'artifact', artifactId: 'report', conversationId: 1 },
-      { kind: 'file', path: 'src/app.ts', conversationId: 1 },
-      { kind: 'workbench', tab: 'files', conversationId: 1 },
-      { kind: 'workbench', tab: 'plugin:plan/panel', conversationId: 2 },
-      { kind: 'screen', pluginId: 'plan', screenId: 'board' },
-      noteScreen('a.md'), noteScreen('b.md'),
-    ])
-    const openGroup = activeSplitGroup(store)
-    store.actions.createSplitGroup([noteScreen('a.md')], 'Closed group')
-    const closedGroup = activeSplitGroup(store)
-    store.actions.closeWorkspaceTab(`group:${closedGroup.id}`)
-    store.updateLive((state) => ({ ...state, conversations: state.conversations.filter(({ id }) => id !== 1) }))
-    assert.equal(store.getState().splitGroups[openGroup.id]?.panes.length, 4)
-    store.updateLive((state) => ({
-      ...state, plugins: [makePlugin('notes', 'Notes'), makePlugin('plan', 'Plan', false)],
-      uiContributions: noteDocContributions.filter(({ pluginId }) => pluginId !== 'plan'),
-    }))
-    assert.equal(store.getState().splitGroups[openGroup.id]?.panes.length, 2)
-    store.updateLive((state) => ({ ...state, pluginDocs: { 'notes/library': { items: [{ id: 'b.md' }] } } }))
-    const surviving = activeSplitGroup(store)
-    assert.equal(surviving.panes[0]?.id, openGroup.panes[7]?.id)
-    assert.equal(surviving.focusedId, surviving.panes[0]?.id)
-    assert.equal(Object.hasOwn(store.getState().splitGroups, closedGroup.id), false)
-    assert.equal(store.getWorkspaceTabs().recentlyClosed.some(({ key }) => key === `group:${closedGroup.id}`), false)
-    store.actions.updateSplitGroup({ ...surviving, panes: [] })
-    assert.deepEqual(store.getState().splitGroups, {})
-    assert.equal(store.getWorkspaceTabs().strip.tabs.some(({ key }) => key.startsWith('group:')), false)
-    assert.equal(loadWorkspaceScene(store.uiState)?.splitGroups, undefined)
-    store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 2 }])
-    store.prepareLogoutHistoryReset(); store.finishLogoutStateReset()
-    assert.deepEqual(store.getState().splitGroups, {})
-    assert.equal(loadWorkspaceScene(store.uiState), undefined)
-  })
-
-  it('routes browser back and forward through the provider and replaces a missing group history entry', async () => {
-    window.history.replaceState(null, '', '#/overview')
-    const uiState = makeUiState()
-    const artifact: RightStageFrame = { kind: 'artifact', artifactId: 'report' }
-    let store: HelmxExternalStore | null = null
-    function Probe() {
-      store = useHelmxExternalStore()
-      const { createSplitGroup } = useStoreActions()
-      const count = useHelmxSelector((state) => Object.keys(state.splitGroups).length)
-      return <button type="button" onClick={() => createSplitGroup([artifact])}>Groups {count}</button>
-    }
-    const events = snapshotRoute({ bootId: 'groups-test' })
-    await withFetchStub(async (input, init) => {
-      if (input === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (input === events.match) return events.respond({ signal: init?.signal })
-      return jsonOk([])
-    }, async () => {
-      await withMountedRoot(<HelmxStoreProvider uiState={uiState}><Probe /></HelmxStoreProvider>, async ({ host }) => {
-        await waitForCondition(() => store?.getAuthenticated() === true)
-        await actClick(host.querySelector('button'))
-        assert.equal(host.textContent, 'Groups 1')
-        const group = activeSplitGroup(store!)
-        const groupHash = `#/group/${group.id}`
-        assert.equal(window.location.hash, groupHash)
-        await act(async () => window.history.back())
-        await waitForCondition(() => store?.getPrimaryTarget().kind === 'overview')
-        await act(async () => window.history.forward())
-        await waitForCondition(() => store?.getPrimaryTarget().kind === 'group')
-        assert.equal(window.location.hash, groupHash)
-
-        await act(async () => {
-          window.history.pushState(null, '', '#/group/missing')
-          window.dispatchEvent(new PopStateEvent('popstate'))
-        })
-        assert.equal(window.location.hash, groupHash)
-        assert.ok(store!.getNotices().some((notice) => notice.body === 'missing'))
-      })
-    })
-  })
-
-  it('reports unavailable group hashes at boot and corrects an external history entry', () => {
-    const store = groupStore('#/group/missing')
-    assert.notEqual(store.getPrimaryTarget().kind, 'group')
-    assert.equal(store.pendingHistoryMode, 'replace')
-    assert.ok(store.getNotices().some(({ level, body }) => level === 'warning' && body === 'missing'))
-    const before = store.getLocationState()
-    store.navActions.applyExternalLocation(parseLocationHash('#/group/deleted'))
-    assert.deepEqual(store.getLocationState(), before)
-    assert.equal(store.pendingHistoryMode, 'replace')
-    assert.ok(store.getNotices().some(({ level, body }) => level === 'warning' && body === 'deleted'))
   })
 })
 

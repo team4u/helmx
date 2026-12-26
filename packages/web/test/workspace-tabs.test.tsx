@@ -48,7 +48,6 @@ import {
   type WorkspaceTabsCatalog,
   type WorkspaceTabsControllerState,
 } from '../src/shell/workspace-tabs-model.js'
-import { bindPaneShortcutScope } from '../src/lib/pane-shortcuts.js'
 import { useGlobalShortcuts } from '../src/lib/use-global-shortcuts.js'
 import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
@@ -352,7 +351,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog, { mode: 'preview' })
 
     assert.deepEqual(serializeWorkspaceSceneSnapshot({ workspaceTabs: state, tabRightMemory: new Map() }, 'local'), {
-      version: 1,
+      version: 2,
       activeKey: 'screen:builtin:notes/library',
       tabs: [
         { key: 'c/1', label: 'Topic 1', targetToken: 'c/1' },
@@ -370,10 +369,10 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.deepEqual(reloaded.strip.tabs.map((t) => [t.key, t.label, t.preview]), [['c/1', 'Topic 1', false], ['screen:builtin:notes/library', 'Notes Library', false]])
     assert.deepEqual(resolveWorkspaceTabTarget(reloaded, 'screen:builtin:notes/library'), notes({ note: 'a.md' }))
 
-    for (const bad of [null, { version: 2, tabs: [] }, ['c/1']]) assert.equal(parseWorkspaceSceneSnapshot(bad), undefined)
+    for (const bad of [null, { version: 99, tabs: [] }, ['c/1']]) assert.equal(parseWorkspaceSceneSnapshot(bad), undefined)
     assert.deepEqual(
       parseWorkspaceSceneSnapshot({
-        version: 1,
+        version: 2,
         tabs: [
           { key: 'c/0', label: 'Zero', targetToken: 'c/0' },
           { key: '__proto__', label: 'Proto', targetToken: '__proto__' },
@@ -782,56 +781,6 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
-  test('Mod+Shift+O on a tiled workbench uses its bound conversation and opens a primary tab', async () => {
-    const store = topicStore()
-    store.actions.createSplitGroup([workbench, convT(2)])
-    const group = Object.values(store.getState().splitGroups)[0]!
-    const release = bindPaneShortcutScope(store, { ...group.panes[0]!, close: () => {} })
-    try {
-      await withMountedRoot(<Shortcuts store={store} />, () => {
-        assert.equal(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented, true)
-        assert.deepEqual(store.getPrimaryTarget(), alphaTopic)
-        assert.equal(store.getRightOpen(), false)
-      })
-    } finally { release() }
-  })
-
-  test('sidebar topic label and click follow the focused member of a tiled group', async () => {
-    const store = topicStore()
-    store.actions.createSplitGroup([convT(2), workbench])
-    const group = Object.values(store.getState().splitGroups)[0]!
-    await withStoreRoot(store, <Sidebar />, async ({ host }) => {
-      const underAlpha = () => host.querySelector('[aria-label="Start a new topic under Alpha"]')
-      assert.ok(!underAlpha())
-      await actDo(() => store.actions.updateSplitGroup({ ...group, focusedId: group.panes[1]!.id }))
-      assert.ok(underAlpha())
-      await actClick(underAlpha())
-      assert.deepEqual(store.getPrimaryTarget(), alphaTopic)
-    })
-  })
-
-  test('late directory resolution cannot navigate after focus moves within the same group', async () => {
-    const store = topicStore()
-    const load = deferred()
-    stubStoreActions(store, { ensurePluginDoc: () => load.promise })
-    store.actions.createSplitGroup([convT(1), workbench])
-    const group = Object.values(store.getState().splitGroups)[0]!
-    const primary = store.getPrimaryTarget()
-    const bind = (index: number) => bindPaneShortcutScope(store, { ...group.panes[index]!, close: () => {} })
-    const release = bind(0)
-    store.updateLive(s => ({ ...s, pluginDocs: {} }))
-    const late = startNewTopic(store)
-    release()
-    store.actions.updateSplitGroup({ ...group, focusedId: group.panes[1]!.id })
-    const releaseNext = bind(1)
-    try {
-      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': topicDirectory } }))
-      load.resolve()
-      await late
-      assert.deepEqual(store.getPrimaryTarget(), primary)
-    } finally { releaseNext() }
-  })
-
   test('a visible narrow split owns new topic navigation even when the deep link left focus on primary', async () => {
     cleanups.push(mockMatchMedia(false).restore)
     const store = makeTestStore({ primaryTarget: convT(2), rightTarget: convT(1), focusedPanel: 'primary', profiles: topicProfiles, conversations: topicConversations })
@@ -1173,10 +1122,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual([guardCalls, guardStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]), guardStore.getWorkspaceTabs().recentlyClosed.map((x) => x.key)], [3, [['agent:assistant', true]], ['c/1', 'c/3', 'c/2']])
   })
 
-  test.each(['close', 'move', 'swap', 'edit', 'edit while saving', 'replace guard', 'change primary'] as const)(
+  test.each(['close', 'edit', 'edit while saving', 'replace guard'] as const)(
     'a pending %s confirmation only authorizes its original editor and placement', async operation => {
       const store = chatStore([1, 2, 3])
-      const { openTarget, openRightConversation, closeWorkspaceTab, moveWorkspaceTabToRightStage, swapPrimaryAndRightTarget } = store.actions
+      const { openTarget, openRightConversation, closeWorkspaceTab } = store.actions
       openTarget(convT(2))
       openRightConversation(3)
       const approval = deferred<boolean>()
@@ -1184,19 +1133,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       if (operation === 'edit while saving') store.setWorkspaceTabDynamicMeta(key, { dirty: true })
       let calls = 0
       store.registerWorkspaceTabCloseGuard(key, () => { calls++; return approval.promise })
-      const request = operation === 'move' ? () => moveWorkspaceTabToRightStage(key)
-        : operation === 'swap' || operation === 'change primary' ? () => swapPrimaryAndRightTarget()
-        : () => closeWorkspaceTab(key)
-      request()
-      request()
+      closeWorkspaceTab(key)
+      closeWorkspaceTab(key)
       assert.equal(calls, 1)
-      if (operation === 'swap') {
-        store.actions.closeRightTab('c:3', { force: true })
-        openRightConversation(3)
-      } else if (operation === 'change primary') {
-        store.actions.setRightLocked(true)
-        openTarget(convT(1))
-      } else if (operation === 'edit') store.setWorkspaceTabDynamicMeta(key, { dirty: true })
+      if (operation === 'edit') store.setWorkspaceTabDynamicMeta(key, { dirty: true })
       else if (operation === 'edit while saving') {
         store.navActions.editorChanged('primary', key)
         store.setWorkspaceTabDynamicMeta(key, { dirty: false })
@@ -1828,7 +1768,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const storeA = bootCold('#/views/ext:term/workspace?sp.id=dead-active', 'boot-1', undefined, () => {
       const uiState = new UiStateStore({ autoBindUnload: false })
       uiState.set(WORKSPACE_SCENE_ADDRESS, {
-        version: 1, activeKey: termK('dead-active'),
+        version: 2, activeKey: termK('dead-active'),
         tabs: [
           { key: 'c/1', label: 'Main Chat', targetToken: 'c/1' },
           { key: termK('dead-bg'), label: 'Old BG', targetToken: 'views/ext:term/workspace?sp.id=dead-bg' },

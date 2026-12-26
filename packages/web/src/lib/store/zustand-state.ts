@@ -37,9 +37,8 @@ import {
   rightStageFrameAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
-import type { WorkspaceGroups, FloatingPage } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
-import { matchesUiScope, conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
+import { matchesUiScope, conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type {
   AuthSlice,
@@ -95,11 +94,7 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
-  floatingPages: readonly FloatingPage[]
-  splitGroups: WorkspaceGroups
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
-  visiblePaneConversationIds: readonly number[]
-  readingPaneTarget: ResolvedTarget | null
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly RightStageScreenFrame[]
   conversationArtifacts: Record<number, PublicArtifactMetadata[]>
@@ -128,8 +123,8 @@ export const emptyCatalog = (): CatalogSlice => ({
 })
 
 // Boot and incremental navigation resolve the same active frame and panel constraints.
-function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | 'workbenchOpen'>, prev?: NavSlice): NavSlice {
-  const stage = input.primaryTarget.kind === 'group' ? EMPTY_RIGHT_STAGE : input.rightStage
+function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | 'workbenchOpen' | 'rightLocked'>, prev?: NavSlice): NavSlice {
+  const { rightStage: stage } = input
   const rightStage = prev && isSameRightStageState(prev.rightStage, stage) ? prev.rightStage : stage
   const hasTabs = rightStage.tabs.length > 0
   const rightOpen = hasTabs && !input.rightCollapsed
@@ -142,7 +137,7 @@ function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | '
     ...input, rightStage, rightOpen, rightMaximized,
     rightTarget: prev && isSameResolvedTarget(prev.rightTarget, target) ? prev.rightTarget : target,
     rightCollapsed: hasTabs && input.rightCollapsed,
-    rightLocked: hasTabs && input.rightLocked,
+    rightLocked: input.rightLockKey !== null,
     focusedPanel: !rightOpen ? 'primary' : rightMaximized ? 'split' : input.focusedPanel,
     workbenchOpen, workbenchTab,
     workbenchParams: workbenchOpen && input.workbenchParams?.tab === workbenchTab ? input.workbenchParams : null,
@@ -168,9 +163,8 @@ export function createHelmxZustandStore(options: {
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
-  readonly initialRightLocked?: boolean
+  readonly initialRightLockKey?: string | null
   readonly initialUiPreferences?: UiPreferences
-  readonly initialSplitGroups?: WorkspaceGroups
 }) {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
@@ -183,7 +177,7 @@ export function createHelmxZustandStore(options: {
     restoredRightStage: options.restoredRightStage === true,
     rightCollapsed: options.initialRightCollapsed === true,
     rightMaximized: options.initialRightMaximized === true,
-    rightLocked: options.initialRightLocked === true,
+    rightLockKey: options.initialRightLockKey ?? null,
     focusedPanel: 'primary',
     sidebarCollapsed: getStoredSidebarCollapsed(),
     focusMode: false,
@@ -213,11 +207,7 @@ export function createHelmxZustandStore(options: {
     live,
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
-    floatingPages: [],
-    splitGroups: options.initialSplitGroups ?? {},
     rightTabMeta: new Map(),
-    visiblePaneConversationIds: [],
-    readingPaneTarget: null,
     rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
     rememberedRightDrafts: [],
     conversationArtifacts: {},

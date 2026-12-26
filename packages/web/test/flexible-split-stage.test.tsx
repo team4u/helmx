@@ -76,7 +76,7 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
   assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
   const snapshot = loadWorkspaceScene(uiState)!
-  assert.ok(snapshot?.lockedRight !== undefined)
+  assert.ok(snapshot?.rightLockKey === 'c/1')
   const boot = resolveBootSceneFromUrl(parseLocationHash('#/c/2?right=views%2Fbuiltin%3Aterminal%2Fworkspace'), snapshot, { inlineDesktop: true })
   assert.ok(boot.rightLocked && boot.rightStage.tabs.length === 1)
   const home = resolveHomeFrom(snapshot, store)
@@ -126,22 +126,6 @@ test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-b
     assert.equal(settingsMenus.length, 5)
     await openMenuAndClick(settingsMenus[1], '在右侧打开')
     assert.deepEqual(store.getRightTarget(), { kind: 'models' })
-  })
-})
-
-test('Shift-clicking a quick entry adds a screen to the active group', async () => {
-  const store = makeStore({ locale: 'en' })
-  store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }])
-  const primary = store.getPrimaryTarget()
-  assert.ok(primary.kind === 'group')
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
-    const terminal = container.querySelector<HTMLButtonElement>('.activity-rail-quick .rail-quick-btn[aria-label="Terminals"]')!
-    await actClick(terminal, { shiftKey: true })
-    assert.deepEqual(store.getPrimaryTarget(), primary)
-    assert.deepEqual(store.getState().splitGroups[primary.groupId]?.panes.map((pane) => pane.target), [
-      { kind: 'conversation', conversationId: 1 }, TERMINAL_TARGET,
-    ])
-    assert.equal(store.getRightOpen(), false)
   })
 })
 

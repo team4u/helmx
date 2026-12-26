@@ -95,7 +95,7 @@ import {
 } from './types.js'
 import { isBriefNotice, isTransientNotice, shouldReplaceNotice } from './toast-notice-model.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
-import { hydrateSplitGroupsFromScene, loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
+import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
 
 export type {
   AuthSlice, CatalogSlice, ConversationBackgroundSlice, HelmxStoreActions, HelmxZustandState, HelmxZustandStore,
@@ -174,8 +174,7 @@ export class HelmxExternalStore {
       needsHomeLanding: this.bootNeedsHomeLanding,
       restoredRightStage: restored || bootScene?.tabs.some(tab => tab.key === bootKey),
       initialUiPreferences,
-      initialSplitGroups: hydrateSplitGroupsFromScene(bootScene),
-      ...(bootResolution ? { initialRightStage: bootResolution.rightStage, initialRightCollapsed: bootResolution.rightCollapsed, initialRightMaximized: bootResolution.rightMaximized, initialRightLocked: bootResolution.rightLocked } : {}),
+      ...(bootResolution ? { initialRightStage: bootResolution.rightStage, initialRightCollapsed: bootResolution.rightCollapsed, initialRightMaximized: bootResolution.rightMaximized, initialRightLockKey: bootResolution.rightLockKey } : {}),
     })
     this.lastSyncedLocation = this.zustand.getState().locationState
     this.requests.onDetailLoadCleared = (id) => { if (!this.disposed) this.updateLive((s) => clearPendingEntries(s, id)) }
@@ -357,7 +356,7 @@ export class HelmxExternalStore {
     const next: HelmxStoreValue = {
       ...live, ...catalog, ...s.auth, ...s.prefs, ...s.nav, ...this.actions,
       groupedUi: s.groupedUi, conversationArtifacts: s.conversationArtifacts, loadErrors: s.loadErrors,
-      workspaceTabs: s.workspaceTabs, splitGroups: s.splitGroups, notices: s.notices,
+      workspaceTabs: s.workspaceTabs, notices: s.notices,
     }
     this.snapshots.set(s, next)
     return next
@@ -624,7 +623,7 @@ export class HelmxExternalStore {
       this.patchAuth({ authenticated: false, sseConnected: false, ssePhase: 'disconnected', sseReconnectAttempt: 0, connectionError: null })
       this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })
       this.patchNav({
-        activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false,
+        activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLockKey: null,
         focusedPanel: 'primary', focusMode: false, focusModeSnapshot: null, primaryTarget: { kind: 'profiles' },
         workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null, requestedAsk: undefined,
       })

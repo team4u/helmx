@@ -69,8 +69,6 @@ import {
   screenItems,
   screenItemId,
 } from './screen-status-model.js'
-import { isValidSplitGroupId } from '../lib/target-path-model.js'
-import type { WorkspaceGroups } from '../lib/split-group-model.js'
 
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
 export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
@@ -90,7 +88,6 @@ export interface ConversationActivityBaseline {
 }
 
 export interface WorkspaceTabsCatalog {
-  splitGroups?: WorkspaceGroups
   conversations: ReadonlyArray<ConversationSummary>
   conversationsLoaded: boolean
   background?: ConversationBackgroundIndex
@@ -131,7 +128,6 @@ export interface ClosedWorkspaceTabEntry {
 
 export interface WorkspaceTabReplacement {
   /** An editor in a pane may have no tab in targetByKey. */
-  readonly paneTarget?: Extract<ResolvedTarget, { kind: 'screen' }>
   readonly fromKey: string
   readonly toKey: string
   readonly seq: number
@@ -324,7 +320,6 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
     case 'agent': return `agent:${agentSlot(target)}`
     case 'assistant': return 'assistant'
     case 'overview': return 'overview'
-    case 'group': return `group:${target.groupId}`
     case 'screen': {
       const base = screenBaseKey(target.pluginId, target.screenId)
       const query = screenDocumentQuery(target, findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs)
@@ -340,10 +335,6 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
   if (isPrototypeParamKey(key)) return null
   if (key === 'assistant') return { kind: 'assistant' }
   if (key === 'overview') return { kind: 'overview' }
-  if (key.startsWith('group:')) {
-    const groupId = key.slice(6)
-    return isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
-  }
   if (key.startsWith('c/')) {
     const id = parsePositiveConversationId(key.slice(2))
     return id !== null ? { kind: 'conversation', conversationId: id } : null
@@ -534,13 +525,6 @@ export function buildWorkspaceTabItem(
     const label = group ? `${group.label} · ${topic}` : topic
     return { key, label, icon: 'plus', title: label }
   }
-  if (key.startsWith('group:')) {
-    const group = catalog.splitGroups?.[key.slice(6)]
-    const label = group?.title || persistedLabel || key
-    const count = group?.panes.length
-    const subtitle = count === undefined ? undefined : resolveLocalizedText({ en: `${count} ${count === 1 ? 'member' : 'members'}`, 'zh-CN': `${count} 个成员` }, catalog.locale)
-    return { key, label, icon: 'folder', title: label, ...(subtitle ? { subtitle } : {}) }
-  }
   if (key === 'assistant') {
     const label = catalog.t('shell.assistant.title')
     return { key, label, icon: 'orbit', title: label }
@@ -623,7 +607,6 @@ const isConversationPruned = (id: number, catalog: WorkspaceTabsCatalog): boolea
   catalog.conversationsLoaded && !conversationIndex(catalog.conversations).has(id)
 
 export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatalog): boolean {
-  if (key.startsWith('group:')) return !Object.hasOwn(catalog.splitGroups ?? {}, key.slice(6))
   if (key.startsWith('c/')) {
     const id = parsePositiveConversationId(key.slice(2))
     return id === null || isConversationPruned(id, catalog)
@@ -722,12 +705,7 @@ function pruneClosedTabEntries(
   const next: ClosedWorkspaceTabEntry[] = []
   for (const e of entries) {
     if (openKeys?.has(e.key) || isWorkspaceTabKeyPruned(e.key, catalog) || isWorkspaceTabKeySoftPruned(e.key, catalog, softPrune, { isClosedEntry: true })) continue
-    if (e.target.kind === 'group') {
-      const title = catalog.splitGroups?.[e.target.groupId]?.title
-      next.push(title && title !== e.label ? { ...e, label: title } : e)
-    } else {
-      next.push(pruneClosedEntryRight(e, shouldPruneFrame))
-    }
+    next.push(pruneClosedEntryRight(e, shouldPruneFrame))
   }
   return next
 }
@@ -811,7 +789,7 @@ function settleTabs(
     const refresh = change.edited === undefined || editing
     const item = refresh ? buildWorkspaceTabItem(key, catalog, key === activeKey, labels[key], dynamic, activeKey) : tab
     const dirty = editing || (refresh && key.startsWith('screen:')) ? dynamic?.dirty === true || undefined : tab.dirty
-    const subtitle = refresh && !editing && key.startsWith('group:') ? item.subtitle : tab.subtitle
+    const subtitle = tab.subtitle
     if (fixed || dirty) preview = false
     if (!preview) suppressed.delete(key)
     if (tab.fixed === fixed && tab.preview === preview && tab.dirty === dirty && tab.subtitle === subtitle &&
@@ -915,7 +893,7 @@ export function syncWorkspacePrimaryTarget(
   const dirtyStandby = target.kind === 'agent' && options?.dirtyStandbyTabKeys?.has(key)
   const autoPin = target.kind === 'conversation' && !state.suppressedAutoPinKeys.includes(key) &&
     shouldAutoPinConversation(conversationIndex(catalog.conversations).get(target.conversationId), state.conversationBaselines[target.conversationId])
-  const mode = target.kind === 'group' || dirtyStandby || autoPin ? 'pinned' : options?.mode ??
+  const mode = dirtyStandby || autoPin ? 'pinned' : options?.mode ??
     (isAutoReplaceableNavTarget(target, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems, catalog.sidebarViews) ? 'preview' : 'pinned')
   const { strip } = state
   const existing = strip.tabs.some((tab) => tab.key === key)
@@ -1062,8 +1040,8 @@ export function seedSinglePreviewWorkspaceTab(
   options?: { fixed?: boolean; recentlyClosed?: ReadonlyArray<ClosedWorkspaceTabEntry>; dynamicMetaByKey?: TabMetadata },
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
-  const isFixed = target.kind !== 'group' && (key.startsWith('agent:') || options?.fixed === true)
-  const item: TabStripItem = { ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key)), preview: !isFixed && target.kind !== 'group', fixed: isFixed }
+  const isFixed = key.startsWith('agent:') || options?.fixed === true
+  const item: TabStripItem = { ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key)), preview: !isFixed, fixed: isFixed }
   const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
   if (target.kind === 'conversation') {
     const conv = conversationIndex(catalog.conversations).get(target.conversationId)
@@ -1137,9 +1115,6 @@ export function resolveWorkspaceTabGroup(
   key: string,
   catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
 ): WorkspaceTabGroupDescriptor {
-  if (key.startsWith('group:')) {
-    return { id: 'split-groups', label: resolveLocalizedText({ en: 'Tab groups', 'zh-CN': '标签组' }, catalog.locale), icon: 'folder' }
-  }
   if (key.startsWith('c/') || key.startsWith('agent:')) {
     return { id: 'conversations', label: catalog.t('shell.tabs.groupConversations'), icon: 'message-square' }
   }

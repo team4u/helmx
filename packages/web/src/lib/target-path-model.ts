@@ -12,8 +12,6 @@ export const parsePositiveInt = (raw: string): number | null => {
 }
 
 const singleDecoded = (raw: string): string | null => (!raw || raw.includes('/') ? null : decodeSegment(raw))
-export const isValidSplitGroupId = (id: string): boolean =>
-  id !== '' && id.trim() === id && !isPrototypeParamKey(id) && !/[\u0000-\u001f\u007f/]/.test(id)
 const SETTINGS_CENTERS = new Set(['profiles', 'models', 'skills', 'nodes', 'plugins'])
 
 export type AgentTarget = Extract<ResolvedTarget, { kind: 'agent' }>
@@ -56,10 +54,6 @@ export function parseAgentSlot(raw: string): AgentTarget | null {
 }
 
 export function parseTargetValue(raw: string): ResolvedTarget | null {
-  if (raw.startsWith('group/')) {
-    const groupId = singleDecoded(raw.slice(6))
-    return groupId && isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
-  }
   if (raw === 'assistant') return { kind: 'assistant' }
   if (raw === 'overview') return { kind: 'overview' }
   if (raw.startsWith('c/')) { const id = parsePositiveInt(raw.slice(2)); return id !== null ? { kind: 'conversation', conversationId: id } : null }
@@ -119,7 +113,6 @@ export function formatTargetValue(target: ResolvedTarget): string {
     case 'agent': return `a/${agentSlot(target)}`
     case 'assistant': return 'assistant'
     case 'overview': return 'overview'
-    case 'group': return `group/${encodeSegment(target.groupId)}`
     case 'screen': return `views/${encodeSegment(target.pluginId)}/${encodeSegment(target.screenId)}`
     case 'plugins':
       if (target.tab === 'core' || target.coreOwner) {

@@ -66,7 +66,7 @@ export function isConversationGroupScreen(target: ResolvedTarget, items: SpaceTa
 }
 
 export const activeBaseSpaceForTarget = (target: ResolvedTarget, quickKeys: ReadonlySet<string>): SidebarSpace | null =>
-  target.kind === 'group' || isQuickEntryScreenTarget(target, quickKeys) ? null : spaceForTarget(target)
+  isQuickEntryScreenTarget(target, quickKeys) ? null : spaceForTarget(target)
 
 export function matchesScreenEntryTarget(current: ResolvedTarget | null, entryTarget: ResolvedTarget): boolean {
   if (!current || current.kind !== 'screen' || entryTarget.kind !== 'screen') return false

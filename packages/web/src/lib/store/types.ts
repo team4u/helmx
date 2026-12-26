@@ -41,12 +41,13 @@ export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice, Pick<Hel
 > {
   /** A restored layout owns the right stage even when the URL omits right=. */
   restoredRightStage: boolean
+  rightLockKey: string | null
   focusModeSnapshot: FocusModeLayoutSnapshot | null
   requestedAsk?: { conversationId: number; id: string }
 }
 
 /** These fields are projections of the active right frame in resolveNavigation. */
-export type NavigationChange = Partial<Omit<NavSlice, 'rightTarget' | 'rightOpen' | 'workbenchOpen'>>
+export type NavigationChange = Partial<Omit<NavSlice, 'rightTarget' | 'rightOpen' | 'workbenchOpen' | 'rightLocked'>>
 
 export interface ConversationBackgroundSlice {
   badgeDocs: ReadonlyArray<BackgroundBadgeDocRef>

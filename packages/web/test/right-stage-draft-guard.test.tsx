@@ -190,6 +190,24 @@ describe('right-stage-draft-guard', () => {
     assert.ok(S().rightOpen && input === draftInput('a.md') && input.value === 'local only')
   })
 
+  test('unlock restores the current tab’s editor and leaves the locked workspace with its source', async () => {
+    await mountDrafts('a.md')
+    await doAndSettle(() => S().openTarget('conversation:11'))
+    await openDoc('b.md')
+    const editor = draftInput('b.md')
+    await actType(editor, 'local only')
+    await doAndSettle(() => S().activateWorkspaceTab('c/1'))
+    await doAndSettle(() => S().setRightLocked(true))
+    await doAndSettle(() => S().activateWorkspaceTab('c/11'))
+    assert.equal(visibleDocPath(), 'a.md')
+    await doAndSettle(() => S().setRightLocked(false))
+    assert.equal(visibleDocPath(), 'b.md')
+    assert.ok(editor === draftInput('b.md') && editor.value === 'local only')
+    assert.deepEqual(control.guards, [])
+    await doAndSettle(() => S().activateWorkspaceTab('c/1'))
+    assert.equal(visibleDocPath(), 'a.md')
+  })
+
   test.each(['same-key reopen', 'continued typing'])('a late guard cannot discard the new draft after %s', async change => {
     const path = 'delayed.md'
     await mountDrafts(path)
