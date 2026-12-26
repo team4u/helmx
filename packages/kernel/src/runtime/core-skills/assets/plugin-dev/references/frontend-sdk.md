@@ -63,20 +63,23 @@ Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit opti
 
 - `timelineRenderer`, `markdownCodeBlock`, `toolView` and `composerCompleter` use highest priority first (default 0, ties in registration order). `settingsPanel` uses `order`. Unclaimed Markdown `languages` render as code.
 - **ToolViewProps** supplies bounded `presentationMeta` when present. Use `ToolCallDetails` or plain `result` on errors. Never parse result text as JSON. Match `run_action` and MCP via local `actionId`. Arguments are `input` or wrapped `input.input`. Read siblings via `useTimelineToolCalls(toolName)`.
-- **`toolView.placement`** defaults to `'process'`. Client rows stay visible. Use `foldable: true` for log steps. For dispatch tools provide a localized `title` and `detailClient` without a row client. Set `showModel: true` to display `model` and `effort` from `presentationMeta` on the row. Without a recorded model, the row shows the requested pair from input. The tool result settles the call. Show background progress in the composer dock. Set `hideFromPreview: true` on foldable updates already shown in the dock. They remain in the expanded log. Failures are eligible for preview. Use `timelineRenderer` for queued messages and reports.
-- Successful `'answer'` cards interleave with prose in generation order. `'after-answer'` actions follow all content. Both require `client`, `replaceRow: true` and no folding. Pending and failed calls stay in the log.
-- Keep inline headers. Replacement rows use `<TimelineRow detail={props.detail}>` for host navigation and raw diagnostics. `detailClient` receives `ToolDetailProps`. Call `onClose()` before navigation. Use `ToolDetailSection`, `ToolDetailText` and `MarkdownView`.
+- `toolView.placement` defaults to `'step'` in the execution log and live preview. Use `'log'` for updates already shown in the composer dock. Failures still appear in previews. Use `'record'` to keep a row visible. Dispatch settles when the tool returns. Use `timelineRenderer` for queued messages and reports.
+- Successful `'answer'` cards interleave with prose in generation order. `'after-answer'` actions follow the answer. Both require `client` and automatically replace the row. Omit `replaceRow`. Pending and failed calls stay in the process.
+- Other placements can add a `client` below the standard row or set `replaceRow: true` with a `client` to replace it. Forward `props.detail` for host navigation and raw diagnostics. `detailClient` receives `ToolDetailProps`. Call `onClose()` before navigation.
 
 ```ts
 ctx.ui.toolView({
-  id: 'steps-tool-row', toolNames: ['update_steps'], foldable: true,
-  title: { en: 'Update steps', 'zh-CN': '更新步骤' },
-  hideFromPreview: true, summaryField: 'summary',
-  detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
+  id: 'job', toolNames: ['dispatch_job'], actionId: 'dispatch',
+  title: { en: 'Dispatch', 'zh-CN': '派工' },
+  line: [
+    { source: 'meta', summary: 'task', model: 'resolvedModel', thinkingLevel: 'effort' },
+    { source: 'input', summary: 'label', model: 'model', thinkingLevel: 'effort' },
+  ],
+  detailClient: { module: 'index.tsx', export: 'JobDetail' },
 })
 ```
 
-`summaryField` names a public `LocalizedText` in `presentationMeta`. Keep it short. Use `decisionField` for a short verdict replacing the title. Keep user text in the separate summary. A successful call with that field stays visible once, outside the process.
+`line` maps public top-level fields from `presentationMeta` (`meta`) or tool arguments (`input`). Use 1 to 8 sources in priority order. The host picks the first valid summary, model and outcome independently. A model always takes its thinking level from the same source. Keep `summary` short and safe for cross-conversation previews. Use `LocalizedText` or a positive integer ID. On a `step`, map `outcome` from `meta` to a short localized verdict. A successful call with a verdict replaces the title and stays visible once outside the process.
 
 Use `TimelineDetailRow` for independent reports. Put the task name on the line, with model and elapsed time when known. Keep results, copy and jumps in the detail reader. The host handles paging and focus.
 

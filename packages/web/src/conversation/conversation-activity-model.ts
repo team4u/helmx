@@ -1,4 +1,4 @@
-import { MODEL_THINKING_LEVELS, type ConversationLive } from '@helmx/protocol/browser'
+import type { ConversationLive } from '@helmx/protocol/browser'
 import { isStringRecord, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
@@ -37,48 +37,35 @@ export function activityExcerpt(text: string | undefined): string {
 }
 
 export function isCommand(tool: ToolTrace): tool is ToolTrace & { input: { command: string } } {
-  return isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
+  return tool.toolName === 'bash' && isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
 }
 
-function filePath(tool: ToolTrace) {
+export type ToolLineMode = 'full' | 'preview' | 'compact'
+
+/** Native tools have fixed public arguments. Plugin fields are selected only by their tool view. */
+export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'): string {
   const input = isStringRecord(tool.input) ? tool.input : undefined
-  return input?.path ?? input?.file_path ?? tool.presentationMeta?.path
-}
-
-function toolArguments(tool: ToolTrace) {
-  const input = isStringRecord(tool.input) ? tool.input : undefined
-  return tool.toolView?.spec.actionId && isStringRecord(input?.input) ? input.input : input
-}
-
-export function activityModel(tool: ToolTrace) {
-  if (!tool.toolView?.spec.showModel) return undefined
-  // A resolved model without an effort must not inherit the requested tier's effort.
-  const source = tool.presentationMeta?.model !== undefined ? tool.presentationMeta : toolArguments(tool)
-  if (typeof source?.model !== 'string') return undefined
-  const { text, status } = redactDisplayText(source.model)
-  const model = clipLine(text.trim().split(/[\r\n]/, 1)[0]!)
-  if (!model || status !== 'clean') return undefined
-  return { model, thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === source?.effort) }
-}
-
-export function activityTarget(tool: ToolTrace, compact: boolean): string {
-  const input = isStringRecord(tool.input) ? tool.input : undefined
-  const command = publicLine(input?.command)
-  if (command) {
+  if (isCommand(tool)) {
+    const command = publicLine(tool.input.command)
+    if (mode === 'full') return command
     // Repository commands commonly start with the same long working directory.
     return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
       .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=))(?![\w./-]+\.[\w-]+$).*$/, '$1…')
   }
-  const path = publicLine(filePath(tool))
-  if (path) return compact ? formatCompactFilePath(path) : path
-  if (tool.toolView?.spec.title) {
-    const args = toolArguments(tool)
-    const target = publicLine(args?.label ?? args?.name ?? args?.title ?? tool.presentationMeta?.label ?? args?.agentType)
-    const id = args?.targetConversationId ?? tool.presentationMeta?.targetConversationId
-    if (target) return target
-    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return `#${id}`
+  switch (tool.toolName) {
+    case 'read': case 'write': case 'edit': case 'register_artifact': {
+      const path = publicLine(input?.path ?? input?.file_path ?? tool.presentationMeta?.path)
+      return mode === 'compact' ? formatCompactFilePath(path) : path
+    }
+    case 'read_artifact': return publicLine(tool.presentationMeta?.name ?? input?.id)
+    case 'load_skill': return publicLine(input?.skillId)
+    case 'run_action': return publicLine(input?.actionId ?? input?.query)
+    case 'ask_user': {
+      const first = Array.isArray(input?.questions) && input.questions[0]
+      return publicLine(isStringRecord(first) ? first.question : input?.title)
+    }
+    default: return ''
   }
-  return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name ?? input?.endpoint)
 }
 
 // A command may also print a file, a diff or an environment dump. Only preview short progress lines.
@@ -131,7 +118,7 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
     } else if (block.kind === 'tool') {
       count++
       const { tool } = block
-      if (!tool.toolView?.spec.hideFromPreview || tool.isError || tool.status === 'error') add(stepActivity(block))
+      if (tool.toolView?.spec.placement !== 'log' || tool.isError || tool.status === 'error') add(stepActivity(block))
     } else if (block.kind === 'thinking') {
       lastThought = stepActivity(block)
       if (block.thinking.active) thinking = { kind: 'thinking', key: block.key, text: block.thinking.text, active: true }

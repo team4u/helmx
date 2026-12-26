@@ -109,17 +109,14 @@ export interface MarkdownCodeBlockProps {
   interrupted?: boolean
 }
 
-export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as const
+export const TOOL_VIEW_PLACEMENTS = ['step', 'log', 'record', 'answer', 'after-answer'] as const
 
 /**
+ * A step participates in the live preview by default. Log entries stay in the expanded
+ * process unless they fail. Records and successful answer cards remain visible.
+ * Each line source names public top-level fields. The first value of each kind wins.
+ * A model and its thinking level are read together. An outcome promotes a completed step.
  * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
- * hideFromPreview keeps a foldable step in the expanded log. Failures always stay eligible for preview.
- * summaryField names a public LocalizedText line in presentationMeta. decisionField names
- * a short verdict replacing the tool title. Its row stays outside collapsed steps.
- * showModel displays the model and effort pair from presentationMeta or the requested pair from input.
- * The host uses title for regular rows. Placement defaults to
- * process. Successful answer and after-answer rows need a client, replaceRow and no folding.
- * Pending and failed calls stay in the process. detailClient renders in the host dialog.
  */
 export interface ToolViewSpec extends UiSpecBase, SurfaceFields<'tool.view'> {
   priority?: number

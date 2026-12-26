@@ -224,11 +224,11 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   const detailClient = { module: 'index.tsx', export: 'PlanToolDetail' }
   assert.deepEqual(findUi('tool.view', 'plan-save'), {
     id: 'plan-save', toolNames: [PLAN_TOOL_SAVE], title: { en: 'Save plan', 'zh-CN': '保存计划' },
-    foldable: true, summaryField: 'summary', detailClient,
+    line: [{ source: 'meta', summary: 'summary' }], detailClient,
   })
   assert.deepEqual(findUi('tool.view', 'plan-propose'), {
     id: 'plan-propose', toolNames: [PLAN_TOOL_PROPOSE], title: { en: 'Propose plan', 'zh-CN': '提交计划' },
-    foldable: true, summaryField: 'summary', decisionField: 'decision', detailClient,
+    line: [{ source: 'meta', summary: 'summary', outcome: 'decision' }], detailClient,
   })
 
   const compiled = await h.host.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')

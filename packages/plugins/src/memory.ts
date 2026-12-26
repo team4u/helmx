@@ -564,7 +564,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.ui.toolView({
         id: 'memory-update', toolNames: ['update_memory'], title: { en: 'Update memory', 'zh-CN': '更新记忆' },
-        foldable: true, summaryField: 'summary',
+        line: [{ source: 'meta', summary: 'summary' }],
         detailClient: { module: 'MemoryUpdateDetail.tsx', export: 'MemoryUpdateDetail' },
       })
       ctx.ui.slot({ id: 'project-memory-section', target: PROJECT_MEMORY_SLOT, client: { module: 'index.tsx', export: 'ProjectMemorySection' } })

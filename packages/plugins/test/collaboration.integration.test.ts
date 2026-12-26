@@ -155,7 +155,7 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
     assert.ok(view)
     assert.deepEqual(view.toolNames, [`collaboration_${action}`])
     assert.deepEqual(view.title, { en, 'zh-CN': zh })
-    assert.equal(view.foldable, true)
+    assert.ok(Array.isArray(view.line) && view.line.some(row => row.summary === (action === 'dispatch' ? 'targetConversationId' : 'recipientConversationId')))
     assert.equal(view.replaceRow, undefined)
     assert.equal(view.client, undefined)
     assert.deepEqual(view.detailClient, { module: 'timeline.tsx', export: 'CollaborationToolDetail' })

@@ -204,11 +204,11 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         const detailClient = { module: 'index.tsx', export: 'PlanToolDetail' }
         ctx.ui.toolView({
           id: 'plan-save', toolNames: [PLAN_TOOL_SAVE], title: { en: 'Save plan', 'zh-CN': '保存计划' },
-          foldable: true, summaryField: 'summary', detailClient,
+          line: [{ source: 'meta', summary: 'summary' }], detailClient,
         })
         ctx.ui.toolView({
           id: 'plan-propose', toolNames: [PLAN_TOOL_PROPOSE], title: { en: 'Propose plan', 'zh-CN': '提交计划' },
-          foldable: true, summaryField: 'summary', decisionField: 'decision', detailClient,
+          line: [{ source: 'meta', summary: 'summary', outcome: 'decision' }], detailClient,
         })
       }
     },

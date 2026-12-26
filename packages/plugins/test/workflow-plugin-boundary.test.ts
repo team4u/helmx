@@ -228,15 +228,16 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   assert.notEqual(wtActions.get('cleanup_worktree')?.idempotent, true)
   assert.deepEqual(host.listUi().filter((u) => u.pluginId === 'builtin:worktree'), [])
 
+  const badge = { model: 'model', thinkingLevel: 'effort' }
   const workflowUi = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID)
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
   assert.deepEqual(workflowUi.flatMap((entry) => {
     const u = parsePluginUiContribution(entry)
     return u?.surface === 'tool.view' ? [u.spec] : []
   }), [
-    { id: 'subagent-card', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true, showModel: true, detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
-    { id: 'workflow-card', toolNames: ['SubagentWorkflow'], title: { en: 'Workflow', 'zh-CN': '工作流' }, foldable: true, detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' } },
-    { id: 'switch-model-card', toolNames: ['workflow_switch_model'], title: { en: 'Switch model', 'zh-CN': '切换模型' }, foldable: true, showModel: true, summaryField: 'summary', detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' } },
+    { id: 'subagent-card', toolNames: ['subagent'], title: { en: 'Dispatch', 'zh-CN': '派工' }, line: [{ source: 'meta', ...badge }, { source: 'input', summary: 'label', ...badge }, { source: 'input', summary: 'agentType' }], detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' } },
+    { id: 'workflow-card', toolNames: ['SubagentWorkflow'], title: { en: 'Workflow', 'zh-CN': '工作流' }, line: [{ source: 'meta', summary: 'label' }, { source: 'input', summary: 'label' }, { source: 'input', summary: 'name' }], detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' } },
+    { id: 'switch-model-card', toolNames: ['workflow_switch_model'], title: { en: 'Switch model', 'zh-CN': '切换模型' }, actionId: 'switch_model', line: [{ source: 'meta', summary: 'summary', ...badge }, { source: 'input', ...badge }], detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' } },
   ])
 
   const workflowPicker = workflowUi.find((u) => u.surface === 'composer.completer' && (u.spec as { id?: string }).id === 'workflow-picker')

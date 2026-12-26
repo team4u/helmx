@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
-import { activityExcerpt, activityModel, activityTarget, commandProgress, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
+import { activityExcerpt, nativeToolSummary, commandProgress, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
 import { redactDisplayText } from '../src/conversation/credential-patterns.js'
 import { toolPlacement } from '../src/conversation/tool-placement.js'
 import { buildTimelineItems, type AssistantResponse, type AssistantSegment, type AssistantTurn, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
@@ -23,27 +23,51 @@ const validEditMeta = (added: number, removed: number) => ({
   },
 })
 
-test('dispatch rows use localized titles and safe targets, independent of later execution status', () => {
-  const view = { pluginId: 'demo', spec: { id: 'job', toolNames: ['job'], actionId: 'start', title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true } }
-  const tool = trace({ toolName: 'job', toolView: view, input: { label: 'Review', prompt: 'private' }, presentationMeta: { background: true, status: 'running' } })
-  assert.deepEqual(toolLinePresentation(tool, 'zh-CN', activityTarget(tool, true)), {
-    title: '派工', summary: 'Review', icon: 'check', error: false, spinning: false,
-  })
-  const action = { ...tool, toolName: 'run_action', input: { actionId: 'demo.start', input: { title: 'Check', text: 'private' } } }
-  assert.equal(activityTarget(action, false), 'Check')
-  const input = { actionId: 'demo.start', input: { model: 'provider/agent', effort: 'high' } }
-  assert.equal(activityModel({ ...action, input }), undefined)
-  const worker = { ...action, input, toolView: { ...view, spec: { ...view.spec, showModel: true } } }
-  assert.deepEqual(activityModel(worker), { model: 'provider/agent', thinkingLevel: 'high' })
-  assert.deepEqual(activityModel({ ...worker, presentationMeta: { model: 'provider/other' } }), { model: 'provider/other', thinkingLevel: undefined })
-  assert.equal(activityModel({ ...worker, input: { model: 'secret=private-value' } }), undefined)
-  assert.equal(activityTarget({ ...tool, input: { targetConversationId: 7, text: 'private' } }, true), '#7')
-  assert.equal(activityTarget({ ...tool, input: { prompt: 'private', script: 'secret' } }, true), '')
-  assert.equal(toolLinePresentation({ ...tool, isError: true }, 'en').icon, 'x')
+test('插件声明行的来源和优先级，宿主只读取公开字段，模型与强度始终取自同一来源', () => {
+  const view: QualifiedToolView = { pluginId: 'demo', spec: { id: 'job', toolNames: ['job'], actionId: 'start',
+    title: { en: 'Dispatch', 'zh-CN': '派工' }, line: [
+      { source: 'meta', summary: 'result', model: 'engine', thinkingLevel: 'mode' },
+      { source: 'input', summary: 'caption', model: 'requested', thinkingLevel: 'level' },
+      { source: 'input', summary: 'recipient' },
+    ] } }
+  const args = { caption: 'Review', requested: 'provider/agent', level: 'high', input: { caption: 'nested' }, prompt: 'private' }
+  for (const toolName of ['job', 'mcp__helmx__job', 'run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
+    const input = toolName.endsWith('job') ? args : { actionId: 'demo.start', input: args }
+    const tool = trace({ toolName, toolView: view, input })
+    assert.deepEqual(toolLinePresentation(tool, 'zh-CN'), {
+      title: '派工', summary: 'Review', icon: 'check', error: false, spinning: false,
+      badge: { model: 'provider/agent', thinkingLevel: 'high' },
+    })
+    const result = toolLinePresentation({ ...tool, presentationMeta: { engine: 'provider/other', result: { en: 'Complete', 'zh-CN': '完成' } } }, 'en')
+    assert.deepEqual(result.badge, { model: 'provider/other', thinkingLevel: undefined })
+    assert.equal(result.summary, 'Complete')
+  }
+  for (const envelope of [{ actionId: 'other.start' }, { actionId: 'demo.start', discover: true }, { actionId: 'demo.start', describe: true }]) {
+    const call = trace({ toolName: 'run_action', toolView: view, input: { ...envelope, input: args } })
+    const line = toolLinePresentation(call, 'en')
+    assert.equal(line.badge, undefined)
+    assert.notEqual(line.summary, 'Review')
+  }
+  const render = (input: unknown) => toolLinePresentation(trace({ toolName: 'job', toolView: view, input }), 'en')
+  assert.equal(render({ requested: 'secret=private-value' }).badge, undefined)
+  assert.equal(render({ recipient: 7 }).summary, '#7')
+  assert.equal(render({ prompt: 'private', script: 'secret' }).summary, '')
+  assert.equal(render(Object.create(args)).summary, '')
 })
 
-test('foldable summaries prefer a settled choice and never expose input prose or inherited metadata', () => {
-  const spec = { id: 'approval', toolNames: ['approve'], foldable: true, summaryField: 'summary', decisionField: 'choice' }
+test('第三方工具字段与原生调用重名也不能触发命令输出、路径、派工摘要或模型徽标', () => {
+  const input = { command: 'echo test', path: 'private.txt', file_path: 'private', agentType: 'demo', label: 'hidden',
+    title: 'private', targetConversationId: 8, model: 'provider/agent', effort: 'high', query: 'private' }
+  const tool = trace({ toolName: 'arbitrary', input, presentationMeta: input, status: 'running', resultText: 'Tests 42 passed' })
+  for (const toolView of [undefined, { pluginId: 'demo', spec: { id: 'job', title: 'Job', toolNames: ['arbitrary'] } }]) {
+    const call = { ...tool, toolView }
+    const line = toolLinePresentation(call, 'en')
+    assert.deepEqual([line.summary, line.badge, commandProgress(call, 2)], ['', undefined, []])
+  }
+})
+
+test('Step summaries prefer a settled choice and never expose input prose or inherited metadata', () => {
+  const spec = { id: 'approval', toolNames: ['approve'], line: [{ source: 'meta' as const, summary: 'summary', outcome: 'choice' }] }
   const tool = trace({ toolName: 'approve', toolView: { pluginId: 'demo', spec }, input: { prompt: 'private' },
     presentationMeta: { choice: { en: 'Accepted', 'zh-CN': '已批准' }, summary: 'Review' } })
   const fold = (value: ToolTrace) => toolPlacement(value) === 'step'
@@ -108,7 +132,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
 })
 
 const cardView = (name: string, placement: 'answer' | 'after-answer'): QualifiedToolView => ({
-  pluginId: 'demo', spec: { id: name, toolNames: [name], placement, replaceRow: true, client: { module: 'index.tsx', export: 'Card' } },
+  pluginId: 'demo', spec: { id: name, toolNames: [name], placement, client: { module: 'index.tsx', export: 'Card' } },
 })
 const chart = cardView('chart', 'answer')
 const offer = cardView('offer', 'after-answer')
@@ -258,7 +282,7 @@ test('收起时按调用顺序保留在途操作，单独的后台活动仍可�
 })
 
 test('动态窗口按调用键滚动，并发和命令输出不能遮住当前命令', () => {
-  const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, hideFromPreview: true, toolNames: ['sample'] } }
+  const plugin = { pluginId: 'demo', spec: { id: 'phase', placement: 'log' as const, toolNames: ['sample'] } }
   const steps: AssistantSegment[] = [
     { kind: 'thinking', key: 'why', thinking: { key: 'why', text: 'private reasoning' } },
     { kind: 'tool', key: 'phase', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
@@ -270,13 +294,13 @@ test('动态窗口按调用键滚动，并发和命令输出不能遮住当前�
   const preview = () => recentConversationActivity(segments, 4)
   assert.deepEqual(preview().rows, [{ kind: 'note', key: 'progress', text: '最近进度' }])
   const run = (key: string, command: string, status: ToolTrace['status']) => {
-    const tool = trace({ key, toolName: 'shell', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
+    const tool = trace({ key, toolName: 'bash', input: { command: `cd /root/code/.helmx-worktrees/repo && ${command}` }, status })
     segments.push({ kind: 'tool', key, tool })
     return tool
   }
   run('1', 'git status', 'done'); run('2', 'git diff', 'done'); run('3', 'pnpm lint', 'done')
   const current = run('4', 'pnpm verify', 'running')
-  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && activityTarget(row.tool, true)), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
+  assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && nativeToolSummary(row.tool, 'compact')), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
   assert.equal(preview().count, 5)
   current.resultText = 'initial\r20%\r40%\n\u001b[32mTests 125 passed\u001b[0m\n'
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['1', '2', '3', '4'])
@@ -302,25 +326,25 @@ test('动态窗口按调用键滚动，并发和命令输出不能遮住当前�
   assert.ok(!background().rows.some(row => row.kind === 'output'))
   segments.push({ kind: 'tool', key: 'failed', tool: trace({ key: 'failed', toolName: 'sample', toolView: plugin, status: 'error' }) })
   assert.equal(preview().rows.at(-1)?.key, 'failed')
-  assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
-  assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
-  assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
+  assert.equal(nativeToolSummary(trace({ input: { code: 'hidden', token: 'sensitive' } }), 'compact'), '')
+  assert.equal(nativeToolSummary(trace({ toolName: 'bash', input: { command: 'wc -c header.ts' } }), 'compact'), 'wc -c header.ts')
+  assert.equal(nativeToolSummary(trace({ toolName: 'bash', input: { command: 'python -c "print(123)"' } }), 'compact'), 'python -c …')
 })
 
 test('字段检索与变量引用可读，跨会话预览独立限制命令和输出', () => {
-  const running = (command: string, resultText = 'Tests 42 passed') => trace({ toolName: 'custom', input: { command }, status: 'running', resultText })
+  const running = (command: string, resultText = 'Tests 42 passed') => trace({ toolName: 'bash', input: { command }, status: 'running', resultText })
   for (const command of [
     "rg -n 'cookie|TOKEN|authToken' src", "rg -n 'cookie|TOKEN|authToken'", String.raw`rg -n '\.token' src`,
     "rg 'tokenCount' src", "rg 'bearer' src", "rg 'token=' src", 'inspect authToken cookie.ts', 'echo $TOKEN && pnpm test', 'echo ${TOKEN}', "request -H 'Authorization: Bearer $TOKEN'",
   ]) {
     const tool = running(command)
-    assert.equal(activityTarget(tool, true), command)
+    assert.equal(nativeToolSummary(tool, 'compact'), command)
     assert.equal(toolLinePresentation(tool, 'en').summary, command)
     assert.deepEqual(commandProgress(tool, 2), [])
   }
   assert.doesNotMatch(activityExcerpt('Heading\nTOKEN="first\nsecond"'), /first|second/)
   assert.equal(activityExcerpt('Heading\nCheck cookie and authToken fields'), 'Check cookie and authToken fields')
-  assert.equal(activityTarget(trace({ input: { query: 'authToken' } }), false), 'authToken')
+  assert.equal(nativeToolSummary(trace({ toolName: 'run_action', input: { query: 'authToken' } })), 'authToken')
   assert.equal(commandProgress(running('build', 'Tests 42 passed\nerror token: private\nLoading [REDACTED]'), 2)[0]?.text, 'Tests 42 passed')
   assert.deepEqual(commandProgress(running('build\necho $TOKEN'), 2), [])
   assert.deepEqual(commandProgress(running('build ' + 'x'.repeat(1100) + ' --token example'), 2), [])
@@ -343,8 +367,8 @@ test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条',
     ['run --token ' + 'ghp_' + 'a'.repeat(24), 'run --token [REDACTED]'],
     ['send --cookie "id=abc; name=def"', 'send --cookie "[REDACTED]"'],
   ] as const) {
-    const tool = trace({ input: { command: source }, status: 'running', resultText: 'Tests 42 passed' })
-    assert.equal(activityTarget(tool, false), expected, source)
+    const tool = trace({ toolName: 'bash', input: { command: source }, status: 'running', resultText: 'Tests 42 passed' })
+    assert.equal(nativeToolSummary(tool), expected, source)
     assert.equal(toolLinePresentation(tool, 'en').summary, expected)
     assert.equal(activityExcerpt(`Heading\n${source}`), expected)
     assert.deepEqual(commandProgress(tool, 2), [])

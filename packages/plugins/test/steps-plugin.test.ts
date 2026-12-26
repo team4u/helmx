@@ -82,7 +82,7 @@ test('contracts, pure helpers & manifest registration', async t => {
   const tv = m.ui.find((u) => u.surface === 'tool.view')?.spec
   assert.deepEqual(tv, {
     id: 'steps-tool-row', toolNames: [STEPS_TOOL_UPDATE], title: { en: 'Update steps', 'zh-CN': '更新步骤' },
-    foldable: true, summaryField: 'summary', hideFromPreview: true,
+    placement: 'log', line: [{ source: 'meta', summary: 'summary' }],
     detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
   })
   assert.deepEqual([m.actions.find((a) => a.id === 'get')?.idempotent, m.actions.find((a) => a.id === 'dismiss')?.visibility, m.actions.every((a) => a.exposeToPrompt === false)], [true, 'ui', true])

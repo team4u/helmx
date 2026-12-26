@@ -6,7 +6,7 @@ import {
 import { isRecord } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { activityModel, activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
+import { hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { TurnDetails } from './TurnDetails.js'
@@ -97,8 +97,7 @@ function ToolRow(props: TraceRowProps) {
 
 function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps & { onOpenDetail: OpenTimelineDetail }) {
   const { t, locale } = useWebLocale()
-  const target = activity ? activityTarget(tool, true) : undefined
-  const line = toolLinePresentation(tool, locale, target)
+  const { badge: model, ...line } = toolLinePresentation(tool, locale, activity ? 'compact' : 'full')
   const rowFailed = line.error
   const toolView = activity === 'compact' ? undefined : toolRowView(tool)
   const isAskUserRow = tool.toolName === 'ask_user'
@@ -107,14 +106,12 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
   const settledStatus = activity || tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => activity === 'compact' ? undefined : toolRowStats(tool, t), [tool, t, activity])
   const toolViewSpec = toolView?.spec
-  const replaceRow = toolViewSpec?.replaceRow === true
-  const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
+  const replaceRow = toolViewSpec?.replaceRow || toolViewSpec?.placement === 'answer' || toolViewSpec?.placement === 'after-answer'
   const detail = {
     label: t('conv.tool.showIoAria', { name: line.title }),
     onOpen: (trigger: HTMLButtonElement) => onOpenDetail(tool.key, trigger),
   }
 
-  const model = activityModel(tool)
   if (placement === 'decision') {
     const running = tool.status === 'running'
     const failed = rowFailed || askMeta?.outcome === 'error'
@@ -171,7 +168,7 @@ function ToolRowContent({ tool, placement, conversationId, activity, onOpenDetai
   ) : null
 
   return (
-    <div {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}>
+    <div data-outline-card-id={placement !== 'step' ? tool.key : undefined}>
       {replaceRow ? view : (
         <>
           {hostRow}

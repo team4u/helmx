@@ -31,12 +31,12 @@ describe('swarm-client-model', () => {
     registerSwarmUi({ ui: uiProxy } as unknown as HelmxPluginContext)
     const byMethod = (m: string) => recorded.filter((r) => r.method === m).map((r) => r.spec)
 
-    const toolViews = byMethod('toolView')
+    const toolViews = byMethod('toolView') as unknown as ToolViewSpec[]
     const catalog = toolViews.map(view => ({ pluginId: 'builtin:swarm', spec: view as unknown as ToolViewSpec }))
     assert.equal(new Set(toolViews.map(view => view.id)).size, 10)
     for (const view of toolViews) {
-      assert.ok(view.foldable === true && !view.client && !view.replaceRow && view.title)
-      assert.equal(view.summaryField, 'summary')
+      assert.ok(!view.placement && !view.client && !view.replaceRow && view.title)
+      assert.deepEqual(view.line?.map(row => row.source), ['meta', 'input'])
       const name = `swarm_${view.actionId}`
       assert.deepEqual(view.toolNames, [name])
       for (const tool of [name, `mcp__helmx__${name}`]) assert.equal(findToolView(tool, catalog)?.spec.id, view.id)
@@ -45,7 +45,7 @@ describe('swarm-client-model', () => {
       }
       assert.deepEqual(view.detailClient, { module: 'conversation.tsx', export: 'SwarmToolDetail' })
     }
-    assert.deepEqual(toolViews.filter(view => view.showModel).flatMap(view => view.toolNames).sort(), ['swarm_dispatch_worker', 'swarm_switch_worker_model'])
+    assert.deepEqual(toolViews.filter(view => view.line?.some(row => row.model)).flatMap(view => view.toolNames).sort(), ['swarm_dispatch_worker', 'swarm_switch_worker_model'])
     assert.deepEqual(toolViews.flatMap(view => view.toolNames).sort(), [
       'swarm_abort_worker', 'swarm_archive_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status',
       'swarm_close_group', 'swarm_create_group', 'swarm_dispatch_worker', 'swarm_inspect_worker',

@@ -21,8 +21,8 @@ import {
   lastHumanTextOf,
   matchTimelineRenderer,
   parseHelmxInputData,
-  toolSummaryText,
 } from '../src/conversation/timeline-model.js'
+import { nativeToolSummary } from '../src/conversation/conversation-activity-model.js'
 import { toolPlacement } from '../src/conversation/tool-placement.js'
 import { presentAssistantTurn } from '../src/conversation/tool-execution-model.js'
 import { formatBytes, formatDurationMs } from '../src/lib/format.js'
@@ -106,9 +106,9 @@ test('按调用顺序归类步骤、toolPlacement、findToolView / matchTimeline
   assert.ok(errTurn.segments.some((s) => s.kind === 'text' && s.text === '结论'))
 
   const toolViews = [
-    { pluginId: 'builtin:superagent', spec: { id: 'v', toolNames: ['dispatch_worker'] } },
-    { pluginId: 'builtin:workflow', spec: { id: 'subagent', toolNames: ['subagent', 'SubagentWorkflow'], foldable: true, detailClient: { module: 'index.tsx', export: 'Detail' } } },
-    { pluginId: 'builtin:steps', spec: { id: 'steps-row', toolNames: ['update_steps'], replaceRow: true, foldable: true } },
+    { pluginId: 'builtin:superagent', spec: { id: 'v', toolNames: ['dispatch_worker'], placement: 'record' as const } },
+    { pluginId: 'builtin:workflow', spec: { id: 'subagent', toolNames: ['subagent', 'SubagentWorkflow'], detailClient: { module: 'index.tsx', export: 'Detail' } } },
+    { pluginId: 'builtin:steps', spec: { id: 'steps-row', toolNames: ['update_steps'], placement: 'log' as const } },
   ]
   const foldItems = buildTimelineItems([
     assistantEntry(1, [
@@ -134,7 +134,7 @@ test('按调用顺序归类步骤、toolPlacement、findToolView / matchTimeline
   assert.deepEqual(projection.steps.map(s => s.kind === 'tool' && s.tool.callId), ['c2', 'c3', 'c4', 'c4b'])
 
   // findToolView / matchTimelineRenderer / plugin-card / reset & compaction dividers
-  const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'] } }]
+  const views = [{ pluginId: 'p1', spec: { id: 'tv', toolNames: ['dispatch_worker'], placement: 'record' as const } }]
   assert.deepEqual([findToolView('dispatch_worker', views)?.pluginId, findToolView('read', views)], ['p1', undefined])
   const renderers = [{ pluginId: 'p2', spec: { id: 'r', matchMeta: { renderer: 'superagent:worker-report' } } }]
   assert.equal(matchTimelineRenderer(entry(1, 'helmx.input', { data: { meta: { renderer: 'superagent:worker-report' } } }), renderers)?.pluginId, 'p2')
@@ -182,6 +182,7 @@ test('live 合并、去重、文本合并、时序与工具摘要/产物引用/�
   assert.ok(deduped?.kind === 'assistant')
   assert.deepEqual(deduped.segments.filter((s) => s.kind === 'text').map((s) => (s.kind === 'text' ? s.text : '')), ['这是一条完整回复'])
 
+  const toolSummaryText = (toolName: string, input: unknown) => nativeToolSummary({ key: 'tool', toolName, input, status: 'done', isError: false })
   const long = 'x'.repeat(80)
   assert.equal(toolSummaryText('bash', { command: 'pnpm test --filter @helmx/web' }), 'pnpm test --filter @helmx/web')
   assert.equal(toolSummaryText('bash', { command: long }), long)
@@ -227,7 +228,7 @@ test('执行过程与思考活动不变量：活跃边、tool.view 分段、live
   assert.equal(firstTurn(buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '仅思考' }])])).live, false)
 
   // tool.view 分段折叠
-  const toolViews = [{ pluginId: 'builtin:swarm', spec: { id: 'swarm-dispatch', toolNames: ['swarm_dispatch_worker'], foldable: true } }]
+  const toolViews = [{ pluginId: 'builtin:swarm', spec: { id: 'swarm-dispatch', toolNames: ['swarm_dispatch_worker'] } }]
   const swarmTurn = buildTimelineItems([assistantEntry(1, [{ type: 'thinking', thinking: '规划分派三个 worker' }, toolCall('c1', 'swarm_dispatch_worker', { name: 'impl', prompt: 'p' })])], { toolViews, working: true })[0]!
   assert.ok(swarmTurn.kind === 'assistant')
   assert.deepEqual(swarmTurn.segments.map(s => s.kind), ['thinking', 'tool'])

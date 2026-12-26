@@ -82,19 +82,22 @@ function readAutoRecoverOnRestart(ctx: HelmxPluginContext): boolean {
 
 function registerWorkflowUi(ctx: HelmxPluginContext): void {
   const libraryTarget = WORKFLOW_LIBRARY_TARGET
+  const badge = { model: 'model', thinkingLevel: 'effort' }
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
   ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
   ctx.ui.toolView({
-    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], title: { en: 'Dispatch', 'zh-CN': '派工' }, foldable: true, showModel: true,
+    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], title: { en: 'Dispatch', 'zh-CN': '派工' },
+    line: [{ source: 'meta', ...badge }, { source: 'input', summary: 'label', ...badge }, { source: 'input', summary: 'agentType' }],
     detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' },
   })
   ctx.ui.toolView({
-    id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], title: { en: 'Workflow', 'zh-CN': '工作流' }, foldable: true,
+    id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], title: { en: 'Workflow', 'zh-CN': '工作流' },
+    line: [{ source: 'meta', summary: 'label' }, { source: 'input', summary: 'label' }, { source: 'input', summary: 'name' }],
     detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' },
   })
   ctx.ui.toolView({
     id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], title: { en: 'Switch model', 'zh-CN': '切换模型' },
-    foldable: true, showModel: true, summaryField: 'summary',
+    actionId: 'switch_model', line: [{ source: 'meta', summary: 'summary', ...badge }, { source: 'input', ...badge }],
     detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' },
   })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
