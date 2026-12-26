@@ -544,3 +544,90 @@ test('a disabled profile owner cannot supply a project default', async t => {
   await kernel.plugins.disable(WORKTREE_PLUGIN_ID)
   await assertRejectsCode(change, 'profile_inactive', 400)
 })
+
+test('两个项目直接派工，首轮只使用目标项目上下文，重启后复用原目标并回报发起方', async t => {
+  const dataDir = useTempDir(t, 'helmx-project-dispatch-')
+  const senderDir = join(dataDir, 'sender-checkout'), receiverDir = join(dataDir, 'receiver-checkout')
+  await Promise.all([mkdir(senderDir), mkdir(receiverDir)])
+  const boot = () => openMinimalRuntime([createProjectsPlugin(), createCollaborationPlugin(), createMemoryPlugin()], { t, dataDir })
+  const first = await boot()
+  const { profiles, conversations, plugins } = first.kernel
+  await profiles.save({ id: 'reviewer', name: 'Reviewer', restrictToCwd: true })
+  const project = (action: string, input: object) => plugins.invokeAction(pluginId, action, input) as Promise<Project>
+  const sender = await project('create', {
+    name: 'Sender', instructions: 'sender-private-instructions', defaultWorkspaceId: 'repo',
+    resources: [{ id: 'repo', kind: 'workspace', name: 'sender-private-files', nodeId: 'local', cwd: senderDir }],
+  })
+  const receiver = await project('create', {
+    name: 'Receiver', instructions: 'receiver-instructions', defaultProfileId: 'reviewer', defaultWorkspaceId: 'repo',
+    resources: [{ id: 'repo', kind: 'workspace', name: 'receiver-files', nodeId: 'local', cwd: receiverDir }],
+  })
+  const { id: sourceConversationId } = await conversations.createConversation({ cwd: senderDir })
+  const other = await conversations.createConversation({ cwd: senderDir })
+  for (const conversationId of [sourceConversationId, other.id]) await project('attach', { projectId: sender.id, conversationId })
+  await project('set_main', { projectId: sender.id, conversationId: sourceConversationId })
+  for (const [projectId, text] of [[sender.id, 'sender-private-memory'], [receiver.id, 'receiver-memory']]) {
+    await plugins.invokeAction('builtin:memory', 'set', { projectId, text })
+  }
+  let prompt = ''
+  first.faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Started.') }])
+  const input = { sourceConversationId, targetScope: { pluginId, id: receiver.id }, text: 'Check the release', requestId: 'release' }
+  const delegated = await plugins.invokeAction(collaboration, 'dispatch', input) as DispatchIdentity
+  const { targetConversationId, dispatchId } = delegated
+  await conversations.waitForIdle(targetConversationId)
+  assert.equal(delegated.scope, undefined)
+  assert.equal(delegated.revision, 1)
+  assert.equal(delegated.next, 'worker')
+  const target = conversations.getConversation(targetConversationId)
+  assert.equal(target.parentConversationId, undefined)
+  assert.equal(target.profileId, 'reviewer')
+  assert.equal(target.cwd, receiverDir)
+  assert.match(prompt, /Check the release/)
+  assert.match(prompt, /receiver-instructions/)
+  assert.match(prompt, /receiver-memory/)
+  assert.match(prompt, /receiver-files/)
+  assert.doesNotMatch(prompt, /sender-private|sender-checkout/)
+  await assertRejectsCode(() => project('detach', { projectId: receiver.id, conversationId: targetConversationId }), 'project_conversation_busy')
+  await project('set_main', { projectId: sender.id, conversationId: other.id })
+  await project('set_main', { projectId: receiver.id, conversationId: targetConversationId })
+  await first.close()
+  const { kernel, faux } = await boot()
+  const again = () => kernel.plugins.invokeAction(collaboration, 'dispatch', input)
+  assert.deepEqual(await again(), delegated)
+  assert.equal(kernel.conversations.getConversation(targetConversationId).completionSeq, 1)
+  faux.setResponses([fauxAssistantMessage('Reviewed.')])
+  const receipt = await kernel.plugins.invokeAction(collaboration, 'report', {
+    revision: 1, dispatchId, kind: 'result', summary: 'Verified', conversationId: targetConversationId,
+  }) as ReportOutput
+  assert.equal(receipt.recipientConversationId, sourceConversationId)
+  await kernel.conversations.waitForIdle(sourceConversationId)
+  assert.equal(kernel.conversations.getConversation(other.id).completionSeq, 0)
+  assert.deepEqual(await again(), { ...delegated, next: 'owner' })
+  await kernel.plugins.disable(pluginId)
+  await assertRejectsCode(again, 'dispatch_scope_changed')
+  await assertRejectsCode(() => kernel.plugins.invokeAction(collaboration, 'dispatch', { sourceConversationId, text: 'private' }), 'dispatch_scope_changed')
+})
+
+test('目标项目未设置默认角色和工作区时使用顶层会话默认值，不继承发起方角色或目录', async t => {
+  const cwd = useTempDir(t, 'helmx-project-defaults-')
+  const sourceCwd = join(cwd, 'private')
+  await mkdir(sourceCwd)
+  const { kernel: { conversations, plugins, profiles }, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin()], { t, cwd })
+  await profiles.save({ id: 'sender', name: 'Sender', cwd: sourceCwd })
+  const source = await conversations.createConversation({ profileId: 'sender' })
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'Empty' }) as Project
+  const request = { sourceConversationId: source.id, targetScope: { pluginId, id: project.id }, text: 'Review' }
+  faux.setResponses([fauxAssistantMessage('Started')])
+  const { targetConversationId } = await plugins.invokeAction(collaboration, 'dispatch', request) as DispatchIdentity
+  await conversations.waitForIdle(targetConversationId)
+  const target = conversations.getConversation(targetConversationId)
+  assert.equal(target.cwd, cwd)
+  assert.equal(target.profileId, 'assistant')
+  assert.equal((plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, target.id).value as { projectId: string }).projectId, project.id)
+  await plugins.invokeAction(pluginId, 'set_main', { projectId: project.id, conversationId: target.id })
+  faux.setResponses([fauxAssistantMessage('Received')])
+  const main = await plugins.invokeAction(collaboration, 'dispatch', { ...request, text: 'Additional work' }) as DispatchIdentity
+  assert.equal(main.targetConversationId, target.id)
+  await conversations.waitForIdle(target.id)
+  assert.equal(conversations.getConversation(target.id).completionSeq, 2)
+})

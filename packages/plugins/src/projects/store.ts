@@ -31,6 +31,9 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 }) {
   const projects = ctx.kv<Project | 'deleting'>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
+  // Membership may already have been removed when an interrupted peer creation
+  // retries after a restart. An empty conversation alone cannot prove it is new.
+  const departed = ctx.sessionDoc('departed', false, { public: false, durable: true })
   const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], byConversation: {} }, { public: true, durable: false })
   const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
   function exclusive<T>(fn: () => Promise<T>) {
@@ -195,6 +198,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   async function changeMembership(id: number, source: Project | undefined, next?: ProjectMembership) {
     assertMovable([id])
+    if (source) departed.set(id, true)
     if (next) memberships.set(id, next)
     else memberships.delete(id)
     if (source) clearMain(source, id)
@@ -257,7 +261,12 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     get: id => scope(get(id)), resolve: id => scope(resolve(id)),
     // A dispatch owns the write queue through admission. Calling the public attach action here would deadlock.
     exclusive,
-    async attach(projectId, id) { await join(projectId, id) },
+    async attach(projectId, id) {
+      if (!membership(id) && departed.get(id)) {
+        throw new HelmxError('dispatch_scope_changed', `Conversation #${id} left a project. Review its membership before dispatching.`, 409)
+      }
+      await join(projectId, id)
+    },
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
   ctx.provide<ForkInitializerCapability>(FORK_INITIALIZER_CAPABILITY_ID, {
