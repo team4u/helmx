@@ -4,8 +4,9 @@ import { isStepPlacement, isToolFailed, toolPlacement, type ToolPlacement } from
 
 type ToolSegment = Extract<AssistantSegment, { kind: 'tool' }>
 export type ToolRecord<P extends ToolPlacement = ToolPlacement> = P extends ToolPlacement ? ToolSegment & { placement: P } : never
-type TextBlock = Extract<AssistantSegment, { kind: 'text' }>
-type MessageBlock = Extract<AssistantSegment, { kind: 'text' | 'failure' }>
+type TextSegment = Extract<AssistantSegment, { kind: 'text' }>
+type TextBlock = TextSegment & { parts?: TextSegment[] }
+type MessageBlock = TextBlock | Extract<AssistantSegment, { kind: 'failure' }>
 export type ProcessStep = Extract<AssistantSegment, { kind: 'thinking' }> | ToolRecord<'step' | 'log'>
 export type ProcessRecord = ProcessStep | MessageBlock | ToolRecord<'process'>
 export type AnswerBlock = MessageBlock | ToolRecord<'record' | 'decision' | 'answer' | 'after-answer'>
@@ -28,8 +29,15 @@ export function isProcessStep(record: ProcessRecord | AnswerBlock): record is Pr
 
 /** Resolve the current record by identity, even if a receipt has moved it into the answer. */
 export function resolveTurnDetail(view: AssistantTurnPresentation, key: string) {
-  const record = view.process.find(item => item.key === key) ?? view.answer.find(item => item.key === key)
-  if (!record) return
+  const record = view.process.find(item => item.key === key)
+  if (!record) {
+    for (const block of view.answer) {
+      // The open note keeps its own text when several fragments become one Markdown document.
+      const item = block.kind === 'text' && block.parts ? block.parts.find(part => part.key === key) : block
+      if (item?.key === key) return { record: item }
+    }
+    return
+  }
   if (!isProcessStep(record)) return { record }
   const steps = view.process.filter(isProcessStep)
   return { record, steps, index: steps.indexOf(record) }
@@ -44,6 +52,16 @@ function hasPendingTool(turn: AssistantTurn): boolean {
     if (segment.kind === 'tool' && (segment.tool.status === 'running' || (!answered && segment.tool.status === 'unknown'))) return true
   }
   return false
+}
+
+/** Resolve every tool once, before any surface selects a window or groups Markdown. */
+export function* turnRecords(turn: AssistantTurn) {
+  for (const segment of turn.segments) {
+    if (segment.kind === 'tool') {
+      const record: ToolRecord = { ...segment, placement: toolPlacement(segment.tool) }
+      yield record
+    } else yield segment
+  }
 }
 
 /** A response owns its Markdown even across thoughts. A tool or failure ends a contiguous block. */
@@ -63,7 +81,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     if (prose?.text.trim()) answer.push(prose)
     prose = undefined
   }
-  for (const segment of turn.segments) {
+  for (const segment of turnRecords(turn)) {
     if (segment.kind === 'thinking') {
       busy ||= !!segment.thinking.active
       process.push(segment)
@@ -73,8 +91,11 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
       const { response } = segment
       if (response !== prose?.response) endProse()
       if ((response.state === 'settled' && canAnswer) || (response.state === 'streaming' && canStream)) {
-        if (prose) prose.text += segment.text
-        else prose = { ...segment }
+        if (prose) {
+          const parts: TextSegment[] = prose.parts ?? [prose]
+          parts.push(segment)
+          prose = { ...prose, text: prose.text + segment.text, parts }
+        } else prose = segment
       } else if (segment.text.trim()) process.push(segment)
       continue
     }
@@ -84,12 +105,11 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
       else process.push(segment)
       continue
     }
-    const block: ToolRecord = { ...segment, placement: toolPlacement(segment.tool) }
-    switch (block.placement) {
-      case 'step': case 'log': case 'process': process.push(block); break
-      case 'after-answer': hasCard = true; actions.push(block); break
-      case 'answer': hasCard = true; answer.push(block); break
-      case 'decision': case 'record': answer.push(block); break
+    switch (segment.placement) {
+      case 'step': case 'log': case 'process': process.push(segment); break
+      case 'after-answer': hasCard = true; actions.push(segment); break
+      case 'answer': hasCard = true; answer.push(segment); break
+      case 'decision': case 'record': answer.push(segment); break
     }
   }
   endProse()

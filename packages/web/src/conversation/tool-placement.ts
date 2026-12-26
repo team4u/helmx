@@ -64,6 +64,10 @@ export function isStepPlacement(placement: ToolPlacement): placement is 'step' |
   return placement === 'step' || placement === 'log'
 }
 
+export function isAnswerPlacement(placement: ToolPlacement) {
+  return placement === 'answer' || placement === 'after-answer'
+}
+
 export function replacesToolRow(placement: ToolPlacement, tool: ToolTrace) {
-  return placement === 'answer' || placement === 'after-answer' || placement === 'process' || tool.toolView?.spec.replaceRow === true
+  return isAnswerPlacement(placement) || placement === 'process' || tool.toolView?.spec.replaceRow === true
 }

@@ -65,3 +65,9 @@ export function timelineEntryIds(item: TimelineItem): readonly number[] {
   if (item.kind === 'plugin-card' && item.entries?.length) return item.entries.map(entry => entry.id)
   return item.entryId === undefined ? [] : [item.entryId]
 }
+
+/** A persisted response may straddle several steers. Its final chunk owns the searchable answer. */
+export function entryAnchorId(items: readonly TimelineItem[], entryId: number) {
+  const target = items.findLast(item => timelineEntryIds(item).includes(entryId))
+  return target && timelineAnchorId(target)
+}

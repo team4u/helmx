@@ -93,6 +93,7 @@ export interface StoreNavActions extends PublicStoreNavActions {
   pruneConversationFromRightStage: (conversationId: number) => void
   applyExternalLocation: (parsed: WorkspaceLocationState) => void
   performHomeLanding: (initialLocation: WorkspaceLocationState) => void
+  cancelHighlightedEntry: (request: NonNullable<NavSlice['highlightedEntry']>) => void
   stepHighlightedEntry: () => void
   clearEscAbortPrompt: () => void
   confirmOrArmEscAbort: (conversationId: number) => void
@@ -438,6 +439,11 @@ export function createStoreNavActions(
       tabs.openPrimary(restored.target, { landing: restored })
     },
 
+    cancelHighlightedEntry: (request) => {
+      // The same object guards the in-flight aroundEntryId request before it replaces the window.
+      if (store.getNavSlice().highlightedEntry === request) patchNav({ highlightedEntry: null })
+    },
+
     stepHighlightedEntry: () => {
       const cur = store.getNavSlice().highlightedEntry
       if (!cur) return
@@ -445,7 +451,7 @@ export function createStoreNavActions(
       if (!detail) return
       const matched = detail.entries.some((e) => e.id === cur.entryId)
       if (matched) {
-        store.requests.delay(() => { if (store.getNavSlice().highlightedEntry === cur) patchNav({ highlightedEntry: null }) }, 5000)
+        store.requests.delay(() => navActions.cancelHighlightedEntry(cur), 5000)
       } else if (entryLookup !== cur) {
         entryLookup = cur
         const isCurrent = () => store.getNavSlice().highlightedEntry === cur

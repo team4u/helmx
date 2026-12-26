@@ -28,15 +28,11 @@ export function findEntryElement(container: HTMLElement, entryId: string): HTMLE
 }
 
 export function readingAnchor(scroller: HTMLElement, inner: HTMLElement): OutlineAnchor | undefined {
-  const wrappers = inner.children
+  const wrappers = inner.querySelectorAll<HTMLElement>(':scope > [data-entry-id]')
   const line = getOutlineReadingLine(scroller)
   if (line === undefined || !wrappers.length) return
   const atLine = (elements: ArrayLike<Element>) => findOutlineReadingIndex(elements.length, i => elements[i]!.getBoundingClientRect().top, line)
-  // The live children collection also contains the fork boundary and trailing notices.
-  let indexAtLine = Math.max(0, atLine(wrappers))
-  while (indexAtLine > 0 && !wrappers[indexAtLine]!.hasAttribute('data-entry-id')) indexAtLine--
-  while (indexAtLine < wrappers.length && !wrappers[indexAtLine]!.hasAttribute('data-entry-id')) indexAtLine++
-  const wrapper = wrappers[indexAtLine]
+  const wrapper = wrappers[Math.max(0, atLine(wrappers))]
   if (!wrapper) return
   const entryId = wrapper.getAttribute('data-entry-id')
   if (!entryId) return

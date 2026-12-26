@@ -4,11 +4,11 @@ import { formatDurationMs } from '../lib/format.js'
 import type { AssistantTurn, ToolTrace } from './timeline-model.js'
 import { redactDisplayText } from './credential-patterns.js'
 import { clipLine, isCommand, publicLine } from './tool-line.js'
-import { isToolFailed } from './tool-placement.js'
-import { presentAssistantTurn, type ProcessRecord } from './turn-presentation.js'
+import { isAnswerPlacement, isToolFailed } from './tool-placement.js'
+import { turnRecords, type ProcessRecord, type ToolRecord } from './turn-presentation.js'
 
 export type ConversationActivity =
-  | Extract<ProcessRecord, { kind: 'tool' }>
+  | ToolRecord
   | { kind: 'thinking'; text: string; active?: boolean; durationMs?: number }
   | { kind: 'generating'; text?: string }
   | { kind: 'blocked'; text?: string }
@@ -47,7 +47,7 @@ export function commandProgress(tool: ToolTrace, limit: number): ActivityOutput[
   return output
 }
 
-export function stepActivity(step: Extract<ProcessRecord, { kind: 'tool' | 'thinking' }>): ActivityRow {
+export function stepActivity(step: ToolRecord | Extract<ProcessRecord, { kind: 'thinking' }>): ActivityRow {
   if (step.kind === 'tool') return step
   const { key, active, responseDurationMs } = step.thinking
   return { kind: 'thinking', key, text: '', active, durationMs: responseDurationMs }
@@ -67,10 +67,11 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 }
 
 /** Running calls take priority for space, but keep their original position as peers settle. */
-export function recentProcessRows(records: readonly ProcessRecord[], maxLines: number): ActivityRow[] {
+export function recentProcessRows(records: Iterable<ProcessRecord | ToolRecord>, maxLines: number): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const record of records) {
-    if (record.kind === 'failure' || record.kind === 'tool' && record.placement === 'log') continue
+    if (record.kind === 'failure') continue
+    if (record.kind === 'tool' && (record.placement === 'log' || isAnswerPlacement(record.placement))) continue
     if (record.kind === 'text') {
       const text = publicLine(record.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (!text) continue
@@ -97,12 +98,12 @@ function withCommandProgress(rows: ActivityRow[], maxLines: number) {
 }
 
 export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
-  const records = turn ? presentAssistantTurn(turn).process : []
-  const rows = recentProcessRows(records, maxLines)
+  // A background banner has no separate row for always-visible actions or decisions.
+  const rows = recentProcessRows(turn ? turnRecords(turn) : [], maxLines)
   const latest = rows.at(-1)
   const running = rows.findLast(isRunningTool)
   // Only the current-activity line uses a live excerpt. Ordered rows never need the thought body.
-  const thought = !running && records.findLast(s => s.kind === 'thinking' && s.thinking.active)
+  const thought = !running && turn?.segments.findLast(s => s.kind === 'thinking' && s.thinking.active)
   const active = running ?? (thought && thought.kind === 'thinking' ? { kind: 'thinking' as const, ...thought.thinking } : undefined)
   if (maxLines > 1 && running) withCommandProgress(rows, maxLines)
   const content = live?.generation?.message?.content

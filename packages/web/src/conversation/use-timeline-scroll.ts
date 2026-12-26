@@ -7,7 +7,7 @@ import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { isEntryInInheritedForkContext, parsePositiveEntryId } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
-import { timelineAnchorId } from './timeline-entries.js'
+import { entryAnchorId, timelineAnchorId } from './timeline-entries.js'
 import { resolveCharsPerLine } from './timeline-containment-model.js'
 import { captureTimelineReadingPosition, parseTimelineReadingPosition } from './timeline-reading-position.js'
 import { CAUGHT_UP, prependsHistory, timelineUpdate, type TimelineSnapshot } from './timeline-scroll-model.js'
@@ -23,7 +23,7 @@ interface TimelineScrollInput {
   live?: ConversationLive
   detailsReady: boolean
   latestResetEntryId?: number
-  highlightId?: number
+  highlightedEntry?: { conversationId: number; entryId: number } | null
   outlineScrollRequest?: TimelineOutlineScrollRequest | null
   outlineOpen?: boolean
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
@@ -36,17 +36,20 @@ type Page = 'older' | 'newer' | 'latest'
 interface Session {
   viewport: TimelineViewport
   previous?: TimelineSnapshot
-  link?: number
+  link?: TimelineScrollInput['highlightedEntry']
+  locating?: 'link' | 'outline'
   tick?: number
   jump?: OutlineAnchor | number
 }
 
 export function useTimelineScroll({
-  conversation, detailEntries, view, live, detailsReady, latestResetEntryId, highlightId,
+  conversation, detailEntries, view, live, detailsReady, latestResetEntryId, highlightedEntry,
   outlineScrollRequest, outlineOpen = true, onActiveOutlineChange, readingActive = false, sendingPending = false,
 }: TimelineScrollInput) {
   const { id, lastEntryId, status } = conversation
   const { tailTrimmed, visibleItems, lastHumanKey, isForkFolded, forkPartition, setForkCollapsed } = view
+  const highlightId = highlightedEntry?.entryId
+  const linkedRow = useMemo(() => highlightId === undefined ? undefined : entryAnchorId(visibleItems, highlightId), [visibleItems, highlightId])
   const compacting = conversation.contextUsage?.compacting === true
   const lastReset = useMemo(() => Math.max(latestResetEntryId ?? 0, detailEntries.findLast(entry => entry.kind === 'pi.reset')?.id ?? 0), [latestResetEntryId, detailEntries])
   const store = useHelmxExternalStore()
@@ -64,8 +67,12 @@ export function useTimelineScroll({
   const { viewport } = session
   const loading = request?.session === session ? request.page : undefined
 
-  const interrupt = useStableCallback(() => {
+  const cancelJump = useStableCallback(() => {
+    if (typeof session.jump === 'number' && session.link) store?.navActions.cancelHighlightedEntry(session.link)
     session.jump = undefined
+  })
+  const interrupt = useStableCallback(() => {
+    cancelJump()
     reading.cancel()
   })
 
@@ -76,7 +83,8 @@ export function useTimelineScroll({
     setHighlight(undefined)
     return () => {
       // StrictMode and Activity reconnect effects. Retry only navigation that never settled.
-      if (viewport.mode === 'locating') { session.link = undefined; session.tick = undefined }
+      if (viewport.mode === 'locating' && session.locating === 'link') session.link = undefined
+      if (viewport.mode === 'locating' && session.locating === 'outline') session.tick = undefined
       disconnect()
     }
   }, [session, viewport, interrupt])
@@ -123,7 +131,7 @@ export function useTimelineScroll({
   })
   const followLatest = useStableCallback(() => {
     if (loading === 'latest') return
-    session.jump = undefined
+    cancelJump()
     reading.clear()
     viewport.followLatest()
     if (tailTrimmed) void fetchPage('latest')
@@ -156,12 +164,13 @@ export function useTimelineScroll({
   useLayoutEffect(() => viewport.trackOutline(tracking ? publish : undefined), [viewport, tracking, publish])
 
   useLayoutEffect(() => {
-    if (session.link !== highlightId) {
-      session.link = highlightId
+    if (session.link !== highlightedEntry) {
+      session.link = highlightedEntry
       if (highlightId !== undefined || typeof session.jump === 'number') session.jump = highlightId
     }
     if (outlineScrollRequest && outlineScrollRequest.tick !== session.tick) {
       const { tick, ...anchor } = outlineScrollRequest
+      cancelJump()
       session.tick = tick
       session.jump = anchor
     }
@@ -169,7 +178,7 @@ export function useTimelineScroll({
     const jump = session.jump
     if (jump === undefined) return
     const key = typeof jump === 'number' ? String(jump) : jump.entryId
-    const row = viewport.row(key)
+    const row = viewport.row(typeof jump === 'number' ? linkedRow ?? key : key)
     if (!row) {
       viewport.transition('read')
       if (!reveal(key) && typeof jump === 'number' && detailsReady && status === 'error') {
@@ -179,9 +188,10 @@ export function useTimelineScroll({
     }
     session.jump = undefined
     const outline = typeof jump === 'number' ? undefined : jump
+    session.locating = outline ? 'outline' : 'link'
     viewport.locate(row, outline)
     setHighlight(outline)
-  }, [session, viewport, highlightId, outlineScrollRequest, visibleItems, detailsReady, status, reveal])
+  }, [session, viewport, highlightedEntry, highlightId, linkedRow, outlineScrollRequest, visibleItems, detailsReady, status, reveal, cancelJump])
 
   useEffect(() => {
     if (!highlight) return
@@ -198,13 +208,14 @@ export function useTimelineScroll({
     const update = timelineUpdate(session.previous, next, viewport.mode)
     session.previous = next
     if (update === 'follow' || update === 'reload') {
+      cancelJump()
       reading.clear()
       viewport.transition('follow')
       if (update === 'reload') void fetchPage('latest')
     }
     viewport.commit(next, forkBoundaryRef.current, typeof update === 'object' ? update.added : undefined)
   }, [session, viewport, detailEntries, visibleItems, lastHumanKey, tailTrimmed, status, compacting, live, detailsReady, lastEntryId,
-    lastReset, readingActive, sendingPending, pending, isPending, reading.clear, fetchPage, isForkFolded])
+    lastReset, readingActive, sendingPending, pending, isPending, reading.clear, fetchPage, isForkFolded, cancelJump])
 
   const toggleForkContext = useStableCallback(() => {
     interrupt()
@@ -217,7 +228,7 @@ export function useTimelineScroll({
   })
   return {
     scrollRef, innerRef, forkBoundaryRef, errorNoticeRef, charsPerLine, loading, restoringEntryId: pending?.entryId,
-    localHighlightEntryId: highlight?.entryId, showScrollBottom: bottom.visible,
+    highlightEntryId: highlight?.entryId ?? linkedRow, showScrollBottom: bottom.visible,
     hasUnreadScrollUpdates: bottom.unread !== null, unreadMessageCount: bottom.unread ?? 0,
     followLatest, pauseFollowingForInspection, pageHistory, toggleForkContext,
     captureBeforeEntriesCommit: (previous: readonly ConversationEntry[]) => viewport.captureBeforeCommit(prependsHistory(previous, detailEntries)),

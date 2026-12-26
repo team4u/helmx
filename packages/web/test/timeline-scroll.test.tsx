@@ -69,6 +69,22 @@ describe('timeline-scroll', () => {
     assert.equal(el.hasAttribute('data-following-bottom'), !interrupted)
   })
 
+  test('共享条目的插话分片只定位并高亮最终回答', async () => {
+    const calls = stubScrollIntoView()
+    const conv = makeConv(10)
+    const entries = [hEntry(1, '问题'), hEntry(2, '插话'), aEntry(3, '最后一段')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } },
+      highlightedEntry: { conversationId: 10, entryId: 3 } })
+    const chunk = (key: string, isFinalChunk: boolean) => ({ kind: 'assistant' as const, key, turnKey: 'turn:a', entryIds: [3], live: false, isFinalChunk,
+      segments: [{ kind: 'text' as const, key: 'text:0', response: { state: 'settled' as const }, text: isFinalChunk ? '最后一段' : '前段' }] })
+    const host = await mount(<HostStoreProviders value={store}>
+      <ConversationTimeline conversation={conv} detailEntries={entries} onRequestEdit={() => {}} timelineItems={[chunk('turn:a', false),
+        { kind: 'human', key: 'steer', entryId: 2, origin: 'human', text: '插话', fallback: false }, chunk('turn:b', true)]} />
+    </HostStoreProviders>)
+    assert.equal(calls.at(-1)?.dataset.entryId, 'turn:b')
+    assert.deepEqual([...host.querySelectorAll<HTMLElement>('.entry-highlighted')].map(row => row.dataset.entryId), ['turn:b'])
+  })
+
   test('用户打断未加载的大纲跳转，后续同目标的新请求仍可定位', async () => {
     const raf = installManualRaf()
     const calls = stubScrollIntoView()

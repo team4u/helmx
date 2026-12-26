@@ -60,8 +60,17 @@ test('等长实时帧、外部执行记录和持久化尾部增长均点亮未�
   const start = { ...previous, live, visibleItems: [turn] }
   const projection = { ...start, visibleItems: [{ ...turn }] }
   assert.deepEqual(timelineUpdate(start, { ...start, live: { ...live, text: '乙' } }, 'reading'), { added: 0 })
-  assert.deepEqual(timelineUpdate(start, projection, 'paused'), { added: 0 })
+  assert.equal(timelineUpdate(start, projection, 'paused'), undefined)
+  const tool = { key: 'x', toolName: 'read', status: 'running' as const, isError: false }
+  const external = { ...start, visibleItems: [{ ...turn, segments: [{ kind: 'tool' as const, key: tool.key, tool }] }] }
+  assert.deepEqual(timelineUpdate(start, external, 'paused'), { added: 0 })
   assert.equal(timelineUpdate(start, { ...projection, detailEntries: [...start.detailEntries] }, 'reading'), undefined)
   assert.equal(timelineUpdate(start, { ...projection, detailEntries: [{ id: 1, kind: 'pi.user' }, ...start.detailEntries] }, 'reading'), undefined)
   assert.deepEqual(timelineUpdate(start, { ...projection, detailEntries: [...start.detailEntries, { id: 3, kind: 'pi.assistant' }] }, 'reading'), { added: 0 })
+})
+
+test('重连与插件更新重建相同尾部时不提示未读', () => {
+  const detailEntries = [{ id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: 'hello' }] }]
+  const snapshot = () => ({ ...previous, detailEntries, status: 'idle' as const, visibleItems: buildTimelineItems(detailEntries) })
+  assert.equal(timelineUpdate(snapshot(), snapshot(), 'reading'), undefined)
 })

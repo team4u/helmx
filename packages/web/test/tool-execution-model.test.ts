@@ -694,3 +694,32 @@ test('同一组记录驱动预览、完整过程、翻页和后台，卡片结�
   assert.ok(resolveTurnDetail(settled, 'chart')?.record === settled.answer[0])
   assert.ok(!selectConversationActivity(turn, undefined, 4).rows.some(row => row.key === 'chart'))
 })
+
+test('过程注记合并为回答后，详情仍按原来的文本键读取各段', () => {
+  const response = { state: 'streaming' as const }
+  const segments: AssistantSegment[] = [
+    { kind: 'text', key: 'text:0', text: 'A', response },
+    { kind: 'thinking', key: 'thought', thinking: { key: 'thought', text: '思考' } },
+    { kind: 'text', key: 'text:1', text: 'B', response },
+    { kind: 'tool', key: 'call', tool: trace({ key: 'call', status: 'running' }) },
+  ]
+  for (const status of ['running', 'done'] as const) {
+    const call = segments[3]!
+    assert.ok(call.kind === 'tool')
+    call.tool.status = status
+    const view = presentAssistantTurn({ ...reply, live: true, segments })
+    assert.equal(view.copyText, status === 'done' ? 'AB' : '')
+    for (const key of ['text:0', 'text:1']) assert.deepEqual(resolveTurnDetail(view, key)?.record, segments.find(s => s.key === key))
+  }
+})
+
+test('后台动态保留常显工具的运行和失败，正文卡片不占主会话的四行窗口', () => {
+  const toolView: QualifiedToolView = { pluginId: 'demo', spec: { id: 'task', toolNames: ['task'], placement: 'record' } }
+  for (const status of ['running', 'error'] as const) {
+    const tool = trace({ key: 'job', callId: 'job', toolName: 'task', status, toolView })
+    const turn: AssistantTurn = { ...reply, live: true, segments: [{ kind: 'tool', key: tool.key, tool }] }
+    const { current } = selectConversationActivity(turn, { conversationId: 1, updatedAt: 1, text: '', tools: [{ callId: 'job', toolName: 'task', status }] })
+    assert.ok(current.kind === 'tool' && current.tool === tool)
+    assert.deepEqual(presentAssistantTurn(turn).process, [])
+  }
+})

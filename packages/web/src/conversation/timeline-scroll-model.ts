@@ -1,4 +1,4 @@
-import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
+import { sameJsonValue, type ConversationEntry, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import type { TimelineItem } from './timeline-model.js'
 import { newTimelineMessages } from './timeline-unread-model.js'
 
@@ -75,12 +75,14 @@ export function timelineUpdate(previous: TimelineSnapshot | undefined, next: Tim
   const added = newTimelineMessages(previous.visibleItems, visibleItems, previous.detailEntries, detailEntries)
   if (keepsReadingPosition(mode) && (sendingPending || !readingActive) && lastHumanKey !== previous.lastHumanKey &&
     added.some(item => item.key === lastHumanKey)) return 'follow'
-  if (added.length || previous.status !== next.status || previous.compacting !== next.compacting || previous.live !== next.live) {
+  if (added.length || previous.status !== next.status || previous.compacting !== next.compacting || previous.live?.updatedAt !== next.live?.updatedAt || !sameJsonValue(previous.live, next.live)) {
     return { added: added.length }
   }
-  // External traces can replace the projected turn without a new live frame. History
-  // refreshes also rebuild turns, so only compare identity inside a stable window.
   const tail = visibleItems.at(-1)
-  if (tail?.kind === 'assistant' && (detailEntries === previous.detailEntries
-    ? tail !== previous.visibleItems.at(-1) : detailEntries.at(-1)?.id !== previous.detailEntries.at(-1)?.id)) return { added: 0 }
+  if (tail?.kind !== 'assistant') return
+  if (detailEntries.at(-1)?.id !== previous.detailEntries.at(-1)?.id) return { added: 0 }
+  // Only a live external trace can deliver progress without changing the entries or live frame.
+  const prior = previous.visibleItems.at(-1)
+  if (tail.live && prior?.kind === 'assistant' && detailEntries === previous.detailEntries &&
+    !sameJsonValue(tail.segments, prior.segments)) return { added: 0 }
 }

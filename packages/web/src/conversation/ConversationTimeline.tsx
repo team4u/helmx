@@ -96,7 +96,7 @@ export function ConversationTimeline({
   const detailsReady = conversationDetail !== undefined
   const scroll = useTimelineScroll({
     conversation, detailEntries, view, live, detailsReady, latestResetEntryId: conversationDetail?.latestResetEntryId,
-    highlightId: highlightedEntry?.entryId, outlineScrollRequest, outlineOpen, onActiveOutlineChange, readingActive, sendingPending,
+    highlightedEntry, outlineScrollRequest, outlineOpen, onActiveOutlineChange, readingActive, sendingPending,
   })
 
   const selection = useSelectionAsk({
@@ -126,12 +126,12 @@ export function ConversationTimeline({
   const releasedEntryIds = useMemo(() => {
     const ids = new Set<string>()
     if (highlightedEntry?.conversationId === conversation.id && highlightedEntry.entryId) ids.add(String(highlightedEntry.entryId))
-    if (scroll.localHighlightEntryId) ids.add(scroll.localHighlightEntryId)
+    if (scroll.highlightEntryId) ids.add(scroll.highlightEntryId)
     if (scroll.restoringEntryId !== undefined) ids.add(String(scroll.restoringEntryId))
     if (outlineScrollRequest?.entryId) ids.add(outlineScrollRequest.entryId)
     if (editingEntryId !== null && editingEntryId > 0) ids.add(String(editingEntryId))
     return ids
-  }, [highlightedEntry, conversation.id, scroll.localHighlightEntryId, scroll.restoringEntryId, outlineScrollRequest, editingEntryId])
+  }, [highlightedEntry, conversation.id, scroll.highlightEntryId, scroll.restoringEntryId, outlineScrollRequest, editingEntryId])
   const cvExclusions: ContainmentExclusions = {
     releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine: scroll.charsPerLine, presentationFor: view.presentationFor,
   }
@@ -161,9 +161,7 @@ export function ConversationTimeline({
   const renderItem = (item: TimelineItem): ReactNode => {
     const anchorId = timelineAnchorId(item)
     const ids = timelineEntryIds(item)
-    const matches = (target: string) => anchorId === target || ids.some(id => String(id) === target)
-    const highlighted = (highlightedEntry?.conversationId === conversation.id && matches(String(highlightedEntry.entryId))) ||
-      (scroll.localHighlightEntryId !== undefined && matches(scroll.localHighlightEntryId))
+    const highlighted = anchorId === scroll.highlightEntryId
     const wrapper = {
       tabIndex: -1, 'data-entry-id': anchorId,
       'data-entry-ids': (item.kind === 'assistant' && item.turnKey) || ids.length > 1 ? ids.join(',') : undefined,

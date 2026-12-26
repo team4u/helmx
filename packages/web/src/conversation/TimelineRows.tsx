@@ -18,7 +18,7 @@ import {
   toolRowStats,
   type AskUserToolOutcome,
 } from './tool-body-model.js'
-import { isStepPlacement, replacesToolRow, toolRowView, type ToolPlacement } from './tool-placement.js'
+import { isAnswerPlacement, isStepPlacement, replacesToolRow, toolRowView, type ToolPlacement } from './tool-placement.js'
 
 function renderToolElapsed(tool: ToolTrace): ReactNode {
   if (!hasToolTiming(tool)) return undefined
@@ -41,7 +41,7 @@ interface TraceRowProps {
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
   const { tool, conversationId, placement } = props
-  if (tool.inputTruncated && tool.inputEntryId && tool.callId && (placement === 'answer' || placement === 'after-answer')) {
+  if (tool.inputTruncated && tool.inputEntryId && tool.callId && isAnswerPlacement(placement)) {
     return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
   }
   return <ToolRow {...props} />
