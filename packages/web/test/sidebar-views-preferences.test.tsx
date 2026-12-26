@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
+import { screenNavPair } from './helpers/shell-catalog.js'
 import * as React from 'react'
 import { UiStateStore } from '@helmx/ui'
 import type { PluginUiContribution, UiPreferences } from '@helmx/protocol/browser'
@@ -18,15 +19,11 @@ const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const e = React.createElement
 
-const pair = (pluginId: string, id: string, navId: string, label: { en: string; 'zh-CN': string }, icon: string, order: number, quickEntry?: boolean): PluginUiContribution[] => [
-  { pluginId, surface: 'screen', spec: { id, label, icon } },
-  { pluginId, surface: 'sidebar.item', spec: { id: navId, label, icon, target: `screen:${pluginId}/${id}`, order, ...(quickEntry ? { quickEntry: true } : {}) } },
-]
 const SAMPLE_UI: PluginUiContribution[] = [
-  ...pair('builtin:notes', 'library', 'notes-library', { en: 'Notes', 'zh-CN': '笔记库' }, 'book-open', 10, true),
-  ...pair('builtin:terminal', 'main', 'terminal-main', { en: 'Terminals', 'zh-CN': '终端' }, 'terminal', 20, true),
-  ...pair('builtin:triggers', 'triggers', 'triggers-manager', { en: 'Triggers', 'zh-CN': '触发器' }, 'clock', 15),
-  ...pair('builtin:acp', 'agents', 'acp-agents', { en: 'ACP Agents', 'zh-CN': 'ACP 代理' }, 'cpu', 25),
+  ...screenNavPair('builtin:notes', 'library', 'notes-library', { en: 'Notes', 'zh-CN': '笔记库' }, { icon: 'book-open' }, { order: 10, quickEntry: true }),
+  ...screenNavPair('builtin:terminal', 'main', 'terminal-main', { en: 'Terminals', 'zh-CN': '终端' }, { icon: 'terminal' }, { order: 20, quickEntry: true }),
+  ...screenNavPair('builtin:triggers', 'triggers', 'triggers-manager', { en: 'Triggers', 'zh-CN': '触发器' }, { icon: 'clock' }, { order: 15 }),
+  ...screenNavPair('builtin:acp', 'agents', 'acp-agents', { en: 'ACP Agents', 'zh-CN': 'ACP 代理' }, { icon: 'cpu' }, { order: 25 }),
 ]
 
 let activeStore: HelmxExternalStore | null = null

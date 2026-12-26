@@ -49,6 +49,11 @@ async function withGrid(
 const buttons = (scope: ParentNode) => [...scope.querySelectorAll<HTMLButtonElement>('.overview-card-open')]
 const focusedId = () => document.activeElement?.closest('.overview-card-open')?.querySelector('.overview-card-id')?.textContent
 
+async function moveFocus(key: string, expected: string) {
+  await actKey(document.activeElement, key)
+  assert.equal(focusedId(), expected, key)
+}
+
 test('总览共享窗口覆盖大量单卡分组，折叠裁切批量全选，跨窗口导航跳过已收起组', async () => {
   await withGrid('node', async container => {
     assert.equal(container.querySelectorAll('.helmx-virtual-rows').length, 1)
@@ -70,13 +75,10 @@ test('总览共享窗口覆盖大量单卡分组，折叠裁切批量全选，�
     assert.ok(bar.textContent?.includes('299 selected'))
     assert.equal(buttons(second).length, 0)
     await act(async () => buttons(container)[0]!.focus())
-    await actKey(document.activeElement, 'ArrowDown')
-    assert.equal(focusedId(), '#298')
-    await actKey(document.activeElement, 'End')
-    assert.equal(focusedId(), '#1')
+    await moveFocus('ArrowDown', '#298')
+    await moveFocus('End', '#1')
     assert.equal(document.activeElement?.getAttribute('aria-pressed'), 'true')
-    await actKey(document.activeElement, 'Home')
-    assert.equal(focusedId(), '#300')
+    await moveFocus('Home', '#300')
     assert.ok(container.querySelectorAll('.overview-section').length < 40)
   })
 })
@@ -92,23 +94,18 @@ test('总览按实测宽度分排，保留操作区按键、跨窗口单停靠�
     await act(async () => buttons(container)[0]!.focus())
     await actKey(document.activeElement, 'ArrowRight')
     assert.ok(document.activeElement?.closest('.overview-card-actions'))
-    await actKey(document.activeElement, 'ArrowRight')
-    assert.equal(focusedId(), '#299')
+    await moveFocus('ArrowRight', '#299')
     assert.equal((await actKey(document.activeElement, 'ArrowDown', { altKey: true })).defaultPrevented, false)
-    await actKey(document.activeElement, 'ArrowDown')
-    assert.equal(focusedId(), '#296')
-    await resize(800)
-    assert.equal(focusedId(), '#296')
-    await resize(1200)
-    assert.equal(focusedId(), '#296')
-    await actKey(document.activeElement, 'End')
-    assert.equal(focusedId(), '#1')
+    await moveFocus('ArrowDown', '#296')
+    for (const width of [800, 1200]) {
+      await resize(width)
+      assert.equal(focusedId(), '#296')
+    }
+    await moveFocus('End', '#1')
     assert.ok(container.querySelector<HTMLElement>('.screen-host-body')!.scrollTop > 0)
-    await actKey(document.activeElement, 'ArrowUp')
-    assert.equal(focusedId(), '#4')
+    await moveFocus('ArrowUp', '#4')
     assert.equal(buttons(container).filter(b => b.tabIndex === 0).length, 1)
-    await actKey(document.activeElement, 'Home')
-    assert.equal(focusedId(), '#300')
+    await moveFocus('Home', '#300')
     const toggle = container.querySelector<HTMLButtonElement>('.screen-section-toggle')!
     await act(async () => toggle.focus())
     await actClick(toggle)

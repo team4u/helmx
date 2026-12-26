@@ -1,23 +1,23 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { clickAndFlush } from './helpers/shell-interactions.js'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import type { StatusLightTone } from '@helmx/ui'
-import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
-import { makePlugin, makeSnapshotFrame, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
-import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
+import { ensureHappyDom, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { jsonOk } from './helpers/fetch-stub.js'
+import { makePlugin, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
+import { snapshotRoute } from './helpers/shell-api.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { DEFAULT_SCREEN_WINDOW_LIMIT, pruneScreenWindows, touchScreenWindows, type ScreenWindowEntry } from '../src/screens/screen-window-model.js'
 
 ensureHappyDom()
 const { Screen, ScreenTopbarTrailingContext, TooltipProvider, useKeepAliveCleanup, useScreenSidebarHosted, useScreenTabHost } = await import('@helmx/ui')
 const { useScreenParams } = await import('@helmx/plugin-client')
-const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
+const { setupScreenSuite, updateScreen } = await import('./helpers/screen-harness.js')
 const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
@@ -26,10 +26,6 @@ const { ScreenHost } = await import('../src/screens/ScreenHost.js')
 const { useHelmxExternalStore, useLocationTargets } = await import('../src/lib/store-context.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
-
-let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | undefined
-let restoreFetch: (() => void) | undefined
 
 const NOTES_PLUGIN = [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never]
 const MULTI_DOC_NOTES_UI: PluginUiContribution[] = [
@@ -50,32 +46,14 @@ const MULTI_DOC_NOTES_UI: PluginUiContribution[] = [
 const noteTarget = (path: string) => ({ kind: 'screen' as const, pluginId: 'ext:notes', screenId: 'library', params: { vault: 'default', path } })
 const noteKey = (path: string) => `screen:ext:notes/library?path=${encodeURIComponent(path)}&vault=default`
 
-function seedNotes(Comp: () => React.JSX.Element, hash: string): void {
-  seedPluginClientModule('ext:notes', 'index.tsx', { NotesScreen: Comp }, hash)
-  restoreFetch?.()
-  restoreFetch = stubFetch(async (input) =>
-    String(input).includes(`/api/plugins/${encodeURIComponent('ext:notes')}/client.mjs`)
-      ? new Response('', { status: 200, headers: { 'x-helmx-client-hash': hash } })
-      : new Response('{}', { status: 200 }),
-  )
-}
-
-const makeNotesStore = (overrides: TestStoreOverrides = {}) => {
-  const s = makeTestStore({ localePreference: 'en', plugins: NOTES_PLUGIN, primaryTarget: noteTarget('a.md'), uiContributions: MULTI_DOC_NOTES_UI, ...overrides })
-  activeStore = s
-  return s
-}
-
-async function mount(element: React.ReactElement): Promise<HTMLElement> {
-  mounted?.unmount()
-  mounted = await mountDomRoot(element)
-  await flushMacrotask(0)
-  return mounted.host
-}
+const { seedScreens, mountScreen, mount, unmount, setFetch } = setupScreenSuite()
+const seedNotes = (NotesScreen: () => React.JSX.Element, hash: string) => seedScreens([['ext:notes', { NotesScreen }, hash]])
+const makeNotesStore = (overrides: TestStoreOverrides = {}) => makeTestStore({
+  localePreference: 'en', plugins: NOTES_PLUGIN, primaryTarget: noteTarget('a.md'), uiContributions: MULTI_DOC_NOTES_UI, ...overrides,
+})
 
 async function openNote(store: HelmxExternalStore, path: string, opts: { tabMode?: 'pinned' | 'preview'; history?: 'push' | 'replace' } = { tabMode: 'pinned', history: 'push' }): Promise<void> {
-  await act(async () => store.actions.openTarget(noteTarget(path), opts))
-  await flushMacrotask(0)
+  await updateScreen(() => store.actions.openTarget(noteTarget(path), opts))
 }
 
 function ScreenStageHarness({ limit, withTabBar = false }: { limit?: number; withTabBar?: boolean }): React.JSX.Element {
@@ -97,15 +75,6 @@ function ScreenStageHarness({ limit, withTabBar = false }: { limit?: number; wit
 }
 
 describe('screen-window-keepalive', () => {
-  beforeAll(() => { mountSharedPluginNamespaces({ realHooks: true }) })
-
-  afterEach(() => {
-    mounted?.unmount(); mounted = undefined
-    activeStore?.dispose(); activeStore = undefined
-    document.body.innerHTML = ''
-    restoreFetch?.(); restoreFetch = undefined
-    resetPluginClientCache()
-  })
 
   test('pure screen-window-model: default limit 16, two-tier LRU preserves active/dirty/busy, and pruneScreenWindows drops closed & removed screens', () => {
     assert.equal(DEFAULT_SCREEN_WINDOW_LIMIT, 16)
@@ -151,7 +120,7 @@ describe('screen-window-keepalive', () => {
     }, 'notes-ka-hash-1')
 
     const store = makeNotesStore({ primaryTarget: noteTarget('inbox/a.md') })
-    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness /></HostStoreProviders>)
+    const host = await mountScreen(store, <ScreenStageHarness />)
     const [keyA, keyB] = [noteKey('inbox/a.md'), noteKey('inbox/b.md')]
     const frameA = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
     const pluginSlot = host.querySelector<HTMLElement>('.sidebar-plugin-slot')!
@@ -177,8 +146,7 @@ describe('screen-window-keepalive', () => {
     assert.ok(pluginSlot.querySelectorAll('.notes-tree-probe').length === 1 && pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path') === 'inbox/b.md')
 
     scrollerA.scrollTop = 0; scrollerA.scrollLeft = 0
-    await act(async () => store.actions.activateWorkspaceTab(keyA))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.activateWorkspaceTab(keyA))
     assert.ok(frameA.querySelector<HTMLElement>('.notes-scroll-container') === scrollerA && frameA.querySelector('.draft-value')?.textContent === 'edited:inbox/a.md')
     assert.ok(scrollerA.scrollTop === 240 && scrollerA.scrollLeft === 18 && pluginSlot.querySelectorAll('.notes-tree-probe').length === 1 && pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path') === 'inbox/a.md')
   })
@@ -209,14 +177,13 @@ describe('screen-window-keepalive', () => {
       profiles: [{ id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as never],
       primaryTarget: { kind: 'agent', profileId: 'assistant' },
     })
-    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness /></HostStoreProviders>)
+    const host = await mountScreen(store, <ScreenStageHarness />)
     const [keyA, keyB] = [noteKey('a.md'), noteKey('b.md')]
 
     await openNote(store, 'a.md', { tabMode: 'preview' })
     assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.preview, true)
     const frameA = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
-    await actClick(frameA.querySelector<HTMLButtonElement>('.mark-dirty-btn')!)
-    await flushMacrotask(0)
+    await clickAndFlush(frameA.querySelector<HTMLButtonElement>('.mark-dirty-btn')!)
     const tabA = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)
     assert.ok(tabA?.dirty === true && tabA?.preview === false && tabA?.label === 'Doc a.md' && store.getWorkspaceTabs().persistedLabels[keyA] === 'Doc a.md')
 
@@ -225,13 +192,11 @@ describe('screen-window-keepalive', () => {
 
     await act(async () => store.actions.closeAllWorkspaceTabs())
     assert.ok(guardCalls === 1 && resolveGuard !== null)
-    await act(async () => { resolveGuard!(false); await flushMacrotask(0) })
-    await flushMacrotask(0)
+    await updateScreen(async () => { resolveGuard!(false); await flushMacrotask(0) })
     assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), [keyA])
     assert.ok(store.getWorkspaceTabs().strip.activeKey === keyA && frameA.getAttribute('data-screen-frame-visible') === 'true' && frameA.querySelector('[data-doc-body="a.md"]')?.getAttribute('data-confirm-open') === 'true')
 
-    await actClick(frameA.querySelector<HTMLButtonElement>('.discard-close-btn')!)
-    await flushMacrotask(0)
+    await clickAndFlush(frameA.querySelector<HTMLButtonElement>('.discard-close-btn')!)
     assert.ok(!store.getWorkspaceTabs().strip.tabs.some((t) => t.key === keyA) && host.querySelector(`.screen-window-frame[data-screen-tab-key="${keyA}"]`) === null)
   })
 
@@ -239,12 +204,10 @@ describe('screen-window-keepalive', () => {
     let splitMultiDoc: boolean | undefined
     seedNotes(() => { splitMultiDoc = useScreenTabHost().multiDocHosted; return <Screen title="Notes Split"><div>Split body</div></Screen> }, 'notes-split-trailing-hash')
     const store = makeNotesStore({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { path: 'a.md' } } })
-    const host = await mount(
-      <HostStoreProviders value={store}>
-        <ScreenTopbarTrailingContext.Provider value={<button type="button" className="fake-mobile-tab-btn">3</button>}>
-          <ScreenHost pluginId="ext:notes" screenId="library" isSplit />
-        </ScreenTopbarTrailingContext.Provider>
-      </HostStoreProviders>,
+    const host = await mountScreen(store,
+      <ScreenTopbarTrailingContext.Provider value={<button type="button" className="fake-mobile-tab-btn">3</button>}>
+        <ScreenHost pluginId="ext:notes" screenId="library" isSplit />
+      </ScreenTopbarTrailingContext.Provider>,
     )
     assert.ok(splitMultiDoc === false && host.querySelector('.fake-mobile-tab-btn') === null)
   })
@@ -259,7 +222,7 @@ describe('screen-window-keepalive', () => {
     }, 'notes-status-tone-hash-1')
 
     const store = makeNotesStore({ localePreference: 'zh-CN' })
-    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness withTabBar /></HostStoreProviders>)
+    const host = await mountScreen(store, <ScreenStageHarness withTabBar />)
     const [keyA, keyB] = [noteKey('a.md'), noteKey('b.md')]
     const tabItem = (k: string) => host.querySelector<HTMLElement>(`.helmx-tab-strip-item[data-tab-key="${k}"]`)
     const tabState = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
@@ -272,14 +235,12 @@ describe('screen-window-keepalive', () => {
     assert.equal(host.querySelector(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)?.getAttribute('data-screen-frame-visible'), 'false')
     assert.ok(tabItem(keyB)?.querySelector('.helmx-tab-strip-status') === null && tabItem(keyA)?.querySelector('.helmx-tab-strip-status[data-tone="working"]') !== null)
 
-    await act(async () => statusSetters.get('a.md')?.({ tone: 'done', label: '已完成' }))
-    await flushMacrotask(0)
+    await updateScreen(() => statusSetters.get('a.md')?.({ tone: 'done', label: '已完成' }))
     assert.ok(tabState(keyA)?.statusTone === 'done' && tabState(keyA)?.statusLabel === '已完成')
     const dotA2 = tabItem(keyA)?.querySelector('.helmx-tab-strip-status')
     assert.ok(dotA2?.getAttribute('data-tone') === 'done' && dotA2.querySelector('.status-dot-done') !== null && dotA2.getAttribute('title') === '已完成')
 
-    await act(async () => statusSetters.get('a.md')?.({ tone: null, label: undefined }))
-    await flushMacrotask(0)
+    await updateScreen(() => statusSetters.get('a.md')?.({ tone: null, label: undefined }))
     assert.ok(tabState(keyA)?.statusTone === undefined && tabState(keyA)?.statusLabel === undefined && tabItem(keyA)?.querySelector('.helmx-tab-strip-status') === null)
   })
 
@@ -296,7 +257,7 @@ describe('screen-window-keepalive', () => {
     }, 'notes-scroll-manual-hash-1')
 
     const store = makeNotesStore()
-    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness /></HostStoreProviders>)
+    const host = await mountScreen(store, <ScreenStageHarness />)
     const keyA = noteKey('a.md')
     const frameA = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
     const normalBox = frameA.querySelector<HTMLElement>('.normal-scroll-box')!
@@ -315,8 +276,7 @@ describe('screen-window-keepalive', () => {
     manualViewport.scrollTop = 900; manualViewport.scrollLeft = 0
     dynamicBox.scrollTop = 410; dynamicBox.scrollLeft = 0
 
-    await act(async () => store.actions.activateWorkspaceTab(keyA))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.activateWorkspaceTab(keyA))
     assert.ok(normalBox.scrollTop === 180 && normalBox.scrollLeft === 12 && manualViewport.scrollTop === 900 && manualViewport.scrollLeft === 0 && dynamicBox.scrollTop === 410)
   })
 
@@ -329,17 +289,14 @@ describe('screen-window-keepalive', () => {
     }, 'notes-keepalive-boundary-hash-1')
 
     const store = makeNotesStore()
-    await mount(<HostStoreProviders value={store}><ScreenStageHarness limit={2} /></HostStoreProviders>)
+    await mountScreen(store, <ScreenStageHarness limit={2} />)
     assert.deepEqual(cleanups, [])
     await openNote(store, 'b.md')
-    await act(async () => store.actions.activateWorkspaceTab(noteKey('a.md')))
-    await flushMacrotask(0)
-    await act(async () => store.actions.activateWorkspaceTab(noteKey('b.md')))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.activateWorkspaceTab(noteKey('a.md')))
+    await updateScreen(() => store.actions.activateWorkspaceTab(noteKey('b.md')))
     assert.deepEqual(cleanups, [])
 
-    await act(async () => store.actions.closeWorkspaceTab(noteKey('a.md')))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.closeWorkspaceTab(noteKey('a.md')))
     assert.deepEqual(cleanups, ['a.md'])
     await openNote(store, 'c.md')
     assert.deepEqual(cleanups, ['a.md'])
@@ -366,7 +323,7 @@ describe('screen-window-keepalive', () => {
     }, 'notes-replace-inplace-hash-1')
 
     const store = makeNotesStore({ primaryTarget: noteTarget('topics/old.md') })
-    const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness withTabBar /></HostStoreProviders>)
+    const host = await mountScreen(store, <ScreenStageHarness withTabBar />)
     const oldKey = noteKey('topics/old.md')
     const newKey = noteKey('topics/renamed.md')
     const tabState = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
@@ -402,8 +359,7 @@ describe('screen-window-keepalive', () => {
     assert.ok(tabState(oldKey) === undefined && host.querySelector(`.helmx-tab-strip-item[data-tab-key="${oldKey}"]`) === null)
     assert.ok(host.querySelector(`.helmx-tab-strip-item[data-tab-key="${newKey}"]`)?.textContent?.includes('Renamed Note Title') === true)
 
-    await act(async () => store.actions.closeWorkspaceTab(newKey))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.closeWorkspaceTab(newKey))
     assert.ok(guardCalls === 1 && store.getWorkspaceTabs().strip.activeKey === newKey && host.querySelectorAll('.screen-window-frame').length === 1)
 
     // Opening a brand-new tab at the old path later must allocate a distinct frameId without key collision.
@@ -424,14 +380,14 @@ describe('screen-window-keepalive', () => {
         return <Screen title={path} tabTitle={`Editing ${path}`} tabDirty onBeforeTabClose={() => { guardCalls.push(path); return false }}>{path}</Screen>
       },
     }, hash)
-    const snapshot = new TextEncoder().encode(makeSnapshotFrame({
+    const events = snapshotRoute({
       plugins: [makePlugin({ id: 'ext:notes', name: 'Notes', clientHashes: { 'index.tsx': hash } })],
       ui: MULTI_DOC_NOTES_UI,
-    }))
-    restoreFetch = stubFetch(async (input, init) => {
+    })
+    setFetch(async (input, init) => {
       const url = String(input)
       if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (url === '/api/events') return eventStreamResponse(hangingEventStream((send) => send(snapshot), { signal: init?.signal }))
+      if (url === events.match) return events.respond({ signal: init?.signal })
       if (url.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': hash } })
       return jsonOk([])
     })
@@ -450,7 +406,8 @@ describe('screen-window-keepalive', () => {
       )
     }
     const provider = (key: string) => <React.StrictMode><HelmxStoreProvider key={key}><StageProbe /></HelmxStoreProvider></React.StrictMode>
-    await mount(provider('first'))
+    const mounted = await mount(provider('first'))
+    await flushMacrotask(0)
     assert.equal(stores.size, 1)
     const [first] = stores
     assert.ok(first)
@@ -469,12 +426,12 @@ describe('screen-window-keepalive', () => {
     assert.equal(first.getWorkspaceTabs().strip.activeKey, keyA)
 
     await act(async () => first.setWorkspaceTabDynamicMeta(keyA, { title: 'First provider only' }))
-    await mounted!.rerender(provider('second'))
+    await mounted.rerender(provider('second'))
     await waitForCondition(() => first.isDisposed() && stores.size === 2)
     const second = [...stores].find((store) => store !== first)!
     await waitForCondition(() => second.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === keyA && tab.label === 'Editing a.md'))
     assert.equal(second.isDisposed(), false)
-    mounted!.unmount(); mounted = undefined
+    unmount()
     await waitForCondition(() => second.isDisposed())
   })
 
@@ -487,21 +444,19 @@ describe('screen-window-keepalive', () => {
     }, 'notes-strict-binding-hash-1')
 
     const store = makeNotesStore({ primaryTarget: noteTarget('a.md') })
-    const host = await mount(<HostStoreProviders value={store}><React.StrictMode><ScreenStageHarness /></React.StrictMode></HostStoreProviders>)
+    const host = await mountScreen(store, <React.StrictMode><ScreenStageHarness /></React.StrictMode>)
     const [keyA, keyB] = [noteKey('a.md'), noteKey('b.md')]
     const tabState = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
     assert.ok(host.querySelector('.screen-window-frame') !== null)
 
     // Development-only cleanup -> setup replay of the same key must restore what the first pass released.
     assert.ok(tabState(keyA)?.label === 'Strict a.md' && tabState(keyA)?.dirty === true)
-    await act(async () => store.actions.closeWorkspaceTab(keyA))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.closeWorkspaceTab(keyA))
     assert.ok(guardCalls === 1 && store.getWorkspaceTabs().strip.activeKey === keyA)
 
     await openNote(store, 'b.md')
     assert.ok(tabState(keyA)?.label === 'Strict a.md' && tabState(keyA)?.dirty === true && tabState(keyB)?.label === 'Strict b.md' && tabState(keyB)?.dirty !== true)
-    await act(async () => store.actions.activateWorkspaceTab(keyA))
-    await flushMacrotask(0)
+    await updateScreen(() => store.actions.activateWorkspaceTab(keyA))
     assert.ok(store.getWorkspaceTabs().strip.activeKey === keyA && tabState(keyB)?.label === 'Strict b.md' && tabState(keyB)?.dirty !== true)
   })
 })

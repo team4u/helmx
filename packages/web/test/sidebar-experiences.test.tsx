@@ -4,33 +4,32 @@ import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
-import { TooltipProvider } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { ROW_LONG_PRESS_DELAY_MS, ROW_TOUCH_CLICK_SUPPRESS_MS } from '../src/shell/sidebar-gesture-model.js'
 import {
   actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks,
-  mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot,
+  mockMatchMedia, resetHappyDom, waitForCondition,
 } from './helpers/dom-harness.js'
 import {
   actDoubleClick, actHover, actTouch, getByLabel, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
 import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { withMobileApp } from './helpers/mobile-app.js'
+import { sendEvent } from './helpers/shell-api.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
-const e = React.createElement
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
-const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
+const { createShellRoot } = await import('./helpers/shell-root.js')
+const { withStoreRoot } = await import('./helpers/host-store.js')
 const { SidebarConversationBrowser, SidebarScopeTabs } = await import('../src/shell/SidebarConversationGroups.js')
 const { useSidebarNavigation } = await import('../src/shell/use-sidebar-navigation.js')
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
-const { App } = await import('../src/App.js')
 
 const DEFAULT_PROFILES: Profile[] = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
 const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
@@ -44,18 +43,11 @@ function ConnectedList({ onNavigate }: { onNavigate?: () => void }): React.React
   return <>{!!navigation.directories.length && <SidebarScopeTabs {...props} />}<SidebarConversationBrowser {...props} /></>
 }
 
-let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | null = null
-
-async function renderList(store: HelmxExternalStore, onNavigate?: () => void): Promise<HTMLElement> {
-  mounted?.unmount(); activeStore?.dispose(); activeStore = store
-  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(ConnectedList, { onNavigate }))))
-  return mounted.container
-}
+const { render, dispose } = createShellRoot()
+const renderList = (store: HelmxExternalStore, onNavigate?: () => void) => render(store, <ConnectedList onNavigate={onNavigate} />, true)
 
 afterEach(() => {
-  mounted?.unmount(); mounted = undefined
-  activeStore?.dispose(); activeStore = null
+  dispose()
   resetStandbyDrafts()
   resetHappyDom()
 })
@@ -662,80 +654,50 @@ test('desktop double-click sequence: preceding clicks never mutate wrong convers
 })
 
 test('App mobile drawer swipe-left archive keeps Undo toast reachable and restores on Undo', async () => {
-  const [origMatchMedia, origWidth, origHeight, origHash] = [window.matchMedia, window.innerWidth, window.innerHeight, window.location.hash]
-  const hd = window as Window & { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }
-  const encoder = new TextEncoder()
   const patches: Array<{ id: number; body: Record<string, unknown> }> = []
-  let pushSse: ((chunk: Uint8Array) => void) | null = null
-
-  hd.happyDOM?.setViewport?.({ width: 390, height: 800 })
-  Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-  window.matchMedia = ((media: string) => ({ matches: media.includes('max-width'), media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false } })) as typeof window.matchMedia
-  window.history.replaceState(null, '', '#/a/assistant')
-  resetStandbyDrafts()
-
+  let pushSse: ((chunk: Uint8Array) => void) | undefined
   const conv1 = conv({ id: 1, title: '激活对话', updatedAt: 2000 })
   const conv2 = conv({ id: 2, title: '待归档会话', stateChangeSeq: 4, updatedAt: 1000 })
-  const fetchStub = stubFetchJson([
-    { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
-    {
-      match: '/api/events',
-      respond: ({ signal }: RecordedFetchCall) => new Response(
-        hangingEventStream((send) => {
-          pushSse = send
-          send(encoder.encode(makeSnapshotFrame({ bootId: 'mobile-swipe-boot', seq: 1, conversations: [conv1, conv2] })))
-        }, { signal }),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
-    },
-    { match: '/api/profiles', respond: DEFAULT_PROFILES },
-    {
+  await withMobileApp({
+    bootId: 'mobile-swipe-boot', conversations: [conv1, conv2], profiles: DEFAULT_PROFILES,
+    models: 'unconfigured', appProps: { connectionBannerDelayMs: 60_000 },
+    onSseSend: send => { pushSse = send },
+    extraRoutes: [{
       match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH',
       respond: ({ url, json }: RecordedFetchCall) => {
         const id = Number(/^\/api\/conversations\/(\d+)$/.exec(url)![1])
         const body = (json ?? {}) as Record<string, unknown>
         patches.push({ id, body })
         const updated = { ...conv2, ...body, stateChangeSeq: patches.length === 1 ? 5 : 6 }
-        pushSse?.(encoder.encode(`event: conversation.upsert\ndata: ${JSON.stringify({ seq: patches.length + 1, event: { type: 'conversation.upsert', conversation: updated } })}\n\n`))
+        sendEvent(pushSse, patches.length + 1, { type: 'conversation.upsert', conversation: updated })
         return updated
       },
-    },
-  ], { fallback: [] })
+    }],
+  }, async ({ container }) => {
+    await waitForCondition(() => container.querySelector('.mobile-nav-toggle') !== null)
+    await actClick(container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!)
+    await waitForCondition(() => findRowByTitle(container, '待归档会话') !== null)
 
-  try {
-    const mobileRoot = await mountDomRoot(e(App, { connectionBannerDelayMs: 60_000 }))
-    try {
-      await waitForCondition(() => mobileRoot.container.querySelector('.mobile-nav-toggle') !== null)
-      await actClick(mobileRoot.container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!)
-      await waitForCondition(() => findRowByTitle(mobileRoot.container, '待归档会话') !== null)
+    const row = findRowByTitle(container, '待归档会话')
+    await touch(row, 'touchstart', 210, 140)
+    await touch(row, 'touchmove', 90, 141)
+    await touch(row, 'touchend', 90, 141)
+    await flushMicrotasks()
+    assert.equal(patches[0]?.id, 2)
+    assert.deepEqual(patches[0]?.body.tags, [ARCHIVED_TAG])
+    assert.ok(container.querySelector('.helmx-shell')!.classList.contains('sidebar-open'))
 
-      const row = findRowByTitle(mobileRoot.container, '待归档会话')
-      await touch(row, 'touchstart', 210, 140)
-      await touch(row, 'touchmove', 90, 141)
-      await touch(row, 'touchend', 90, 141)
-      await flushMicrotasks()
-      assert.equal(patches[0]?.id, 2)
-      assert.deepEqual(patches[0]?.body.tags, [ARCHIVED_TAG])
-      assert.ok(mobileRoot.container.querySelector('.helmx-shell')!.classList.contains('sidebar-open'))
-
-      const toastOverlay = mobileRoot.container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
-      const undoBtn = toastOverlay.querySelector<HTMLButtonElement>('button.toast-custom-action-btn')!
-      assert.ok(undoBtn !== null && (undoBtn.textContent?.includes('Undo') || undoBtn.textContent?.includes('撤销')))
-      await act(async () => { undoBtn.focus() })
-      const focusableWhileDrawerOpen = document.activeElement === undoBtn
-      await actClick(undoBtn)
-      await flushMicrotasks()
-      assert.equal(patches.length, 2)
-      assert.deepEqual(patches[1]?.body.tags, [])
-      assert.ok(toastOverlay.getAttribute('aria-hidden') === null && !toastOverlay.hasAttribute('inert') && focusableWhileDrawerOpen)
-    } finally { mobileRoot.unmount() }
-  } finally {
-    resetStandbyDrafts(); fetchStub.restore()
-    window.matchMedia = origMatchMedia
-    Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true })
-    hd.happyDOM?.setViewport?.({ width: origWidth, height: origHeight })
-    window.history.replaceState(null, '', origHash || '#')
-  }
+    const toastOverlay = container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+    const undoBtn = toastOverlay.querySelector<HTMLButtonElement>('button.toast-custom-action-btn')!
+    assert.ok(undoBtn !== null && (undoBtn.textContent?.includes('Undo') || undoBtn.textContent?.includes('撤销')))
+    await act(async () => { undoBtn.focus() })
+    const focusableWhileDrawerOpen = document.activeElement === undoBtn
+    await actClick(undoBtn)
+    await flushMicrotasks()
+    assert.equal(patches.length, 2)
+    assert.deepEqual(patches[1]?.body.tags, [])
+    assert.ok(toastOverlay.getAttribute('aria-hidden') === null && !toastOverlay.hasAttribute('inert') && focusableWhileDrawerOpen)
+  })
 })
 
 test('万条会话默认显示最近八条和当前会话，搜索时恢复全量虚拟列表和跨窗口键盘导航', async () => {

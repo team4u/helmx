@@ -1,21 +1,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
-import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { useHelmxExternalStore, useHelmxStore } from '../src/lib/store-context.js'
+import { withLiveStore } from './helpers/live-store-harness.js'
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
-import { flushMacrotask, mountDomRoot } from './helpers/dom-harness.js'
-import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { flushMacrotask } from './helpers/dom-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeConversation } from './helpers/fixtures.js'
+import { snapshotStream } from './helpers/shell-api.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
-import type { ResolvedTarget, SidebarSpace } from '../src/lib/types.js'
+import type { HelmxStoreValue, ResolvedTarget, SidebarSpace } from '../src/lib/types.js'
 
-const e = React.createElement
-const encoder = new TextEncoder()
 const CONV_1 = makeConversation({ id: 1, title: '深链会话', cwd: '/root/code/helm', model: 'test/model', completionSeq: 1, createdAt: 1, updatedAt: 1 })
 const BASE_UI: PluginUiContribution[] = [
   { pluginId: 'test:nav', surface: 'sidebar.item', spec: { id: 'overview', label: '总览', icon: 'layout-grid', target: 'screen:test:nav/overview', order: 10 } },
@@ -23,8 +19,6 @@ const BASE_UI: PluginUiContribution[] = [
   { pluginId: 'test:nav', surface: 'screen', spec: { id: 'overview', label: '总览', icon: 'layout-grid' } },
   { pluginId: 'test:nav', surface: 'screen', spec: { id: 'detail', label: '详情', icon: 'list' } },
 ]
-
-interface ProbeSnapshot { target: string; hash: string; historyLength: number }
 
 function describeTarget(t: ResolvedTarget): string {
   switch (t.kind) {
@@ -41,60 +35,42 @@ function describeTarget(t: ResolvedTarget): string {
   }
 }
 
-async function withSpaceApp(
-  hash: string,
-  fn: (app: {
-    snap: () => ProbeSnapshot
-    step: (op: () => void) => Promise<void>
-    rail: (space: SidebarSpace) => Promise<void>
-    openTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => Promise<void>
-    pinTab: (key: string) => Promise<void>
-    closeTab: (key: string) => Promise<void>
-    openSidebarEntry: (target: ResolvedTarget) => Promise<void>
-    settle: () => Promise<void>
-  }) => Promise<void>,
-  ui: PluginUiContribution[] = BASE_UI,
-): Promise<void> {
+function navigation(store: () => HelmxStoreValue) {
+  const settle = () => flushMacrotask(25)
+  async function step(op: () => void) {
+    await act(async () => op())
+    await settle()
+  }
+  function snap() {
+    const { hash } = window.location
+    const params = new URLSearchParams(hash.split('?')[1] ?? '')
+    assert.ok(params.get('sidebar') === null && params.get('sidebarSpace') === null, hash)
+    return { target: describeTarget(store().primaryTarget), hash, historyLength: window.history.length }
+  }
+  return {
+    snap, step,
+    rail: (space: SidebarSpace) => step(() => store().openSpace(space)),
+    openTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => step(() => store().openTarget(target, opts)),
+    pinTab: (key: string) => act(async () => store().pinWorkspaceTab(key)),
+    closeTab: (key: string) => step(() => store().closeWorkspaceTab(key)),
+    openSidebarEntry: (target: ResolvedTarget) => step(() => {
+      const { openTarget, workspaceTabs, groupedUi } = store()
+      openTarget(resolveSidebarTabTarget(target, workspaceTabs, groupedUi.screens))
+    }),
+  }
+}
+
+async function withSpaceApp(hash: string, fn: (app: ReturnType<typeof navigation>) => Promise<void>, ui = BASE_UI) {
   clearWindowUiStateStorage()
   window.history.replaceState(null, '', hash)
-  const fetchStub = stubFetchJson([
+  await withFetchJson([
     { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
-    { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(hangingEventStream((send) => { send(encoder.encode(makeSnapshotFrame({ bootId: 'test-boot', seq: 1, conversations: [CONV_1], ui }))) }, { signal }), { status: 200 }) },
+    { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(snapshotStream({ bootId: 'test-boot', conversations: [CONV_1], ui }, { signal })) },
     { match: '/api/profiles', respond: [{ id: 'assistant', name: 'Assistant' }] },
-  ], { fallback: [] })
-
-  let captured: ProbeSnapshot = { target: '', hash: '', historyLength: 0 }
-  let railFn!: (space: SidebarSpace) => void
-  let openTargetFn!: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
-  let pinTabFn!: (key: string) => void
-  let closeTabFn!: (key: string) => void
-  let openSidebarEntryFn!: (target: ResolvedTarget) => void
-
-  function App(): React.ReactNode {
-    const store = useHelmxStore()
-    const ext = useHelmxExternalStore()
-    captured = { target: describeTarget(store.primaryTarget), hash: '', historyLength: window.history.length }
-    railFn = (s) => store.openSpace(s)
-    openTargetFn = (t, o) => store.openTarget(t, o)
-    pinTabFn = (k) => store.pinWorkspaceTab(k)
-    closeTabFn = (k) => store.closeWorkspaceTab(k)
-    openSidebarEntryFn = (t) => store.openTarget(resolveSidebarTabTarget(t, ext?.getWorkspaceTabs(), ext?.getGroupedUi().screens))
-    return e('div', { 'data-probe': 'root' })
-  }
-
-  const mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(App)))
-  const settle = () => flushMacrotask(25)
-  const step = async (op: () => void) => { await act(async () => op()); await settle() }
-  const snap = (): ProbeSnapshot => {
-    const cur = { ...captured, hash: window.location.hash, historyLength: window.history.length }
-    const params = new URLSearchParams(cur.hash.split('?')[1] ?? '')
-    assert.ok(params.get('sidebar') === null && params.get('sidebarSpace') === null, cur.hash)
-    return cur
-  }
-  try {
-    await settle()
-    await fn({ snap, step, rail: (s) => step(() => railFn(s)), openTarget: (t, o) => step(() => openTargetFn(t, o)), pinTab: (k) => act(async () => pinTabFn(k)), closeTab: (k) => step(() => closeTabFn(k)), openSidebarEntry: (t) => step(() => openSidebarEntryFn(t)), settle })
-  } finally { mounted.unmount(); fetchStub.restore() }
+  ], () => withLiveStore(async ({ store }) => {
+    await flushMacrotask(25)
+    await fn(navigation(store))
+  }), { fallback: [] })
 }
 
 test('空间导航：深链恢复、固定标签跨空间 MRU 恢复、关闭不复活、预览槽隔离与浏览器前进/后退', async () => {
@@ -157,9 +133,10 @@ test('总览一级目的地 MRU 与 quickEntry 独立入口严格隔离（含冷
     await app.rail('settings'); await app.rail('conversations'); assert.equal(app.snap().target, 'overview')
 
     await app.openTarget({ kind: 'conversation', conversationId: 1 })
-    window.history.pushState(null, '', '#/overview')
-    window.dispatchEvent(new Event('hashchange'))
-    await app.settle()
+    await app.step(() => {
+      window.history.pushState(null, '', '#/overview')
+      window.dispatchEvent(new Event('hashchange'))
+    })
     assert.equal(app.snap().target, 'overview')
     await app.rail('settings'); await app.rail('conversations'); assert.equal(app.snap().target, 'overview')
   })

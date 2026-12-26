@@ -1,22 +1,19 @@
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
+import { actPointerDown } from './dom-interactions.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
-import { stubFetchJson, withFetchJson, type RecordedFetchCall } from './fetch-stub.js'
+import { stubFetchJson, withFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation, makePlugin } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 
 const e = React.createElement
 export const BASE_PROFILES = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
-const createdStores: HelmxExternalStore[] = []
 
-export function disposeOverviewTestEnv(): void {
-  while (createdStores.length > 0) createdStores.pop()!.dispose()
-  resetOverviewSearchDebounceMs()
-  resetHappyDom()
-}
+// resetHappyDom already disposes stores created by makeTestStore and resets the overview debounce.
+export const disposeOverviewTestEnv = resetHappyDom
+export const runAct = (fn: () => void | Promise<void>) => act(async () => { await fn() })
 
 export const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
   makeConversation(partial.id, { title: `会话 ${partial.id}`, cwd: '/tmp', model: 'zhipu/glm-4.6', thinkingLevel: '', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial })
@@ -43,9 +40,7 @@ export const groupDirectoryFixture = () => ({
 })
 
 export function overviewStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
-  const store = makeTestStore({ profiles: BASE_PROFILES, ...overrides })
-  createdStores.push(store)
-  return store
+  return makeTestStore({ profiles: BASE_PROFILES, ...overrides })
 }
 
 export const overviewScenarioStore = (): HelmxExternalStore => overviewStore({
@@ -93,15 +88,14 @@ export function archiveListFixture(conversations: readonly ConversationSummary[]
   return { conversations: roots.slice(offset, offset + limit), nextCursor: roots.length > offset + limit ? String(offset + limit) : undefined }
 }
 
-export function withArchiveOverview(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<void>) {
+export function withArchiveOverview(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<void>, bulkDelete?: FetchJsonRouteHandler) {
   return withFetchJson({
+    ...(bulkDelete && { 'POST /api/conversations/bulk-delete': bulkDelete }),
     'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
   }, () => withOverview(store, fn))
 }
 
-export async function openDropdownTrigger(trigger: HTMLElement): Promise<void> {
-  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-}
+export const openDropdownTrigger = actPointerDown
 
 const findOpenMenuItem = (itemSelector: string): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.matches(itemSelector))
@@ -147,12 +141,7 @@ export const overviewSettle = flushMicrotasks
 export const cardById = (container: HTMLElement, id: number): HTMLElement | undefined =>
   [...container.querySelectorAll<HTMLElement>('.overview-card')].find((card) => card.textContent?.includes(`#${id}`))
 
-export function installConversationMutationStub(): {
-  patches: Array<{ id: number; tags?: string[] }>
-  deletes: number[]
-  bulkDeletes: number[][]
-  restore: () => void
-} {
+export function installConversationMutationStub() {
   const patches: Array<{ id: number; tags?: string[] }> = [], deletes: number[] = [], bulkDeletes: number[][] = []
   const { restore } = stubFetchJson([
     { match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH', respond: (call: RecordedFetchCall) => { const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1]); const tags = (call.json as { tags?: string[] } | undefined)?.tags; patches.push({ id, tags }); return { id, tags: tags ?? [] } } },
