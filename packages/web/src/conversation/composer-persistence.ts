@@ -6,7 +6,7 @@ import {
 import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
 import { isDraftScope } from '../lib/target-path-model.js'
 import { normalizeNextTurnOverride, type NextTurnModelOverride } from './composer-model.js'
-import { mergeContextReferences } from './context-references.js'
+import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { filterRewoundEntries } from './timeline-entries.js'
 import { parseHelmxInputData } from './timeline-input.js'
@@ -77,6 +77,10 @@ function historyItem(source: InputHistoryItem['source'], id: string, text: strin
   }
 }
 
+function historyKey(item: InputHistoryItem): string {
+  return JSON.stringify([item.text.trim(), item.references?.map(contextReferenceKey) ?? []])
+}
+
 export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
   if (!Array.isArray(raw)) return []
   const out: InputHistoryItem[] = []
@@ -85,10 +89,13 @@ export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
     if (out.length >= MAX_INPUT_HISTORY_ITEMS) break
     if (!isRecord(entry)) continue
     const text = historyText(entry.text)
-    if (!text || seen.has(text.trim())) continue
-    seen.add(text.trim())
+    if (!text) continue
     const id = typeof entry.id === 'string' && entry.id ? entry.id : `s:${out.length}`
-    out.push(historyItem('session', id, text, entry.references, entry.createdAt))
+    const item = historyItem('session', id, text, entry.references, entry.createdAt)
+    const key = historyKey(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
   }
   return out
 }
@@ -102,8 +109,8 @@ export function pushSessionInputHistory(
   const text = historyText(rawText)
   if (!text) return existing
   const next = historyItem('session', `s:${now}`, text, references, now)
-  const key = text.trim()
-  return [next, ...existing.filter(item => item.text.trim() !== key)].slice(0, MAX_INPUT_HISTORY_ITEMS)
+  const key = historyKey(next)
+  return [next, ...existing.filter(item => historyKey(item) !== key)].slice(0, MAX_INPUT_HISTORY_ITEMS)
 }
 
 export function buildMergedInputHistory(
@@ -114,8 +121,8 @@ export function buildMergedInputHistory(
   const seen = new Set<string>()
   const merged: InputHistoryItem[] = []
   function append(item: InputHistoryItem) {
-    const key = item.text.trim()
-    if (!key || seen.has(key)) return
+    const key = historyKey(item)
+    if (seen.has(key)) return
     seen.add(key)
     merged.push(item)
   }

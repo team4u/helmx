@@ -192,6 +192,22 @@ describe('composer experience upgrades', () => {
     assert.deepEqual(parsePersistedInputHistory([{ text: `${text} password=example123` }]), [])
   })
 
+  test('the same saved history prefix keeps each distinct set of context references', () => {
+    const prefix = 'x'.repeat(MAX_HISTORY_TEXT_CHARS)
+    const entries = [1, 2].map(id => ({
+      id, kind: 'helmx.input' as const, createdAt: id,
+      data: { text: prefix + id, origin: 'human', references: [{ provider: 'test:files', id: `f${id}`, label: `File ${id}` }] },
+    }))
+    const [first, second] = entries.map(entry => entry.data)
+    const one = pushSessionInputHistory([], first!.text, first!.references, 1)
+    const both = pushSessionInputHistory(one, second!.text, second!.references, 2)
+    const timeline = entries as unknown as ConversationDetail['entries']
+    const ids = (items: InputHistoryItem[]) => items.map(item => item.references?.[0]?.id)
+    assert.deepEqual(ids(buildMergedInputHistory([], timeline)), ['f2', 'f1'])
+    assert.deepEqual(ids(buildMergedInputHistory(one, timeline)), ['f1', 'f2'])
+    assert.deepEqual(ids(parsePersistedInputHistory(both)), ['f2', 'f1'])
+  })
+
   test('queued text and a direct insert in one render replace the selection once and keep arrival order', async () => {
     const conversation = makeConv(51)
     const store = makeTestStore({ conversations: [conversation] })

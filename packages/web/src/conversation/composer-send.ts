@@ -56,7 +56,7 @@ import {
   conversationDraftScopeKey, useComposerDraftPersistence, type PersistedSessionDraft,
   type ComposerDraftScope,
 } from './composer-persistence.js'
-import { focusComposerInput, focusComposerInputWithCaret } from './composer-focus.js'
+import { focusComposerInput, focusComposerInputWithCaret, takePendingCaret } from './composer-focus.js'
 import { useComposerEdits } from './use-composer-edits.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
@@ -254,7 +254,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const sessionScopeKey = conversationDraftScopeKey(conversationId)
 
   const focusEndNextFrame = useCallback(() => {
-    requestAnimationFrame(() => { if (editor.mounted) focusComposerInput(textareaRef, 'end') })
+    const revision = textRevision(read().draft)
+    requestAnimationFrame(() => { if (editor.mounted && textRevision(read().draft) === revision) focusComposerInput(textareaRef, 'end') })
   }, [editor, textareaRef])
 
   useEffect(() => {
@@ -411,7 +412,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     // A second insert can arrive before React has replaced the old DOM selection.
     const pending = editor.pendingCaret
-    const offset = pending && pending.revision === textRevision(live) ? pending.offset : undefined
+    const scheduled = takePendingCaret(el)
+    const offset = pending && pending.revision === textRevision(live) ? pending.offset : el.value !== current ? scheduled : undefined
     const { next, nextCaret } = insertAtCaret(current, offset ?? el.selectionStart, fragment, offset ?? el.selectionEnd)
     const updated = patchDraft({ text: next, templateSession: undefined }, 'edit')
     editor.pendingCaret = { revision: textRevision(updated), offset: nextCaret }

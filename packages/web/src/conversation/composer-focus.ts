@@ -10,15 +10,28 @@ export function registerComposerFocusRequestListener(ref: object, listener: (() 
   else focusRequestListeners.set(ref, listener)
 }
 
+// A synchronous insert can commit a newer selection before the next animation frame.
+const caretFrames = new WeakMap<HTMLTextAreaElement, { frame: number; caret: number }>()
+export function takePendingCaret(el: HTMLTextAreaElement): number | undefined {
+  const pending = caretFrames.get(el)
+  if (!pending) return
+  cancelAnimationFrame(pending.frame)
+  caretFrames.delete(el)
+  return pending.caret
+}
+
 export function focusWithCaret(el: HTMLTextAreaElement, caret: number): void {
   try { el.focus() } catch { /* ignore when unmounted */ }
-  requestAnimationFrame(() => {
+  takePendingCaret(el)
+  const frame = requestAnimationFrame(() => {
+    caretFrames.delete(el)
     if (!el.isConnected) return
     const active = el.ownerDocument.activeElement
     if (active !== null && active !== el && active !== el.ownerDocument.body && active !== el.ownerDocument.documentElement) return
     el.focus()
     el.setSelectionRange(caret, caret)
   })
+  caretFrames.set(el, { frame, caret })
 }
 
 export function focusComposerInput(ref: { current: HTMLTextAreaElement | null }, pos?: 'start' | 'end'): boolean {
@@ -27,6 +40,7 @@ export function focusComposerInput(ref: { current: HTMLTextAreaElement | null },
   if (el === null || !el.isConnected || el.disabled) return false
   try { el.focus({ preventScroll: true }) } catch { return false }
   if (pos !== undefined) {
+    takePendingCaret(el)
     const caret = pos === 'end' ? el.value.length : 0
     el.setSelectionRange(caret, caret)
   }
