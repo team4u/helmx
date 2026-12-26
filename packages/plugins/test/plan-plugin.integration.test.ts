@@ -287,7 +287,11 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     ], 'Executed on fresh handoff context.', { feedback: 'Focus on step 1 first' })
     assert.equal(kernel.conversations.getConversation(cid).completionSeq, seqBefore + 1)
     assert.equal(fresh.modelId, 'faux/faux-1')
-    assert.equal(fresh.messages.filter(m => m.role !== 'system').length, 1)
+    const handoff = fresh.messages.filter(m => m.role !== 'system')
+    assert.deepEqual(handoff.map(m => m.role), ['user', 'user'])
+    assert.match(String(handoff[0]?.content), /^<dynamic_context source="plugin">[\s\S]*collaboration\.context[\s\S]*<\/dynamic_context>$/)
+    assert.match(String(handoff[1]?.content), /^Approved Plan v2: Cache Rollout v2[\s\S]*Focus on step 1 first/)
+    assert.doesNotMatch(JSON.stringify(handoff), /save v2 and propose handoff|Propose v2/)
     assert.equal(readPlanSession(kernel, cid).approved?.artifactName, 'plan-v2.md')
 
     await planAct(kernel, 'set_mode', { conversationId: cid, mode: 'planning' })

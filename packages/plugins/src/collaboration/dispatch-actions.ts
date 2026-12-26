@@ -84,7 +84,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized work. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. targetConversationId pins an existing conversation. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns revision and next actor. Wait for reports without polling.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized work. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. targetConversationId pins an existing conversation. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns revision and next actor. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       if (input.targetConversationId !== undefined) assertExistingTargetInput(input, context)

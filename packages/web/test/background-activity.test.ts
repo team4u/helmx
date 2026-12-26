@@ -55,8 +55,12 @@ const summarize = (input: { contributions?: PluginUiContribution[]; conversation
 
 const sidebarStore = (overrides: TestStoreOverrides = {}): HelmxExternalStore => makeTestStore({ profiles: BASE_PROFILES, ...overrides })
 const renderSidebar = (store: HelmxExternalStore): string => renderToString(e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar)))
-const sidebarConvHtml = (html: string): string => { const idx = html.indexOf('class="sidebar-context"'); return idx === -1 ? html : html.slice(idx) }
-const countLights = (html: string): number => (sidebarConvHtml(html).match(/class="status-dot(?: status-dot-(?:working|blocked|done|error|background))?"/g) ?? []).length
+const sidebarConvHtml = (html: string): string => {
+  const host = document.createElement('div')
+  host.innerHTML = html
+  return mustQuery(host, '.sidebar-context .sidebar-scroll').innerHTML
+}
+const countLights = (html: string): number => (html.match(/class="status-dot(?: status-dot-(?:working|blocked|done|error|background))?"/g) ?? []).length
 
 function findNavRow(html: string, label: string): Element {
   const host = document.createElement('div')
@@ -190,11 +194,11 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
   const bgTarget = { primaryTarget: { kind: 'conversation' as const, conversationId: 50 } }
 
   const running = (count: number) => ({ count, tone: 'accent', footerText: `${count} Running` })
-  const renderRows = (rows: ConversationSummary[], badges?: Parameters<typeof badgesDoc>[0]) => renderSidebar(sidebarStore({
+  const renderRows = (rows: ConversationSummary[], badges?: Parameters<typeof badgesDoc>[0]) => sidebarConvHtml(renderSidebar(sidebarStore({
     ...bgTarget, conversations: [...rows, other],
     uiContributions: badges ? [panelContrib()] : [],
     pluginDocs: badges ? { 'builtin:workflow/run-badges': badgesDoc(badges) } : {},
-  }))
+  })))
   const root = (extra: Partial<ConversationSummary>) => conv({ id: 1, createdAt: 9000, updatedAt: 9000, ...extra })
   const contextUsage = { tokens: 2000, compacting: true }
   for (const [status, dotClass] of [['working', 'status-dot-working'], ['blocked', 'status-dot-blocked'], ['error', 'status-dot-error']] as const) {
@@ -213,7 +217,7 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
     const html = renderRows([root(fields)], count ? { 1: running(count) } : undefined)
     assert.ok(html.includes('class="status-dot status-dot-background"') && html.includes(`title="${tooltip}"`), tooltip)
     assert.equal(countLights(html), 1)
-    assert.ok(!html.includes('status-dot-working') && !sidebarConvHtml(html).includes('status-dot-done'))
+    assert.ok(!html.includes('status-dot-working') && !html.includes('status-dot-done'))
   }
   const compactWork = renderRows([root({ status: 'working', doing: '生成回答', contextUsage })])
   assert.ok(compactWork.includes('status-dot-working') && !compactWork.includes('status-dot-background') && !compactWork.includes('Compacting context') && countLights(compactWork) === 1)

@@ -41,6 +41,7 @@ beforeAll(async () => {
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
   await disableMemoryDreamSchedule(app.kernel)
+  await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
   const { kernel } = app
   await kernel.profiles.save({ id: 'reviewer', name: '代码审查员', system: `# 代码审查员\n\n负责审查代码变更。${REVIEWER_SIGN}\n` })
   await kernel.profiles.save({ id: 'tester', name: '测试验证员', system: `# 测试验证员\n\n负责运行测试。${TESTER_SIGN}\n` })
