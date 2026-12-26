@@ -41,162 +41,138 @@ const emptyCatalog = (): CachedVaultsSnapshot => ({
   vaults: null, loaded: false, metaRev: null, sourcesKey: '', stale: true,
 })
 
-interface NotesSharedCacheStore {
-  catalog: CachedVaultsSnapshot
-  vaultsInFlight?: Promise<NotesVaultInfo[] | null>
-  indexByVault: Map<string, CachedVaultIndexEntry>
-  indexInFlightByVault: Map<string, { metaRev?: number; request: Promise<CachedVaultIndexEntry> }>
-  pendingSeedByTabKey: Map<string, DocumentSeed>
-  lastMetaRev: number | null
-  listeners: Set<() => void>
-  version: number
+type LoadOptions = { metaRev?: number; force?: boolean; sourcesKey?: string }
+interface Resource<T> {
+  value?: T
+  pending?: LoadOptions & { request: Promise<T> }
 }
 
-const NOTES_SHARED_CACHE_KEY = Symbol.for('helmx:builtin:notes:shared-cache')
-
-function getStore(): NotesSharedCacheStore {
-  const g = globalThis as Record<PropertyKey, unknown>
-  return (g[NOTES_SHARED_CACHE_KEY] ??= {
-    catalog: emptyCatalog(), indexByVault: new Map(), indexInFlightByVault: new Map(),
-    pendingSeedByTabKey: new Map(), lastMetaRev: null, listeners: new Set(), version: 0,
-  } satisfies NotesSharedCacheStore) as NotesSharedCacheStore
+// Keep one slot per resource. An invalidation detaches pending work as well as expiring its value.
+const key = Symbol.for('helmx:builtin:notes:shared-cache')
+function createStore() {
+  return {
+    catalog: { value: emptyCatalog() } as Resource<CachedVaultsSnapshot>,
+    indexes: new Map<string, Resource<CachedVaultIndexEntry>>(),
+    pendingSeedByTabKey: new Map<string, DocumentSeed>(), lastMetaRev: null as number | null,
+    listeners: new Set<() => void>(), version: 0,
+  }
 }
+const store = ((globalThis as Record<PropertyKey, unknown>)[key] ??= createStore()) as ReturnType<typeof createStore>
 
-function emit(store: NotesSharedCacheStore): void {
-  store.version += 1
+function emit(): void {
+  store.version++
   for (const listener of [...store.listeners]) { try { listener() } catch {} }
 }
 
 export function subscribeNotesCache(listener: () => void): () => void {
-  const store = getStore()
   store.listeners.add(listener)
   return () => { store.listeners.delete(listener) }
 }
 
-export const getNotesCacheVersion = (): number => getStore().version
-export const getCachedVaultIndex = (vaultId: string): CachedVaultIndexEntry | undefined => getStore().indexByVault.get(vaultId)
-export const getCachedVaultsSnapshot = (): CachedVaultsSnapshot => ({ ...getStore().catalog })
+export const getNotesCacheVersion = () => store.version
+export const getCachedVaultIndex = (vaultId: string) => store.indexes.get(vaultId)?.value
+export const getCachedVaultsSnapshot = () => store.catalog.value!
 
-export async function ensureNotesVaults(
-  ctx: PluginClientContext,
-  { metaRev, sourcesKey, force }: { metaRev?: number; sourcesKey?: string; force?: boolean } = {},
-): Promise<NotesVaultInfo[] | null> {
-  const store = getStore()
-  const { catalog } = store
-  if (!force && (sourcesKey === undefined || catalog.sourcesKey === sourcesKey)) {
-    if (catalog.loaded && !catalog.stale && (metaRev === undefined || catalog.metaRev === metaRev)) return catalog.vaults
-    if (store.vaultsInFlight) return store.vaultsInFlight
-  }
-
-  // The promise itself is the generation token. A superseded request can neither
-  // publish nor clear a replacement, even if that replacement has already finished.
-  const load = async () => {
-    try {
-      const res = await ctx.callAction('vaults', {}) as Partial<NotesVaultsResult> | undefined
-      if (store.vaultsInFlight === request && Array.isArray(res?.vaults) && res.vaults.length) {
-        store.catalog = {
-          vaults: res.vaults, loaded: true, stale: false,
-          metaRev: metaRev ?? catalog.metaRev, sourcesKey: sourcesKey ?? catalog.sourcesKey,
-        }
-        emit(store)
-      }
-    } catch { /* Retain the last catalog until the next successful refresh. */ }
-    return store.catalog.vaults
-  }
-  const request = load()
-  store.vaultsInFlight = request
-  try { return await request } finally {
-    if (store.vaultsInFlight === request) delete store.vaultsInFlight
-  }
-}
-
-export async function ensureNotesVaultIndex(
-  ctx: PluginClientContext,
-  vaultId: string,
-  options: { metaRev?: number; force?: boolean; live?: boolean } = {},
-): Promise<CachedVaultIndexEntry> {
-  const store = getStore()
-  const { metaRev, force = false } = options
-  const existing = store.indexByVault.get(vaultId)
-  if (!force && existing?.data !== undefined && !existing.stale && (metaRev === undefined || existing.metaRev === metaRev)) return existing
-  if (!force) {
-    const inFlight = store.indexInFlightByVault.get(vaultId)
-    if (inFlight && (metaRev === undefined || inFlight.metaRev === metaRev)) return inFlight.request
-  }
-
-  const { indexByVault, indexInFlightByVault } = store
-  // A synchronous client error must also settle after the in-flight entry is registered.
-  let response: Promise<unknown>
-  try { response = ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) }) }
-  catch (err) { response = Promise.reject(err) }
-  const load = async (): Promise<CachedVaultIndexEntry> => {
-    let next: CachedVaultIndexEntry
-    try {
-      const data = await response as NotesIndexResult
-      next = { data, revision: store.version + 1, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
-    } catch (err) {
-      const prev = indexByVault.get(vaultId)
-      next = {
-        ...(prev?.data !== undefined ? { data: prev.data, revision: prev.revision } : {}),
-        error: err instanceof Error ? err.message : String(err),
-        nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? prev?.metaRev ?? null, stale: true,
-      }
+function ensure<T extends CachedVaultsSnapshot | CachedVaultIndexEntry>(
+  slot: Resource<T>, options: LoadOptions, load: () => Promise<T>,
+): Promise<T> {
+  const { metaRev, sourcesKey, force } = options
+  const matches = (entry: { metaRev?: number | null; sourcesKey?: string }) =>
+    (metaRev === undefined || entry.metaRev === metaRev) && (sourcesKey === undefined || entry.sourcesKey === sourcesKey)
+  if (!force && slot.value && !slot.value.stale && matches(slot.value)) return Promise.resolve(slot.value)
+  if (!force && slot.pending && matches(slot.pending)) return slot.pending.request
+  // The promise itself is the generation token. A synchronous client error also settles after registration.
+  const request: Promise<T> = load().then(next => {
+    if (slot.pending?.request !== request) return next.stale ? next : slot.value ?? next
+    slot.pending = undefined
+    if (next !== slot.value) {
+      slot.value = next
+      emit()
     }
-    if (indexInFlightByVault.get(vaultId)?.request !== request) return next.stale ? next : indexByVault.get(vaultId) ?? next
-    indexInFlightByVault.delete(vaultId)
-    indexByVault.set(vaultId, next)
-    emit(store)
     return next
-  }
-  const request = load()
-  indexInFlightByVault.set(vaultId, { metaRev, request })
+  })
+  slot.pending = { metaRev, sourcesKey, request }
   return request
 }
 
+export async function ensureNotesVaults(ctx: PluginClientContext, options: LoadOptions = {}) {
+  const result = await ensure(store.catalog, options, async () => {
+    const catalog = getCachedVaultsSnapshot()
+    try {
+      const res = await ctx.callAction('vaults', {}) as NotesVaultsResult
+      if (Array.isArray(res?.vaults) && res.vaults.length) return {
+        vaults: res.vaults, loaded: true, stale: false,
+        metaRev: options.metaRev ?? catalog.metaRev, sourcesKey: options.sourcesKey ?? catalog.sourcesKey,
+      }
+    } catch { /* Retain the last catalog until the next successful refresh. */ }
+    return catalog
+  })
+  return result.vaults
+}
+
+export function ensureNotesVaultIndex(ctx: PluginClientContext, vaultId: string, options: LoadOptions & { live?: boolean } = {}) {
+  const slot = store.indexes.get(vaultId) ?? {}
+  store.indexes.set(vaultId, slot)
+  const { metaRev, live } = options
+  return ensure<CachedVaultIndexEntry>(slot, options, async () => {
+    try {
+      const data = await ctx.callAction('index', { ...vaultActionParam(vaultId), ...(live && { live }) }) as NotesIndexResult
+      return { data, revision: store.version + 1, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
+    } catch (err) {
+      return {
+        ...slot.value, error: err instanceof Error ? err.message : String(err),
+        nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? slot.value?.metaRev ?? null, stale: true,
+      }
+    }
+  })
+}
+
+function invalidate<T extends CachedVaultIndexEntry | CachedVaultsSnapshot>(slot: Resource<T>, exceptRev?: number) {
+  if (exceptRev === undefined || slot.pending?.metaRev !== exceptRev) slot.pending = undefined
+  if (slot.value && slot.value.metaRev !== exceptRev) slot.value = { ...slot.value, stale: true }
+}
+
 export function invalidateNotesCacheForMetaRev(metaRev: number): boolean {
-  const store = getStore()
-  if (store.lastMetaRev === null) { store.lastMetaRev = metaRev; return false }
-  if (metaRev === store.lastMetaRev) return false
+  const previous = store.lastMetaRev
   store.lastMetaRev = metaRev
-  store.catalog = { ...store.catalog, stale: true }
-  invalidateNotesVaultIndex()
+  if (previous === null || previous === metaRev) return false
+  invalidate(store.catalog, metaRev)
+  for (const slot of store.indexes.values()) invalidate(slot, metaRev)
   return true
 }
 
 export function invalidateNotesVaultIndex(vaultId?: string): void {
-  const store = getStore()
-  const ids = vaultId !== undefined ? [vaultId] : [...store.indexByVault.keys()]
-  for (const id of ids) {
-    const entry = store.indexByVault.get(id)
-    if (entry && !entry.stale) store.indexByVault.set(id, { ...entry, stale: true })
+  if (vaultId === undefined) for (const slot of store.indexes.values()) invalidate(slot)
+  else {
+    const slot = store.indexes.get(vaultId)
+    if (slot) invalidate(slot)
   }
 }
 
 export function clearNotesVaultIndexOfflineState(vaultId: string): void {
-  const store = getStore()
-  const entry = store.indexByVault.get(vaultId)
-  if (!entry || (!entry.nodeOffline && entry.error === undefined)) return
-  store.indexByVault.set(vaultId, { ...entry, nodeOffline: false, error: undefined, stale: true })
-  emit(store)
+  const slot = store.indexes.get(vaultId)
+  if (!slot?.value || (!slot.value.nodeOffline && slot.value.error === undefined)) return
+  slot.value = { ...slot.value, nodeOffline: false, error: undefined, stale: true }
+  emit()
 }
 
 export function seedNotesDocument(key: string, seed: DocumentSeed): void {
-  getStore().pendingSeedByTabKey.set(key, seed)
+  store.pendingSeedByTabKey.set(key, seed)
 }
 
 export function takeNotesDocumentSeed(key: string): DocumentSeed | undefined {
-  const { pendingSeedByTabKey } = getStore()
+  const { pendingSeedByTabKey } = store
   const seed = pendingSeedByTabKey.get(key)
   pendingSeedByTabKey.delete(key)
   return seed
 }
 
 export function resetNotesCacheForTests(): void {
-  const s = getStore()
-  s.catalog = emptyCatalog()
-  delete s.vaultsInFlight
-  s.indexByVault.clear()
-  s.indexInFlightByVault.clear()
-  s.pendingSeedByTabKey.clear(); s.lastMetaRev = null
-  emit(s)
+  invalidateNotesVaultIndex()
+  store.indexes.clear()
+  store.catalog.pending = undefined
+  store.catalog.value = emptyCatalog()
+  store.pendingSeedByTabKey.clear()
+  store.lastMetaRev = null
+  emit()
 }

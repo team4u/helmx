@@ -45,6 +45,27 @@ import {
 } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, sameRealPath, waitFor } from './helpers/plugin-test-env.js'
 
+function assetsRoute(kernel: KernelRuntime, fullHub = false) {
+  const http = createNotesAssetsHttpHarness(kernel, { fullHub })
+  const request = (query: string, body?: BodyInit, headers: Record<string, string> = {}) =>
+    http.handler(new Request(http.routeBase + query, { method: body ? 'POST' : 'GET', body, headers: { ...http.authHeaders, ...headers } }))
+  const read = (path: string, vault?: string, etag?: string) =>
+    request(`?${vault ? `vault=${vault}&` : ''}path=${encodeURIComponent(path)}`, undefined, etag ? { 'if-none-match': etag } : {})
+  const checkCached = async (path: string, vault?: string) => {
+    const response = await read(path, vault)
+    const etag = response.headers.get('etag')
+    assert.ok(etag)
+    assert.equal((await read(path, vault, etag)).status, 304)
+    return response
+  }
+  return { ...http, request, read, checkCached }
+}
+
+const notesResolver = (kernel: KernelRuntime) =>
+  kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(e => e.pluginId === NOTES_PLUGIN_ID)!.impl
+const notesSearch = (kernel: KernelRuntime) =>
+  kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find(e => e.pluginId === NOTES_PLUGIN_ID)!.impl
+
 test('note-markdown parser, filename validation, link rewriting, path normalization & defaults', () => {
   const rich = parseNoteMarkdown('先保留：\n\n---\n\n核心结论：机制与策略分离。\n\n---\n\n### 原始记录\n\n原始口述。', 'inbox/2026-04/架构评审 Helmx.md')
   assert.ok(rich.title === '架构评审 Helmx' && rich.body.includes('核心结论') && rich.body.includes('### 原始记录') && rich.excerpt.length > 0)
@@ -238,26 +259,25 @@ test('25 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and
   }
 
   // HTTP /assets routes: auth 401, POST/GET ETag/304, download=1, SVG attachment, 400/413, actions & orphan cascade
-  const http = createNotesAssetsHttpHarness(h.kernel)
+  const http = assetsRoute(h.kernel)
   assert.equal((await http.handler(new Request(`${http.routeBase}?name=a.png`, { method: 'POST', body: PNG_1X1_BYTES }))).status, 401)
   assert.equal((await http.handler(new Request(`${http.routeBase}?path=assets/2026-12/x.png`))).status, 401)
 
-  const up = await http.handler(new Request(`${http.routeBase}?name=${encodeURIComponent('架构图 (1).png')}&notePath=${encodeURIComponent('inbox/2026-12/note.md')}`, { method: 'POST', headers: { ...http.authHeaders, 'content-type': 'application/octet-stream' }, body: PNG_1X1_BYTES }))
+  const up = await http.request(`?name=${encodeURIComponent('架构图 (1).png')}&notePath=${encodeURIComponent('inbox/2026-12/note.md')}`,
+    PNG_1X1_BYTES, { 'content-type': 'application/octet-stream' })
   assert.equal(up.status, 201)
   const uploaded = (await up.json()) as WriteVaultAssetResult
   assert.ok(uploaded.mime === 'image/png' && uploaded.inlineSafe && uploaded.markdownLink?.startsWith('!['))
-
-  const getIn = await http.handler(new Request(`${http.routeBase}?path=${encodeURIComponent(uploaded.path)}`, { headers: http.authHeaders }))
+  const getIn = await http.checkCached(uploaded.path)
   assert.ok(getIn.status === 200 && getIn.headers.get('x-content-type-options') === 'nosniff' && (getIn.headers.get('content-disposition') ?? '').startsWith('inline;'))
-  assert.equal((await http.handler(new Request(`${http.routeBase}?path=${encodeURIComponent(uploaded.path)}`, { headers: { ...http.authHeaders, 'if-none-match': getIn.headers.get('etag')! } }))).status, 304)
-  const getDl = await http.handler(new Request(`${http.routeBase}?path=${encodeURIComponent(uploaded.path)}&download=1`, { headers: http.authHeaders }))
+  const getDl = await http.request(`?path=${encodeURIComponent(uploaded.path)}&download=1`)
   assert.ok(getDl.headers.get('content-type') === 'application/octet-stream' && (getDl.headers.get('content-disposition') ?? '').startsWith('attachment;'))
 
-  const svgUp = await http.handler(new Request(`${http.routeBase}?name=icon.svg&notePath=topics/spec.md`, { method: 'POST', headers: { ...http.authHeaders, 'content-type': 'image/svg+xml' }, body: SVG_BYTES }))
+  const svgUp = await http.request('?name=icon.svg&notePath=topics/spec.md', SVG_BYTES, { 'content-type': 'image/svg+xml' })
   const svgMeta = (await svgUp.json()) as WriteVaultAssetResult
-  assert.equal((await http.handler(new Request(`${http.routeBase}?path=${encodeURIComponent(svgMeta.path)}`, { headers: http.authHeaders }))).headers.get('content-type'), 'application/octet-stream')
-  assert.equal((await http.handler(new Request(http.routeBase, { method: 'POST', headers: http.authHeaders, body: PNG_1X1_BYTES }))).status, 400)
-  assert.equal((await http.handler(new Request(`${http.routeBase}?name=huge.bin`, { method: 'POST', headers: { ...http.authHeaders, 'content-length': String(NOTES_MAX_ASSET_BYTES + 1) }, body: new Uint8Array([1]) }))).status, 413)
+  assert.equal((await http.read(svgMeta.path)).headers.get('content-type'), 'application/octet-stream')
+  assert.equal((await http.request('', PNG_1X1_BYTES)).status, 400)
+  assert.equal((await http.request('?name=huge.bin', new Uint8Array([1]), { 'content-length': String(NOTES_MAX_ASSET_BYTES + 1) })).status, 413)
 
   const importSrc = path.join(outsideDir, 'diagram-copy.png')
   const solo = await h.invoke('import_asset', { sourcePath: importSrc, filename: 'solo.png', notePath: 'topics/spec.md' })
@@ -282,7 +302,7 @@ test('25 public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and
   for (const [act, input] of [['index', {}], ['read', { path: 'topics/design.md' }], ['create', { title: 'R' }], ['list_assets', {}], ['import_asset', { sourcePath: importSrc }], ['delete_asset', { path: uploaded.path }]] as const) {
     await assertRejectsCode(() => h.invoke(act, { ...input }), 'node_offline', 409)
   }
-  assert.equal((await http.handler(new Request(`${http.routeBase}?name=a.png`, { method: 'POST', headers: http.authHeaders, body: PNG_1X1_BYTES }))).status, 409)
+  assert.equal((await http.request('?name=a.png', PNG_1X1_BYTES)).status, 409)
 })
 
 test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/backlinks/#L/capture/Git), and model_not_configured', async (t) => {
@@ -305,7 +325,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
       'topics/gateway-notes.md': '---\ntitle: "网关鉴权设计"\n---\n\n参见 [缓存](./cache-architecture.md)。\n',
     },
   })
-  const http = createNotesAssetsHttpHarness(h.kernel, { fullHub: true })
+  const http = assetsRoute(h.kernel, true)
   t.onTestFinished(() => http.dispose())
 
   // Mount, overlap guard, ignore dirs, external vault assets & orphan delete boundary
@@ -316,12 +336,12 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
     await assertRejectsCode(() => h.invoke('add_vault', { path: ov }), 'notes_vault_overlap', 409)
   }
   assert.deepEqual((await h.invoke('index', { vault: 'work-docs' })).notes.map((n) => n.path), ['README.md'])
-  assert.equal((await http.handler(new Request(`${http.routeBase}?vault=work-docs&path=images/photo.png`, { headers: http.authHeaders }))).headers.get('content-type'), 'image/png')
-  assert.equal((await http.handler(new Request(`${http.routeBase}?vault=work-docs&path=images/xss.svg`, { headers: http.authHeaders }))).headers.get('content-type'), 'application/octet-stream')
-  assert.equal((await http.handler(new Request(`${http.routeBase}?path=images/photo.png`, { headers: http.authHeaders }))).status, 400)
+  assert.equal((await http.read('images/photo.png', 'work-docs')).headers.get('content-type'), 'image/png')
+  assert.equal((await http.read('images/xss.svg', 'work-docs')).headers.get('content-type'), 'application/octet-stream')
+  assert.equal((await http.read('images/photo.png')).status, 400)
 
   const rootNote = await h.invoke('create', { vault: 'work-docs', title: 'Root Note', content: 'At root.' })
-  const upExt = (await (await http.handler(new Request(`${http.routeBase}?vault=work-docs&name=c.png&notePath=${encodeURIComponent(rootNote.path)}`, { method: 'POST', headers: http.authHeaders, body: PNG_1X1_BYTES }))).json()) as WriteVaultAssetResult
+  const upExt = (await (await http.request(`?vault=work-docs&name=c.png&notePath=${encodeURIComponent(rootNote.path)}`, PNG_1X1_BYTES)).json()) as WriteVaultAssetResult
   await h.invoke('save', { vault: 'work-docs', path: rootNote.path, content: `![K](./images/photo.png)\n${upExt.markdownLink}\n` })
   const delExt = await h.invoke('delete', { vault: 'work-docs', path: rootNote.path, deleteOrphanAssets: true })
   assert.deepEqual(delExt.deletedAssets, [upExt.path])
@@ -358,7 +378,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   await h.kernel.conversations.submitInput(conv.id, 'Summarize Redis.', { origin: 'human' })
   await h.kernel.conversations.waitForIdle(conv.id)
 
-  const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const resolver = notesResolver(h.kernel)
   const convSum = h.kernel.conversations.getConversation(conv.id)
   const sliced = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L5-L6', label: 'Slice' }, conversation: convSum, maxBytes: 24_576 })
   assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.edit'))
@@ -419,7 +439,7 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   ]])
   const titleOnly = (await h.invoke('search', { query: 'guide.md' })).hits.find((x) => x.path === 'topics/guide.md')!
   assert.ok(titleOnly.line === undefined && titleOnly.endLine === undefined && titleOnly.revision === guideSha && titleOnly.target === `screen:builtin:notes/library?path=topics%2Fguide.md&revision=${guideSha}`)
-  const searchProvider = h.kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const searchProvider = notesSearch(h.kernel)
   const omnibox = await searchProvider.search({ query: '定位段落', limit: 10 }, new AbortController().signal)
   assert.deepEqual(omnibox.map((i) => i.target), [`screen:builtin:notes/library?path=topics%2Fcore.md&anchor=L5&revision=${coreSha}`])
 
@@ -454,7 +474,7 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   await h.invoke('delete', { path: 'topics/guide-v2.md' })
   assert.deepEqual(await backlinksOf('topics/arch/core.md'), [])
   const sectionConv = await h.kernel.conversations.createConversation({ profileId: 'assistant', title: 'section ref' })
-  const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const resolver = notesResolver(h.kernel)
   const reference = (await items('core#缓')).items[0]?.reference
   assert.ok(reference)
   const resolveSection = () => resolver.resolve({ reference, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
@@ -480,7 +500,7 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
   ])
   const { kernel } = await openSimulatedRemoteKernel({ dataDir, simFactory: sim.factory, nodeIds: ['remote-box', 'win-box', 'offline-boot-box'] })
   const invoke = notesInvoker(kernel)
-  const http = createNotesAssetsHttpHarness(kernel)
+  const http = assetsRoute(kernel)
   try {
     assert.equal((await invoke('add_vault', { nodeId: 'remote-box', path: posixDir, id: 'remote-kb' })).online, true)
     assert.equal((await invoke('add_vault', { nodeId: 'win-box', path: 'D:\\Docs', id: 'win-docs' })).path, 'D:\\Docs')
@@ -509,10 +529,9 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     await invoke('edit', { vault: 'remote-kb', path: created.path, append: 'Step 3.', expectedSha256: saved.sha256 })
     await assertRejectsCode(() => invoke('save', { vault: 'remote-kb', path: created.path, content: 'x', expectedSha256: created.sha256 }), 'conflict', 409)
 
-    const upRes = await http.handler(new Request(`${http.routeBase}?vault=remote-kb&name=d.svg`, { method: 'POST', headers: http.authHeaders, body: SVG_BYTES }))
+    const upRes = await http.request('?vault=remote-kb&name=d.svg', SVG_BYTES)
     const uploaded = (await upRes.json()) as WriteVaultAssetResult
-    const getRes = await http.handler(new Request(`${http.routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: http.authHeaders }))
-    assert.equal((await http.handler(new Request(`${http.routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: { ...http.authHeaders, 'if-none-match': getRes.headers.get('etag')! } }))).status, 304)
+    await http.checkCached(uploaded.path, 'remote-kb')
 
     assert.equal((await invoke('init_git', { vault: 'remote-kb' })).initialized, true)
     assert.deepEqual((await invoke('history', { vault: 'remote-kb', path: 'topics/cluster.md' })).entries, [])
@@ -523,9 +542,9 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     const t0 = Date.now()
     await assertRejectsCode(() => invoke('read', { vault: 'remote-kb', path: 'topics/cluster.md' }), 'node_offline', 409)
     assert.ok(Date.now() - t0 < 2_000)
-    assert.equal((await http.handler(new Request(`${http.routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: http.authHeaders }))).status, 409)
+    assert.equal((await http.read(uploaded.path, 'remote-kb')).status, 409)
     assert.ok(!(await invoke('complete_notes', { query: 'Cluster' })).items.some((i) => i.id.startsWith('remote-kb:')))
-    const searchProvider = kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+    const searchProvider = notesSearch(kernel)
     assert.ok(!(await searchProvider.search({ query: 'Cluster architecture', limit: 10 }, new AbortController().signal)).some((i) => i.target.includes('vault=remote-kb')))
     assert.ok((await invoke('search', { query: 'Cluster architecture' })).hits.some((x) => x.vault === 'remote-kb'))
 
@@ -735,7 +754,7 @@ test('read pagination, @ context truncation/outline, grep, edit + Plan Mode guar
   const headings = extractRawMarkdownHeadings(longContent, { minLevel: 1, maxLevel: 3 })
   assert.ok(!headings.some((x) => x.text.includes('Fake') || x.text.includes('Ignored')))
   assert.ok(Buffer.byteLength(formatRemainingSectionsOutline(headings, 200), 'utf-8') <= 512)
-  const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const resolver = notesResolver(h.kernel)
   const conv = await h.kernel.conversations.createConversation({ profileId: 'assistant' })
   const convSum = h.kernel.conversations.getConversation(conv.id)
   const giant = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/giant.md', label: 'G' }, conversation: convSum, maxBytes: 100 })

@@ -48,14 +48,26 @@ export function advanceLiteralFence(line: string, fence: MarkdownFence | null): 
 
 export const INLINE_CODE_RE = /(`+)([^\n]*?)\1/g
 
-export function stripCodeRegions(markdown: string): string {
+// Transform only the original source spans. Stripping code first shifts every later offset.
+export function mapProse(markdown: string, transform: (text: string) => string, strip = false): string {
+  let out = ''
+  let start = 0
   let fence: MarkdownFence | null = null
-  return markdown.split('\n').map((line) => {
+  function code(index: number, text: string) {
+    if (index > start) out += transform(markdown.slice(start, index))
+    if (!strip) out += text
+    start = index + text.length
+  }
+  for (const line of markdown.matchAll(/[^\r\n]+/g)) {
     const wasFenced = fence !== null
-    fence = advanceCodeFence(line, fence)
-    return wasFenced || fence ? '' : line.replace(INLINE_CODE_RE, '')
-  }).join('\n')
+    fence = advanceCodeFence(line[0], fence)
+    if (wasFenced || fence) code(line.index, line[0])
+    else for (const match of line[0].matchAll(INLINE_CODE_RE)) code(line.index + match.index, match[0])
+  }
+  return out + transform(markdown.slice(start))
 }
+
+export const stripCodeRegions = (markdown: string): string => mapProse(markdown, text => text, true)
 
 /** Number of `\n` code units inside `text[from, to)`; with LF-normalized sources this counts raw file line breaks. */
 export function countLineBreaks(text: string, from: number, to: number): number {

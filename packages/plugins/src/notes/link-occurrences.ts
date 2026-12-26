@@ -1,13 +1,13 @@
 /**
  * Line-aware standard Markdown note-link occurrences for the derived `note_links` index of `builtin:notes`.
  *
- * Classification is delegated to `extractStandardMarkdownNoteLinks` (same-vault relative `.md` links and
+ * Classification is delegated to `standardNoteLinks` (same-vault relative `.md` links and
  * Helmx cross-vault deep links only); this module only adds, per occurrence, the raw Markdown source line
  * range, the actual reference excerpt around the link and the owning ATX heading. `stripCodeRegions` keeps the
  * line structure of the source, so masked offsets map 1:1 to raw file lines.
  */
-import { INLINE_LINK_RE, countLineBreaks, stripCodeRegions, stripMarkdownDestinationTitle } from './text-primitives.js'
-import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
+import { countLineBreaks, stripCodeRegions } from './text-primitives.js'
+import { standardNoteLinks } from './markdown-links.js'
 import { extractRawMarkdownHeadings } from './markdown-headings.js'
 import { NOTES_BACKLINK_EXCERPT_MAX_CHARS, NOTES_MAX_LINK_OCCURRENCES_PER_NOTE } from './contracts.js'
 
@@ -49,24 +49,19 @@ export function extractNoteLinkOccurrences(source: string, fromVaultId: string, 
   let cursor = 0
   let line = 1
   const out: NoteLinkOccurrence[] = []
-  for (const match of masked.matchAll(INLINE_LINK_RE)) {
+  for (const { link, start, length } of standardNoteLinks(masked, fromVaultId, fromRelPath)) {
     if (out.length >= NOTES_MAX_LINK_OCCURRENCES_PER_NOTE) break
-    if (match[1] === '!') continue
-    const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
-    if (!rawTarget) continue
-    const link = extractStandardMarkdownNoteLinks(match[0], fromVaultId, fromRelPath)[0]
-    if (!link) continue
-    const start = match.index
+    const { rawTarget } = link
     // Matches are ordered. Consume each line break and heading at most once.
     line += countLineBreaks(masked, cursor, start)
     cursor = start
-    const endLine = line + countLineBreaks(masked, start, start + match[0].length)
+    const endLine = line + countLineBreaks(masked, start, start + length)
     const lineText = lines.slice(line - 1, endLine).join('\n')
     const firstLine = lines[line - 1] ?? ''
     const linkColumn = firstLine.indexOf(rawTarget) >= 0 ? firstLine.indexOf(rawTarget) : Math.max(0, firstLine.indexOf('['))
     while (nextHeading < headings.length && headings[nextHeading]!.line <= line) heading = headings[nextHeading++]!.text
     out.push({
-      toVault: link.toVault, toPath: link.toPath, rawTarget, line, endLine,
+      ...link, line, endLine,
       excerpt: excerptAround(lineText, linkColumn, rawTarget.length, NOTES_BACKLINK_EXCERPT_MAX_CHARS),
       ...(heading !== undefined ? { heading } : {}),
     })

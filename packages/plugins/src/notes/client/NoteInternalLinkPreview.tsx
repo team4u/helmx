@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Button, Callout, Dialog, DialogTitle, EmptyState, IconButton, LoadingState, MobileSheet, PaneToolbar,
   Popover, PopoverAnchor, PopoverContent, PopoverPortal, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
-import { usePluginLocale, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
-import { makeNoteTabKey, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
+import { usePluginLocale, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { makeNoteTabKey, resolveNoteLink, vaultActionParam, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { resolveNoteDocumentTarget } from './note-document-position.ts'
 import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { extractMarkdownHeadings } from './toc.ts'
@@ -31,7 +31,6 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
 }): ReactNode {
   const t = usePluginTranslator()
   const locale = usePluginLocale()
-  const [result, setResult] = useState<{ request: NotePreviewRequest; note?: NoteReadResult; error?: string } | null>(null)
   const [outlinePortal, setOutlinePortal] = useState<HTMLDivElement | null>(null)
   const setDesktopContent = useCallback((element: HTMLDivElement | null) => {
     focusRef.current = element
@@ -42,18 +41,9 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
   const returnFocus = useRef(false)
   // A deliberate interaction keeps the preview open when an outline or image overlay takes focus.
   const interactedWithPreview = useRef<NotePreviewRequest | null>(null)
-  useEffect(() => {
-    if (request.note) return
-    let active = true
-    void store.readNotePreview(request.target).then(
-      (note) => { if (active) setResult({ request, note }) },
-      (error: unknown) => { if (active) setResult({ request, error: error instanceof Error ? error.message : String(error) }) },
-    )
-    return () => { active = false }
-  }, [request, store])
-
-  const current = request.note ? { request, note: request.note } : result?.request === request ? result : null
-  const note = current?.note
+  const { vaultId, relPath } = request.target
+  const remote = usePluginQuery<NoteReadResult>('read', { ...vaultActionParam(vaultId), path: relPath }, { enabled: !request.note })
+  const note = request.note ?? remote.data
   const title = note?.title ?? t(NOTES_COPY.previewLink)
   const headings = useMemo(() => note ? extractMarkdownHeadings(note.content) : [], [note])
   const tabKey = makeNoteTabKey(request.target.vaultId, request.target.relPath)
@@ -95,8 +85,8 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
       <span className="pane-action-label">{t(NOTES_COPY.openPreviewedNote)}</span>
     </Button>
   </>
-  const body = current === null ? <LoadingState label={t(NOTES_COPY.loadingNote)} />
-    : current.error !== undefined ? <Callout tone="err">{current.error}</Callout>
+  const body = !note && remote.error === undefined ? <LoadingState label={t(NOTES_COPY.loadingNote)} />
+    : remote.error !== undefined ? <Callout tone="err">{remote.error}</Callout>
     : <div ref={proseRef} className="notes-reader-paper flex-col w-full min-w-0">
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
       {note?.content.trim() ? <NoteMarkdownView text={note.content} sourcePositions

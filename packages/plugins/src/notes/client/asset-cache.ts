@@ -3,7 +3,7 @@
  * resolution, Markdown attachment-link extraction/removal, and download/upload helpers.
  */
 import { resolveRelativeAssetPath } from '../asset-refs.js'
-import { advanceCodeFence, INLINE_CODE_RE, INLINE_LINK_RE, stripMarkdownDestinationTitle, type MarkdownFence } from '../text-primitives.js'
+import { advanceCodeFence, mapProse, INLINE_LINK_RE, stripMarkdownDestinationTitle, type MarkdownFence } from '../text-primitives.js'
 
 import type { WriteVaultAssetResult } from '../assets.js'
 
@@ -50,67 +50,40 @@ function stripTargetAssetFromPlainSegment(segment: string, currentNotePath: stri
   return { text: out + segment.slice(cursor), removedCount }
 }
 
-function stripTargetAssetFromNonCodeLine(line: string, currentNotePath: string, targetAssetPath: string) {
-  let out = ''
-  let cursor = 0
-  let removedCount = 0
-  for (const m of line.matchAll(INLINE_CODE_RE)) {
-    if (m.index > cursor) {
-      const plain = stripTargetAssetFromPlainSegment(line.slice(cursor, m.index), currentNotePath, targetAssetPath)
-      out += plain.text; removedCount += plain.removedCount
-    }
-    out += m[0]
-    cursor = m.index + m[0].length
-  }
-  if (cursor < line.length) {
-    const plain = stripTargetAssetFromPlainSegment(line.slice(cursor), currentNotePath, targetAssetPath)
-    out += plain.text; removedCount += plain.removedCount
-  }
-  return { line: out, removedCount }
-}
-
-export function removeAssetReferencesFromMarkdown(
-  currentNotePath: string,
-  markdown: string,
-  targetAssetPath: string,
-): { markdown: string; removedCount: number } {
+export function removeAssetReferencesFromMarkdown(currentNotePath: string, markdown: string, targetAssetPath: string) {
   if (!currentNotePath || !markdown || !targetAssetPath) return { markdown, removedCount: 0 }
   const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
-  const hasTrailingNewline = markdown.endsWith('\n')
-  const outputLines: Array<{ text: string; removedHere: boolean }> = []
+  const kept: string[] = []
   let fence: MarkdownFence | null = null
-  let totalRemoved = 0
-
-  for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
+  let removedCount = 0
+  let justDropped = false
+  let removedLast = false
+  for (let line of markdown.split(/\r?\n/)) {
     const wasFenced = fence !== null
     fence = advanceCodeFence(line, fence)
-    if (wasFenced || fence) { outputLines.push({ text: line, removedHere: false }); continue }
-    const refMatch = REF_DEF_FULL_LINE_RE.exec(line)
-    if (refMatch && resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(refMatch[1] ?? '')) === targetAssetPath) {
-      totalRemoved += 1; outputLines.push({ text: '', removedHere: true }); continue
+    const before = removedCount
+    if (!wasFenced && !fence) {
+      const ref = REF_DEF_FULL_LINE_RE.exec(line)
+      if (ref && resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(ref[1]!)) === targetAssetPath) {
+        removedCount++
+        line = ''
+      } else line = mapProse(line, segment => {
+        const result = stripTargetAssetFromPlainSegment(segment, currentNotePath, targetAssetPath)
+        removedCount += result.removedCount
+        return result.text
+      })
     }
-    const stripped = stripTargetAssetFromNonCodeLine(line, currentNotePath, targetAssetPath)
-    if (stripped.removedCount > 0) {
-      totalRemoved += stripped.removedCount
-      outputLines.push(stripped.line.trim() === '' ? { text: '', removedHere: true } : { text: stripped.line.trimEnd(), removedHere: false })
-    } else {
-      outputLines.push({ text: line, removedHere: false })
-    }
-  }
-  if (totalRemoved === 0) return { markdown, removedCount: 0 }
-
-  const kept: string[] = []
-  let justDropped = false
-  for (const entry of outputLines) {
-    if (entry.removedHere) { justDropped = true; continue }
-    if (justDropped && entry.text.trim() === '' && (kept.length === 0 || kept.at(-1)?.trim() === '')) continue
+    removedLast = removedCount !== before && !line.trim()
+    if (removedLast) { justDropped = true; continue }
+    if (justDropped && !line.trim() && !kept.at(-1)?.trim()) continue
     justDropped = false
-    kept.push(entry.text)
+    kept.push(before === removedCount ? line : line.trimEnd())
   }
-  while (kept.length > 0 && kept.at(-1)?.trim() === '' && outputLines.at(-1)?.removedHere) kept.pop()
+  if (!removedCount) return { markdown, removedCount }
+  while (removedLast && kept.length && !kept.at(-1)?.trim()) kept.pop()
   let next = kept.join(eol)
-  if (hasTrailingNewline && next && !next.endsWith(eol)) next += eol
-  return { markdown: next, removedCount: totalRemoved }
+  if (markdown.endsWith('\n') && next && !next.endsWith(eol)) next += eol
+  return { markdown: next, removedCount }
 }
 
 const isPreviewableImageContentType = (ct: string | null): boolean => {
@@ -128,147 +101,109 @@ const buildAssetRouteUrl = (assetPath: string, opts: { vaultId?: string; downloa
   return `/assets?${parts.join('&')}`
 }
 
-interface CacheEntry { cacheKey: string; assetPath: string; url: string; mime: string; refCount: number; lastReleasedSeq: number; generation: number }
-interface InflightFetch { controller: AbortController; waiters: number; promise: Promise<CacheEntry | null> }
+interface CacheEntry {
+  key: string
+  controller: AbortController
+  refs: number
+  loading?: Promise<void>
+  image?: { url: string; mime: string }
+}
 
 export class VaultAssetBlobCache {
-  private readonly fetchRoute: PluginRouteFetcher
-  private readonly maxIdleEntries: number
-  private readonly createUrl: (blob: Blob) => string
-  private readonly revokeUrl: (url: string) => void
   private readonly entries = new Map<string, CacheEntry>()
-  private readonly inflight = new Map<string, InflightFetch>()
-  private releaseSeq = 0
-  private generation = 0
+  private readonly idle = new Set<CacheEntry>()
+  private readonly maxIdleEntries: number
 
-  constructor(fetchRoute: PluginRouteFetcher, options: VaultAssetBlobCacheOptions = {}) {
-    this.fetchRoute = fetchRoute
+  constructor(private readonly fetchRoute: PluginRouteFetcher, private readonly options: VaultAssetBlobCacheOptions = {}) {
     this.maxIdleEntries = Math.max(0, options.maxIdleEntries ?? DEFAULT_MAX_IDLE_ENTRIES)
-    this.createUrl = options.createObjectURL ?? ((blob) => URL.createObjectURL(blob))
-    this.revokeUrl = options.revokeObjectURL ?? ((url) => URL.revokeObjectURL(url))
   }
+
+  get size(): number { return [...this.entries.values()].filter(entry => entry.image).length }
 
   retain(assetPath: string, vaultId?: string): boolean {
     const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
-    if (!entry) return false
-    entry.refCount += 1
+    if (!entry?.image) return false
+    this.idle.delete(entry)
+    entry.refs++
     return true
   }
 
   release(assetPath: string, vaultId?: string): void {
-    this.releaseByCacheKey(buildAssetCacheKey(assetPath, vaultId))
+    const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
+    if (entry?.image) this.drop(entry)
   }
 
+  // Each waiter owns one reference from the start of the fetch until abort or release.
   async acquire(assetPath: string, signal?: AbortSignal, vaultId?: string): Promise<AcquiredAssetBlob | null> {
     if (signal?.aborted) return null
-    const epoch = this.generation
-    const cacheKey = buildAssetCacheKey(assetPath, vaultId)
-    const existing = this.entries.get(cacheKey)
-    if (existing) return this.checkoutEntry(existing)
-
-    let flight = this.inflight.get(cacheKey)
-    if (!flight || flight.controller.signal.aborted) {
-      const controller = new AbortController()
-      let created: InflightFetch | undefined
-      const promise = this.loadEntry(cacheKey, assetPath, vaultId, controller.signal, epoch).finally(() => {
-        if (created && this.inflight.get(cacheKey) === created) this.inflight.delete(cacheKey)
-      })
-      flight = created = { controller, waiters: 0, promise }
-      this.inflight.set(cacheKey, flight)
-    }
-
-    flight.waiters += 1
-    const activeFlight = flight
-    let detached = false
-    const detach = (): void => {
-      if (detached) return
-      detached = true
-      activeFlight.waiters -= 1
-      if (activeFlight.waiters <= 0) {
-        if (this.inflight.get(cacheKey) === activeFlight) this.inflight.delete(cacheKey)
-        activeFlight.controller.abort()
-      }
-    }
-    if (signal) {
-      if (signal.aborted) { detach(); return null }
-      signal.addEventListener('abort', detach, { once: true })
-    }
-    try {
-      const loaded = await activeFlight.promise
-      if (this.generation !== epoch || signal?.aborted || !loaded) {
-        if (loaded && loaded.generation === this.generation && loaded.refCount === 0) this.evictIdleIfNeeded()
-        return null
-      }
-      return this.checkoutEntry(loaded)
-    } catch {
-      return null
-    } finally {
-      signal?.removeEventListener('abort', detach)
-      if (!detached) { detached = true; activeFlight.waiters -= 1 }
-    }
-  }
-
-  disposeAll(): void {
-    this.generation += 1
-    for (const f of this.inflight.values()) f.controller.abort()
-    this.inflight.clear()
-    for (const e of this.entries.values()) this.safeRevoke(e.url)
-    this.entries.clear()
-  }
-
-  evict(assetPath: string, vaultId?: string): void {
     const key = buildAssetCacheKey(assetPath, vaultId)
-    const f = this.inflight.get(key)
-    if (f) { this.inflight.delete(key); f.controller.abort() }
-    const e = this.entries.get(key)
-    if (e) { this.entries.delete(key); this.safeRevoke(e.url) }
-  }
-
-  get size(): number { return this.entries.size }
-  private safeRevoke(url: string): void { try { this.revokeUrl(url) } catch {} }
-
-  private checkoutEntry(entry: CacheEntry): AcquiredAssetBlob {
-    entry.refCount += 1
-    const gen = entry.generation
+    const entry = this.entries.get(key) ?? this.start(key, buildAssetRouteUrl(assetPath, { vaultId }))
+    this.idle.delete(entry)
+    entry.refs++
     let released = false
-    return {
-      url: entry.url, mime: entry.mime,
-      release: () => { if (!released) { released = true; if (this.generation === gen) this.releaseByCacheKey(entry.cacheKey) } },
+    const release = () => {
+      if (!released) this.drop(entry)
+      released = true
     }
+    if (entry.loading) {
+      signal?.addEventListener('abort', release, { once: true })
+      await entry.loading
+      signal?.removeEventListener('abort', release)
+    }
+    if (signal?.aborted || !entry.image || this.entries.get(key) !== entry) {
+      release()
+      return null
+    }
+    return { ...entry.image, release }
   }
 
-  private releaseByCacheKey(cacheKey: string): void {
-    const entry = this.entries.get(cacheKey)
-    if (!entry) return
-    if (entry.refCount > 0) entry.refCount -= 1
-    if (entry.refCount === 0) { entry.lastReleasedSeq = ++this.releaseSeq; this.evictIdleIfNeeded() }
-  }
-
-  private async loadEntry(cacheKey: string, assetPath: string, vaultId: string | undefined, signal: AbortSignal, epoch: number): Promise<CacheEntry | null> {
-    if (this.generation !== epoch || signal.aborted) return null
-    const res = await this.fetchRoute(buildAssetRouteUrl(assetPath, { vaultId }), { method: 'GET', signal })
-    if (!res.ok || this.generation !== epoch || signal.aborted) return null
-    const ct = res.headers.get('content-type')
-    if ((res.headers.get('content-disposition') ?? '').toLowerCase().startsWith('attachment') || !isPreviewableImageContentType(ct)) return null
-    const blob = await res.blob()
-    if (this.generation !== epoch || signal.aborted) return null
-    const url = this.createUrl(blob)
-    if (this.generation !== epoch || signal.aborted) { this.safeRevoke(url); return null }
-    const entry: CacheEntry = {
-      cacheKey, assetPath, url, mime: ct?.split(';')[0]?.trim().toLowerCase() || blob.type || 'image/png',
-      refCount: 0, lastReleasedSeq: ++this.releaseSeq, generation: epoch,
+  private start(key: string, route: string): CacheEntry {
+    const entry: CacheEntry = { key, controller: new AbortController(), refs: 0 }
+    this.entries.set(key, entry)
+    const { signal } = entry.controller
+    const load = async () => {
+      const res = await this.fetchRoute(route, { method: 'GET', signal })
+      const ct = res.headers.get('content-type')
+      if (!res.ok || signal.aborted || !isPreviewableImageContentType(ct) || res.headers.get('content-disposition')?.toLowerCase().startsWith('attachment')) return
+      const blob = await res.blob()
+      if (signal.aborted) return
+      const url = this.options.createObjectURL?.(blob) ?? URL.createObjectURL(blob)
+      if (signal.aborted) this.revoke(url)
+      else entry.image = { url, mime: ct!.split(';')[0]!.trim().toLowerCase() }
     }
-    this.entries.set(cacheKey, entry)
+    entry.loading = load().catch(() => {}).finally(() => {
+      entry.loading = undefined
+      if (!entry.image) this.remove(entry)
+    })
     return entry
   }
 
-  private evictIdleIfNeeded(): void {
-    if (this.entries.size <= this.maxIdleEntries) return
-    const idle = [...this.entries.values()].filter((e) => e.refCount <= 0).sort((a, b) => a.lastReleasedSeq - b.lastReleasedSeq)
-    for (const v of idle.slice(0, Math.max(0, idle.length - this.maxIdleEntries))) {
-      this.entries.delete(v.cacheKey)
-      this.safeRevoke(v.url)
-    }
+  private drop(entry: CacheEntry) {
+    if (this.entries.get(entry.key) !== entry || !entry.refs || --entry.refs) return
+    if (!entry.image) return this.remove(entry)
+    this.idle.add(entry)
+    if (this.idle.size > this.maxIdleEntries) this.remove(this.idle.values().next().value!)
+  }
+
+  private revoke(url: string) {
+    try { (this.options.revokeObjectURL ?? URL.revokeObjectURL)(url) } catch {}
+  }
+
+  private remove(entry: CacheEntry) {
+    if (this.entries.get(entry.key) !== entry) return
+    this.entries.delete(entry.key)
+    this.idle.delete(entry)
+    if (entry.image) this.revoke(entry.image.url)
+    else entry.controller.abort()
+  }
+
+  disposeAll(): void {
+    for (const entry of this.entries.values()) this.remove(entry)
+  }
+
+  evict(assetPath: string, vaultId?: string): void {
+    const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
+    if (entry) this.remove(entry)
   }
 }
 

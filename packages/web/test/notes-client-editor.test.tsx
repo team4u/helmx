@@ -8,6 +8,7 @@ import { act } from 'react'
 import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type MarkdownEditorLoader } from '@helmx/ui'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import {
+  waitForReader,
   EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_OVERVIEW_MS, actClick, actKey, actType, buttonByText,
   selectNoteText, blurNoteTitle, queryTitleInput, clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
   askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
@@ -602,10 +603,10 @@ describe('notes-client-editor', () => {
       assert.equal(paper.style.minHeight, ''); assert.ok(readerBody.scrollTop === 1000 && focusCalls.length === 1 && focusCalls[0]!.kind === 'focusAtPoint' && focusCalls[0]!.avoidCodeBlockPreview === true)
 
       readerBody.scrollTop = 1200; await actClick(buttonByText(stageHost, 'Done'))
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null); assert.equal(readerBody.scrollTop, 1200)
+      await waitForReader(stageHost); assert.equal(readerBody.scrollTop, 1200)
 
       focusCalls.length = 0; readerBody.scrollTop = 0; await enterEdit(stageHost); assert.deepEqual(focusCalls, [{ kind: 'focus', pos: 'start' }])
-      await actClick(buttonByText(stageHost, 'Done')); await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await actClick(buttonByText(stageHost, 'Done')); await waitForReader(stageHost)
 
       focusCalls.length = 0; readerBody.scrollTop = 600
       const targetPara = mk('p', 'Section 6 paragraph content for long reading.'); stageHost.querySelector('.notes-reader-prose-host .notes-markdown-body')!.appendChild(targetPara)
@@ -730,7 +731,7 @@ describe('notes-client-editor', () => {
       await actKey(findInput, 'Escape'); await waitForCondition(() => stageHost.querySelector('[data-md-find-bar="true"]') === null)
       assert.ok(queryTitleInput(stageHost) !== null)
       await actKey(stageHost.querySelector<HTMLElement>('.helmx-md-prosemirror')!, 'Escape')
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await waitForReader(stageHost)
     })
   })
 
@@ -769,7 +770,7 @@ describe('notes-client-editor', () => {
 
       // Clicking Ask AI saves latest body + renames title, exits edit preserving scrollTop, and opens @notes split standby referencing final path#L5
       await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await waitForReader(stageHost)
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
       assert.deepEqual(harness.logs.standbyCalls, [
@@ -782,7 +783,7 @@ describe('notes-client-editor', () => {
       await selectInProseMirror(pm2, 'Repeated sentence here.')
       await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await waitForReader(stageHost)
       assert.deepEqual(harness.logs.standbyCalls[1], {
         profileId: 'notes',
         options: {
@@ -862,7 +863,7 @@ describe('notes-client-editor', () => {
       assert.equal(harness.logs.standbyCalls.length, 0)
 
       await act(async () => gate2.resolve())
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await waitForReader(stageHost)
       assert.equal(getParams()['path'], 'topics/Final Ask Target.md')
       assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nFreshly typed selected line.')
       assert.deepEqual(harness.logs.standbyCalls, [
@@ -882,7 +883,7 @@ describe('notes-client-editor', () => {
       // Duplicate trigger via Done button while completing is ignored
       await actClick(buttonByText(stageHost, 'Done'))
       await act(async () => gate3.resolve())
-      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      await waitForReader(stageHost)
       assert.equal(getParams()['path'], 'topics/Latest Title.md')
       assert.equal(mem.noteStore['topics/Latest Title.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       assert.equal(harness.logs.standbyCalls.length, 2)
@@ -925,7 +926,7 @@ describe('notes-client-editor', () => {
         await selectNoteText(para, undefined, makeRect(180, 20, { top: 200, left: 100 }))
         await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
         await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
-        await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+        await waitForReader(stageHost)
         assert.deepEqual(harness.logs.standbyCalls, [
           makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5'),
         ])

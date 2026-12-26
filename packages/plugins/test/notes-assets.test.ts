@@ -345,3 +345,20 @@ test('asset-refs, VaultAssetBlobCache (evict + multi-vault), orphan protection, 
   await assertRejectsCode(() => deleteVaultNoteWithFs(fs, 'topics/linked.md', noteDeps), 'notes_path_escape', 403)
   assert.equal(existsSync(path.join(vaultDir, 'topics/note-b.md')), true)
 })
+
+test('releasing an evicted image cannot revoke the replacement still displayed under the same path', async () => {
+  const revoked: string[] = []
+  let seq = 0
+  const cache = new VaultAssetBlobCache(async () => new Response(PNG_BYTES, { headers: { 'content-type': 'image/png' } }), {
+    maxIdleEntries: 0, createObjectURL: () => `blob:${++seq}`, revokeObjectURL: url => revoked.push(url),
+  })
+  const path = 'assets/image.png'
+  const previous = await cache.acquire(path)
+  cache.evict(path)
+  const current = await cache.acquire(path)
+  assert.ok(previous && current)
+  previous.release()
+  assert.deepEqual(revoked, ['blob:1'])
+  current.release()
+  assert.deepEqual(revoked, ['blob:1', 'blob:2'])
+})

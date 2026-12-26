@@ -187,7 +187,15 @@ export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Pr
   const pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null)
   await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) })
 }
-export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { await actClick(buttonByText(stageHost, 'Edit')); return waitForProseMirror(stageHost) }
+export async function enterEdit(stageHost: ParentNode, controls = stageHost): Promise<HTMLElement> {
+  await actClick(buttonByText(controls, 'Edit'))
+  return waitForProseMirror(stageHost)
+}
+
+export const waitForReader = (host: ParentNode) => waitForCondition(() => host.querySelector('.notes-reader-prose-host') !== null)
+
+export const saveConflict = () => Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 })
+
 export const queryTitleInput = (scope: ParentNode) => scope.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
 
 export async function blurNoteTitle(host: ParentNode, body: HTMLElement, title: string, harness: NotesHarness, expected = 1) {

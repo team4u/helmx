@@ -1,6 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { ScreenActivityPreviewProps } from '@helmx/protocol/browser'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { usePluginQuery, usePluginLocale } from '@helmx/plugin-client'
 import { EmptyState, LoadingState } from '@helmx/ui'
 import { notesActionFailed } from './copy.ts'
 import { makeNoteTabKey, parsePersistedVaultId, vaultActionParam, type NoteReadResult } from './models.ts'
@@ -17,7 +17,6 @@ export function NoteActivityPreview({ surface, params }: ScreenActivityPreviewPr
 }
 
 function NoteBody({ vaultId, path }: { vaultId: string; path: string }) {
-  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const content = useSyncExternalStore(subscribeNotePreviews, () => getOpenNoteContent(vaultId, path))
   const cached = useSyncExternalStore(subscribeNotesCache, () => {
@@ -26,22 +25,12 @@ function NoteBody({ vaultId, path }: { vaultId: string; path: string }) {
     const note = index.data.notes.find((item) => item.path === path)
     return note?.preview || note?.excerpt
   })
-  const [preview, setPreview] = useState<string>()
-  const [error, setError] = useState<unknown>()
-  const text = content ?? cached ?? preview
-  const needsRead = text === undefined
-  useEffect(() => {
-    if (!needsRead) return
-    let cancelled = false
-    void ctx.callAction('read', { ...vaultActionParam(vaultId), path, live: true, limit: 14 }).then((result) => {
-      if (cancelled) return
-      const note = result as NoteReadResult
-      if (note.vault === vaultId && note.path === path) setPreview(note.content)
-      else setError(new Error(path))
-    }).catch((err: unknown) => { if (!cancelled) setError(err) })
-    return () => { cancelled = true }
-  }, [ctx, needsRead, vaultId, path])
-
+  const { data, error: failure } = usePluginQuery<NoteReadResult>('read', {
+    ...vaultActionParam(vaultId), path, live: true, limit: 14,
+  }, { enabled: content === undefined && cached === undefined, retainData: true })
+  const matches = data?.vault === vaultId && data.path === path
+  const text = content ?? cached ?? (matches ? data.content : undefined)
+  const error = failure ?? (data && !matches ? path : undefined)
   if (text === undefined) return error ? <EmptyState compact title={notesActionFailed(error, locale)} /> : <LoadingState iconSize={13} />
   if (!text.trim()) return <EmptyState compact title={locale === 'zh-CN' ? '正文为空' : 'Empty note'} />
   return <div className="notes-task-preview"><NoteCardPreview text={text.slice(0, 720)} locale={locale} /></div>

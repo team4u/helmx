@@ -92,54 +92,52 @@ test('Notes ignores heartbeats on an already connected node and after each conne
   assert.equal(rev(), before + 7)
 })
 
-test('Notes stops a pending node change before it can access the vault after profile lookup', async t => {
-  const { kernel, service, emit, rev, scans } = await openRemoteNotes(t)
-  const profile = await kernel.profiles.get(NOTES_PROFILE_ID)
-  const started = deferred<void>()
+function pause<T = void>() {
+  const entered = deferred<T>()
   const resume = deferred<void>()
+  return {
+    started: entered.promise, resume: () => resume.resolve(),
+    wait(value: T) {
+      entered.resolve(value)
+      return resume.promise
+    },
+  }
+}
+
+for (const { stop, name } of [
+  { stop: 'service', name: 'Notes stops a pending node change before it can access the vault after profile lookup' },
+  { stop: 'hub', name: 'Notes ignores node events during Hub shutdown, including a profile lookup already in flight' },
+]) test(name, async t => {
+  const { kernel, service, emit, rev, scans } = await openRemoteNotes(t)
+  const profile = stop === 'service' ? await kernel.profiles.get(NOTES_PROFILE_ID) : undefined
+  const gate = pause()
   const get = vi.spyOn(kernel.profiles, 'get').mockImplementationOnce(async () => {
-    started.resolve()
-    await resume.promise
+    await gate.wait()
     return profile
   })
   t.onTestFinished(() => get.mockRestore())
   const before = rev()
-  const change = emit(200)
-  await started.promise
-  const queued = emit(300)
-  const stop = service.stop()
-  resume.resolve()
-  await Promise.all([change, queued, stop])
+  const change = emit(stop === 'service' ? 200 : null)
+  await gate.started
+  if (stop === 'hub') {
+    const closing = vi.spyOn(kernel, 'isClosing', 'get').mockReturnValue(true)
+    t.onTestFinished(() => closing.mockRestore())
+    gate.resume()
+    await change
+    await emit(200)
+  } else {
+    const queued = emit(300)
+    const stopping = service.stop()
+    gate.resume()
+    await Promise.all([change, queued, stopping])
+  }
   assert.deepEqual({ scans, rev: rev(), reads: get.mock.calls.length }, { scans: [], rev: before, reads: 1 })
+  if (stop === 'hub') return
   await service.start()
   await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', { vault: 'external' })
   scans.length = 0
   await emit(300, 15301)
   assert.deepEqual({ scans, rev: rev() }, { scans: [], rev: before })
-})
-
-test('Notes ignores node events during Hub shutdown, including a profile lookup already in flight', async t => {
-  const { kernel, emit, rev, scans } = await openRemoteNotes(t)
-  const before = rev()
-  const started = deferred<void>()
-  const resume = deferred<void>()
-  const lookup = vi.spyOn(kernel.profiles, 'get').mockImplementationOnce(async () => {
-    started.resolve()
-    await resume.promise
-    return undefined
-  })
-  const pending = emit(null)
-  await started.promise
-  const closing = vi.spyOn(kernel, 'isClosing', 'get').mockReturnValue(true)
-  try {
-    resume.resolve()
-    await pending
-    await emit(200)
-    assert.deepEqual({ reads: lookup.mock.calls.length, scans, rev: rev() }, { reads: 1, scans: [], rev: before })
-  } finally {
-    closing.mockRestore()
-    lookup.mockRestore()
-  }
 })
 
 test('Notes restores remote default directories and both indexes across an immediate reconnect', async t => {
@@ -162,26 +160,24 @@ test('Notes restores remote default directories and both indexes across an immed
 
 test('Notes aborts a reconnect scan at stop and ignores events captured by the previous subscription', async t => {
   const { kernel, service, emit, rev, scans, beforeNode, beforeScan } = await openRemoteNotes(t)
-  const started = deferred<AbortSignal | undefined>()
-  const resume = deferred<void>()
-  beforeScan.mockImplementationOnce(signal => { started.resolve(signal); return resume.promise })
+  const gate = pause<AbortSignal | undefined>()
+  beforeScan.mockImplementationOnce(gate.wait)
   const before = rev()
   const change = emit(200)
-  const signal = await started.promise
-  const captured = deferred<void>()
-  const stale = deferred<void>()
-  beforeNode.mockImplementationOnce(() => { captured.resolve(); return stale.promise })
+  const signal = await gate.started
+  const stale = pause()
+  beforeNode.mockImplementationOnce(() => stale.wait())
   const delayed = emit(300)
-  await captured.promise
+  await stale.started
   const stop = service.stop()
-  resume.resolve()
+  gate.resume()
   await Promise.all([change, stop])
   assert.ok(signal?.aborted)
   assert.equal(rev(), before)
   await service.start()
   await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', { vault: 'external' })
   scans.length = 0
-  stale.resolve()
+  stale.resume()
   await delayed
   await emit(300, 15300)
   assert.deepEqual({ scans, rev: rev() }, { scans: [], rev: before })
@@ -206,14 +202,13 @@ test('Notes seeds offline nodes on enable and refreshes only when they come onli
 test('Notes ignores a delayed heartbeat from the previous connection but accepts a real clock rollback', async t => {
   const { emit, rev, scans, beforeNode } = await openRemoteNotes(t)
   const before = rev()
-  const captured = deferred<void>()
-  const resume = deferred<void>()
-  beforeNode.mockImplementationOnce(() => { captured.resolve(); return resume.promise })
+  const gate = pause()
+  beforeNode.mockImplementationOnce(() => gate.wait())
   const delayed = emit(100, 15100)
-  await captured.promise
+  await gate.started
   await emit(null)
   await emit(200)
-  resume.resolve()
+  gate.resume()
   await delayed
   await emit(200, 15200)
   assert.deepEqual({ scans, rev: rev() }, { scans: ['remote'], rev: before + 2 })
@@ -253,23 +248,21 @@ test('Notes does not let a reconnect waiting on mkdir overwrite the replacement 
   await setDefault(a)
   await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})
   roots.length = 0
-  const entered = deferred<void>()
-  const resume = deferred<void>()
+  const gate = pause()
   const env = kernel.envFabric.envFor('remote', a)
   const createDir = env.createDir.bind(env)
   env.createDir = async (...args) => {
-    entered.resolve()
-    await resume.promise
+    await gate.wait()
     return createDir(...args)
   }
   const spy = vi.spyOn(kernel.envFabric, 'envFor').mockReturnValueOnce(env)
   t.onTestFinished(() => spy.mockRestore())
   const change = emit(200)
-  await entered.promise
+  await gate.started
   try {
     await setDefault(b)
   } finally {
-    resume.resolve()
+    gate.resume()
     await change
   }
   const hits = async (query: string) =>
@@ -286,11 +279,10 @@ test('Notes skips a queued default scan when the profile changes during the exte
   await setDefault(a)
   roots.length = 0
   const before = rev()
-  const entered = deferred<void>()
-  const resume = deferred<void>()
-  beforeScan.mockImplementationOnce(() => { entered.resolve(); return resume.promise })
+  const gate = pause()
+  beforeScan.mockImplementationOnce(() => gate.wait())
   const change = emit(200)
-  await entered.promise
+  await gate.started
   // Saving persists the new coordinates before all profile.changed listeners have run.
   const deliver = deferred<void>()
   beforeProfile.mockImplementationOnce(() => deliver.promise)
@@ -299,7 +291,7 @@ test('Notes skips a queued default scan when the profile changes during the exte
     assert.ok(profile)
     await kernel.profiles.save({ ...profile, cwd: b })
   } finally {
-    resume.resolve()
+    gate.resume()
     await change
     deliver.resolve()
   }

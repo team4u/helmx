@@ -276,25 +276,21 @@ export async function assertConversationCwdGuard(
     })
   }
 
-  if (convNodeId === 'local') {
-    const [realCwd, realTarget] = await Promise.all([resolveCanonicalPathBestEffort(normCwd), resolveCanonicalPathBestEffort(normTarget)])
-    if (!isCrossOsPathInsideRoot(realCwd, realTarget, shape)) {
-      throw new HelmxError('path_outside_workspace', `path_outside_workspace: '${targetPath}' resolves via symlink to '${realTarget}' outside conversation cwd '${realCwd}' (Profile.restrictToCwd)`, 403, {
-        nodeId: targetNodeId, path: targetPath, cwd: realCwd,
+  const verifyCanonical = (cwd: string, target: string) => {
+    const platform = resolveVaultPathShape(convNodeId, cwd, host.nodeIpc.nodePlatform?.(convNodeId))
+    if (!isCrossOsPathInsideRoot(cwd, target, platform)) {
+      throw new HelmxError('path_outside_workspace', `path_outside_workspace: '${targetPath}' resolves via symlink to '${target}' outside conversation cwd '${cwd}' (Profile.restrictToCwd)`, 403, {
+        nodeId: targetNodeId, path: targetPath, cwd,
       })
     }
-  } else if (host.nodeIpc.isOnline(convNodeId)) {
-    const env = host.executionEnv(convNodeId, normCwd)
-    const { BACKGROUND_CONTEXT, withAbortSignal } = await import('@earendil-works/chord/context')
-    const execCtx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
-    const [cwdCanon, targetCanon] = await Promise.all([env.canonicalPath(normCwd, execCtx), env.canonicalPath(normTarget, execCtx)])
-    if (cwdCanon.ok && targetCanon.ok) {
-      const effShape = resolveVaultPathShape(convNodeId, cwdCanon.value, host.nodeIpc.nodePlatform?.(convNodeId))
-      if (!isCrossOsPathInsideRoot(cwdCanon.value, targetCanon.value, effShape)) {
-        throw new HelmxError('path_outside_workspace', `path_outside_workspace: '${targetPath}' resolves via symlink to '${targetCanon.value}' outside conversation cwd '${cwdCanon.value}' (Profile.restrictToCwd)`, 403, {
-          nodeId: targetNodeId, path: targetPath, cwd: cwdCanon.value,
-        })
-      }
-    }
   }
+  if (convNodeId === 'local') {
+    return verifyCanonical(...await Promise.all([resolveCanonicalPathBestEffort(normCwd), resolveCanonicalPathBestEffort(normTarget)]))
+  }
+  if (!host.nodeIpc.isOnline(convNodeId)) return
+  const env = host.executionEnv(convNodeId, normCwd)
+  const { BACKGROUND_CONTEXT, withAbortSignal } = await import('@earendil-works/chord/context')
+  const execCtx = signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
+  const [cwd, target] = await Promise.all([env.canonicalPath(normCwd, execCtx), env.canonicalPath(normTarget, execCtx)])
+  if (cwd.ok && target.ok) verifyCanonical(cwd.value, target.value)
 }

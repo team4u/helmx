@@ -8,7 +8,7 @@ import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
 import { usePluginAction, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
 import { WORKTREE_PLUGIN_ID } from './inspector-helpers.ts'
-import type { GitDiffFileEntry } from '../../contracts-types.js'
+import { useInspection } from './useChangesInspectorModel.ts'
 import { CHG_COPY, chgInspectTitle, chgPreviewGitDiffTitle } from './copy.ts'
 import { buildChangesScreenTarget, parseWorkspaceInspectResult, parseWorktreeListResult, resolveRepoRelativeFilePath } from './diff-model.ts'
 
@@ -90,35 +90,22 @@ function ReportChanges({ worktreeId, targetConversationId, reportedAt, jump }: R
 export function PreviewFileDiffSlot({ source, loaded }: PreviewToolbarSlotProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const [matched, setMatched] = useState<{ key: string; entry: GitDiffFileEntry } | null>(null)
-
-  const eligible = source.kind === 'workspace-file' && loaded && source.conversationId > 0
-  const sourceKey = source.kind === 'workspace-file' ? `${source.conversationId}:${source.resolvedPath ?? source.path}:${source.nodeId ?? ''}` : ''
-
-  useEffect(() => {
-    if (!eligible || source.kind !== 'workspace-file') return
-    let cancelled = false
-    void ctx
-      .callAction('inspect_workspace', { conversationId: source.conversationId, scope: 'working' }, { conversationId: source.conversationId })
-      .then((raw) => {
-        if (cancelled) return
-        const parsed = parseWorkspaceInspectResult(raw)
-        if (!parsed?.isGitRepo) { setMatched(null); return }
-        const repoRel = resolveRepoRelativeFilePath({ repoRoot: parsed.repoRoot, cwd: parsed.cwd, path: source.path, resolvedPath: source.resolvedPath })
-        const entry = repoRel !== undefined ? parsed.files.find((f) => f.path === repoRel) : undefined
-        setMatched(entry !== undefined ? { key: sourceKey, entry } : null)
-      })
-      .catch(() => { if (!cancelled) setMatched(null) })
-    return () => { cancelled = true }
-  }, [eligible, source, sourceKey, ctx])
-
-  if (!eligible || matched === null || matched.key !== sourceKey) return null
+  const file = loaded && source.kind === 'workspace-file' && source.conversationId > 0 ? source : undefined
+  const key = file ? JSON.stringify([file.conversationId, file.path, file.resolvedPath, file.nodeId]) : ''
+  const { data: repo, error } = useInspection(key, file && {
+    request: { actionId: 'inspect_workspace', input: { conversationId: file.conversationId, scope: 'working' } },
+    conversationId: file.conversationId, parse: parseWorkspaceInspectResult, invalid: CHG_COPY.invalidWorkspaceResponse,
+  })
+  if (!file || error !== undefined || !repo?.isGitRepo || (file.nodeId && file.nodeId !== repo.nodeId)) return null
+  const relative = resolveRepoRelativeFilePath({ ...file, repoRoot: repo.repoRoot, cwd: repo.cwd })
+  const entry = repo.files.find(f => f.path === relative)
+  if (!entry) return null
   const label = resolveLocalizedText(CHG_COPY.viewGitDiff, locale)
   return (
     <Button
       variant="secondary" size="sm" icon={<HelmxIcon name="file-diff" size={12} />} data-changes-preview-diff="true"
-      title={chgPreviewGitDiffTitle(matched.entry.additions, matched.entry.deletions, locale)} aria-label={label}
-      onClick={() => ctx.openWorkbench(CHANGES_WORKBENCH_TAB_ID, { scope: 'working', file: matched.entry.path })}
+      title={chgPreviewGitDiffTitle(entry.additions, entry.deletions, locale)} aria-label={label}
+      onClick={() => ctx.openWorkbench(CHANGES_WORKBENCH_TAB_ID, { scope: 'working', file: entry.path })}
     >
       <span className="pane-action-label">{label}</span>
     </Button>

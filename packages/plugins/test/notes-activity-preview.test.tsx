@@ -7,7 +7,7 @@ import { createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/tes
 import { PluginClientContext } from '@helmx/plugin-client'
 import type { PluginClientContext as PluginContext } from '@helmx/protocol/browser'
 import { makeNoteTabKey, type NoteReadResult } from '../src/notes/client/models.ts'
-import { ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests, seedNotesDocument } from '../src/notes/client/notes-cache.ts'
+import { ensureNotesVaults, ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests, seedNotesDocument } from '../src/notes/client/notes-cache.ts'
 import { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.ts'
 
 ensureHappyDom()
@@ -121,3 +121,49 @@ test('a new metadata revision refreshes the index as soon as the previous read r
     resetNotesCacheForTests()
   }
 })
+
+test('a vault catalog request belongs to one source snapshot and metadata revision across tabs', async () => {
+  resetNotesCacheForTests()
+  const old = deferred<unknown>()
+  let calls = 0
+  const ctx = createProxyMock<PluginContext>({ callAction: async () => ++calls === 1 ? old.promise : { vaults: [{ id: 'new' }] } })
+  const load = (metaRev: number) => ensureNotesVaults(ctx, { metaRev, sourcesKey: 'same' })
+  try {
+    const joined = Promise.all([load(1), load(1)])
+    assert.equal(calls, 1)
+    assert.equal((await load(2))?.[0]?.id, 'new')
+    old.resolve({ vaults: [{ id: 'old' }] })
+    await joined
+    assert.equal((await load(2))?.[0]?.id, 'new')
+    assert.equal(calls, 2)
+  } finally {
+    resetNotesCacheForTests()
+  }
+})
+
+for (const action of ['rename_folder', 'delete_folder']) {
+  test(`late ${action} must not navigate or expand the same folder in another vault`, async t => {
+    const done = deferred<unknown>()
+    const writes: unknown[] = []
+    const ctx = createProxyMock<PluginContext>({
+      notify: () => {},
+      callAction: async (id: string, input: Record<string, unknown>) => {
+        if (id === 'index') return { vault: 'work', notes: [] }
+        assert.equal(id, action)
+        assert.equal(input.vault, 'work')
+        return done.promise
+      },
+    })
+    const host = (activeVaultId: string) => createProxyMock<ConstructorParameters<typeof NotesWorkspaceStore>[0]>({
+      ctx, activeVaultId, folder: 'docs/guide', persistedExpandedDirs: [], locale: 'en', metaRev: 1,
+      updateParams: (patch: unknown) => writes.push(patch), writeExpandedDirs: (dirs: unknown) => writes.push(dirs),
+    })
+    const store = new NotesWorkspaceStore(host('work'))
+    t.onTestFinished(() => { store.dispose(); resetNotesCacheForTests() })
+    const pending = action === 'rename_folder' ? store.renameFolder('docs', 'archive') : store.deleteFolder('docs')
+    store.syncHost(host('personal'))
+    done.resolve({ path: 'archive', movedNotes: [], deletedNotes: [] })
+    await pending
+    assert.deepEqual(writes, [])
+  })
+}

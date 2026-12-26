@@ -7,6 +7,7 @@ import { describe, test } from 'vitest'
 import { act } from 'react'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import {
+  enterEdit,
   EMOJI_RE, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS, actClick, actType, activeSurface, buttonByText,
   clickMenuItemByText, clickTabMenuItem, createDeferred, createNotesMemoryActions, dispatchNotesCommand, findByText,
   findCardMain, findTabTrigger, flushAct, makeNoteFixture, makeNotesIndex, makePngResponse,
@@ -149,11 +150,11 @@ describe('notes-client-vault-attachments', () => {
       }, { path: noteAPath }, async ({ host, pane, harness, openNote }) => {
         const countEditAttachments = () => activeSurface(pane()).querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length
         await openNote(noteBPath)
-        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
+        await enterEdit(activeSurface(pane()), pane())
         await setWysiwygBody(activeSurface(pane()), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
 
         await actClick(findTabTrigger(host, 'Guide A'))
-        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
+        await enterEdit(activeSurface(pane()), pane())
         assert.equal(countEditAttachments(), 3)
 
         await uploadFileInput(activeSurface(pane()), 'temp-up.png')
@@ -173,7 +174,7 @@ describe('notes-client-vault-attachments', () => {
         assert.deepEqual(deletedAssetCalls, [{ path: 'assets/2026-12/20261204-090001-temp-up.png' }])
         deletedAssetCalls.length = 0; revoked.length = 0
 
-        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
+        await enterEdit(activeSurface(pane()), pane())
         for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) await actClick(activeSurface(pane()).querySelector(`button[aria-label="Remove attachment ${name}"]`))
         assert.ok(activeSurface(pane()).querySelector('.notes-wysiwyg-attachments') === null)
         await actClick(buttonByText(pane(), 'Done'))

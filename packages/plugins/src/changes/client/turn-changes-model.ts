@@ -5,7 +5,10 @@
 import { isPosInt } from '@helmx/plugin-client'
 import type { ConversationEntry, ToolDiffRow } from '@helmx/protocol/browser'
 import type { GitDiffFileEntry, GitDiffHunk } from '../../contracts-types.js'
-import { asObj, type ChangesFileResult } from './diff-model.ts'
+import { asObj, normalizeTurnFilePath, type ChangesFileResult } from './diff-model.ts'
+import { readNonEmptyString as trimmedStr } from './inspector-helpers.ts'
+
+export { normalizeTurnFilePath }
 
 export interface ConversationTurnChangeGroup {
   readonly turnNumber: number
@@ -20,8 +23,6 @@ export interface ConversationTurnChangeGroup {
 }
 
 const MAX_WRITE_PREVIEW_LINES = 400
-const trimmedStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
-const normSlashes = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
 const finiteOrZero = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
 function filterActiveEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
@@ -38,18 +39,6 @@ function filterActiveEntries(entries: ReadonlyArray<ConversationEntry>): Convers
   }
   if (rewindIds.size === 0) return [...entries]
   return entries.filter((e) => !rewindIds.has(e.id) && (ranges.length === 0 || !ranges.some(([a, b]) => e.id >= a && e.id <= b)))
-}
-
-export function normalizeTurnFilePath(rawPath: string, workspaceCwd?: string): { path: string; outsideCwd: boolean } {
-  const trimmed = rawPath.trim()
-  const normRaw = normSlashes(trimmed)
-  const normCwd = workspaceCwd?.trim() ? normSlashes(workspaceCwd) : undefined
-  if (normCwd !== undefined) {
-    if (normRaw === normCwd) return { path: '.', outsideCwd: false }
-    if (normRaw.startsWith(`${normCwd}/`)) return { path: normRaw.slice(normCwd.length + 1), outsideCwd: false }
-  }
-  if (/^(\/|~\/|[A-Za-z]:\/|\.\.(\/|$))/.test(normRaw) || normRaw.includes('/../')) return { path: trimmed, outsideCwd: true }
-  return { path: normRaw.replace(/^\.\//, ''), outsideCwd: false }
 }
 
 function summarizePromptText(entry: ConversationEntry): string | undefined {

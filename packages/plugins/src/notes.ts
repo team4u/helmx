@@ -4,7 +4,6 @@
  * SQLite FTS5 + backlinks index, `/capture`,
  * and `Mod+K` Omnibox note search.
  */
-import path from 'node:path'
 import {
   pickDefinedFields,
   s,
@@ -804,11 +803,7 @@ export function createNotesPlugin(): PluginDefinition {
         description: 'Import a local file into assets/ inside a local or remote Notes Vault',
         cli: cli('import-asset', 'Import a local file into assets/ inside a Notes Vault', 'sourcePath'),
         async handler(input, context) {
-          const trimmedSource = typeof input.sourcePath === 'string' ? input.sourcePath.trim() : ''
-          if (!trimmedSource || trimmedSource.includes('\0') || !path.isAbsolute(trimmedSource)) {
-            throw new HelmxError('validation_error', `sourcePath must be an absolute local file path: '${input.sourcePath}'`, 400, { sourcePath: input.sourcePath })
-          }
-          await Src.assertConversationCwdGuard(ctx.host, 'local', path.resolve(trimmedSource), context.conversationId, context.signal)
+          await Src.assertConversationCwdGuard(ctx.host, 'local', A.resolveLocalAssetSource(input.sourcePath), context.conversationId, context.signal)
           return withResolvedVault(input.vault, async (target) => {
             const r = await A.importVaultAssetWithFs(target.fs, input, { withTargetLock, signal: context.signal })
             bumpMetaRev()

@@ -5,13 +5,13 @@
 import './styles.css'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import { resolveLocalizedText, type LocalizedText, type SelectOption } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
+import { resolveLocalizedText, type LocalizedText } from '@helmx/ui'
+import { readTrimmedStrings, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
 import { ChangesInspectorStage } from './ChangesInspectorStage.tsx'
 import { CHG_COPY } from './copy.ts'
 import { normalizeWorkspaceScopeParam, normalizeWorktreeScopeParam, type ChangesTargetSelection } from './diff-model.ts'
-import { formatWorktreeBranchLabel, parsePositiveIntParam, readNonEmptyString } from './inspector-helpers.ts'
-import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
+import { parsePositiveIntParam } from './inspector-helpers.ts'
+import { useChangesInspectorModel, useInspectorTargets } from './useChangesInspectorModel.ts'
 
 export interface ChangesInspectorScreenProps extends Partial<ScreenProps> {}
 
@@ -40,68 +40,40 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
     [setParamsFn],
   )
 
-  const paramWt = readNonEmptyString(params['wt'])
+  const { wt, term, file, commit, base } = readTrimmedStrings(params, ['wt', 'term', 'file', 'commit', 'base'])
   const paramConv = parsePositiveIntParam(params['conv'])
-  const paramTerm = readNonEmptyString(params['term'])
-  const paramFile = readNonEmptyString(params['file'])
-  const paramCommit = readNonEmptyString(params['commit'])
-  const paramBase = readNonEmptyString(params['base'])
-
   const activeSelection = useMemo<ChangesTargetSelection | undefined>(() => {
-    if (paramWt) return { kind: 'worktree', worktreeId: paramWt }
+    if (wt) return { kind: 'worktree', worktreeId: wt }
     if (paramConv !== undefined) return { kind: 'workspace', conversationId: paramConv }
-    if (paramTerm) return { kind: 'workspace', terminalId: paramTerm }
+    if (term) return { kind: 'workspace', terminalId: term }
     return ctx.conversationId !== undefined ? { kind: 'workspace', conversationId: ctx.conversationId } : undefined
-  }, [paramWt, paramConv, paramTerm, ctx.conversationId])
+  }, [wt, paramConv, term, ctx.conversationId])
 
   const model = useChangesInspectorModel({
     selection: activeSelection, worktreeScope: normalizeWorktreeScopeParam(params['scope']), workspaceScope: normalizeWorkspaceScopeParam(params['scope']),
-    commit: paramCommit, base: paramBase, filePath: paramFile, autoSelectFirstFile: true, searchQuery, fallbackConversationId: ctx.conversationId,
+    commit, base, filePath: file, autoSelectFirstFile: true, searchQuery, fallbackConversationId: ctx.conversationId,
   })
 
-  const { worktreeEnabled, worktrees, scopedWorktrees, scopedConversationId, targetKey, activeCommits } = model
-
-  const targetOptions = useMemo<SelectOption<string>[]>(() => {
-    const opts: SelectOption<string>[] = []
-    const seen = new Set<string>()
-    const push = (opt: SelectOption<string>): void => { if (!seen.has(opt.value)) { seen.add(opt.value); opts.push(opt) } }
-    if (scopedConversationId !== undefined) push({ value: `conv:${scopedConversationId}`, label: t(CHG_COPY.workbenchCurrentWorkspace), icon: 'folder', meta: `#${scopedConversationId}` })
-    if (worktreeEnabled) {
-      for (const wt of scopedWorktrees) push({ value: `wt:${wt.id}`, label: formatWorktreeBranchLabel(wt), icon: 'git-branch', meta: 'worktree' })
-      const matched = paramWt ? worktrees.find((wt) => wt.id === paramWt) : undefined
-      if (matched) push({ value: `wt:${matched.id}`, label: formatWorktreeBranchLabel(matched), icon: 'git-branch', meta: matched.status === 'removed' ? 'removed' : 'worktree' })
-    }
-    if (targetKey !== '' && !seen.has(targetKey)) {
-      const isWt = activeSelection?.kind === 'worktree', isTerm = !isWt && activeSelection?.terminalId !== undefined
-      opts.unshift({ value: targetKey, label: isWt ? activeSelection.worktreeId : isTerm ? activeSelection.terminalId! : `#${activeSelection?.conversationId}`, icon: isWt ? 'git-branch' : isTerm ? 'terminal' : 'folder' })
-    }
-    return opts
-  }, [scopedConversationId, scopedWorktrees, worktrees, worktreeEnabled, targetKey, activeSelection, paramWt, locale])
+  const targets = useInspectorTargets(model, activeSelection)
+  const changeScope = (scope: string, selected = commit) => {
+    setSearchQuery('')
+    const next = scope === 'committed' ? selected : scope === 'commit' ? selected ?? model.activeCommits[0]?.oid : undefined
+    updateParams({ scope, commit: next || undefined, file: undefined, ...(wt ? {} : { base: scope === 'since' ? base : undefined }) })
+  }
 
   return (
     <ChangesInspectorStage
       mode="screen" selection={activeSelection} model={model} targetSelectLabel={t(CHG_COPY.targetPlaceholder)}
-      showTargetSelector={targetOptions.length > 1} targetKey={targetKey} targetOptions={targetOptions}
+      {...targets}
       searchQuery={searchQuery} onSearchQueryChange={setSearchQuery}
       onSelectTarget={(next) => {
         setSearchQuery('')
         const prefix = next.startsWith('wt:') ? 'wt' : next.startsWith('conv:') ? 'conv' : next.startsWith('term:') ? 'term' : undefined
         if (prefix) updateParams({ ...TARGET_CLEAR_PATCH, [prefix]: next.slice(prefix.length + 1) }, { push: true })
       }}
-      onChangeScope={(nextScope) => {
-        setSearchQuery('')
-        updateParams(
-          activeSelection?.kind === 'worktree'
-            ? { scope: nextScope, commit: nextScope === 'committed' ? paramCommit : undefined, file: undefined }
-            : { scope: nextScope, commit: nextScope === 'commit' ? (paramCommit ?? activeCommits[0]?.oid) : undefined, base: nextScope === 'since' ? paramBase : undefined, file: undefined },
-        )
-      }}
-      onSelectCommit={(nextCommit) => {
-        setSearchQuery('')
-        const commit = nextCommit === '' ? undefined : nextCommit
-        updateParams(activeSelection?.kind === 'worktree' ? { scope: 'committed', commit, file: undefined } : { scope: 'commit', commit, base: undefined, file: undefined })
-      }}
-      onSelectFile={(filePath) => updateParams({ file: filePath }, paramFile === undefined ? { push: true } : undefined)}
+      onChangeScope={changeScope}
+      onSelectCommit={value => changeScope(wt ? 'committed' : 'commit', value)}
+      onSelectFile={(filePath) => updateParams({ file: filePath }, file === undefined ? { push: true } : undefined)}
       onStepFile={(filePath) => updateParams({ file: filePath })}
       onBackToFiles={() => updateParams({ file: undefined })}
     />

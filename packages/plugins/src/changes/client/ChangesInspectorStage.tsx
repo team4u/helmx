@@ -127,20 +127,24 @@ export function ChangesInspectorStage({
   } = model
 
   const effectiveFileStatus = (activeFileResult && 'status' in activeFileResult ? activeFileResult.status : undefined) ?? selectedFileEntry?.status
-  const canOpenFullFile =
-    ctx.openWorkspaceFile !== undefined && selectedFileEntry !== undefined && fileOpenConversationId !== undefined &&
+  const selectedPath = selectedFileEntry?.path
+  const fullPath = selectedPath && fileOpenRootPath !== undefined && !selectedFileOutsideCwd
+    ? joinRepoFilePath(fileOpenRootPath, selectedPath) : selectedPath
+  const canOpenFullFile = ctx.openWorkspaceFile && fullPath && fileOpenConversationId !== undefined &&
     (fileOpenRootPath !== undefined || selectedFileOutsideCwd) && effectiveFileStatus !== 'D' &&
     activeFileResult?.kind !== 'absent' && activeFileResult?.kind !== 'special_file'
 
-  const handleOpenFullFile = (explicitStartLine?: number): void => {
-    if (!canOpenFullFile || openingFileRef.current || ctx.openWorkspaceFile === undefined) return
-    const fullPath = selectedFileOutsideCwd || fileOpenRootPath === undefined ? selectedFileEntry!.path : joinRepoFilePath(fileOpenRootPath, selectedFileEntry!.path)
-    const startLine = explicitStartLine ?? firstDiffStartLine(activeFileResult)
+  const handleOpenFullFile = async (startLine = firstDiffStartLine(activeFileResult)) => {
+    if (!canOpenFullFile || openingFileRef.current) return
     openingFileRef.current = true
     setOpeningFullFile(true)
-    void Promise.resolve(ctx.openWorkspaceFile({ conversationId: fileOpenConversationId!, path: fullPath, ...(startLine !== undefined ? { startLine } : {}) }))
-      .catch(() => {})
-      .finally(() => { openingFileRef.current = false; setOpeningFullFile(false) })
+    try {
+      await ctx.openWorkspaceFile!({ conversationId: fileOpenConversationId, path: fullPath, ...(startLine !== undefined && { startLine }) })
+    } catch { /* The host reports preview failures. */ }
+    finally {
+      openingFileRef.current = false
+      setOpeningFullFile(false)
+    }
   }
 
   const dispatchHostEvent = (eventName: string, detail: Record<string, unknown>): boolean => {
@@ -178,8 +182,7 @@ export function ChangesInspectorStage({
   const handleReferenceSelectedFile = (): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
     if (selectedWorkspaceRefPath !== undefined) { dispatchHostInsert({ references: [buildWorkspaceContextRef(selectedWorkspaceRefPath)] }); return }
-    const displayPath = fileOpenRootPath !== undefined && !selectedFileOutsideCwd ? joinRepoFilePath(fileOpenRootPath, selectedFileEntry.path) : selectedFileEntry.path
-    dispatchHostInsert({ insertText: `\`${displayPath}\`` })
+    dispatchHostInsert({ insertText: `\`${fullPath}\`` })
   }
 
   const handleAskDiffSelection = (sel: DiffTextSelection): void => {
@@ -352,7 +355,7 @@ export function ChangesInspectorStage({
             onRetry={() => void reloadSelectedFile(true)}
             onBack={isNarrowDiff ? onBackToFiles : undefined}
             onOpenFullFile={canOpenFullFile ? () => handleOpenFullFile() : undefined}
-            onJumpToLine={canOpenFullFile ? (line) => handleOpenFullFile(line) : undefined}
+            onJumpToLine={canOpenFullFile ? handleOpenFullFile : undefined}
             onReferenceFile={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleReferenceSelectedFile : undefined}
             onAskSelection={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleAskDiffSelection : undefined}
             openingFullFile={openingFullFile}
