@@ -1,30 +1,32 @@
 /**
  * Conversation input pipeline (`submitDurableInput`, `submitInput`, `continueConversation`)
- * and history rewind/rewrite engine (`collectRewindIntervals`, `rewindIntervalOf`, `coveredByRewind`).
+ * and transactional history rewrite. Read-only history boundaries live in conversation-pagination.
  */
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { copyJson, type JsonRepresentation } from '@earendil-works/chord/json'
 import {
-  InboxDoc, LiveDoc, configure, type AgentChange, type Conversation, type Cursor, type EntryId, type EntryRecord, type Harness, type InboxItem,
+  InboxDoc, LiveDoc, configure, type AgentChange, type Conversation, type EntryId, type EntryRecord, type Harness, type InboxItem,
   type Submission, type SubmissionId, type Tx, type UserInput,
 } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
-  HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isPlainObject,
-  parseLeadingSkillInvocations, redactJsonValue, type ArtifactMetadata, type ContextReference,
-  type ConversationAttachmentRef, type ConversationInput, type ConversationInputAdmission, type ConversationInputChannel,
-  type ConversationSubmissionAccepted, type ConversationPatch,
+  HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isPlainObject, omitUndefined, pickDefinedFields,
+  parseLeadingSkillInvocations, redactJsonValue, type ContextReference,
+  type ConversationInput, type ConversationInputAdmission, type ConversationInputChannel,
+  type ConversationSubmissionAccepted,
   type GuardedMutationExpectation, type InputOrigin, type PromptModelScope, type WhenBusy, type WhenPendingAsk,
 } from '@helmx/protocol'
 import { contextReferencesViolation, conversationInputViolation } from '../../shared/conversation-shape.js'
 import { assertReferenceProviders, redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
+import { historyPages, rewindIntervalOf } from '../conversation-pagination.js'
+import { readEntryById } from '../entries.js'
 import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
 import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
 import { asConversationId, asEntryId, requireSdkConversation, getSdkSubmission } from '../sdk-ids.js'
 import type { ConvMeta } from '../store.js'
-import { abortConversation, buildAttachmentContent, resolveAuthorizedAttachments, type PromptContent } from './attachments-submissions.js'
+import { abortConversation, buildAttachmentContent, type PromptContent, type ResolvedAttachment } from './attachments-submissions.js'
 import type { ConversationCtx } from './ctx.js'
 import { applyRuntimeModelOverride, assertRuntimeModelAvailable, resolveEffectiveModelDetails, updateConversationConfiguration, validateThinkingLevelStr } from './profile-lifecycle.js'
 
@@ -55,11 +57,7 @@ export interface SubmitInputOptions {
   readonly onAbort?: 'withdraw' | 'keep'
 }
 
-export interface DurableInputTracker {
-  registerInput(conversationId: number, input: ConversationInput): void
-  bindSubmission(conversationId: number, inputId: string, submissionId: number): void
-  dropInput(conversationId: number, inputId: string): void
-}
+export type DurableInputTracker = Pick<ConversationCtx['tracker'], 'registerInput' | 'bindSubmission' | 'dropInput'>
 
 type PreparedInput = ConversationInput & { whenBusy: WhenBusy }
 
@@ -78,46 +76,12 @@ export interface DurableInputSubmitOptions {
 }
 
 export interface DurableInputSubmitResult { readonly submissionId: number; readonly submission: Submission }
-export interface RewindInterval { from: number; through: number; marker: number }
-
-export function rewindIntervalOf(entry: { id: number | string; kind: string; data?: unknown }): RewindInterval | undefined {
-  if (entry.kind !== 'helmx.rewind') return undefined
-  const data = entry.data as { fromEntryId?: unknown; throughEntryId?: unknown } | undefined
-  const from = Number(data?.fromEntryId)
-  if (!Number.isSafeInteger(from) || from <= 0) return undefined
-  const marker = Number(entry.id)
-  const through = Number(data?.throughEntryId)
-  if (!Number.isSafeInteger(marker) || !Number.isSafeInteger(through) || through < from || through >= marker) {
-    throw new HelmxError('invalid_rewind_entry', `History overwrite marker ${entry.id} has an invalid interval`, 500)
-  }
-  return { from, through, marker }
-}
-
-export const coveredByRewind = (entryId: number, intervals: ReadonlyArray<RewindInterval>): boolean =>
-  intervals.some((cut) => entryId >= cut.from && entryId <= cut.through)
-
-export async function collectHistoryBoundaries(conversation: Conversation): Promise<{ cuts: RewindInterval[]; latestResetEntryId?: number }> {
-  const cuts: RewindInterval[] = []
-  const resets: number[] = []
-  for (let cursor: Cursor | undefined = undefined; ;) {
-    const page = await conversation.entries({ order: 'ascending' }, 100, cursor, BACKGROUND_CONTEXT)
-    for (const raw of page.items) {
-      const iv = rewindIntervalOf(raw)
-      if (iv !== undefined) cuts.push(iv)
-      if (raw.kind === 'pi.reset') resets.push(raw.id)
-    }
-    if (page.next === undefined) break
-    cursor = page.next
-  }
-  return { cuts, latestResetEntryId: resets.findLast((id) => !coveredByRewind(id, cuts)) }
-}
 
 function buildInputEntryData(input: PreparedInput) {
   return copyJson(
     {
       id: input.id, text: input.text, origin: input.origin, createdAt: input.createdAt, whenBusy: input.whenBusy,
-      ...(input.whenPendingAsk !== undefined ? { whenPendingAsk: input.whenPendingAsk } : {}),
-      ...(input.meta !== undefined ? { meta: input.meta } : {}),
+      ...pickDefinedFields(input, 'whenPendingAsk', 'meta'),
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
       ...(input.channel !== undefined ? { channel: input.channel } : {}),
@@ -237,7 +201,8 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
 // Rewind / in-place rewrite
 // ------------------------------------------------------------------
 
-function assertEditableHumanInput(entry: { kind: string; data?: unknown }, conversationId: number, entryId: number): void {
+function assertEditableHumanInput(entry: { kind: string; data?: unknown } | undefined, conversationId: number, entryId: number): void {
+  if (!entry) throw new HelmxError('not_found', `entry ${entryId} does not exist in conversation ${conversationId}`, 404, { conversationId, entryId })
   if (entry.kind === 'pi.user') return
   if (entry.kind !== 'helmx.input') {
     throw new HelmxError('entry_not_editable', `Only human input entries can be edited (entry ${entryId} has kind=${entry.kind})`, 400, { conversationId, entryId, kind: entry.kind })
@@ -259,12 +224,8 @@ async function validateReplaceTarget(conversation: Conversation, id: number, raw
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
     throw new HelmxError('validation_error', `replaceFromEntryId must be a positive safe integer (received ${String(raw)})`, 400, { conversationId: id, replaceFromEntryId: raw })
   }
-  const entryId = asEntryId(raw)
-  const page = await conversation.entries({ minEntryId: entryId, maxEntryId: entryId, order: 'ascending' }, 1, undefined, BACKGROUND_CONTEXT)
-  if (page.items.length === 0 || Number(page.items[0]!.id) !== raw) {
-    throw new HelmxError('not_found', `entry ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, entryId: raw })
-  }
-  assertEditableHumanInput(page.items[0]!, id, raw)
+  const entry = await readEntryById(conversation, asEntryId(raw))
+  assertEditableHumanInput(entry, id, raw)
   const preCtx = await conversation.context(BACKGROUND_CONTEXT)
   if (!preCtx.entries.some((e) => Number(e.id) === raw)) {
     throw new HelmxError('entry_before_context_head', `entry ${raw} precedes the latest reset or compaction and cannot be overwritten in place; use fork instead`, 409, { conversationId: id, entryId: raw })
@@ -313,23 +274,16 @@ async function rewriteConversationFrom(
         throw new HelmxError('entry_before_context_head', `entry ${replaceFromEntryId} precedes the latest reset or compaction and cannot be overwritten in place; use fork instead`, 409, { conversationId: id, entryId: replaceFromEntryId })
       }
       const tailEntries: EntryRecord[] = []
-      for (let cursor: Cursor | undefined = undefined; ;) {
-        const page = await tx.scanEntries({ conversationId: convId, minEntryId: asEntryId(replaceFromEntryId), order: 'ascending' }, 200, cursor)
-        tailEntries.push(...page.items)
-        if (page.next === undefined) break
-        cursor = page.next
-      }
-      const target = tailEntries.find((e) => Number(e.id) === replaceFromEntryId)
-      if (!target) throw new HelmxError('not_found', `entry ${replaceFromEntryId} does not exist in conversation ${id}`, 404, { conversationId: id, entryId: replaceFromEntryId })
-      assertEditableHumanInput(target, id, replaceFromEntryId)
+      const scan = (from: number) => historyPages(cursor => tx.scanEntries({
+        conversationId: convId, minEntryId: asEntryId(from), order: 'ascending',
+      }, 200, cursor))
+      for await (const entries of scan(replaceFromEntryId)) tailEntries.push(...entries)
+      assertEditableHumanInput(tailEntries.find(e => e.id === replaceFromEntryId), id, replaceFromEntryId)
       assertNotAlreadyRewound(tailEntries, replaceFromEntryId, id)
       let baselineSystemId: number | undefined
-      for (let cursor: Cursor | undefined = undefined; ;) {
-        const page = await tx.scanEntries({ conversationId: convId, minEntryId: asEntryId(headLowerBound + 1), order: 'ascending' }, 200, cursor)
-        const found = page.items.find((e) => e.kind === 'pi.system')
-        if (found) { baselineSystemId = Number(found.id); break }
-        if (page.next === undefined) break
-        cursor = page.next
+      for await (const entries of scan(headLowerBound + 1)) {
+        baselineSystemId = entries.find(e => e.kind === 'pi.system')?.id
+        if (baselineSystemId !== undefined) break
       }
       const omittedEntryIds: number[] = []
       const omittedInputIds: string[] = []
@@ -384,33 +338,31 @@ function channelsEqual(expected: ConversationInputChannel | undefined, actual: u
     actual['senderName'] === expected.senderName
 }
 
-interface PrepareInputHost {
-  readonly stash: { redact(text: string): string }
-  readonly resolvePluginContextResolver?: ConversationCtx['resolvePluginContextResolver']
-  readonly runInputHook: ConversationCtx['runInputHook']
-  readonly resolveAuthorizedAttachments: (conversationId: number, ids: string[]) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>>
+function assertRequestId(requestId: string | undefined): void {
+  if (requestId !== undefined && (typeof requestId !== 'string' || !requestId.trim())) {
+    throw new HelmxError('validation_error', 'internal requestId must be a non-empty string', 400)
+  }
 }
 
 export async function prepareInput(
-  { stash, runInputHook, resolvePluginContextResolver, resolveAuthorizedAttachments: resolveAtts }: PrepareInputHost,
-  id: number, text: string, opts: SubmitInputOptions | undefined,
-  initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined,
+  host: Pick<ConversationCtx, 'runInputHook' | 'resolvePluginContextResolver' | 'resolveAuthorizedAttachments'> & {
+    stash: Pick<ConversationCtx['stash'], 'redact'>
+  },
+  id: number, text: string, opts: SubmitInputOptions | undefined, initialAttachments: ResolvedAttachment[] | undefined,
 ) {
+  const { stash, runInputHook, resolvePluginContextResolver, resolveAuthorizedAttachments } = host
   const origin = opts?.origin ?? 'human'
-  if (opts?.requestId !== undefined && (typeof opts.requestId !== 'string' || opts.requestId.trim() === '')) {
-    throw new HelmxError('validation_error', 'internal requestId must be a non-empty string', 400)
-  }
+  assertRequestId(opts?.requestId)
   const redact = (t: string): string => stash.redact(t)
   const inputId = opts?.requestId ?? randomUUID()
   const safeMeta = opts?.meta !== undefined ? (redactJsonValue(opts.meta, redact) as Record<string, unknown>) : undefined
-  const safeChannel: ConversationInputChannel | undefined = opts?.channel !== undefined
-    ? {
-        pluginId: opts.channel.pluginId,
-        ...(opts.channel.externalMessageId !== undefined ? { externalMessageId: redact(opts.channel.externalMessageId) } : {}),
-        ...(opts.channel.externalThreadId !== undefined ? { externalThreadId: redact(opts.channel.externalThreadId) } : {}),
-        ...(opts.channel.senderName !== undefined ? { senderName: redact(opts.channel.senderName) } : {}),
-      }
-    : undefined
+  const channel = opts?.channel
+  const safeChannel = channel === undefined ? undefined : omitUndefined({
+    pluginId: channel.pluginId,
+    externalMessageId: channel.externalMessageId === undefined ? undefined : redact(channel.externalMessageId),
+    externalThreadId: channel.externalThreadId === undefined ? undefined : redact(channel.externalThreadId),
+    senderName: channel.senderName === undefined ? undefined : redact(channel.senderName),
+  })
   const safeReferences = opts?.references?.length ? redactAndDedupeContextReferences(opts.references, redact) : undefined
   const payload: { conversationId: number; input: ConversationInput } = {
     conversationId: id,
@@ -430,8 +382,6 @@ export async function prepareInput(
   if (hookOutcome?.action === 'handled') return { kind: 'handled' as const }
 
   let finalInput: ConversationInput = payload.input
-  let finalWhenBusy: WhenBusy | undefined = opts?.whenBusy
-  let finalWhenPendingAsk: WhenPendingAsk | undefined = opts?.whenPendingAsk
   if (hookOutcome?.action === 'transform') {
     const value = hookOutcome.value as Partial<typeof payload> | null | undefined
     if (!isPlainObject(value) || !isPlainObject(value.input)) {
@@ -443,19 +393,23 @@ export async function prepareInput(
     finalInput = value.input as ConversationInput
     const violation = conversationInputViolation(finalInput)
     if (violation !== null) throw new HelmxError('invalid_hook_result', `input hook transform input failed ConversationInput validation: ${violation}`, 500)
-    if (!opts?.preserveRejectPolicies || finalWhenBusy !== 'reject') finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
-    if (!opts?.preserveRejectPolicies || finalWhenPendingAsk !== 'reject') finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
+  }
+  const policy = <K extends 'whenBusy' | 'whenPendingAsk'>(key: K) => {
+    const original = opts?.[key]
+    if (hookOutcome?.action !== 'transform' || (opts?.preserveRejectPolicies && original === 'reject')) return original
+    return finalInput[key] ?? original
   }
   if (finalInput.origin !== origin) throw new HelmxError('invalid_hook_result', `input hook must not modify input.origin (${origin} -> ${String(finalInput.origin)})`, 500)
   if (finalInput.id !== inputId) throw new HelmxError('invalid_hook_result', `input hook must not modify input.id (${inputId} -> ${String(finalInput.id)})`, 500)
   if (!channelsEqual(safeChannel, finalInput.channel)) throw new HelmxError('invalid_hook_result', 'input hook must not forge or modify input.channel', 500)
-  const input = { ...finalInput, id: inputId, origin, whenBusy: finalWhenBusy ?? 'steer' }
+  const input = { ...finalInput, id: inputId, origin, whenBusy: policy('whenBusy') ?? 'steer' }
+  const finalWhenPendingAsk = policy('whenPendingAsk')
   if (finalWhenPendingAsk === undefined) delete input.whenPendingAsk
   else input.whenPendingAsk = finalWhenPendingAsk
   if (safeChannel === undefined) delete input.channel
   else input.channel = safeChannel
   const finalIds = input.attachments?.map((a) => a.id) ?? []
-  const resolvedAttachments = finalIds.length > 0 ? await resolveAtts(id, finalIds) : undefined
+  const resolvedAttachments = finalIds.length > 0 ? await resolveAuthorizedAttachments(id, finalIds) : undefined
   input.text = redact(input.text)
   const redactedRefs = input.references?.length ? redactAndDedupeContextReferences(input.references, redact) : undefined
   if (input.meta !== undefined) input.meta = redactJsonValue(input.meta, redact) as Record<string, unknown>
@@ -464,8 +418,9 @@ export async function prepareInput(
   return { kind: 'final' as const, input, resolvedAttachments }
 }
 
-function applyFirstInputTitle(ctx: ConversationCtx, meta: ConvMeta, input: ConversationInput): void {
-  if (meta.title !== '') return
+function applyFirstInputTitle(ctx: ConversationCtx, id: number, input: ConversationInput): void {
+  const meta = ctx.store.getConv(id)
+  if (meta?.title !== '' || ctx.store.isDeleted(id)) return
   const src = input.text.trim() ? input.text
     : input.attachments?.find((a) => a.name.trim())?.name ?? input.references?.find((r) => r.label.trim())?.label ?? ''
   ctx.store.upsertConv({ ...meta, title: deriveConversationTitle(src), stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
@@ -562,58 +517,53 @@ async function expandLeadingSkills(ctx: ConversationCtx, id: number, origin: Inp
   }
 }
 
-export async function submitInput(ctx: ConversationCtx, id: number, text: string, opts?: SubmitInputOptions): Promise<ConversationInputAdmission> {
-  ctx.assertWritable()
-  ctx.assertOpen()
-  let expectedSeq = opts?.expectedStateSeq
-  let assertInputScopes: (() => void) | undefined
-  let assertReferences: (() => void) | undefined
-  const assertBeforeCommit = (): void => {
-    assertConversationExpectedStateSeq((cid) => ctx.summaryWithOwnership(cid), id, expectedSeq)
-    opts?.assertBeforeCommit?.()
-    assertInputScopes?.()
-    assertReferences?.()
-  }
-  if (opts?.requestId === undefined) assertBeforeCommit()
-  const override = normalizeSubmitOverrides(opts)
-
+async function openInputTarget(ctx: ConversationCtx, id: number) {
   ctx.assertNotDeleting(id)
   const convMeta = requireConv(ctx.store, id)
   const conversation = await requireSdkConversation(ctx.harness, id)
-  ctx.assertNotDeleting(id)
+  return { convMeta, conversation }
+}
 
-  if (opts?.requestId !== undefined) {
-    if (typeof opts.requestId !== 'string' || opts.requestId.trim() === '') {
-      throw new HelmxError('validation_error', 'internal requestId must be a non-empty string', 400)
-    }
-    const previous = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), opts.requestId!), BACKGROUND_CONTEXT)
+async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions) {
+  let expectedSeq = opts.expectedStateSeq
+  let assertInputScopes: (() => void) | undefined
+  let assertReferences: (() => void) | undefined
+  const assertBeforeCommit = (): void => {
+    assertConversationExpectedStateSeq(ctx.summaryWithOwnership, id, expectedSeq)
+    opts.assertBeforeCommit?.()
+    assertInputScopes?.()
+    assertReferences?.()
+  }
+  if (opts.requestId === undefined) assertBeforeCommit()
+  const override = normalizeSubmitOverrides(opts)
+  const { convMeta, conversation } = await openInputTarget(ctx, id)
+  ctx.assertNotDeleting(id)
+  const { requestId } = opts
+  if (requestId !== undefined) {
+    assertRequestId(requestId)
+    const previous = await ctx.harness.commit(tx => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
     ctx.assertNotDeleting(id)
-    if (previous !== undefined) return { status: 'accepted', submissionId: previous.id }
+    if (previous !== undefined) return { status: 'accepted' as const, submissionId: previous.id }
     assertBeforeCommit()
   }
   assertInputSize(id, Buffer.byteLength(text), MAX_INPUT_ENTRY_BYTES)
-  if (opts?.attachments !== undefined && (!Array.isArray(opts.attachments) || opts.attachments.some((a) => typeof a !== 'string' || a.length === 0))) {
+  if (opts.attachments !== undefined && (!Array.isArray(opts.attachments) || opts.attachments.some((a) => typeof a !== 'string' || a.length === 0))) {
     throw new HelmxError('validation_error', 'attachments must be an array of non-empty artifact ID strings', 400, { conversationId: id })
   }
-  if (opts?.references !== undefined) {
+  if (opts.references !== undefined) {
     const refViolation = contextReferencesViolation(opts.references)
     if (refViolation !== null) throw new HelmxError('validation_error', `invalid references: ${refViolation}`, 400, { conversationId: id })
   }
 
   const change = await resolveTurnOverride(ctx, id, convMeta, override)
-  if (opts?.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
-  const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts?.replaceFromEntryId)
-  const initialAttachments = opts?.attachments?.length ? await resolveAuthorizedAttachments(ctx, id, opts.attachments) : undefined
-  if (opts?.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
-  const prepared = await prepareInput({
-    stash: ctx.stash,
-    runInputHook: ctx.runInputHook,
-    resolvePluginContextResolver: ctx.resolvePluginContextResolver,
-    resolveAuthorizedAttachments: (convId, ids) => resolveAuthorizedAttachments(ctx, convId, ids),
-  }, id, text, opts, initialAttachments)
-  if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
+  if (opts.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
+  const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts.replaceFromEntryId)
+  const initialAttachments = opts.attachments?.length ? await ctx.resolveAuthorizedAttachments(id, opts.attachments) : undefined
+  if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
+  const prepared = await prepareInput(ctx, id, text, opts, initialAttachments)
+  if (opts.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
-  if (prepared.kind === 'handled') return { status: 'handled' }
+  if (prepared.kind === 'handled') return { status: 'handled' as const }
   const { input, resolvedAttachments } = prepared
   assertInputSize(id, Buffer.byteLength(input.text), MAX_INPUT_ENTRY_BYTES)
   if (input.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
@@ -621,7 +571,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   ctx.assertOpen()
   const assertPostIoGuards = (): void => {
     ctx.assertOpen()
-    ctx.checkGuards(id, opts?.mutationGuard, assertBeforeCommit)
+    ctx.checkGuards(id, opts.mutationGuard, assertBeforeCommit)
   }
 
   const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, input.origin, input.text, assertPostIoGuards)
@@ -646,118 +596,122 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   const modelPromptText = promptParts.join('\n\n')
   const content = resolvedAttachments !== undefined ? await buildAttachmentContent(ctx, modelPromptText, resolvedAttachments) : modelPromptText
 
-  const applySessionPatch = (patch: ConversationPatch, enforceCas: boolean) => {
-    return ctx.withConversationChange(id, () => updateConversationConfiguration(ctx, id, patch, undefined, enforceCas ? assertBeforeCommit : undefined))
+  // A session configuration commit advances both CAS probes, but no other change may advance them.
+  let guard = opts.mutationGuard
+  const advance = (seq: number) => {
+    if (expectedSeq !== undefined) expectedSeq = seq
+    if (guard?.expectedStateSeq !== undefined) guard = { ...guard, expectedStateSeq: seq }
+  }
+  const idleRewrite = replaceFromEntryId !== undefined && expectedSeq !== undefined
+  const rejectAsk = input.whenPendingAsk === 'reject'
+  const check = () => {
+    ctx.assertNotDeleting(id)
+    assertBeforeCommit()
+    if (idleRewrite) assertNoPendingAsks(ctx, id, 'rewrite')
+    else if (rejectAsk) assertNoPendingAsks(ctx, id)
+  }
+  return {
+    status: 'ready' as const, conversation, input, content, change, replaceFromEntryId, check,
+    assertBeforeCommit, advance, get guard() { return guard },
+    gateRewrite: idleRewrite || change !== undefined,
+    lockAsks: change !== undefined || (replaceFromEntryId === undefined && opts.preserveRejectPolicies && rejectAsk),
+    supersede: !change && guard === undefined && !rejectAsk && input.origin === 'human' && input.whenBusy !== 'reject',
+  }
+}
+
+type Admission = Extract<Awaited<ReturnType<typeof preflight>>, { status: 'ready' }>
+
+async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOptions, plan: Admission): Promise<ConversationSubmissionAccepted> {
+  const { conversation, input, content, change, replaceFromEntryId, check } = plan
+  const admit = async (oneTurnModel?: DurableInputSubmitOptions['oneTurnModel']) => {
+    const { submissionId } = await submitDurableInput({
+      harness: ctx.harness, conversation, conversationId: id, tracker: ctx.tracker, input, content, oneTurnModel,
+      whenIdle: opts.whenIdle, onAbort: opts.onAbort ?? (opts.whenIdle === 'reject' ? 'withdraw' : 'keep'),
+      requireEmptyInbox: change?.scope === 'session' || (opts.preserveRejectPolicies && input.whenBusy === 'reject'),
+      assertMutationGuard: () => {
+        if (plan.guard !== undefined) ctx.assertMutationGuard(id, plan.guard)
+        check()
+        if (oneTurnModel) assertIdleForOneTurnOverride(ctx, id)
+      },
+    })
+    return { status: 'accepted' as const, submissionId }
+  }
+  if (replaceFromEntryId === undefined) {
+    check()
+    const { requestId } = opts
+    if (requestId !== undefined && change) {
+      const previous = await conversation.commit(tx => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
+      if (previous) return { status: 'accepted', submissionId: previous.id }
+    }
   }
 
-  // Both override paths already hold the mutation and ask gates here. Ordinary one-turn
-  // submissions configure the SDK atomically inside admit instead of switching beforehand.
-  const dispatchWithModelOverride = async <T>(dispatch: (effectiveGuard?: GuardedMutationExpectation) => Promise<T>): Promise<T> => {
-    if (!change) return dispatch(opts?.mutationGuard)
+  // Ordinary one-turn inputs configure the SDK inside admit. Rewrites and session changes
+  // must switch first, then restore the previous configuration if the submission fails.
+  let result: ConversationSubmissionAccepted | undefined
+  let rollback: (() => Promise<unknown>) | undefined
+  if (change) {
     assertIdleForOneTurnOverride(ctx, id)
-    await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
-    if (change.scope === 'session') {
-      if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
-      assertBeforeCommit()
-      const prev = requireConv(ctx.store, id)
-      const updated = await applySessionPatch(change.patch, true)
-      if (expectedSeq !== undefined) expectedSeq = updated.stateChangeSeq
-      const effectiveGuard: GuardedMutationExpectation | undefined = opts?.mutationGuard !== undefined
-        ? { ...opts.mutationGuard, ...(opts.mutationGuard.expectedStateSeq !== undefined ? { expectedStateSeq: updated.stateChangeSeq } : {}) }
-        : undefined
-      try { return await dispatch(effectiveGuard) } catch (err) {
-        await applySessionPatch({ model: prev.modelOverride ?? null, thinkingLevel: prev.thinkingLevelOverride ?? null }, false).catch(() => {})
-        throw err
-      }
-    }
-    await applyRuntimeModelOverride(ctx, id, change.target)
-    try { return await dispatch(opts?.mutationGuard) } catch (err) {
-      await applyRuntimeModelOverride(ctx, id, null).catch(() => {})
-      throw err
-    }
-  }
-
-  const applyTitleIfPresent = (): void => {
-    const latestMeta = ctx.store.getConv(id)
-    if (latestMeta !== undefined && !ctx.store.isDeleted(id)) applyFirstInputTitle(ctx, latestMeta, input)
-  }
-
-  const assertPendingAsk = input.whenPendingAsk === 'reject' ? () => assertNoPendingAsks(ctx, id) : undefined
-  if (replaceFromEntryId !== undefined) {
-    const finalInput = { ...input, whenBusy: 'reject' as const }
-    const requireIdle = expectedSeq !== undefined
-    const gateRewrite = requireIdle || change !== undefined
-    const assertRewindAllowed = (): void => {
-      ctx.assertNotDeleting(id)
-      assertBeforeCommit()
-      if (requireIdle) assertNoPendingAsks(ctx, id, 'rewrite')
-      else assertPendingAsk?.()
-    }
-    assertRewindAllowed()
-    if (ctx.historyEditsInFlight.has(id)) throw new HelmxError('conversation_busy', `conversation ${id} is currently updating message history; retry later`, 409)
-    ctx.historyEditsInFlight.add(id)
-    try {
-      assertRewindAllowed()
-      const current = await conversation.context(BACKGROUND_CONTEXT)
-      if (!current.entries.some((e) => Number(e.id) === replaceFromEntryId)) {
-        throw new HelmxError('entry_before_context_head', 'edit target is no longer in current context; please re-select message', 409)
-      }
-      assertNotAlreadyRewound(current.entries, replaceFromEntryId)
-      assertRewindAllowed()
-      const rewrite = () => dispatchWithModelOverride(async () => {
-        const result = await rewriteConversationFrom(
-          ctx, id, conversation, replaceFromEntryId,
-          { finalInput, content },
-          assertRewindAllowed, gateRewrite,
-        )
-        applyTitleIfPresent()
-        return result
+    if (change.scope === 'nextTurn' && replaceFromEntryId === undefined) {
+      await applyRuntimeModelOverride(ctx, id, change.target, plan.guard, check, async (model, markOverride) => {
+        result = await admit({ change: model, markOverride })
       })
-      const dispatch = () => change ? ctx.asks.withInputAdmission(id, rewrite) : rewrite()
-      return await (gateRewrite ? ctx.withMutationGate(id, dispatch) : dispatch())
-    } finally { ctx.historyEditsInFlight.delete(id) }
-  }
-
-  const combinedBeforeCommit = (): void => { ctx.assertNotDeleting(id); assertBeforeCommit(); assertPendingAsk?.() }
-  combinedBeforeCommit()
-
-  const submit = async (): Promise<ConversationSubmissionAccepted> => {
-    combinedBeforeCommit()
-    if (opts?.requestId !== undefined && change) {
-      const previous = await conversation.commit((tx) => tx.submissionByRequest(asConversationId(id), opts.requestId!), BACKGROUND_CONTEXT)
-      if (previous !== undefined) return { status: 'accepted', submissionId: previous.id }
-    }
-    const admit = async (effectiveGuard?: GuardedMutationExpectation, oneTurnModel?: DurableInputSubmitOptions['oneTurnModel']) => {
-      const onAbort = opts?.onAbort ?? (opts?.whenIdle === 'reject' ? 'withdraw' : 'keep')
-      return submitDurableInput({
-        harness: ctx.harness, conversation, conversationId: id,
-        input, content,
-        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: change?.scope === 'session' || (opts?.preserveRejectPolicies && input.whenBusy === 'reject'), oneTurnModel,
-        assertMutationGuard: () => {
-          if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard)
-          combinedBeforeCommit()
-          if (oneTurnModel !== undefined) assertIdleForOneTurnOverride(ctx, id)
-        },
-      })
-    }
-    let admitted: DurableInputSubmitResult | undefined
-    if (change?.scope === 'nextTurn') {
-      assertIdleForOneTurnOverride(ctx, id)
-      await applyRuntimeModelOverride(ctx, id, change.target, opts?.mutationGuard, combinedBeforeCommit, async (agentChange, markOverride) => {
-        admitted = await admit(opts?.mutationGuard, { change: agentChange, markOverride })
-      })
+      if (!result) throw new Error('Input admission did not produce a submission')
     } else {
-      admitted = await dispatchWithModelOverride(admit)
+      await conversation.commit(async tx => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
+      if (change.scope === 'session') {
+        if (plan.guard !== undefined) ctx.assertMutationGuard(id, plan.guard)
+        plan.assertBeforeCommit()
+        const prev = requireConv(ctx.store, id)
+        const updated = await updateConversationConfiguration(ctx, id, change.patch, undefined, plan.assertBeforeCommit)
+        plan.advance(updated.stateChangeSeq)
+        rollback = () => updateConversationConfiguration(ctx, id, { model: prev.modelOverride ?? null, thinkingLevel: prev.thinkingLevelOverride ?? null })
+      } else {
+        await applyRuntimeModelOverride(ctx, id, change.target)
+        rollback = () => applyRuntimeModelOverride(ctx, id, null)
+      }
     }
-    if (admitted === undefined) throw new Error('Input admission did not produce a submission')
-    applyTitleIfPresent()
-    if (!change && opts?.mutationGuard === undefined && assertPendingAsk === undefined && input.origin === 'human' && input.whenBusy !== 'reject') {
-      await ctx.supersedePendingAsks(id)
-    }
-    return { status: 'accepted', submissionId: admitted.submissionId }
   }
-  const lockAsks = change !== undefined || (opts?.preserveRejectPolicies && assertPendingAsk !== undefined)
-  return ctx.withMutationGate(id, () => lockAsks ? ctx.asks.withInputAdmission(id, submit) : submit())
+  try {
+    if (replaceFromEntryId !== undefined) {
+      const accepted = await rewriteConversationFrom(ctx, id, conversation, replaceFromEntryId,
+        { finalInput: { ...input, whenBusy: 'reject' }, content }, check, plan.gateRewrite)
+      applyFirstInputTitle(ctx, id, input)
+      return accepted
+    }
+    result ??= await admit()
+  } catch (error) {
+    await rollback?.().catch(() => {})
+    throw error
+  }
+  applyFirstInputTitle(ctx, id, input)
+  if (plan.supersede) await ctx.supersedePendingAsks(id)
+  return result
+}
+
+export async function submitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions = {}): Promise<ConversationInputAdmission> {
+  ctx.assertWritable()
+  ctx.assertOpen()
+  const plan = await preflight(ctx, id, text, opts)
+  if (plan.status !== 'ready') return plan
+  const submit = () => commitInput(ctx, id, opts, plan)
+  const dispatch = () => plan.lockAsks ? ctx.asks.withInputAdmission(id, submit) : submit()
+  const { replaceFromEntryId, check } = plan
+  check()
+  if (replaceFromEntryId === undefined) return ctx.withMutationGate(id, dispatch)
+
+  // An unguarded rewrite may have to abort a running turn before acquiring the mutation gate.
+  if (ctx.historyEditsInFlight.has(id)) throw new HelmxError('conversation_busy', `conversation ${id} is currently updating message history; retry later`, 409)
+  ctx.historyEditsInFlight.add(id)
+  try {
+    check()
+    const current = await plan.conversation.context(BACKGROUND_CONTEXT)
+    if (!current.entries.some(e => e.id === replaceFromEntryId)) {
+      throw new HelmxError('entry_before_context_head', 'edit target is no longer in current context; please re-select message', 409)
+    }
+    assertNotAlreadyRewound(current.entries, replaceFromEntryId)
+    check()
+    return await (plan.gateRewrite ? ctx.withMutationGate(id, dispatch) : dispatch())
+  } finally { ctx.historyEditsInFlight.delete(id) }
 }
 
 export async function continueConversation(
@@ -772,9 +726,7 @@ export async function continueConversation(
     ctx.checkGuards(id, opts?.mutationGuard, opts?.assertBeforeCommit)
     assertNoPendingAsks(ctx, id, 'continue')
   }
-  ctx.assertNotDeleting(id)
-  const convMeta = requireConv(ctx.store, id)
-  const conversation = await requireSdkConversation(ctx.harness, id)
+  const { convMeta, conversation } = await openInputTarget(ctx, id)
   ctx.assertNotDeleting(id)
   await resolveTurnOverride(ctx, id, convMeta)
   assertContinueGuards()

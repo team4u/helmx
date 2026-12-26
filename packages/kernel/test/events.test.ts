@@ -6,9 +6,9 @@
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
-import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot, SessionDocMultiplexFrame } from '@helmx/protocol'
+import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, HelmxTransientLiveDeltaFrame, SessionDocMultiplexFrame } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
-import { EventHub, SessionDocEventHub, type SseFrame } from '../src/runtime/events.js'
+import { EventHub, SessionDocEventHub, type HostDispatchedEvent, type SseFrame } from '../src/runtime/events.js'
 import { emptySnapshot, makeEventHub, RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { makeConversationSummary } from './helpers.js'
 
@@ -37,43 +37,27 @@ function openModeStream(mode: 'global' | 'single' | 'multiplex', sink: Recording
 const deliveredSeqs = (sink: RecordingEventSink): number[] => sink.frames.map(({ data }) => (data as { seq: number }).seq)
 
 describe('event stream handoff, backpressure, and fault isolation', () => {
-  it.each(['global', 'single', 'multiplex'] as const)('%s: preserves re-entrant order, drains full 512 backlog, and hands over 2000 chained frames', (mode) => {
-    // 1. Re-entrant publish during drain
-    {
+  describe.each(['global', 'single', 'multiplex'] as const)('%s', (mode) => {
+    it.each([
+      { name: 're-entrant publish during drain', backlog: 2, start: 2, count: 1, live: true, last: 4 },
+      { name: 'full backlog plus one during drain', backlog: 512, start: 2, count: 1, live: false, last: 513 },
+      { name: '2000 chained publishes', backlog: 1, start: 1, count: 2000, live: false, last: 2001 },
+    ])('$name', ({ backlog, start, count, live, last }) => {
       const sink = new RecordingEventSink()
       const { hub, docs, publish, stream } = openModeStream(mode, sink)
       const record = sink.send.bind(sink)
-      sink.send = (f) => { const ok = record(f); if (sink.frames.length === 2) publish(); return ok }
-      publish(); publish()
+      sink.send = frame => {
+        const ok = record(frame)
+        if (ok && sink.frames.length >= start && sink.frames.length < start + count) publish()
+        return ok
+      }
+      for (let i = 0; i < backlog; i++) publish()
       assert.ok(startStream(stream, sink))
-      publish(); stream.close()
-      assert.deepEqual(deliveredSeqs(sink), [0, 1, 2, 3, 4])
+      if (live) publish()
+      stream.close()
+      assert.deepEqual(deliveredSeqs(sink), Array.from({ length: last + 1 }, (_, i) => i))
       assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
-    }
-    // 2. Full 512 backlog + 1 during drain
-    {
-      const sink = new RecordingEventSink()
-      const { hub, docs, publish, stream } = openModeStream(mode, sink)
-      for (let i = 0; i < 512; i++) publish()
-      const record = sink.send.bind(sink)
-      sink.send = (f) => { const ok = record(f); if (sink.frames.length === 2) publish(); return ok }
-      assert.ok(startStream(stream, sink))
-      assert.deepEqual(deliveredSeqs(sink), [0, ...Array.from({ length: 513 }, (_, i) => i + 1)])
-      stream.close(); assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
-    }
-    // 3. 2000 chained publishes
-    {
-      const sink = new RecordingEventSink()
-      const { hub, docs, publish, stream } = openModeStream(mode, sink)
-      const record = sink.send.bind(sink); let chained = 0
-      sink.send = (f) => { const ok = record(f); if (ok && chained < 2_000) { chained++; publish() } return ok }
-      publish()
-      assert.ok(startStream(stream, sink)); stream.close()
-      assert.equal(sink.frames.length, 2_002)
-      assert.deepEqual(deliveredSeqs(sink).slice(1, 4), [1, 2, 3])
-      assert.equal(deliveredSeqs(sink).at(-1), 2_001)
-      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
-    }
+    })
   })
 
   it('SessionDocEventHub: multiplex close during snapshot, throwing sink isolation, and shared-doc mutation safety', () => {
@@ -255,46 +239,41 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
     const off = hub.subscribe((f) => frames.push(f))
     const plugin = { id: 'builtin:herdr', name: 'Herdr', enabled: true, hooks: [], actions: [], tools: [] }
     const ui = [{ pluginId: 'builtin:herdr', surface: 'sidebar.item', spec: { id: 's1', label: 'Herdr' } }]
-    hub.publish('plugin.changed', { type: 'plugin.changed', plugin, ui })
-    hub.publish('plugin.changed', { plugin, ui })
-    assert.throws(() => hub.publish('plugin.changed', plugin), /plugin\.changed|invalid_event/)
-    hub.publish('plugin.changed', { plugin, ui: [] })
-
     const conv = summary(3, 'dual')
-    hub.publish('conversation.upsert', conv)
-    hub.publish('conversation.upsert', { type: 'conversation.upsert', conversation: conv })
-    hub.publish('conversation.deleted', { conversationId: 9 })
-    hub.publish('conversation.deleted', { type: 'conversation.deleted', conversationId: 10 })
+    const expected: unknown[] = []
+    function publish(type: string, payload: unknown, fields: object) {
+      hub.publish(type, payload)
+      expected.push({ type, ...fields })
+    }
+    publish('plugin.changed', { type: 'plugin.changed', plugin, ui }, { plugin, ui })
+    publish('plugin.changed', { plugin, ui }, { plugin, ui })
+    assert.throws(() => hub.publish('plugin.changed', plugin), /plugin\.changed|invalid_event/)
+    publish('plugin.changed', { plugin, ui: [] }, { plugin, ui: [] })
+    publish('conversation.upsert', conv, { conversation: conv })
+    publish('conversation.upsert', { type: 'conversation.upsert', conversation: conv }, { conversation: conv })
+    publish('conversation.deleted', { conversationId: 9 }, { conversationId: 9 })
+    publish('conversation.deleted', { type: 'conversation.deleted', conversationId: 10 }, { conversationId: 10 })
 
     const node = {
       id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu', platform: 'linux', connectedAt: 1_000, lastSeenAt: 2_000, hubUrl: 'http://127.0.0.1:3202',
       health: { collectedAt: 1_999, uptimeSec: 42, loadAvg: [0.1, 0.2, 0.3] as [number, number, number], memFreeBytes: 1, memTotalBytes: 2, diskFreeBytes: 3, diskTotalBytes: 4 },
     }
-    hub.publish('node.changed', { type: 'node.changed', node })
-    hub.publish('node.changed', { node: { ...node, online: false, lastSeenAt: 3_000 } })
-    hub.publish('node.changed', { type: 'node.changed', node: { id: 'gpu-box', kind: 'byom', online: false }, removed: true })
+    const offline = { ...node, online: false, lastSeenAt: 3_000 }
+    const removed = { node: { id: 'gpu-box', kind: 'byom', online: false }, removed: true }
+    publish('node.changed', { type: 'node.changed', node }, { node })
+    publish('node.changed', { node: offline }, { node: offline })
+    publish('node.changed', { type: 'node.changed', ...removed }, removed)
 
     const profile = { id: 'researcher', name: 'Researcher', model: 'openai/gpt-5', thinkingLevel: 'high', nodeId: 'local', cwd: '/w', tags: ['a'], skills: ['git-commit'], restrictToCwd: false }
-    hub.publish('profile.changed', { type: 'profile.changed', profile })
-    hub.publish('profile.changed', { profile: { ...profile, name: 'Senior' } })
-    hub.publish('profile.changed', { type: 'profile.changed', profile, removed: true })
-
-    hub.publish('workflow.progress', { step: 3 })
-    hub.publish('herdr.pane.update', 'pane-2')
-    hub.publish('notification', { level: 'error', title: 't' })
+    const senior = { ...profile, name: 'Senior' }
+    publish('profile.changed', { type: 'profile.changed', profile }, { profile })
+    publish('profile.changed', { profile: senior }, { profile: senior })
+    publish('profile.changed', { type: 'profile.changed', profile, removed: true }, { profile, removed: true })
+    publish('workflow.progress', { step: 3 }, { payload: { step: 3 } })
+    publish('herdr.pane.update', 'pane-2', { payload: 'pane-2' })
+    publish('notification', { level: 'error', title: 't' }, { level: 'error', title: 't' })
     off()
-
-    const evs = frames.map((f) => f.event as Record<string, any>)
-    assert.deepEqual(evs[0]!.ui, ui); assert.equal('type' in evs[0]!.plugin, false); assert.deepEqual(evs[1]!.ui, ui)
-    assert.equal(evs[3]!.conversation.id, 3); assert.equal(evs[4]!.conversation.id, 3)
-    assert.equal(evs[5]!.conversationId, 9); assert.equal(evs[6]!.conversationId, 10)
-    assert.equal(evs[7]!.node.health.diskTotalBytes, 4); assert.equal('removed' in evs[7]!, false); assert.equal('payload' in evs[7]!, false)
-    assert.equal(evs[8]!.node.lastSeenAt, 3_000); assert.equal(evs[9]!.removed, true)
-    assert.deepEqual(evs[10]!.profile.skills, ['git-commit']); assert.equal('removed' in evs[10]!, false); assert.equal('payload' in evs[10]!, false)
-    assert.equal(evs[11]!.profile.name, 'Senior'); assert.equal(evs[12]!.removed, true)
-    assert.deepEqual(evs[13], { type: 'workflow.progress', payload: { step: 3 } })
-    assert.deepEqual(evs[14], { type: 'herdr.pane.update', payload: 'pane-2' })
-    assert.equal(evs[15]!.payload, undefined)
+    assert.deepEqual(frames.map(frame => frame.event), expected)
   })
 
   it('rejects invalid conversation.upsert, ask.upsert, notification, node.changed, and profile.changed payloads without advancing seq', () => {
@@ -349,7 +328,7 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
     const off = hub.subscribe((f) => frames.push(f))
     hub.publish('conversation.upsert', { ...summary(4, 'ok'), ownedBy: 'helmx', parentConversationId: 1, doing: 'bash' })
     hub.publish('ask.upsert', { ...baseAsk, expectedStateSeq: 7, ownerPluginId: 'builtin:workflow' })
-    hub.publish('ask.upsert', { ...baseAsk, id: 'ask-2', status: 'answered' as never })
+    hub.publish('ask.upsert', { ...baseAsk, id: 'ask-2', status: 'answered' })
     hub.publish('ask.upsert', {
       ...baseAsk, id: 'ask-3', title: { en: 'Plan', 'zh-CN': '计划' }, description: { en: 'Sum', 'zh-CN': '摘' }, hint: { en: 'Reply', 'zh-CN': '回复' },
       inputSchema: { type: 'object', properties: { level: { type: 'number', default: 1 } } }, initialValues: { level: 1 },
@@ -371,33 +350,35 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
   it('transient conversation.live.delta LCP compression, baseline resets, and snapshot handshake baseline', () => {
     const { hub } = makeFixture()
     const inProc: Array<{ live: { text: string; rev?: number } }> = []
-    const hostEvs: Array<{ type: string; live?: { text: string; rev?: number } }> = []
+    const hostEvs: HostDispatchedEvent[] = []
     hub.subscribeTransientLive((f) => inProc.push(f))
-    hub.setHostDispatcher((ev) => { hostEvs.push(ev as never) })
+    hub.setHostDispatcher((ev) => { hostEvs.push(ev) })
     const sink = new RecordingEventSink(); const h = hub.openStream(sink); assert.ok(startStream(h, sink))
     const frames = (): RecordedFrame[] => sink.frames.slice(1)
 
     const longPrefix = 'A'.repeat(2000)
     hub.publishTransientLive({ conversationId: 7, text: longPrefix, tools: [], generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: longPrefix }], usage: { output: 100 } } }, updatedAt: 1000 })
     hub.publishTransientLive({ conversationId: 7, text: longPrefix + ' world', tools: [], generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'text', text: longPrefix + ' world' }], usage: { output: 102 } } }, updatedAt: 1100 })
-    assert.equal(frames()[0]!.name, 'conversation.live'); assert.equal((frames()[0]!.data as any).live.rev, 1)
+    assert.equal(frames()[0]!.name, 'conversation.live'); assert.equal((frames()[0]!.data as HelmxTransientLiveFrame).live.rev, 1)
     assert.equal(frames()[1]!.name, 'conversation.live.delta')
-    assert.deepEqual((frames()[1]!.data as any).delta.text, [2000, ' world'])
+    assert.deepEqual((frames()[1]!.data as HelmxTransientLiveDeltaFrame).delta.text, [2000, ' world'])
     assert.ok(frames()[1]!.bytes.byteLength < 400)
-    assert.equal(inProc[0]!.live.rev, undefined); assert.equal(hostEvs[1]!.live?.rev, undefined)
+    assert.equal(inProc[0]!.live.rev, undefined)
+    assert.ok(hostEvs[1] && 'live' in hostEvs[1])
+    assert.equal(hostEvs[1].live.rev, undefined)
     assert.equal(hub.currentSnapshot().conversationLives?.find((l) => l.conversationId === 7)?.rev, 2)
 
     // New stream inherits rev=2 in handshake so next transient is a delta against baseRev=2
     const sink2 = new RecordingEventSink(); const h2 = hub.openStream(sink2); assert.ok(startStream(h2, sink2))
     assert.equal((sink2.frames[0]!.data as HelmxSnapshot).conversationLives?.[0]?.rev, 2)
     hub.publishTransientLive({ conversationId: 7, text: longPrefix + ' world!', tools: [], updatedAt: 1150 })
-    assert.equal(sink2.frames[1]!.name, 'conversation.live.delta'); assert.equal((sink2.frames[1]!.data as any).delta.baseRev, 2)
+    assert.equal(sink2.frames[1]!.name, 'conversation.live.delta'); assert.equal((sink2.frames[1]!.data as HelmxTransientLiveDeltaFrame).delta.baseRev, 2)
     h2.close()
 
     // Terminal upsert resets baseline; inactive resets baseline; delete clears conversationLives; transient never enters ring
     hub.publish('conversation.upsert', { ...summary(7, 'done'), status: 'idle' })
     hub.publishTransientLive({ conversationId: 7, text: 'new turn', tools: [], updatedAt: 1200 })
-    assert.equal(frames()[4]!.name, 'conversation.live'); assert.equal((frames()[4]!.data as any).live.rev, 4)
+    assert.equal(frames()[4]!.name, 'conversation.live'); assert.equal((frames()[4]!.data as HelmxTransientLiveFrame).live.rev, 4)
     hub.publishTransientLive({ conversationId: 7, text: '', tools: [], updatedAt: 1300 })
     hub.publishTransientLive({ conversationId: 7, text: 'after idle', tools: [], updatedAt: 1400 })
     assert.equal(frames()[5]!.name, 'conversation.live.delta'); assert.equal(frames()[6]!.name, 'conversation.live')
@@ -410,7 +391,12 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
   it('dispatchInternalOnly and publish({ internalPayload }) enforce validation, redaction, atomicity, and ring projection', () => {
     const { hub, persistedSeqs } = makeFixture({ initialSeq: 10 })
     hub.redactFn = (t) => t.replaceAll('SECRET_VAL', '[REDACTED]').replaceAll('RAW_SECRET', '[REDACTED]')
-    const sse: HelmxEventFrame[] = []; const host: unknown[] = []
+    const sse: HelmxEventFrame[] = []
+    const host: HostDispatchedEvent[] = []
+    const data = (event: HostDispatchedEvent) => {
+      assert.ok(event.type === 'conversation.entry' && 'entry' in event)
+      return event.entry.data
+    }
     hub.subscribe((f) => sse.push(f)); hub.setHostDispatcher((ev) => { host.push(ev) })
 
     hub.dispatchInternalOnly('conversation.entry', { conversationId: 3, entry: { id: 99, kind: 'pi.system', data: { token: 'SECRET_VAL' } } })
@@ -423,8 +409,8 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
       internalPayload: { conversationId: 2, entry: { id: 12, kind: 'pi.tool-result', data: { full: 'full RAW_SECRET' } } },
     })
     assert.equal(hub.seq, 11); assert.deepEqual(persistedSeqs, [11])
-    assert.deepEqual((sse[0]!.event as any).entry.data, { preview: 'short [REDACTED]' })
-    assert.deepEqual((host[1] as any).entry.data, { full: 'full [REDACTED]' })
+    assert.deepEqual(data(sse[0]!.event), { preview: 'short [REDACTED]' })
+    assert.deepEqual(data(host[1]!), { full: 'full [REDACTED]' })
 
     assert.throws(() => hub.publish('conversation.entry', { conversationId: 2, entry: { id: 13, kind: 'pi.tool-result' } }, {
       internalPayload: { conversationId: 'invalid', entry: { id: 13, kind: 'pi.tool-result' } },
@@ -434,7 +420,7 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     h.close()
     const rSink = new RecordingEventSink(); const res = hub.openStream(rSink, { afterSeq: 10, bootId: hub.bootId })
     assert.deepEqual(res.replay.map((f) => f.name), ['conversation.entry'])
-    assert.ok(startStream(res, rSink)); assert.equal(rSink.frames[0]?.name, 'resumed'); assert.deepEqual((rSink.frames[1]!.data as any).event.entry.data, { preview: 'short [REDACTED]' })
+    assert.ok(startStream(res, rSink)); assert.equal(rSink.frames[0]?.name, 'resumed'); assert.deepEqual(data((rSink.frames[1]!.data as HelmxEventFrame).event), { preview: 'short [REDACTED]' })
     res.close(); hub.close()
   })
 

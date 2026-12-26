@@ -15,7 +15,7 @@ import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntimeCtx, waitForConversationStatus, type TestRuntime } from './helpers/runtime-fixture.js'
-import { extractContentText, harnessOf, trackerOf } from './helpers/conv-fixture.js'
+import { extractContentText, harnessOf, holdNextTurn, trackerOf } from './helpers/conv-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 interface RecordedHooks {
@@ -115,30 +115,26 @@ describe('Conversation continue (in-place turn retry)', () => {
   it('preserves original ConversationInput and origin across single/double failures and runtime restarts', async (t) => {
     const { kernel, faux, hooks } = await openContinueRuntime(t)
 
-    // 1. Single failure -> continue -> done
-    const c1 = await kernel.conversations.createConversation({ title: 'Single Fail' })
-    await submitAndFail(kernel, c1.id, 'original human task', 'disconnect 1', { origin: 'human', meta: { trace: 'm1' } })
-    assert.deepEqual([hooks.settledTurns.at(-1)!.outcome, hooks.settledTurns.at(-1)!.inputs[0]?.text], ['failed', 'original human task'])
-    await continueToDone(kernel, c1.id, 'recovered once')
-    const b1 = hooks.beforeTurns.filter((b) => b.conversationId === c1.id)
-    const s1 = hooks.settledTurns.filter((s) => s.conversationId === c1.id)
-    assert.deepEqual([b1.length, s1.length, s1[1]!.outcome], [2, 2, 'completed'])
-    assertInputMeta(b1[1]!.inputs[0], 'original human task', { trace: 'm1' })
-    assertInputMeta(s1[1]!.inputs[0], 'original human task', { trace: 'm1' })
-
-    // 2. Consecutive double failure -> continue -> fail -> continue -> done
-    const c2 = await kernel.conversations.createConversation({ title: 'Double Fail' })
-    await submitAndFail(kernel, c2.id, 'double fail task', 'disconnect d1', { origin: 'human', meta: { trace: 'd2' } })
-    faux.setResponses([fauxAssistantMessage('err-d2', { stopReason: 'error', errorMessage: 'disconnect d2' })])
-    await kernel.conversations.continueConversation(c2.id)
-    await kernel.conversations.waitForIdle(c2.id).catch(() => {})
-    await waitFor(() => kernel.conversations.getConversation(c2.id).lastError?.includes('disconnect d2') === true)
-    await continueToDone(kernel, c2.id, 'recovered after double failure')
-    const b2 = hooks.beforeTurns.filter((b) => b.conversationId === c2.id)
-    const s2 = hooks.settledTurns.filter((s) => s.conversationId === c2.id)
-    assert.deepEqual([b2.length, s2.length, s2[2]!.outcome], [3, 3, 'completed'])
-    assertInputMeta(b2[2]!.inputs[0], 'double fail task', { trace: 'd2' })
-    assertInputMeta(s2[2]!.inputs[0], 'double fail task', { trace: 'd2' })
+    for (const [title, text, detail, trace, reply, outcomes] of [
+      ['Single Fail', 'original human task', 'disconnect 1', 'm1', 'recovered once', ['failed', 'completed']],
+      ['Double Fail', 'double fail task', 'disconnect d1', 'd2', 'recovered after double failure', ['failed', 'failed', 'completed']],
+    ] as const) {
+      const { id } = await kernel.conversations.createConversation({ title })
+      await submitAndFail(kernel, id, text, detail, { origin: 'human', meta: { trace } })
+      assert.deepEqual([hooks.settledTurns.at(-1)?.outcome, hooks.settledTurns.at(-1)?.inputs[0]?.text], ['failed', text])
+      if (title === 'Double Fail') {
+        faux.setResponses([fauxAssistantMessage('err-d2', { stopReason: 'error', errorMessage: 'disconnect d2' })])
+        await kernel.conversations.continueConversation(id)
+        await kernel.conversations.waitForIdle(id).catch(() => {})
+        await waitFor(() => kernel.conversations.getConversation(id).lastError?.includes('disconnect d2') === true)
+      }
+      await continueToDone(kernel, id, reply)
+      const before = hooks.beforeTurns.filter(turn => turn.conversationId === id)
+      const settled = hooks.settledTurns.filter(turn => turn.conversationId === id)
+      assert.deepEqual(settled.map(turn => turn.outcome), outcomes)
+      assert.equal(before.length, outcomes.length)
+      for (const turn of [...before, ...settled]) assertInputMeta(turn.inputs[0], text, { trace })
+    }
 
     // 3. Restart durability
     const restartDir = useTempDir(t, 'helmx-continue-restart-')
@@ -249,43 +245,32 @@ describe('Conversation continue (in-place turn retry)', () => {
     const convs = kernel.conversations
 
     // 1. Empty idle & 2. Answered done -> nothing_to_continue
-    const emptySeq = convs.getConversation(1).stateChangeSeq
-    await assertRejectsCode(() => convs.continueConversation(1), 'nothing_to_continue', 409)
-    assert.deepEqual([convs.getConversation(1).status, convs.getConversation(1).stateChangeSeq], ['idle', emptySeq])
+    for (const status of ['idle', 'done'] as const) {
+      if (status === 'done') {
+        faux.setResponses([fauxAssistantMessage('complete reply')])
+        await submitAndWait(convs, 1, 'completed question')
+        await waitForConversationStatus(kernel, 1, status, 15_000)
+      }
+      const { stateChangeSeq } = convs.getConversation(1)
+      await assertRejectsCode(() => convs.continueConversation(1), 'nothing_to_continue', 409)
+      assert.deepEqual([convs.getConversation(1).status, convs.getConversation(1).stateChangeSeq], [status, stateChangeSeq])
+    }
 
-    faux.setResponses([fauxAssistantMessage('complete reply')])
-    await submitAndWait(convs, 1, 'completed question')
-    await waitForConversationStatus(kernel, 1, 'done', 15_000)
-    const doneSeq = convs.getConversation(1).stateChangeSeq
-    await assertRejectsCode(() => convs.continueConversation(1), 'nothing_to_continue', 409)
-    assert.deepEqual([convs.getConversation(1).status, convs.getConversation(1).stateChangeSeq], ['done', doneSeq])
-
-    // 3. Active working -> conversation_busy
-    const busy = await convs.createConversation({ title: 'Busy Conv' })
-    const busyEntered = deferred<void>()
-    const busyGate = deferred<void>()
-    t.onTestFinished(() => busyGate.resolve())
-    faux.setResponses([async () => { busyEntered.resolve(); await busyGate.promise; return fauxAssistantMessage('busy done') }])
-    await convs.submitInput(busy.id, 'hold active turn')
-    await busyEntered.promise
-    await waitForConversationStatus(kernel, busy.id, 'working', 15_000)
-    await assertRejectsCode(() => convs.continueConversation(busy.id), 'conversation_busy', 409)
-    busyGate.resolve()
-    await convs.waitForIdle(busy.id)
-
-    // 4. Active compaction while idle -> conversation_busy
-    const compact = await convs.createConversation({ title: 'Compacting Conv' })
-    await seedCompactable(kernel, compact.id, '大规模压缩阻塞')
-    const compactEntered = deferred<void>()
-    const compactGate = deferred<void>()
-    t.onTestFinished(() => compactGate.resolve())
-    faux.setResponses([async () => { compactEntered.resolve(); await compactGate.promise; return fauxAssistantMessage('compact done') }])
-    await convs.compactConversation(compact.id)
-    await compactEntered.promise
-    await waitFor(() => convs.getConversation(compact.id).contextUsage?.compacting === true, 15_000)
-    await assertRejectsCode(() => convs.continueConversation(compact.id), 'conversation_busy', 409)
-    compactGate.resolve()
-    await convs.waitForIdle(compact.id)
+    // Both an active run and a compaction without a run block continuation.
+    for (const [title, reply] of [['Busy Conv', 'busy done'], ['Compacting Conv', 'compact done']] as const) {
+      const { id } = await convs.createConversation({ title })
+      const compact = title === 'Compacting Conv'
+      if (compact) await seedCompactable(kernel, id, '大规模压缩阻塞')
+      const hold = holdNextTurn(kernel, t, reply)
+      if (compact) await convs.compactConversation(id)
+      else await convs.submitInput(id, 'hold active turn')
+      await hold.started
+      if (compact) await waitFor(() => convs.getConversation(id).contextUsage?.compacting === true, 15_000)
+      else await waitForConversationStatus(kernel, id, 'working', 15_000)
+      await assertRejectsCode(() => convs.continueConversation(id), 'conversation_busy', 409)
+      hold.resolve(reply)
+      await convs.waitForIdle(id)
+    }
 
     // 5. Pending AskDoc -> ask_pending
     const askConv = await convs.createConversation({ title: 'Ask Conv' })

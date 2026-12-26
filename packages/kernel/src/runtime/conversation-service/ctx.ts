@@ -27,6 +27,7 @@ import type { HelmxToolDeps } from '../tool-deps.js'
 import type { HelmxStore } from '../store.js'
 import type { TrustedNodePlatformSource } from '../target-cwd.js'
 import { readWorkspaceFile, type ReadWorkspaceFileDeps, type ConversationFileContent, type ConversationFileReadScope } from '../workspace-files.js'
+import { resolveAuthorizedAttachments, type ResolvedAttachment } from './attachments-submissions.js'
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ConversationServiceOptions {
@@ -92,6 +93,9 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,
+    parentsOf: (id: number) => [o.store.getConv(id)?.parentConversationId, forkSources.get(id)?.conversationId],
+    resolveAuthorizedAttachments: (id: number, ids: readonly string[]): Promise<ResolvedAttachment[]> =>
+      resolveAuthorizedAttachments(ctx, id, ids),
     historyEditsInFlight: new Set<number>(),
     withMutationGate: <T>(id: number, op: () => Promise<T>) => mutationMutex.run(id, op),
     withMutationGates: <T>(ids: readonly number[], op: () => Promise<T>): Promise<T> => {

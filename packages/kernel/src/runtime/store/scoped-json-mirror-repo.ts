@@ -3,9 +3,8 @@
  * `helmx_plugin_session_docs`, `helmx_plugin_kv`), sharing mirror validation, UPSERT/DELETE queuing,
  * and optional conversation secondary-index maintenance.
  */
-import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { compareCodeUnit } from '@helmx/protocol'
-import { addConvIndex, parseStoredJson, removeConvIndex } from './shared.js'
+import { IndexedRows, mirrorSql, parseStoredJson } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 interface JsonMirrorConfig<K extends readonly (string | number)[]> {
@@ -16,72 +15,57 @@ interface JsonMirrorConfig<K extends readonly (string | number)[]> {
   readonly convKeyIndex?: number
 }
 
-export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> {
-  protected readonly entries = new Map<string, { valueJson: string; updatedAt: number }>()
-  protected readonly byConv = new Map<number, Set<string>>()
+interface JsonRow { valueJson: string; updatedAt: number; conversationId?: number }
 
-  constructor(
-    protected readonly queue: SqliteMirrorQueue,
-    protected readonly cfg: JsonMirrorConfig<K>,
-  ) {}
+export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extends IndexedRows<JsonRow> {
+  constructor(queue: SqliteMirrorQueue, protected readonly cfg: JsonMirrorConfig<K>) {
+    super(queue, mirrorSql(cfg.table, [...cfg.keyCols, cfg.valueCol, 'updated_at'], [], cfg.keyCols))
+  }
+
+  private indexValue(keys: K, valueJson: string, updatedAt: number): void {
+    const { convKeyIndex } = this.cfg
+    const conversationId = convKeyIndex === undefined ? undefined : keys[convKeyIndex] as number
+    this.index(this.encodeKey(keys), { valueJson, updatedAt, conversationId })
+  }
 
   protected encodeKey(keys: K): string {
     return keys.join('\0')
   }
 
   async load(): Promise<void> {
-    const { table, keyCols, valueCol, label, convKeyIndex } = this.cfg
-    const rows = await this.queue.db.all<Record<string, unknown>>(
-      `SELECT ${keyCols.join(', ')}, ${valueCol}, updated_at FROM ${table}`,
-    )
+    const { keyCols, valueCol, label } = this.cfg
+    const rows = await this.queue.db.all<Record<string, unknown>>(this.sql.select)
     for (const row of rows) {
       const keys = keyCols.map((c) => row[c]) as unknown as K
       const valueJson = row[valueCol] as string
       const updatedAt = (row['updated_at'] as number) ?? 0
       parseStoredJson<unknown>(label(...keys), valueJson)
-      const k = this.encodeKey(keys)
-      this.entries.set(k, { valueJson, updatedAt })
-      if (convKeyIndex !== undefined) addConvIndex(this.byConv, keys[convKeyIndex] as number, k)
+      this.indexValue(keys, valueJson, updatedAt)
     }
   }
 
   getEntry(...keys: K): { valueJson: string; updatedAt: number } | undefined {
-    const hit = this.entries.get(this.encodeKey(keys))
+    const hit = this.rows.get(this.encodeKey(keys))
     return hit ? { valueJson: hit.valueJson, updatedAt: hit.updatedAt } : undefined
   }
 
   getJson(...keys: K): string | undefined {
-    return this.entries.get(this.encodeKey(keys))?.valueJson
+    return this.rows.get(this.encodeKey(keys))?.valueJson
   }
 
   putEntry(keys: K, valueJson: string, options?: { prevalidated?: boolean; updatedAt?: number }): number {
     this.queue.assertWritable()
-    const { table, keyCols, valueCol, label, convKeyIndex } = this.cfg
-    if (options?.prevalidated !== true) parseStoredJson<unknown>(label(...keys), valueJson)
+    if (options?.prevalidated !== true) parseStoredJson<unknown>(this.cfg.label(...keys), valueJson)
     const updatedAt = options?.updatedAt ?? Date.now()
-    const k = this.encodeKey(keys)
-    this.entries.set(k, { valueJson, updatedAt })
-    if (convKeyIndex !== undefined) addConvIndex(this.byConv, keys[convKeyIndex] as number, k)
-    const cols = [...keyCols, valueCol, 'updated_at']
-    const placeholders = cols.map(() => '?').join(', ')
-    this.queue.enqueue(() =>
-      this.queue.db.run(
-        `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})
-         ON CONFLICT(${keyCols.join(', ')}) DO UPDATE SET ${valueCol}=excluded.${valueCol}, updated_at=excluded.updated_at`,
-        ...keys,
-        valueJson,
-        updatedAt,
-      ),
-    )
+    this.indexValue(keys, valueJson, updatedAt)
+    this.queue.enqueue(() => this.queue.db.run(this.sql.upsert, ...keys, valueJson, updatedAt))
     return updatedAt
   }
 
   deleteEntry(...keys: K): boolean {
     this.queue.assertWritable()
-    const { table, keyCols, convKeyIndex } = this.cfg
-    const k = this.encodeKey(keys)
-    const existed = this.entries.delete(k)
-    if (convKeyIndex !== undefined) removeConvIndex(this.byConv, keys[convKeyIndex] as number, k)
+    const { table, keyCols } = this.cfg
+    const existed = this.remove(this.encodeKey(keys))
     const where = keyCols.map((c) => `${c} = ?`).join(' AND ')
     this.queue.enqueue(() => this.queue.db.run(`DELETE FROM ${table} WHERE ${where}`, ...keys))
     return existed
@@ -89,27 +73,8 @@ export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> {
 
   deleteByPrefix(prefix: string, sqlWhere: string, ...params: (string | number)[]): void {
     this.queue.assertWritable()
-    const { table, convKeyIndex } = this.cfg
-    for (const k of [...this.entries.keys()]) {
-      if (!k.startsWith(prefix)) continue
-      this.entries.delete(k)
-      if (convKeyIndex !== undefined) {
-        const convId = Number(k.split('\0')[convKeyIndex])
-        if (Number.isSafeInteger(convId)) removeConvIndex(this.byConv, convId, k)
-      }
-    }
-    this.queue.enqueue(() => this.queue.db.run(`DELETE FROM ${table} WHERE ${sqlWhere}`, ...params))
-  }
-
-  deleteByConversationInMemory(conversationId: number): void {
-    const keys = this.byConv.get(conversationId)
-    if (keys === undefined) return
-    for (const k of keys) this.entries.delete(k)
-    this.byConv.delete(conversationId)
-  }
-
-  deleteByConversationInTx(tx: SqliteExecutor, conversationId: number): Promise<void> {
-    return tx.run(`DELETE FROM ${this.cfg.table} WHERE conversation_id = ?`, conversationId)
+    for (const key of this.rows.keys()) if (key.startsWith(prefix)) this.remove(key)
+    this.queue.enqueue(() => this.queue.db.run(`DELETE FROM ${this.cfg.table} WHERE ${sqlWhere}`, ...params))
   }
 }
 
@@ -136,9 +101,9 @@ export class PluginDocRepo extends ScopedJsonMirrorRepo<readonly [string, string
     this.queue.assertWritable()
     const prefix = `${pluginId}:`
     const rowPrefix = `__global\0${prefix}`
-    for (const key of [...this.entries.keys()]) {
+    for (const key of [...this.rows.keys()]) {
       if (!key.startsWith(rowPrefix) || key.slice(rowPrefix.length).includes(':')) continue
-      this.entries.delete(key)
+      this.remove(key)
     }
     this.queue.enqueue(() =>
       this.queue.db.run(
@@ -182,7 +147,7 @@ export class PluginSessionDocRepo extends ScopedJsonMirrorRepo<readonly [string,
   listConversations(pluginId: string, name: string): number[] {
     const prefix = `${pluginId}\0${name}\0`
     const out: number[] = []
-    for (const key of this.entries.keys()) {
+    for (const key of this.rows.keys()) {
       if (!key.startsWith(prefix)) continue
       const convId = Number(key.slice(prefix.length))
       if (Number.isSafeInteger(convId) && convId > 0) out.push(convId)
@@ -212,7 +177,7 @@ export class PluginKvRepo extends ScopedJsonMirrorRepo<readonly [string, string,
   deleteKey(pluginId: string, namespace: string, key: string): boolean {
     this.queue.assertWritable()
     const k = this.encodeKey([pluginId, namespace, key])
-    if (!this.entries.has(k)) return false
+    if (!this.rows.has(k)) return false
     return this.deleteEntry(pluginId, namespace, key)
   }
 
@@ -223,7 +188,7 @@ export class PluginKvRepo extends ScopedJsonMirrorRepo<readonly [string, string,
   ): { items: Array<{ key: string; valueJson: string; updatedAt: number }>; nextCursor?: string } {
     const nsPrefix = `${pluginId}\0${namespace}\0`
     const keys: string[] = []
-    for (const fullKey of this.entries.keys()) {
+    for (const fullKey of this.rows.keys()) {
       if (!fullKey.startsWith(nsPrefix)) continue
       const key = fullKey.slice(nsPrefix.length)
       if (opts?.prefix !== undefined && !key.startsWith(opts.prefix)) continue
@@ -234,7 +199,7 @@ export class PluginKvRepo extends ScopedJsonMirrorRepo<readonly [string, string,
     const hasMore = opts?.limit !== undefined && keys.length > opts.limit
     const pageKeys = hasMore ? keys.slice(0, opts.limit) : keys
     const items = pageKeys.map((key) => {
-      const entry = this.entries.get(`${nsPrefix}${key}`)!
+      const entry = this.rows.get(`${nsPrefix}${key}`)!
       return { key, valueJson: entry.valueJson, updatedAt: entry.updatedAt }
     })
     return { items, ...(hasMore && items.length > 0 ? { nextCursor: items[items.length - 1]!.key } : {}) }

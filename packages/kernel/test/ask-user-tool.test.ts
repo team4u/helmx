@@ -10,7 +10,6 @@ import { compile } from '@earendil-works/pi-schema'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import {
   ASK_USER_TOOL_META_SCHEMA,
-  HelmxError,
   assertBoundedPresentationMeta,
   type HelmxEvent,
 } from '@helmx/protocol'
@@ -23,10 +22,10 @@ import {
 } from '../src/runtime/tools.js'
 import { SecretStash } from '../src/services/index.js'
 import { withResource, fauxToolMsg, assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
-import { extractContentText, recordUpserts } from './helpers/conv-fixture.js'
+import { extractContentText, pauseInput, recordUpserts } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, waitForPendingAsk } from './helpers/runtime-fixture.js'
 import { guardToolExecutionResult } from '../src/runtime/tools/tool-result-contract.js'
-import { makeTestPlugin } from './helpers/plugin-fixture.js'
+import { rejectsCode } from './helpers/errors.js'
 
 const askToolMsg = (args: Record<string, unknown>) =>
   fauxToolMsg(ASK_USER_TOOL_NAME, args)
@@ -86,10 +85,14 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(ask.ownerPluginId, ASK_USER_OWNER_ID)
     // Identifiers are generated internally: `q1`…`q4` for fields and the label for each option.
     const fields = ask.inputSchema['properties'] as Record<string, Record<string, unknown>>
-    assert.deepEqual(Object.entries(fields).map(([name, field]) => [name, field['type'], field['title']]), [
-      ['q1', 'string', 'Which framework?'], ['q2', 'array', 'Which features?'],
-      ['q3', 'string', 'Any extra context for [REDACTED]?'], ['q4', 'boolean', 'Continue now?'],
-    ])
+    const expected = [
+      ['q1', 'string', 'Which framework?', 'Svelte (custom)'],
+      ['q2', 'array', 'Which features?', 'Auth, telemetry (custom)'],
+      ['q3', 'string', 'Any extra context for [REDACTED]?', 'Use safe settings'],
+      ['q4', 'boolean', 'Continue now?', 'Yes'],
+    ] as const
+    assert.deepEqual(Object.entries(fields).map(([name, field]) => [name, field.type, field.title]),
+      expected.map(([id, type, title]) => [id, type, title]))
     assert.deepEqual(fields['q1']?.['anyOf'], [
       { const: 'React', title: 'React', 'x-helmx': { recommended: true } },
       { const: 'Vue', title: 'Vue', description: 'Progressive framework [REDACTED]' },
@@ -107,8 +110,9 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await runtime.conversations.waitForIdle(1)
 
     // The model sees question and option copy only; free text outside the options is marked `(custom)`.
-    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry (custom)', '- Any extra context for [REDACTED]?: Use safe settings', '- Continue now?: Yes']) {
-      assert.ok(secondTurnMessagesText.includes(expected), expected)
+    for (const [, , question, answer] of expected) {
+      const line = `- ${question}: ${answer}`
+      assert.ok(secondTurnMessagesText.includes(line), line)
     }
     assert.equal(secondTurnToolResults.includes('MY_SECRET_TOKEN'), false)
 
@@ -119,20 +123,9 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       (toolResult.model?.[0] as { details?: unknown } | undefined)?.details,
       { schema: ASK_USER_TOOL_META_SCHEMA },
     ) as { title: string; questionCount: number; outcome: string; items?: Array<{ id: string; question: string; answer: string }> }
-    assert.deepEqual(
-      { title: meta.title, questionCount: meta.questionCount, outcome: meta.outcome, items: meta.items?.map((i) => [i.id, i.question, i.answer]) },
-      {
-        title: 'Clarifying Questions',
-        questionCount: 4,
-        outcome: 'answered',
-        items: [
-          ['q1', 'Which framework?', 'Svelte (custom)'],
-          ['q2', 'Which features?', 'Auth, telemetry (custom)'],
-          ['q3', 'Any extra context for [REDACTED]?', 'Use safe settings'],
-          ['q4', 'Continue now?', 'Yes'],
-        ],
-      },
-    )
+    assert.deepEqual([meta.title, meta.questionCount, meta.outcome], ['Clarifying Questions', 4, 'answered'])
+    assert.deepEqual(meta.items?.map(i => [i.id, i.question, i.answer]),
+      expected.map(([id, , question, answer]) => [id, question, answer]))
 
     const resolved = events.find(
       (ev): ev is Extract<HelmxEvent, { type: 'ask.resolved'; askId: string }> =>
@@ -264,51 +257,34 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await runtime.conversations.submitInput(1, 'Trigger ask')
     const activeAskId = (await waitForPendingAsk(runtime)).id
 
-    const rejectedErr = (await assertRejectsCode(
-      () => runtime.conversations.submitInput(1, 'Blocked while pending', { origin: 'human', whenPendingAsk: 'reject' }),
-      'ask_pending',
-      409,
-    )) as HelmxError
-    assert.deepEqual(rejectedErr.details, { conversationId: 1, pendingAskIds: [activeAskId] })
-    assert.equal(runtime.asks.getAsk(activeAskId)?.status, 'pending')
-
-    const firstInputEntry = (await runtime.conversations.getConversationDetail(1, { limit: 20 })).entries.find(
-      (e) => e.kind === 'helmx.input',
-    )!
-    await assertRejectsCode(
-      () => runtime.conversations.submitInput(1, 'Edited message', {
-        origin: 'human', whenPendingAsk: 'reject', replaceFromEntryId: Number(firstInputEntry.id),
-      }),
-      'ask_pending',
-      409,
-    )
-    assert.equal(runtime.asks.getAsk(activeAskId)?.status, 'pending')
+    const first = (await runtime.conversations.getConversationDetail(1, { limit: 20 })).entries.find(e => e.kind === 'helmx.input')
+    assert.ok(first)
+    for (const [text, options] of [['Blocked while pending', {}], ['Edited message', { replaceFromEntryId: first.id }]] as const) {
+      const err = await rejectsCode(runtime.conversations.submitInput(1, text, {
+        origin: 'human', whenPendingAsk: 'reject', ...options,
+      }), 'ask_pending', 409)
+      assert.deepEqual(err.details, { conversationId: 1, pendingAskIds: [activeAskId] })
+      assert.equal(runtime.asks.getAsk(activeAskId)?.status, 'pending')
+    }
 
     await runtime.asks.answerAsk(activeAskId, { answers: { q1: true } })
     await runtime.conversations.waitForIdle(1)
 
     // Commit-point TOCTOU race
     const raceConv = await runtime.conversations.createConversation({ title: '' })
-    const hookEntered = deferred<void>()
-    const hookGate = deferred<void>()
-    await runtime.plugins.register(makeTestPlugin('test:ask-pending-race', (ctx) => {
-      ctx.hook.onInput(async (payload) => {
-        if (payload.conversationId === raceConv.id) { hookEntered.resolve(); await hookGate.promise }
-      })
-    }))
-
+    const gate = await pauseInput(t, runtime, 'test:ask-pending-race', payload => payload.conversationId === raceConv.id)
     const seqBeforeRace = runtime.conversations.getConversation(raceConv.id).stateChangeSeq
     const raceInputP = runtime.conversations.submitInput(raceConv.id, 'Concurrent IM message', {
       origin: 'human', whenPendingAsk: 'reject',
     })
-    await hookEntered.promise
+    await gate.entered
     void runtime.asks.createAsk({
       id: 'race-ask-1', conversationId: raceConv.id, title: 'Concurrent Ask',
       kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK?' } } },
     }).catch(() => {})
     await waitFor(() => runtime.asks.listPendingByConversation(raceConv.id).length === 1)
     const seqAfterAskCreated = runtime.conversations.getConversation(raceConv.id).stateChangeSeq
-    hookGate.resolve()
+    gate.release()
 
     await assertRejectsCode(() => raceInputP, 'ask_pending', 409)
     assert.equal(runtime.asks.getAsk('race-ask-1')?.status, 'pending')

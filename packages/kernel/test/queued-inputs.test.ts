@@ -10,18 +10,28 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
-import { HelmxError, type ConversationLive } from '@helmx/protocol'
+import { HelmxError, type ConversationLive, type TurnSettledPayload } from '@helmx/protocol'
 import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUEUED_INPUTS, submitDurableInput } from '../src/runtime/conversation-service/input-rewind.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
-import { findLive, holdNextTurn, registerHoldTool, openRawTracker, trackerOf, harnessOf } from './helpers/conv-fixture.js'
+import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { collectSettled, findLive, holdNextTurn, registerHoldTool, openRawTracker, trackerOf, harnessOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
-const mirrorOf = (k: KernelRuntime, cid: number) => {
-  const tracker = trackerOf(k)
-  return { tracker, mirror: tracker.mirrors.get(cid) }
+function assertTracking(k: KernelRuntime, id: number, expected: number) {
+  const mirror = trackerOf(k).mirrors.get(id)
+  assert.deepEqual([mirror?.trackedInputs.size ?? 0, mirror?.submissionIndex.size ?? 0], [expected, expected])
 }
+
+async function heldConversation(t: CleanupRegistrar, prefix: string, title: string, text = 'first turn question') {
+  const k = await openTestRuntime(t, { prefix })
+  const turn = holdNextTurn(k, t)
+  const conv = await k.conversations.createConversation({ title })
+  const admission = k.conversations.submitInput(conv.id, text)
+  await turn.started
+  return { k, conv, turn, admission }
+}
+
 const waitQueued = (k: KernelRuntime, cid: number, n: number) =>
   waitFor(() => (findLive(k, cid)?.queuedInputs?.length ?? 0) === n, 5_000)
 
@@ -45,18 +55,22 @@ describe('deriveConversationLive queuedInputs', () => {
     ] satisfies InboxItemLike[]).queuedInputs!
     assert.deepEqual(filtered.map((q) => [q.id, q.origin, q.createdAt]), [['ok-1', 'human', 50]])
 
-    const att = [{ id: 'art_1', name: 'a.png', mimeType: 'image/png', size: 5 }]
-    assert.equal(deriveConversationLive(1, undefined, 10, [{ id: 9, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-1', text: 'a', attachments: att } } }]).queuedInputs?.[0]?.attachments?.length, 1)
-    assert.equal(deriveConversationLive(1, undefined, 10, [{ id: 9, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-2', text: 'b', attachments: [] } } }]).queuedInputs?.[0]?.attachments, undefined)
     assert.equal(deriveConversationLive(1, undefined, 10, []).queuedInputs, undefined)
-
     const meta = { renderer: 'workflow:background-report', backgroundRunId: 'wf_9', report: { runId: 'wf_9', status: 'completed' } }
-    const withMeta = deriveConversationLive(1, undefined, 200, [
-      { id: 21, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'q-ok', text: 'report', origin: 'agent', createdAt: 100, meta } } },
-      { id: 22, mode: 'followUp', entry: { kind: 'helmx.input', data: { id: 'q-arr', text: 'bad', origin: 'agent', createdAt: 101, meta: ['not', 'plain'] } } },
-    ]).queuedInputs!
-    assert.deepEqual(withMeta[0]?.meta, meta)
-    assert.equal(withMeta[1]?.meta, undefined)
+    const att = [{ id: 'art_1', name: 'a.png', mimeType: 'image/png', size: 5 }]
+    for (const [submissionId, mode, at, data, expected] of [
+      [9, 'steer', 10, { id: 'q-1', text: 'a', attachments: att }, { attachments: att }],
+      [9, 'steer', 10, { id: 'q-2', text: 'b', attachments: [] }, {}],
+      [21, 'steer', 200, { id: 'q-ok', text: 'report', origin: 'agent', createdAt: 100, meta }, { meta }],
+      [22, 'followUp', 200, { id: 'q-arr', text: 'bad', origin: 'agent', createdAt: 101, meta: ['not', 'plain'] }, {}],
+    ] as const) {
+      const entry = { kind: 'helmx.input', data }
+      const queued = deriveConversationLive(1, undefined, at, [{ id: submissionId, mode, entry }]).queuedInputs
+      assert.deepEqual(queued, [{
+        id: data.id, text: data.text, submissionId, mode, ...expected,
+        origin: 'origin' in data ? data.origin : 'human', createdAt: 'createdAt' in data ? data.createdAt : at,
+      }])
+    }
   })
 })
 
@@ -86,16 +100,12 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   })
 
   it('readQueuedInput returns the untruncated queued input, null once it leaves the queue, and 404 for foreign submissions', async (t) => {
-    const k = await openTestRuntime(t, { prefix: 'helmx-queued-read-' })
-    const turn = holdNextTurn(k, t)
-    const conv = await k.conversations.createConversation({ title: 'read queued' })
-    await k.conversations.submitInput(conv.id, 'first turn question')
-    await turn.started
+    const { k, conv, turn, admission: started } = await heldConversation(t, 'helmx-queued-read-', 'read queued')
+    await started
     const original = '大草稿'.repeat(5000)
     const meta = { renderer: 'ext:custom-report', seq: 7, nested: { ok: true } }
     const admission = await k.conversations.submitInput(conv.id, original, { whenBusy: 'steer', meta })
     assert.equal(admission.status, 'accepted')
-    if (admission.status !== 'accepted') return
     await waitQueued(k, conv.id, 1)
 
     // 实时预览被裁剪且显式标记；完整读取不受传输预算影响，元数据原样返回。
@@ -103,11 +113,11 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     assert.ok(preview.truncated === true && preview.text.length < original.length)
     const queued = await k.conversations.readQueuedInput(conv.id, admission.submissionId)
     assert.ok(queued !== undefined)
-    assert.deepEqual([queued!.conversationId, queued!.submissionId, queued!.mode], [conv.id, admission.submissionId, 'steer'])
-    assert.equal(queued!.input.text, original)
-    assert.deepEqual(queued!.input.meta, meta)
-    assert.equal(queued!.input.origin, 'human')
-    assert.equal('whenBusy' in queued!.input, false)
+    assert.deepEqual([queued.conversationId, queued.submissionId, queued.mode], [conv.id, admission.submissionId, 'steer'])
+    assert.equal(queued.input.text, original)
+    assert.deepEqual(queued.input.meta, meta)
+    assert.equal(queued.input.origin, 'human')
+    assert.equal('whenBusy' in queued.input, false)
 
     const other = await k.conversations.createConversation({ title: 'other conversation' })
     await assertRejectsCode(() => k.conversations.readQueuedInput(other.id, admission.submissionId), 'not_found', 404)
@@ -122,11 +132,8 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   })
 
   it('counts raw SDK inputs and admits only one concurrent input into the last queue slot', async (t) => {
-    const k = await openTestRuntime(t, { prefix: 'helmx-queue-count-' })
-    const turn = holdNextTurn(k, t)
-    const { id } = await k.conversations.createConversation({ title: 'queue budget' })
-    await k.conversations.submitInput(id, 'running')
-    await turn.started
+    const { k, conv: { id }, admission } = await heldConversation(t, 'helmx-queue-count-', 'queue budget', 'running')
+    await admission
     const harness = harnessOf(k)
     const conversation = (await harness.conversation(id as never, BACKGROUND_CONTEXT))!
     const send = (requestId: string, whenBusy: 'steer' | 'followUp') => submitDurableInput({
@@ -180,11 +187,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   })
 
   it('snapshot preserves queuedInputs, default whenBusy=steer, explicit followUp queues, reject 409, idle omits live', async (t) => {
-    const k = await openTestRuntime(t, { prefix: 'helmx-queued-snap-' })
-    const turn = holdNextTurn(k, t)
-    const conv = await k.conversations.createConversation({ title: 'default steer & snapshot' })
-    const s1 = k.conversations.submitInput(conv.id, 'first turn question')
-    await turn.started
+    const { k, conv, turn, admission: s1 } = await heldConversation(t, 'helmx-queued-snap-', 'default steer & snapshot')
 
     // Omitted whenBusy defaults to steer.
     await k.conversations.submitInput(conv.id, 'omitted whenBusy supplement')
@@ -214,11 +217,10 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   it('onAbort keep: human/agent-report/trigger survive abort and drain on continue or fresh submit', async (t) => {
     const k = await openTestRuntime(t, { prefix: 'helmx-queued-keep-' })
     const turn1 = holdNextTurn(k, t, 'unused aborted reply')
-    const settledEvents: Array<{ conversationId: number; outcome: string; texts: string[] }> = []
-    t.onTestFinished(k.events.subscribe((f) => {
-      if (f.event.type !== 'turn.settled') return
-      const p = f.event.payload as { conversation?: { id?: number }; outcome?: string; inputs?: Array<{ text?: string }> }
-      if (typeof p.conversation?.id === 'number') settledEvents.push({ conversationId: p.conversation.id, outcome: String(p.outcome ?? ''), texts: (p.inputs ?? []).map((i) => i.text ?? '') })
+    const hooks = await collectSettled(k)
+    const settledEvents: TurnSettledPayload[] = []
+    t.onTestFinished(k.events.subscribe(({ event }) => {
+      if (event.type === 'turn.settled') settledEvents.push(event.payload as TurnSettledPayload)
     }))
 
     const conv = await k.conversations.createConversation({ title: 'keep-on-abort' })
@@ -239,16 +241,17 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await k.conversations.waitForIdle(conv.id)
     await s1
     assert.equal(k.conversations.getConversation(conv.id).status, 'idle')
-    assert.deepEqual(settledEvents.find((e) => e.conversationId === conv.id && e.outcome === 'aborted')?.texts, ['first turn question'])
-    assert.deepEqual((findLive(k, conv.id)?.queuedInputs ?? []).map((q) => [q.origin, q.text]), [
-      ['human', 'human steer kept'], ['agent', 'subagent report kept'], ['trigger', 'trigger followup kept'],
-    ])
+    const kept = [['human', 'human steer kept'], ['agent', 'subagent report kept'], ['trigger', 'trigger followup kept']]
+    for (const events of [settledEvents, hooks]) {
+      const aborted = events.find(e => e.conversation.id === conv.id && e.outcome === 'aborted')
+      assert.deepEqual(aborted?.inputs.map(i => [i.origin, i.text]), [['human', 'first turn question']])
+    }
+    assert.deepEqual(findLive(k, conv.id)?.queuedInputs?.map(q => [q.origin, q.text]), kept)
     assert.deepEqual(k.activitySnapshot(), { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 })
-    const { tracker, mirror } = mirrorOf(k, conv.id)
+    const tracker = trackerOf(k)
     assert.equal(tracker.isConversationBusy(conv.id), false)
     assert.equal(tracker.hasRunnableWork(conv.id), false)
-    assert.equal(mirror?.trackedInputs.size, 3)
-    assert.equal(mirror?.submissionIndex.size, 3)
+    assertTracking(k, conv.id, 3)
 
     // Draining via continueConversation commits all 3 kept inputs in order and cleans tracking.
     k.__faux.setResponses([fauxAssistantMessage('continued answer')])
@@ -257,10 +260,9 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await waitQueued(k, conv.id, 0)
     assert.deepEqual(
       (await k.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.filter((e) => e.kind === 'helmx.input').map((e) => [(e.data as { origin?: string }).origin, (e.data as { text?: string }).text]),
-      [['human', 'first turn question'], ['human', 'human steer kept'], ['agent', 'subagent report kept'], ['trigger', 'trigger followup kept']],
+      [['human', 'first turn question'], ...kept],
     )
-    assert.equal(mirror?.trackedInputs.size ?? 0, 0)
-    assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    assertTracking(k, conv.id, 0)
 
     // Fresh submit while a kept item is dormant drains both.
     const turn2 = holdNextTurn(k, t)
@@ -277,16 +279,11 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await waitQueued(k, conv.id, 0)
     const texts2 = (await k.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.filter((e) => e.kind === 'helmx.input').map((e) => (e.data as { text?: string }).text)
     assert.ok(texts2.includes('kept before new submit') && texts2.includes('fresh message after abort'))
-    assert.equal(mirror?.trackedInputs.size ?? 0, 0)
-    assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    assertTracking(k, conv.id, 0)
   })
 
   it('withdrawQueuedInput discards kept items while idle; whenIdle=reject withdraws on guarded abort', async (t) => {
-    const k = await openTestRuntime(t, { prefix: 'helmx-queued-discard-' })
-    const turn = holdNextTurn(k, t)
-    const conv = await k.conversations.createConversation({ title: 'discard-kept' })
-    const s1 = k.conversations.submitInput(conv.id, 'initial turn').catch(() => {})
-    await turn.started
+    const { k, conv, admission: s1 } = await heldConversation(t, 'helmx-queued-discard-', 'discard-kept', 'initial turn')
     const original = '大草稿'.repeat(5000)
     const q1 = await k.conversations.submitInput(conv.id, original, { whenBusy: 'steer' })
     assert.equal(q1.status, 'accepted')
@@ -303,14 +300,11 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     assert.equal(withdrawn.input?.text, original)
     await waitQueued(k, conv.id, 1)
     assert.equal(findLive(k, conv.id)!.queuedInputs![0]!.text, 'kept two')
-    const { mirror } = mirrorOf(k, conv.id)
-    assert.equal(mirror?.trackedInputs.size, 1)
-    assert.equal(mirror?.submissionIndex.size, 1)
+    assertTracking(k, conv.id, 1)
 
     assert.equal((await k.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q2.submissionId) })).status, 'withdrawn')
     await waitQueued(k, conv.id, 0)
-    assert.equal(mirror?.trackedInputs.size ?? 0, 0)
-    assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    assertTracking(k, conv.id, 0)
 
     const turn2 = holdNextTurn(k, t)
     const hConv = await k.conversations.createConversation({ title: 'helmx-steer' })
@@ -323,8 +317,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await k.conversations.waitForIdle(hConv.id)
     await hs
     await waitQueued(k, hConv.id, 0)
-    const { mirror: hm } = mirrorOf(k, hConv.id)
-    assert.ok((hm?.trackedInputs.size ?? 0) === 0 && (hm?.submissionIndex.size ?? 0) === 0)
+    assertTracking(k, hConv.id, 0)
   })
 
   it('promoteQueuedInput flips followUp->steer at postTools boundary & deliverAgentReport preserves meta', async (t) => {

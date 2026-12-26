@@ -1,5 +1,5 @@
 import {
-  HelmxError,
+  HelmxError, pickDefinedFields,
   type ConversationListFilter,
   type ConversationOwnership,
   type ConversationSummary,
@@ -35,10 +35,13 @@ export function assertConversationExpectedStateSeq(
   getConversation: (conversationId: number) => ConversationSummary, targetConversationId: number, expectedStateSeq: number | undefined,
 ): void {
   if (expectedStateSeq === undefined) return
-  const current = getConversation(targetConversationId)
-  if (current.stateChangeSeq !== expectedStateSeq) {
-    throw new HelmxError('state_seq_conflict', `conversation ${targetConversationId} authoritative watermark ${current.stateChangeSeq} does not match expected ${expectedStateSeq}`, 409, {
-      conversationId: targetConversationId, currentSeq: current.stateChangeSeq, expectedSeq: expectedStateSeq,
+  assertCurrentWatermark(targetConversationId, getConversation(targetConversationId).stateChangeSeq, expectedStateSeq)
+}
+
+export function assertCurrentWatermark(conversationId: number, currentSeq: number, expectedSeq: number, diagnostic = ''): void {
+  if (currentSeq !== expectedSeq) {
+    throw new HelmxError('state_seq_conflict', `conversation ${conversationId} authoritative watermark ${currentSeq} does not match expected ${expectedSeq}${diagnostic}`, 409, {
+      conversationId, currentSeq, expectedSeq,
     })
   }
 }
@@ -50,7 +53,7 @@ export function assertValidExpectedStateSeq(expectedStateSeq: number | undefined
 }
 
 export function resolveConversationMutationAccess(
-  deps: Pick<ConversationGuardDeps, 'conversations'>, targetConversationId: number,
+  deps: ConversationGuardDeps, targetConversationId: number,
   options?: { expectedStateSeq?: number },
 ): ConversationMutationAccess {
   const expectedStateSeq = options?.expectedStateSeq
@@ -68,7 +71,6 @@ export function normalizeConversationSearchInput(query: unknown, options?: Searc
   if (!query.trim() || parseSearchTerms(query).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
   const validated = validateSearchOptions(options)
   if (!validated) return { query, options: undefined }
-  const normalized: Record<string, unknown> = {}
-  for (const k of SEARCH_OPTION_KEYS) { if (validated[k] !== undefined) normalized[k] = validated[k] }
-  return { query, options: Object.keys(normalized).length > 0 ? (normalized as SearchOptions) : undefined }
+  const normalized = pickDefinedFields(validated, ...SEARCH_OPTION_KEYS)
+  return { query, options: Object.keys(normalized).length > 0 ? normalized : undefined }
 }

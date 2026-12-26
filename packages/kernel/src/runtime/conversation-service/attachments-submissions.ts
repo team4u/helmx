@@ -22,7 +22,8 @@ import {
   type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
-import { normalizeContextReferences } from '../conversation-mirror.js'
+import { normalizeContextReferences, publicInputOrigin } from '../conversation-mirror.js'
+import { collectReachableConversationIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
 import {
@@ -47,46 +48,31 @@ export interface ResolvedAttachmentItem {
   ref: ConversationAttachmentRef
 }
 
-function isParentAncestorOrSelf(ctx: ConversationCtx, childId: number, ancestorId: number): boolean {
-  if (childId === ancestorId) return true
-  let current: number | undefined = childId
-  const seen = new Set<number>()
-  for (let depth = 0; depth < 32 && current !== undefined && !seen.has(current); depth += 1) {
-    seen.add(current)
-    if (current === ancestorId) return true
-    current = ctx.store.getConv(current)?.parentConversationId
-  }
-  return false
+export interface ResolvedAttachment extends ResolvedAttachmentItem {
+  metadata: ArtifactMetadata
 }
 
 export function isArtifactAuthorized(ctx: ConversationCtx, conversationId: number, targetId: number): boolean {
-  if (conversationId === targetId) return true
-  const visited = new Set<number>([conversationId])
-  const queue: Array<{ id: number; depth: number }> = [{ id: conversationId, depth: 0 }]
-  for (let i = 0; i < queue.length; i += 1) {
-    const { id, depth } = queue[i]!
-    if (depth >= 32) continue
-    for (const next of [ctx.store.getConv(id)?.parentConversationId, ctx.forkSources.get(id)?.conversationId]) {
-      if (next === undefined || visited.has(next)) continue
-      if (next === targetId) return true
-      visited.add(next)
-      queue.push({ id: next, depth: depth + 1 })
-    }
-  }
-  return false
+  return conversationId === targetId || collectReachableConversationIds([conversationId], ctx.parentsOf, {
+    maxDepth: 32, target: targetId,
+  }).has(targetId)
 }
 
 export function isArtifactReadable(ctx: ConversationCtx, conversationId: number, artifactConversationId: number): boolean {
   if (!ctx.store.isDeleted(artifactConversationId) && ctx.store.getConv(artifactConversationId) !== undefined) return true
-  return isArtifactAuthorized(ctx, conversationId, artifactConversationId) || isParentAncestorOrSelf(ctx, artifactConversationId, conversationId)
+  if (isArtifactAuthorized(ctx, conversationId, artifactConversationId)) return true
+  // The reverse check covers 32 nodes including the child and never follows forks.
+  return collectReachableConversationIds([artifactConversationId], cid => [ctx.store.getConv(cid)?.parentConversationId], {
+    maxDepth: 31, target: conversationId,
+  }).has(conversationId)
 }
 
 export async function resolveAuthorizedAttachments(
   ctx: ConversationCtx,
   conversationId: number,
   attachmentIds: readonly string[],
-): Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>> {
-  const out: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> = []
+): Promise<ResolvedAttachment[]> {
+  const out: ResolvedAttachment[] = []
   for (const artifactId of new Set(attachmentIds)) {
     const metadata = await ctx.artifactsSvc.get(artifactId).catch((error: unknown) => {
       if (error instanceof FileNotFoundError) {
@@ -244,7 +230,7 @@ export async function readQueuedInput(
   if (d === undefined || typeof d['text'] !== 'string') return undefined
   const redact = (text: string) => ctx.stash.redact(text)
   const { whenBusy: _whenBusy, ...rest } = d
-  const input = redactJsonValue({ ...rest, origin: d['origin'] === 'agent' || d['origin'] === 'trigger' ? d['origin'] : 'human' }, redact, {
+  const input = redactJsonValue({ ...rest, origin: publicInputOrigin(d.origin) }, redact, {
     stripUndefined: 'object-proto-only',
   }) as unknown as ConversationQueuedInput['input']
   return { conversationId: id, submissionId, input, mode: item.mode }

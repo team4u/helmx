@@ -116,51 +116,43 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     await k.conversations.abortConversation(1)
   })
 
-  it('withdrawQueuedInput withdraws during compaction; abortConversation keeps queued input dormant until withdrawn', async (t) => {
-    // 1. Withdraw while compacting -> compaction succeeds without running withdrawn input.
-    const k1 = await openCompact(t)
-    await seedLargeContext(k1, k1.__faux)
-    const g1 = await startGatedCompaction(k1, k1.__faux, t, () => fauxAssistantMessage('compacted summary'))
-    const admissionwId = await k1.conversations.submitInput(1, 'withdraw during compact', { whenBusy: 'followUp' })
-    assert.equal(admissionwId.status, 'accepted')
-    const wId = admissionwId.submissionId
-    await waitQueued(k1, 1)
-    assert.equal((await k1.conversations.withdrawQueuedInput(1, { submissionId: Number(wId) })).status, 'withdrawn')
-    await waitQueued(k1, 0)
-    g1.resolve()
-    await k1.conversations.waitForIdle(1)
-    await waitFor(() => k1.conversations.getConversation(1).contextUsage?.compacting === undefined, 15_000)
-    const d1 = await k1.conversations.getConversationDetail(1, { limit: 100 })
-    assert.ok(d1.entries.some((e) => e.kind === 'pi.compaction') && !hasInput(d1.entries, 'withdraw during compact') && k1.__faux.state.callCount === 4)
-
-    // 2. Abort during compaction -> no spurious notices, queued input stays dormant, then withdraws cleanly.
-    const k2 = await openCompact(t)
-    const notices = recordNotices(t, k2)
-    await seedLargeContext(k2, k2.__faux)
-    await startGatedCompaction(k2, k2.__faux, t, () => fauxAssistantMessage('must not finish'))
-    const admissionaId = await k2.conversations.submitInput(1, 'kept across abort', { whenBusy: 'steer' })
-    assert.equal(admissionaId.status, 'accepted')
-    const aId = admissionaId.submissionId
-    await waitQueued(k2, 1)
-
-    await k2.conversations.abortConversation(1)
-    await waitFor(() => k2.conversations.getConversation(1).contextUsage?.compacting === undefined, 15_000)
-    await sleep(80)
-    assert.equal(notices.some((n) => n.title === 'Current context does not need compaction' || n.title === 'Context compaction failed'), false)
-    const d2 = await k2.conversations.getConversationDetail(1, { limit: 100 })
-    assert.ok(!d2.entries.some((e) => e.kind === 'pi.compaction') && !hasInput(d2.entries, 'kept across abort'))
-    assert.deepEqual(findLive(k2, 1)?.queuedInputs?.map((q) => q.text), ['kept across abort'])
-    assert.equal(k2.activitySnapshot().queuedConversations, 0)
-
-    const tracker = trackerOf(k2)
-    const mirror = tracker.mirrors.get(1)
-    assert.equal(tracker.isConversationBusy(1), false)
-    assert.equal(mirror?.trackedInputs.size, 1)
-    assert.equal(mirror?.submissionIndex.size, 1)
-    assert.equal((await k2.conversations.withdrawQueuedInput(1, { submissionId: Number(aId) })).status, 'withdrawn')
-    await waitQueued(k2, 0)
-    assert.equal(mirror?.trackedInputs.size ?? 0, 0)
-    assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+  it.for([
+    { action: 'withdraw', text: 'withdraw during compact', whenBusy: 'followUp', reply: 'compacted summary' },
+    { action: 'abort', text: 'kept across abort', whenBusy: 'steer', reply: 'must not finish' },
+  ] as const)('$action during compaction leaves the draft uncommitted', async ({ action, text, whenBusy, reply }, t) => {
+    const k = await openCompact(t)
+    const notices = recordNotices(t, k)
+    await seedLargeContext(k, k.__faux)
+    const gate = await startGatedCompaction(k, k.__faux, t, () => fauxAssistantMessage(reply))
+    const admission = await k.conversations.submitInput(1, text, { whenBusy })
+    assert.equal(admission.status, 'accepted')
+    const mirror = trackerOf(k).mirrors.get(1)
+    const withdraw = async () => {
+      assert.equal((await k.conversations.withdrawQueuedInput(1, { submissionId: admission.submissionId })).status, 'withdrawn')
+      await waitQueued(k, 0)
+    }
+    await waitQueued(k, 1)
+    if (action === 'withdraw') {
+      await withdraw()
+      gate.resolve()
+      await k.conversations.waitForIdle(1)
+    } else await k.conversations.abortConversation(1)
+    await waitFor(() => k.conversations.getConversation(1).contextUsage?.compacting === undefined, 15_000)
+    if (action === 'abort') await sleep(80)
+    const { entries } = await k.conversations.getConversationDetail(1, { limit: 100 })
+    assert.equal(entries.some(e => e.kind === 'pi.compaction'), action === 'withdraw')
+    assert.ok(!hasInput(entries, text))
+    if (action === 'withdraw') assert.equal(k.__faux.state.callCount, 4)
+    else {
+      // Abort leaves the draft dormant without a spurious compaction notice.
+      assert.equal(notices.some(n => n.title === 'Current context does not need compaction' || n.title === 'Context compaction failed'), false)
+      assert.deepEqual(findLive(k, 1)?.queuedInputs?.map(q => q.text), [text])
+      assert.equal(k.activitySnapshot().queuedConversations, 0)
+      assert.equal(trackerOf(k).isConversationBusy(1), false)
+      assert.deepEqual([mirror?.trackedInputs.size, mirror?.submissionIndex.size], [1, 1])
+      await withdraw()
+      assert.deepEqual([mirror?.trackedInputs.size ?? 0, mirror?.submissionIndex.size ?? 0], [0, 0])
+    }
   })
 
   it('empty-skip compaction emits info notice & reconciles queue; failed compaction emits error & preserves queue', async (t) => {

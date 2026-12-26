@@ -13,7 +13,7 @@ import {
   type ConversationGrepResponse,
   type ConversationGrepRole,
 } from '@helmx/protocol'
-import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
+import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-pagination.js'
 import { entryModelText, textContentOf, type EntryRecordLike } from './entries.js'
 import { asEntryId, scanSdkEntries } from './sdk-ids.js'
 

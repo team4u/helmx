@@ -1,4 +1,4 @@
-import type { ConversationLive, QueuedConversationInput } from '@helmx/protocol'
+import { isJsonObject, type ConversationLive, type QueuedConversationInput } from '@helmx/protocol'
 
 const MAX_QUEUE_PREVIEW_ITEMS = 32
 const QUEUE_ITEM_BYTES = 8 * 1024
@@ -27,10 +27,6 @@ function fitsJson(value: unknown, remaining: number): boolean {
   return visit(value, 0)
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 // 固定字段已确保很小，这里直接序列化计量。
 function fitsJsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value))
@@ -48,7 +44,7 @@ function clip(text: string, maxChars: number, redact: (text: string) => string):
 
 /** 卡片识别所需的最小元数据：只保留 renderer 标识，其余业务字段由完整读取补齐。 */
 function previewMeta(meta: QueuedConversationInput['meta']): QueuedConversationInput['meta'] {
-  if (!isPlainRecord(meta)) return undefined
+  if (!isJsonObject(meta)) return undefined
   return typeof meta.renderer === 'string' && meta.renderer !== '' ? { renderer: meta.renderer } : undefined
 }
 

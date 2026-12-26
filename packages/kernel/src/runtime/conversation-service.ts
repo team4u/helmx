@@ -28,7 +28,7 @@ import * as submissions from './conversation-service/attachments-submissions.js'
 import { createConversationCtx, type ConversationCtx, type ConversationServiceOptions, type ReadConversationFileOptions } from './conversation-service/ctx.js'
 import { watchConversationFile } from './conversation-service/file-watch.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
-import { collectHistoryBoundaries, continueConversation, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
+import { continueConversation, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
 import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
 import { normalizeConversationSearchInput } from './guards/conversation-guards.js'
@@ -43,10 +43,6 @@ type ContextOp<F extends typeof lifecycle.resetConversation | typeof lifecycle.c
   (id: number, options?: Parameters<F>[2], check?: C) => ReturnType<F>
 type Mutation<T, R> = (ctx: ConversationCtx, id: number, input: T, guard?: GuardedMutationExpectation, check?: () => void) => Promise<R>
 
-// Configuration changes serialize even when they do not need the deletion gate.
-const update: Mutation<ConversationPatch, ConversationSummary> = (ctx, id, patch, guard, check) =>
-  ctx.withConversationChange(id, () => lifecycle.updateConversationConfiguration(ctx, id, patch, guard, check))
-
 export class ConversationService {
   private readonly ctx: ConversationCtx
   private readonly detailOps: ConversationDetailService
@@ -54,6 +50,7 @@ export class ConversationService {
   getConversationEntry
   getConversationDetail
   commitChildRegistration
+  resolveAuthorizedAttachments
   assertMutationGuard
   summaryWithOwnership
   withOwnership
@@ -64,6 +61,7 @@ export class ConversationService {
 
   constructor(options: ConversationServiceOptions) {
     this.ctx = createConversationCtx(options)
+    this.resolveAuthorizedAttachments = this.ctx.resolveAuthorizedAttachments
     this.commitChildRegistration = this.ctx.commitChildRegistration
     this.assertMutationGuard = this.ctx.assertMutationGuard
     this.summaryWithOwnership = this.ctx.summaryWithOwnership
@@ -77,7 +75,6 @@ export class ConversationService {
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),
-      collectHistoryBoundaries,
       ensureContextUsage: (id) => options.tracker.ensureContextUsage(id),
     })
     this.grepConversation = this.detailOps.grepConversation.bind(this.detailOps)
@@ -247,16 +244,16 @@ export class ConversationService {
 
   createConversation = this.operation(lifecycle.createConversation)
   // Tag writes must serialize with deletion even without an expectedStateSeq.
-  updateConversation = this.writable(update, (patch) => patch.tags !== undefined)
-  updateConversationGuarded = this.guarded(update)
+  updateConversation = this.writable<ConversationPatch, ConversationSummary>(lifecycle.updateConversationConfiguration, (patch) => patch.tags !== undefined)
+  updateConversationGuarded = this.guarded(lifecycle.updateConversationConfiguration)
   async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void; callerId?: number }): Promise<void> {
     this.ctx.assertWritable()
-    return lifecycle.deleteConversation(this.ctx, id, extra?.assertBeforeCommit, undefined, extra?.callerId)
+    return lifecycle.deleteConversation(this.ctx, id, { assertBeforeCommit: extra?.assertBeforeCommit, callerId: extra?.callerId })
   }
   async deleteConversationGuarded(id: number, guard: GuardedMutationExpectation = {}, opts: { allowActive?: boolean } = {}): Promise<void> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
-    return lifecycle.deleteConversationGuarded(this.ctx, id, guard, opts)
+    return lifecycle.deleteConversation(this.ctx, id, { guard, allowActive: opts.allowActive === true })
   }
   async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
@@ -268,7 +265,7 @@ export class ConversationService {
           throw new HelmxError('archive_state_conflict', `Conversation ${id} is ${expectedArchived ? 'no longer archived' : 'archived'}`, 409)
         }
       }
-      return lifecycle.deleteConversation(this.ctx, id, assertArchiveState, settled, callerId)
+      return lifecycle.deleteConversation(this.ctx, id, { assertBeforeCommit: assertArchiveState, callerId }, settled)
     })
   }
   async deleteConversationsGuarded(
@@ -278,12 +275,11 @@ export class ConversationService {
   ): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
-    return lifecycle.bulkDeleteConversations(ids, (id, settled) => lifecycle.deleteConversationGuarded(this.ctx, id, guard, opts, settled))
+    return lifecycle.bulkDeleteConversations(ids, (id, settled) => lifecycle.deleteConversation(this.ctx, id, { guard, allowActive: opts.allowActive === true }, settled))
   }
 
   isArtifactAuthorized = this.operation(submissions.isArtifactAuthorized)
   isArtifactReadable = this.operation(submissions.isArtifactReadable)
-  resolveAuthorizedAttachments = this.operation(submissions.resolveAuthorizedAttachments)
   async createArtifact(conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }): Promise<ArtifactMetadata> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()

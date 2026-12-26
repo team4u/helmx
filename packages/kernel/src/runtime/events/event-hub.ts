@@ -96,7 +96,7 @@ export class EventHub {
 
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
     const view = this.publicLive(live)
-    const { conversationId: id, text, thinking, tools, generation, queuedInputs } = view
+    const { conversationId: id } = view
     const rev = (this.liveRevs.get(id) ?? 0) + 1
     this.liveRevs.set(id, rev)
     const stamped = { ...view, rev }
@@ -106,11 +106,7 @@ export class EventHub {
         ? serializeEventFrame('conversation.live', { live: stamped })
         : serializeEventFrame('conversation.live.delta', { delta: diffConversationLive(base, stamped, base.rev, rev) })
       : undefined
-    if (text || thinking || tools.length || generation !== undefined || queuedInputs?.length) {
-      this.latestLives.set(id, stamped); this.deltaIds.add(id)
-    } else {
-      this.latestLives.delete(id); this.deltaIds.delete(id)
-    }
+    this.setLive(id, stamped)
     if (bytes) {
       for (const send of [...this.transientStreamSenders]) {
         if (!this.transientStreamSenders.has(send)) continue
@@ -129,17 +125,28 @@ export class EventHub {
     return () => { this.transientListeners.delete(listener) }
   }
 
+  // Resume retains dormant queued drafts. Only revisioned views can seed deltas, in activation order.
+  private setLive(id: number, live?: ConversationLive): void {
+    if (live && (live.text || live.thinking || live.tools.length || live.generation !== undefined || live.queuedInputs?.length)) {
+      this.latestLives.set(id, live)
+      if (live.rev !== undefined) {
+        this.deltaIds.add(id)
+        return
+      }
+    } else this.latestLives.delete(id)
+    this.deltaIds.delete(id)
+  }
+
   private reconcileLive(event: HelmxEvent): void {
     if (event.type === 'conversation.deleted' && 'conversationId' in event) {
-      this.latestLives.delete(event.conversationId); this.deltaIds.delete(event.conversationId); this.liveRevs.delete(event.conversationId)
+      this.setLive(event.conversationId)
+      this.liveRevs.delete(event.conversationId)
     }
     if (event.type !== 'conversation.upsert' || !('conversation' in event)) return
     const { id, status } = event.conversation
     if (status === 'working' || status === 'blocked') return
-    this.deltaIds.delete(id)
     const live = this.latestLives.get(id)
-    if (live?.queuedInputs?.length) this.latestLives.set(id, { conversationId: id, text: '', tools: [], queuedInputs: live.queuedInputs, updatedAt: live.updatedAt })
-    else this.latestLives.delete(id)
+    this.setLive(id, live && { conversationId: id, text: '', tools: [], queuedInputs: live.queuedInputs, updatedAt: live.updatedAt })
   }
 
   private pushRing(seq: number, frame: EventStreamFrame): void {
@@ -155,14 +162,11 @@ export class EventHub {
     }
   }
 
-  private canResume({ bootId, afterSeq }: EventResumeCredentials): boolean {
-    if (bootId !== this.bootId || afterSeq > this.seq) return false
-    if (afterSeq === this.seq) return true
+  private replayAfter({ bootId, afterSeq }: EventResumeCredentials): EventStreamFrame[] | undefined {
     const beforeRing = this.seq - this.ring.length
-    return afterSeq >= beforeRing && this.ring.every((e, i) => e.seq === beforeRing + i + 1)
-  }
-
-  private replayAfter(afterSeq: number): EventStreamFrame[] | undefined {
+    if (bootId !== this.bootId || !(afterSeq >= beforeRing && afterSeq <= this.seq)) return undefined
+    if (afterSeq === this.seq) return []
+    if (this.ring.some((e, i) => e.seq !== beforeRing + i + 1)) return undefined
     const replay: EventStreamFrame[] = []
     for (const { seq, frame } of this.ring) {
       if (seq <= afterSeq) continue
@@ -245,23 +249,15 @@ export class EventHub {
   openStream(sink: EventStreamSink, resume?: EventResumeCredentials): EventStreamHandle {
     const stream = this.buffered((_, bytes) => sink.send(bytes), sink)
     return stream.sample(() => {
-      const replay = resume && this.canResume(resume) ? this.replayAfter(resume.afterSeq) : undefined
-      if (!resume || replay === undefined) {
-        const snap = this.sampleSnapshot()
-        const seq = snap.seq
-        return { handshake: stream.sampleFrames(snapshotFrames('snapshot', snap, (text) => this.redact(text))), replay: [], goLive: () => stream.goLive([seq]), close: stream.close }
-      }
-      const headSeq = this.seq
-      const resumed: HelmxResumedFrame = {
-        bootId: this.bootId, seq: resume.afterSeq, headSeq,
+      const replay = resume && this.replayAfter(resume)
+      const resumed = resume && replay !== undefined
+      const snapshot = resumed ? {
+        bootId: this.bootId, seq: resume.afterSeq, headSeq: this.seq,
         conversationLives: [...this.latestLives.values()], serverTime: Date.now(),
-      }
-      return {
-        handshake: stream.sampleFrames(snapshotFrames('resumed', resumed, (text) => this.redact(text))),
-        replay,
-        goLive: () => stream.goLive([headSeq]),
-        close: stream.close,
-      }
+      } satisfies HelmxResumedFrame : this.sampleSnapshot()
+      const headSeq = resumed && 'headSeq' in snapshot ? snapshot.headSeq : snapshot.seq
+      const frames = snapshotFrames(resumed ? 'resumed' : 'snapshot', snapshot, text => this.redact(text))
+      return { handshake: stream.sampleFrames(frames), replay: replay ?? [], goLive: () => stream.goLive([headSeq]), close: stream.close }
     })
   }
 }

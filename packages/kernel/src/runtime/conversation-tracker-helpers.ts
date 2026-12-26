@@ -2,11 +2,11 @@
  * Pure snapshot-adoption, compaction-detection, and summary helpers extracted from `conversations.ts`.
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { Cursor, EntryQuery, EntryRecord, Harness, Page } from '@earendil-works/pi-durable'
+import type { Conversation, Cursor, EntryQuery, EntryRecord, Harness, Page } from '@earendil-works/pi-durable'
 import type { ConversationInput, ConversationStatus, ConversationSummary, TurnOutcome } from '@helmx/protocol'
-import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
-import { inputFromMeta, type HelmxInputMeta, type LiveStateShape } from './conversation-mirror.js'
-import { assistantTextOfEntry, type EntryRecordLike } from './entries.js'
+import { collectRewind, coveredByRewind, historyPages, rewindIntervalOf, type RewindInterval } from './conversation-pagination.js'
+import { inputOf, type LiveStateShape } from './conversation-mirror.js'
+import { assistantTextOfEntry } from './entries.js'
 import { asConversationId, asEntryId, getSdkConversation, getSdkSubmission, readSdkEntryPage, scanSdkEntriesSince } from './sdk-ids.js'
 import type { ConvMeta } from './store.js'
 
@@ -26,21 +26,19 @@ export function lastErrorOf(live: LiveStateShape | undefined, redact: (text: str
   return `${failure.reason}${detail}`
 }
 
-export function latestVisibleEntryIdOf(entries: ReadonlyArray<EntryRecordLike>): number {
-  const cuts: RewindInterval[] = []
-  for (const raw of entries) {
-    if (raw.kind !== 'helmx.rewind') continue
-    const cut = rewindIntervalOf(raw)
-    if (cut !== undefined) cuts.push(cut)
+/** A rewind marker is itself visible and strictly newer than everything it hides. */
+export function windowWatermarks(entries: readonly EntryRecord[], previous: number, descending = false) {
+  let latestVisible = 0, latest = -1, newCompaction = false
+  for (const entry of entries) {
+    if (entry.kind === 'helmx.rewind') rewindIntervalOf(entry)
+    if (!Number.isFinite(entry.id)) continue
+    latest = Math.max(latest, entry.id)
+    if (entry.kind === 'pi.compaction' && entry.id > previous) newCompaction = true
+    if (entry.kind === 'pi.system' || !Number.isSafeInteger(entry.id) || entry.id <= latestVisible) continue
+    latestVisible = entry.id
+    if (descending) break
   }
-  let latest = 0
-  for (const raw of entries) {
-    const numeric = raw.id
-    if (!Number.isSafeInteger(numeric) || numeric <= 0 || raw.kind === 'pi.system') continue
-    if (raw.kind !== 'helmx.rewind' && coveredByRewind(numeric, cuts)) continue
-    if (numeric > latest) latest = numeric
-  }
-  return latest
+  return { latestVisible, latest, newCompaction }
 }
 
 export const endsAssistantHistory = (entry: EntryRecord): boolean => entry.kind === 'helmx.rewind' || entry.kind === 'pi.reset'
@@ -53,16 +51,19 @@ export async function readLatestAssistantText(
     order: 'descending' as const,
     ...(bounds !== undefined ? { minEntryId: asEntryId(bounds.minEntryId), maxEntryId: asEntryId(bounds.maxEntryId) } : {}),
   }
-  let cursor: Cursor | undefined
-  do {
-    const page = await scan(query, 8, cursor)
-    for (const entry of page.items) {
+  return readAssistant(cursor => scan(query, 8, cursor), entry => assistantTextOfEntry(entry) || undefined)
+}
+
+async function readAssistant<T>(
+  read: (cursor?: Cursor) => Promise<Page<EntryRecord, Cursor>>, select: (entry: EntryRecord) => T | undefined,
+): Promise<T | undefined> {
+  for await (const entries of historyPages(read)) {
+    for (const entry of entries) {
       if (endsAssistantHistory(entry)) return undefined
-      const text = assistantTextOfEntry(entry)
-      if (text !== '') return text
+      const value = select(entry)
+      if (value !== undefined) return value
     }
-    cursor = page.next
-  } while (cursor !== undefined)
+  }
   return undefined
 }
 
@@ -73,91 +74,38 @@ export async function readToolRoundAssistant(
   const conversation = await getSdkConversation(harness, conversationId)
   if (conversation === undefined) return undefined
   const query = { order: 'descending' as const, maxEntryId: before, ...(first !== undefined ? { minEntryId: asEntryId(first) } : {}) }
-  let cursor: Cursor | undefined
-  do {
-    const page = await conversation.entries(query, 8, cursor, BACKGROUND_CONTEXT)
-    for (const entry of page.items) {
-      if (endsAssistantHistory(entry)) return undefined
-      if (entry.kind === 'pi.assistant') return entry
-    }
-    cursor = page.next
-  } while (cursor !== undefined)
-  return undefined
+  return readAssistant(cursor => conversation.entries(query, 8, cursor, BACKGROUND_CONTEXT), entry =>
+    entry.kind === 'pi.assistant' ? entry : undefined,
+  )
 }
 
-export function collectWindowWatermarks(entries: ReadonlyArray<EntryRecord>, initialWatermark: number, initialSeenEntryId: number) {
-  let watermark = initialWatermark
-  let usageWatermark = -1
-  let seenEntryId = initialSeenEntryId
-  for (const raw of entries) {
-    const numeric = raw.id
-    if (!Number.isFinite(numeric)) continue
-    if (numeric > watermark) watermark = numeric
-    if (numeric > usageWatermark) usageWatermark = numeric
-    if (numeric > seenEntryId) seenEntryId = numeric
-  }
-  return { watermark, usageWatermark, seenEntryId }
-}
-
-export function extractHelmxInputMetas(entries: ReadonlyArray<EntryRecord>, minEntryId?: number): Array<HelmxInputMeta & { id: string; text: string }> {
-  const metas: Array<HelmxInputMeta & { id: string; text: string }> = []
+export function* inputsOf(entries: readonly EntryRecord[], minEntryId?: number) {
   for (const entry of entries) {
-    if (minEntryId !== undefined) {
-      const numeric = entry.id
-      if (!Number.isFinite(numeric) || numeric < minEntryId) continue
-    }
-    if (entry.kind !== 'helmx.input' || entry.data === null || typeof entry.data !== 'object' || Array.isArray(entry.data)) continue
-    const record = entry.data as Record<string, unknown>
-    if (typeof record['id'] === 'string' && typeof record['text'] === 'string') {
-      metas.push(record as unknown as HelmxInputMeta & { id: string; text: string })
-    }
+    if (minEntryId !== undefined && (!Number.isFinite(entry.id) || entry.id < minEntryId)) continue
+    const input = inputOf(entry)
+    if (input) yield input
   }
-  return metas
-}
-
-export function detectCompactionTransitions(
-  entries: ReadonlyArray<EntryRecord>, prev: LiveStateShape | undefined, live: LiveStateShape | undefined, prevSeenEntryId: number,
-): { nextSeenEntryId: number; finishedCompactionsToReconcile: ReadonlyArray<{ taskId: number; trigger: string; blocking: boolean }> } {
-  let nextSeenEntryId = prevSeenEntryId
-  let hasNewCompactionEntry = false
-  for (const raw of entries) {
-    const numeric = raw.id
-    if (!Number.isFinite(numeric) || numeric <= prevSeenEntryId) continue
-    if (numeric > nextSeenEntryId) nextSeenEntryId = numeric
-    if (raw.kind === 'pi.compaction') hasNewCompactionEntry = true
-  }
-  const nextCompactions = live?.compactions ?? []
-  const nextTaskIds = new Set(nextCompactions.map((c) => c.taskId))
-  const finished = (prev?.compactions ?? []).filter((c) => !nextTaskIds.has(c.taskId))
-  const shouldReconcile = finished.length > 0 && nextCompactions.length === 0 && !hasNewCompactionEntry && live?.run === undefined
-  return { nextSeenEntryId, finishedCompactionsToReconcile: shouldReconcile ? finished : [] }
 }
 
 export async function loadTurnInputsSince(
-  conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>, firstEntryId: number,
+  conversation: Pick<Conversation, 'entries'>, firstEntryId: number,
 ): Promise<ConversationInput[]> {
   if (!Number.isSafeInteger(firstEntryId) || firstEntryId <= 0) return []
   const rawEntries: EntryRecord[] = []
   const rewindCuts: RewindInterval[] = []
-  for (let cursor: unknown = undefined; ;) {
-    const page = await scanSdkEntriesSince(conversation, firstEntryId, 100, cursor, BACKGROUND_CONTEXT)
-    for (const raw of page.items) {
-      if (raw.kind === 'pi.reset') { rawEntries.length = 0; continue }
-      if (raw.kind === 'helmx.rewind') { const cut = rewindIntervalOf(raw); if (cut !== undefined) rewindCuts.push(cut); continue }
-      if (raw.kind === 'helmx.input') rawEntries.push(raw)
+  for await (const entries of historyPages(cursor => scanSdkEntriesSince(conversation, firstEntryId, 100, cursor))) {
+    for (const raw of entries) {
+      if (raw.kind === 'pi.reset') rawEntries.length = 0
+      else if (raw.kind === 'helmx.input') rawEntries.push(raw)
+      else collectRewind(raw, rewindCuts)
     }
-    if (page.next === undefined) break
-    cursor = page.next
   }
   const active = rewindCuts.length === 0 ? rawEntries : rawEntries.filter((e) => !coveredByRewind(Number(e.id), rewindCuts))
-  const out: ConversationInput[] = []
-  const seen = new Set<string>()
-  for (const meta of extractHelmxInputMetas(active)) {
-    if (meta.id === '' || seen.has(meta.id)) continue
-    seen.add(meta.id)
-    out.push(inputFromMeta(meta))
+  const inputs = new Map<string, ConversationInput>()
+  for (const input of inputsOf(active)) {
+    if (input.id && !inputs.has(input.id)) inputs.set(input.id, input)
   }
-  return out
+  return [...inputs.values()]
 }
 
 export async function loadRunInputEntriesFromSdk(

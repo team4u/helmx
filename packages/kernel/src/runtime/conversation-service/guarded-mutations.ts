@@ -2,15 +2,13 @@
  * Guarded-mutation primitives: the single source of truth for the automation red line re-check that runs
  * synchronously (zero awaits) right before an irreversible SDK action.
  *
- * Two call sites share it: ConversationService.assertMutationGuard (automated abort / submit / update / withdraw /
- * reset / compact — action 'mutation') and ConversationLifecycleService.deleteConversationGuarded per-target
- * re-check inside the deletion subtree walk (action 'deletion', with the requested conversation when the target is
- * a derived conversation). Diagnostics name the action; code, status and details are identical for both.
+ * Automated writes, deletion reservations and per-target rechecks use the same ownership rule.
+ * Reservation failures name the whole subtree. Commit failures name the exact target.
  */
 
 import type { ConversationOwnership, GuardedMutationExpectation } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { assertValidExpectedStateSeq } from '../guards/conversation-guards.js'
+import { assertCurrentWatermark, assertValidExpectedStateSeq } from '../guards/conversation-guards.js'
 import type { HelmxStore } from '../store.js'
 
 export interface GuardedMutationHost {
@@ -21,7 +19,7 @@ export interface GuardedMutationHost {
 
 export interface GuardedTargetOptions {
   /** Action named in the diagnostic: automated mutation (default service paths) or cascade deletion re-check. */
-  readonly action: 'mutation' | 'deletion'
+  readonly action: 'mutation' | 'deletion' | 'reservation'
   /** Present when the guarded target is a derived conversation of the requested one (cascade deletion). */
   readonly requestedConversationId?: number
 }
@@ -67,9 +65,14 @@ export function assertGuardedMutationTarget(
 ): void {
   const ownedBy = host.ownershipOf(id)
   if (ownedBy === 'human' || (guard.expectedOwnership !== undefined && ownedBy !== guard.expectedOwnership)) {
+    const root = options.requestedConversationId ?? id
+    const target = root === id ? 'it' : `derived conversation ${id}`
+    const expected = guard.expectedOwnership !== undefined ? ` (expected ${guard.expectedOwnership})` : ''
+    const message = options.action === 'reservation'
+      ? `conversation ${root} cannot be deleted automatically: ${target} is currently owned by ${ownedBy}; refusing automated mutation (human-ownership invariant)`
+      : `conversation ${id} is currently owned by ${ownedBy}${expected}; refusing automated ${options.action} (human-ownership invariant)`
     throw new HelmxError(
-      'ownership_conflict',
-      `conversation ${id} is currently owned by ${ownedBy}${guard.expectedOwnership !== undefined ? ` (expected ${guard.expectedOwnership})` : ''}; refusing automated ${options.action} (human-ownership invariant)`,
+      'ownership_conflict', message,
       409,
       {
         conversationId: id,
@@ -84,14 +87,7 @@ export function assertGuardedMutationTarget(
     if (meta === undefined || host.store.isDeleted(id)) {
       throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
     }
-    if (meta.stateChangeSeq !== guard.expectedStateSeq) {
-      throw new HelmxError(
-        'state_seq_conflict',
-        `conversation ${id} authoritative watermark ${meta.stateChangeSeq} does not match expected ${guard.expectedStateSeq} (stale probe snapshot; must not act on newer turn)`,
-        409,
-        { conversationId: id, currentSeq: meta.stateChangeSeq, expectedSeq: guard.expectedStateSeq },
-      )
-    }
+    assertCurrentWatermark(id, meta.stateChangeSeq, guard.expectedStateSeq, ' (stale probe snapshot; must not act on newer turn)')
   }
   if (guard.rejectIfPendingAsk === true && host.store.countAsksByConversation(id, 'pending') > 0) {
     throw new HelmxError(

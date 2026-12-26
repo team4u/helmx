@@ -8,7 +8,7 @@ import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
-import { HelmxError, type SearchHit } from '@helmx/protocol'
+import { HelmxError, type ConversationSearchOptions, type SearchHit } from '@helmx/protocol'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
 import { parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
@@ -155,6 +155,24 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     void dir
   })
 
+  it('rolls back the whole deletion when the final session document purge fails', async (t) => {
+    const { store, database, close, reopen } = await openTestStore(t, 'helmx-delete-rollback-', { onError: () => {} })
+    store.upsertConv(conv(1))
+    store.putAsk({ id: 'pending', conversationId: 1, specJson: askJson('pending', 1), status: 'pending', createdAt: 1 })
+    store.putPluginSessionDoc('p', 'private', 1, '{"n":1}')
+    store.indexFts(1, 1, 'title', 'visible')
+    await store.flushPublic()
+    failNextWrite(database, 'DELETE FROM helmx_plugin_session_docs')
+    store.deleteConv(1)
+    await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    await close()
+    const { store: restored } = await reopen()
+    assert.ok(restored.getConv(1) && !restored.isDeleted(1))
+    assert.equal(restored.countAsksByConversation(1, 'pending'), 1)
+    assert.equal(restored.getPluginSessionDoc('p', 'private', 1), '{"n":1}')
+    assert.equal((await restored.search('visible')).hits.length, 1)
+  })
+
   it('SQL fault latch, atomic title+FTS rollback, FTS rebuild rollback, and invalid DB/write shape rejections', async (t) => {
     // 1. Fail-closed flush latch
     {
@@ -237,40 +255,36 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.equal(tRows.length, 2); assert.ok(tRows.every((r) => r.title === 'new-title'))
 
     // Chinese trigram, <3-char short, mixed AND, cross-col AND, punctuation/injection, phrases, NUL, 15 terms, long URL
-    store.upsertConv(conv(1, { title: '数据库架构设计' }))
-    store.upsertConv(conv(2, { title: '前端排障记录' }))
-    store.upsertConv(conv(3, { title: 'AI 鉴权笔记' }))
-    store.upsertConv(conv(4, { title: 'Special Punctuation' }))
-    store.indexFts(1, 1, '数据库架构设计', '我们使用 SQLite WAL 模式与数据库连接池配置来优化查询。')
-    store.indexFts(1, 2, '数据库架构设计', '登录接口在数据库连接异常时会触发重试。')
-    store.indexFts(2, 1, '前端排障记录', '登录页面偶发白屏，排查缓存刷新与路由焦点。')
-    store.indexFts(3, 1, 'AI 鉴权笔记', '确认 API 令牌走 SecretStash，不落库。')
-    store.indexFts(4, 1, 'Special Punctuation', 'Check foo_bar 100% "quoted" a*b [REDACTED] and NOT OR title:foo literally.')
-
-    assertValidHighlights((await store.search('连接池')).hits[0]!, ['连接池'])
-    const loginHits = (await store.search('登录')).hits
-    assert.equal(loginHits.length, 2); for (const h of loginHits) assertValidHighlights(h, ['登录'])
-    assertValidHighlights((await store.search('白')).hits[0]!, ['白'])
+    const index = (id: number, title: string, bodies: readonly string[]) => {
+      store.upsertConv(conv(id, { title }))
+      bodies.forEach((body, i) => store.indexFts(id, i + 1, title, body))
+    }
+    index(1, '数据库架构设计', ['我们使用 SQLite WAL 模式与数据库连接池配置来优化查询。', '登录接口在数据库连接异常时会触发重试。'])
+    index(2, '前端排障记录', ['登录页面偶发白屏，排查缓存刷新与路由焦点。'])
+    index(3, 'AI 鉴权笔记', ['确认 API 令牌走 SecretStash，不落库。'])
+    index(4, 'Special Punctuation', ['Check foo_bar 100% "quoted" a*b [REDACTED] and NOT OR title:foo literally.'])
+    for (const [q, terms, count] of [
+      ['连接池', ['连接池'], 1], ['登录', ['登录'], 2], ['白', ['白'], 1], ['数据库 登录', ['数据库', '登录'], 1],
+      ['数据库 绝无', [], 0], ['连接池 白屏', [], 0], ['架构 重试', ['重试'], 1],
+    ] as const) {
+      const { hits } = await store.search(q)
+      assert.equal(hits.length, count, q)
+      for (const hit of hits) assertValidHighlights(hit, terms)
+    }
     const aiHit = (await store.search('ai')).hits[0]!
     assert.equal(aiHit.conversationId, 3); assert.equal(aiHit.entryId, undefined); assert.deepEqual(aiHit.highlights, [])
-    assertValidHighlights((await store.search('数据库 登录')).hits[0]!, ['数据库', '登录'])
-    assert.equal((await store.search('数据库 绝无')).hits.length, 0); assert.equal((await store.search('连接池 白屏')).hits.length, 0)
-    assertValidHighlights((await store.search('架构 重试')).hits[0]!, ['重试'])
     for (const q of ['foo_bar', '100%', 'a*b', '[REDACTED]', 'NOT', 'title:foo', '"quoted', 'foo_bar\u0000100%']) {
       const { hits } = await store.search(q)
       assert.equal(hits.length, 1); assert.equal(hits[0]!.conversationId, 4)
     }
     assert.deepEqual(await store.search('   \u0000  '), { hits: [], hasMore: false })
 
-    store.upsertConv(conv(6, { title: 'Phrase Search' }))
-    store.indexFts(6, 1, 'Phrase Search', 'Configure rate limit backoff for upstream gateway')
-    store.indexFts(6, 2, 'Phrase Search', 'Rate of requests exceeds the configured limit')
+    index(6, 'Phrase Search', ['Configure rate limit backoff for upstream gateway', 'Rate of requests exceeds the configured limit'])
     assert.equal((await store.search('"rate limit"')).hits[0]!.entryId, 1)
     assertValidHighlights((await store.search('"rate limit" gateway')).hits[0]!, ['rate limit', 'gateway'])
 
     const fifteen = Array.from({ length: 15 }, (_, i) => `tok${String(i).padStart(2, '0')}`)
-    store.upsertConv(conv(5, { title: 'Multi' }))
-    store.indexFts(5, 1, 'Multi', fifteen.join(' ')); store.indexFts(5, 2, 'Multi', fifteen.slice(0, 14).join(' '))
+    index(5, 'Multi', [fifteen.join(' '), fifteen.slice(0, 14).join(' ')])
     assert.equal((await store.search(fifteen.join(' '))).hits.length, 1)
     await assertRejectsCode(() => store.search(Array.from({ length: MAX_SEARCH_TERMS + 1 }, (_, i) => `t${i}`).join(' ')), 'validation_error', 400)
     await assertRejectsCode(() => store.search('a'.repeat(MAX_SEARCH_QUERY_CHARS + 1)), 'validation_error', 400)
@@ -280,10 +294,9 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assertValidHighlights((await store.search(longTok)).hits[0]!, [longTok])
 
     // Ranking, per-conv cap, title-only collapse, XSS, long-text windowing & surrogate safety
-    store.upsertConv(conv(10, { title: 'Kubernetes Deployment Guide' }))
-    store.upsertConv(conv(11, { title: 'Misc Notes' })); store.upsertConv(conv(12, { title: 'Cluster Ops' }))
-    for (let i = 1; i <= 5; i++) store.indexFts(10, i, 'Kubernetes Deployment Guide', `Kubernetes cluster step ${i} kubernetes rollout.`)
-    store.indexFts(11, 1, 'Misc Notes', 'Mentioned kubernetes once.'); store.indexFts(12, 1, 'Cluster Ops', 'Upgrading kubernetes control plane.')
+    index(10, 'Kubernetes Deployment Guide', Array.from({ length: 5 }, (_, i) => `Kubernetes cluster step ${i + 1} kubernetes rollout.`))
+    index(11, 'Misc Notes', ['Mentioned kubernetes once.'])
+    index(12, 'Cluster Ops', ['Upgrading kubernetes control plane.'])
     const kHits = (await store.search('kubernetes')).hits
     assert.equal(kHits.filter((h) => h.conversationId === 10).length, 2); assert.equal(kHits.length, 4); assert.equal(kHits[0]!.conversationId, 10)
     for (const h of kHits) { assert.ok(!h.snippet.includes('kubernetes...')); assertValidHighlights(h, ['kubernetes']) }
@@ -293,8 +306,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     for (const [eid, txt] of [[1, 'ok'], [2, '收到'], [4, `${'无关填充 '.repeat(40)} 这里详细记录了专属架构专题的落地细节。${'补充 '.repeat(40)}`]] as const) {
       store.indexFts(13, eid, '专属架构专题', txt)
     }
-    store.upsertConv(conv(14, { title: '专属架构专题纯标题' }))
-    store.indexFts(14, 1, '专属架构专题纯标题', '纯闲聊一'); store.indexFts(14, 2, '专属架构专题纯标题', '纯闲聊二')
+    index(14, '专属架构专题纯标题', ['纯闲聊一', '纯闲聊二'])
     const tvb = (await store.search('专属架构专题')).hits
     assert.equal(tvb.find((h) => h.conversationId === 13)!.entryId, 4)
     assert.equal(tvb.find((h) => h.conversationId === 14)!.entryId, undefined)
@@ -323,26 +335,22 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       f.store.indexFts(id, 1, title, body)
     }
     const idsOf = (hits: SearchHit[]) => hits.map((h) => h.conversationId).sort((a, b) => a - b)
-    assert.deepEqual(idsOf((await f.store.search('pipeline')).hits), [1, 2, 3, 4, 99])
-    assert.deepEqual(idsOf((await f.store.search('部署')).hits), [1, 2, 3, 4, 99])
-    for (const q of ['pipeline', '部署', 'pipeline 部署']) {
-      assert.deepEqual(idsOf((await f.store.search(q, { conversationIds: [1, 2, 4], ownedBy: 'human' })).hits), [1, 4])
-      assert.deepEqual(idsOf((await f.store.search(q, {
-        conversationIds: [2, 3, 4, 99], profileId: 'ops', ownedBy: 'helmx', topLevelOnly: true, tag: 'prod', updatedAfter: 3000, updatedBefore: 3000,
-      })).hits), [3])
-      assert.deepEqual(idsOf((await f.store.search(q, { conversationIds: [1, 2, 4], tag: 'prod', updatedAfter: 2000 })).hits), [])
-      assert.deepEqual(idsOf((await f.store.search(q, { profileId: 'ops' })).hits), [3, 4])
-      assert.deepEqual(idsOf((await f.store.search(q, { topLevelOnly: true })).hits), [1, 3])
+    for (const [options, expected] of [
+      [{}, [1, 2, 3, 4, 99]],
+      [{ conversationIds: [1, 2, 4], ownedBy: 'human' }, [1, 4]],
+      [{ conversationIds: [2, 3, 4, 99], profileId: 'ops', ownedBy: 'helmx', topLevelOnly: true, tag: 'prod', updatedAfter: 3000, updatedBefore: 3000 }, [3]],
+      [{ conversationIds: [1, 2, 4], tag: 'prod', updatedAfter: 2000 }, []],
+      [{ profileId: 'ops' }, [3, 4]], [{ topLevelOnly: true }, [1, 3]],
+      [{ ownedBy: 'human' }, [1, 4]], [{ ownedBy: 'helmx' }, [2, 3]],
+      [{ tag: 'prod' }, [1, 3]], [{ updatedAfter: 2000, updatedBefore: 3000 }, [2, 3]],
+    ] satisfies [ConversationSearchOptions, number[]][]) {
+      for (const q of ['pipeline', '部署', 'pipeline 部署']) {
+        assert.deepEqual(idsOf((await f.store.search(q, options)).hits), expected, JSON.stringify({ q, options }))
+      }
     }
-    assert.deepEqual(idsOf((await f.store.search('pipeline', { ownedBy: 'human' })).hits), [1, 4])
-    assert.deepEqual(idsOf((await f.store.search('pipeline', { ownedBy: 'helmx' })).hits), [2, 3])
-    assert.deepEqual(idsOf((await f.store.search('pipeline', { tag: 'prod' })).hits), [1, 3])
-    assert.deepEqual(idsOf((await f.store.search('部署', { updatedAfter: 2000, updatedBefore: 3000 })).hits), [2, 3])
-    const p1 = await f.store.search('pipeline', { limit: 2, offset: 0 })
-    const p2 = await f.store.search('pipeline', { limit: 2, offset: 2 })
-    const p3 = await f.store.search('pipeline', { limit: 2, offset: 4 })
-    assert.deepEqual([[p1.hits.length, p1.hasMore], [p2.hits.length, p2.hasMore], [p3.hits.length, p3.hasMore]], [[2, true], [2, true], [1, false]])
-    assert.deepEqual(idsOf([...p1.hits, ...p2.hits, ...p3.hits]), [1, 2, 3, 4, 99])
+    const pages = await Promise.all([0, 2, 4].map(offset => f.store.search('pipeline', { limit: 2, offset })))
+    assert.deepEqual(pages.map(p => [p.hits.length, p.hasMore]), [[2, true], [2, true], [1, false]])
+    assert.deepEqual(idsOf(pages.flatMap(p => p.hits)), [1, 2, 3, 4, 99])
     f.store.setConvOwnership(1, 'helmx')
     assert.deepEqual(idsOf((await f.store.search('pipeline', { ownedBy: 'helmx', topLevelOnly: true })).hits), [1, 3])
     for (const bad of [
