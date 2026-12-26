@@ -386,6 +386,8 @@ export class TerminalActor {
       if (this.#pipe !== pipe) throw new HelmxError('node_pipe_closed', `${this.#adapter.kind} control pipe disconnected during initialization`, 503)
       this.#reconnectAttempt = 0
       this.#attachConfirmedCount += 1
+      // An online control client exit clears timers but leaves background work active.
+      this.#scheduleBgProcessWatch()
       if (this.#probe.control.supportsSubscription && this.#paneId) {
         await this.#sendControlCommand(buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId)).catch(() => undefined)
       }

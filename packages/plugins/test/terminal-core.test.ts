@@ -1366,7 +1366,16 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
       await reboot.reconcile('local')
       const reatt = await reboot.read({ id: termId, lines: 20 })
       assert.deepEqual([reatt.source, reatt.generation], ['live_tmux', 2])
-      await reboot.close({ id: termId })
+      nodeState.online = false
+      await reboot.onNodeChanged('local', false)
+      assert.ok((await reboot.close({ id: termId })).tombstoned)
+      const renamed = spawnSync('tmux', ['-L', tmuxSocketName(ownerA), 'rename-session', '-t', tmuxName, 'operator renamed'], { encoding: 'utf8' })
+      assert.equal(renamed.status, 0, renamed.stderr)
+      nodeState.online = true
+      await reboot.onNodeChanged('local', true)
+      const remaining = spawnSync('tmux', ['-L', tmuxSocketName(ownerA), 'list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' })
+      assert.equal(remaining.stdout.trim(), 'foreign_unowned')
+      assert.equal(sessionsDoc.get().items.length, 0)
     })
     await managerB.close({ id: createdB.item.id })
     await managerB.stop()
@@ -1588,6 +1597,37 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.ok(shOpts.length > 0 && shOpts.every((o) => o?.detachable === true))
   })
 
+  it('resumes background process polling after an online control client exits before the first poll', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const shell = '5000 1 Ss\n'
+    let psOut = shell
+    const tmux = makeFakeTmuxProvider({
+      paneMeta: tmuxPaneMetaLine({ fgCmd: 'bash', panePid: 5000 }),
+      onExec: (_node, cmd) => cmd === 'ps' ? { stdout: psOut, stderr: '', exitCode: 0 } : undefined,
+    })
+    await tmux.withActor({
+      debounceMs: 0, pendingIdleMs: 60, sendGraceMs: 40, bgProcessWatchIntervalMs: 500, reconnectBackoffMs: [10],
+    }, async (actor, pipe) => {
+      await vi.advanceTimersByTimeAsync(40)
+      psOut += '5001 5000 S\n'
+      await actor.sendInput({ text: 'sleep 10 &', enter: true })
+      await vi.advanceTimersByTimeAsync(200)
+      assert.equal(actor.getDetailedRuntime().agentSignal.kind, 'working')
+      pipe.emitExited()
+      await vi.advanceTimersByTimeAsync(20)
+      assert.equal(tmux.pipes.length, 2)
+      const probes = () => tmux.executions('ps', 'pid=,ppid=,stat=').length
+      const beforePoll = probes()
+      await vi.advanceTimersByTimeAsync(500)
+      assert.equal(probes(), beforePoll + 1)
+      assert.equal(actor.getDetailedRuntime().agentSignal.kind, 'working')
+      psOut = shell
+      await vi.advanceTimersByTimeAsync(1_000)
+      assert.equal(actor.getDetailedRuntime().agentSignal.kind, 'idle_hint')
+      assert.equal(actor.getDetailedRuntime().unreadAttention, true)
+    })
+  })
+
   it('clears screen safely (normal vs alt) and prunes exited terminals with onlyClean / nodeId filters + resolveWorkspace', async () => {
     const sent: string[] = []
     let alt = 0
@@ -1613,8 +1653,8 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       paneMeta: (s) => tmuxPaneMetaLine({ paneId: '%1', cursorX: s === 'term_t_run' ? 0 : 1, cursorY: s === 'term_t_err' ? 1 : 0, width: 80, height: 24, fgCmd: 'zsh', title: 'Shell', panePid: 5000 }),
       onExec(nid, cmd, args) {
         if (cmd === 'tmux' && args.includes('list-sessions')) {
-          if (nid === 'local') return { exitCode: 0, stdout: `term_t_run\t%1\t${ownerHex}\tt_run\t0\t\tzsh\tRunning\nterm_t_clean\t%2\t${ownerHex}\tt_clean\t1\t0\tzsh\tClean Exit`, stderr: '' }
-          if (nid === 'gpu-1') return { exitCode: 0, stdout: `term_t_err\t%3\t${ownerHex}\tt_err\t1\t1\tzsh\tError Exit\n`, stderr: '' }
+          if (nid === 'local') return { exitCode: 0, stdout: `term_t_run\t$0\t${ownerHex}\tt_run\t0\t\tEND\nterm_t_clean\t$1\t${ownerHex}\tt_clean\t1\t0\tEND`, stderr: '' }
+          if (nid === 'gpu-1') return { exitCode: 0, stdout: `term_t_err\t$2\t${ownerHex}\tt_err\t1\t1\tEND\n`, stderr: '' }
         }
         if (cmd === 'tmux' && args.includes('kill-session')) { const i = args.indexOf('-t'); if (i >= 0 && args[i + 1]) killed.push(args[i + 1]!) }
         return undefined
@@ -1636,7 +1676,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       assert.deepEqual((await manager.pruneExited({ nodeId: 'local' })).closedIds, [])
       assert.deepEqual((await manager.pruneExited({ nodeId: 'gpu-1' })).closedIds, ['t_err'])
       assert.deepEqual(manager.list().items.map((i) => i.id), ['t_run'])
-      assert.ok(killed.includes('term_t_clean') && killed.includes('term_t_err'))
+      assert.deepEqual(killed, ['$1', '$2'])
     })
   })
 })
@@ -1649,6 +1689,7 @@ function lifecycleNode(execDelayMs = 0, gates: Record<string, () => Promise<void
   const descriptor = { id: 'node-1', online: true, platform: 'linux' }
   const faults = { setOptionExitCode: 0, killExitCode: 0, listExitCode: 0 }
   const sessions = new Map<string, string>()
+  const owners = new Map<string, string>()
   const ownerId = 'aabbccddeeff'
   const { provider, lastPipe, executions } = makeFakeTmuxProvider({
     nodes: { 'node-1': descriptor },
@@ -1668,15 +1709,16 @@ function lifecycleNode(execDelayMs = 0, gates: Record<string, () => Promise<void
         return { exitCode: faults.setOptionExitCode, stderr: 'set-option failed', stdout: '' }
       } else if (args.includes('list-sessions')) {
         if (faults.listExitCode) return { exitCode: faults.listExitCode, stderr: 'list failed', stdout: '' }
-        const lines = [...sessions].map(([name, id]) => `${name}\t%0\t${ownerId}\t${id}\t0\t\tbash\ttitle`)
+        const lines = [...sessions].map(([name, id], index) => `${name}\t$${index}\t${owners.get(name) ?? ownerId}\t${id}\t0\t\tEND`)
         return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
       } else if (args.includes('kill-session')) {
         if (faults.killExitCode) return { exitCode: faults.killExitCode, stderr: 'kill failed', stdout: '' }
-        sessions.delete(args[args.indexOf('-t') + 1]!)
+        const target = args[args.indexOf('-t') + 1]!
+        sessions.delete(target.startsWith('$') ? [...sessions.keys()][Number(target.slice(1))]! : target)
       }
     },
   })
-  return { descriptor, provider, lastPipe, sessions, faults, options: { ownerId, debounceMs: 10 }, count: (cmd: string) => executions('tmux', cmd).length }
+  return { descriptor, provider, lastPipe, sessions, owners, faults, options: { ownerId, debounceMs: 10 }, count: (cmd: string) => executions('tmux', cmd).length }
 }
 
 describe('builtin:terminal review regression hardening', () => {
@@ -1799,6 +1841,58 @@ describe('builtin:terminal review regression hardening', () => {
         assert.equal(manager.nodeBusyReason('local'), undefined)
         assert.ok(!manager.inUse().some(item => item.kind === 'terminal_wait'))
       } finally { query.resume() }
+    })
+  })
+
+  it('rechecks ownership after reconcile waits for a concurrent close to release the terminal lock', async () => {
+    const firstList = barrier()
+    let lists = 0
+    const node = lifecycleNode(0, { 'list-sessions': async () => { if (++lists === 1) await firstList.block() } })
+    await withManager(node.provider, node.options, async ({ manager, sessionsDoc, launchDoc }) => {
+      const { item } = await manager.create({ nodeId: 'node-1', cwd: '/work', command: 'bash' })
+      const closing = manager.close({ id: item.id })
+      await firstList.wait()
+      assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+      const reconciling = manager.reconcile()
+      // Drain the unblocked listing and let reconcile queue behind close.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const listsBeforeReplacement = lists
+      node.owners.set(item.tmuxSessionName, 'foreign-owner')
+      firstList.resume()
+      assert.equal(listsBeforeReplacement, 2)
+      assert.ok((await closing).tombstoned)
+      await reconciling
+      assert.equal(node.count('kill-session'), 0)
+      assert.equal(node.sessions.get(item.tmuxSessionName), item.id)
+      assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+      assert.ok(launchDoc.get().sessions[item.id])
+    })
+  })
+
+  it.each(['unique', 'duplicate', 'foreign owner', 'old name reused'])('reconciles a renamed offline tombstone with %s stamps', async scenario => {
+    const node = lifecycleNode()
+    await withManager(node.provider, node.options, async ({ manager, sessionsDoc, launchDoc }) => {
+      const { item } = await manager.create({ nodeId: 'node-1', cwd: '/work', command: 'bash' })
+      node.descriptor.online = false
+      await manager.onNodeChanged(item.nodeId, false)
+      assert.ok((await manager.close({ id: item.id })).tombstoned)
+      node.sessions.delete(item.tmuxSessionName)
+      node.sessions.set('renamed', item.id)
+      if (scenario === 'duplicate') node.sessions.set('another', item.id)
+      if (scenario === 'foreign owner') node.owners.set('renamed', 'foreign-owner')
+      if (scenario === 'old name reused') node.sessions.set(item.tmuxSessionName, 'other')
+      node.descriptor.online = true
+      await manager.onNodeChanged(item.nodeId, true)
+      if (scenario === 'unique') {
+        assert.equal(node.sessions.size, 0)
+        assert.equal(node.count('kill-session'), 1)
+        assert.deepEqual(sessionsDoc.get().items, [])
+        assert.equal(launchDoc.get().sessions[item.id], undefined)
+      } else {
+        assert.equal(node.count('kill-session'), 0)
+        assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+        assert.ok(launchDoc.get().sessions[item.id])
+      }
     })
   })
 

@@ -772,8 +772,7 @@ export class TerminalManager {
         this.#actors.delete(trimmed)
         this.#publishSummary()
       }
-      const remote = await this.#listRemoteSessions(session.nodeId)
-      const tombstoned = !(await this.#finishClose(session, remote))
+      const tombstoned = !(await this.#finishClose(session))
       return { id: session.id, closed: true, tombstoned }
     })
   }
@@ -937,7 +936,7 @@ export class TerminalManager {
           if (this.#stopped || (remote && this.#probe(nodeId).epoch !== remote.epoch)) return
           const session = this.#getSessions().find(s => s.id === initial.id)
           if (!session || session.generation !== initial.generation || session.desiredState !== initial.desiredState) return
-          if (session.desiredState === 'closing') return this.#finishClose(session, remote)
+          if (session.desiredState === 'closing') return remote && this.#finishClose(session)
           const actor = this.#ensureActor(session)
           if (!remote) return actor.markProcessState('offline')
           const entry = remote.byName.get(session.tmuxSessionName)
@@ -1086,9 +1085,8 @@ export class TerminalManager {
     if (!res || this.#stopped || probe.epoch !== epoch) return
     const parsed = adapter.parseListSessionsResult(res.stdout, res.stderr, res.exitCode ?? 1)
     if (parsed.kind === 'error') return
-    const entries = parsed.kind === 'empty' ? [] : parseListSessionsOutput(parsed.stdout)
-    if (parsed.kind !== 'empty' && entries.length !== parsed.stdout.split(/\r?\n/).filter(Boolean).length) return
-    return { backend, epoch, byName: new Map(entries.map(e => [e.sessionName, e])) }
+    const byName = parseListSessionsOutput(parsed.kind === 'empty' ? '' : parsed.stdout)
+    if (byName) return { backend, epoch, byName }
   }
 
   async #persistPresets(nextDoc: TerminalPresetsDoc, nextLaunch: Record<string, TerminalLaunchConfig>): Promise<void> {
@@ -1228,21 +1226,29 @@ export class TerminalManager {
     return session.ownerId === this.ownerId && entry.ownerId === this.ownerId && entry.terminalId === session.id
   }
 
-  /** Only a confirmed absence or successful, ownership-checked kill retires a record. */
-  async #finishClose(session: TerminalSession, remote?: RemoteSessions): Promise<boolean> {
+  /** List under the terminal lock. A queued reconcile may have seen a different owner. */
+  async #finishClose(session: TerminalSession): Promise<boolean> {
     const { id, nodeId, ownerId, tmuxSessionName } = session
+    const remote = await this.#listRemoteSessions(nodeId)
     if (!remote || this.#stopped || ownerId !== this.ownerId || remote.epoch !== this.#probe(nodeId).epoch) return false
-    const entry = remote.byName.get(tmuxSessionName)
-    if (entry && (!this.#owns(session, entry) || !(await this.#killSession(nodeId, ownerId, tmuxSessionName, remote.backend)))) return false
+    // A rename preserves the stamps. A reused name or conflicting stamp prevents proving absence.
+    const entries = [...remote.byName.values()]
+    const candidates = entries.filter(e => e.sessionName === tmuxSessionName || e.terminalId === id)
+    if (candidates.length > 1) return false
+    const [entry] = candidates
+    if (entry) {
+      if (!this.#owns(session, entry) || !(await this.#killSession(nodeId, ownerId, entry, remote.backend))) return false
+    } else if (entries.some(e => !e.ownerId || !e.terminalId)) return false
     if (remote.epoch !== this.#probe(nodeId).epoch) return false
     await this.#mutateSessions(cur => cur.filter(s => s.id !== id), launch => pruneSessionLaunch(launch, this.getSessionIds()))
     await Promise.resolve(this.#opts.onSessionsRemoved?.([session])).catch(() => undefined)
     return true
   }
 
-  async #killSession(nodeId: string, ownerId: string, name: string, backend: TerminalBackend): Promise<boolean> {
-    const args = backend.adapter.buildKillSessionArgs(ownerId, name)
-    const result = await this.#execAdapter(nodeId, backend, args).catch(() => undefined)
-    return result?.exitCode === 0
+  async #killSession(nodeId: string, ownerId: string, target: string | ListedTmuxSession, backend: TerminalBackend): Promise<boolean> {
+    try {
+      const args = backend.adapter.buildKillSessionArgs(ownerId, target)
+      return (await this.#execAdapter(nodeId, backend, args)).exitCode === 0
+    } catch { return false }
   }
 }

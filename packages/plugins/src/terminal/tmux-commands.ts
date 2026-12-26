@@ -51,29 +51,31 @@ const clampDim = (v: number | undefined, min: number, max: number, fb: number): 
 export const clampCols = (cols: number | undefined): number => clampDim(cols, MIN_TERMINAL_COLS, MAX_TERMINAL_COLS, DEFAULT_TERMINAL_COLS)
 export const clampRows = (rows: number | undefined): number => clampDim(rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS, DEFAULT_TERMINAL_ROWS)
 
+// psmux trims trailing tabs. Keep empty status fields inside the record and reject truncated rows.
+const LIST_END = 'END'
 export const LIST_SESSIONS_FORMAT =
-  '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}'
+  `#{session_name}\t#{session_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t${LIST_END}`
 
 export interface ListedTmuxSession {
-  sessionName: string; paneId: string; ownerId: string; terminalId: string
-  paneDead: boolean; exitCode: number | null; foregroundCommand: string; paneTitle: string
+  sessionName: string; sessionId: string; ownerId: string; terminalId: string
+  paneDead: boolean; exitCode: number | null
 }
 
 const parseExitCode = (raw: string | undefined): number | null =>
   raw && raw.length > 0 && Number.isFinite(Number(raw)) ? Number(raw) : null
 
-export function parseListSessionsOutput(stdout: string): ListedTmuxSession[] {
-  const items: ListedTmuxSession[] = []
+export function parseListSessionsOutput(stdout: string): Map<string, ListedTmuxSession> | undefined {
+  const byName = new Map<string, ListedTmuxSession>()
   for (const rawLine of stdout.split(/\r?\n/)) {
     if (!rawLine) continue
-    const p = rawLine.split('\t')
-    if (p.length < 8) continue
-    items.push({
-      sessionName: p[0]!, paneId: p[1]!, ownerId: p[2]!, terminalId: p[3]!,
-      paneDead: p[4] === '1', exitCode: parseExitCode(p[5]), foregroundCommand: p[6]!, paneTitle: p.slice(7).join('\t'),
+    const fields = rawLine.split('\t')
+    const [sessionName, sessionId, ownerId, terminalId, dead, status, end] = fields
+    if (fields.length !== 7 || end !== LIST_END || !sessionName || byName.has(sessionName)) return
+    byName.set(sessionName, {
+      sessionName, sessionId: sessionId!, ownerId: ownerId!, terminalId: terminalId!, paneDead: dead === '1', exitCode: parseExitCode(status),
     })
   }
-  return items
+  return byName
 }
 
 export function buildHookStateSetArgs(input: {
