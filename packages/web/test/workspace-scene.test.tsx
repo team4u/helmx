@@ -440,7 +440,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')],
     })
     archivedBoot.settleHomeLanding()
-    assert.deepEqual(archivedBoot.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(archivedBoot.getPrimaryTarget(), { kind: 'assistant' })
     archivedBoot.dispose()
 
     // Non-destructive applyExternalLocation back/forward without ?right=

@@ -58,6 +58,7 @@ export function resolveOmniboxSurfaceContext(
   activeConversation?: ConversationSummary,
 ): OmniboxSurfaceContext {
   switch (t.kind) {
+    case 'assistant': return surface('assistant', {})
     case 'group': return surface('group', {})
     case 'conversation': return surface('conversation', { conversationId: t.conversationId, profileId: activeConversation?.profileId })
     case 'agent': return surface('agent', { profileId: t.profileId, params: { nodeId: t.nodeId, cwd: t.cwd } })

@@ -7,6 +7,8 @@ import {
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_HEADER_SLOT,
+  CONVERSATION_SELECTION_SLOT,
+  CONVERSATION_THREADS_SLOT,
   HOST_SLOT_CATALOG,
   HOST_SLOT_TARGETS,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -43,15 +45,15 @@ import type {
 
 test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionSpec contract', () => {
   assert.deepEqual(
-    [COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT],
-    ['builtin:composer/status', 'builtin:composer/toolbar', 'builtin:composer/menu', 'builtin:composer/dock', 'builtin:conversation/header', 'builtin:overview/card-meta', 'builtin:preview/toolbar', 'builtin:model/provider-detail-section'],
+    [COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT],
+    ['builtin:composer/status', 'builtin:composer/toolbar', 'builtin:composer/menu', 'builtin:composer/dock', 'builtin:conversation/header', 'builtin:conversation/threads', 'builtin:conversation/selection', 'builtin:overview/card-meta', 'builtin:preview/toolbar', 'builtin:model/provider-detail-section'],
   )
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
     COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT,
-    CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
+    CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 10)
+  assert.equal(HOST_SLOT_CATALOG.length, 12)
   const header = HOST_SLOT_CATALOG.find(entry => entry.target === CONVERSATION_HEADER_SLOT)
   assert.deepEqual([header?.conversationContext, header?.propsType], ['required', 'ConversationHeaderSlotProps'])
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)

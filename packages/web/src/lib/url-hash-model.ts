@@ -103,7 +103,7 @@ const applyScreenParams = (
   params: Record<string, string> | undefined,
 ): ResolvedTarget => (params ? { ...t, params } : t)
 
-type ConversationAnchored = { kind: 'conversation'; conversationId: number; entryId?: number }
+type ConversationAnchored = Extract<ResolvedTarget, { kind: 'conversation' }>
 
 /**
  * Conversation entry anchor (`?entry=<id>`): it belongs to the live location hash so a deep link is shareable and
@@ -129,6 +129,7 @@ function parseTargetToken(raw: string, screenPrefix: string): ResolvedTarget | n
   const target = parseTargetValue(q === -1 ? raw : raw.slice(0, q))
   if (!target || q === -1) return target
   const params = new URLSearchParams(raw.slice(q + 1))
+  if (target.kind === 'conversation' && params.get('view') === 'map') return { ...target, view: 'map' }
   if (target.kind === 'agent') return applyTargetEnv(target, extractEnv(params, true))
   if (target.kind === 'skills') return applyTargetEnv(target, extractEnv(params, false))
   if (target.kind === 'screen' || target.kind === 'overview') return applyScreenParams(target, extractScreenParams(params, screenPrefix))
@@ -138,6 +139,7 @@ function parseTargetToken(raw: string, screenPrefix: string): ResolvedTarget | n
 /** Tab identity token (WorkspaceScene): never carries the conversation entry anchor. */
 export function formatResolvedTargetToken(target: ResolvedTarget): string {
   const base = formatTargetValue(target)
+  if (target.kind === 'conversation' && target.view) return `${base}?view=${target.view}`
   const q = [...formatTargetEnvParams(target), ...formatScreenParams(target, PRIMARY_SCREEN_PARAM_PREFIX)]
   return q.length === 0 ? base : `${base}?${new URLSearchParams(q).toString()}`
 }
@@ -249,7 +251,10 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
   if (primary.kind === 'agent') primary = applyTargetEnv(primary, extractEnv(params, true))
   else if (primary.kind === 'skills') primary = applyTargetEnv(primary, extractEnv(params, false))
   else if (primary.kind === 'screen' || primary.kind === 'overview') primary = applyScreenParams(primary, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
-  else if (primary.kind === 'conversation') primary = withConversationEntry(primary, parseConversationEntryParam(params))
+  else if (primary.kind === 'conversation') {
+    primary = withConversationEntry(primary, parseConversationEntryParam(params))
+    if (!primary.entryId && params.get('view') === 'map') primary.view = 'map'
+  }
 
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
@@ -273,6 +278,7 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     ...formatConversationEntryParam(state.primaryTarget),
     ...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX),
   ]
+  if (state.primaryTarget.kind === 'conversation' && state.primaryTarget.view && !state.primaryTarget.entryId) query.push(['view', state.primaryTarget.view])
   if (state.rightFrame && state.primaryTarget.kind !== 'group') {
     const norm = normalizeRightStageFrame(state.rightFrame)
     query.push(['right', formatRightFrameToken(norm)])
@@ -303,6 +309,7 @@ function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
   // Same conversation with a different entry anchor is a different location (hash must sync and highlight must re-apply).
+  if (a.primaryTarget.kind === 'conversation' && b.primaryTarget.kind === 'conversation' && a.primaryTarget.view !== b.primaryTarget.view) return false
   if (conversationEntryAnchor(a.primaryTarget) !== conversationEntryAnchor(b.primaryTarget)) return false
   if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
   if (a.rightFrame && b.rightFrame && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) return false
@@ -312,7 +319,7 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 }
 
 const primarySlotKey = (t: ResolvedTarget | null): string =>
-  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? formatTargetValue(t) : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
+  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? formatTargetValue(t) : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' || t.kind === 'assistant' ? t.kind : `settings/${t.kind}`
 
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
   if (

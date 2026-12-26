@@ -130,10 +130,14 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const source = topLevel(ctx, sourceConversationId)
     if (requested === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
     const dispatchId = keyOf(source.id, input.requestId ?? context.callId ?? randomUUID())
-    const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation)
+    const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation, input.placement, input.sourceEntryId)
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
     if (previous?.state === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+    if (input.sourceEntryId !== undefined && !previous) {
+      if (!input.placement) throw new HelmxError('validation_error', 'sourceEntryId requires inline placement', 400)
+      await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
+    }
     assertCanDispatch(ctx, source.id)
     const targetId = previous?.targetConversationId ?? requested
     const existing = targetId === undefined ? undefined : topLevel(ctx, targetId)
@@ -154,6 +158,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     // A disabled directory may still own both conversations. Only an active provider can rule that out.
     const independent = !!provider && !origin && !targetScope
     const draft: Draft = {
+      ...(input.placement && { placement: input.placement }),
+      ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
       ...(independent && { independent: true }),
       ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId, route: shared?.mainConversationId === source.id ? 'main' : 'source',
       createdAt: Date.now(), text: host.redact(input.text), state: 'preparing',

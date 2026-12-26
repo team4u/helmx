@@ -57,3 +57,8 @@ export const SIDEBAR_VIEWS_PREFERENCE_SCHEMA = strictObj({
     uniqueItems: true,
   }),
 })
+
+export const UI_PREFERENCES_SCHEMA = strictObj({
+  assistantConversationId: TB.optPosInt,
+  sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA,
+})

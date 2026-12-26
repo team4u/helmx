@@ -30,7 +30,8 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 | Hash 路径形态 | 目标视图说明 | 支持的专用路径段 / 查询参数 |
 | :--- | :--- | :--- |
-| `#/c/<id>` | 已落库会话时间线 | 数字会话 ID；可选 **`?entry=<entryId>`** 条目锚点（严格正整数） |
+| `#/assistant` | 我的助手 | 无可恢复工作场景时的首页。`UiPreferences.assistantConversationId` 指向用户指定的普通独立会话。未指定时首发创建并关联。 |
+| `#/c/<id>` | 已落库会话 | `?entry=<entryId>` 定位条目（严格正整数），优先于 `?view=map` 脉络视图。对话和脉络共用标签及输入框。 |
 | `#/a/<profileId>` 或 `#/a/<profileId>/scope/<pluginId>/<id>` | Agent 新建待命页 | `?node=<nodeId>&cwd=<dir>`（草稿执行环境绑定） |
 | `#/overview` | 多智能体任务总览 | `sp.*` 筛选条件参数 |
 | `#/settings/profiles[/<profileId>]` | Profile 管理中心（默认根路由） | 可选当前选中 Profile |

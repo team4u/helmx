@@ -11,7 +11,6 @@ import {
   cloneUiPreferences,
   createDefaultUiPreferences,
   HelmxError,
-  isSidebarViewsPreferenceCustomized,
   parseUiPreferencesStrict,
   type UiPreferences,
   type UiPreferencesChangedEvent,
@@ -70,7 +69,7 @@ export class UiPreferencesStore {
     const validated = parseUiPreferencesStrict(input)
     await this.options.config.updateBy((currentConfig) => {
       const nextConfig = { ...currentConfig }
-      if (isSidebarViewsPreferenceCustomized(validated.sidebarViews)) {
+      if (!areUiPreferencesEqual(validated, createDefaultUiPreferences())) {
         nextConfig['uiPreferences'] = cloneUiPreferences(validated)
       } else {
         delete nextConfig['uiPreferences']

@@ -25,10 +25,10 @@ export type RightFrameSwapEligibility = { readonly eligible: true } | { readonly
 const PLACEHOLDER_CONV_TITLE_RE = /^(?:Subagent|子代理|子会话)\s+#?\d+$/i
 const STATIC_FRAME_ICONS: Partial<Record<RightStageFrame['kind'], HelmxIconName>> = {
   conversation: 'message-square', file: 'file-text', artifact: 'paperclip', agent: 'bot',
-  overview: 'activity', profiles: 'bot', models: 'key', skills: 'sparkles', nodes: 'network', plugins: 'puzzle',
+  assistant: 'orbit', overview: 'activity', profiles: 'bot', models: 'key', skills: 'sparkles', nodes: 'network', plugins: 'puzzle',
 }
 const STATIC_FRAME_LABEL_KEYS: Partial<Record<RightStageFrame['kind'], WebMessageKey>> = {
-  overview: 'shell.overview.title', profiles: 'profiles.center.title', models: 'models.title',
+  assistant: 'shell.assistant.title', overview: 'shell.overview.title', profiles: 'profiles.center.title', models: 'models.title',
   skills: 'skills.center.title', nodes: 'nodes.title', plugins: 'plugins.center.title',
 }
 

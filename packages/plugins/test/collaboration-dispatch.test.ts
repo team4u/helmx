@@ -141,6 +141,17 @@ const dispatchTest = test.extend<{ f: DispatchFixture; h: DispatchHost; standalo
   standalone: async ({ f }, provide) => provide(await f.boot(false)),
 })
 
+dispatchTest('inline delegation links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
+  const input = { ...request, targetConversationId: 1, sourceEntryId: 10 }
+  await assertRejectsCode(() => h.dispatch(input, 2), 'validation_error')
+  const action = { ...input, placement: 'inline' }
+  const { dispatchId } = await h.dispatch(action, 2)
+  const [task] = (await h.list({ dispatchId })).dispatches
+  assert.deepEqual([task?.placement, task?.sourceEntryId, task?.sourceConversationId], ['inline', 10, 2])
+  await assertRejectsCode(() => h.dispatch({ ...action, sourceEntryId: 23 }, 2), 'request_id_conflict')
+  assert.equal(f.sent.length, 1)
+})
+
 dispatchTest('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async ({ f, h }) => {
   const input = { text: 'implement', title: 'Worker', isolation: 'worktree', requestId: 'create' }
   const [first, second] = await Promise.all([h.dispatch(input), h.dispatch(input)])

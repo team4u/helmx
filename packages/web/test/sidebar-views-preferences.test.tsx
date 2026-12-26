@@ -112,6 +112,29 @@ test('HelmxExternalStore single-flight queue coalesces rapid updates, shields op
   })
 })
 
+test('assistant selection is independent of sidebar preferences and survives server snapshots and sidebar reset', async () => {
+  const store = makeTestStore()
+  activeStore = store
+  const saved: UiPreferences[] = []
+  await withFetchStub(async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as UiPreferences
+    saved.push(body)
+    return jsonOk(body)
+  }, async () => {
+    store.actions.setAssistantConversation(7)
+    await flushMicrotasks()
+    store.actions.updateSidebarViewsPreference({ pinnedOverrides: { 'plugin/screen': true }, pinnedOrder: [] })
+    await flushMicrotasks()
+    store.actions.resetSidebarViewsPreference()
+    await flushMicrotasks()
+    assert.deepEqual(saved.map(p => p.assistantConversationId), [7, 7, 7])
+    assert.equal(loadCachedUiPreferences(store.uiState).assistantConversationId, 7)
+    store.actions.setAssistantConversation(undefined)
+    await flushMicrotasks()
+    assert.equal(saved.at(-1)?.assistantConversationId, undefined)
+  })
+})
+
 test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-views-pinned via Views rail button in 1 click', async () => {
   const persistedBodies: UiPreferences[] = []
   const store = makeTestStore({ locale: 'zh-CN', uiContributions: SAMPLE_UI, primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' } })

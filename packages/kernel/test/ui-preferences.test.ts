@@ -34,6 +34,7 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     assert.deepEqual(await store.load(), DEFAULT_PREFS)
     assert.equal(events.length, 0)
     for (const bad of [
+      ...[0, -1, 1.5, "2", null].map(assistantConversationId => ({ ...DEFAULT_PREFS, assistantConversationId })),
       { sidebarViews: { pinnedOverrides: { badKeyNoSlash: true }, pinnedOrder: [] } },
       { sidebarViews: { pinnedOverrides: {}, pinnedOrder: ['builtin:notes/library', 'builtin:notes/library'] } },
       { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] }, extra: 1 },
@@ -69,6 +70,9 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     await store.update(DEFAULT_PREFS)
     assert.equal('uiPreferences' in (JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>), false)
     assert.equal(events.length, 3)
+    const assistantOnly = { ...DEFAULT_PREFS, assistantConversationId: 27 }
+    await store.update(assistantOnly)
+    assert.deepEqual(await store.load(), assistantOnly)
 
     writable = false
     await rejectsCode(() => store.update(nextPrefs), 'storage_read_only', 503)
@@ -92,6 +96,7 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     stream.goLive()
 
     const updated: UiPreferences = {
+      assistantConversationId: 12,
       sidebarViews: { pinnedOverrides: { '@acme/desk/board': true, 'builtin:workflow/library': false }, pinnedOrder: ['@acme/desk/board', 'builtin:terminal/main'] },
     }
     const putRes = await apiCall(rt, 'PUT', '/api/preferences/ui', updated)

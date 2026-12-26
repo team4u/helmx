@@ -57,6 +57,7 @@ export interface ConversationTimelineProps {
   editingEntryId?: number | null
   sendingPending?: boolean
   readingActive?: boolean
+  renderRelated?: (item?: TimelineItem) => ReactNode
   outlineOpen?: boolean
   outlineScrollRequest?: OutlineScrollRequest | null
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
@@ -76,6 +77,7 @@ export function ConversationTimeline({
   editingEntryId = null,
   sendingPending = false,
   readingActive = false,
+  renderRelated,
   outlineOpen = true,
   outlineScrollRequest,
   onActiveOutlineChange,
@@ -308,6 +310,7 @@ export function ConversationTimeline({
       return (
         <div key={item.key} tabIndex={-1} className={`timeline-human-wrap ${hl}${cvClass ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)}>
           <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={hl !== ''} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
+          {renderRelated?.(item)}
         </div>
       )
     }
@@ -350,6 +353,7 @@ export function ConversationTimeline({
           onForkFromHere={entryActions.forkFromHere}
           onRegenerate={item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget ? regenerateLatestTurn : undefined}
         />
+        {renderRelated?.(item)}
       </div>
     )
   }
@@ -378,6 +382,7 @@ export function ConversationTimeline({
                 {forkPartition.branchItems.map(renderItem)}
               </>
             ) : items.map(renderItem)}
+            {!tailTrimmed && renderRelated?.()}
             {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
             {tailTrimmed ? (
               <div className="context-divider" data-timeline-newer-gap="true">

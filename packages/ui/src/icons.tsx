@@ -99,6 +99,7 @@ import Monitor from 'lucide-react/icons/monitor'
 import Moon from 'lucide-react/icons/moon'
 import MoonStar from 'lucide-react/icons/moon-star'
 import MoreHorizontal from 'lucide-react/icons/more-horizontal'
+import Orbit from 'lucide-react/icons/orbit'
 import Network from 'lucide-react/icons/network'
 import NotebookPen from 'lucide-react/icons/notebook-pen'
 import OctagonAlert from 'lucide-react/icons/octagon-alert'
@@ -150,7 +151,7 @@ import ZoomOut from 'lucide-react/icons/zoom-out'
 
 const ICON_MAP = {
   sparkles: Sparkles, bot: Bot, boxes: Boxes, layout: PanelsTopLeft, globe: Globe, terminal: Terminal,
-  shield: Shield, 'shield-alert': ShieldAlert, network: Network, clock: Clock, webhook: Webhook,
+  shield: Shield, 'shield-alert': ShieldAlert, network: Network, orbit: Orbit, clock: Clock, webhook: Webhook,
   check: Check, 'check-circle': CheckCircle2, 'check-square': CheckSquare, x: X,
   'alert-triangle': AlertTriangle, 'alert-circle': AlertCircle, play: Play, square: Square,
   'git-branch': GitBranch, 'git-commit': GitCommitHorizontal, 'git-compare': GitCompare, 'git-fork': GitFork,

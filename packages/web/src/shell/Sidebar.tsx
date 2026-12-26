@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react'
 import {
-  Badge,
+  Badge, Button,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -632,6 +632,14 @@ export function Sidebar({
             {onClose && <IconButton variant="ghost" size="sm" className="mobile-sidebar-close" icon={<HelmxIcon name="x" size={14} />} label={t('shell.nav.closeNav')} onClick={onClose} />}
           </div>
         </div>
+        {contextSpace === 'conversations' && <div className="assistant-nav">
+          <Button size="sm" variant="ghost" icon="orbit" aria-current={primaryTarget.kind === 'assistant' ? 'page' : undefined}
+            onClick={() => { openSidebarTarget({ kind: 'assistant' }); handleNavigate?.() }}>{t('shell.assistant.title')}</Button>
+          <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
+            onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
+          {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}
+            onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette' }))} />}
+        </div>}
         <div className="sidebar-scroll">
           {contextSpace === 'conversations' ? (
             <SidebarConversationBrowser navigation={navigation} store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} />

@@ -202,6 +202,7 @@ export class HelmxExternalStore {
       setLocalePreference: this.setLocalePreference,
       setQuietNotify: this.setQuietNotify,
       updateSidebarViewsPreference: this.updateSidebarViewsPreference,
+      setAssistantConversation: this.setAssistantConversation,
       resetSidebarViewsPreference: this.resetSidebarViewsPreference,
       checkAuth: this.checkAuth,
       onAuthenticated: this.onAuthenticated,
@@ -486,8 +487,17 @@ export class HelmxExternalStore {
     this.commitUiPreferences(cloned)
   }
 
-  updateSidebarViewsPreference = (nextSidebarViews: SidebarViewsPreference): void => {
-    const nextPrefs = cloneUiPreferences({ sidebarViews: nextSidebarViews })
+  updateSidebarViewsPreference = (sidebarViews: SidebarViewsPreference): void => {
+    this.saveUiPreferences({ ...this.getPrefsSlice().uiPreferences, sidebarViews })
+  }
+
+  setAssistantConversation = (id: number | undefined): void => {
+    const { sidebarViews } = this.getPrefsSlice().uiPreferences
+    this.saveUiPreferences({ sidebarViews, ...(id !== undefined && { assistantConversationId: id }) })
+  }
+
+  private saveUiPreferences(prefs: UiPreferences): void {
+    const nextPrefs = cloneUiPreferences(prefs)
     this.commitUiPreferences(nextPrefs)
     this.uiPrefsPendingNext = nextPrefs
     if (!this.uiPrefsInFlight) void this.drainUiPreferencesQueue()
@@ -512,7 +522,7 @@ export class HelmxExternalStore {
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           if (this.uiPrefsPendingNext === null) {
             this.commitUiPreferences(cloneUiPreferences(this.serverUiPreferences))
-            this.pushNotice({ type: 'notification', level: 'error', title: this.ttInternal('shell.sidebar.viewsManageSaveFailed'), body: errorText(err) })
+            this.pushNotice({ type: 'notification', level: 'error', title: this.ttInternal('shell.preferences.saveFailed'), body: errorText(err) })
           }
         }
       }

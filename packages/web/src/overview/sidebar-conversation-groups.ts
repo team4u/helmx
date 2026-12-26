@@ -25,6 +25,7 @@ export function sidebarDestination(directories: readonly ConversationDirectory[]
     }
     return 'independent'
   }
+  if (target.kind === 'assistant') return 'independent'
   if (target.kind === 'agent') {
     const draft = target.draftScope
     if (!draft) return 'independent'

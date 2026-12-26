@@ -13,7 +13,7 @@ export const PLUGIN_SEARCH_ITEM_KINDS = ['page', 'setting', 'resource', 'command
 export type PluginSearchItemKind = (typeof PLUGIN_SEARCH_ITEM_KINDS)[number]
 
 export const OMNIBOX_SURFACE_KINDS = [
-  'conversation', 'agent', 'overview', 'group', 'screen', 'profiles', 'models', 'skills', 'nodes', 'plugins',
+  'conversation', 'agent', 'assistant', 'overview', 'group', 'screen', 'profiles', 'models', 'skills', 'nodes', 'plugins',
 ] as const
 export type OmniboxSurfaceKind = (typeof OMNIBOX_SURFACE_KINDS)[number]
 

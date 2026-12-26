@@ -2,10 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PluginSlot } from '@helmx/plugin-client'
-import { CONVERSATION_HEADER_SLOT, type ConversationHeaderSlotProps } from '@helmx/protocol/browser'
+import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
+import { AssistantHeader } from '../assistant/AssistantHome.js'
+import { AssistantActivity, ChangesButton } from '../assistant/AssistantActivity.js'
+import { useThreadView } from './conversation-pane/thread-view.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
+import { KeepAliveBoundary, SegmentedControl, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
   useFocusMode, useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
@@ -39,9 +42,10 @@ export interface ConversationPaneProps {
   isSplit?: boolean
   onOpenPaneWorkbench?: () => void
   staged?: boolean
+  assistantHome?: boolean
 }
 
-export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench, staged = true }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench, staged = true, assistantHome = false }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -62,6 +66,8 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const hostNavigation = useScreenTopbarNavigation()
 
   const conversation = summary ?? detail
+  const threads = useThreadView(conversation, staged && !assistantHome, !!isSplit)
+  const showMap = threads.view === 'map'
   const isWorking = conversation?.status === 'working'
   const isCompacting = conversation?.contextUsage?.compacting === true
   const { detailEntries, hasEarlierHistory, tailTrimmed, timelineItems, live } = useConversationPaneTimeline(conversationId, detail, staged, isWorking, isCompacting)
@@ -176,7 +182,14 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     openRightWorkbench({ conversationId })
   }
 
-  const header = (
+  const threadSlot = (props: Pick<ConversationThreadsSlotProps, 'mode' | 'entryIds' | 'callIds'>) => (
+    <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversationId}
+      className={props.mode === 'map' ? 'conversation-thread-view' : undefined}
+      slotProps={{ conversation, isSplit: !!isSplit, mobile, onBack: threads.onBack, ...props,
+        ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors }),
+      } satisfies ConversationThreadsSlotProps} />
+  )
+  const header = assistantHome ? <AssistantHeader conversation={conversation} /> : (
     <header ref={headerRef} className="pane-topbar conversation-topbar">
       <ConversationTitleGroup
         leading={hostNavigation.leading} titlePrefix={titlePrefix}
@@ -187,7 +200,13 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         forkedFrom={forkedFrom} forkSourceTitle={forkSourceTitle}
         onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
       />
+      {threads.enabled && threadSlot({ mode: 'header' })}
+      {threads.view && <SegmentedControl size="sm" rootClassName="conversation-thread-switch" aria-label={t('shell.assistant.work')}
+        value={threads.view} onValueChange={next => threads.select(next === 'map')}
+        items={[{ value: 'chat', label: t('shell.assistant.chat') }, { value: 'map', label: t('shell.assistant.map') }]} />}
+      {!isSplit && conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
       <ConversationPaneActions
+        showOutline={!showMap}
         conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
         archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
@@ -202,18 +221,32 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     </header>
   )
   return (
-    <div className="helmx-pane" data-conversation-staged={staged ? 'true' : 'false'}>
+    <div className={assistantHome ? 'helmx-pane assistant-home' : 'helmx-pane'} data-conversation-staged={staged ? 'true' : 'false'}>
       {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
       <ConversationVisibilityContext.Provider value={visibility}>
+        {assistantHome && <AssistantActivity />}
+        {showMap && threadSlot({ mode: 'map' })}
+        <KeepAliveBoundary active={!showMap && !assistantHome}>
         <ConversationTimeline
-          conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems} readingActive={staged}
+          renderRelated={threads.enabled ? item => {
+            if (!item) return threadSlot({ mode: 'inline' })
+            const anchors = threads.match?.(item)
+            return anchors && threadSlot({ mode: 'inline', ...anchors })
+          } : undefined}
+          conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems} readingActive={staged && !showMap && !assistantHome}
           editingEntryId={editingEntryId} sendingPending={visibleSendingPending} outlineOpen={outline.open}
           outlineScrollRequest={outline.scrollRequest} onActiveOutlineChange={outline.onActiveAnchorChange}
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}
           forkedFrom={forkedFrom} forkContextCollapsed={effectiveForkCollapsed} onForkContextCollapsedChange={handleForkCollapsedChange}
           onRequestEdit={requestEdit} onRequestStarter={requestStarter}
         />
-        <Composer key={`composer-${conversation.id}`} conversation={conversation} prefill={prefill} onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onNewThread={startNewThread} isSplit={isSplit} staged={staged} />
+        </KeepAliveBoundary>
+        <Composer onSubmitted={assistantHome || showMap ? () => {
+          const target = externalStore?.getPrimaryTarget()
+          if ((assistantHome && target?.kind === 'assistant') || (target?.kind === 'conversation' && target.conversationId === conversationId && target.view === 'map')) {
+            openTarget({ kind: 'conversation', conversationId })
+          }
+        } : undefined} key={`composer-${conversation.id}`} conversation={conversation} prefill={prefill} onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onNewThread={startNewThread} isSplit={isSplit} staged={staged} />
       </ConversationVisibilityContext.Provider>
       <ConversationConfirmDialogs conversationId={conversationId} confirmAction={confirmAction} onConfirmActionChange={setConfirmAction} onConfirmReset={() => void actions.resetContext()} onConfirmDelete={() => void actions.deleteConversation()} />
     </div>

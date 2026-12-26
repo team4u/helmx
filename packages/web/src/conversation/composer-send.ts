@@ -89,6 +89,7 @@ export interface ComposerSendInput {
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onSendingChange?: (sending: boolean) => void
+  onSubmitted?: () => void
   onNewThread?: () => void
   textareaRef: { current: HTMLTextAreaElement | null }
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -709,6 +710,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       }
       draftPersistence.recordInputHistory(sessionScopeKey, payload, frozenRefs)
       revealSubmittedInput(targetId)
+      if (isActiveMountedConv(targetId)) input.onSubmitted?.()
       if (isActiveConv(targetId)) {
         patchDraft({ attachments: draftRef.current.attachments.filter((attachment) => !sentAttIds.has(attachment.artifactId)) })
       }
