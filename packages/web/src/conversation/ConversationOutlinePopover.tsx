@@ -26,7 +26,9 @@ import {
 } from '../lib/format.js'
 import {
   countOutlineTurns,
-  filterOutlineNodes,
+  isProcessText,
+  outlineModeNodes,
+  outlineNodeAnchor,
   outlineNodeMatchesQuery,
   type OutlineAnchor,
   type OutlineFilterMode,
@@ -139,15 +141,16 @@ export function ConversationOutlinePopover({
     () => open && nodes.some((n) => (n.kind === 'human' && n.origin !== 'human') || (n.kind !== 'human' && n.kind !== 'divider')),
     [open, nodes],
   )
+  const searching = query.trim() !== ''
   const treeNodes = useMemo(() => {
     if (!open && !forceMount) return []
-    return filterOutlineNodes(nodes, { mode: effectiveMode }).map((node) => ({
+    return outlineModeNodes(nodes, effectiveMode, searching).map((node) => ({
       id: node.key,
       parentId: node.kind === 'heading' || node.kind === 'card' ? node.parentHeadingKey ?? node.parentHumanKey
         : node.kind === 'assistant' ? node.parentHumanKey : undefined,
       node,
     }))
-  }, [open, forceMount, nodes, effectiveMode])
+  }, [open, forceMount, nodes, effectiveMode, searching])
   const matches = useMemo(() => {
     const normalized = query.trim().toLowerCase()
     return normalized === '' ? undefined : new Set(treeNodes.filter(({ node }) => outlineNodeMatchesQuery(node, normalized)).map(({ id }) => id))
@@ -185,12 +188,7 @@ export function ConversationOutlinePopover({
   const triggerSelect = (node: OutlineNode): void => {
     closedBySelectRef.current = true
     setOpen(false)
-    onSelectTarget({
-      entryId: node.entryId,
-      nodeKey: node.key,
-      ...(node.kind === 'heading' ? { headingIndex: node.headingIndex } : {}),
-      ...(node.kind === 'card' && node.cardId !== undefined ? { cardId: node.cardId } : {}),
-    })
+    onSelectTarget({ ...outlineNodeAnchor(node), nodeKey: node.key })
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
@@ -223,6 +221,7 @@ export function ConversationOutlinePopover({
 
   const renderNodeRow = (item: OutlineTreeItem<(typeof treeNodes)[number]>, idx: number) => {
     const node = item.node.node
+    const label = node.kind === 'heading' ? node.text : node.label
     const isSelected = idx === selectedIndex
     const isActive = node.kind !== 'divider' && node.key === currentId
     let kindCls = 'conversation-outline-human'
@@ -236,6 +235,15 @@ export function ConversationOutlinePopover({
         <>
           <HelmxIcon name={node.divider === 'reset' ? 'rotate-ccw' : 'archive'} size={11} />
           <span className="conversation-outline-divider-label">{node.label}</span>
+        </>
+      )
+    } else if (isProcessText(node)) {
+      kindCls = node.kind === 'heading' ? 'conversation-outline-heading' : 'conversation-outline-assistant'
+      title = node.kind === 'heading' ? node.searchText : node.fullText
+      body = (
+        <>
+          <HelmxIcon name="message-square" size={11} />
+          <span className="conversation-outline-item-label">{label}</span>
         </>
       )
     } else if (node.kind === 'heading') {
@@ -294,7 +302,7 @@ export function ConversationOutlinePopover({
       <OutlineTreeRow
         key={node.key}
         item={item}
-        label={node.kind === 'heading' ? node.text : node.label}
+        label={isProcessText(node) ? `${t('conv.exec.note')} · ${label}` : label}
         selected={isSelected}
         current={isActive}
         keyboardTarget={isSelected && keyboardNavigation}
@@ -427,7 +435,7 @@ export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHead
       portalled={false}
       forceMount
       popoverAlign="start"
-      onSelectTarget={(target) => { if (target.headingIndex !== undefined) onSelectHeading(target.headingIndex) }}
+      onSelectTarget={(target) => { if (typeof target.headingIndex === 'number') onSelectHeading(target.headingIndex) }}
     />
   )
 }
