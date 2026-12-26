@@ -64,3 +64,6 @@
   .collab-node-main { padding: 12px 14px 0; gap: 5px; }
   .collab-node-main strong { font-size: 15px; }
 }
+@media (pointer: coarse) {
+  .collab-map .collab-history { min-height: var(--control-h-md); }
+}
