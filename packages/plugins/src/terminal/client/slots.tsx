@@ -4,54 +4,32 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal.css'
-import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { NodeDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, Card, HelperText, HelmxIcon, IconButton, KvGrid, List, ListRow, LoadingState,
   ScreenSection, SegmentedControl, Stack, Switch,
 } from '@helmx/ui'
-import { useHostNodes, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { isProbeBlocked, isProbeInstallable } from './backend-guide.ts'
 import {
   TERMINAL_COPY, TERMINAL_MAX_FONT_SIZE, TERMINAL_MIN_FONT_SIZE, buildTerminalScreenTarget,
-  parseProbeNodeResult, resolvePresetIcon, resolveTerminalStatusPresentation,
-  synthesizeTerminalList, type KeybarVisibilityOverride, type TerminalProbeNodeResult, type TerminalRuntimeDetail,
+  resolvePresetIcon, resolveTerminalStatusPresentation,
+  type KeybarVisibilityOverride, type TerminalProbeNodeResult,
   type TerminalThemeMode,
 } from './types.ts'
-import { useAsyncRequest, useTerminalAppearance, useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
+import { useNodeProbe, useTerminalAppearance, useTerminalList } from './live-docs.ts'
 import { TerminalBackendBadges, TerminalBackendInstallActions } from './TerminalDialogs.tsx'
 import { TerminalStatusLight } from './terminal-actions.tsx'
 
-const NO_RUNTIME_DETAILS: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
 const isNodeBlocked = (probe: TerminalProbeNodeResult | null): boolean => probe !== null && isProbeBlocked(probe)
 
 export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const { sessions, summaryById, presets } = useTerminalLiveDocs()
-  const probeReq = useAsyncRequest<TerminalProbeNodeResult>()
-  const { run: runProbeReq, reset: resetProbeReq, invalidate: invalidateProbeReq } = probeReq
-
-  const runProbe = useCallback(async (refresh = false): Promise<void> => {
-    if (!props.isOnline) { resetProbeReq(); return }
-    await runProbeReq(async () =>
-      parseProbeNodeResult(props.nodeId, await ctx.callAction('probe_node', { nodeId: props.nodeId, ...(refresh ? { refresh: true } : {}) })),
-    )
-  }, [ctx, props.nodeId, props.isOnline, resetProbeReq, runProbeReq])
-
-  useEffect(() => {
-    if (props.isNew) { invalidateProbeReq(); return }
-    void runProbe(false)
-  }, [props.isNew, runProbe, invalidateProbeReq])
-
-  const nodeTerminals = useMemo(
-    () => synthesizeTerminalList(
-      sessions.filter((s) => s.nodeId === props.nodeId), summaryById, NO_RUNTIME_DETAILS,
-      [{ id: props.nodeId, kind: props.isLocal ? 'local' : 'byom', online: props.isOnline }],
-    ),
-    [sessions, summaryById, props.nodeId, props.isLocal, props.isOnline],
-  )
+  const { terminals: nodeTerminals, presets } = useTerminalList({ node: props })
+  const probeReq = useNodeProbe(!props.isNew && props.isOnline ? props.nodeId : '')
   const probe = probeReq.data
   const availablePresets = useMemo(() => probe?.presets.filter((p) => p.available) ?? [], [probe])
   if (props.isNew) return null
@@ -62,7 +40,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
       title={<span className="flex-row-sm"><HelmxIcon name="terminal" size={13} /><span>{t(TERMINAL_COPY.nodeSlotTitle)}</span></span>}
       actions={
         <div className="flex-row-sm flex-wrap">
-          <IconButton variant="ghost" size="xs" icon="refresh-cw" label={t(TERMINAL_COPY.reprobe)} disabled={!props.isOnline || probeReq.loading} onClick={() => void runProbe(true)} />
+          <IconButton variant="ghost" size="xs" icon="refresh-cw" label={t(TERMINAL_COPY.reprobe)} disabled={!props.isOnline || probeReq.loading} onClick={probeReq.refresh} />
           <Button variant="secondary" size="xs" icon="plus" disabled={!props.isOnline || isNodeBlocked(probe)} onClick={() => ctx.openScreen(buildTerminalScreenTarget({ node: props.nodeId, create: true }))}>
             {t(TERMINAL_COPY.nodeSlotNew)}
           </Button>
@@ -135,14 +113,12 @@ function SettingRow({ label, hint, wrap, control }: { label: string; hint?: stri
 export function TerminalSettingsPanel(): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
-  const nodes = useHostNodes()
-  const { rawSessions, summaryAttentionCount, presets, ...liveDocs } = useTerminalLiveDocs()
+  const { rawSessions, summaryAttentionCount, presets, terminals } = useTerminalList()
   const {
     fontSize, setFontSize, defaultFontSize, copyOnSelect, setCopyOnSelect,
     keybarVisibility, setKeybarVisibility, themeMode, setThemeMode,
   } = useTerminalAppearance()
 
-  const terminals = useTerminalList(liveDocs, nodes, NO_RUNTIME_DETAILS)
   const workingCount = terminals.filter((item) => item.agentSignal.kind === 'working').length
 
   const navActions = [

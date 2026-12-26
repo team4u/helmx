@@ -118,7 +118,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const [session] = useState(() => new TerminalViewportSession(host))
   session.syncHost(host)
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot)
-  const hasBottomPanelOpen = snap.mobilePanelLocked || snap.mobileActivePanel !== 'none'
+  const hasBottomPanelOpen = snap.mobileActivePanel !== 'none'
   const lockedStageHeight = isMobileLayout || hasBottomPanelOpen || snap.mobileKeyboardOpen ? (snap.lockedStageSize?.height ?? null) : null
   const xtermNativeKeyboardDisabled = session.xtermNativeKeyboardDisabled
 
@@ -148,8 +148,8 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
 
   useIsomorphicLayoutEffect(() => session.attachStageHost(canvasHostRef.current, active), [session, isMobileLayout, active])
   useEffect(() => session.attachVisualViewport(stageRef.current), [session])
-  useIsomorphicLayoutEffect(() => { session.syncFitFreezeAndStageLock(false) }, [session, isMobileLayout, snap.lockedStageSize, snap.mobilePanelLocked, hasBottomPanelOpen, snap.selectMode, snap.mobileKeyboardOpen, terminal.id, compact])
-  useEffect(() => { session.syncAfterLayoutChange(lockedStageHeight, hasBottomPanelOpen) }, [session, isMobileLayout, snap.mobilePanelLocked, hasBottomPanelOpen, snap.mobileKeyboardOpen, snap.selectMode, active, lockedStageHeight])
+  useIsomorphicLayoutEffect(() => { session.syncFitFreezeAndStageLock(false) }, [session, isMobileLayout, snap.lockedStageSize, session.mobilePanelLocked, hasBottomPanelOpen, snap.selectMode, snap.mobileKeyboardOpen, terminal.id, compact])
+  useEffect(() => { session.syncAfterLayoutChange(lockedStageHeight, hasBottomPanelOpen) }, [session, isMobileLayout, session.mobilePanelLocked, hasBottomPanelOpen, snap.mobileKeyboardOpen, snap.selectMode, active, lockedStageHeight])
   useEffect(() => { if (snap.searchOpen) session.runSearch('next', snap.searchQuery, true) }, [session, snap.searchOpen, snap.searchQuery, snap.searchCaseSensitive, snap.searchRegex])
   useEffect(() => { if (snap.searchOpen && session.canControl() && searchInputRef.current) { searchInputRef.current.focus(); searchInputRef.current.select() } }, [snap.searchOpen])
   useEffect(() => session.attachPendingMobileLinkDismiss(), [session, effectiveActive, snap.pendingMobileLink])
@@ -309,7 +309,6 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
         modifiers={snap.modifiers}
         onModifiersChange={(next) => session.patch({ modifiers: next })}
         preferences={preferences}
-        onPanelOpenChange={session.handleMobilePanelOpenChange}
         onActivePanelChange={session.handleMobileActivePanelChange}
         onOpenSelectMode={session.openSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}

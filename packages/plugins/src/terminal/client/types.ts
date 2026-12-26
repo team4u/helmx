@@ -19,7 +19,7 @@ import {
 import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from '../terminal-status.js'
 import { BUILTIN_DEFAULT_PRESETS, resolvePublicPresets } from '../public-presets.js'
 import {
-  parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
+  parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt, readUniqueStringList,
   readOptBool, readOptEnum, readOptFiniteNum, readSafeInt,
 } from './parse-helpers.ts'
 import { normalizeWorkspaceCwd, terminalFolderName, terminalParentAndFolder } from '../terminal-paths.js'
@@ -243,7 +243,7 @@ export function synthesizeTerminalList(
     const s = summaryById.get(session.id)
     const r = runtimeById.get(session.id)
     const node = nodeMap.get(session.nodeId)
-    const nodeOnline = r?.nodeOnline ?? (node !== undefined ? node.online : session.nodeId === 'local')
+    const nodeOnline = node?.online !== false && (r?.nodeOnline ?? node?.online ?? session.nodeId === 'local')
     const processState: TerminalProcessState = !nodeOnline ? 'offline' : (s?.processState ?? r?.processState ?? 'running')
     const signalKind = s?.signalKind ?? r?.agentSignal?.kind ?? 'unknown'
     const agentSignal = r?.agentSignal !== undefined && r.agentSignal.kind === signalKind ? r.agentSignal : defaultAgentSignal(signalKind)
@@ -323,15 +323,8 @@ export function parsePersistedRecentCwds(raw: unknown): Record<string, string[]>
   const rec = asRecord(raw)
   if (!rec) return undefined
   const out: Record<string, string[]> = {}
-  for (const [nodeId, list] of Object.entries(rec)) {
-    if (!Array.isArray(list)) continue
-    const clean: string[] = []
-    for (const item of list) {
-      if (typeof item === 'string' && item.trim() !== '' && !clean.includes(item.trim())) {
-        clean.push(item.trim())
-        if (clean.length >= MAX_RECENT_CWDS_PER_NODE) break
-      }
-    }
+  for (const nodeId of Object.keys(rec)) {
+    const clean = readUniqueStringList(rec, nodeId, MAX_RECENT_CWDS_PER_NODE)
     if (clean.length > 0) out[nodeId] = clean
   }
   return out
@@ -392,11 +385,11 @@ export function buildProjectWorkspaceSuggestions(params: {
 export function resolveTerminalContextMeta(item: TerminalListItem, locale: HelmxLocale): string | undefined {
   const s = item.agentSignal.summary?.trim() || item.foregroundCommand?.trim()
   if (s) return s
-  if (item.processState === 'exited') {
-    return item.exitCode !== undefined && item.exitCode !== null ? `exit ${item.exitCode}` : resolveLocalizedText(L('Exited', '已退出'), locale)
+  const { processState, exitCode } = item
+  if (processState === 'exited' && exitCode != null) return `exit ${exitCode}`
+  if (processState === 'offline' || processState === 'error' || processState === 'exited') {
+    return resolveLocalizedText(TERMINAL_STATUS[processState].label, locale)
   }
-  if (item.processState === 'offline') return resolveLocalizedText(L('Offline', '离线'), locale)
-  if (item.processState === 'error') return resolveLocalizedText(L('Error', '错误'), locale)
   return item.agentSignal.kind === 'needs_attention' ? resolveLocalizedText(L('Attention', '待确认'), locale) : undefined
 }
 
@@ -477,21 +470,16 @@ export function formatTerminalFullTimestamp(ms: number): string {
 export interface TerminalPopoverStatusDetail { text: string; isWarn: boolean }
 
 export function resolveTerminalPopoverStatus(item: TerminalStatusInput, locale: HelmxLocale): TerminalPopoverStatusDetail {
-  const tr = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const suffix = item.agentSignal.summary?.trim() ? ` · ${item.agentSignal.summary.trim()}` : ''
-  if (item.processState === 'offline') return { text: tr(L('Node offline', '节点离线')), isWarn: true }
-  if (item.processState === 'error') {
-    const base = processStateLabel('error', locale)
-    return { text: item.errorMessage?.trim() ? `${base}: ${item.errorMessage.trim()}` : base, isWarn: true }
-  }
-  if (item.processState === 'starting') return { text: processStateLabel('starting', locale), isWarn: false }
-  if (item.processState === 'exited') {
-    const code = item.exitCode !== undefined && item.exitCode !== null ? ` (exit ${item.exitCode})` : ''
-    return { text: `${processStateLabel('exited', locale)}${code}${suffix}`, isWarn: false }
-  }
-  if (item.agentSignal.kind === 'needs_attention') return { text: `${tr(L('Needs Attention', '待确认'))}${suffix}`, isWarn: true }
-  if (item.agentSignal.kind === 'working') return { text: `${tr(L('Working', '工作中'))}${suffix}`, isWarn: false }
-  return { text: `${processStateLabel('running', locale)}${suffix}`, isWarn: false }
+  const { processState, agentSignal, exitCode } = item
+  if (processState === 'offline') return { text: resolveLocalizedText(TERMINAL_OFFLINE_DETAIL, locale), isWarn: true }
+  const base = processStateLabel(processState, locale)
+  if (processState === 'error') return { text: item.errorMessage?.trim() ? `${base}: ${item.errorMessage.trim()}` : base, isWarn: true }
+  if (processState === 'starting') return { text: base, isWarn: false }
+  const summary = agentSignal.summary?.trim()
+  const status = statusForItem(item)
+  const label = status === 'working' || status === 'blocked' ? resolveLocalizedText(TERMINAL_STATUS[status].label, locale) : base
+  const code = processState === 'exited' && exitCode != null ? ` (exit ${exitCode})` : ''
+  return { text: joinDetails([label + code, summary]), isWarn: status === 'blocked' }
 }
 
 // Bilingual copy (ZERO Emoji)

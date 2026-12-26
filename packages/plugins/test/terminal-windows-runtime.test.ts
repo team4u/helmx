@@ -8,10 +8,8 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { PassThrough } from 'node:stream'
 import { describe, it } from 'vitest'
 import { createEnvFabric } from '@helmx/envfabric'
-import { deferred, withTimeout } from '@helmx/test-kit'
 import { HelmxError } from '@helmx/protocol'
 import { createHostTerminalPipeProvider } from '../src/terminal.js'
 import type { TerminalActor, TerminalExecResult, TerminalPipeOpenInput } from '../src/terminal/actor.js'
@@ -19,7 +17,7 @@ import type { TerminalSessionsDoc } from '../src/terminal/contracts.js'
 import { PSMUX_DEFAULT_UNSET_ENV, type NodeTerminalRuntimeContext } from '../src/terminal/multiplexer-adapter.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
-  FakeChannelClient, isHelmxErr, withManager,
+  barrier, FakeChannelClient, FakePipeHandle, isHelmxErr, withManager,
   createMemoryDoc,
   makeFakeTmuxProvider,
   makeTestActor,
@@ -63,17 +61,6 @@ const winRuntime: NodeTerminalRuntimeContext = {
   resolvedBinaries: { claude: WIN_CLAUDE_CMD, agy: WIN_AGY_PS1 },
 }
 
-// Pause at the exact I/O boundary so invalidation cannot race the test's own polling.
-function barrier<T = void>() {
-  const entered = deferred()
-  const release = deferred<T>()
-  return {
-    wait: () => withTimeout(entered.promise, 1_000, 'expected terminal operation to reach barrier'),
-    block: () => { entered.resolve(); return release.promise },
-    resume: release.resolve,
-  }
-}
-
 const winWork = { nodeId: 'win-1', cwd: 'C:\\work' }
 const winRefresh = { nodeId: winWork.nodeId, refresh: true }
 const winPipe = { paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }), captureBody: '' }
@@ -107,48 +94,35 @@ function makeWinActor(
 describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => {
   it('probes Windows nodes across missing, incompatible, HELMX_PSMUX_PATH fail-closed, ready cache, and reconnect invalidation', async () => {
     let probePayload = makeWinProbeJson({ candidates: [] })
-    let probeCalls = 0
     const { provider, execCalls } = makeWinProvider({
       beforeOpen: () => { throw new Error('probe must not open a control pipe') },
-      onExec: (nid, cmd, args) => {
-        if (nid === 'win-1' && cmd === 'powershell.exe') {
-          probeCalls += 1
-          assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand'])
-          return { stdout: probePayload, stderr: '', exitCode: 0 }
-        }
-        return undefined
-      },
+      getProbe: () => probePayload,
     })
+    const probeCalls = () => execCalls.filter(({ nodeId, command }) => nodeId === 'win-1' && command === 'powershell.exe').length
 
     await withManager(provider, { ownerId: 'winprobe01' }, async ({ manager }) => {
-      // 1. Missing psmux -> not cached
-      const missing = await manager.probeNode({ nodeId: 'win-1' })
-      assert.partialDeepStrictEqual(missing.capabilities, {
-        platform: 'win32', backend: 'psmux', supported: true, status: 'missing', available: false, errorCode: 'terminal_psmux_unavailable',
-      })
-      assert.ok(missing.capabilities.installHint?.includes('psmux.exe'))
+      // Unavailable binaries and rejected overrides must never be promoted to the ready cache.
+      const probe = () => manager.probeNode({ nodeId: 'win-1' })
+      for (const [payload, status, errorCode, detail] of [
+        [probePayload, 'missing', 'terminal_psmux_unavailable', { installHint: /psmux\.exe/ }],
+        [INCOMPATIBLE_PROBE, 'incompatible', 'terminal_psmux_incompatible', { buildCommit: '20aa1d7' }],
+        [makeWinProbeJson({ overrideRejected: true, overrideRejectedPath: 'C:\\tools\\psmux-renamed.exe' }),
+          'incompatible', 'terminal_psmux_incompatible', { errorMessage: /psmux\.exe/ }],
+      ] as const) {
+        probePayload = payload
+        const { capabilities } = await probe()
+        assert.partialDeepStrictEqual(capabilities, { platform: 'win32', backend: 'psmux', supported: true, available: false, status, errorCode })
+        if ('installHint' in detail) assert.match(capabilities.installHint ?? '', detail.installHint)
+        if ('errorMessage' in detail) assert.match(capabilities.errorMessage ?? '', detail.errorMessage)
+        if ('buildCommit' in detail) assert.equal(capabilities.buildCommit, detail.buildCommit)
+        if (!('errorMessage' in detail)) await assert.rejects(manager.create(winWork), isHelmxErr(errorCode, 409))
+        if (status === 'missing') assert.equal(probeCalls(), 2)
+      }
       assert.deepEqual(execCalls[0]?.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
-      await assert.rejects(manager.create(winWork), isHelmxErr('terminal_psmux_unavailable', 409))
-      assert.equal(probeCalls, 2)
-
-      // 2. Incompatible build -> not cached
-      probePayload = INCOMPATIBLE_PROBE
-      const incomp = await manager.probeNode({ nodeId: 'win-1' })
-      assert.equal(incomp.capabilities.status, 'incompatible')
-      assert.equal(incomp.capabilities.buildCommit, '20aa1d7')
-      assert.equal(incomp.capabilities.errorCode, 'terminal_psmux_incompatible')
-      await assert.rejects(manager.create(winWork), isHelmxErr('terminal_psmux_incompatible', 409))
-
-      // 3. HELMX_PSMUX_PATH fail-closed
-      probePayload = makeWinProbeJson({ overrideRejected: true, overrideRejectedPath: 'C:\\tools\\psmux-renamed.exe' })
-      const rejOv = await manager.probeNode({ nodeId: 'win-1' })
-      assert.equal(rejOv.capabilities.status, 'incompatible')
-      assert.equal(rejOv.capabilities.errorCode, 'terminal_psmux_incompatible')
-      assert.ok(rejOv.capabilities.errorMessage?.includes('psmux.exe'))
 
       // 4. Ready -> cached, no runtimeContext leak
       probePayload = makeWinProbeJson()
-      const ready = await manager.probeNode({ nodeId: 'win-1' })
+      const ready = await probe()
       assert.partialDeepStrictEqual(ready.capabilities, {
         status: 'ready', available: true, version: 'psmux 3.4.0 (bfa1503 2026-12-14)', arch: 'x64',
         buildCommit: 'bfa1503', buildDate: '2026-12-14', defaultShell: WIN_PWSH, managedBinDir: WIN_BIN_DIR,
@@ -159,15 +133,16 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(ready.presets.find((p) => p.id === 'claude')?.available, true)
       assert.equal(ready.presets.find((p) => p.id === 'codex')?.available, false)
 
-      const countAfterReady = probeCalls
-      assert.equal((await manager.probeNode({ nodeId: 'win-1' })).capabilities.available, true)
-      assert.equal(probeCalls, countAfterReady)
+      const countAfterReady = probeCalls()
+      assert.equal((await probe()).capabilities.available, true)
+      assert.equal(probeCalls(), countAfterReady)
 
       // 5. Reconnect clears cache
       await manager.onNodeChanged('win-1', false)
       probePayload = makeUpgradedProbe('C:\\Program Files\\psmux\\psmux.exe')
-      const reprobed = await manager.probeNode({ nodeId: 'win-1' })
-      assert.equal(probeCalls, countAfterReady + 1)
+      const reprobed = await probe()
+      for (const call of execCalls) assert.deepEqual(call.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand'])
+      assert.equal(probeCalls(), countAfterReady + 1)
       assert.equal(reprobed.capabilities.version, 'psmux 3.4.1 (abc1234 2026-12-20)')
     })
   })
@@ -200,12 +175,12 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(created.item.title, 'Shell (app)')
 
       const ns = psmux('new-session')[0]!
-      assert.equal(ns.options?.detached, true)
-      assert.equal(ns.options?.cwd, 'C:\\work\\app')
-      assert.deepEqual(ns.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
-      assert.equal(ns.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
-      assert.equal(ns.options?.env?.['PSMUX_NO_WARM'], '1')
-      assert.equal(ns.options?.env?.['FOO'], 'bar')
+      const assertEnv = (opts: Partial<TerminalPipeOpenInput> | undefined) => {
+        assert.partialDeepStrictEqual(opts?.env, { PSMUX_DATA_DIR: WIN_DATA_DIR, PSMUX_NO_WARM: '1' })
+        assert.deepEqual(opts?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      }
+      assertEnv(ns.options)
+      assert.partialDeepStrictEqual(ns.options, { detached: true, cwd: 'C:\\work\\app', env: { FOO: 'bar' } })
       assert.equal(ns.args[ns.args.indexOf('-f') + 1], WIN_CONFIG_PATH)
       assert.equal(ns.args.includes(';'), false)
 
@@ -213,18 +188,13 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(stamps.length, 3)
       for (const s of stamps) {
         assert.equal(s.args.includes(';'), false)
-        assert.equal(s.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
-        assert.equal(s.options?.env?.['PSMUX_NO_WARM'], '1')
-        assert.deepEqual(s.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+        assertEnv(s.options)
       }
       assert.ok(stamps[0]!.args.includes('@helmx_owner') && stamps[1]!.args.includes('@helmx_term_id') && stamps[2]!.args.includes('remain-on-exit'))
 
       assert.equal(openCalls.length, 1)
-      assert.equal(openCalls[0]!.input.command, WIN_PSMUX_EXE)
-      assert.equal(openCalls[0]!.input.cwd, WIN_DATA_DIR)
-      assert.equal(openCalls[0]!.input.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
-      assert.equal(openCalls[0]!.input.env?.['PSMUX_NO_WARM'], '1')
-      assert.deepEqual(openCalls[0]!.input.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      assertEnv(openCalls[0]!.input)
+      assert.partialDeepStrictEqual(openCalls[0]!.input, { command: WIN_PSMUX_EXE, cwd: WIN_DATA_DIR })
       assert.deepEqual(openCalls[0]!.input.args?.slice(0, 6), ['-L', 'helmx-wincreate01', '-f', 'NUL', '-C', 'attach-session'])
 
       const pipe = lastPipe()!
@@ -347,10 +317,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         }),
         async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput) {
           openedInputs.push({ nodeId, input })
-          const [stdin, stdout, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()]
-          stdout.end(Buffer.from('ok\n'))
-          stderr.end()
-          return { pipeId: 'pipe-1', stdin, stdout, stderr, exited: Promise.resolve({ exitCode: 0, signal: null }), kill: () => undefined, close: () => undefined }
+          return FakePipeHandle.completed('ok\n')
         },
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
       },

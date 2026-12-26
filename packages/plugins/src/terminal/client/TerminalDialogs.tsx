@@ -10,20 +10,20 @@ import {
   List, ListRow, LoadingState, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
   usePersistedState, type SelectOption,
 } from '@helmx/ui'
-import { DirectoryInput, useHostProfiles, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { DirectoryInput, useHostProfiles, usePluginAction, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   buildBackendInstallPrompt, formatBackendCommitLabel, formatDefaultShellLabel, isProbeBlocked, isProbeInstallable,
   resolveBackendBadgeLabel, resolveDefaultProfileId, resolveIsWindowsNode,
 } from './backend-guide.ts'
 import {
   TERMINAL_COPY, buildProjectWorkspaceSuggestions, formatEnvTextError, formatErrorMessage, formatLineTextError,
-  formatPresetModelsText, parseEnvText, parsePersistedModelByPreset, parsePersistedPresetId, parsePersistedRecentCwds,
-  parsePresetModelsText, parseProbeNodeResult, recordRecentCwd,
-  resolvePresetIcon, type CreateTerminalInput, type TerminalCreateResult, type TerminalPreset,
-  type TerminalPresetModelsResult, type TerminalProbeNodeResult, type TerminalRecentWorkspaceItem,
+  formatPresetModelsText, parseEnvText, parsePersistedModelByPreset, parsePersistedPresetId,
+  parsePresetModelsText,
+  resolvePresetIcon, type TerminalPreset,
+  type TerminalProbeNodeResult,
   type TerminalSession, type TerminalStatusStrategy,
 } from './types.ts'
-import { buildNodeDisplayNames, useAsyncRequest, useCopyFeedback } from './live-docs.ts'
+import { buildNodeDisplayNames, useTerminalCreate, useNodeProbe, usePresetModels, useCopyFeedback, useWorkspaceQuery } from './live-docs.ts'
 import type { TerminalRecentWorkspacesResult } from '../contracts.js'
 import { normalizeWorkspaceCwd } from '../terminal-paths.js'
 import { STATUS_STRATEGY_VALUES } from '../terminal-values.js'
@@ -31,9 +31,6 @@ import { TerminalDialogFooter } from './terminal-actions.tsx'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'
-const PROBE_CACHE_TTL_MS = 30_000
-const nodeProbeCache = new Map<string, { result: TerminalProbeNodeResult; expiresAt: number }>()
-
 const STRATEGY_OPTIONS: SelectOption<string>[] = STATUS_STRATEGY_VALUES.map((v) => ({ value: v, label: v }))
 const ICON_OPTIONS: SelectOption<string>[] = (['terminal', 'sparkles', 'bot', 'code', 'wrench', 'cpu'] as const).map((v) => ({ value: v, label: v, icon: v }))
 const splitTrimmedLines = (text: string): string[] => text.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
@@ -95,117 +92,54 @@ export interface CreateTerminalDialogProps {
   initialModel?: string; conversationId?: number; onClose: () => void; onCreated: (terminalId: string) => void
 }
 
-export function CreateTerminalDialog({
+export function CreateTerminalDialog(props: CreateTerminalDialogProps): ReactNode {
+  return props.open ? <CreateTerminalForm {...props} /> : null
+}
+
+function CreateTerminalForm({
   open, inline, nodes, presets, sessions, initialNodeId, initialCwd, initialPresetId, initialModel, conversationId, onClose, onCreated,
 }: CreateTerminalDialogProps): ReactNode {
-  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
 
-  const defaultNodeId = useMemo(
-    () => initialNodeId?.trim() || nodes?.find((n) => n.id === 'local' && n.online)?.id || nodes?.find((n) => n.online)?.id || nodes?.[0]?.id || 'local',
-    [initialNodeId, nodes],
-  )
-
-  const [nodeId, setNodeId] = useState(defaultNodeId)
+  const [nodeId, setNodeId] = useState(() => initialNodeId?.trim() || nodes?.find(n => n.id === 'local' && n.online)?.id
+    || nodes?.find(n => n.online)?.id || nodes?.[0]?.id || 'local')
   const [cwd, setCwd] = useState(initialCwd ?? '')
-  const [presetId, setPresetId] = useState(presets[0]?.id ?? 'shell')
-  const [modelChoice, setModelChoice] = useState(MODEL_DEFAULT_SENTINEL)
   const [customModel, setCustomModel] = useState('')
   const [modelFilter, setModelFilter] = useState('')
   const [title, setTitle] = useState('')
   const [envText, setEnvText] = useState('')
-  const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const probeReq = useAsyncRequest<TerminalProbeNodeResult>()
-  const modelsReq = useAsyncRequest<TerminalPresetModelsResult>()
-  const workspacesReq = useAsyncRequest<TerminalRecentWorkspaceItem[]>()
-  const { run: runProbeReq, reset: resetProbeReq, invalidate: invalidateProbeReq } = probeReq
-  const { run: runModelsReq, reset: resetModelsReq } = modelsReq
-  const { run: runWorkspacesReq, invalidate: invalidateWorkspacesReq } = workspacesReq
-
-  const [recentCwds, setRecentCwds] = usePersistedState<Record<string, string[]>>('recent-cwds', {}, { tier: 'local', parse: parsePersistedRecentCwds })
+  const { recentCwds, create, submitting } = useTerminalCreate('web', setSubmitError)
   const [lastUsedPresetId, setLastUsedPresetId] = usePersistedState<string>('last-used-preset', '', { tier: 'local', parse: parsePersistedPresetId })
   const [lastUsedModelByPreset, setLastUsedModelByPreset] = usePersistedState<Record<string, string>>('last-used-model-by-preset', {}, { tier: 'local', parse: parsePersistedModelByPreset })
 
-  const prevOpenRef = useRef(false)
-  const openingTargetNodeRef = useRef<string | null>(null)
-  const userTouchedModelRef = useRef(false)
-  const selectedPreset = useMemo(() => presets.find((p) => p.id === presetId), [presets, presetId])
+  const [selection, setSelection] = useState(() => {
+    const template = presets.find(p => p.id === initialPresetId?.trim())
+    const preset = template ?? presets.find(p => p.id === lastUsedPresetId) ?? presets[0]
+    const id = preset?.id ?? 'shell'
+    return { id, model: template ? initialModel?.trim() || MODEL_DEFAULT_SENTINEL : lastUsedModelByPreset[id] }
+  })
+  const presetId = selection.id
+  const selectedPreset = presets.find(p => p.id === presetId)
   const hasModelFlag = Boolean(selectedPreset?.modelFlag?.trim())
-
-  const choosePreset = useCallback((preset: TerminalPreset, model = lastUsedModelByPreset[preset.id]): void => {
-    setPresetId(preset.id)
-    userTouchedModelRef.current = model !== undefined
-    setModelChoice(model === undefined ? preset.defaultModel ?? MODEL_DEFAULT_SENTINEL : model || MODEL_DEFAULT_SENTINEL)
+  const choosePreset = useCallback(({ id }: TerminalPreset) => {
+    setSelection({ id, model: lastUsedModelByPreset[id] })
     setCustomModel('')
     setModelFilter('')
   }, [lastUsedModelByPreset])
-
   useEffect(() => {
-    const justOpened = open && !prevOpenRef.current
-    prevOpenRef.current = open
-    if (!justOpened) return
-    const templatePreset = initialPresetId?.trim() ? presets.find((p) => p.id === initialPresetId.trim()) : undefined
-    const targetPreset = templatePreset ?? (lastUsedPresetId ? presets.find((p) => p.id === lastUsedPresetId) : undefined) ?? presets[0]
-    openingTargetNodeRef.current = defaultNodeId
-    setNodeId(defaultNodeId); setCwd(initialCwd ?? ''); setTitle(''); setEnvText(''); setSubmitError(null)
-    if (targetPreset) choosePreset(targetPreset, templatePreset ? initialModel?.trim() || MODEL_DEFAULT_SENTINEL : undefined)
-    resetModelsReq(); resetProbeReq()
-  }, [open, defaultNodeId, initialCwd, initialPresetId, initialModel, presets, lastUsedPresetId, choosePreset, resetModelsReq, resetProbeReq])
+    if (presets[0] && !selectedPreset) choosePreset(presets[0])
+  }, [presets, selectedPreset, choosePreset])
 
-  useEffect(() => {
-    if (!open) { invalidateWorkspacesReq(); return }
-    void runWorkspacesReq(async () => ((await ctx.callAction('recent_workspaces', { limit: 20 })) as TerminalRecentWorkspacesResult).items, { onError: () => [] })
-  }, [open, ctx, runWorkspacesReq, invalidateWorkspacesReq])
-
-  useEffect(() => {
-    if (open && presets[0] && !selectedPreset) choosePreset(presets[0])
-  }, [open, presets, selectedPreset, choosePreset])
-
-  const loadPresetModels = useCallback(async (targetPresetId: string, targetNodeId: string, refresh: boolean): Promise<void> => {
-    await runModelsReq(
-      async () => (await ctx.callAction('preset_models', {
-        presetId: targetPresetId, nodeId: targetNodeId, ...(refresh ? { refresh: true } : {}),
-      })) as TerminalPresetModelsResult,
-      { onSuccess: (result) => { if (!userTouchedModelRef.current && result.defaultModel) setModelChoice(result.defaultModel) } },
-    )
-  }, [ctx, runModelsReq])
-
-  useEffect(() => {
-    if (!open || !hasModelFlag || !nodeId) { resetModelsReq(); return }
-    void loadPresetModels(presetId, nodeId, false)
-  }, [open, hasModelFlag, presetId, nodeId, loadPresetModels, resetModelsReq])
-
-  const runProbe = useCallback(async (targetNodeId: string, force = false): Promise<void> => {
-    if (!targetNodeId) return
-    if (!force) {
-      const cached = nodeProbeCache.get(targetNodeId)
-      if (cached && cached.expiresAt > Date.now()) { resetProbeReq(cached.result); return }
-    }
-    await runProbeReq(
-      async () => parseProbeNodeResult(targetNodeId, await ctx.callAction('probe_node', { nodeId: targetNodeId, ...(force ? { refresh: true } : {}) })),
-      {
-        clearData: true,
-        onSuccess: (parsed) => {
-          if (parsed.capabilities.supported && parsed.capabilities.available) nodeProbeCache.set(targetNodeId, { result: parsed, expiresAt: Date.now() + PROBE_CACHE_TTL_MS })
-          else nodeProbeCache.delete(targetNodeId)
-        },
-      },
-    )
-  }, [ctx, runProbeReq, resetProbeReq])
-
-  useEffect(() => {
-    if (!open || !nodeId) { openingTargetNodeRef.current = null; invalidateProbeReq(); return }
-    if (openingTargetNodeRef.current !== null) {
-      if (nodeId !== openingTargetNodeRef.current) return
-      openingTargetNodeRef.current = null
-    }
-    void runProbe(nodeId)
-  }, [open, nodeId, runProbe, invalidateProbeReq])
-
+  const workspaces = useWorkspaceQuery<TerminalRecentWorkspacesResult>('recent_workspaces', { limit: 20 })
+  const probeReq = useNodeProbe(nodeId, true)
   const probeResult = probeReq.data
+  const modelsReq = usePresetModels(nodeId, hasModelFlag ? presetId : '')
   const modelsResult = modelsReq.data?.presetId === presetId ? modelsReq.data : null
+  const modelChoice = selection.model === undefined
+    ? modelsResult?.defaultModel || selectedPreset?.defaultModel || MODEL_DEFAULT_SENTINEL
+    : selection.model || MODEL_DEFAULT_SENTINEL
   const modelDiagnostic = modelsReq.error ?? modelsResult?.probeReason
 
   const nodeOptions = useMemo<SelectOption<string>[]>(() => {
@@ -223,8 +157,8 @@ export function CreateTerminalDialog({
 
   const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
   const workspaceChips = useMemo(
-    () => buildProjectWorkspaceSuggestions({ activeNodeId: nodeId, serverItems: workspacesReq.data ?? [], sessions, recentCwds, nodeNames, limit: 12 }),
-    [nodeId, workspacesReq.data, sessions, recentCwds, nodeNames],
+    () => buildProjectWorkspaceSuggestions({ activeNodeId: nodeId, serverItems: workspaces.data?.items ?? [], sessions, recentCwds, nodeNames, limit: 12 }),
+    [nodeId, workspaces.data?.items, sessions, recentCwds, nodeNames],
   )
   const probeAvailabilityByPreset = useMemo(() => new Map((probeResult?.presets ?? []).map((p) => [p.id, p.available])), [probeResult])
   const availableModels = useMemo(() => {
@@ -260,29 +194,24 @@ export function CreateTerminalDialog({
     if (!canCreate) return
     const parsedEnv = parseEnvText(envText)
     if (!parsedEnv.ok) { setSubmitError(formatEnvTextError(parsedEnv.error, locale)); return }
-    setSubmitting(true); setSubmitError(null)
-    try {
-      const payload: CreateTerminalInput = {
-        nodeId: nodeId.trim(), cwd: cwd.trim(), presetId,
-        ...(resolvedModel ? { model: resolvedModel } : {}),
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(Object.keys(parsedEnv.env).length ? { env: parsedEnv.env } : {}),
-        ...(conversationId !== undefined ? { conversationId } : {}),
-        requestId: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      }
-      const res = (await ctx.callAction('create', payload)) as TerminalCreateResult
-      setRecentCwds((prev) => recordRecentCwd(prev, payload.nodeId, payload.cwd))
+    setSubmitError(null)
+    await create({
+      nodeId: nodeId.trim(), cwd: cwd.trim(), presetId,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(title.trim() ? { title: title.trim() } : {}),
+      ...(Object.keys(parsedEnv.env).length ? { env: parsedEnv.env } : {}),
+      ...(conversationId !== undefined ? { conversationId } : {}),
+    }, id => {
       setLastUsedPresetId(presetId)
-      if (hasModelFlag) setLastUsedModelByPreset((prev) => ({ ...prev, [presetId]: resolvedModel }))
-      if (res.item.id !== '') onCreated(res.item.id)
+      if (hasModelFlag) setLastUsedModelByPreset(prev => ({ ...prev, [presetId]: resolvedModel }))
+      if (id) onCreated(id)
       else onClose()
-    } catch (err) { setSubmitError(formatErrorMessage(err)) }
-    finally { setSubmitting(false) }
+    })
   }
 
   const reprobeBtn = (
     <div>
-      <Button variant="inline" size="xs" icon="refresh-cw" onClick={() => void runProbe(nodeId, true)}>{t(TERMINAL_COPY.reprobe)}</Button>
+      <Button variant="inline" size="xs" icon="refresh-cw" onClick={probeReq.refresh}>{t(TERMINAL_COPY.reprobe)}</Button>
     </div>
   )
 
@@ -379,10 +308,10 @@ export function CreateTerminalDialog({
                 <div className="flex-1 min-w-0">
                   <Select
                     size="md" inline={inline} disabled={submitting} value={modelChoice} popoverClassName="helmx-select-popover-wide"
-                    options={modelSelectOptions} onChange={(e) => { userTouchedModelRef.current = true; setModelChoice(e.target.value) }}
+                    options={modelSelectOptions} onChange={(e) => setSelection({ id: presetId, model: e.target.value })}
                   />
                 </div>
-                <IconButton variant="secondary" size="md" icon="refresh-cw" pending={modelsReq.loading} disabled={submitting || !nodeId} label={t(TERMINAL_COPY.refreshModels)} onClick={() => void loadPresetModels(presetId, nodeId, true)} />
+                <IconButton variant="secondary" size="md" icon="refresh-cw" pending={modelsReq.loading} disabled={submitting || !nodeId} label={t(TERMINAL_COPY.refreshModels)} onClick={modelsReq.refresh} />
               </div>
               {modelChoice === MODEL_CUSTOM_SENTINEL ? <Input mono size="md" value={customModel} disabled={submitting} placeholder={t(TERMINAL_COPY.modelCustomPlaceholder)} onChange={(e) => setCustomModel(e.target.value)} /> : null}
               {modelsReq.loading ? (
@@ -429,13 +358,12 @@ const presetToDraft = (p: TerminalPreset): PresetDraft => ({
 export interface PresetManagerDialogProps { open: boolean; inline?: boolean; presets: readonly TerminalPreset[]; onClose: () => void }
 
 export function PresetManagerDialog({ open, inline, presets, onClose }: PresetManagerDialogProps): ReactNode {
-  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
 
   const [draft, setDraft] = useState<PresetDraft | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const write = usePluginAction({ formatError: formatErrorMessage, onError: message => setError(message) })
+  const saving = write.pendingKey === 'preset_save', deleting = write.pendingKey === 'preset_delete'
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const presetFormRef = useRef<HTMLDivElement | null>(null)
@@ -460,33 +388,27 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
     if (!parsedEnv.ok) { setError(formatEnvTextError(parsedEnv.error, locale)); return }
     const parsedModels = parsePresetModelsText(draft.modelsText)
     if (!parsedModels.ok) { setError(formatLineTextError(parsedModels.error, locale, TERMINAL_COPY.presetModelsInvalid)); return }
-    setSaving(true); setError(null)
-    try {
-      const payload: Record<string, unknown> = { id: draft.id.trim(), name: draft.name.trim(), statusStrategy: draft.statusStrategy }
-      for (const k of ['icon', 'command', 'probeBinary', 'modelFlag', 'defaultModel'] as const) {
-        if (draft[k].trim()) payload[k] = draft[k].trim()
-      }
-      for (const [field, outKey] of [['argsText', 'args'], ['blockedPatternsText', 'blockedPatterns'], ['workingPatternsText', 'workingPatterns']] as const) {
-        const list = splitTrimmedLines(draft[field])
-        if (list.length) payload[outKey] = list
-      }
-      if (parsedModels.models.length) payload['models'] = parsedModels.models
-      if (Object.keys(parsedEnv.env).length) payload['env'] = parsedEnv.env
-      await ctx.callAction('preset_save', payload)
-      setDraft(null)
-    } catch (err) { setError(formatErrorMessage(err)) }
-    finally { setSaving(false) }
+    setError(null)
+    const payload: Record<string, unknown> = { id: draft.id.trim(), name: draft.name.trim(), statusStrategy: draft.statusStrategy }
+    for (const k of ['icon', 'command', 'probeBinary', 'modelFlag', 'defaultModel'] as const) {
+      if (draft[k].trim()) payload[k] = draft[k].trim()
+    }
+    for (const [field, outKey] of [['argsText', 'args'], ['blockedPatternsText', 'blockedPatterns'], ['workingPatternsText', 'workingPatterns']] as const) {
+      const list = splitTrimmedLines(draft[field])
+      if (list.length) payload[outKey] = list
+    }
+    if (parsedModels.models.length) payload['models'] = parsedModels.models
+    if (Object.keys(parsedEnv.env).length) payload['env'] = parsedEnv.env
+    await write.run('preset_save', payload, { onSuccess: () => setDraft(null) })
   }
 
-  const handleConfirmDelete = async (): Promise<void> => {
+  const handleConfirmDelete = async () => {
     if (!confirmDeleteId) return
-    setDeleting(true); setError(null)
-    try {
-      await ctx.callAction('preset_delete', { id: confirmDeleteId })
+    setError(null)
+    await write.run('preset_delete', { id: confirmDeleteId }, { onSuccess: () => {
       if (draft?.id === confirmDeleteId) setDraft(null)
       setConfirmDeleteId(null)
-    } catch (err) { setError(formatErrorMessage(err)) }
-    finally { setDeleting(false) }
+    } })
   }
 
   const canSave = draft !== null && !saving && draft.id.trim() !== '' && draft.name.trim() !== ''

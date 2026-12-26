@@ -126,7 +126,8 @@ export class TerminalWsClient {
   private statusReason: string | undefined
   private authenticated = false
   private managedSizeSent: Size | null = null
-  private disposed = false
+  private get disposed() { return this.lifetime.signal.aborted }
+  private readonly lifetime = new AbortController()
   private connectGen = 0
   private connectStartedAt = 0
   private reconnectAttempt = 0
@@ -136,7 +137,6 @@ export class TerminalWsClient {
   private ticketSentSize: Size | null = null
   private pendingFocus: boolean | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private lifecycleCleanup: (() => void) | null = null
   private readonly timers = new TimeoutSlots<TimerKey>()
 
   constructor(options: TerminalWsClientOptions) { this.options = options }
@@ -210,11 +210,9 @@ export class TerminalWsClient {
 
   dispose(): void {
     if (this.disposed) return
-    this.disposed = true
+    this.lifetime.abort()
     this.connectGen += 1
-    this.timers.cancel('reconnect')
-    this.timers.cancel('wake')
-    this.lifecycleCleanup?.(); this.lifecycleCleanup = null
+    this.timers.clear()
     this.releaseSocket({ code: 1000, reason: 'client_disposed' })
     this.setPhase('closed')
   }
@@ -430,21 +428,16 @@ export class TerminalWsClient {
   }
 
   private ensureLifecycleListeners(): void {
-    if (this.lifecycleCleanup !== null) return
-    const cleanups: Array<() => void> = []
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      const onVis = (): void => { if (document.visibilityState === 'visible') this.handleForegroundWake('visibility') }
-      document.addEventListener('visibilitychange', onVis)
-      cleanups.push(() => document.removeEventListener('visibilitychange', onVis))
-    }
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      const onOnline = (): void => this.handleForegroundWake('online')
-      const onPageShow = (e: Event): void => { if ((e as { persisted?: boolean })?.persisted === true) this.handleForegroundWake('pageshow') }
-      window.addEventListener('online', onOnline)
-      window.addEventListener('pageshow', onPageShow)
-      cleanups.push(() => { window.removeEventListener('online', onOnline); window.removeEventListener('pageshow', onPageShow) })
-    }
-    if (cleanups.length > 0) this.lifecycleCleanup = () => { for (const fn of cleanups) fn() }
+    if (this.connectGen !== 0) return
+    const { signal } = this.lifetime
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') this.handleForegroundWake('visibility')
+    }, { signal })
+    if (typeof window === 'undefined') return
+    window.addEventListener('online', () => this.handleForegroundWake('online'), { signal })
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) this.handleForegroundWake('pageshow')
+    }, { signal })
   }
 
   private handleForegroundWake(source: 'visibility' | 'online' | 'pageshow'): void {

@@ -1,32 +1,29 @@
 /**
  * Shared browser-side data flow & hooks for `builtin:terminal` (pure TS; Fast Refresh safe).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { useContextMenuTrigger, usePersistedState } from '@helmx/ui'
-import { usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
+import { useHostNodes, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginLocale, usePluginQuery } from '@helmx/plugin-client'
 import { buildTerminalCollection, type TerminalCollection } from './list-model.ts'
-import type { HostNodesSlice } from '@helmx/protocol/browser'
+import type { HostNodesSlice, NodeDetailSlotProps } from '@helmx/protocol/browser'
 import {
   TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, TERMINAL_MOBILE_FONT_SIZE_KEY,
   parsePersistedBoolean, parsePersistedFontSize, parsePersistedKeybarVisibility, parsePersistedTerminalThemeMode,
   resolveDefaultTerminalFontSize, type KeybarVisibilityOverride, type TerminalThemeMode,
   TERMINAL_DEFAULT_FONT_SIZE, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, formatErrorMessage,
   parsePresetsDoc, parseSessionsDoc, parseSummaryDoc, parseTerminalListRuntimeDetails, synthesizeTerminalList,
-  type TerminalAgentSignal, type TerminalOverviewStatusFilter, type TerminalCreateResult, type TerminalListItem, type TerminalPreset,
-  type TerminalRuntimeDetail, type TerminalSession, type TerminalSummaryEntry,
+  type TerminalOverviewStatusFilter, type TerminalCreateResult, type TerminalListItem, type TerminalPresetModelsResult, type TerminalProbeNodeResult, parseProbeNodeResult,
+  type TerminalRuntimeDetail, type CreateTerminalInput, parsePersistedRecentCwds, recordRecentCwd,
 } from './types.ts'
 import {
   createKeybindingRunner, extractKeybindingSendBoxText, type TerminalKeybinding,
   TERMINAL_PREFERENCES_DOC, parseDesktopShortcutPinned, parsePersistedProcessOverride, parsePreferencesDoc, type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { copyTextPreservingFocus } from './clipboard-links.ts'
-import { isMobileViewport } from './mobile-helpers.ts'
+import { isMobileViewport, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 
-export interface TerminalLiveDocs {
-  rawSessions: unknown; rawSummary: unknown; sessions: TerminalSession[]
-  summaryAttentionCount: number; summaryById: ReadonlyMap<string, TerminalSummaryEntry>; presets: TerminalPreset[]
-}
+interface RuntimeDocRefs { rawSessions: unknown; rawSummary: unknown }
 export type TerminalActionCaller = (actionId: string, input: Record<string, unknown>) => Promise<unknown>
 
 const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
@@ -34,35 +31,31 @@ const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE, keybarVisibility: 'auto', keybarChecked: false, themeMode: 'follow',
 }
 
-const RUNTIME_SCALAR_KEYS = [
-  'id', 'processState', 'unreadAttention', 'attachedClients', 'foregroundCommand', 'activeProcess',
-  'paneTitle', 'cols', 'rows', 'exitCode', 'lastActivityAt', 'errorMessage', 'nodeOnline',
-] as const
-
-const isSameAgentSignal = (a: TerminalAgentSignal | undefined, b: TerminalAgentSignal | undefined): boolean =>
-  a === b || (a !== undefined && b !== undefined && a.kind === b.kind && a.source === b.source && a.confidence === b.confidence && a.summary === b.summary && a.updatedAt === b.updatedAt)
-
-const isSameRuntimeDetail = (a: TerminalRuntimeDetail | undefined, b: TerminalRuntimeDetail | undefined): boolean =>
-  a === b || (a !== undefined && b !== undefined && isSameAgentSignal(a.agentSignal, b.agentSignal) && RUNTIME_SCALAR_KEYS.every((k) => a[k] === b[k]))
-
-function mergeRuntimeDetail(existing: TerminalRuntimeDetail | undefined, incoming: TerminalRuntimeDetail): TerminalRuntimeDetail {
-  const merged: TerminalRuntimeDetail = { ...incoming }
-  if (merged.nodeOnline === undefined && existing?.nodeOnline !== undefined) merged.nodeOnline = existing.nodeOnline
-  if (existing?.lastActivityAt !== undefined && (merged.lastActivityAt === undefined || existing.lastActivityAt > merged.lastActivityAt)) {
-    merged.lastActivityAt = existing.lastActivityAt
-  }
-  return merged
+function same<T extends object>(a: T, b: T) {
+  const keys = Object.keys(a) as (keyof T)[]
+  return keys.length === Object.keys(b).length && keys.every(key => a[key] === b[key])
 }
 
-type RuntimeDocRefs = Pick<TerminalLiveDocs, 'rawSessions' | 'rawSummary'>
+// Runtime frames are flat parsed DTOs apart from the signal. Preserve references on no-op frames.
+function mergeRuntimeDetail(current: TerminalRuntimeDetail | undefined, incoming: TerminalRuntimeDetail) {
+  if (!current) return incoming
+  const merged = { ...incoming }
+  if (merged.nodeOnline === undefined && current.nodeOnline !== undefined) merged.nodeOnline = current.nodeOnline
+  if (current.lastActivityAt !== undefined && (merged.lastActivityAt === undefined || current.lastActivityAt > merged.lastActivityAt)) {
+    merged.lastActivityAt = current.lastActivityAt
+  }
+  if (merged.agentSignal && current.agentSignal && same(merged.agentSignal, current.agentSignal)) merged.agentSignal = current.agentSignal
+  return same(merged, current) ? current : merged
+}
+
 type RuntimeHydration = { callAction: TerminalActionCaller; docs?: RuntimeDocRefs }
 
-export function createTerminalRuntimeStore() {
+function createTerminalRuntimeStore() {
   let snapshot: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
   const listeners = new Set<() => void>()
-  let inFlight: { promise: Promise<void>; docs?: RuntimeDocRefs } | undefined
-  let queued: RuntimeHydration | undefined
-  let hydrated: { at: number; docs?: RuntimeDocRefs } | undefined
+  let pending: Promise<void> | undefined
+  let latest: RuntimeHydration | undefined
+  let hydratedAt = -Infinity
 
   const publish = (next: ReadonlyMap<string, TerminalRuntimeDetail>): void => {
     snapshot = next
@@ -71,42 +64,51 @@ export function createTerminalRuntimeStore() {
   const update = (detail: TerminalRuntimeDetail): void => {
     const current = snapshot.get(detail.id)
     const merged = mergeRuntimeDetail(current, detail)
-    if (!isSameRuntimeDetail(current, merged)) publish(new Map(snapshot).set(detail.id, merged))
+    if (current !== merged) publish(new Map(snapshot).set(detail.id, merged))
   }
-  const applyList = (response: unknown): void => {
+  const applyList = (response: unknown, started: typeof snapshot): void => {
     if (response === null || typeof response !== 'object' || !Array.isArray((response as Record<string, unknown>)['items'])) return
     const next = new Map<string, TerminalRuntimeDetail>()
     for (const detail of parseTerminalListRuntimeDetails(response)) {
-      next.set(detail.id, mergeRuntimeDetail(snapshot.get(detail.id), detail))
+      const current = snapshot.get(detail.id)
+      // A channel update received during the read is newer than its snapshot.
+      const outdated = current && current !== started.get(detail.id)
+      const incoming = outdated ? { ...current, nodeOnline: detail.nodeOnline } : detail
+      next.set(detail.id, mergeRuntimeDetail(current, incoming))
     }
-    if (next.size !== snapshot.size || [...next].some(([id, detail]) => !isSameRuntimeDetail(snapshot.get(id), detail))) publish(next)
+    for (const [id, detail] of snapshot) {
+      if (!next.has(id) && started.get(id) !== detail) next.set(id, detail)
+    }
+    if (next.size !== snapshot.size || [...next].some(([id, detail]) => snapshot.get(id) !== detail)) publish(next)
   }
 
-  const hydrate = (request: RuntimeHydration, { force = false, minIntervalMs = 0 } = {}): Promise<void> => {
-    const previous = inFlight ? inFlight.docs : hydrated?.docs
-    const docs = request.docs ?? queued?.docs ?? previous
-    const docsChanged = docs?.rawSessions !== previous?.rawSessions || docs?.rawSummary !== previous?.rawSummary
-    if (inFlight) {
-      if (force || docsChanged) queued = { ...request, docs }
-      return inFlight.promise
-    }
-    if (!force && !docsChanged && hydrated && Date.now() - hydrated.at < minIntervalMs) return Promise.resolve()
+  function hydrate(request: RuntimeHydration, { force = false, minIntervalMs = 0 } = {}): Promise<void> {
+    const docs = request.docs ?? latest?.docs
+    const changed = docs?.rawSessions !== latest?.docs?.rawSessions || docs?.rawSummary !== latest?.docs?.rawSummary
+    if (!force && !changed && (pending || Date.now() - hydratedAt < minIntervalMs)) return pending ?? Promise.resolve()
+    latest = { ...request, docs }
+    if (pending) return pending
 
-    const promise = Promise.resolve().then(async () => {
-      try {
-        applyList(await request.callAction('list', {}))
-        hydrated = { at: Date.now(), docs }
-      } catch {
-        // A failed refresh leaves the last known runtime details available.
-      } finally {
-        inFlight = undefined
-        const next = queued
-        queued = undefined
-        if (next) void hydrate(next, { force: true })
+    // Only the latest revision can commit. Any number of invalidations schedules one trailing read.
+    const run = Promise.resolve().then(async () => {
+      while (pending === run && latest) {
+        const current = latest
+        const started = snapshot
+        try {
+          const list = await current.callAction('list', {})
+          if (latest !== current) continue
+          applyList(list, started)
+          hydratedAt = Date.now()
+        } catch {
+          // Retain last known details but allow immediate retry on failure.
+          if (latest === current) hydratedAt = -Infinity
+        }
+        if (latest === current) break
       }
+      if (pending === run) pending = undefined
     })
-    inFlight = { promise, docs }
-    return promise
+    pending = run
+    return run
   }
 
   return {
@@ -114,84 +116,94 @@ export function createTerminalRuntimeStore() {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          pending = latest = undefined
+          hydratedAt = -Infinity
+          snapshot = new Map()
+        }
+      }
     },
   }
 }
 
-type TerminalRuntimeStore = ReturnType<typeof createTerminalRuntimeStore>
-const screenRuntimeStores = new WeakMap<object, TerminalRuntimeStore>()
-
-export function getTerminalScreenRuntime(host: object): TerminalRuntimeStore {
-  const existing = screenRuntimeStores.get(host)
-  if (existing) return existing
-  const store = createTerminalRuntimeStore()
-  screenRuntimeStores.set(host, store)
+const stores = new WeakMap<object, ReturnType<typeof createTerminalRuntimeStore>>()
+export function getTerminalScreenRuntime(host: object) {
+  const store = stores.get(host) ?? createTerminalRuntimeStore()
+  stores.set(host, store)
   return store
 }
 
-export function useTerminalRuntimeDetails(
-  store: TerminalRuntimeStore,
-  docs: RuntimeDocRefs,
-  { enabled, force = false, watchVisibility = false }: { enabled: boolean; force?: boolean; watchVisibility?: boolean },
-): ReadonlyMap<string, TerminalRuntimeDetail> {
-  const { callAction } = usePluginContext()
-  const { rawSessions, rawSummary } = docs
-  useEffect(() => {
-    if (!enabled) return
-    void store.hydrate({ callAction, docs: { rawSessions, rawSummary } }, { force, minIntervalMs: 3_000 })
-  }, [store, callAction, rawSessions, rawSummary, enabled, force])
-  useEffect(() => {
-    if (!watchVisibility || typeof document === 'undefined') return
-    const onVisible = (): void => {
-      if (document.visibilityState === 'visible') {
-        void store.hydrate({ callAction, docs: { rawSessions, rawSummary } }, { minIntervalMs: 5_000 })
-      }
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [store, watchVisibility, callAction, rawSessions, rawSummary])
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-}
+const noRuntime: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
+const noSubscription = () => () => {}
+const emptySnapshot = () => noRuntime
 
-export function useTerminalLiveDocs(): TerminalLiveDocs {
+/** All surfaces project the public documents. Only active screens and workbenches read runtime data. */
+export function useTerminalList({ list, details, node, scope }: {
+  list?: boolean; details?: boolean; node?: NodeDetailSlotProps; scope?: number
+} = {}) {
+  const { callAction, conversationId } = usePluginContext()
+  const scoped = scope !== undefined && scope !== conversationId
+  const host = usePluginClientHost()
+  const nodes = useHostNodes()
   const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
   const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const summary = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
   const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
-  return { rawSessions, rawSummary, sessions, summaryAttentionCount: summary.attentionCount, summaryById: summary.byId, presets }
+  // A scoped action may expose fewer terminals than the global screen.
+  const runtime = useMemo(() => scoped
+    ? createTerminalRuntimeStore() : getTerminalScreenRuntime(conversationId === undefined ? host : callAction),
+  [host, scope, scoped, conversationId, callAction])
+  const live = list !== undefined
+  const snapshot = useSyncExternalStore(live ? runtime.subscribe : noSubscription, live ? runtime.getSnapshot : emptySnapshot, emptySnapshot)
+  const watch = list && sessions.some(s => s.desiredState !== 'closing')
+  useEffect(() => {
+    if (!watch && !details) return
+    const request: RuntimeHydration = {
+      callAction: scoped ? (action, input) => callAction(action, input, { conversationId: scope }) : callAction,
+      docs: { rawSessions, rawSummary },
+    }
+    const refresh = (force: boolean, minIntervalMs: number) => {
+      if (document.visibilityState !== 'hidden') void runtime.hydrate(request, { force, minIntervalMs })
+    }
+    refresh(!!details, 3_000)
+    const resume = () => refresh(false, 5_000)
+    document.addEventListener('visibilitychange', resume)
+    return () => document.removeEventListener('visibilitychange', resume)
+  }, [runtime, callAction, scope, scoped, rawSessions, rawSummary, watch, details])
+  const terminals = useMemo(() => node ? synthesizeTerminalList(
+    sessions.filter(s => s.nodeId === node.nodeId), summary.byId, snapshot,
+    [{ id: node.nodeId, kind: node.isLocal ? 'local' : 'byom', online: node.isOnline }],
+  ) : synthesizeTerminalList(sessions, summary.byId, snapshot, nodes), [sessions, summary, snapshot, nodes, node])
+  return { terminals, nodes, sessions, presets, rawSummary, rawSessions, summaryAttentionCount: summary.attentionCount, update: runtime.update }
 }
 
-export const useTerminalList = (
-  docs: Pick<TerminalLiveDocs, 'sessions' | 'summaryById'>,
-  nodes: HostNodesSlice | undefined,
-  runtimeById: ReadonlyMap<string, TerminalRuntimeDetail>,
-): TerminalListItem[] => useMemo(() => synthesizeTerminalList(docs.sessions, docs.summaryById, runtimeById, nodes), [docs.sessions, docs.summaryById, runtimeById, nodes])
-
-export function useWorkbenchSelectedTerminal(conversationId: number | undefined) {
-  return usePersistedState<string>('workbench-selected-terminal', '', {
+export function useWorkbenchSelection(
+  terminals: readonly TerminalListItem[], conversationId: number | undefined, nodeId: string, cwd: string,
+  params: Readonly<Record<string, unknown>> | undefined,
+) {
+  const [selectedId, setSelectedId] = usePersistedState<string>('workbench-selected-terminal', '', {
     scopeKey: conversationId !== undefined ? `conv:${conversationId}` : undefined,
     tier: 'session', enabled: conversationId !== undefined,
     parse: (raw) => typeof raw === 'string' ? raw : undefined,
   })
-}
-
-export function resolveTerminalWorkbenchSelection(
-  terminals: readonly TerminalListItem[], conversationId: number | undefined, nodeId: string, cwd: string,
-  selectedId: string, params: Readonly<Record<string, unknown>> | undefined,
-) {
-  const scopedTerminals = terminals.filter((item) =>
-    (conversationId !== undefined && item.conversationId === conversationId) || (cwd !== '' && item.nodeId === nodeId && item.cwd === cwd),
-  )
-  const scopedIds = new Set(scopedTerminals.map((item) => item.id))
-  const otherNodeTerminals = terminals.filter((item) => item.nodeId === nodeId && !scopedIds.has(item.id))
+  const { scopedTerminals, otherNodeTerminals } = useMemo(() => {
+    const scopedTerminals: TerminalListItem[] = [], otherNodeTerminals: TerminalListItem[] = []
+    for (const item of terminals) {
+      const sameNode = item.nodeId === nodeId
+      if ((conversationId !== undefined && item.conversationId === conversationId) || (sameNode && cwd && item.cwd === cwd)) scopedTerminals.push(item)
+      else if (sameNode) otherNodeTerminals.push(item)
+    }
+    return { scopedTerminals, otherNodeTerminals }
+  }, [terminals, conversationId, nodeId, cwd])
   const explicitId = typeof params?.['terminalId'] === 'string' ? params['terminalId'] :
     typeof params?.['id'] === 'string' ? params['id'] : undefined
   const activeTerminal = (explicitId ? terminals.find((item) => item.id === explicitId) : undefined) ??
     (selectedId ? [...scopedTerminals, ...otherNodeTerminals].find((item) => item.id === selectedId) : undefined) ?? scopedTerminals[0]
-  return { scopedTerminals, otherNodeTerminals, activeTerminal, explicitId }
+  return { scopedTerminals, otherNodeTerminals, activeTerminal, setSelectedId }
 }
 
 export function useTerminalPreferences(override?: TerminalPreferencesDoc): TerminalPreferencesDoc {
@@ -205,39 +217,64 @@ export function buildNodeDisplayNames(nodes: HostNodesSlice | undefined, localNo
 
 // Shared client hooks
 
-/** Sequence-guarded async request hook that discards stale out-of-order responses. */
-export function useAsyncRequest<T>() {
-  const [loading, setLoading] = useState(false)
-  const [data, setData] = useState<T | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const seqRef = useRef(0)
+// Identical inputs can belong to a different host or conversation after a context change.
+export function useWorkspaceQuery<T>(action: 'recent_workspaces' | 'list_workspace_files', input: object, options?: { enabled: boolean; delay: number }) {
+  const { callAction } = usePluginContext()
+  const [identity, setIdentity] = useState({ callAction, revision: 0 })
+  if (identity.callAction !== callAction) setIdentity({ callAction, revision: identity.revision + 1 })
+  const { ready, data, error } = usePluginQuery<T>(action, input, { ...options, revision: identity.revision })
+  return { ready, data: ready ? data : undefined, error }
+}
 
-  const invalidate = useCallback(() => { seqRef.current += 1; setLoading(false) }, [])
-  const reset = useCallback((nextData: T | null = null) => { seqRef.current += 1; setLoading(false); setData(nextData); setError(null) }, [])
-  const run = useCallback(async (
-    fn: () => Promise<T>,
-    opts?: { clearData?: boolean; onSuccess?: (val: T) => void; onError?: (err: unknown) => T | null | undefined },
-  ): Promise<T | undefined> => {
-    const seq = ++seqRef.current
-    setLoading(true); setError(null)
-    if (opts?.clearData) setData(null)
-    try {
-      const res = await fn()
-      if (seq !== seqRef.current) return undefined
-      setData(res); opts?.onSuccess?.(res)
-      return res
-    } catch (err) {
-      if (seq !== seqRef.current) return undefined
-      const fallback = opts?.onError?.(err)
-      if (fallback !== undefined) setData(fallback)
-      else { setData(null); setError(formatErrorMessage(err)) }
-      return undefined
-    } finally {
-      if (seq === seqRef.current) setLoading(false)
-    }
-  }, [])
+// A manual refresh adds refresh:true without changing the identity of the resource.
+function useRefreshable<T>(read: ((refresh: boolean) => Promise<T>) | undefined, retain = false) {
+  const [attempt, setAttempt] = useState<{ read: typeof read }>()
+  const refresh = attempt?.read === read ? attempt : undefined
+  const [result, setResult] = useState<{ read: typeof read; refresh: typeof refresh; data: T | null; error: string | null }>()
+  useEffect(() => {
+    if (!read) return
+    let active = true
+    void read(!!refresh).then(
+      data => { if (active) setResult({ read, refresh, data, error: null }) },
+      err => { if (active) setResult({ read, refresh, data: null, error: formatErrorMessage(err) }) },
+    )
+    return () => { active = false }
+  }, [read, refresh])
+  const current = read && result?.read === read ? result : undefined
+  const loading = !!read && (!current || current.refresh !== refresh)
+  return {
+    data: !loading || retain ? current?.data ?? null : null, error: loading ? null : current?.error ?? null,
+    loading, refresh: () => setAttempt({ read }),
+  }
+}
 
-  return { loading, data, error, run, reset, invalidate }
+// Cache only successful supported probes. A forced probe supersedes older in-flight reads.
+interface ProbeRead { pending: Promise<TerminalProbeNodeResult>; expiresAt: number }
+const probes = new WeakMap<TerminalActionCaller, Map<string, ProbeRead>>()
+export function useNodeProbe(nodeId: string, cache = false) {
+  const { callAction } = usePluginContext()
+  return useRefreshable(useMemo(() => !nodeId ? undefined : (refresh: boolean) => {
+    const entries = probes.get(callAction) ?? new Map<string, ProbeRead>()
+    probes.set(callAction, entries)
+    const previous = entries.get(nodeId)
+    if (!refresh && previous && (previous.expiresAt === Infinity || (cache && previous.expiresAt > Date.now()))) return previous.pending
+    const pending = callAction('probe_node', refresh ? { nodeId, refresh } : { nodeId }).then(raw => parseProbeNodeResult(nodeId, raw))
+    const entry = { pending, expiresAt: Infinity }
+    entries.set(nodeId, entry)
+    const discard = () => { if (entries.get(nodeId) === entry) entries.delete(nodeId) }
+    void pending.then(({ capabilities }) => {
+      if (cache && capabilities.supported && capabilities.available) entry.expiresAt = Date.now() + 30_000
+      else discard()
+    }, discard)
+    return pending
+  }, [callAction, nodeId, cache]))
+}
+
+export function usePresetModels(nodeId: string, presetId: string) {
+  const { callAction } = usePluginContext()
+  return useRefreshable(useMemo(() => !nodeId || !presetId ? undefined : (refresh: boolean) =>
+    callAction('preset_models', refresh ? { nodeId, presetId, refresh } : { nodeId, presetId }) as Promise<TerminalPresetModelsResult>,
+  [callAction, nodeId, presetId]), true)
 }
 
 /** Focus-preserving clipboard copy with auto-clearing copied state. */
@@ -296,6 +333,34 @@ export function useIsMobileLayout(): boolean {
     return () => { window.removeEventListener('resize', update); for (const mq of mqs) mq.removeEventListener('change', update) }
   }, [])
   return isMobile
+}
+
+/** One held key per surface. Backspace fires on press, toolbar keys on click or repeat. */
+export function useHeldKey(disabled: boolean, interval: number, slop: number, setPressed?: (held: boolean) => void) {
+  const held = useRef<{ pointerId: number; x: number; y: number; cancel: () => void } | null>(null)
+  const stop = useCallback(() => {
+    held.current?.cancel()
+    held.current = null
+    setPressed?.(false)
+  }, [setPressed])
+  useEffect(() => stop, [stop, disabled])
+  return {
+    start(e: PointerEvent<HTMLButtonElement>, repeat: () => void, press: () => void) {
+      e.preventDefault()
+      if (disabled) return
+      stop()
+      setPressed?.(true)
+      press()
+      held.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, cancel: startMobileKeyRepeat(repeat, interval) }
+    },
+    handlers: {
+      onPointerMove(e: PointerEvent<HTMLButtonElement>) {
+        const start = held.current
+        if (start && e.pointerId === start.pointerId && (Math.abs(e.clientX - start.x) > slop || Math.abs(e.clientY - start.y) > slop)) stop()
+      },
+      onPointerUp: stop, onPointerCancel: stop, onPointerLeave: stop, onMouseDown: preventFocusEvent, onTouchStart: preventFocusEvent,
+    },
+  }
 }
 
 export function useTerminalAppearance() {
@@ -412,6 +477,27 @@ export function useTerminalViewportControls(
 export type TerminalViewportControls = ReturnType<typeof useTerminalViewportControls>
 export type TerminalActions = ReturnType<typeof useTerminalActions>
 
+function requestId(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function useTerminalCreate(prefix: 'web' | 'wb', onError?: (message: string) => void) {
+  const [recentCwds, setRecent] = usePersistedState<Record<string, string[]>>('recent-cwds', {}, {
+    tier: 'local', parse: parsePersistedRecentCwds,
+  })
+  const action = usePluginAction<TerminalCreateResult>({ formatError: formatErrorMessage, notifyError: !onError, onError })
+  const create = (input: CreateTerminalInput, created: (id: string) => void) => action.run('create', {
+    ...input, requestId: requestId(prefix),
+  }, {
+    key: input.presetId,
+    onSuccess: ({ item }) => {
+      setRecent(prev => recordRecentCwd(prev, input.nodeId, input.cwd))
+      created(item.id)
+    },
+  })
+  return { create, recentCwds, submitting: action.pending, launchingPresetId: action.pendingKey }
+}
+
 export interface UseTerminalActionsOptions {
   requestIdPrefix: string
   onDuplicated?: (createdId: string) => void
@@ -425,10 +511,9 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
   const [closing, setClosing] = useState(false)
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  const [renaming, setRenaming] = useState(false)
-  const [renameError, setRenameError] = useState<string | null>(null)
+  const rename = usePluginAction({ formatError: formatErrorMessage, onSuccess: () => setRenamingItem(null) })
   const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
-  const [pruningExited, setPruningExited] = useState(false)
+  const prune = usePluginAction({ formatError: formatErrorMessage, notifyError: true, onSuccess: () => setConfirmPruneOpen(false) })
 
   const restart = useCallback(async (item: TerminalListItem): Promise<void> => {
     try { await ctx.callAction('restart', { id: item.id, expectedGeneration: item.generation }) }
@@ -438,46 +523,39 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
   const duplicate = useCallback(async (item: TerminalListItem): Promise<void> => {
     try {
       const res = (await ctx.callAction('duplicate', {
-        id: item.id, requestId: `${requestIdPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: item.id, requestId: requestId(requestIdPrefix),
       })) as TerminalCreateResult
       if (res.item.id) onDuplicated?.(res.item.id)
     } catch (err) { ctx.notify(formatErrorMessage(err), 'error') }
   }, [ctx, requestIdPrefix, onDuplicated])
 
-  const executeClose = useCallback(async (target: TerminalListItem): Promise<void> => {
+  // Clean exits can be closed concurrently, independently of the confirmation dialog.
+  const executeClose = async (item: TerminalListItem) => {
     setClosing(true)
-    try { await ctx.callAction('close', { id: target.id }); setPendingCloseItem(null); onClosed?.(target) }
-    catch (err) { ctx.notify(formatErrorMessage(err), 'error') }
+    try {
+      await ctx.callAction('close', { id: item.id })
+      setPendingCloseItem(current => current?.id === item.id ? null : current)
+      onClosed?.(item)
+    } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
     finally { setClosing(false) }
-  }, [ctx, onClosed])
-
-  const requestClose = useCallback((item: TerminalListItem): void => {
-    if (item.processState === 'exited' && item.exitCode === 0) void executeClose(item)
-    else setPendingCloseItem(item)
-  }, [executeClose])
-
-  const startRename = useCallback((item: TerminalListItem): void => { setRenamingItem(item); setRenameDraft(item.title); setRenameError(null) }, [])
-
-  const confirmRename = useCallback(async (): Promise<void> => {
-    const nextTitle = renameDraft.trim()
-    if (!renamingItem || nextTitle === '') return
-    setRenaming(true)
-    setRenameError(null)
-    try { await ctx.callAction('rename', { id: renamingItem.id, title: nextTitle }); setRenamingItem(null) }
-    catch (err) { setRenameError(formatErrorMessage(err)) }
-    finally { setRenaming(false) }
-  }, [ctx, renamingItem, renameDraft])
-
-  const confirmPruneExited = useCallback(async (nodeFilter = 'all'): Promise<void> => {
-    setPruningExited(true)
-    try { await ctx.callAction('prune_exited', nodeFilter !== 'all' ? { nodeId: nodeFilter } : {}); setConfirmPruneOpen(false) }
-    catch (err) { ctx.notify(formatErrorMessage(err), 'error') }
-    finally { setPruningExited(false) }
-  }, [ctx])
-
+  }
   return {
-    pendingCloseItem, setPendingCloseItem, closing, renamingItem, setRenamingItem, renameDraft, setRenameDraft,
-    renaming, renameError, confirmPruneOpen, setConfirmPruneOpen, pruningExited, restart, duplicate, executeClose, requestClose,
-    startRename, confirmRename, confirmPruneExited,
+    restart, duplicate, pendingCloseItem, setPendingCloseItem, closing, executeClose,
+    requestClose(item: TerminalListItem) {
+      if (item.processState === 'exited' && item.exitCode === 0) void executeClose(item)
+      else setPendingCloseItem(item)
+    },
+    renamingItem, setRenamingItem, renameDraft, setRenameDraft, renaming: rename.pending, renameError: rename.error,
+    startRename(item: TerminalListItem) {
+      setRenamingItem(item)
+      setRenameDraft(item.title)
+      rename.clearError()
+    },
+    confirmRename() {
+      const title = renameDraft.trim()
+      if (renamingItem && title) void rename.run('rename', { id: renamingItem.id, title })
+    },
+    confirmPruneOpen, setConfirmPruneOpen, pruningExited: prune.pending,
+    confirmPruneExited: (nodeId = 'all') => prune.run('prune_exited', nodeId === 'all' ? {} : { nodeId }),
   }
 }

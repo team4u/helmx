@@ -2,23 +2,24 @@
  * Conversation right-stage Workbench Terminal panel (`workbenchPanel` id `'terminal'`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
+import { scheduleFocus } from './shortcut-reorder.ts'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
-  HelmxIcon, PaneToolbar, Select, usePersistedState, useScreenTabHost, type SelectOption,
+  HelmxIcon, PaneToolbar, Select, useScreenTabHost, type SelectOption,
 } from '@helmx/ui'
-import { useHostNodes, usePluginClientHost, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
-  TERMINAL_COPY, buildTerminalScreenTarget, formatErrorMessage, parsePersistedRecentCwds, recordRecentCwd,
-  resolvePresetIcon, resolveTerminalContextMeta, type TerminalCreateResult, type TerminalListItem,
+  TERMINAL_COPY, buildTerminalScreenTarget,
+  resolvePresetIcon, resolveTerminalContextMeta, type TerminalListItem,
 } from './types.ts'
 import {
-  createTerminalRuntimeStore, useTerminalActions,
-  resolveTerminalWorkbenchSelection, useWorkbenchSelectedTerminal,
-  useTerminalList, useTerminalLiveDocs, useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
+  useTerminalActions, useTerminalCreate,
+  useWorkbenchSelection,
+  useTerminalList, useTerminalPreferences, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
@@ -36,55 +37,35 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const nodes = useHostNodes()
   const tabHost = useScreenTabHost()
 
   const conversation = props.conversation
   const conversationId = conversation?.id ?? ctx.conversationId
   const targetNodeId = conversation?.nodeId ?? 'local'
   const targetCwd = conversation?.cwd ?? ''
-  const liveDocs = useTerminalLiveDocs()
+  const { terminals, presets, update } = useTerminalList({ list: tabHost.active, scope: conversationId })
 
-  const [selectedId, setSelectedId] = useWorkbenchSelectedTerminal(conversationId)
-  const [, setRecentCwds] = usePersistedState<Record<string, string[]>>('recent-cwds', {}, {
-    tier: 'local', parse: parsePersistedRecentCwds,
-  })
-
-  const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
+  const { create, launchingPresetId, submitting } = useTerminalCreate('wb')
   const [explicitFocusSeq, setExplicitFocusSeq] = useState(0)
 
-  const { presets } = liveDocs
   const hasShellPreset = presets.some((preset) => preset.id === 'shell')
   const preferences = useTerminalPreferences()
-  const host = usePluginClientHost()
-  const runtimeStore = useMemo(() => createTerminalRuntimeStore(), [host, conversationId])
-  const runtimeById = useTerminalRuntimeDetails(runtimeStore, liveDocs, {
-    enabled: tabHost.active && liveDocs.sessions.some((session) => session.desiredState !== 'closing'),
-  })
-  const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
-
-  const { scopedTerminals, otherNodeTerminals, activeTerminal } = useMemo(
-    () => resolveTerminalWorkbenchSelection(allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params),
-    [allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params],
+  const { scopedTerminals, otherNodeTerminals, activeTerminal, setSelectedId } = useWorkbenchSelection(
+    terminals, conversationId, targetNodeId, targetCwd, props.params,
   )
 
   const activeTerminalId = activeTerminal?.id
   const openDrawerInScreen = (drawer: 'shortcuts' | 'shortcuts-create' | 'toolbar'): void => {
     if (activeTerminalId) ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminalId, drawer }))
   }
-  const viewport = useTerminalViewportControls(activeTerminalId, preferences, openDrawerInScreen, runtimeStore.update)
+  const viewport = useTerminalViewportControls(activeTerminalId, preferences, openDrawerInScreen, update)
   const { controllerRef, shortcutsPopoverOpen } = viewport
 
   useEffect(() => {
     if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
-    let cancelled = false
-    const run = (): void => { if (!cancelled && !isMobileViewport()) controllerRef.current?.focusTerminal() }
-    if (typeof requestAnimationFrame === 'function') {
-      const rafId = requestAnimationFrame(run)
-      return () => { cancelled = true; if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId) }
-    }
-    const timer = setTimeout(run, 0)
-    return () => { cancelled = true; clearTimeout(timer) }
+    return scheduleFocus(() => {
+      if (!isMobileViewport()) controllerRef.current?.focusTerminal()
+    })
   }, [explicitFocusSeq, activeTerminalId, controllerRef])
 
   const selectOptions = useMemo<SelectOption<string>[]>(() => {
@@ -106,20 +87,10 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     onClosed: (target) => setSelectedId((prev) => (prev === target.id ? '' : prev)),
   })
 
-  const handleQuickLaunch = useCallback(async (presetId: string): Promise<void> => {
-    if (targetCwd.trim() === '') { ctx.openScreen(buildTerminalScreenTarget({ node: targetNodeId, create: true })); return }
-    setLaunchingPresetId(presetId)
-    try {
-      const res = (await ctx.callAction('create', {
-        nodeId: targetNodeId, cwd: targetCwd, presetId,
-        ...(conversationId !== undefined ? { conversationId } : {}),
-        requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      })) as TerminalCreateResult
-      setRecentCwds((prev) => recordRecentCwd(prev, targetNodeId, targetCwd))
-      if (res.item.id) focusCreated(res.item.id)
-    } catch (err) { ctx.notify(formatErrorMessage(err), 'error') }
-    finally { setLaunchingPresetId(null) }
-  }, [ctx, targetNodeId, targetCwd, conversationId, focusCreated, setRecentCwds])
+  const handleQuickLaunch = (presetId: string) => {
+    if (!targetCwd.trim()) return ctx.openScreen(buildTerminalScreenTarget({ node: targetNodeId, create: true }))
+    return create({ nodeId: targetNodeId, cwd: targetCwd, presetId, conversationId }, id => { if (id) focusCreated(id) })
+  }
 
   return (
     <div className="term-workbench" data-testid="terminal-workbench">
@@ -135,7 +106,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
-                  variant="secondary" size="sm" icon="plus" pending={launchingPresetId !== null} disabled={launchingPresetId !== null}
+                  variant="secondary" size="sm" icon="plus" pending={submitting} disabled={submitting}
                   title={t(TERMINAL_COPY.workbenchQuickLaunch)} aria-label={t(TERMINAL_COPY.workbenchQuickLaunch)} data-testid="terminal-workbench-launch-menu"
                 >
                   <span className="pane-action-label">{t(TERMINAL_COPY.workbenchQuickLaunch)}</span>
@@ -144,7 +115,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" portalled inline={props.inlineDialog}>
                 {presets.map((preset) => (
-                  <DropdownMenuItem key={preset.id} icon={resolvePresetIcon(preset.id, presets)} disabled={launchingPresetId !== null} onSelect={() => void handleQuickLaunch(preset.id)}>
+                  <DropdownMenuItem key={preset.id} icon={resolvePresetIcon(preset.id, presets)} disabled={submitting} onSelect={() => void handleQuickLaunch(preset.id)}>
                     {preset.name}
                   </DropdownMenuItem>
                 ))}

@@ -283,12 +283,7 @@ export function attachCopyOnSelect(options: CopyOnSelectOptions): () => void {
   return () => { container.removeEventListener(downEv, onDown as EventListener); container.removeEventListener(upEv, onUp as EventListener) }
 }
 
-export interface CanvasRightClickCopyOptions {
-  container: HTMLElement
-  getTerminal: () => Terminal | null
-  onCopied?: (text: string) => void
-  copyImpl?: (text: string) => Promise<boolean>
-}
+export type CanvasRightClickCopyOptions = Omit<CopyOnSelectOptions, 'isEnabled'>
 
 export function attachCanvasRightClickCopy(options: CanvasRightClickCopyOptions): () => void {
   const { container, getTerminal, onCopied } = options
@@ -467,6 +462,12 @@ export function stripUrlWrappingAndPunctuation(rawUrl: string): string {
   return s
 }
 
+export function terminalUrlPort(url: URL) {
+  if (!url.port) return isLocalhostHostname(url.hostname) ? (url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80) : undefined
+  const port = Number(url.port)
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
 function parseValidatedTerminalUrl(raw: string, lineIndex: number): ExtractedTerminalUrl | null {
   const cleaned = stripUrlWrappingAndPunctuation(raw)
   if (!cleaned) return null
@@ -474,13 +475,7 @@ function parseValidatedTerminalUrl(raw: string, lineIndex: number): ExtractedTer
     const p = new URL(cleaned)
     if (!SUPPORTED_PROTOCOLS.has(p.protocol) || !p.hostname) return null
     const isLocalhost = isLocalhostHostname(p.hostname)
-    let port: number | undefined
-    if (p.port !== '') {
-      const n = Number(p.port)
-      if (Number.isSafeInteger(n) && n >= 1 && n <= 65535) port = n
-    } else if (isLocalhost) {
-      port = p.protocol === 'https:' || p.protocol === 'wss:' ? 443 : 80
-    }
+    const port = terminalUrlPort(p)
     return {
       url: cleaned, protocol: p.protocol as ExtractedTerminalUrl['protocol'],
       host: p.host, hostname: p.hostname, path: `${p.pathname}${p.search}${p.hash}`,

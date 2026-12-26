@@ -26,7 +26,7 @@ import {
 } from './clipboard-links.ts'
 import {
   MAX_SENDBOX_HEIGHT, MIN_SENDBOX_HEIGHT, TERMINAL_INPUT_COPY, TERMINAL_TEMPLATE_SLOT_FORMATS,
-  KEYDOWN_SPECIAL_MAP, abortableSleep, applyAtMentionSelection, applyMobileModifiersToInput, clampSendBoxHeight, createKeybindingRunner,
+  KEYDOWN_SPECIAL_MAP, applyAtMentionSelection, applyMobileModifiersToInput, clampSendBoxHeight, createKeybindingRunner,
   dispatchSendBoxText, extractAtMentionContext, extractKeybindingSendBoxText,
   extractSendBoxModifiedInput, extractSlashShortcutContext, filterSlashKeybindings,
   formatActiveModifiersLabel, hasActiveMobileModifier, hasLockedMobileModifier,
@@ -37,7 +37,7 @@ import {
   type TerminalKeybinding, type TerminalPreferencesDoc, type WorkspaceFileItem, type XtermSendBoxTarget,
 } from './keybindings.ts'
 import type { TerminalWorkspaceFilesResult } from '../contracts.js'
-import { useAsyncRequest, useTerminalPreferences } from './live-docs.ts'
+import { useTerminalPreferences, useWorkspaceQuery } from './live-docs.ts'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
@@ -111,8 +111,10 @@ export function SendBox(props: SendBoxProps): ReactNode {
   const [uploadingCount, setUploadingCount] = useState(0)
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
   const [mention, setMention] = useState<AtMentionContext | null>(null)
-  const { data: fileMatches, loading: mentionLoading, error: mentionError, run: lookupFiles, reset: resetFileLookup, invalidate: invalidateFileLookup } = useAsyncRequest<WorkspaceFileItem[]>()
-  const mentionItems = fileMatches ?? []
+  const lookup = useWorkspaceQuery<TerminalWorkspaceFilesResult>('list_workspace_files', {
+    id: terminalId, query: mention?.query, limit: 15,
+  }, { enabled: !!terminalId && mention !== null, delay: mentionDebounceMs })
+  const mentionItems = lookup.data?.items ?? []
   const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null)
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
   const [templateSession, setTemplateSession] = useState<TemplateSessionState | null>(null)
@@ -147,7 +149,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
     onSendSequence, onRunKeybinding, onModifierIntercept, onConsumeOnceModifiers, onConsumePendingInsert,
   }
 
-  const clearMention = useCallback((): void => { setMention(null); resetFileLookup() }, [resetFileLookup])
+  const clearMention = useCallback(() => setMention(null), [])
   const scheduleFocusCaret = (pos: number): void => { setTimeout(() => { if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, pos) }, 0) }
   const resetTextareaHeight = (): void => { const el = textareaRef.current; if (el) { el.style.height = `${MIN_SENDBOX_HEIGHT}px`; el.style.overflowY = 'hidden' } }
 
@@ -244,19 +246,6 @@ export function SendBox(props: SendBoxProps): ReactNode {
   }, [text])
 
   // --- Unified `@` File Mention & `/` Shortcut Completion ---
-  const mentionQuery = mention?.query ?? null
-  useEffect(() => {
-    if (mentionQuery === null || !terminalId) { resetFileLookup(); return }
-    const pending = new AbortController()
-    void lookupFiles(async () => {
-      await abortableSleep(mentionDebounceMs, pending.signal)
-      if (pending.signal.aborted) return []
-      const result = await ctx.callAction('list_workspace_files', { id: terminalId, query: mentionQuery, limit: 15 }) as TerminalWorkspaceFilesResult
-      return result.items
-    })
-    return () => { pending.abort(); invalidateFileLookup() }
-  }, [ctx, terminalId, mentionQuery, mentionDebounceMs, lookupFiles, resetFileLookup, invalidateFileLookup])
-
   const processContext = useMemo(() => resolveTerminalProcessContext({ activePresetId, activeProcess, foregroundCommand, processOverride }), [activePresetId, activeProcess, foregroundCommand, processOverride])
   const slashContext = !disabled && !hasActiveMods && templateSession === null && dismissedSlashText !== text ? extractSlashShortcutContext(text) : null
   const slashPartitioned = useMemo(() => slashContext !== null ? filterSlashKeybindings(prefs.keybindings, slashContext.query, { mode, activePresetId, activeProcess, foregroundCommand, processOverride }) : null, [slashContext, prefs.keybindings, mode, activePresetId, activeProcess, foregroundCommand, processOverride])
@@ -458,9 +447,9 @@ export function SendBox(props: SendBoxProps): ReactNode {
                   </div>
                 ) : null}
               </div>
-            ) : mentionLoading ? (
+            ) : terminalId && !lookup.ready && !lookup.error ? (
               <LoadingState className="helmx-completion-state" label={t(TERMINAL_INPUT_COPY.mentionsLoading)} />
-            ) : mentionError ? (
+            ) : lookup.error ? (
               <div className="helmx-completion-state" role="alert"><Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout></div>
             ) : mentionItems.length === 0 ? (
               <div className="helmx-completion-state"><EmptyState compact title={t(TERMINAL_INPUT_COPY.mentionsEmpty)} /></div>

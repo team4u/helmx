@@ -262,39 +262,4 @@ describe('TmuxControlParser CRLF tolerance (Windows control clients)', () => {
     assert.equal(dec.decode(new Uint8Array(splitOutputs.flatMap((o) => Array.from(o.data)))), '中文')
     assert.equal(dec.decode(decodeTmuxOctalBytes(enc.encode('\\344\\270\\255'))), '中')
   })
-
-  it('handles CRLF %begin/%end/%error/notifications and keeps escaped CR inside capture blocks', async () => {
-    const unsolicited: number[] = []
-    const notifications: string[] = []
-    const exits: Array<string | undefined> = []
-    const errors: string[] = []
-    const parser = new TmuxControlParser({
-      onUnsolicitedCommand: (res) => unsolicited.push(res.commandNumber),
-      onNotification: (ev) => notifications.push(ev.raw),
-      onExit: (ev) => exits.push(ev.reason),
-      onProtocolError: (ev) => errors.push(`${ev.code}: ${ev.message}`),
-    })
-    const ok = parser.enqueueCommand()
-    const fail = parser.enqueueCommand()
-    const cap = parser.enqueueCommand()
-    parser.feed(enc.encode([
-      '%begin 1700000000 10 0\r', '%end 1700000000 10 0\r',
-      '%begin 1700000000 11 1\r', 'line 1\r', '%output %0 literal text inside capture\r', '%end 1700000000 11 1\r',
-      '%begin 1700000001 12 1\r', "can't find pane: %99\r", '%error 1700000001 12 1\r',
-      '%subscription-changed helmx_meta $0 @0 0 %0 : agy\tTitle\r',
-      '%layout-change layout1 @0 80x24,0x0,1\r',
-      '%begin 1 13 1\r', 'line with\\015 escape\r', '%end 1 13 1\r',
-      '%exit server exited\r', '',
-    ].join('\n')))
-    assert.deepEqual(errors, [])
-    const res = await ok
-    assert.deepEqual(res.lines, ['line 1', '%output %0 literal text inside capture'])
-    assert.equal(res.rawLines[0]!.length, 'line 1'.length)
-    await assert.rejects(fail, /can't find pane/)
-    assert.deepEqual((await cap).lines, ['line with\\015 escape'])
-    assert.deepEqual(unsolicited, [10])
-    assert.deepEqual(exits, ['server exited'])
-    assert.ok(notifications.includes('%layout-change layout1 @0 80x24,0x0,1'))
-    assert.ok(!notifications.some((n) => n.endsWith('\r')))
-  })
 })

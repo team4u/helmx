@@ -84,18 +84,6 @@ const MAX_PENDING_TERMINAL_INPUTS = 128
 /** 35ms clears two 15.6ms Windows clock ticks so psmux consumes the preceding named-key batch cleanly. */
 const DEFAULT_PSMUX_NAMED_KEY_SETTLE_MS = 35
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
-  if (signal.aborted) return Promise.resolve(undefined)
-  return new Promise<T | undefined>((resolve) => {
-    const onAbort = () => resolve(undefined)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
-      () => { signal.removeEventListener('abort', onAbort); resolve(undefined) },
-    )
-  })
-}
-
 const NON_RETRYABLE_ATTACH_ERRORS: ReadonlySet<string> = new Set([
   'validation_error', 'not_found', 'not_supported', 'node_capability_unsupported', 'node_offline',
   'path_outside_workspace', 'terminal_platform_unsupported', 'terminal_tmux_unavailable',
@@ -181,7 +169,7 @@ export class TerminalActor {
   readonly #reconnectBackoffMs: readonly number[]
   readonly #psmuxNamedKeySettleMs: number
   #controlEpoch = new AbortController()
-  #namedKeySettleWait: Promise<boolean> | undefined
+  #nextInputAt = 0
   readonly #now: () => number
   readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -199,7 +187,8 @@ export class TerminalActor {
   #cols = DEFAULT_TERMINAL_COLS
   #rows = DEFAULT_TERMINAL_ROWS
   #lastHumanInteractionAt = 0
-  #disposed = false
+  get signal() { return this.#disposeController.signal }
+  get #disposed() { return this.signal.aborted }
   #attachingPromise: Promise<void> | undefined
   #inputTail: Promise<void> = Promise.resolve()
   #pendingInputs = 0
@@ -317,11 +306,11 @@ export class TerminalActor {
   subscribePreview(changed: () => void, closed: () => void): () => void {
     this.#previewListeners.add(changed)
     const unsubscribe = this.subscribeState(changed)
-    this.#disposeController.signal.addEventListener('abort', closed, { once: true })
+    this.signal.addEventListener('abort', closed, { once: true })
     return () => {
       this.#previewListeners.delete(changed)
       unsubscribe()
-      this.#disposeController.signal.removeEventListener('abort', closed)
+      this.signal.removeEventListener('abort', closed)
     }
   }
 
@@ -349,10 +338,11 @@ export class TerminalActor {
   async #doAttach(): Promise<void> {
     this.#timers.cancel('reconnect')
     if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) { this.#stateMachine.setProcessState('offline'); return }
+    const epoch = this.#controlEpoch.signal
     let pipe: TerminalPipeHandle
     try {
       await this.#probe.ensureReady()
-      if (this.#disposed) return
+      if (epoch.aborted || this.#disposed) return
       const { adapter, runtimeContext, capabilities } = this.#probe.backend
       const args = adapter.buildControlAttachArgs(this.#session.ownerId, this.#session.tmuxSessionName, capabilities.supportsPauseAfter ? 5 : undefined)
       const attachCwd = runtimeContext.platform === 'win32' && runtimeContext.dataDir ? runtimeContext.dataDir : this.#session.cwd
@@ -362,13 +352,14 @@ export class TerminalActor {
         detachable: true,
       })
     } catch (err) {
+      if (epoch.aborted) return
       if (!this.#disposed && this.#session.desiredState !== 'closing') {
         if (err instanceof HelmxError && err.code === 'node_offline') this.#stateMachine.setProcessState('offline')
         else if (isRetryableAttachError(err) && this.#provider.getNodeInfo(this.#session.nodeId)?.online) this.#scheduleReconnect()
       }
       throw err
     }
-    if (this.#disposed) { pipe.exited.catch(() => undefined); pipe.close(); return }
+    if (epoch.aborted || this.#disposed) { pipe.exited.catch(() => undefined); pipe.close(); return }
 
     const parser = new TmuxControlParser({
       onOutput: (ev) => { if (!this.#paneId) this.#paneId = ev.paneId; this.#handleTmuxOutput(ev.data) },
@@ -378,11 +369,12 @@ export class TerminalActor {
         if (parsed) this.#updateForeground(parsed, true)
       },
       onPause: (paneId) => { void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined) },
-      onExit: () => undefined,
     })
 
     this.#pipe = pipe; this.#parser = parser
-    pipe.stdout.on('data', (chunk: Buffer | Uint8Array) => parser.feed(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)))
+    const feed = (chunk: Uint8Array) => parser.feed(chunk)
+    pipe.stdout.on('data', feed)
+    epoch.addEventListener('abort', () => pipe.stdout.off('data', feed), { once: true })
     void pipe.exited.then(
       () => this.#handlePipeDisconnected(pipe, false),
       (err: unknown) => this.#handlePipeDisconnected(pipe, err instanceof HelmxError && err.code === 'node_pipe_closed'),
@@ -397,7 +389,7 @@ export class TerminalActor {
       if (this.#probe.control.supportsSubscription && this.#paneId) {
         await this.#sendControlCommand(buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId)).catch(() => undefined)
       }
-      this.#rehydrateAllClients()
+      if (!epoch.aborted) this.#rehydrateAllClients()
     } catch (err) {
       if (this.#pipe === pipe) {
         this.#releasePipe(err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503), true)
@@ -412,10 +404,12 @@ export class TerminalActor {
   #releasePipe(error: Error, close: boolean): void {
     const pipe = this.#pipe
     const parser = this.#parser
+    this.#clearInspectTimers()
+    this.#runtimeProbeSeq += 1
     this.#pipe = undefined
     this.#parser = undefined
     parser?.failPendingCommands(error)
-    this.#namedKeySettleWait = undefined
+    this.#nextInputAt = 0
     this.#controlEpoch.abort()
     this.#controlEpoch = new AbortController()
     if (close) {
@@ -447,14 +441,14 @@ export class TerminalActor {
   }
 
   detach(): void {
-    this.#timers.cancel('reconnect'); this.#timers.cancel('resize'); this.#clearInspectTimers()
-    this.#runtimeProbeSeq += 1
+    // A reconnect may start before the old node finishes opening its pipe.
+    this.#attachingPromise = undefined
     this.#releasePipe(new HelmxError('terminal_detached', 'Terminal actor detached', 409), true)
   }
 
   dispose(wsCloseCode = 4009, wsCloseReason = 'plugin_stopped'): void {
-    this.#disposed = true
-    if (!this.#disposeController.signal.aborted) this.#disposeController.abort()
+    if (this.#disposed) return
+    this.#disposeController.abort()
     this.detach()
     this.#stateMachine.dispose()
     this.#releaseClients(wsCloseCode, wsCloseReason)
@@ -631,14 +625,23 @@ export class TerminalActor {
   }
 
   async #sendInputNow(input: ActorInput): Promise<void> {
-    const disposed = this.#disposeController.signal
-    const signal = input.signal ? AbortSignal.any([input.signal, disposed]) : disposed
-    const assertLive = () => { if (signal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
+    const signal = input.signal ? AbortSignal.any([input.signal, this.signal]) : this.signal
+    const assertLive = () => { if (signal.aborted) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
     const sleepOrAbort = async (ms: number) => {
-      if (ms > 0 && (!(await abortableSleep(ms, signal)) || this.#disposed)) throw new HelmxError('aborted', 'Terminal send aborted', 499)
+      if (ms > 0) await abortableSleep(ms, signal)
+      assertLive()
     }
-    const sendCmd = async (cmd: string) => { assertLive(); await this.#awaitNamedKeySettle(signal); await this.#sendControlCommand(cmd) }
-    const sendKey = async (cmd: string) => { await sendCmd(cmd); this.#armNamedKeySettle() }
+    const sendCmd = async (cmd: string) => {
+      // The pipe owns the settle deadline. Cancelling one waiter must not unlock the next.
+      const remaining = this.#nextInputAt - performance.now()
+      if (remaining > 0) await abortableSleep(Math.ceil(remaining), AbortSignal.any([signal, this.#controlEpoch.signal]))
+      assertLive()
+      await this.#sendControlCommand(cmd)
+    }
+    const sendKey = async (cmd: string) => {
+      await sendCmd(cmd)
+      if (this.#adapter.kind === 'psmux') this.#nextInputAt = performance.now() + this.#psmuxNamedKeySettleMs
+    }
     const sendLit = async (enc: { commands: string[]; interrupt: boolean }) => {
       if (enc.interrupt) return sendKey(enc.commands[0]!)
       for (const c of enc.commands) await sendCmd(c)
@@ -673,7 +676,6 @@ export class TerminalActor {
     if (input.enter === true) {
       const delay = input.enterDelayMs ?? ((encodedText?.usedBracketedPaste || (typeof input.text === 'string' && input.text.includes('\n'))) ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
       await sleepOrAbort(delay)
-      assertLive()
       await sendKey(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
     }
     for (const cmd of keyCmds) await sendKey(cmd)
@@ -879,48 +881,24 @@ export class TerminalActor {
   #syncFocusedCount(): void { this.#stateMachine.setFocusedClients(this.#focusedClientCount()) }
   #focusedClientCount(): number { let n = 0; for (const c of this.#clients.values()) if (c.focused) n += 1; return n }
 
-  #armNamedKeySettle(): void {
-    if (this.#adapter.kind !== 'psmux' || this.#psmuxNamedKeySettleMs <= 0) return
-    this.#namedKeySettleWait = abortableSleep(this.#psmuxNamedKeySettleMs, this.#controlEpoch.signal)
-  }
-
-  async #awaitNamedKeySettle(callerSignal: AbortSignal): Promise<void> {
-    const pending = this.#namedKeySettleWait
-    if (!pending) return
-    const elapsed = await raceAbort(pending, callerSignal)
-    if (elapsed !== undefined && this.#namedKeySettleWait === pending) this.#namedKeySettleWait = undefined
-    if (callerSignal.aborted || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
-  }
-
-  #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {
+  async #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {
     const pipe = this.#pipe, parser = this.#parser
     if (!pipe || !parser) return Promise.reject(new HelmxError('node_pipe_closed', 'terminal control pipe is not connected', 503))
-    const rawPromise = parser.enqueueCommand(onSettledSync)
+    const reply = parser.enqueueCommand(onSettledSync)
+    const timeoutMs = this.#controlCommandTimeoutMs
+    const timeout = setTimeout(() => {
+      if (this.#pipe !== pipe || this.#disposed) return
+      const error = new HelmxError('terminal_control_timeout', `Terminal control command timed out after ${timeoutMs}ms`, 504, { id: this.id, nodeId: this.#session.nodeId, timeoutMs })
+      this.#releasePipe(error, true)
+      if (this.#session.desiredState !== 'closing') this.#scheduleReconnect()
+    }, timeoutMs)
+    timeout.unref?.()
     try {
       pipe.stdin.write(`${commandLine}\n`)
     } catch (err) {
-      const wrapped = new HelmxError('node_pipe_closed', `Failed to write control command: ${errorMessageOf(err)}`, 503)
-      parser.failPendingCommands(wrapped)
-      return Promise.reject(wrapped)
+      parser.failPendingCommands(new HelmxError('node_pipe_closed', `Failed to write control command: ${errorMessageOf(err)}`, 503))
     }
-    const timeoutMs = this.#controlCommandTimeoutMs
-    return new Promise<TmuxCommandResult>((resolve, reject) => {
-      let settled = false
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        reject(new HelmxError('terminal_control_timeout', `Terminal control command timed out after ${timeoutMs}ms`, 504, { id: this.#session.id, nodeId: this.#session.nodeId, timeoutMs }))
-        if (this.#pipe === pipe && !this.#disposed) {
-          this.detach()
-          if (this.#session.desiredState !== 'closing') this.#scheduleReconnect()
-        }
-      }, timeoutMs)
-      timer.unref?.()
-      rawPromise.then(
-        (res) => { if (!settled) { settled = true; clearTimeout(timer); resolve(res) } },
-        (err) => { if (!settled) { settled = true; clearTimeout(timer); reject(err) } },
-      )
-    })
+    try { return await reply } finally { clearTimeout(timeout) }
   }
 
   #writeRawToClient(c: ClientAttachment, payload: string): void { if (this.#clients.has(c.id)) try { c.conn.send(payload) } catch { /* closing */ } }
@@ -936,7 +914,7 @@ export class TerminalActor {
 
   #clearInspectTimers(): void {
     this.#outputDirtyForInspect = false
-    for (const slot of ['inspectThrottle', 'inspectSettle', 'pendingIdle', 'bgWatch', 'sendRecheck'] as const) this.#timers.cancel(slot)
+    this.#timers.clear()
     this.#bgCheckSeq += 1; this.#baselineCaptureSeq += 1; this.#bgCheckInFlight = false; this.#pendingShellBgCheck = false
   }
 

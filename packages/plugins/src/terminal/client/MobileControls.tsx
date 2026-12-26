@@ -5,7 +5,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, EmptyState, HelmxIcon, IconButton, SegmentedControl,
   useIsomorphicLayoutEffect, useKeepAliveBoundary, usePersistedState, type HelmxIconName, type LocalizedText,
@@ -23,8 +23,8 @@ import {
   type ResolvedMobileToolbarItem, type ResolvedTerminalProcessContext, type TerminalKeybinding,
   type TerminalPreferencesDoc, type XtermSendBoxTarget,
 } from './keybindings.ts'
-import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
-import { useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
+import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent } from './mobile-helpers.ts'
+import { useHeldKey, useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
 import { KeybindingChipList, ProcessSwitcher } from './shortcut-shared.tsx'
 import { SendBox } from './SendBox.tsx'
@@ -235,17 +235,8 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     setSendBoxOverride(true)
     setAutoFocusSendBox(true)
   })
-  const repeatRef = useRef<{ cancel?: () => void; start: { pointerId: number; x: number; y: number } | null; didRepeat: boolean }>({ start: null, didRepeat: false })
-
-  const stopRepeat = useCallback((): void => {
-    const r = repeatRef.current
-    r.cancel?.()
-    r.cancel = undefined
-    r.start = null
-  }, [])
-
-  useEffect(() => stopRepeat, [stopRepeat])
-  useEffect(() => { if (disabled) stopRepeat() }, [disabled, stopRepeat])
+  const hold = useHeldKey(disabled, 75, 12)
+  const didRepeat = useRef(false)
 
   const prevTerminalIdRef = useRef(terminalId)
   useEffect(() => {
@@ -295,19 +286,6 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     consumeOnceModifiers()
     refs.current.onSendSequence(encoded)
   }, [disabled, consumeOnceModifiers])
-
-  const startKeyRepeat = (e: PointerEvent<HTMLButtonElement>, sequence: string): void => {
-    e.preventDefault()
-    if (disabled) return
-    stopRepeat()
-    const r = repeatRef.current
-    r.didRepeat = false
-    r.start = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
-    r.cancel = startMobileKeyRepeat(() => {
-      r.didRepeat = true
-      sendModifiableSequence(sequence)
-    }, 75)
-  }
 
   const handleModifierTap = useCallback((mod: MobileModifierName): void => {
     if (disabled) return
@@ -408,10 +386,15 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
       return (
         <button
           key={item.id} type="button" disabled={disabled} aria-label={aria} title={aria} className={`term-keycap${isIcon ? ' term-keycap--icon' : ''}`}
-          onPointerDown={(e) => startKeyRepeat(e, seq)}
-          onPointerMove={(e) => { const s = repeatRef.current.start; if (s && s.pointerId === e.pointerId && (Math.abs(e.clientX - s.x) > 12 || Math.abs(e.clientY - s.y) > 12)) stopRepeat() }}
-          onPointerUp={stopRepeat} onPointerCancel={stopRepeat} onPointerLeave={stopRepeat} onMouseDown={preventFocusEvent} onTouchStart={preventFocusEvent}
-          onClick={() => { if (disabled) return; if (repeatRef.current.didRepeat) { repeatRef.current.didRepeat = false; return } sendModifiableSequence(seq, false) }}
+          {...hold.handlers}
+          onPointerDown={e => hold.start(e, () => {
+            didRepeat.current = true
+            sendModifiableSequence(seq)
+          }, () => { didRepeat.current = false })}
+          onClick={() => {
+            if (!disabled && !didRepeat.current) sendModifiableSequence(seq)
+            didRepeat.current = false
+          }}
         >
           {content}
         </button>

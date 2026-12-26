@@ -16,9 +16,13 @@ export function moveArrayItem<T>(list: readonly T[], from: number, to: number): 
   return next
 }
 
-export function scheduleFocus(fn: () => void): void {
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn)
-  else setTimeout(fn, 0)
+export function scheduleFocus(fn: () => void): () => void {
+  if (typeof requestAnimationFrame === 'function') {
+    const frame = requestAnimationFrame(fn)
+    return () => cancelAnimationFrame(frame)
+  }
+  const timer = setTimeout(fn, 0)
+  return () => clearTimeout(timer)
 }
 
 const setCap = (el: HTMLElement, id: number): void => { try { el.setPointerCapture(id) } catch { /* ignore */ } }

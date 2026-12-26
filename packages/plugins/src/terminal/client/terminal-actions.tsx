@@ -22,31 +22,20 @@ function TerminalActionMenuItems({ item, menus: { testIdPrefix, actions }, close
 }): ReactNode {
   const { onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose } = actions
   const t = usePluginTranslator()
-  const run = (fn: () => void) => () => { closeMenu(); fn() }
+  const action = (id: string, icon: HelmxIconName, title: keyof typeof TERMINAL_COPY, run?: (target: TerminalListItem) => void) => run && (
+    <DropdownMenuItem icon={icon} danger={id === 'close'} data-testid={`${testIdPrefix}-${id}-${item.id}`}
+      onSelect={() => { closeMenu(); run(item) }}>
+      {t(TERMINAL_COPY[title])}
+    </DropdownMenuItem>
+  )
   return (
     <>
-      {onOpenSplitTerminal ? (
-        <DropdownMenuItem icon="columns" data-testid={`${testIdPrefix}-split-${item.id}`} onSelect={run(() => onOpenSplitTerminal(item.id))}>
-          {t(TERMINAL_COPY.openInRightSplit)}
-        </DropdownMenuItem>
-      ) : null}
-      {item.processState === 'exited' && onRequestRestart ? (
-        <DropdownMenuItem icon="rotate-cw" data-testid={`${testIdPrefix}-restart-${item.id}`} onSelect={run(() => onRequestRestart(item))}>
-          {t(TERMINAL_COPY.restart)}
-        </DropdownMenuItem>
-      ) : null}
-      {onRequestNewFromTerminal ? (
-        <DropdownMenuItem icon="copy" data-testid={`${testIdPrefix}-new-from-${item.id}`} onSelect={run(() => onRequestNewFromTerminal(item))}>
-          {t(TERMINAL_COPY.newFromTerminal)}
-        </DropdownMenuItem>
-      ) : null}
-      <DropdownMenuItem icon="edit-3" data-testid={`${testIdPrefix}-rename-${item.id}`} onSelect={run(() => onRequestRename(item))}>
-        {t(TERMINAL_COPY.rename)}
-      </DropdownMenuItem>
+      {action('split', 'columns', 'openInRightSplit', onOpenSplitTerminal && (target => onOpenSplitTerminal(target.id)))}
+      {item.processState === 'exited' && action('restart', 'rotate-cw', 'restart', onRequestRestart)}
+      {action('new-from', 'copy', 'newFromTerminal', onRequestNewFromTerminal)}
+      {action('rename', 'edit-3', 'rename', onRequestRename)}
       <DropdownMenuSeparator />
-      <DropdownMenuItem icon="x" danger data-testid={`${testIdPrefix}-close-${item.id}`} onSelect={run(() => onRequestClose(item))}>
-        {t(TERMINAL_COPY.closeTerminal)}
-      </DropdownMenuItem>
+      {action('close', 'x', 'closeTerminal', onRequestClose)}
     </>
   )
 }

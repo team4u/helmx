@@ -4,7 +4,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -12,7 +12,8 @@ import {
   advanceMobileModifierMode, applyMobileModifiersToInput, encodeNamedKeyToAnsi, hasActiveMobileModifier,
   type MobileModifierMode, type MobileModifierName, type MobileModifierState,
 } from './keybindings.ts'
-import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
+import { useHeldKey } from './live-docs.ts'
+import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent } from './mobile-helpers.ts'
 
 export type VirtualKeyboardLayout = 'abc' | '123' | 'sym' | 'fn'
 export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
@@ -64,21 +65,9 @@ export function MobileVirtualKeyboard({
   const trackersRef = useRef<Map<number, PointerTracker>>(new Map())
   const lastShiftTapRef = useRef(0)
   const lastPointerRef = useRef<{ slotId: string; at: number } | null>(null)
-  const bsState = useRef<{ start: { pointerId: number; x: number; y: number } | null; cancelRepeat?: () => void; onBackspace: () => void }>({
-    start: null, onBackspace,
-  })
-  bsState.current.onBackspace = onBackspace
-
-  const clearBs = useCallback((): void => {
-    const b = bsState.current
-    b.cancelRepeat?.()
-    b.cancelRepeat = undefined
-    b.start = null
-    setBackspacePressed(false)
-  }, [])
-
-  useEffect(() => clearBs, [clearBs])
-  useEffect(() => { if (disabled) clearBs() }, [disabled, clearBs])
+  const hold = useHeldKey(disabled, 70, SLIDE_CANCEL_PX, setBackspacePressed)
+  const backspace = useRef(onBackspace)
+  backspace.current = onBackspace
 
   const releaseSlot = useCallback((slotId: string): void => {
     setPressedSlots((prev) => { if (!prev.has(slotId)) return prev; const n = new Set(prev); n.delete(slotId); return n })
@@ -143,17 +132,6 @@ export function MobileVirtualKeyboard({
     if (tr) { releaseSlot(tr.slotId); lastPointerRef.current = { slotId: tr.slotId, at: Date.now() } }
   }
 
-  const onBsDown = (e: PointerEvent<HTMLButtonElement>): void => {
-    e.preventDefault()
-    if (disabled) return
-    clearBs()
-    const b = bsState.current
-    b.start = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
-    setBackspacePressed(true); b.onBackspace()
-    lastPointerRef.current = { slotId: 'vk-backspace', at: Date.now() }
-    b.cancelRepeat = startMobileKeyRepeat(() => b.onBackspace(), 70)
-  }
-
   const renderCharBtn = (ch: string, r: number, c: number): ReactNode => {
     const display = layout === 'abc' && shift !== 'off' ? ch.toUpperCase() : ch
     const slotId = `vk-${layout}-${r}-${c}`, pressed = pressedSlots.has(slotId)
@@ -209,10 +187,12 @@ export function MobileVirtualKeyboard({
               type="button" disabled={disabled}
               className={`term-vk-key term-vk-key--mod ${layout === 'abc' ? 'term-vk-key--side-abc' : 'term-vk-key--side-sym'}${backspacePressed ? ' term-vk-key--pressed' : ''}`}
               aria-label={t(TERMINAL_INPUT_COPY.vkBackspace)} data-testid="vk-backspace-key"
-              onPointerDown={onBsDown}
-              onPointerMove={(e) => { const s = bsState.current.start; if (s && s.pointerId === e.pointerId && (Math.abs(e.clientX - s.x) > SLIDE_CANCEL_PX || Math.abs(e.clientY - s.y) > SLIDE_CANCEL_PX)) clearBs() }}
-              onPointerUp={clearBs} onPointerCancel={clearBs} onPointerLeave={clearBs} onMouseDown={preventFocusEvent} onTouchStart={preventFocusEvent}
-              onClick={() => { if (!disabled && !isRecentPtr('vk-backspace')) bsState.current.onBackspace() }}
+              {...hold.handlers}
+              onPointerDown={e => hold.start(e, () => backspace.current(), () => {
+                onBackspace()
+                lastPointerRef.current = { slotId: 'vk-backspace', at: Date.now() }
+              })}
+              onClick={() => { if (!disabled && !isRecentPtr('vk-backspace')) onBackspace() }}
             >
               <HelmxIcon name="delete" size={16} />
             </button>
