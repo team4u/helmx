@@ -1,3 +1,4 @@
+import { isQuiet } from './quiet-turn.js'
 import {
   applyConversationLiveDelta,
   sameJsonValue,
@@ -183,6 +184,7 @@ function withAuthoritativeSummaryFlags(
   summary: Pick<ConversationSummary, 'runtimeModelOverride' | 'effectiveModelRef'>,
 ): ConversationDetail {
   let next = detail
+  if ('quiet' in next && !isQuiet(summary)) { const { quiet: _, ...rest } = next; next = rest }
   if (summary.runtimeModelOverride === true) { if (next.runtimeModelOverride !== true) next = { ...next, runtimeModelOverride: true } }
   else if (Object.hasOwn(next, 'runtimeModelOverride')) { const { runtimeModelOverride: _, ...rest } = next; next = rest }
   if (typeof summary.effectiveModelRef === 'string' && summary.effectiveModelRef !== '') {

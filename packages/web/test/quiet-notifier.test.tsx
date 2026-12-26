@@ -409,3 +409,13 @@ test('声明式屏条目后台通知：首载基线、blocked/failed/done 按 lo
     await sleep(20); assert.equal(notifications.length, 1)
   })
 })
+
+test('an internal run may publish before settling, only publicly delivered replies notify the browser', async () => {
+  await withQuietEnv({}, async ({ notifications, mount }) => {
+    const quiet = (id: number, status: ConversationSummary['status']) => ({ ...conv(id, status), quiet: true as const })
+    const h = await mount({ conversations: [quiet(1, 'working'), quiet(2, 'working')] })
+    await h.set([quiet(1, 'idle'), conv(2, 'done')])
+    await waitForCondition(() => notifications.some(n => n.options.tag === 'helmx-conv-2'))
+    assert.deepEqual(notifications.map(n => [n.title, n.options.tag]), [[COMPLETED, 'helmx-conv-2']])
+  })
+})

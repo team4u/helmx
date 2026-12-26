@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationDetail, ConversationLive, ConversationSummary, Profile } from '@helmx/protocol/browser'
+import { extractOmniboxPreviewTurns } from '../src/omnibox/preview-model.js'
+import { resolveUnreadFinalResultTarget } from '../src/overview/overview-actions-model.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -185,4 +187,19 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
 
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 2, 4, new Set([1, 2, 4, 5])), [2, 4])
   assert.deepEqual(resolveShiftRangeIds([1, 2, 3, 4, 5], 4, 1, new Set([1, 2, 3, 4, 5])), [1, 2, 3, 4])
+})
+
+
+test('quiet wakeups keep the previous unread answer as the preview and jump target until a published reply arrives', () => {
+  const source = conv({ id: 1, status: 'done', lastEntryId: 3, unread: true })
+  const reply = (id: number, content: string) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content }] })
+  const entries = [reply(1, 'Original'), { id: 2, kind: 'helmx.input', data: { text: 'Internal wake' }, quiet: true as const },
+    { ...reply(3, 'Internal reply'), quiet: true as const }]
+  const detail = { ...source, entries, quiet: true as const }
+  assert.equal(extractCachedConversationSnippet(detail, { conversationId: 1, text: 'Internal stream', tools: [], updatedAt: 5 }), 'Original')
+  assert.deepEqual(extractOmniboxPreviewTurns(entries).map(item => item.text), ['Original'])
+  assert.equal(resolveUnreadFinalResultTarget(source, detail).highlightEntryId, 1)
+  const published = [...entries, reply(4, 'Ready')]
+  assert.deepEqual(extractOmniboxPreviewTurns(published).map(item => item.text), ['Original', 'Ready'])
+  assert.equal(resolveUnreadFinalResultTarget({ ...source, lastEntryId: 4 }, { entries: published }).highlightEntryId, 4)
 })

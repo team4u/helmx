@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
 import { coreRpc } from '../lib/api.js'
@@ -91,6 +92,7 @@ export function extractOmniboxPreviewTurns(entries: ReadonlyArray<ConversationEn
   const out: OmniboxPreviewTurn[] = []
   for (let i = entries.length - 1; i >= 0 && out.length < maxTurns; i -= 1) {
     const entry = entries[i]!
+    if (isQuiet(entry)) continue
     const isLatest = out.length === 0
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
       const data = entry.data !== null && typeof entry.data === 'object' ? (entry.data as Record<string, unknown>) : null

@@ -2,11 +2,13 @@ import { Fragment, useMemo } from 'react'
 import { questionLabel, usePluginClientHost } from '@helmx/plugin-client'
 import { resolveLocalizedText, type AskSpec, type HelmxLocale } from '@helmx/protocol/browser'
 import { Badge, Button, HelmxIcon, ListRow } from '@helmx/ui'
+import { WorkAskCard } from '../conversation/ask-dock/WorkAsk.js'
 import { askInputLayout, type AskDisplayField } from '../conversation/ask-dock/schema-model.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { presentAssistantTurn } from '../conversation/tool-execution-model.js'
 import { buildTimelineItems } from '../conversation/timeline-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { formatFullTimestamp, formatMessageTime, summarizeSingleLine } from '../lib/format.js'
 import { resolveUnreadFinalResultTarget } from '../overview/overview-actions-model.js'
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
@@ -65,7 +67,8 @@ export function ActivityEntry(props: EntryProps) {
   const { kind, source } = props.item
   // Closed buttons and long lists must never fan out into a request per conversation.
   const settled = source.status === 'done' || source.status === 'idle'
-  if ((props.preview || props.expanded) && source.lastEntryId && settled && (kind === 'done' || kind === 'following' || kind === 'blocked')) {
+  const canPreview = kind === 'done' || !props.item.work && (kind === 'following' || kind === 'blocked')
+  if (canPreview && (props.preview || props.expanded) && source.lastEntryId && settled) {
     return <ResultEntry {...props} />
   }
   return <Entry {...props} />
@@ -75,37 +78,47 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
   const { locale, t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
-  const { source, root, kind, at } = item
+  const { source, root, kind, at, work } = item
   const ask = item.ask?.status === 'pending' ? item.ask : undefined
   const sourceTitle = source.title.trim() || t('conv.labelWithId', { id: source.id })
-  const title = useMemo(() => ask ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : sourceTitle, [ask, locale, sourceTitle])
-  const context = [item.project, root.id !== source.id && root.title.trim(), ask && sourceTitle].filter(Boolean).join(' / ')
-  const fields = useMemo(() => ask && (expanded || featured) ? previewFields(ask, locale, title) : [], [ask, locale, expanded, featured, title])
+  const title = useMemo(() => ask && !(work && expanded)
+    ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : work?.title ?? sourceTitle, [ask, locale, sourceTitle, work, expanded])
+  const context = [item.project, root.id !== source.id && root.title.trim(), (ask || work) && sourceTitle, ask && !expanded && work?.title].filter(Boolean).join(' / ')
+  const fields = useMemo(() => ask && !work && (expanded || featured) ? previewFields(ask, locale, title) : [], [ask, work, locale, expanded, featured, title])
   const askText = ask?.description ?? ask?.hint
   const text = askText ? resolveLocalizedText(askText, locale) : detail || item.detail
   const excerpt = text && stripInlineMarkdown(text.slice(0, 640).replace(/^#{1,6}\s+/, ''))
   const duplicate = ask && text && (text.trim() === title.trim() || (text.length <= 640 && excerpt === title.trim()))
   const description = duplicate ? undefined : text
-  const label = copy.labels[kind]
+  const phase = !ask && work?.phase
+  const label = phase && Object.hasOwn(copy.phases, phase) ? copy.phases[phase]! : copy.labels[kind]
   const stamp = formatMessageTime(at)
-  const targetEntry = entryId ?? (kind === 'done' || kind === 'error' ? source.lastEntryId : undefined)
+  const targetEntry = entryId ?? (kind === 'done' && !isQuiet(source) || kind === 'error' ? source.lastEntryId : undefined)
   const jump = () => {
+    if (ask && work && !work.isCurrent()) return
     onLeave?.()
     if (ask) return host.openTarget(`conversation:${ask.conversationId}`, { askId: ask.id })
     const target = `conversation:${source.id}`
     host.openTarget(targetEntry ? `${target}?entry=${targetEntry}` : target)
   }
-  const action = ask ? ask.kind === 'approval' ? copy.review : copy.answer : kind === 'blocked' ? copy.handle : targetEntry ? copy.original : copy.open
-  const go = <Button size={featured ? 'md' : 'sm'} variant={featured || (onLeave && ask && expanded) ? 'primary' : 'secondary'}
-    aria-label={ask && !featured ? `${action} · ${title} · #${source.id}` : undefined} onClick={jump}>
-    {action}<HelmxIcon name="arrow-right" size={14} />
+  const answerHere = ask && work && !expanded
+  const action = ask && work && expanded ? copy.open
+    : ask ? ask.kind === 'approval' ? copy.review : copy.answer
+    : kind === 'blocked' ? copy.handle : targetEntry ? copy.original : copy.open
+  const primary = featured ? !(work && ask && expanded) : onLeave && ask && expanded && !work
+  const go = <Button size={featured ? 'md' : 'sm'} variant={primary ? 'primary' : 'secondary'}
+    aria-label={ask && !featured ? `${action} · ${title} · #${source.id}` : undefined} onClick={answerHere ? onToggle : jump}>
+    {action}<HelmxIcon name={answerHere ? 'chevron-down' : 'arrow-right'} size={14} />
   </Button>
   const meta = <span className="assistant-source">
     {context && <span className="truncate">{context}</span>}<span className="mono">#{source.id}</span>
     <time title={formatFullTimestamp(at)}>{stamp}</time>
   </span>
-  const more = expanded && (!ask || description || fields.length > 0) ? <div className="assistant-detail">
+  const more = expanded && work && ask ? <div onClick={event => event.stopPropagation()}>
+    <WorkAskCard row={work} compact />
+  </div> : expanded && (!ask || description || fields.length > 0) ? <div className="assistant-detail">
     {!featured && !ask && <>{meta}<strong>{title}</strong></>}
+    {work && <Badge tone={tones[kind]}>{label}</Badge>}
     {description && <p>{description.length > 2400 ? `${description.slice(0, 2400)}…` : description}</p>}
     {fields.map(({ key, prompt, options }) => <Fragment key={key}>
       {prompt && <strong>{prompt}</strong>}
@@ -127,7 +140,7 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
       {more}
       <div className="assistant-actions">
         {go}
-        {(description || fields.length > 0 || title.length > 140) && <Button variant="ghost" onClick={onToggle} aria-expanded={expanded}>
+        {(work && ask ? expanded : description || fields.length > 0 || title.length > 140) && <Button variant="ghost" onClick={onToggle} aria-expanded={expanded}>
           {expanded ? copy.collapse : copy.details}<HelmxIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={13} />
         </Button>}
       </div>
@@ -140,7 +153,7 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
       trailing={go}
     >{more}</ListRow>
   )
-  const subtitle = [context, excerpt || label].filter(Boolean).join(' · ')
+  const subtitle = [work && label, context, excerpt || (!work && label)].filter(Boolean).join(' · ')
   return (
     <ListRow selected={expanded} onSelect={onToggle}
       leading={<span className="assistant-symbol" data-tone={tones[kind]}><HelmxIcon name={icons[kind]} size={16} /></span>}

@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, LoadingState, TimelineDetailGroup, useIsomorphicLayoutEffect, useModelDisplay, useSelectionAsk } from '@helmx/ui'
@@ -333,7 +334,7 @@ export function ConversationTimeline({
                 </>
               ) : items.map(renderItem)}
               {!tailTrimmed && renderRelated?.()}
-              {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
+              {(isWorking && !isQuiet(conversation) && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
               {tailTrimmed ? (
                 <div className="context-divider" data-timeline-newer-gap="true">
                   <span className="context-divider-label">

@@ -2,6 +2,7 @@
  * Timeline normalization, helpers and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
+import { isQuiet } from '../lib/quiet-turn.js'
 import { omitUndefined, pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
@@ -174,6 +175,7 @@ export interface ExternalTurnTracesInput {
 export interface BuildTimelineOptions {
   live?: ConversationLive
   working?: boolean
+  quiet?: boolean
   compacting?: boolean
   timelineRenderers?: ReadonlyArray<QualifiedRenderer>
   toolViews?: ReadonlyArray<QualifiedToolView>
@@ -1120,6 +1122,7 @@ export function buildSettledTimelinePrefix(
   const seenInputIds = new Set<string>()
   let turn: TurnAcc | null = null
   let lastHumanText: string | undefined
+  let quietTools = false
 
   const flushDeferred = () => {
     if (!deferredSteered.size) return
@@ -1132,8 +1135,20 @@ export function buildSettledTimelinePrefix(
   }
 
   for (const entry of activeEntries) {
-    const renderer = matchSortedTimelineRenderer(entry, sortedRenderers)
     let data = entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
+    // Keep the turn boundary and suppress duplicate SDK echoes, even when a plugin renders these inputs.
+    if (isQuiet(entry)) {
+      closeTurn()
+      quietTools = entry.kind === 'pi.assistant'
+      if (data) {
+        lastHumanText = data.text
+        if (data.id !== undefined) seenInputIds.add(data.id)
+      }
+      continue
+    }
+    if (quietTools && entry.kind === 'pi.tool-result') continue
+    quietTools = false
+    const renderer = matchSortedTimelineRenderer(entry, sortedRenderers)
     if (!renderer && entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)
       if (!text || lastHumanText === text) continue
@@ -1187,18 +1202,18 @@ export function buildSettledTimelinePrefix(
   return { items, tail: turn, seenInputIds, usedTraces, traces: settledTraces, renderers: sortedRenderers, lookupToolView }
 }
 
-type LiveTimelineOptions = Pick<BuildTimelineOptions, 'working' | 'live' | 'compacting'> & { externalLive?: ExternalTurnTrace | null }
+type LiveTimelineOptions = Pick<BuildTimelineOptions, 'working' | 'live' | 'compacting' | 'quiet'> & { externalLive?: ExternalTurnTrace | null }
 
 export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTimelineOptions = {}): TimelineItem[] {
   const { tail, traces, lookupToolView, renderers: sortedRenderers } = prefix
   const tailItems: TimelineItem[] = []
-  const isLive = options.working ?? options.live !== undefined
+  const isLive = !options.quiet && (options.working ?? options.live !== undefined)
   const generation = options.live?.generation
   // The archive can arrive before its assistant entry, after the live trace was cleared.
   const extLive = options.externalLive ?? (generation && isLive
     ? traces?.findLast(trace => trace.taskId === generation.taskId && trace.attempt === generation.attempt && !prefix.usedTraces.has(trace))
     : undefined)
-  const merging = options.live !== undefined || (isLive && extLive != null)
+  const merging = !options.quiet && (options.live !== undefined || isLive && extLive != null)
   const index = tail && (isLive || merging) ? indexTail(tail, isLive) : undefined
   let turn = index?.base ?? tail
   let history = prefix.items
@@ -1232,7 +1247,7 @@ export function projectTimeline(prefix: SettledTimelinePrefix, options: LiveTime
   if (queuedInputs?.length) {
     const tailSeen = new Set<string>()
     for (const q of queuedInputs) {
-      if (!q || (q.mode !== 'steer' && q.mode !== 'followUp') || prefix.seenInputIds.has(q.id) || tailSeen.has(q.id)) continue
+      if (!q || isQuiet(q) || (q.mode !== 'steer' && q.mode !== 'followUp') || prefix.seenInputIds.has(q.id) || tailSeen.has(q.id)) continue
       const data = parseHelmxInputData(q)
       if (!data?.id) continue
       tailSeen.add(data.id)

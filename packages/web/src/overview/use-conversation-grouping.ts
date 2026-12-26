@@ -6,7 +6,7 @@ import { conversationRootFilter, isConversationGroupKey, readConversationDirecto
 
 export type ScopeIssue = { status: 'loading' | 'invalid' } | { status: 'error'; retry: () => void }
 
-function directorySources(sidebarItems: ReturnType<typeof useGroupedUi>['sidebarItems'], plugins: ReturnType<typeof usePlugins>) {
+export function directorySources(sidebarItems: ReturnType<typeof useGroupedUi>['sidebarItems'], plugins: ReturnType<typeof usePlugins>) {
   const active = collectEnabledPluginIds(plugins)
   const seen = new Set<string>()
   return sidebarItems.flatMap((item) => {

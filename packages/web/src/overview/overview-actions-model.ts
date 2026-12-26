@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { errorText } from '../lib/error-text.js'
@@ -34,6 +35,7 @@ function findEntryByLastId(entries: ReadonlyArray<ConversationEntry>, lastEntryI
 function findLatestAssistantInActiveRound(entries: ReadonlyArray<ConversationEntry>): ConversationEntry | undefined {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i]!
+    if (isQuiet(e)) continue
     if (e.kind === 'pi.assistant') return e
     if (e.kind === 'helmx.input' || e.kind === 'pi.reset') return undefined
   }
@@ -60,11 +62,12 @@ export function resolveUnreadFinalResultTarget(
   if (conv.status === 'error') return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
   if (detail?.entries.length) {
     const tail = findEntryByLastId(detail.entries, conv.lastEntryId)
-    if (tail?.kind === 'pi.assistant') return { conversationId: conv.id, highlightEntryId: tail.id, hasAssistantResult: true }
+    if (tail?.kind === 'pi.assistant' && !isQuiet(tail)) return { conversationId: conv.id, highlightEntryId: tail.id, hasAssistantResult: true }
     const latest = findLatestAssistantInActiveRound(detail.entries)
     if (latest) return { conversationId: conv.id, highlightEntryId: latest.id, hasAssistantResult: true }
-    return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
+    return { conversationId: conv.id, ...(lastId && !isQuiet(tail) ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
   }
+  if (isQuiet(conv)) return { conversationId: conv.id, hasAssistantResult: false }
   return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: lastId !== undefined }
 }
 

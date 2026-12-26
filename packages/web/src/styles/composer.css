@@ -1,3 +1,7 @@
+.work-ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.work-ask-toggle { justify-self: start; min-width: 0; max-width: 100%; }
+.work-ask-toggle > svg:first-child { color: var(--warn); }
+.work-ask-toggle .mono, .work-ask-toggle .tabular-nums { flex-shrink: 0; color: var(--fg-muted); }
 .ask-dock { container-type: inline-size; margin: 0 auto; width: 100%; max-width: var(--conversation-max-width); max-height: min(52dvh, 460px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; box-sizing: border-box; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 14px; padding: 10px 12px; box-shadow: none; display: flex; flex-direction: column; gap: 8px; }
 .ask-dock--compact { margin: 0; max-height: none; overflow-y: visible; border-radius: var(--radius-md); padding: 9px 10px; gap: 7px; background: var(--bg); }
 .ask-dock--question { border-color: var(--border-strong); }
