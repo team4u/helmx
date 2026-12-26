@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { LocalizedText } from '@helmx/ui'
@@ -70,6 +70,9 @@ describe('helmx-store-rerender-isolation', () => {
   })
 
   test('conversation.live 只更新同一会话的时间线，侧栏、静态面板与其他分屏不重渲染', async () => {
+    // Profiler also counts the sidebar stopwatch. Drive its tick separately from SSE frames.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    mountedCleanups.push(() => { vi.useRealTimers() })
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
@@ -151,6 +154,7 @@ describe('helmx-store-rerender-isolation', () => {
         await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', tools: [{ callId: 'check', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }], updatedAt: 991 })) })
 
         resetCounts()
+        await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', tools: [{ callId: 'check', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running', result: 'Checking 1/3' }], updatedAt: 992 })) })
         for (let i = 1; i <= 10; i++) {
           await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: `streaming token #${i}`, tools: [], updatedAt: 1000 + i })) })
         }
@@ -166,6 +170,8 @@ describe('helmx-store-rerender-isolation', () => {
         await waitForCondition(() => probe2Text === 'conv 2 streaming frame')
         assert.ok((counts.hookProbe2 ?? 0) >= 1 && (counts.timeline2 ?? 0) >= 1)
         for (const k of ['hookProbe1', 'sidebar', 'modelCenter', 'skillCenter', 'pluginCenter']) assert.equal(counts[k], 0, k)
+        await act(async () => { vi.advanceTimersByTime(1000) })
+        assert.ok(counts.sidebar! > 0, 'the sidebar still renders on its own clock')
       },
     )
   })
