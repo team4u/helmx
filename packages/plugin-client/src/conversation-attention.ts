@@ -8,13 +8,14 @@ export interface ConversationAttention {
   readonly hasError: boolean
   readonly hasUnread: boolean
   readonly following: boolean
-  readonly target?: {
+  /** Ordered by urgency, then recency. No message content is retained. */
+  readonly targets: readonly {
     readonly conversationId: number
     readonly askId?: string
     readonly reason: 'question' | 'blocked' | 'error'
-    /** Start of the affected execution child, or of the request on the root itself. */
+    /** Creation of the direct child that owns the branch, or start of a request on the root. */
     readonly since: number
-  }
+  }[]
 }
 
 const inactive = () => NOOP_UNSUBSCRIBE

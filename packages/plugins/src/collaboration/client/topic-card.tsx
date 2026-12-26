@@ -10,7 +10,7 @@ import { Editor } from './bring-back.tsx'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
-import { conversationStatus, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
+import { conversationStatus, previewConversation, requestStatus, type Branch, type DiscussionTopic } from './topic-model.ts'
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type Props = Branch & { conversation: ConversationSummary; map: boolean; onBack: () => void; revision: CollaborationRevision; mobile: boolean; ready: boolean; monitorRequests: boolean; refresh: () => void }
@@ -21,6 +21,9 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
   const ctx = usePluginContext()
   const [editing, setEditing] = useState(false)
   const [preview, setPreview] = useState<Preview>()
+  const host = usePluginClientHost()
+  const current = preview && previewConversation(preview.id, peer, host.getConversationSummary)
+  if (preview && !current) setPreview(undefined)
   const close = useCallback(() => setPreview(undefined), [])
   const show = (id = peer.id, entryId?: number) => {
     if (id === conversation.id && entryId) jump(`conversation:${id}?entry=${entryId}`)
@@ -55,17 +58,16 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
     close()
     open(action.route, { askId: action.askId })
   }
+  const progress = status.progress?.trim()
+  const showConclusion = conclusion && !attention && !progress
+  const excerpt = attention ? attention.text : progress || (report ? reportSummary(report, t) : conclusion?.text ?? task?.text)
   const summary = <>
-    {attention?.text && <span className="line-clamp-2">{attention.text}</span>}
-    {status.progress && status.progress !== attention?.text && <span className="line-clamp-2">{status.progress}</span>}
-    {task && <span className="line-clamp-2">{task.text}</span>}
-    {report && <span className="collab-proof">
-      <span className="collab-excerpt">{reportSummary(report, t)}</span>
-      <span className="text-muted">{deliveryLabel(report, t)}</span>
+    {excerpt && <span className="line-clamp-2">{truncateText(excerpt, 320)}</span>}
+    {report && (!attention || report.delivery !== 'delivered') && <span className="collab-delivery" data-error={report.error ? true : undefined}>
+      {report.error ? t('Report not delivered', '回报未送达') : deliveryLabel(report, t)}
     </span>}
-    {conclusion && <span className="collab-proof">
-      <span className="collab-excerpt">{conclusion.text}</span>
-      <span className="collab-returned"><HelmxIcon name="check" size={13} /> {conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}</span>
+    {showConclusion && <span className="collab-returned"><HelmxIcon name="check" size={13} />
+      {conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}
     </span>}
   </>
   const actions = <>
@@ -94,13 +96,13 @@ export function BranchCard({ relation, peer, incoming, conversation, map, onBack
       actions={actions} />}
     {editing && editable && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile}
       ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
-    {preview && <BranchPreview peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}
+    {preview && current && <BranchPreview current={current} peer={peer} relation={relation} incoming={incoming} mobile={mobile} revision={revision}
       preview={preview} setPreview={setPreview} close={close} jump={jump} attention={attention} />}
   </>
 }
 
-function BranchPreview({ preview, peer, relation, incoming, mobile, revision, close, jump, setPreview, attention }: Branch & {
-  preview: Preview; mobile: boolean; revision: CollaborationRevision; close: () => void
+function BranchPreview({ preview, current, peer, relation, incoming, mobile, revision, close, jump, setPreview, attention }: Branch & {
+  current: ConversationSummary; preview: Preview; mobile: boolean; revision: CollaborationRevision; close: () => void
   jump: (route: string) => void; setPreview: (value: Preview) => void; attention: ReturnType<typeof useAttentionTarget>
 }) {
   const t = useText()
@@ -109,8 +111,6 @@ function BranchPreview({ preview, peer, relation, incoming, mobile, revision, cl
   const topic = 'dispatchId' in relation ? undefined : relation
   const report = task?.status === 'pending' ? undefined : task?.reports.at(-1)
   const { id, entryId, view } = preview
-  const current = usePluginClientHost().getConversationSummary(id)
-  if (!current || (id !== source && id !== target && id !== attention?.action?.conversationId)) return null
   const status = conversationStatus(current, t)
   const pending = id === peer.id ? attention : undefined
   const label = id === source ? t('Open source', '打开原会话') : t('Open conversation', '打开会话')
@@ -126,7 +126,7 @@ function BranchPreview({ preview, peer, relation, incoming, mobile, revision, cl
     artifacts={<Stack gap="md">
       <span className="text-muted">{current.title} · <span className="mono">#{source} → #{target}</span></span>
       <Artifacts key={id} conversationId={current.parentConversationId === undefined ? id : peer.id} revision={revision} close={close} />
-      {topic?.conclusion && <ScreenSection title={t('Conclusion', '带回的结论')} rule><Conclusion topic={topic} /></ScreenSection>}
+      {topic?.conclusion && <ScreenSection title={topic.conclusion.remembered ? t('Conclusion · Saved as a project decision', '带回的结论 · 已记为项目约定') : t('Conclusion', '带回的结论')} rule><Conclusion topic={topic} /></ScreenSection>}
       {task && <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>}
       {task?.reports.map(r => <ScreenSection key={r.reportId} title={deliveryLabel(r, t)} rule>
         <ToolDetailText text={reportSummary(r, t)} />

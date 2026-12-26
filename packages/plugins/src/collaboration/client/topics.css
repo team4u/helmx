@@ -42,7 +42,8 @@
 .collab-work .helmx-action-card-actions > button { position: relative; }
 .collab-work .helmx-action-card-description { display: grid; gap: 5px; }
 .collab-work-meta { color: var(--fg-muted); }
-.collab-proof { display: grid; gap: 6px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--fg); }
+.collab-delivery { color: var(--fg-muted); font-size: 12px; }
+.collab-delivery[data-error] { color: var(--warn); }
 .collab-returned { color: var(--ok); }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

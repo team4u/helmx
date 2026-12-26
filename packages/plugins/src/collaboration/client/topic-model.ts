@@ -37,6 +37,19 @@ export function branches<T extends Relation>(rows: readonly T[], id: number, mem
   return result
 }
 
+/** A selected execution child remains readable when a different request takes priority. */
+export function previewConversation(id: number, peer: ConversationSummary, get: (id: number) => ConversationSummary | undefined) {
+  if (id === peer.id) return peer
+  const current = get(id)
+  const visited = new Set<number>()
+  let node = current
+  while (node && node.parentConversationId !== undefined && !visited.has(node.id)) {
+    if (node.parentConversationId === peer.id) return current
+    visited.add(node.id)
+    node = get(node.parentConversationId)
+  }
+}
+
 export function matchesAnchor(topic: Relation, entries?: readonly number[], calls?: readonly string[]) {
   if ('sourceCallId' in topic && topic.sourceCallId) return calls?.includes(topic.sourceCallId) ?? false
   if (topic.sourceEntryId) return entries?.includes(topic.sourceEntryId) ?? false
@@ -60,11 +73,18 @@ export function conversationStatus(peer: ConversationSummary, t: Text): Status {
   }
 }
 
-export function monitorsRequest(task: Request, worker: ConversationSummary, target?: ConversationAttention['target']): boolean {
-  if (target && (worker.runStartedAt === undefined || target.since < worker.runStartedAt)) return false
+export function monitorsRequest(task: Request, worker: ConversationSummary): boolean {
   return worker.id === task.targetConversationId && !task.turnEnded && !!(task.scope || task.independent)
     && !!task.submissionId && worker.runSubmissionId === task.submissionId
     && (task.status === 'pending' || (task.status === 'blocked' && task.reports.at(-1)?.automaticAsk === true))
+}
+
+/** Older background children may ask again while a newer dispatch is running. */
+export function attentionTarget(facts: ConversationAttention, worker: ConversationSummary, task?: Request) {
+  if (!task) return facts.targets[0]
+  const start = worker.runStartedAt
+  if (start === undefined || !monitorsRequest(task, worker)) return
+  return facts.targets.find(target => target.since >= start)
 }
 
 export function requestStatus(task: Request, worker: ConversationSummary | undefined, t: Text): Status {

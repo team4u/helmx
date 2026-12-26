@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { questionLabel, truncateText, useConversationAttention, usePluginClientHost, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { useText } from './model.ts'
-import { monitorsRequest, type Request } from './topic-model.ts'
+import { attentionTarget, monitorsRequest, type Request } from './topic-model.ts'
 
 /** Subscribe only to the selected request and summary. Reading a card must not retain the peer's history. */
 export function useAttentionTarget(worker: ConversationSummary | undefined, task?: Request) {
@@ -11,7 +11,7 @@ export function useAttentionTarget(worker: ConversationSummary | undefined, task
   const translate = usePluginTranslator()
   const host = usePluginClientHost()
   const facts = useConversationAttention(worker && (!task || monitorsRequest(task, worker)) ? worker.id : null)
-  const target = facts?.target
+  const target = facts && worker ? attentionTarget(facts, worker, task) : undefined
   const id = target?.conversationId
   const askId = target?.askId
   const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
@@ -22,8 +22,6 @@ export function useAttentionTarget(worker: ConversationSummary | undefined, task
   const ask = useSyncExternalStore(subscribeAsk, readAsk, readAsk)
   if (facts === null) return null
   if (!worker || !target || !summary || summary.id !== id || (target.reason === 'question' && !ask)) return
-  // A previous background child can still be blocked when this worker starts its next dispatch.
-  if (task && !monitorsRequest(task, worker, target)) return
   const failed = target.reason === 'error'
   const approval = ask?.kind === 'approval'
   const label = failed ? t('Error', '出错') : !ask ? t('Waiting for input', '等待处理')
