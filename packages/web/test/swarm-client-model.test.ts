@@ -35,7 +35,7 @@ describe('swarm-client-model', () => {
     assert.deepEqual(toolViews.flatMap(view => view.toolNames).sort(), [
       'swarm_abort_worker', 'swarm_archive_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_board_status',
       'swarm_close_group', 'swarm_create_group', 'swarm_dispatch_worker', 'swarm_inspect_worker',
-      'swarm_switch_worker_model', 'swarm_update_group',
+      'swarm_switch_worker_model',
     ])
     assert.deepEqual(byMethod('slot').map(({ target, scope }) => ({ target, scope })), [{ target: COMPOSER_DOCK_SLOT, scope: { tags: ['swarm-coordinator'] } }])
 

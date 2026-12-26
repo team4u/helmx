@@ -35,8 +35,7 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
   }
   facts.groupTitle = asTrimmed(meta?.['groupTitle'], 120)
   switch (toolName) {
-    case 'swarm_create_group':
-    case 'swarm_update_group': facts.groupTitle ??= asTrimmed(inp['title'], 120); break
+    case 'swarm_create_group': facts.groupTitle ??= asTrimmed(inp['title'], 120); break
     case 'swarm_dispatch_worker':
       facts.taskText = typeof inp['prompt'] === 'string' ? inp['prompt'] : undefined
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)

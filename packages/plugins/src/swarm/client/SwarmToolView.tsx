@@ -11,7 +11,7 @@ import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
 const TOOL_TITLES: Readonly<Record<string, typeof C.TRACE_CREATE_GROUP>> = {
-  swarm_create_group: C.TRACE_CREATE_GROUP, swarm_update_group: C.TRACE_UPDATE_GROUP,
+  swarm_create_group: C.TRACE_CREATE_GROUP,
   swarm_board_post: C.TRACE_BOARD_POST, swarm_board_read: C.TRACE_BOARD_READ, swarm_board_status: C.TRACE_BOARD_STATUS,
   swarm_abort_worker: C.TRACE_ABORT, swarm_switch_worker_model: C.TRACE_SWITCH_MODEL, swarm_inspect_worker: C.TRACE_INSPECT,
   swarm_archive_worker: C.TRACE_ARCHIVE, swarm_close_group: C.TRACE_CLOSE_GROUP,
@@ -26,8 +26,7 @@ function firstDiagnosticLine(result: unknown): string {
 function buildTraceSummary(facts: SwarmToolFacts, locale: HelmxLocale): string {
   const parts: string[] = []
   switch (facts.toolName) {
-    case 'swarm_create_group':
-    case 'swarm_update_group': if (facts.groupTitle) parts.push(truncateText(facts.groupTitle, 80)); break
+    case 'swarm_create_group': if (facts.groupTitle) parts.push(truncateText(facts.groupTitle, 80)); break
     case 'swarm_board_post':
       if (facts.postKind) parts.push(C.postKindLabel(facts.postKind, locale))
       if (facts.postTargets?.length) parts.push(`-> ${facts.postTargets.slice(0, 4).map((t) => (t === 'all' || t === 'coordinator' ? t : `@${t}`)).join(', ')}`)

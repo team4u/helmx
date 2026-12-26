@@ -35,7 +35,7 @@ managedByPlugin: builtin:swarm
 - Assign tasks with `brief`. In a review loop the writer sends `handoff` to the reviewer. The reviewer sends `review` to the writer for fixes or `done` to `coordinator` on approval, citing the handoff `#seq`.
 - Ask questions with `kind: 'comment', wake: true`. Passive `comment` defaults to `wake: false`. Escalate blockers with `kind: 'blocker'`. Only the system posts `stall`.
 - `<swarm_board_report>` arrives immediately on `blocker` (including worker failures) or group-wide `stall` regardless of audience or wake. Posts to `coordinator` with `wake: true` also report immediately, except `done`, which waits for its sender's turn to settle. Review completed work while other peers run. If a report listed active workers who then finished passively, expect a catch-up report once all are idle.
-- Peer handoffs, passive comments, intentional stops and pending approvals alone do not wake the coordinator. Use `swarm_board_read`, `swarm_board_status` or `swarm_inspect_worker` on demand for reports, user status requests, suspected stalls or approval waits, and before merging or closing. When waiting for workers, update the user and end your turn without sleeping or polling.
+- Peer handoffs, passive comments, intentional stops and pending approvals alone do not wake the coordinator. Use `swarm_board_status` for members, alerts and cursors, `swarm_board_read` for messages and `swarm_inspect_worker` for a member’s timeline and artifacts. When waiting for workers, update the user and end your turn without sleeping or polling.
 
 ## 5. Recovery and closure
 
