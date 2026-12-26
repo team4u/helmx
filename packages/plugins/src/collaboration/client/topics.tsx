@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversations, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationAttention, useConversations, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
 import { Button, EmptyState, HelmxIcon, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
 import { useText } from './model.ts'
-import { branches, matchesAnchor, topicKey, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branches, matchesAnchor, type Branch, type Directory, type Membership, type Relation, type Requests } from './topic-model.ts'
+import { branchKey, orderBranches, type MapOrder } from './topic-order.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import './topics.css'
@@ -73,7 +74,6 @@ const limit = 100
 function Topics(props: Context) {
   const { conversation, revision, mode, mobile, members, entryIds, callIds } = props
   const { id } = conversation
-  const t = useText()
   const host = usePluginClientHost()
   const query = useSharedQuery<TopicList>('topics', { conversationId: id }, revision)
   const requests = useSharedQuery<Requests>('dispatches', { sourceConversationId: id, limit }, revision)
@@ -96,8 +96,7 @@ function Topics(props: Context) {
   return <>
     {query.error && <PluginQueryState query={query} />}
     {requests.error && <PluginQueryState query={requests} />}
-    {mode === 'map' && (!query.data && !query.error || !requests.data && !requests.error) && <LoadingState label={t('Loading…', '加载中…')} />}
-    {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} complete={!!query.data && !!requests.data} outgoing={outgoing} />
+    {mode === 'map' ? <MapBranches {...props} editor={editor} topics={topics} outgoing={outgoing} reads={[query, requests]} />
       : <Cards {...props} editor={editor} items={cards} />}
     {bring}
   </>
@@ -105,25 +104,42 @@ function Topics(props: Context) {
 
 type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
 
-function MapBranches({ topics, outgoing, complete, ...props }: WithEditor & { topics: Branch[]; complete: boolean; outgoing: Branch[] }) {
+type MapProps = WithEditor & { topics: Branch[]; outgoing: Branch[]; reads: ReturnType<typeof useSharedQuery>[] }
+
+function MapBranches({ topics, outgoing, reads, ...props }: MapProps) {
   const { conversation, revision, members } = props
   const t = useText()
   const host = usePluginClientHost()
   const query = useSharedQuery<Requests>('dispatches', { targetConversationId: conversation.id, limit }, revision)
   const incoming = branches(query.data?.dispatches.filter(d => d.targetConversationId === conversation.id) ?? [], conversation.id, members, host.getConversationSummary)
+  const attention = useConversationAttention()
+  const [order, setOrder] = useState<MapOrder>()
+  const queries = [...reads, query]
+  const ready = queries.every(q => q.ready)
+  const complete = queries.every(q => q.data)
+  const failed = queries.some(q => q.error)
   const items = [...topics, ...outgoing, ...incoming]
+  const view = order || ready ? orderBranches(items, attention, order) : undefined
+  if (view && view.order !== order) setOrder(view.order)
+  const toggle = view?.toggle
+  const hidden = view?.order.hidden.size ?? 0
   const returned = topics.filter(b => 'conclusion' in b.relation && b.relation.conclusion).length
   const requests = outgoing.length + incoming.length
   return <>
     <div className="collab-root">
       <span><HelmxIcon name="git-branch" size={15} /> {t('Current conversation', '当前会话')} · <span className="mono">#{conversation.id}</span></span>
       <h2>{conversation.title || `#${conversation.id}`}</h2>
-      {complete && query.data && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Requests: ${requests}`,
+      {complete && <div className="tabular-nums">{t(`Related topics: ${topics.length} · Conclusions: ${returned} · Requests: ${requests}`,
         `${topics.length} 个关联话题 · 已带回 ${returned} 条结论 · ${requests} 条委托`)}</div>}
     </div>
     {query.error && <PluginQueryState query={query} />}
-    {items.length ? <Cards {...props} items={items} /> : complete && query.data ? <EmptyState compact title={t('No related topics or requests', '暂无关联话题或委托')} />
-      : complete && !query.error && !query.data && <LoadingState label={t('Loading…', '加载中…')} />}
+    {!view && !failed && <LoadingState label={t('Loading…', '加载中…')} />}
+    {ready && !items.length && <EmptyState compact title={t('No related topics or requests', '暂无关联话题或委托')} />}
+    <Cards {...props} items={view?.items ?? (failed ? items : [])} />
+    {toggle && <Button size="sm" variant="ghost" className="collab-history tabular-nums" icon={hidden ? 'chevron-down' : 'chevron-up'}
+      aria-expanded={!hidden} onClick={() => setOrder(toggle())}>
+      {hidden ? t(`Show earlier results · ${hidden}`, `展开较早的结果 · ${hidden}`) : t('Hide earlier results', '收起较早的结果')}
+    </Button>}
   </>
 }
 
@@ -139,7 +155,7 @@ function Cards({ items, mode, conversation, onBack, revision, editor, mobile }: 
       })}
       <circle cx="450" cy="9" r="5" />
     </svg>}
-    {items.map(branch => <BranchCard key={'dispatchId' in branch.relation ? branch.relation.dispatchId : topicKey(branch.relation)}
+    {items.map(branch => <BranchCard key={branchKey(branch)}
       {...branch} {...editor} mobile={mobile} map={map} conversation={conversation} onBack={onBack} revision={revision} />)}
   </div>
 }
