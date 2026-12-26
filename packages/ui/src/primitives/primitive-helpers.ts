@@ -307,7 +307,9 @@ export function useDialogFocusReturn({
   const focusAnchorRef = useRef<CapturedFocusAnchor>(EMPTY_ANCHOR)
 
   const handleOpenAutoFocus = useCallback((event: Event) => {
-    focusAnchorRef.current = captureFocusAnchor(contentRef.current)
+    // Waking an Activity re-runs autofocus after the resume button has left the DOM.
+    const anchor = captureFocusAnchor(contentRef.current)
+    if (anchor.previous || !focusAnchorRef.current.previous?.isConnected) focusAnchorRef.current = anchor
     if (onOpenAutoFocus) onOpenAutoFocus(event)
     else if (focusContainerOnOpen) {
       event.preventDefault()

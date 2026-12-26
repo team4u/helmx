@@ -72,7 +72,7 @@ export function CardLayoutPreview({ onClose, ...props }: PreviewProps) {
   const t = usePluginTranslator()
   const [width, setWidth] = useState('280')
   const title = t({ en: 'Check layout', 'zh-CN': '检查布局' })
-  return <ModalDialog open size="lg" dockable allowDock={false} allowMinimize={false} title={title} onClose={onClose}>
+  return <ModalDialog open size="lg" allowFullscreen title={title} onClose={onClose}>
     <Stack gap="md">
       <SegmentedControl size="sm" aria-label={title} value={width} onValueChange={setWidth}
         items={['280', '900'].map(value => ({ value, label: `${value} px` }))} />

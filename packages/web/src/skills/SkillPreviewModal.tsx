@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
-import { ModalDialog, MonoId, type ModalWindowMode } from '@helmx/ui'
+import { useCallback, useMemo, type ReactNode } from 'react'
+import { ModalDialog, MonoId, type ModalDialogProps } from '@helmx/ui'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -13,15 +13,15 @@ import { conversationSkillScope, skillCenterTarget } from './skill-scope-model.j
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 import { useScopedSkillCatalog } from './use-scoped-skills.js'
 
-export interface SkillPreviewModalProps {
-  skillId: string; conversationId?: number; windowId?: string
-  onWindowModeChange?: (mode: ModalWindowMode) => void; onClose: () => void; inline?: boolean
+export interface SkillPreviewModalProps extends Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange'> {
+  skillId: string; conversationId?: number
+  onClose: () => void; inline?: boolean
   catalogTransport?: Pick<ScopedSkillTransport, 'listCatalog'>
   readTransport?: Pick<ScopedSkillTransport, 'readFile'>
 }
 
 export function SkillPreviewModal({
-  skillId, conversationId, windowId, onWindowModeChange, onClose, inline = false, catalogTransport, readTransport,
+  skillId, conversationId, suspended, onSuspendedChange, onClose, inline = false, catalogTransport, readTransport,
 }: SkillPreviewModalProps): ReactNode {
   const { t } = useWebLocale()
   const hubSkills = useSkills()
@@ -32,10 +32,8 @@ export function SkillPreviewModal({
   const conv = convSummary ?? convDetail
   const sseConnected = useSseConnected()
   const actions = useStoreActions()
-  const windowModeRef = useRef<ModalWindowMode>('modal')
-
-  const navigateAndCloseIfForeground = useCallback((target: ResolvedTarget) => {
-    if (windowModeRef.current !== 'docked' && windowModeRef.current !== 'minimized') onClose()
+  const navigateAndClose = useCallback((target: ResolvedTarget) => {
+    onClose()
     actions.openTarget(target)
   }, [actions, onClose])
 
@@ -78,19 +76,18 @@ export function SkillPreviewModal({
 
   return (
     <ModalDialog
-      open dockable closeWatcher={false} windowId={windowId} windowTitle={displayTitle}
-      onWindowModeChange={(mode) => { windowModeRef.current = mode; onWindowModeChange?.(mode) }}
+      open allowFullscreen mobilePreview closeWatcher={false} suspended={suspended} onSuspendedChange={onSuspendedChange}
       inline={inline} onClose={onClose} size="lg" flushBody
       icon="sparkles" className="skill-preview-modal"
       title={<span className="preview-modal-title" title={displayTitle}>{displayTitle}</span>}
       titleExtra={<><SkillSourceBadgeView skill={skill} /><MonoId value={skill?.id ?? skillId} /></>}
       headerActions={canOpenInCenter ? (
-        <ToolbarAction variant="ghost" icon="arrow-up-right" title={t('skills.preview.openInCenter')} aria-label={t('skills.preview.openInCenter')} onClick={() => navigateAndCloseIfForeground(openCenterTarget)} label={t('skills.preview.openInCenter')} />
+        <ToolbarAction variant="ghost" icon="arrow-up-right" title={t('skills.preview.openInCenter')} aria-label={t('skills.preview.openInCenter')} onClick={() => navigateAndClose(openCenterTarget)} label={t('skills.preview.openInCenter')} />
       ) : undefined}
       closeLabel={t('common.close')} aria-label={t('skills.drawer.detailsTitle', { name: displayTitle })}
     >
       <div className="skill-preview-modal-body flex-1 flex-col gap-2">
-        <SkillProvenance skill={skill} scope={scope} onOpenOwner={navigateAndCloseIfForeground} className="skill-preview-modal-provenance flex-col gap-1 shrink-0 text-sm text-subtle" />
+        <SkillProvenance skill={skill} scope={scope} onOpenOwner={navigateAndClose} className="skill-preview-modal-provenance flex-col gap-1 shrink-0 text-sm text-subtle" />
         <SkillReaderView skill={skill} open inline={inline} nodeScope={scope} readSkill={reader} catalogLoading={catalogLoading} catalogError={catalogError} />
       </div>
     </ModalDialog>

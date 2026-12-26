@@ -8,7 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ComposerMenuSlotProps, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
-import { DropdownMenuContent, DropdownMenuRoot, KeepAliveBoundary, ModalDockStageSlot, ModalWindowProvider, ModalWindowRegistry, UiLocaleProvider } from '@helmx/ui'
+import { DropdownMenuContent, DropdownMenuRoot, KeepAliveBoundary, UiLocaleProvider } from '@helmx/ui'
 import { PluginClientContext } from '@helmx/plugin-client'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
@@ -122,9 +122,8 @@ describe('notes-hub-widgets', () => {
     })
   })
 
-  test('NoteHistoryDrawer opens directly docked on desktop, preserves docked across KeepAliveBoundary, and gates restore behind ConfirmDialog', async () => {
+  test('NoteHistoryDrawer compares revisions, preserves fullscreen across KeepAliveBoundary, and gates restore behind ConfirmDialog', async () => {
     let initCalls = 0; const [selectedRevs, restoredRevs]: [string[], string[]] = [[], []]
-    const registry = new ModalWindowRegistry({ canDock: true })
     const entries = [
       { rev: 'abcdef1234567', shortRev: 'abcdef1', date: '2026-12-04', timestamp: 1_796_371_200_000, author: 'Alice', subject: 'Refine architecture section' },
       { rev: '1234567abcdef', shortRev: '1234567', date: '2026-12-03', timestamp: 1_796_284_800_000, author: 'Alice', subject: 'Initial draft' },
@@ -140,24 +139,28 @@ describe('notes-hub-widgets', () => {
       store, history: { id }, inline: true, locale: 'zh-CN', vaultId: 'default', notePath: 'topics/design.md', note: { title: 'System Design', content },
     })
     const wrap = (active: boolean, child: React.ReactElement) => (
-      <PluginClientContext.Provider value={ctx}><UiLocaleProvider locale="zh-CN"><ModalWindowProvider registry={registry} canDock>
-        <KeepAliveBoundary active={active}>{child}</KeepAliveBoundary><ModalDockStageSlot />
-      </ModalWindowProvider></UiLocaleProvider></PluginClientContext.Provider>
+      <PluginClientContext.Provider value={ctx}><UiLocaleProvider locale="zh-CN">
+        <KeepAliveBoundary active={active}>{child}</KeepAliveBoundary>
+      </UiLocaleProvider></PluginClientContext.Provider>
     )
     await withMountedRoot(wrap(true, drawer(1, 'Current body')), async ({ host, rerender }) => {
       await actClick(buttonByText(host, '初始化 Git')); assert.equal(initCalls, 1)
       const readyEl = drawer(2, 'Current body\nUnchanged line')
       await rerender(wrap(true, readyEl))
-      assert.ok(host.querySelector('.notes-history-panel') !== null && host.querySelector('.notes-history-sidebar') === null && host.querySelector('.notes-history-rev-select-wrap') !== null && host.querySelector('[data-window-mode="docked"]') !== null)
-      assert.ok(registry.getSnapshot().dockedEntry !== null && !EMOJI_RE.test(host.textContent ?? '') && host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'))
+      assert.ok(host.querySelector('.notes-history-panel') !== null && host.querySelector('.notes-history-sidebar') === null && host.querySelector('.notes-history-rev-select-wrap') !== null)
+      assert.ok(!EMOJI_RE.test(host.textContent ?? '') && host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'))
       assert.ok(host.querySelectorAll('[data-diff-kind="add"]').length === 1 && host.querySelectorAll('[data-diff-kind="remove"]').length === 1 && host.querySelectorAll('.helmx-diff-word-add').length > 0 && host.querySelectorAll('.helmx-diff-word-remove').length > 0)
 
       await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="更早版本"]')!); assert.deepEqual(selectedRevs, ['1234567abcdef'])
       await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="取消换行"]')!); assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), false)
       await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="自动换行"]')!); assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
 
-      await rerender(wrap(false, readyEl)); assert.equal(registry.getSnapshot().dockedEntry, null)
-      await rerender(wrap(true, readyEl)); assert.ok(registry.getSnapshot().dockedEntry !== null && host.querySelector('[data-window-mode="docked"]') !== null)
+      const diff = host.querySelector('.helmx-diff-surface')
+      await actClick(host.querySelector('button[aria-label="全屏"]'))
+      assert.ok(host.querySelector('.helmx-modal-fullscreen .helmx-diff-surface') === diff)
+      await rerender(wrap(false, readyEl))
+      await rerender(wrap(true, readyEl))
+      assert.ok(host.querySelector('.helmx-modal-fullscreen .helmx-diff-surface') === diff)
 
       await actClick(buttonByText(host, '恢复到此版本')); assert.equal(restoredRevs.length, 0)
       await actClick(buttonByText(host, /^确认恢复$/)); assert.deepEqual(restoredRevs, ['abcdef1234567'])

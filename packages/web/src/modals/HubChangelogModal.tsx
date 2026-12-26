@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Badge, Callout, LoadingState, ModalDialog, type ModalWindowMode } from '@helmx/ui'
+import { Badge, Callout, LoadingState, ModalDialog, type ModalDialogProps } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, coreRpc } from '../lib/api.js'
 import { MarkdownView } from '../conversation/MarkdownView.js'
@@ -17,16 +17,14 @@ type LoadState =
   | { phase: 'error'; message: string }
   | { phase: 'loaded'; data: ChangelogResponse }
 
-export interface HubChangelogModalProps {
+export interface HubChangelogModalProps extends Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange'> {
   from?: string
-  windowId?: string
-  onWindowModeChange?: (mode: ModalWindowMode) => void
   onClose: () => void
   inline?: boolean
 }
 
 export function HubChangelogModal({
-  from, windowId, onWindowModeChange, onClose, inline = false,
+  from, suspended, onSuspendedChange, onClose, inline = false,
 }: HubChangelogModalProps): ReactNode {
   const { t } = useWebLocale()
   const [state, setState] = useState<LoadState>({ phase: 'loading' })
@@ -48,7 +46,7 @@ export function HubChangelogModal({
   const sections = data?.sections ?? []
   return (
     <ModalDialog
-      open dockable windowId={windowId} onWindowModeChange={onWindowModeChange}
+      open allowFullscreen mobilePreview suspended={suspended} onSuspendedChange={onSuspendedChange}
       inline={inline} onClose={onClose} size="lg"
       icon="file-text" title={t('shell.hubChangelog.title')}
       closeLabel={t('shell.hubChangelog.closeTitle')}

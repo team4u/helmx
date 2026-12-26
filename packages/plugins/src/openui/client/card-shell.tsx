@@ -141,8 +141,8 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
       {folded && <Button size="sm" variant="ghost" icon="chevron-down" aria-controls={bodyId} aria-expanded={false} onClick={toggleFold}>
         {shellTr(locale, 'expandCard')}
       </Button>}
-      {fullscreen && <ModalDialog open onClose={() => setFullscreen(false)} title={title} size="fullscreen" dockable
-        defaultWindowMode="fullscreen" headerActions={menu} onCloseAutoFocus={(event) => {
+      {fullscreen && <ModalDialog open onClose={() => setFullscreen(false)} title={title} size="fullscreen" mobilePreview
+        headerActions={menu} onCloseAutoFocus={(event) => {
           if (trigger.current) { event.preventDefault(); trigger.current.focus({ preventScroll: true }) }
         }}>
         <div ref={attachDialog} className="openui-body" />
@@ -150,7 +150,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
       {preview && <CardLayoutPreview source={{ language: 'ui', code, conversationId }} onClose={() => setPreview(false)}>
         {() => <OpenUiCardView code={code} conversationId={conversationId} readOnlyPreview initialState={workbench?.initialState} />}
       </CardLayoutPreview>}
-      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
+      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" allowFullscreen mobilePreview
         headerActions={<CopyButton text={code} ariaLabel={shellTr(locale, 'copySource')} />}>
         <pre className="openui-source selectable" tabIndex={0}><code>{code}</code></pre>
       </ModalDialog>}

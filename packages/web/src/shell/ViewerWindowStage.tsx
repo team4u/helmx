@@ -1,5 +1,5 @@
 import { Suspense, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { LoadingState, useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode } from '@helmx/ui'
+import { LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { isDocumentModal } from '../lib/preview-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -18,13 +18,10 @@ import type { WorkspaceFilePreviewModalProps } from '../conversation/WorkspaceFi
 import type { HubChangelogModalProps } from '../modals/HubChangelogModal.js'
 import type { SkillPreviewModalProps } from '../skills/SkillPreviewModal.js'
 import {
-  applyViewerWindowModeChange,
-  isParkedViewerMode,
   isTransientOverlayModal,
   isViewerModal,
   pruneDeletedConversationsFromPool,
   reconcileViewerPoolOnActiveModal,
-  removeViewerByKey,
   viewerModalKey,
   type ViewerModalSpec,
   type ViewerPoolItem,
@@ -50,16 +47,14 @@ export function ViewerWindowStage({
   const { primaryTarget } = useLocationTargets()
   const rightStage = useRightStage()
   const { setActiveModal } = useStoreActions()
-  const registry = useModalWindowRegistry()
 
   const [pool, setPool] = useState<ReadonlyArray<ViewerPoolItem>>(() =>
     reconcileViewerPoolOnActiveModal([], null, activeModal).pool,
   )
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
   const transientStageRef = useRef<{ primaryTarget: typeof primaryTarget; rightStage: typeof rightStage } | null>(null)
-  const pendingRef = useRef<ReturnType<typeof reconcileViewerPoolOnActiveModal> | null>(null)
+  const restoreRef = useRef<ViewerModalSpec | undefined>(undefined)
   const catalogLoadedRef = useRef(false)
-  const parkedOrigins = useRef(new Map<string, WeakRef<HTMLElement>>())
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
@@ -72,27 +67,17 @@ export function ViewerWindowStage({
       (!isSameResolvedTarget(entryStage.primaryTarget, primaryTarget) ||
         !isSameRightStageState(entryStage.rightStage, rightStage))
     if (!isTransientOverlayModal(activeModal)) transientStageRef.current = null
-    const reconciled = reconcileViewerPoolOnActiveModal(pool, prevActiveModal, activeModal, { navigatedWhileTransient })
+    const reconciled = reconcileViewerPoolOnActiveModal(pool, prevActiveModal, activeModal, navigatedWhileTransient)
     setPrevActiveModal(activeModal)
     setPool(reconciled.pool)
-    pendingRef.current = reconciled
+    restoreRef.current = reconciled.restore
   }
 
   useIsomorphicLayoutEffect(() => {
-    if (!pendingRef.current) return
-    const { matchedParkedKey, restoreSuspendedSpec } = pendingRef.current
-    pendingRef.current = null
-    if (matchedParkedKey !== null && registry !== null) {
-      const entry = registry.getEntry(matchedParkedKey)
-      if (entry?.mode === 'minimized') registry.restore(matchedParkedKey)
-      const restored = registry.getEntry(matchedParkedKey)
-      if (restored && isParkedViewerMode(restored.mode)) {
-        externalStore.pendingHistoryMode = 'replace'
-        setActiveModal(null)
-      }
-      return
-    }
-    if (restoreSuspendedSpec !== null) setActiveModal(restoreSuspendedSpec)
+    if (!restoreRef.current) return
+    const spec = restoreRef.current
+    restoreRef.current = undefined
+    setActiveModal(spec)
   })
 
   useIsomorphicLayoutEffect(() => {
@@ -104,34 +89,32 @@ export function ViewerWindowStage({
     })
   }, [summaries])
 
-  useIsomorphicLayoutEffect(() => {
-    const parked = new Set(pool.filter((item) => item.parked).map((item) => item.key))
-    for (const key of parkedOrigins.current.keys()) {
-      if (!parked.has(key)) parkedOrigins.current.delete(key)
-    }
-  }, [pool])
-
-  const handleModeChange = (key: string, spec: ViewerModalSpec, mode: ModalWindowMode): void => {
-    setPool((cur) => applyViewerWindowModeChange(cur, key, mode))
-    const curModal = externalStore.getActiveModal()
+  const changeSuspension = ({ key, spec, suspension }: ViewerPoolItem, suspend: boolean): void => {
+    const current = externalStore.getActiveModal()
     const memory = externalStore.previews
-    if (isParkedViewerMode(mode)) {
-      if (isViewerModal(curModal) && viewerModalKey(curModal) === key) {
-        if (isDocumentModal(spec) && memory.origin) {
-          parkedOrigins.current.set(key, new WeakRef(memory.origin))
-          memory.origin = null
-        }
-        setActiveModal(null)
+    if (suspend) {
+      if (!isViewerModal(current) || viewerModalKey(current) !== key) return
+      const source: ViewerPoolItem['suspension'] = {}
+      if (isDocumentModal(spec)) {
+        if (memory.origin) source.origin = new WeakRef(memory.origin)
+        source.onPromote = memory.onPromote
+        memory.origin = null
+        memory.onPromote = undefined
       }
-    } else if (!isTransientOverlayModal(curModal)) {
-      const origin = parkedOrigins.current.get(key)?.deref()
-      if (origin && curModal !== spec) memory.origin = origin.isConnected ? origin : null
+      setPool(items => items.map(item => item.key === key ? { ...item, suspension: source } : item))
+      setActiveModal(null)
+    } else if (suspension && current === null) {
+      if (isDocumentModal(spec)) {
+        const origin = suspension.origin?.deref()
+        memory.origin = origin?.isConnected ? origin : null
+        memory.onPromote = suspension.onPromote
+      }
       setActiveModal(spec)
     }
   }
 
   const handleClose = (key: string): void => {
-    setPool((cur) => removeViewerByKey(cur, key))
+    setPool(items => items.filter(item => item.key !== key))
     const curModal = externalStore.getActiveModal()
     if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
   }
@@ -163,10 +146,11 @@ export function ViewerWindowStage({
 
   return (
     <>
-      {pool.map(({ key, spec, parked }) => {
-        const windowProps = {
-          windowId: key,
-          onWindowModeChange: (mode: ModalWindowMode) => handleModeChange(key, spec, mode),
+      {pool.map(item => {
+        const { key, spec, suspension } = item
+        const previewProps = {
+          suspended: !!suspension,
+          onSuspendedChange: (suspended: boolean) => changeSuspension(item, suspended),
           onClose: () => handleClose(key),
         }
         const loadingLabel =
@@ -177,20 +161,20 @@ export function ViewerWindowStage({
               : t('common.loadingPreview')
         const content =
           spec.kind === 'hub-changelog' ? (
-            <HubChangelogModal {...windowProps} from={spec.from} />
+            <HubChangelogModal {...previewProps} from={spec.from} />
           ) : spec.kind === 'artifact-preview' ? (
-            <ArtifactPreviewModal {...windowProps} artifactId={spec.artifactId} conversationId={spec.conversationId}
+            <ArtifactPreviewModal {...previewProps} artifactId={spec.artifactId} conversationId={spec.conversationId}
               onCloseAutoFocus={returnFocusFromDocument} />
           ) : spec.kind === 'skill-preview' ? (
-            <SkillPreviewModal {...windowProps} skillId={spec.skillId} conversationId={spec.conversationId} />
+            <SkillPreviewModal {...previewProps} skillId={spec.skillId} conversationId={spec.conversationId} />
           ) : (
-            <WorkspaceFilePreviewModal {...windowProps} conversationId={spec.conversationId} path={spec.path}
+            <WorkspaceFilePreviewModal {...previewProps} conversationId={spec.conversationId} path={spec.path}
               startLine={spec.startLine} endLine={spec.endLine} onCloseAutoFocus={returnFocusFromDocument} />
           )
         return (
           <Suspense
             key={key}
-            fallback={parked ? null : (
+            fallback={suspension ? null : (
               <div className="screen-loading screen-loading-overlay">
                 <LoadingState label={loadingLabel} iconSize={13} />
               </div>

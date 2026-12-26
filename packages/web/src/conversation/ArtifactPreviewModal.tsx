@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ArtifactPreview } from './ArtifactPreviewSurface.js'
 import type { PreviewModalChromeOptions } from './PreviewShell.js'
 
@@ -8,7 +8,10 @@ export interface ArtifactPreviewModalProps extends PreviewModalChromeOptions {
 }
 
 export function ArtifactPreviewModal({
-  artifactId, conversationId, windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline,
+  artifactId, conversationId, ...modal
 }: ArtifactPreviewModalProps): ReactNode {
-  return <ArtifactPreview artifactId={artifactId} conversationId={conversationId} modal={{ windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline }} />
+  const [suspended, setSuspended] = useState(false)
+  const chrome = { suspended, onSuspendedChange: setSuspended, ...modal }
+  return <ArtifactPreview artifactId={artifactId} conversationId={conversationId}
+    active={!chrome.suspended} modal={chrome} />
 }

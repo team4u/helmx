@@ -48,14 +48,13 @@ export interface DialogFrameOptions {
 // Bind each Radix family once. Alert dialogs own outside interactions and the initial cancel focus.
 function dialogParts({ Root, Portal, Title, Description, Overlay, Content }: typeof RadixDialog | typeof RadixAlertDialog) {
   const alert = Content === RadixAlertDialog.Content
-  function DialogRoot(props: RadixDialog.DialogProps & DialogFrameOptions & { overlayActive?: boolean }) {
-    const { overlayActive, inline = false, closeWatcher = true, open, defaultOpen, onOpenChange, children, ...restProps } = props
+  function DialogRoot(props: RadixDialog.DialogProps & DialogFrameOptions) {
+    const { inline = false, closeWatcher = true, open, defaultOpen, onOpenChange, children, ...restProps } = props
     const [isOpen, handleOpenChange] = useOpenState({ open, defaultOpen, onOpenChange })
-    const isOverlayOpen = overlayActive ?? isOpen
-    const [layer, setContent] = useOverlayLayer(isOverlayOpen)
+    const [layer, setContent] = useOverlayLayer(isOpen)
     return (
       <Root {...restProps} open={isOpen} onOpenChange={handleOpenChange}>
-        <DialogFrameContext.Provider value={{ inline, closeWatcher: closeWatcher && isOverlayOpen, setContent }}>
+        <DialogFrameContext.Provider value={{ inline, closeWatcher: closeWatcher && isOpen, setContent }}>
           <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
         </DialogFrameContext.Provider>
       </Root>
@@ -151,7 +150,6 @@ export interface ModalShellProps {
   description?: ReactNode
   headerDetails?: ReactNode
   headerActions?: ReactNode
-  windowControls?: ReactNode
   close?: ReactNode
   toolbar?: ReactNode
   flushBody?: boolean
@@ -169,7 +167,6 @@ export function ModalShell({
   description,
   headerDetails,
   headerActions,
-  windowControls,
   close,
   toolbar,
   flushBody = false,
@@ -180,7 +177,7 @@ export function ModalShell({
   const hasDetails = hasRenderable(meta) || hasRenderable(description) || hasRenderable(headerDetails)
   const hasHeaderTools = hasRenderable(headerActions)
   const headerRef = useWindowHeader()
-  const hasHeaderChrome = hasRenderable(windowControls) || hasRenderable(close)
+  const hasHeaderChrome = hasRenderable(close)
 
   return (
     <>
@@ -213,7 +210,6 @@ export function ModalShell({
         {hasHeaderTools && <div className="helmx-modal-header-tools">{headerActions}</div>}
         {hasHeaderChrome && (
           <div className="helmx-modal-header-actions">
-            {windowControls}
             {close}
           </div>
         )}

@@ -422,7 +422,7 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
       </div>
       {open ? (
         <ModalDialog
-          open dockable size="fullscreen" flushBody icon="table"
+          open mobilePreview size="fullscreen" flushBody icon="table"
           title={t('conv.markdown.wideTableTitle')}
           onClose={() => setExpanded(null)}
           onCloseAutoFocus={(event) => {

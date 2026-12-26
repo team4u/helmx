@@ -48,11 +48,9 @@ export {
 export {
   findTopOpenPopper, dispatchCloseWatcherEscape, useCloseWatcher, type CloseWatcherLike,
 } from './primitives/close-watcher.js'
-export { ModalDialog, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'
+export { ModalDialog, MobilePreviewProvider, MobilePreviewBar, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'
 export { MobileSheet, type MobileSheetProps } from './primitives/MobileSheet.js'
 export { MobileActionSheet, type MobileActionSheetProps, type MobileActionSheetItem } from './primitives/MobileActionSheet.js'
-export * from './primitives/modal-window-model.js'
-export * from './primitives/ModalWindowHost.js'
 export {
   Popover, PopoverRoot, PopoverTrigger, PopoverAnchor, PopoverPortal, PopoverClose, PopoverContent, PopoverHeader, PopoverItem,
   type PopoverPortalProps, type PopoverContentProps, type PopoverArrowProps, type PopoverHeaderProps, type PopoverItemProps,

@@ -20,9 +20,8 @@ import {
   SegmentedControl,
   SelectionAskBar,
   useScreenTopbarNavigation,
-  useModalWindowSnapshot,
   useSelectionAsk,
-  type ModalWindowMode,
+  type ModalDialogProps,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { StatusCallout } from '../centers/CenterPrimitives.js'
@@ -47,13 +46,7 @@ import type { PreviewControllerState } from './preview-blob-hooks.js'
 import { extractPreviewSelection, type PreviewSelectionSnapshot } from './preview-selection-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
-export interface PreviewModalChromeOptions {
-  windowId?: string
-  onWindowModeChange?: (mode: ModalWindowMode) => void
-  onClose: () => void
-  onCloseAutoFocus?: (event: Event) => void
-  inline?: boolean
-}
+export type PreviewModalChromeOptions = Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange' | 'onClose' | 'onCloseAutoFocus' | 'inline'>
 
 export interface PreviewShellProps {
   preview: PreviewControllerState
@@ -110,11 +103,8 @@ export function PreviewShell({
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = modal ? 'modal' : 'surface'
-  const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
   const [hideToolbar, setHideToolbar] = useState(false)
-  const { floatingWindowsHidden } = useModalWindowSnapshot()
-  const hidden = windowMode === 'minimized' || (windowMode === 'floating' && floatingWindowsHidden)
-  const html = useHtmlPreview(preview, active && !hidden)
+  const html = useHtmlPreview(preview, active)
   const reader = usePreviewReader(!!modal, active, preview, html, highlightLines, onRestoreRange)
   const { wrapped: codeWrapped, setWrapped: setCodeWrapped } = reader
   const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
@@ -130,15 +120,14 @@ export function PreviewShell({
   }, [])
 
   const feedbackKey = previewKey(doc)
-  const showInlineFeedback = active && !hidden
   const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
     containerRef: preview.modalBodyRef,
-    enabled: showInlineFeedback && loaded && !htmlStage && !html?.nested && (conversationId !== undefined || onAskSelection !== undefined),
+    enabled: active && loaded && !htmlStage && !html?.nested && (conversationId !== undefined || onAskSelection !== undefined),
     extract: extractSelection,
   })
   useIsomorphicLayoutEffect(() => selectionAsk.clear(false), [feedbackKey, loaded, preview.view, selectionAsk.clear])
 
-  const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
+  const feedbackScope = useMemo(() => active ? { key: feedbackKey } : null, [feedbackKey, active])
   const currentFeedbackScope = useRef<typeof feedbackScope>(null)
   useIsomorphicLayoutEffect(() => {
     currentFeedbackScope.current = feedbackScope
@@ -155,7 +144,7 @@ export function PreviewShell({
   const showMarkdownNotice = useCallback<NonNullable<React.ContextType<typeof MarkdownNoticeContext>>>(
     (notice) => showFeedback(notice.title, notice.level, notice.body), [showFeedback],
   )
-  const visibleFeedback = showInlineFeedback && feedback?.key === feedbackKey && (!feedback.refresh || preview.state.phase !== 'error') ? feedback : null
+  const visibleFeedback = active && feedback?.key === feedbackKey && (!feedback.refresh || preview.state.phase !== 'error') ? feedback : null
   const handleDownload = async () => {
     setFeedback(null)
     try {
@@ -333,7 +322,7 @@ export function PreviewShell({
           </MarkdownNoticeContext.Provider>
         ) : null}
       </div>
-      {conversationId !== undefined ? showInlineFeedback && loaded && (
+      {conversationId !== undefined ? active && loaded && (
         <ConversationSelectionBar key={`${feedbackKey}/${preview.view}`} conversationId={conversationId} isSplit={!modal}
           text={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect}
           clear={selectionAsk.clear} onAskSelection={askSelected} onNavigate={modal?.onClose} />
@@ -358,16 +347,9 @@ export function PreviewShell({
       <div className="preview-key-scope" onKeyDown={handleKeys}>
         <ModalDialog
           open
-          dockable
-          allowDock={false}
+          allowFullscreen mobilePreview
           closeWatcher={false}
           {...modal}
-          windowTitle={title}
-          onWindowModeChange={(mode) => {
-            setWindowMode(mode)
-            if ('handleWindowModeChange' in preview) preview.handleWindowModeChange(mode)
-            else modal.onWindowModeChange?.(mode)
-          }}
           size="lg"
           flushBody
           icon="file-text"

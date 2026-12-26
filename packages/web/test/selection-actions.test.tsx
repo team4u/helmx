@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { ModalMinimizedBar, ModalWindowProvider } from '@helmx/ui'
+import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
@@ -329,17 +329,20 @@ test('a long selection opens the real editor once and retries a failed first sen
   })
 })
 
-test('a discussion keeps an independent source when another selection opens and the original draft is cleared', async () => {
+test('a discussion keeps an independent source when another selection opens and the original draft is cleared', async t => {
+  const viewport = createViewport()
+  t.onTestFinished(viewport.restore)
+  viewport.set(420)
   const h = fixture()
-  const draft = (text: string) => <ModalWindowProvider>
+  const draft = (text: string) => <MobilePreviewProvider>
     <ConversationSelection conversationId={1} isSplit={false} text={text} />
-    <ModalMinimizedBar />
-  </ModalWindowProvider>
+    <MobilePreviewBar />
+  </MobilePreviewProvider>
   await h.withMount(draft('First'), async ({ container, rerender }) => {
     const open = () => openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), '单独讨论')
     await open()
     await actType(textarea(), 'Edited')
-    await actClick(mustQuery(dialog(), '[aria-label="最小化"],[aria-label="Minimize"]'))
+    await actClick(mustQuery(dialog(), '[aria-label="挂起预览"],[aria-label="Suspend preview"]'))
     await rerender(draft('Second'))
     await open()
     await rerender(draft(''))
@@ -349,7 +352,7 @@ test('a discussion keeps an independent source when another selection opens and 
     assert.ok(second)
     await actClick(mustQuery(second.closest<HTMLElement>('[role="dialog"]')!, '[aria-label="关闭"],[aria-label="Close"]'))
     assert.equal(standbyDirtyDraftKeys().length, 1)
-    await actClick(mustQuery(container, '[data-modal-restore-id]'))
+    await actClick(mustQuery(container, '[data-resume-preview]'))
     assert.equal(textarea().value, 'Edited')
     await close()
     assert.equal(standbyDirtyDraftKeys().length, 0)

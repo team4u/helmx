@@ -19,7 +19,7 @@ export interface WorkspaceFilePreviewProps extends WorkspaceFileSurfaceProps { m
 
 export function WorkspaceFilePreview({ conversationId, path, startLine, endLine, active, modal }: WorkspaceFilePreviewProps): ReactNode {
   const { t } = useWebLocale()
-  const preview = useWorkspaceFilePreview({ conversationId, path, startLine, endLine, active, onWindowModeChange: modal?.onWindowModeChange })
+  const preview = useWorkspaceFilePreview({ conversationId, path, startLine, endLine, active })
   const [manualLineRange, setManualLineRange] = useState<PreviewLineRange | null>(null)
   useEffect(() => { setManualLineRange(null) }, [conversationId, path, startLine, endLine])
 

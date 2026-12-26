@@ -129,7 +129,7 @@ export function StandardCodeBlock({
       {zoomOpen ? (
         <ModalDialog
           open
-          dockable allowDock={false} allowMinimize={false}
+          allowFullscreen
           flushBody
           size="lg"
           icon="file-code"

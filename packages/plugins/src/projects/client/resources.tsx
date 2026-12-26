@@ -145,7 +145,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   const limit = 200
   const query = usePluginQuery<ReadResourceResult>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
-  return <ModalDialog open size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
+  return <ModalDialog open size="lg" allowFullscreen mobilePreview closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}
     footer={<>
       {data && <span className="tabular-nums">{data.totalLines ? `${offset}–${(data.nextOffset ?? data.totalLines + 1) - 1} / ` : ''}{data.totalLines}</span>}

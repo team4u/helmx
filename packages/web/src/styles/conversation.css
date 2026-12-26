@@ -71,7 +71,6 @@
 .preview-modal-body:focus-visible { outline: none; box-shadow: inset 2px 0 0 0 var(--border-focus); }
 @media (min-width: 681px) {
   .preview-modal-body { padding: 28px 40px; min-height: min(320px, 50vh); }
-  .helmx-modal-docked .preview-modal-body { padding: 20px 24px; min-height: 0; }
 }
 @media (max-width: 680px) { .preview-modal.helmx-modal-fullscreen .preview-modal-body { padding-bottom: max(16px, env(safe-area-inset-bottom)); } }
 .pane-error { padding: 16px; gap: 10px; }

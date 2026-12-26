@@ -33,7 +33,7 @@
 .notes-diff-stat-del { color: var(--code-token-deletion); }
 .notes-diff-unchanged { padding: 10px 12px; font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-subtle); }
 
-/* ---- Dockable Version History Panel ---- */
+/* ---- Version History Panel ---- */
 .notes-history-panel { container-type: inline-size; }
 .notes-history-panel.helmx-modal-lg { height: min(82dvh, 760px); }
 .notes-history-panel.helmx-modal-lg:not(.helmx-mobile-sheet) { max-width: min(1120px, 94vw); }
