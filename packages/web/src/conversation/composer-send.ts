@@ -149,12 +149,14 @@ function createEditor(
     draft: EMPTY_DRAFT, savedSessionDraft: null, sending: false, uploadTasks: [], command: null, envBlocker: ENV_BLOCKER_CLEAR,
   }))
   const read = store.getState
+  // A tab may close while sending. Only deletion invalidates the recovery path for its conversation.
+  const listed = host?.getConversationSummary(id) !== undefined
   const edit = {
     pendingCaret: undefined as { revision: symbol; offset: number } | undefined,
     store, read, mounted: false, withdrawing: false, generation: 0, historyRequest: 0,
     prefill: null as ComposerPrefill | null, persisted: EMPTY_DRAFT,
     isBusy: () => busy(read()),
-    stale: () => getAuthTokenEpoch() !== epoch,
+    stale: () => getAuthTokenEpoch() !== epoch || (listed && host.getConversationSummary(id) === undefined),
     update(change: Partial<EditorState>) {
       store.setState(change)
       if (sink && (edit.mounted || sink.isHidden)) {
