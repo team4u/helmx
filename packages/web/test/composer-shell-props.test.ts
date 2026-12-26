@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { createElement as e, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
+import { createTemplateSession, type TemplateSessionState, COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
 import { insertTriggerSymbol, type QualifiedCommand } from '../src/lib/commands-model.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication } from '../src/conversation/composer-model.js'
 import {
@@ -19,7 +19,6 @@ import {
   type ComposerTemplateHandleLike,
   type UseComposerCompletionsResult,
 } from '../src/conversation/composer-shell-props.js'
-import { createTemplateSession, type TemplateSessionState } from '../src/conversation/template-slots-model.js'
 import type { UseComposerAttachmentsResult } from '../src/conversation/use-composer-attachments.js'
 import { resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'

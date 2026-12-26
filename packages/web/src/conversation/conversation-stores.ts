@@ -21,6 +21,7 @@ import {
   type DraftScope,
   type HostModelsSlice,
   type Profile,
+  type TemplateSessionState,
 } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
@@ -40,7 +41,6 @@ import { isTextInputElement } from '../shell/version-watch-model.js'
 import { normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
 import { envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { mergeContextReferences, normalizeContextReference } from './context-references.js'
-import type { TemplateSessionState } from './template-slots-model.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
 
 const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>): boolean =>

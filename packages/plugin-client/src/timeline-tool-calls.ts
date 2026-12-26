@@ -3,8 +3,7 @@
  * Fast Refresh friendly (Context + store factory + hook only, no components).
  */
 import { createContext, useContext } from 'react'
-import type { TimelineToolCallStatus, TimelineToolCallSummary } from '@helmx/protocol/browser'
-import { isPlainRecord } from './client-utils.js'
+import { isPlainObject, type TimelineToolCallStatus, type TimelineToolCallSummary } from '@helmx/protocol/browser'
 import { NOOP_UNSUBSCRIBE, useKeyedHostSubscription } from './internal/hooks.js'
 
 export interface TimelineToolCallsStore {
@@ -26,7 +25,7 @@ const isValidStatus = (value: unknown): value is TimelineToolCallStatus =>
   value === 'running' || value === 'done' || value === 'error'
 
 function normalizeSummary(raw: unknown, expectedToolName?: string): TimelineToolCallSummary {
-  if (!isPlainRecord(raw)) throw new TypeError('TimelineToolCallSummary must be a plain object')
+  if (!isPlainObject(raw)) throw new TypeError('TimelineToolCallSummary must be a plain object')
   for (const key of FORBIDDEN_BULKY_KEYS) {
     if (Object.hasOwn(raw, key) && raw[key] !== undefined) throw new TypeError(`TimelineToolCallSummary must not carry bulky field "${key}"`)
   }
@@ -40,7 +39,7 @@ function normalizeSummary(raw: unknown, expectedToolName?: string): TimelineTool
     throw new TypeError('TimelineToolCallSummary.index must be a non-negative safe integer')
   }
   if (!isValidStatus(status)) throw new TypeError('TimelineToolCallSummary.status must be "running", "done", or "error"')
-  if (presentationMeta !== undefined && !isPlainRecord(presentationMeta)) {
+  if (presentationMeta !== undefined && !isPlainObject(presentationMeta)) {
     throw new TypeError('TimelineToolCallSummary.presentationMeta must be a plain object when provided')
   }
   return Object.freeze({

@@ -3,7 +3,7 @@
  * Zero React/DOM/Radix dependencies; safe for `@helmx/plugin-client/pure`.
  */
 import { activeSchemaFieldBranch, DEFAULT_HELMX_LOCALE, isSchemaDateRangeReversed, isSchemaTemporalValue, isSchemaTimezoneValue, parseNonEmptyLocalizedText, readSchemaFieldCondition, resolveLocalizedText, schemaDateRangeFormat, schemaFormMetadataIssue, schemaValuePath, type HelmxLocale, type LocalizedText, type SchemaDateRangeWidget, type SchemaFieldCondition } from '@helmx/protocol/browser'
-import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../client-utils.js'
+import { asRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../client-utils.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
 import type { SchemaFieldDraftValue, SchemaFieldSpec } from './schema-field-model.js'
 
@@ -153,7 +153,7 @@ function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLo
   const alternatives = propSchema['oneOf']
   if (Array.isArray(alternatives) && alternatives.length > 0) {
     const options = alternatives.map((option, index) => {
-      const entry = asPlainRecord(option)
+      const entry = asRecord(option)
       const raw = entry?.['const']
       if (entry === undefined || !isPrimitiveEnumItem(raw) || Object.keys(entry).some((key) => !['type', 'const', 'title', 'description', 'x-helmx'].includes(key))) return undefined
       return { value: `opt:${index}`, raw, label: localizedMeta(entry, 'title', locale) ?? String(raw) }
@@ -164,7 +164,7 @@ function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLo
   if (['$ref', 'anyOf', 'allOf', 'not'].some((key) => has(propSchema, key)) || has(propSchema, 'if') && !readSchemaFieldCondition(propSchema)) return { kind: 'json' }
   const typeVal = propSchema['type']
   if (typeVal === 'array') {
-    const items = asPlainRecord(propSchema['items'])
+    const items = asRecord(propSchema['items'])
     if (items !== undefined && items['type'] === 'string') {
       const itemEnum = items['enum']
       if (Array.isArray(itemEnum) && itemEnum.length > 0 && itemEnum.every((v): v is string => typeof v === 'string')) {
@@ -174,8 +174,8 @@ function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLo
     }
     return { kind: items === undefined ? 'json' : 'array' }
   }
-  if (typeVal === 'object' && asPlainRecord(propSchema['properties']) !== undefined && !asPlainRecord(propSchema['additionalProperties'])) return { kind: 'object' }
-  const dictionary = asPlainRecord(propSchema['additionalProperties'])
+  if (typeVal === 'object' && asRecord(propSchema['properties']) !== undefined && !asRecord(propSchema['additionalProperties'])) return { kind: 'object' }
+  const dictionary = asRecord(propSchema['additionalProperties'])
   if (typeVal === 'object' && !has(propSchema, 'properties') && ['string', 'integer', 'number', 'boolean'].includes(String(dictionary?.['type']))) return { kind: 'dictionary' }
   if (typeVal === 'integer' && propSchema['format'] === 'conversation') return { kind: 'conversation' }
   if (typeVal === 'boolean' || typeVal === 'integer' || typeVal === 'number') return { kind: typeVal }
@@ -239,7 +239,7 @@ export function resolveSchemaFieldPlaceholder(field: SchemaFormFieldSpec, unsetL
 }
 
 function localizedMeta(schema: Record<string, unknown>, key: 'title' | 'description', locale?: HelmxLocale): string | undefined {
-  const metadata = asPlainRecord(schema['x-helmx'])
+  const metadata = asRecord(schema['x-helmx'])
   const text = parseNonEmptyLocalizedText(metadata?.[key]) as LocalizedText | undefined
   return (text === undefined ? undefined : resolveLocalizedText(text, locale ?? DEFAULT_HELMX_LOCALE)) ?? dOptionalTrimmedString(schema[key])
 }
@@ -248,13 +248,13 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
   let budget = options.maxFields ?? 256
   let issue: ExtractedSchemaForm['issue']
   const fieldsFor = (record: Record<string, unknown>, depth: number): SchemaFormFieldSpec[] => {
-    const properties = asPlainRecord(record['properties'])
+    const properties = asRecord(record['properties'])
     if (properties === undefined) return []
     const rule = readSchemaFieldCondition(record)
     if (!rule && ['if', 'then', 'else'].some((key) => has(record, key))) { issue = 'unsupported_condition'; return [] }
     const required = Array.isArray(record['required']) ? new Set(record['required']) : new Set()
     const fields = Object.entries(properties).flatMap(([key, raw]) => {
-      const prop = asPlainRecord(raw)
+      const prop = asRecord(raw)
       if (!isSchemaFormKey(key) || prop === undefined || issue !== undefined) return []
       const field = extract(prop, key, required.has(key), depth)
       return field === undefined ? [] : [field]
@@ -268,14 +268,14 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
   const extract = (prop: Record<string, unknown>, key: string, required: boolean, depth: number): SchemaFormFieldSpec | undefined => {
     if (--budget < 0 || depth > (options.maxDepth ?? 8)) { issue = 'unsupported_field_tree'; return undefined }
     if (schemaFormMetadataIssue(prop) !== undefined) { issue = 'invalid_metadata'; return undefined }
-    const metadata = asPlainRecord(prop['x-helmx'])
+    const metadata = asRecord(prop['x-helmx'])
     const secret = metadata?.['secret'] === true || prop['writeOnly'] === true
     if (secret && (!options.allowSecrets || depth !== 1 || prop['type'] !== 'string')) { issue = 'unsupported_field_tree'; return undefined }
     const widget = metadata?.['widget']
     const unit = metadata?.['unit']
     const placeholder = parseNonEmptyLocalizedText(metadata?.['placeholder'])
     const { kind, options: choices } = widget === 'json' && !secret ? { kind: 'json' as const } : classifyFieldKind(prop, options.locale)
-    const itemSchema = kind === 'array' ? asPlainRecord(prop['items']) : kind === 'dictionary' ? asPlainRecord(prop['additionalProperties']) : undefined
+    const itemSchema = kind === 'array' ? asRecord(prop['items']) : kind === 'dictionary' ? asRecord(prop['additionalProperties']) : undefined
     let pattern: RegExp | undefined
     // Only the server executes arbitrary patterns. Forms give immediate feedback for bounded built-in formats.
     if (widget === 'month') pattern = /^\d{4}-(0[1-9]|1[0-2])$/
@@ -296,7 +296,7 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       collapsed: metadata?.['collapsed'] === true, nodeRef: dOptionalTrimmedString(metadata?.['nodeRef']), secret,
     }
   }
-  const root = asPlainRecord(schema)
+  const root = asRecord(schema)
   if (root?.['type'] !== 'object') return { supported: false, fields: [] }
   if (schemaFormMetadataIssue(root) !== undefined) return { supported: false, fields: [], issue: 'invalid_metadata' }
   const fields = fieldsFor(root, 1)
@@ -317,14 +317,14 @@ export function emptySchemaFormDraft(field: SchemaFormFieldSpec): SchemaFormDraf
 // Every draft (including an empty string or false) is defined. Undefined means incompatible input.
 function hydrateFieldValue(field: SchemaFormFieldSpec, raw: unknown, budget: { rows: number }): SchemaFormDraftValue | undefined {
   if (field.kind === 'object') {
-    const record = asPlainRecord(raw)
+    const record = asRecord(raw)
     if (!record) return undefined
     const hydrated = hydrateRecord(field.fields ?? [], record, budget)
     if (hydrated.ok) return { kind: 'object', values: hydrated.values, touched: hydrated.touched }
     return undefined
   }
   if (field.kind === 'array' || field.kind === 'dictionary') {
-    const record = field.kind === 'dictionary' ? asPlainRecord(raw) : undefined
+    const record = field.kind === 'dictionary' ? asRecord(raw) : undefined
     const entries = record ? Object.entries(record)
       : field.kind === 'array' && Array.isArray(raw) ? raw.map(value => [undefined, value] as const) : undefined
     if (!field.item || !entries || (budget.rows -= entries.length) < 0) return undefined
@@ -368,7 +368,7 @@ export function buildSchemaFormInitialState(
 function initializeFields(fields: ReadonlyArray<SchemaFormFieldSpec>, initialValues: unknown, budget: { rows: number }) {
   const values: SchemaFormValues = {}
   const touched: Record<string, boolean> = {}
-  const initial = asPlainRecord(initialValues)
+  const initial = asRecord(initialValues)
   const invalidFields: string[] = []
   for (const field of fields) {
     const explicit = !field.secret && has(initial, field.key) && initial?.[field.key] !== undefined
@@ -586,6 +586,6 @@ export function hydrateSchemaFormValuesFromJson(fields: ReadonlyArray<SchemaForm
   if (jsonText.trim() === '') return { ok: true, ...buildSchemaFormInitialState(fields) }
   let parsed: unknown
   try { parsed = JSON.parse(jsonText) } catch { return { ok: false, reason: 'invalid_json' } }
-  const record = asPlainRecord(parsed)
+  const record = asRecord(parsed)
   return record === undefined ? { ok: false, reason: 'not_object' } : hydrateRecord(fields, record, { rows: MAX_SCHEMA_FORM_ROWS })
 }

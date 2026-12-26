@@ -1,9 +1,9 @@
 import {
+  parsePromptTemplate,
   matchesConversationScope, RESERVED_SLASH_COMMANDS, resolveLocalizedText,
   type CommandSpec, type ConversationScopeTarget, type ConversationSummary, type HelmxLocale, type ModelDisplayResolver,
 } from '@helmx/protocol/browser'
 import { formatTemplateModelBadge, templateActionIcon, type ResolvedPromptTemplate } from '../conversation/prompt-templates-model.js'
-import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { summarizeSingleLine } from './format.js'
 import { matchesUiScope, type ToastNotice } from './types.js'
