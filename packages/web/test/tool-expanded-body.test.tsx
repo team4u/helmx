@@ -509,6 +509,32 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   })
 })
 
+test('并行调用逆序完成时，动态行、展开记录和详情保持调用顺序', async () => {
+  const frame = (first: ToolTrace['status'], second: ToolTrace['status']) => processUi([
+    { kind: 'tool', tool: trace({ key: 'build', input: { command: 'pnpm build' }, status: first }) },
+    { kind: 'tool', tool: trace({ key: 'inspect', input: { command: 'cat timeline-model.ts' }, status: second }) },
+  ], first === 'running')
+  await withMountedRoot(frame('running', 'running'), async ({ host, rerender }) => {
+    const rows = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')]
+    const commands = () => rows().map(row => row.querySelector('.helmx-timeline-row-summary')?.textContent)
+    const expected = ['pnpm build', 'cat timeline-model.ts']
+    const first = rows()[0]!
+    assert.deepEqual(commands(), expected)
+    await rerender(frame('running', 'done'))
+    assert.deepEqual(commands(), expected)
+    assert.ok(rows()[0] === first)
+    await actClick(rows()[1]!)
+    assert.equal(findDetail()?.querySelector('.helmx-timeline-detail-position')?.textContent, '2/2')
+    await closeDetail()
+    const toggle = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    await actClick(toggle)
+    assert.deepEqual(commands(), expected)
+    await actClick(toggle)
+    await rerender(frame('done', 'done'))
+    assert.deepEqual(commands(), expected)
+  })
+})
+
 test('TurnProcess：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与同名工具逐条显示', async () => {
   // 1. Group never propagates failures upward: no red row, no failed-name summary, no "N failed" badge; only the failed child carries the left × and stays collapsed
   const failSteps: FoldableStep[] = [

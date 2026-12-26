@@ -114,6 +114,25 @@ const card = (key: string, view = chart, overrides: Partial<ToolTrace> = {}): As
 })
 const reply: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [] }
 
+test('动态窗口优先保留在途调用，按原顺序展示并把输出跟在对应命令下', () => {
+  const tool = (key: string, status: ToolTrace['status'], resultText?: string): AssistantSegment => ({
+    kind: 'tool', key, tool: trace({ key, status, toolName: 'bash', input: { command: key }, resultText }),
+  })
+  const segments: AssistantSegment[] = [tool('build', 'running', 'Building 20%'), tool('read', 'done'),
+    { kind: 'text', key: 'note', text: '检查进度', interim: true }, tool('test', 'error')]
+  const preview = (limit: number) => recentConversationActivity(segments, limit).rows.map(row => row.kind === 'output' ? row.toolKey + ':output' : row.key)
+  assert.deepEqual(preview(1), ['build'])
+  assert.deepEqual(preview(2), ['build', 'build:output'])
+  assert.deepEqual(preview(4), ['build', 'build:output', 'note', 'test'])
+  segments.push(tool('next', 'running'), tool('last', 'done'))
+  assert.deepEqual(preview(4), ['build', 'build:output', 'next', 'last'])
+  assert.deepEqual(preview(2), ['build', 'next'])
+  assert.deepEqual(preview(1), ['next'])
+  const banner = selectConversationActivity({ ...reply, segments, live: true }, undefined, 4)
+  assert.deepEqual(banner.rows.map(row => row.kind), ['tool', 'output', 'tool', 'tool'])
+  assert.ok(banner.current.kind === 'tool' && banner.current.tool.key === 'next')
+})
+
 test('动态窗口按调用键滚动，步骤标题、并发和命令输出不能遮住当前命令', () => {
   const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
   const steps: FoldableStep[] = [

@@ -123,16 +123,25 @@ export function stepActivity(step: FoldableStep): ActivityRow {
   return { kind: 'thinking', key, text: '', active, durationMs: responseDurationMs }
 }
 
-/** Keep active operations on screen even when a newer parallel call has already finished. */
+function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 'tool' }> {
+  return row.kind === 'tool' && row.tool.status === 'running'
+}
+
+/** Running calls take priority for space, but keep their original position as peers settle. */
 export function recentConversationActivity(blocks: readonly AssistantSegment[], maxLines: number, now?: number) {
   const recent: ActivityRow[] = []
-  const running: ToolTrace[] = []
   let phase = '', count = 0
   let lastThought: ActivityRow | undefined
   let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
+  const trim = () => {
+    while (recent.length && recent.length > maxLines) {
+      const oldest = recent.findIndex(row => row.kind !== 'output' && !isRunningTool(row))
+      recent.splice(Math.max(0, oldest), 1)
+    }
+  }
   const add = (row: ActivityRow) => {
-    if (recent.length === maxLines) recent.shift()
     recent.push(row)
+    trim()
   }
   // Fold adjacent successful file calls only. The first call remains the detail navigation anchor.
   let files: { row: Extract<ActivityRow, { kind: 'tool' }>; paths: Set<string> } | undefined
@@ -145,7 +154,6 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
       phase = publicLine(tool.presentationMeta?.[field])
       return
     }
-    if (tool.status === 'running') { running.push(tool); return }
     const file = maxLines > 1 ? fileIdentity(tool) : undefined
     if (file && previous?.row.tool.toolName === tool.toolName) {
       files = previous
@@ -174,23 +182,22 @@ export function recentConversationActivity(blocks: readonly AssistantSegment[], 
       }
     }
   }
-  const visible = running.slice(-maxLines)
-  const budget = Math.min(2, maxLines - visible.length)
-  const outputs = visible.map(tool => commandProgress(tool, budget, now))
+  const running = recent.filter(isRunningTool)
+  const budget = Math.min(2, maxLines - running.length)
+  const outputs = running.map(row => commandProgress(row.tool, budget, now))
   const sources = outputs.filter(lines => lines.length).length
   let remaining = budget
-  for (const [i, tool] of visible.entries()) {
-    add({ kind: 'tool', tool, key: tool.key })
-    if (remaining > 0) {
-      const lines = outputs[i]!.slice(sources > 1 ? -1 : -remaining)
-      lines.forEach(add)
-      remaining -= lines.length
-    }
+  for (const [i, row] of running.entries()) {
+    if (!remaining) break
+    const lines = outputs[i]!.slice(sources > 1 ? -1 : -remaining)
+    recent.splice(recent.indexOf(row) + 1, 0, ...lines)
+    remaining -= lines.length
   }
+  trim()
   if (!running.length && thinking) add({ ...thinking, text: '' })
   else if (!recent.length && lastThought) add(lastThought)
   const latest = recent.at(-1)
-  const active: ConversationActivity | undefined = running.length ? { kind: 'tool', tool: running.at(-1)! } : thinking
+  const active = running.at(-1) ?? thinking
   return { rows: recent, phase, count, active, latest }
 }
 
