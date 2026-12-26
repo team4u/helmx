@@ -73,6 +73,69 @@ describe('timeline-scroll', () => {
     store.dispose()
   })
 
+  test('过程从展开变为一行后重开仍停在建议卡片，后续布局变化只补偿卡片上方的位移', async () => {
+    const raf = installManualRaf()
+    const store = makeTestStore()
+    const entries = [aEntry(2, 'answer'), aEntry(3, 'card')]
+    let processHeight = 640, cardHeight = 600, width = 600
+    let geometry: ReturnType<typeof setupClampedScroll>
+    function ReadingTimeline() {
+      const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
+        contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '2', highlightedEntry: null,
+        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true,
+      })
+      return <div ref={(el) => {
+        scroll.scrollRef.current = el
+        if (!el || geometry?.scroller === el) return
+        geometry = setupClampedScroll(el, { scrollHeight: 4000, clientHeight: 400 })
+        Object.defineProperty(el, 'clientWidth', { get: () => width })
+        el.getBoundingClientRect = () => makeRect({ top: 100, height: 400, width })
+        el.querySelector<HTMLElement>('[data-entry-id]')!.getBoundingClientRect = () => makeRect({ top: 700 - el.scrollTop, height: processHeight + 400 + cardHeight })
+        el.querySelector<HTMLElement>('[data-answer-block="1"]')!.getBoundingClientRect = () => makeRect({ top: 1100 + processHeight - el.scrollTop, height: cardHeight, width })
+      }}>
+        <div ref={scroll.innerRef} className="timeline-inner">
+          <div data-entry-id="2" data-entry-ids="2,3"><div className="msg-ai-block">
+            <div data-answer-block="0">answer</div><div data-answer-block="1"><button>card</button></div>
+          </div></div>
+        </div>
+      </div>
+    }
+    const open = () => mount(<HostStoreProviders value={store}><ReadingTimeline /></HostStoreProviders>)
+    const first = await open()
+    await withElementFromPoint(first.querySelector('button'), async () => {
+      await act(() => { exhaustInitial(raf); geometry.wheelTo(1940); raf.flush(2) })
+      timeline.resetMount()
+    })
+    processHeight = 30
+    const second = await open()
+    await withElementFromPoint(second.querySelector('button'), async () => {
+      await act(() => { raf.flush(4); processHeight += 15; raf.flush(6) })
+      assert.deepEqual(geometry.writes, [1330, 1345])
+      // The initial calibration must yield to a new width before it settles.
+      await act(() => { width = 300; cardHeight = 1200; innerRO().trigger(); raf.flush(60) })
+      assert.equal(geometry.top(), 1645)
+      await act(() => { geometry.wheelTo(1100); raf.flush(2) })
+      const range = document.createRange()
+      range.selectNodeContents(second.querySelector('button')!)
+      const selection = document.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      // A pending frame must not replace the pre-resize anchor before ResizeObserver runs.
+      await act(() => { geometry.notifyScroll(); processHeight += 80; raf.flush(1); innerRO().trigger(); raf.flush(2) })
+      await act(() => { cardHeight += 400; innerRO().trigger(); raf.flush(2) })
+      assert.deepEqual(geometry.writes, [1330, 1345, 1645, 1180])
+      assert.equal(selection.toString(), 'card')
+      selection.removeAllRanges()
+      await act(() => { geometry.wheelTo(1250); innerRO().trigger(); raf.flush(2) })
+      assert.equal(geometry.top(), 1250)
+      // Expanding a visible disclosure should leave the control in view.
+      await act(() => { geometry.wheelTo(1090); raf.flush(2); processHeight += 300; innerRO().trigger() })
+      assert.equal(geometry.top(), 1090)
+    })
+    timeline.resetMount()
+    store.dispose()
+  })
+
   test('resizing a detached conversation keeps the visible entry at the same viewport offset', async () => {
     const raf = installManualRaf()
     const scroll = await renderTimeline({ conv: makeConv(10), entries: [hEntry(1, 'question'), aEntry(2, 'answer')] },
