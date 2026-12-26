@@ -9,3 +9,12 @@
 .preview-surface-body .preview-modal-image-stage { min-height: 240px; }
 @container (max-width: 680px) { .preview-surface-body { padding: 14px 16px; } }
 .helmx-modal-fullscreen .preview-modal-pdf, .preview-surface-body .preview-modal-pdf { flex: 1 1 auto; min-height: 55dvh; }
+
+.preview-modal-body[data-html-preview] { min-height: 0; padding: 0; gap: 0; overflow: hidden; }
+.html-preview-stage { flex: 1; min-height: 0; overflow: auto; background: var(--bg-muted); overscroll-behavior: contain; }
+.html-preview-viewport { height: 100%; margin-inline: auto; }
+.html-preview-sizes { width: 218px; }
+.html-preview-sizes form { display: flex; gap: 6px; align-items: center; padding: 6px; }
+.html-preview-sizes .helmx-input-wrap { min-width: 0; }
+
+.html-preview-navigation { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }

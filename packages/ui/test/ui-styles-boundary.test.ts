@@ -29,7 +29,7 @@ const UI_HOST_EXPORTS = [
   'UiStateStore', 'UiStateStoreContext', 'UiStateScopeContext', 'useUiStateStore', 'useUiStateScope', 'UiStateProvider',
   'UiLocaleContext', 'ModelDisplayContext', 'ScreenHostContext', 'useScreenHost', 'ScreenTopbarTrailingContext', 'useScreenTopbarTrailing',
   'ScreenTopbarNavigationContext', 'useScreenTopbarNavigation',
-  'ScreenFrame', 'HtmlSandbox', 'TabCountButton', 'TabSwitcherDialog', 'MobileActionSheet', 'useNavigationDismiss',
+  'ScreenFrame', 'TabCountButton', 'TabSwitcherDialog', 'MobileActionSheet', 'useNavigationDismiss',
   'HORIZONTAL_SWIPE_EDGE_GUARD_PX', 'HORIZONTAL_SWIPE_LOCK_DISTANCE_PX', 'HORIZONTAL_SWIPE_DIRECTION_RATIO',
   'HORIZONTAL_SWIPE_THRESHOLD_PX', 'HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS', 'HORIZONTAL_SWIPE_MAX_DURATION_MS',
   'beginHorizontalSwipe', 'moveHorizontalSwipe', 'endHorizontalSwipe', 'resolveAdjacentSwipeValue',

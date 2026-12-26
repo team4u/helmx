@@ -23,7 +23,7 @@ import type { FilePreviewRequest } from '../lib/preview-model.js'
 import { useConversationArtifacts, useConversationSummary, useStoreActions } from '../lib/store-context.js'
 import type { HelmxStoreValue } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { decodePreviewText, isMarkdown, looksLikeText, shouldDecodeText } from './artifact-preview-text.js'
+import { decodePreviewText, htmlPreviewType, isMarkdown, looksLikeText, shouldDecodeText } from './artifact-preview-text.js'
 import { detectLanguage } from './code-language.js'
 import {
   buildMarkdownOutline,
@@ -249,7 +249,7 @@ export function useImageNaturalSize(src: string | null): UseImageNaturalSizeResu
 
 export interface FilePreviewKind {
   isImage: boolean; isAudio: boolean; isVideo: boolean; isPdf: boolean
-  isTextLike: boolean; markdown: boolean; language: string
+  isTextLike: boolean; markdown: boolean; language: string; html?: 'html' | 'zip'
 }
 
 export function deriveFilePreviewKind(name: string | undefined, mime: string): FilePreviewKind {
@@ -257,9 +257,10 @@ export function deriveFilePreviewKind(name: string | undefined, mime: string): F
   const isAudio = mime.startsWith('audio/')
   const isVideo = mime.startsWith('video/')
   const isPdf = mime === 'application/pdf'
-  const markdown = isMarkdown(name, mime)
+  const html = htmlPreviewType(name, mime)
+  const markdown = !html && isMarkdown(name, mime)
   const isTextLike = !isImage && !isAudio && !isVideo && !isPdf && (looksLikeText(mime) || markdown || shouldDecodeText({ name }, mime))
-  return { isImage, isAudio, isVideo, isPdf, isTextLike, markdown, language: markdown ? 'markdown' : detectLanguage(name, mime) }
+  return { isImage, isAudio, isVideo, isPdf, isTextLike, markdown, html, language: html ? 'xml' : markdown ? 'markdown' : detectLanguage(name, mime) }
 }
 
 export const DEFAULT_WORKSPACE_FOCUS_REFRESH_COOLDOWN_MS = 1_000
@@ -477,9 +478,9 @@ function usePreviewContent(state: FilePreviewLoadState, name: string | undefined
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, { name }, mime, workspace ? resetKey : undefined)
-  const { isTextLike, markdown, language } = deriveFilePreviewKind(name, mime)
+  const { isTextLike, markdown, language, html } = deriveFilePreviewKind(name, mime)
   const outline = useMarkdownOutlineSync({ markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey })
-  return { view, setView, text, textState, isTextLike, markdown, language, mime, modalBodyRef, markdownPreviewRef, ...outline }
+  return { view, setView, text, textState, isTextLike, markdown, language, html, mime, modalBodyRef, markdownPreviewRef, ...outline }
 }
 
 export function useArtifactPreview({ artifactId, conversationId }: { artifactId: string; conversationId?: number }) {

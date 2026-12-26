@@ -762,6 +762,12 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
   assert.equal(content.headers.get('content-disposition'), 'inline; filename="note.md"; filename*=UTF-8\'\'note.md')
   assert.equal((await call(handler, 'GET', '/api/artifacts/no-such-id/content')).status, 404)
 
+  const html = await artifacts.writeUploaded(ROOT_ID, { name: 'demo.html', mimeType: 'text/html', bytes: new TextEncoder().encode('<script>run()</script>') })
+  const rawPage = await call(handler, 'GET', `/api/artifacts/${html.id}/content?inline=1`)
+  assert.match(rawPage.headers.get('content-security-policy') ?? '', /^sandbox; default-src 'none'/)
+  assert.equal(rawPage.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(rawPage.text, '<script>run()</script>')
+
   // Non-ASCII filename
   const zh = await artifacts.writeUploaded(1, { name: '验收说明.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# 中文文件') })
   for (const suffix of ['', '?inline=1']) {

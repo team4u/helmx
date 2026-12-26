@@ -5,6 +5,7 @@ import {
   Button,
   Callout,
   CopyButton,
+  copyToClipboard,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -35,6 +36,8 @@ import { usePreviewReader } from './use-preview-reader.js'
 import { formatBytes } from '../lib/format.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
+import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
+import { useHtmlPreview, type HtmlPreviewState } from './use-html-preview.js'
 import { FilePreviewBody, isCodePreviewActive } from './FilePreviewBody.js'
 import type { PreviewControllerState } from './preview-blob-hooks.js'
 import { extractPreviewSelection, type PreviewSelectionSnapshot } from './preview-selection-model.js'
@@ -61,7 +64,7 @@ export interface PreviewShellProps {
   onDragStartSource?: (event: DragEvent<HTMLElement>) => void
 }
 
-function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState }): ReactNode {
+function PreviewModeControls({ preview, html }: { preview: PreviewControllerState; html?: HtmlPreviewState }): ReactNode {
   const { t } = useWebLocale()
   return (
     <>
@@ -71,10 +74,11 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
         onValueChange={preview.setView}
         aria-label={t('conv.artifact.viewModeAria')}
         items={[
-          { value: 'rich', label: t('common.richText') },
+          { value: 'rich', label: t(html ? 'conv.html.preview' : 'common.richText') },
           { value: 'source', label: t('common.sourceCode') },
         ]}
       />
+      {html && <HtmlPreviewControls html={html} source={preview.view === 'source'} />}
       {preview.markdownOutline.length > 0 ? (
         <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} refreshReadingPosition={preview.refreshMarkdownReadingPosition} onSelectHeading={preview.jumpToMarkdownHeading} />
       ) : null}
@@ -87,7 +91,7 @@ export function PreviewShell({
   onReferenceToComposer, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
-  const { document: doc, name, text: copyText } = preview
+  const { document: doc, name } = preview
   const { conversationId } = doc
   const file = doc.kind === 'workspace-file'
   const title = file ? doc.path : name
@@ -104,7 +108,13 @@ export function PreviewShell({
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = modal ? 'modal' : 'surface'
-  const showCodeWrapToggle = loaded && isCodePreviewActive(preview)
+  const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
+  const [hideToolbar, setHideToolbar] = useState(false)
+  const html = useHtmlPreview(preview, active && windowMode !== 'minimized')
+  const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
+  const compactHtml = isMobile && !!modal && !!html
+  const copyText = html ? html.source : preview.text
+  const showCodeWrapToggle = loaded && (html ? !htmlStage : isCodePreviewActive(preview))
   const wrapToggleLabel = codeWrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
 
   const extractSelection = useCallback((container: HTMLElement) => {
@@ -114,14 +124,13 @@ export function PreviewShell({
 
   const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
     containerRef: preview.modalBodyRef,
-    enabled: active && loaded && onAskSelection !== undefined,
+    enabled: active && loaded && !htmlStage && !html?.nested && onAskSelection !== undefined,
     extract: extractSelection,
   })
 
   useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
 
   const feedbackKey = previewKey(doc)
-  const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
   const showInlineFeedback = active && windowMode !== 'minimized'
   const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
   const currentFeedbackScope = useRef<typeof feedbackScope>(null)
@@ -155,7 +164,7 @@ export function PreviewShell({
   const handleRefresh = async () => {
     setFeedback(null)
     const result = await preview.retry()
-    if (result === true) showFeedback(t('conv.workspaceFile.refreshed'), 'success')
+    if (result === true) { html?.reload(); showFeedback(t('conv.workspaceFile.refreshed'), 'success') }
     else if (typeof result === 'string') {
       const message = t('conv.workspaceFile.refreshFailed')
       if (surface === 'modal') showFeedback(message, 'error', result, true)
@@ -184,7 +193,7 @@ export function PreviewShell({
   const titleWithSize = sizeText !== '' ? `${title} · ${sizeText}` : title
   const downloadTitle = sizeText !== '' ? t('conv.preview.downloadWithSize', { size: sizeText }) : t('common.download')
   const hasCopy = copyText !== undefined && copyText !== null
-  const markdownNode = preview.markdown ? <PreviewMarkdownControls preview={preview} /> : undefined
+  const modeNode = preview.markdown || (html && !html.invalidArchive) ? <PreviewModeControls preview={preview} html={html} /> : undefined
   const sequence = reader.index < 0 || reader.count < 2 ? null : (
     <span className="preview-sequence tabular-nums">
       <IconButton size="sm" icon="chevron-left" label={t('conv.preview.previous')} disabled={reader.index === 0} onClick={() => reader.move(-1)} />
@@ -211,16 +220,28 @@ export function PreviewShell({
   const actionsNode = (
     <>
       {!modal ? sequence : null}
-      {file ? (
+      {file || html ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton className="preview-more-trigger" variant="secondary" size="sm" icon={<HelmxIcon name="more" size={14} />} label={t('conv.preview.moreActions')} />
           </DropdownMenuTrigger>
           <DropdownMenuPortal>
             <DropdownMenuContent className="pane-more-popover" align="end" aria-label={t('conv.preview.moreActions')}>
-              <DropdownMenuItem icon="rotate-cw" disabled={preview.refreshing} onSelect={() => void handleRefresh()}>
+              {file && <DropdownMenuItem icon="rotate-cw" disabled={preview.refreshing} onSelect={() => void handleRefresh()}>
                 {t('conv.workspaceFile.refresh')}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
+              {html && <>
+                {compactHtml && <>
+                  <DropdownMenuItem icon="panel-right" onSelect={reader.pin}>{t('conv.preview.pin')}</DropdownMenuItem>
+                  {history.back && <DropdownMenuItem icon="arrow-left" onSelect={history.back}>{t('conv.preview.back')}</DropdownMenuItem>}
+                  {history.forward && <DropdownMenuItem icon="arrow-right" onSelect={history.forward}>{t('conv.preview.forward')}</DropdownMenuItem>}
+                </>}
+                {!file && <DropdownMenuItem icon="rotate-cw" onSelect={() => html.reload()}>{t('conv.html.reload')}</DropdownMenuItem>}
+                {hasCopy && <DropdownMenuItem icon="copy" onSelect={() => {
+                  void copyToClipboard(copyText).then(ok => showFeedback(t(ok ? 'common.copied' : 'conv.message.copyFailed'), ok ? 'success' : 'error'))
+                }}>{t('common.copy')}</DropdownMenuItem>}
+                <DropdownMenuItem icon="download" onSelect={() => void handleDownload()}>{downloadTitle}</DropdownMenuItem>
+              </>}
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenu>
@@ -238,7 +259,7 @@ export function PreviewShell({
           onClick={() => setCodeWrapped((v) => !v)}
         />
       ) : null}
-      {hasCopy ? <CopyButton text={copyText} label={t('common.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
+      {!html && hasCopy ? <CopyButton text={copyText} label={t('common.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
       {onReferenceToComposer !== undefined ? (
         <Button
           variant="secondary"
@@ -254,9 +275,9 @@ export function PreviewShell({
           <span className="pane-action-label">{t('conv.preview.referenceInComposer')}</span>
         </Button>
       ) : null}
-      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={() => void handleDownload()} title={downloadTitle} aria-label={t('common.download')}>
+      {!html && <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={() => void handleDownload()} title={downloadTitle} aria-label={t('common.download')}>
         <span className="pane-action-label">{t('common.download')}</span>
-      </Button>
+      </Button>}
       {hostNavigation.trailing}
     </>
   )
@@ -271,6 +292,7 @@ export function PreviewShell({
       ) : null}
       <div
         className={!modal ? 'preview-modal-body preview-surface-body' : 'preview-modal-body'}
+        data-html-preview={htmlStage ? true : undefined}
         ref={preview.modalBodyRef}
         tabIndex={0}
         role="region"
@@ -288,18 +310,19 @@ export function PreviewShell({
         ) : null}
         {preview.state.phase === 'loaded' ? (
           <MarkdownNoticeContext.Provider value={surface === 'modal' ? showMarkdownNotice : null}>
-            <FilePreviewBody
+            {htmlStage ?? <FilePreviewBody
               {...preview}
+              {...(html ? { text: copyText, textState: 'idle', isTextLike: true } as const : {})}
               blobUrl={preview.state.blobUrl}
               imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
               conversationId={conversationId}
-              showLineNumbers={preview.text !== null}
-              highlightLines={highlightLines}
+              showLineNumbers={copyText !== null}
+              highlightLines={html?.nested ? undefined : highlightLines}
               active={active}
               hideCodeHeader
               wrapCode={codeWrapped}
-              onLineClick={onLineClick}
-            />
+              onLineClick={html?.nested ? undefined : onLineClick}
+            />}
           </MarkdownNoticeContext.Provider>
         ) : null}
       </div>
@@ -318,7 +341,8 @@ export function PreviewShell({
   )
 
   if (modal) {
-    const showToolbar = (file && preview.isTextLike) || markdownNode !== undefined || hasCopy
+    const showToolbar = (file && preview.isTextLike) || !!html || modeNode !== undefined || hasCopy
+    const toggleToolbar = htmlStage && <IconButton size="sm" icon={hideToolbar ? 'eye' : 'eye-off'} label={t(hideToolbar ? 'conv.html.show' : 'conv.html.hide')} onClick={() => setHideToolbar(hidden => !hidden)} />
     return (
       <div className="preview-key-scope" onKeyDown={handleKeys}>
         <ModalDialog
@@ -337,8 +361,8 @@ export function PreviewShell({
           flushBody
           icon="file-text"
           title={<span className="preview-modal-title" title={titleWithSize}>{title}</span>}
-          titleExtra={showToolbar ? undefined : headerBadges}
-          headerActions={(
+          titleExtra={compactHtml ? <span className="html-preview-navigation">{sequence}{toggleToolbar}</span> : showToolbar ? undefined : headerBadges}
+          headerActions={compactHtml ? undefined : (
             <>
               {history.back || history.forward ? (
                 <span className="preview-sequence">
@@ -347,11 +371,12 @@ export function PreviewShell({
                 </span>
               ) : null}
               {sequence}
+              {toggleToolbar}
               {showToolbar ? null : actionsNode}
               <IconButton size="sm" icon="panel-right" label={t('conv.preview.pin')} title={t('conv.preview.pin')} onClick={reader.pin} />
             </>
           )}
-          toolbar={showToolbar ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={markdownNode} meta={headerBadges} actions={actionsNode} /> : undefined}
+          toolbar={showToolbar && !(htmlStage && hideToolbar) ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={modeNode} meta={headerBadges} actions={actionsNode} /> : undefined}
           closeLabel={t('conv.artifact.closeAria')}
           className="preview-modal"
           aria-label={file ? t('conv.workspaceFile.previewAria', { path: title }) : t('conv.artifact.previewAria', { name })}
@@ -377,7 +402,7 @@ export function PreviewShell({
     <div onKeyDown={handleKeys} className="helmx-pane preview-surface-pane" data-preview-surface={file ? 'file' : 'artifact'}>
       <PaneToolbar
         density="compact" className="preview-surface-toolbar" aria-label={title}
-        start={hostNavigation.leading !== undefined ? <>{hostNavigation.leading}{markdownNode}</> : markdownNode}
+        start={hostNavigation.leading !== undefined ? <>{hostNavigation.leading}{modeNode}</> : modeNode}
         meta={metaNode}
         actions={actionsNode}
       />

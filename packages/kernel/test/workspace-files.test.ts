@@ -252,7 +252,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
       assert.equal(res.status, 200)
       assert.equal(res.headers.get('content-type'), ct)
       assert.match(res.headers.get('content-disposition') ?? '', new RegExp(`^inline; filename="${file.replace('.', '\\.')}"`))
-      assert.equal(res.headers.get('content-security-policy'), 'sandbox')
+      assert.match(res.headers.get('content-security-policy') ?? '', /^sandbox; default-src 'none'/)
     }
     const attach = await reqFile(convId, '?path=page.html')
     assert.match(attach.headers.get('content-disposition') ?? '', /^attachment; filename="page\.html"/)

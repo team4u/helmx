@@ -76,7 +76,9 @@ function requireEntryId(entryId: number): number {
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
+  // If the browser opens the URL despite the download attribute, keep active documents off the host origin.
+  const active = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml)(?:\s*;|$)/i.test(blob.type)
+  const url = URL.createObjectURL(active ? blob.slice(0, blob.size, 'application/octet-stream') : blob)
   try {
     const a = document.createElement('a')
     a.href = url

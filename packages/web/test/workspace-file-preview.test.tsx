@@ -789,3 +789,48 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     })
   })
 })
+
+test('HTML file preview checks actual asset paths within the workspace, stops on file replacement and honors line links', async () => {
+  const { store } = makeStoreWithSpy([conv(8, '/repo')])
+  const source = '<img src="assets/logo.png"><img src="bad.png"><script src="../bad.js"></script>\n<h1>First</h1>'
+  let page = source
+  await withObjectUrlShim(() => withFilePreviewFetch(async calls => {
+    const modal = (startLine?: number) => previewModalEl(store, { conversationId: 8, path: 'site/index.html', startLine, onClose: () => {}, inline: true })
+    await withMountedRoot(modal(), async ({ rerender }) => {
+      const run = () => document.querySelector<HTMLButtonElement>('button[aria-label="Run JavaScript"]')
+      await waitForCondition(() => !!run() && !run()?.disabled)
+      assert.ok(document.querySelector('.html-preview-stage iframe'))
+      const warning = document.querySelector('.callout-warn')?.textContent ?? ''
+      assert.ok(warning.includes('bad.png') && warning.includes('../bad.js') && !warning.includes('logo.png'))
+      assert.ok(calls.some(({ url, scope }) => url.includes('assets%2Flogo.png') && scope === null))
+      assert.ok(!calls.some(({ url }) => url.includes('bad.js')))
+      await actClick(run())
+      assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
+      page = source.replace('First', 'Changed')
+      await refreshViaMenu()
+      await waitForCondition(() => !!run() && !run()?.disabled)
+      await rerender(modal(2))
+      await waitForCondition(() => !!document.querySelector('.preview-modal-code'))
+      assert.ok(!document.querySelector('iframe') && document.querySelector('.preview-modal-code')?.textContent?.includes('Changed'))
+    })
+  }, url => {
+    const path = new URL(url, 'http://test').searchParams.get('path')!
+    return new Response(path.endsWith('.html') ? page : 'body { color: red }', { headers: {
+      'content-type': path.endsWith('.html') ? 'text/html' : 'text/css', 'x-helmx-inside-cwd': '1',
+      'x-helmx-workspace-path': encodeURIComponent(path.endsWith('bad.png') ? 'other/hidden.png' : path),
+      'x-helmx-resolved-path': encodeURIComponent(`/repo/${path}`),
+    } })
+  }))
+})
+
+test('artifact links in one answer share its document sequence without duplicates or links from other messages', async () => {
+  const { store } = makeStoreWithSpy([conv(1, '/repo')])
+  let group: readonly string[] | undefined
+  stubStoreActions(store, { openArtifactPreview: opts => { group = opts.siblings } })
+  await withMountedRoot(e(HostStoreProviders, { value: store },
+    e(MarkdownView, { conversationId: 1, text: '[A](artifact:first) [B](artifact:second) [Again](artifact:first)' }),
+    e(MarkdownView, { conversationId: 1, text: '[C](artifact:third)' })), async ({ host }) => {
+    await actClick(host.querySelectorAll('button.attachment-chip')[1])
+    assert.deepEqual(group, ['first', 'second'])
+  })
+})

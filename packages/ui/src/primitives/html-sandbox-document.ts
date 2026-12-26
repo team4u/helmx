@@ -4,7 +4,7 @@ const shellScript = `
 addEventListener('message', event => {
   if (event.origin !== 'null' || event.source !== frames[0]) return
   const { type, value } = event.data ?? {}
-  if ((type === 'navigate' || type === 'error') && typeof value === 'string') {
+  if ((type === 'navigate' || type === 'error') && typeof value === 'string' && value.length <= 2048) {
     parent.postMessage({ type, value }, '*')
   }
 })
@@ -46,7 +46,7 @@ export function sandboxDocument(html: string, running: boolean): string {
   const preview = `${head}<script nonce="${nonce}">${previewScript}</script>${html}`
   // Give fragment links a local base instead of resolving them against the host URL.
   return `${head}<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="${policy}">
-<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>
+<style>body{margin:0;background:Canvas}iframe{display:block;width:100%;height:100vh;border:0}</style>
 <script nonce="${nonce}">${shellScript}</script>
 <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="HTML" srcdoc="${attribute(preview)}"></iframe>`
 }
