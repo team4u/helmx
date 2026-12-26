@@ -14,6 +14,7 @@ import {
 } from '@helmx/ui'
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
+import { ConversationAncestorPath } from './ConversationAncestorPath.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
@@ -42,11 +43,11 @@ import {
   clearErrorBatchNotice, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
   isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
   markReadBatchNotice, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
-  overviewProjectKey, overviewProjectLabel,
+  overviewProjectKey, overviewProjectLabel, overviewRowId,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
-  type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
+  type OverviewDescendant, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
@@ -58,15 +59,14 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 
 interface OverviewSection extends VirtualGridSection<OverviewCard> {
   group?: Omit<OverviewCardGroup, 'cards'>
-  /** Includes matching roots on pages that have not been fetched yet. */
-  rows: readonly Pick<OverviewCard, 'root'>[]
+  /** Includes matches on pages that have not been fetched yet. */
+  rows: readonly Pick<OverviewCard, 'root' | 'childMatch'>[]
 }
 
-const cardKey = (card: OverviewCard) => card.root.id
-const batchDisabled = (card: OverviewCard) => !isConversationBulkSelectable(card.root)
+const batchDisabled = (card: OverviewCard) => !!card.childMatch || !isConversationBulkSelectable(card.root)
 const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, OverviewSection>) => {
   const heading = first && section.key !== 'flat' ? 42 : 0
-  return heading + items.reduce((height, card) => Math.max(height, card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' ? 120 : 90), 0)
+  return heading + items.reduce((height, card) => Math.max(height, card.childMatch ? 90 : card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' ? 120 : 90), 0)
 }
 
 interface OverviewCardCtx {
@@ -117,6 +117,36 @@ function OverviewLiveDurationReadout({
       </span>
       {trailingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
     </>
+  )
+}
+
+function OverviewChildMatch({ hit, tabIndex, ctx }: { hit: OverviewDescendant; tabIndex: number; ctx: OverviewCardCtx }) {
+  const { t } = useWebLocale()
+  const { batchMode } = ctx
+  const pathId = useId()
+  const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
+  const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
+  return (
+    <TriageCard
+      className="overview-card"
+      disabled={batchMode}
+      onActivate={() => ctx.onOpenConversation(conv.id)}
+      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(conv.id)}
+      headClassName="overview-card-head"
+      triggerClassName="overview-card-open"
+      triggerProps={{ tabIndex, 'aria-describedby': pathId, title: batchMode ? t('shell.overview.batchChild') : t('shell.attention.openConversation', { id: conv.id }) }}
+      leading={<span className="overview-card-id mono tabular-nums">#{conv.id}</span>}
+      title={titleText}
+      titleClassName="overview-card-title"
+      headMetaClassName="overview-card-head-meta"
+      statusSlotClassName="overview-card-status-slot"
+      status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
+      actionsClassName="overview-card-actions"
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
+      subtitleClassName="overview-card-sub"
+      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} />}
+      {...menu.triggerProps}
+    />
   )
 }
 
@@ -505,9 +535,9 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     if (!showSectionHeaders) {
       if (isArchivedView || humanVisibleCards.length) list.push({ key: 'flat', items: humanVisibleCards, rows: isArchivedView ? archivePage.matching : humanVisibleCards })
     } else if (isArchivedView) {
-      const loaded = new Map(humanVisibleCards.map(card => [card.root.id, card]))
+      const loaded = new Map(humanVisibleCards.map(card => [overviewRowId(card), card]))
       for (const group of groupOverviewCards(archivePage.matching, groupBy, t, { directory: groupingDirectory, nowMs: groupingDay })) {
-        const items = group.cards.map(({ root }) => loaded.get(root.id)).filter(card => card !== undefined)
+        const items = group.cards.map(row => loaded.get(overviewRowId(row))).filter(card => card !== undefined)
         list.push({ key: group.key, group, items, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
       }
     } else {
@@ -551,10 +581,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
-  const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.map(card => card.root)), [sections])
+  const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => !c.childMatch && c.bucket === 'unread_done' && c.root.unread), [visibleCards])
+  const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.filter(card => !card.childMatch).map(card => card.root)), [sections])
   const batchRoots = useMemo(() => isArchivedView
-    ? sections.flatMap(section => section.collapsed ? [] : section.rows.map(row => row.root))
+    ? sections.flatMap(section => section.collapsed ? [] : section.rows.filter(row => !row.childMatch).map(row => row.root))
     : renderedRoots, [isArchivedView, sections, renderedRoots])
   const batch = useOverviewBatch(batchRoots, isArchivedView, overviewParams?.scope)
 
@@ -582,9 +612,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
-  const statsSubtitle = isArchivedView
-    ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: bucketCounts.archived, total: sourcePoolTotal }) : t('shell.overview.statsArchived', { count: bucketCounts.archived })
-    : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
+  const statsSubtitle = searchDraft.trim() ? t('shell.overview.searchResults', { count: isArchivedView ? bucketCounts.archived : visibleCards.length })
+    : isArchivedView
+      ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: bucketCounts.archived, total: sourcePoolTotal }) : t('shell.overview.statsArchived', { count: bucketCounts.archived })
+      : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
 
   const cardCtx = useMemo<OverviewCardCtx>(() => ({
     batchMode: batch.batchMode, viewedConversationIds, getDetail: externalStore?.getConversationDetail,
@@ -594,6 +625,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }), [batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
 
   const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
+    if (card.childMatch) return <OverviewChildMatch key={overviewRowId(card)} hit={card.childMatch} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
     const pk = overviewProjectKey(card.root)
     const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS : card.memberIds.flatMap((id) => pendingAsksByConv.get(id) ?? []).sort((a, b) => a.createdAt - b.createdAt)
     return (
@@ -655,7 +687,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     if (!first || key === 'flat') return grid
     const automation = group === undefined
     const label = group?.label ?? t('shell.overview.automationPartition')
-    const groupIds = batch.batchMode && !section.collapsed ? section.rows.map(row => row.root.id).filter(id => batch.selectable.has(id)) : []
+    const groupIds = batch.batchMode && !section.collapsed ? section.rows.map(overviewRowId).filter(id => batch.selectable.has(id)) : []
     const allSelected = groupIds.length > 0 && groupIds.every(id => batch.selectedIds.has(id))
     const groupCheck = groupIds.length > 0 && (
       <IconButton
@@ -904,7 +936,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           <VirtualGrid<OverviewCard, OverviewSection>
             className="overview-sections"
             sections={sections}
-            getItemKey={cardKey}
+            getItemKey={overviewRowId}
             isDisabled={batch.batchMode ? batchDisabled : undefined}
             anchorKey={JSON.stringify([overviewParams, searchDraft])}
             minColumnWidth={360}

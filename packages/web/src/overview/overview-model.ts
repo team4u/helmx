@@ -60,6 +60,8 @@ export interface OverviewCard {
   activeDescendantCount: number
   targetConversationId: number
   directOpen?: true
+  /** The root still owns the scope, grouping and bucket. Only this child is shown. */
+  childMatch?: OverviewDescendant
   profileLabel: string
   summaryText: string
   automated: boolean
@@ -102,6 +104,7 @@ export interface SidebarWorkingSetGroup {
 export interface SidebarGroupedWorkingSet {
   groups: SidebarWorkingSetGroup[]
   totalRootCount: number
+  singleMatchId?: number
   searchActive: boolean
 }
 
@@ -314,52 +317,49 @@ export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewC
   return cards.sort((a, b) => b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
 }
 
-export function overviewDescendantMatchesQuery(descendant: OverviewDescendant, query: string): boolean {
-  const needle = query.trim().toLowerCase()
-  if (!needle) return false
-  const idNeedle = needle.startsWith('#') ? needle.slice(1) : needle
-  return /^\d+$/.test(idNeedle) ? descendant.conv.id === Number(idNeedle) : descendant.conv.title.toLowerCase().includes(needle)
-}
+type SearchRoot = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText'>>
 
-type SearchCard = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText' | 'descendants'>>
+// A browsing row may open a pending child. Its key must stay on the root until a search singles out the child.
+export const overviewRowId = (card: Pick<OverviewCard, 'root' | 'childMatch'>) => card.childMatch?.conv.id ?? card.root.id
 
-export function overviewMatchId(card: SearchCard, filters: Partial<OverviewCardFilter>, needle: string): number | undefined {
-  const { root } = card
-  if ((filters.profileId && root.profileId !== filters.profileId) ||
-      (filters.nodeId && overviewNodeKey(root) !== filters.nodeId) ||
-      (filters.project && overviewProjectKey(root) !== filters.project)) return
-  if (!needle) return root.id
+export function overviewSearch(filters: Partial<OverviewCardFilter>) {
+  const needle = filters.query?.trim().toLowerCase() ?? ''
   const id = /^#?\d+$/.test(needle) ? Number(needle.replace(/^#/, '')) : undefined
-  if (id !== undefined && (root.id === id || card.descendants?.some(d => d.conv.id === id))) return id
-  if (
+  const includes = (text?: string) => text?.toLowerCase().includes(needle) === true
+  const inScope = (root: ConversationSummary) =>
+    (!filters.profileId || root.profileId === filters.profileId) &&
+    (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
+    (!filters.project || overviewProjectKey(root) === filters.project)
+  const matches = (conv: ConversationSummary) => conv.id === id || (id === undefined || !needle.startsWith('#')) && (
+    includes(conv.title) || (conv.status === 'working' && includes(conv.doing))
+  )
+  const matchesRoot = ({ root, profileLabel, summaryText }: SearchRoot) => matches(root) || (id === undefined && (
     filters.directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(root.id), needle)) ||
-    root.title.toLowerCase().includes(needle) ||
-    card.profileLabel.toLowerCase().includes(needle) ||
-    overviewNodeKey(root).toLowerCase().includes(needle) ||
-    overviewProjectKey(root).toLowerCase().includes(needle) ||
-    card.summaryText?.toLowerCase().includes(needle) ||
-    (root.status === 'working' && root.doing?.toLowerCase().includes(needle) === true)
-  ) return root.id
-  if (id === undefined) return card.descendants?.find(d => overviewDescendantMatchesQuery(d, needle))?.conv.id
-}
+    includes(profileLabel) || includes(overviewNodeKey(root)) || includes(overviewProjectKey(root)) || includes(summaryText)
+  ))
 
-// Search opens the matching conversation. Unfiltered triage still follows pending approvals and errors.
-function matchedCard(card: OverviewCard, filters: Partial<OverviewCardFilter>, needle: string): OverviewCard | undefined {
-  const id = overviewMatchId(card, filters, needle)
-  if (id === undefined) return
-  if (!needle && !filters.profileId) return card
-  if (id === card.root.id && !card.hasWaiting && !card.hasError) return card
-  return { ...card, targetConversationId: id, directOpen: true }
+  function appendMatches(out: OverviewCard[], card: OverviewCard) {
+    if (!inScope(card.root)) return
+    if (!needle) {
+      const openRoot = filters.profileId && (card.hasWaiting || card.hasError)
+      out.push(openRoot ? { ...card, targetConversationId: card.root.id, directOpen: true } : card)
+      return
+    }
+    if (matchesRoot(card)) out.push({ ...card, targetConversationId: card.root.id, directOpen: true, directDescendants: [] })
+    for (const { conv, backgroundActive } of card.descendants) {
+      if (matches(conv)) out.push({ ...card, childMatch: { conv, backgroundActive }, targetConversationId: conv.id, directOpen: true, directDescendants: [] })
+    }
+  }
+  return { needle, inScope, matches, matchesRoot, appendMatches }
 }
 
 export function filterOverviewCards(cards: readonly OverviewCard[], f: OverviewCardFilter) {
-  const needle = f.query?.trim().toLowerCase() ?? ''
+  const search = overviewSearch(f)
   const matches: OverviewCard[] = []
   for (const card of cards) {
     if ((f.bucket !== 'all' && card.bucket !== f.bucket) ||
       (f.source === 'human' && card.automated) || (f.source === 'automated' && !card.automated)) continue
-    const match = matchedCard(card, f, needle)
-    if (match) matches.push(match)
+    search.appendMatches(matches, card)
   }
   return matches
 }
@@ -605,8 +605,8 @@ export function buildSidebarGroupedWorkingSet(input: {
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
   const { cards, retainedIds, t } = input
-  const needle = input.query?.trim().toLowerCase() ?? ''
-  const searchActive = needle !== '' || !!input.profileId
+  const search = overviewSearch(input)
+  const searchActive = !!search.needle || !!input.profileId
   let totalRootCount = 0
   const groups: SidebarWorkingSetGroup[] = []
   const pinned: OverviewCard[] = []
@@ -614,11 +614,11 @@ export function buildSidebarGroupedWorkingSet(input: {
   for (const card of cards) {
     if (card.automated) continue
     totalRootCount++
-    const match = searchActive ? matchedCard(card, input, needle) : card
-    if (!match) continue
-    if (card.root.pinned) pinned.push(match)
-    else unpinned.push(match)
+    const target = card.root.pinned ? pinned : unpinned
+    if (searchActive) search.appendMatches(target, card)
+    else target.push(card)
   }
+  const single = searchActive && pinned.length + unpinned.length === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
     pinned.sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || sidebarRecency(a, b))
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
@@ -635,16 +635,15 @@ export function buildSidebarGroupedWorkingSet(input: {
     }
     groups.push(group)
   }
-  return { groups, totalRootCount, searchActive }
+  return { groups, totalRootCount, searchActive, ...(single && { singleMatchId: overviewRowId(single) }) }
 }
 
 export function resolveSidebarOverviewDescendants(input: {
   card: OverviewCard
   expanded: boolean
   activeConversationIds: ReadonlySet<number>
-  query?: string
 }): SidebarOverviewDescendantsSlice {
-  const { card, expanded, activeConversationIds, query = '' } = input
+  const { card, expanded, activeConversationIds } = input
   const descendants = card.directDescendants
   if (descendants.length === 0) return { visible: [], hiddenCount: 0, hasCollapsibleQuiet: false }
 
@@ -652,23 +651,15 @@ export function resolveSidebarOverviewDescendants(input: {
   for (const d of descendants) for (const id of d.subtreeConversationIds ?? [d.conv.id]) branchByConv.set(id, d.conv.id)
   const currentBranches = new Set<number>()
   for (const id of activeConversationIds) { const b = branchByConv.get(id); if (b !== undefined) currentBranches.add(b) }
-  const matchedBranches = new Set<number>()
-  const trimmed = query.trim()
-  if (trimmed) {
-    for (const c of card.descendants) {
-      if (overviewDescendantMatchesQuery(c, trimmed)) { const b = branchByConv.get(c.conv.id); if (b !== undefined) matchedBranches.add(b) }
-    }
-  }
   const isAttn = (d: OverviewDescendant) => (d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0
   const ranked = [...descendants].sort(
     (a, b) =>
       Number(currentBranches.has(b.conv.id)) - Number(currentBranches.has(a.conv.id)) ||
-      Number(matchedBranches.has(b.conv.id)) - Number(matchedBranches.has(a.conv.id)) ||
       Number(isAttn(b)) - Number(isAttn(a)) ||
       a.conv.createdAt - b.conv.createdAt ||
       a.conv.id - b.conv.id,
   )
-  const selected = expanded ? ranked : ranked.filter((d) => currentBranches.has(d.conv.id) || matchedBranches.has(d.conv.id) || isAttn(d)).slice(0, SIDEBAR_DESCENDANT_AUTO_LIMIT)
+  const selected = expanded ? ranked : ranked.filter((d) => currentBranches.has(d.conv.id) || isAttn(d)).slice(0, SIDEBAR_DESCENDANT_AUTO_LIMIT)
   const selectedIds = new Set(selected.map((d) => d.conv.id))
   const visible = descendants.filter((d) => selectedIds.has(d.conv.id))
   return { visible, hiddenCount: Math.max(0, ranked.length - visible.length), hasCollapsibleQuiet: ranked.length > 0 }
