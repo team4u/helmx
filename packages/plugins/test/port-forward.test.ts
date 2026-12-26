@@ -8,7 +8,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   PORT_FORWARD_ACTIVITY_DOC, PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RULES_DOC, PORT_FORWARD_RUNTIME_DOC,
-  PORT_FORWARD_SKILL_ID, RESERVED_HUB_PORTS, createPortForwardPlugin, type PortForwardActivityDoc,
+  PORT_FORWARD_SKILL_ID, RESERVED_HUB_PORTS, createPortForwardPlugin, type PortForwardActivityDoc, type PortForwardViewItem, type PortForwardRuntimeDoc,
 } from '../src/port-forward.js'
 import { assertListenHostAllowed, assertNoListenConflict, listenEndpointsConflict, normalizeHost, normalizePort } from '../src/port-forward/validation.js'
 import { parseRulesDoc } from '../src/port-forward/client/models.ts'
@@ -88,9 +88,18 @@ async function openPortForwardHost(opts: {
     },
   })
   const invoke = <T = unknown>(action: string, input: Record<string, unknown> = {}) => host.invokeAction(PORT_FORWARD_PLUGIN_ID, action, input) as Promise<T>
-  const runtimeById = () => (host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RUNTIME_DOC).value as { byId: Record<string, { listenerState?: string; activeConnections: number; totalConnections: number; lastError?: string }> }).byId
+  const runtimeById = () => (host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RUNTIME_DOC).value as PortForwardRuntimeDoc).byId
+  const create = (input: Record<string, unknown>) => invoke<{ item: PortForwardViewItem }>('create', input)
+  const list = () => invoke<{ items: PortForwardViewItem[]; allowPublicBind: boolean }>('list')
+  const roundTrip = async (port: number, id: string, payload: string) => {
+    assert.equal(await tcpRoundTrip(port, payload), payload)
+    await waitFor(() => {
+      const entry = runtimeById()[id]
+      return entry?.activeConnections === 0 && entry.totalConnections >= 1
+    }, { timeoutMs: 5_000 })
+  }
   return {
-    host, docs, config, onlineNodes, ensuredSkills, emittedEvents, invoke, runtimeById,
+    host, docs, ensuredSkills, emittedEvents, invoke, runtimeById, create, list, roundTrip,
     async start() { await host.register(createPortForwardPlugin(), { enabled: true }); await host.start(); await host.reconcile() },
     async close() { await host.dispose().catch(() => {}); await cleanupDir(dataDir) },
   }
@@ -136,20 +145,19 @@ test('forwarding, durable vs transient docs, allowPublicBind policy, and managed
       assert.ok(skill.skillMd.includes(`${PORT_FORWARD_PLUGIN_ID}.${act}`))
     }
 
-    const created = await env.invoke<{ item: { id: string; listenerState: string; enabled: boolean } }>('create', { name: 'echo-svc', nodeId: 'local', listenPort, targetPort: echo.port })
+    const created = await env.create({ name: 'echo-svc', nodeId: 'local', listenPort, targetPort: echo.port })
     assert.deepEqual([created.item.enabled, created.item.listenerState], [true, 'listening'])
     assert.ok(env.docs.flushCount >= 1)
     assert.deepEqual([env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RULES_DOC}`), env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RUNTIME_DOC}`)], [true, false])
     assert.equal(env.runtimeById()[created.item.id]?.listenerState, 'listening')
 
-    assert.equal(await tcpRoundTrip(listenPort, 'hello-helmx-tunnel'), 'hello-helmx-tunnel')
-    await waitFor(() => env.runtimeById()[created.item.id]?.activeConnections === 0 && (env.runtimeById()[created.item.id]?.totalConnections ?? 0) >= 1, { timeoutMs: 5_000 })
-    const listed = await env.invoke<{ items: Array<{ totalConnections: number; nodeOnline?: boolean }>; allowPublicBind: boolean }>('list')
+    await env.roundTrip(listenPort, created.item.id, 'hello-helmx-tunnel')
+    const listed = await env.list()
     assert.deepEqual([listed.allowPublicBind, listed.items.length, listed.items[0]?.nodeOnline, (listed.items[0]?.totalConnections ?? 0) >= 1], [false, 1, true, true])
 
     await assertRejectsCode(() => env.invoke('create', { nodeId: 'local', listenHost: '0.0.0.0', listenPort: pubPort, targetPort: echo.port }), 'public_bind_disabled', 403)
     await env.host.setConfig(PORT_FORWARD_PLUGIN_ID, { allowPublicBind: true })
-    const pub = await env.invoke<{ item: { id: string; listenHost: string; listenerState: string } }>('create', { nodeId: 'local', listenHost: '0.0.0.0', listenPort: pubPort, targetPort: echo.port })
+    const pub = await env.create({ nodeId: 'local', listenHost: '0.0.0.0', listenPort: pubPort, targetPort: echo.port })
     assert.deepEqual([pub.item.listenHost, pub.item.listenerState], ['0.0.0.0', 'listening'])
     await env.invoke('delete', { id: pub.item.id })
   } finally { await env.close(); await echo.close() }
@@ -164,10 +172,10 @@ test('error handling: EADDRINUSE rollback on create/update & offline remote node
   try {
     await env.start()
     await assertRejectsCode(() => env.invoke('create', { name: 'occ', nodeId: 'local', listenPort: occupied.port, targetPort: 9999 }), 'port_forward_listen_failed', 409)
-    assert.equal((await env.invoke<{ items: unknown[] }>('list')).items.length, 0)
+    assert.equal((await env.list()).items.length, 0)
     assert.deepEqual(env.runtimeById(), {})
 
-    const remote = await env.invoke<{ item: { id: string; listenerState: string; nodeOnline?: boolean } }>('create', { name: 'remote-db', nodeId: 'gpu-offline', listenPort: freePort, targetPort: 5432 })
+    const remote = await env.create({ name: 'remote-db', nodeId: 'gpu-offline', listenPort: freePort, targetPort: 5432 })
     assert.deepEqual([remote.item.listenerState, remote.item.nodeOnline], ['listening', false])
     await new Promise<void>((res) => { const c = net.connect(freePort, '127.0.0.1'); c.once('close', () => res()); c.once('error', () => res()) })
     await waitFor(() => env.runtimeById()[remote.item.id]?.lastError !== undefined, { timeoutMs: 5_000 })
@@ -175,7 +183,7 @@ test('error handling: EADDRINUSE rollback on create/update & offline remote node
     assert.ok(lastErr.includes('[REDACTED]') && !lastErr.includes('secret_token_123'))
 
     await assertRejectsCode(() => env.invoke('update', { id: remote.item.id, listenPort: occupied.port }), 'port_forward_listen_failed', 409)
-    const afterUpd = await env.invoke<{ items: Array<{ listenPort: number; listenerState: string }> }>('list')
+    const afterUpd = await env.list()
     assert.deepEqual([afterUpd.items[0]?.listenPort, afterUpd.items[0]?.listenerState], [freePort, 'listening'])
   } finally { await env.close(); await occupied.close() }
 })
@@ -186,7 +194,7 @@ test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves en
     const env = await openPortForwardHost()
     try {
       await env.start()
-      const created = await env.invoke<{ item: { id: string } }>('create', { name: 'persistent', nodeId: 'local', listenPort, targetPort: echo.port })
+      const created = await env.create({ name: 'persistent', nodeId: 'local', listenPort, targetPort: echo.port })
       await assertRejectsCode(() => env.host.disable(PORT_FORWARD_PLUGIN_ID), 'plugin_in_use', 409)
 
       const held = await openTcpHold(listenPort)
@@ -224,20 +232,43 @@ test('activity doc: projects listenerState=error only, zero broadcasts on health
     assert.equal(env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_ACTIVITY_DOC}`), false)
 
     const errAct = env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC).value as PortForwardActivityDoc
-    assert.deepEqual({ count: errAct.errorCount, tone: errAct.tone, len: errAct.items.length, id: errAct.items[0]?.id, st: errAct.items[0]?.statusTone, lbl: errAct.items[0]?.statusLabel, title: errAct.items[0]?.title }, {
-      count: 1, tone: 'error', len: 1, id: 'err-rule-1', st: 'failed', lbl: { en: 'Listen failed', 'zh-CN': '监听失败' }, title: 'api with [REDACTED]',
-    })
+    assert.deepEqual([errAct.errorCount, errAct.tone, errAct.items.length], [1, 'error', 1])
+    assert.partialDeepStrictEqual(errAct.items[0], { id: 'err-rule-1', statusTone: 'failed', title: 'api with [REDACTED]' })
+    assert.deepEqual(errAct.items[0]?.statusLabel, { en: 'Listen failed', 'zh-CN': '监听失败' })
     assert.ok(String(errAct.items[0]?.subtitle).includes(`127.0.0.1:${occupied.port}`) && !String(errAct.items[0]?.subtitle).includes('secret_token_123'))
 
     await env.invoke('stop', { id: 'err-rule-1' })
     assert.deepEqual(env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC).value, { errorCount: 0, tone: 'neutral', items: [] })
 
     const countBroadcasts = () => env.emittedEvents.filter((ev) => ev.type === 'plugin.doc.updated' && (ev.payload as { doc?: { pluginId?: string; name?: string } })?.doc?.pluginId === PORT_FORWARD_PLUGIN_ID && (ev.payload as { doc?: { name?: string } })?.doc?.name === PORT_FORWARD_ACTIVITY_DOC).length
-    const created = await env.invoke<{ item: { id: string } }>('create', { name: 'healthy-svc', nodeId: 'local', listenPort: healthyPort, targetPort: echo.port })
+    const created = await env.create({ name: 'healthy-svc', nodeId: 'local', listenPort: healthyPort, targetPort: echo.port })
     const before = countBroadcasts()
-    assert.equal(await tcpRoundTrip(healthyPort, 'ping'), 'ping')
-    await waitFor(() => env.runtimeById()[created.item.id]?.activeConnections === 0 && (env.runtimeById()[created.item.id]?.totalConnections ?? 0) >= 1, { timeoutMs: 5_000 })
+    await env.roundTrip(healthyPort, created.item.id, 'ping')
     assert.equal(countBroadcasts(), before)
     assert.deepEqual(env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC).value, { errorCount: 0, tone: 'neutral', items: [] })
   } finally { await env.close(); await echo.close(); await occupied.close() }
+})
+
+test('pause aborts an opening tunnel, drains its late result and retains the enabled rule', async () => {
+  const opened = deferred<AbortSignal>(), late = deferred<PassThrough>()
+  const env = await openPortForwardHost({ onOpenTunnel: async (_node, _target, signal) => {
+    opened.resolve(signal!)
+    return late.promise
+  } })
+  const tunnel = new PassThrough()
+  const listenPort = await reserveFreePort()
+  try {
+    await env.start()
+    await env.invoke('create', { nodeId: 'local', listenPort, targetPort: 5432 })
+    const client = await openTcpHold(listenPort)
+    const signal = await opened.promise
+    const pause = env.invoke('pause_runtime')
+    await waitFor(() => signal.aborted)
+    late.resolve(tunnel)
+    assert.deepEqual(await pause, { stoppedListeners: 1, closedConnections: 0 })
+    await client.waitClosed
+    assert.ok(tunnel.destroyed)
+    const { items } = await env.list()
+    assert.deepEqual(items.map(r => [r.enabled, r.listenerState]), [[true, 'stopped']])
+  } finally { late.resolve(tunnel); await env.close() }
 })

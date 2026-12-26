@@ -36,7 +36,13 @@ export class SlidingWindow {
   private start = 0
   constructor(private windowMs: number, private readonly minSpanMs: number) {}
 
-  setWindowMs(windowMs: number): void { if (windowMs > this.windowMs) this.start = 0; this.windowMs = windowMs }
+  get durationMs() { return this.windowMs }
+  setWindowMs(windowMs: number): boolean {
+    if (windowMs === this.windowMs) return false
+    if (windowMs > this.windowMs) this.start = 0
+    this.windowMs = windowMs
+    return true
+  }
   reset(): void { this.events.length = 0; this.start = 0 }
 
   private push(time: number, tokens: number, segment: number): void {
@@ -75,22 +81,16 @@ export class ConversationTokenSpeedTracker {
   private highestTaskId = 0
   private readonly totals = emptyTotals()
   private readonly window: SlidingWindow
-  private windowMs: number
   private liveRate?: { tps: number; basis: TokenSpeedBasis }
-  private firstContentAt?: number
+  private sawContent = false
   private ttftMs?: number
   private phase: 'decoding' | 'tools' = 'decoding'
 
   constructor(options: { windowMs: number; minSpanMs: number }) {
-    this.windowMs = options.windowMs
     this.window = new SlidingWindow(options.windowMs, options.minSpanMs)
   }
 
-  setWindowMs(windowMs: number): void {
-    if (this.windowMs === windowMs) return
-    this.windowMs = windowMs
-    this.window.setWindowMs(windowMs)
-  }
+  setWindowMs(windowMs: number): boolean { return this.window.setWindowMs(windowMs) }
 
   observeStream(event: ConversationStreamEvent): void {
     if (event.taskId < this.highestTaskId || event.attempt <= (event.taskId === this.highestTaskId ? this.completedAttempt : 0)) return
@@ -115,7 +115,7 @@ export class ConversationTokenSpeedTracker {
 
     this.phase = 'decoding'
     this.active = seg
-    this.captureFirstContent(seg, event.at)
+    this.captureFirstContent(seg, event.at, this.pending.size > 1)
     seg.firstActivityAt ??= event.at
     seg.lastActivityAt = Math.max(seg.lastActivityAt ?? event.at, event.at)
     this.window.markAnchor(seg.firstActivityAt, seg.id)
@@ -144,7 +144,8 @@ export class ConversationTokenSpeedTracker {
   }
 
   resetChain(): void {
-    this.active = this.liveRate = this.firstContentAt = this.ttftMs = undefined
+    this.active = this.liveRate = this.ttftMs = undefined
+    this.sawContent = false
     this.pending.clear()
     this.completedAttempt = this.highestTaskId = this.segmentSeq = 0
     Object.assign(this.totals, emptyTotals())
@@ -212,7 +213,8 @@ export class ConversationTokenSpeedTracker {
     if (event.stopReason === 'error' || event.stopReason === 'aborted' || event.stopReason === 'deferred') {
       this.window.reset()
       if (this.totals.count === 0 && this.pending.size === 0) {
-        this.liveRate = this.firstContentAt = this.ttftMs = undefined
+        this.liveRate = this.ttftMs = undefined
+        this.sawContent = false
       } else this.syncLiveBaselineFromTotals()
       return
     }
@@ -223,9 +225,8 @@ export class ConversationTokenSpeedTracker {
       seg.usedProvider = true
       seg.usedEstimate = false
     }
-    if (seg.tokens > 0 && !seg.midStream && this.firstContentAt === undefined && seg.requestStartedAt !== undefined && event.at >= seg.requestStartedAt) {
-      if (this.totals.count === 0 && this.pending.size === 0) this.ttftMs = event.at - seg.requestStartedAt
-      this.firstContentAt = event.at
+    if (seg.tokens > 0 && seg.requestStartedAt !== undefined && event.at >= seg.requestStartedAt) {
+      this.captureFirstContent(seg, event.at, this.pending.size > 0)
     }
     this.foldSegment(seg, event.at)
     if (event.stopReason === 'toolUse') this.phase = 'tools'
@@ -236,12 +237,12 @@ export class ConversationTokenSpeedTracker {
     this.liveRate = rate && { tps: rate.tps, basis: rate.basis }
   }
 
-  private captureFirstContent(seg: Segment, at: number): void {
-    if (this.firstContentAt !== undefined) return
-    if (seg.midStream) { this.firstContentAt = -1; return }
-    const hasPrior = this.totals.count > 0 || [...this.pending.values()].some((s) => s !== seg)
-    if (!hasPrior && seg.requestStartedAt !== undefined && at >= seg.requestStartedAt) this.ttftMs = at - seg.requestStartedAt
-    this.firstContentAt = at
+  private captureFirstContent(seg: Segment, at: number, hasOtherPending: boolean): void {
+    if (this.sawContent) return
+    this.sawContent = true
+    if (!hasOtherPending && this.totals.count === 0 && seg.requestStartedAt !== undefined && at >= seg.requestStartedAt) {
+      this.ttftMs = at - seg.requestStartedAt
+    }
   }
 
   private foldSegment(seg: Segment, endedAt: number): void {
@@ -280,6 +281,6 @@ export class ConversationTokenSpeedTracker {
     if (tokens <= 0) return undefined
     const source: TokenSpeedSource = provider && estimate ? 'mixed' : provider ? 'provider' : 'estimate'
     const rate = phase === 'settled' ? this.computeRate(rateTokens, rateDecodeMs) : undefined
-    return { phase, outputTokens: tokens, decodeMs, source, ...(this.ttftMs !== undefined ? { ttftMs: this.ttftMs } : {}), windowMs: this.windowMs, updatedAt: now, ...rate }
+    return { phase, outputTokens: tokens, decodeMs, source, ...(this.ttftMs !== undefined ? { ttftMs: this.ttftMs } : {}), windowMs: this.window.durationMs, updatedAt: now, ...rate }
   }
 }

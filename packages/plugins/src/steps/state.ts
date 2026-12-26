@@ -13,12 +13,14 @@ import {
   parseStepsToolPresentationMeta,
   toStepsActionView,
   toStepsSessionView,
+  type StepItem,
   type StepsConversationRecord,
   type StepsSessionView,
   type StepsSettledOutcome,
   type StepsToolPresentationMeta,
 } from './contracts.js'
 
+type RecordState = StepsConversationRecord | undefined
 const REWIND_SCAN_PAGE_LIMIT = 500
 
 function extractStepsMetaFromEntry(entry: { kind: string; model?: unknown[] }): StepsToolPresentationMeta | undefined {
@@ -42,16 +44,16 @@ export function createStepsStateManager(deps: {
   const queue = createKeyedQueue<number>()
   let stopping = false
 
-  const syncSessionDoc = (conversationId: number, record: StepsConversationRecord | undefined): void => {
+  const syncSessionDoc = (conversationId: number, record: RecordState): void => {
     const view = toStepsSessionView(record)
     ignoreConversationNotFound(() => { if (view === null) stepsDoc.delete(conversationId); else stepsDoc.set(conversationId, view) })
   }
 
-  const readRecord = (conversationId: number): StepsConversationRecord | undefined =>
+  const readRecord = (conversationId: number): RecordState =>
     parseStepsConversationRecord(ignoreConversationNotFound(() => recordDoc.get(conversationId)))
 
-  const persistRecord = async (conversationId: number, next: StepsConversationRecord | undefined): Promise<void> => {
-    const previous = readRecord(conversationId)
+  // The queued read is also the rollback point. Only publish a view after the durable flush succeeds.
+  const commit = async (conversationId: number, previous: RecordState, next: RecordState): Promise<void> => {
     if (next === undefined) ignoreConversationNotFound(() => recordDoc.delete(conversationId))
     else recordDoc.set(conversationId, next)
     try {
@@ -65,9 +67,16 @@ export function createStepsStateManager(deps: {
     syncSessionDoc(conversationId, next)
   }
 
-  const clearRecord = async (conversationId: number): Promise<void> => {
-    if (readRecord(conversationId)) await persistRecord(conversationId, undefined)
-    else syncSessionDoc(conversationId, undefined)
+  const replaceSteps = async (id: number, steps: StepItem[]) => {
+    const previous = readRecord(id)
+    const version = (previous?.version ?? 0) + 1
+    await commit(id, previous, steps.length ? { steps, version, updatedAt: now() } : undefined)
+    return version
+  }
+
+  const clearRecord = (id: number) => {
+    const current = readRecord(id)
+    return current ? commit(id, current, undefined) : syncSessionDoc(id, undefined)
   }
 
   const assertActive = (conversationId: number): void => {
@@ -75,6 +84,7 @@ export function createStepsStateManager(deps: {
   }
 
   const requireEligible = (conversationId: number): void => {
+    assertActive(conversationId)
     const conv = ctx.host.getConversation(conversationId)
     if (!isStepsConversationEligible(conv)) {
       throw new HelmxError(
@@ -87,23 +97,24 @@ export function createStepsStateManager(deps: {
   }
 
   const enqueueEligible = <T>(conversationId: number, fn: () => Promise<T>): Promise<T> => {
-    assertActive(conversationId)
     requireEligible(conversationId)
-    return queue.enqueue(conversationId, async () => { assertActive(conversationId); requireEligible(conversationId); return fn() })
+    return queue.enqueue(conversationId, () => { requireEligible(conversationId); return fn() })
   }
 
-  const enqueueExisting = (conversationId: number, fn: (current: StepsConversationRecord) => Promise<void>): Promise<void> => {
-    if (stopping || !readRecord(conversationId)) return Promise.resolve()
-    return queue.enqueue(conversationId, async () => {
-      const current = stopping ? undefined : readRecord(conversationId)
-      if (current) await fn(current)
+  const transition = (id: number, event: StepsSettledOutcome | 'input' | 'reset'): Promise<void> => {
+    if (stopping || !readRecord(id)) return Promise.resolve()
+    return queue.enqueue(id, async () => {
+      const current = stopping ? undefined : readRecord(id)
+      if (!current) return
+      const terminal = isStepsAllTerminal(current.steps)
+      if (event === 'reset' || (terminal && (event === 'input' || isStepsAllCompleted(current.steps)))) {
+        return commit(id, current, undefined)
+      }
+      const outcome = event === 'input' || terminal ? undefined : event
+      if (current.settledOutcome === outcome) return
+      const { settledOutcome: _previous, ...rest } = current
+      return commit(id, current, outcome ? { ...rest, settledOutcome: outcome } : rest)
     })
-  }
-
-  const clearSettledOutcome = async (conversationId: number, current: StepsConversationRecord): Promise<void> => {
-    if (current.settledOutcome === undefined) return
-    const { settledOutcome: _cleared, ...rest } = current
-    await persistRecord(conversationId, rest)
   }
 
   const findLatestVisibleStepsBeforeRewind = async (conversationId: number): Promise<StepsToolPresentationMeta | undefined> => {
@@ -128,10 +139,9 @@ export function createStepsStateManager(deps: {
   }
 
   return {
-    isStopping: () => stopping,
-    setStopping: (value: boolean) => { stopping = value },
-
-    hydrate() {
+    prepare() { stopping = false },
+    start() {
+      stopping = false
       for (const convId of recordDoc.listConversationIds()) {
         const parsed = readRecord(convId)
         const conv = getConversationOrUndefined(ctx.host, convId)
@@ -148,14 +158,8 @@ export function createStepsStateManager(deps: {
     async updateSteps(conversationId: number, rawSteps: unknown) {
       assertActive(conversationId)
       const normalized = normalizeStepItems(rawSteps, (text) => ctx.host.redact(text))
-      return enqueueEligible(conversationId, async () => {
-        const nextVersion = (readRecord(conversationId)?.version ?? 0) + 1
-        const meta = buildStepsPresentationMeta(normalized, nextVersion)
-        await persistRecord(conversationId, normalized.length > 0
-          ? { steps: normalized, version: nextVersion, updatedAt: now() }
-          : undefined)
-        return meta
-      })
+      return enqueueEligible(conversationId, async () =>
+        buildStepsPresentationMeta(normalized, await replaceSteps(conversationId, normalized)))
     },
 
     getView: (conversationId: number) =>
@@ -175,23 +179,11 @@ export function createStepsStateManager(deps: {
         if (!current) return createEmptyStepsSessionView()
         if (current.dismissedAtVersion === current.version) return toStepsActionView(current)
         const nextRecord: StepsConversationRecord = { ...current, dismissedAtVersion: current.version }
-        await persistRecord(conversationId, nextRecord)
+        await commit(conversationId, current, nextRecord)
         return toStepsActionView(nextRecord)
       }),
 
-    handleHumanInput: (conversationId: number) =>
-      enqueueExisting(conversationId, (cur) =>
-        isStepsAllTerminal(cur.steps) ? persistRecord(conversationId, undefined) : clearSettledOutcome(conversationId, cur),
-      ),
-
-    handleTurnSettled: (conversationId: number, outcome: StepsSettledOutcome) =>
-      enqueueExisting(conversationId, async (cur) => {
-        if (isStepsAllCompleted(cur.steps)) await persistRecord(conversationId, undefined)
-        else if (isStepsAllTerminal(cur.steps)) await clearSettledOutcome(conversationId, cur)
-        else if (cur.settledOutcome !== outcome) await persistRecord(conversationId, { ...cur, settledOutcome: outcome })
-      }),
-
-    handleReset: (conversationId: number) => enqueueExisting(conversationId, () => persistRecord(conversationId, undefined)),
+    transition,
 
     handleRewind(conversationId: number) {
       if (stopping || !isStepsConversationEligible(getConversationOrUndefined(ctx.host, conversationId))) {
@@ -211,12 +203,7 @@ export function createStepsStateManager(deps: {
         if (!latestMeta || latestMeta.steps.length === 0 || latestMeta.allTerminal) {
           return clearRecord(conversationId)
         }
-        const nextRecord: StepsConversationRecord = {
-          steps: latestMeta.steps.map((s) => ({ title: s.title, status: s.status })),
-          version: (readRecord(conversationId)?.version ?? 0) + 1,
-          updatedAt: now(),
-        }
-        await persistRecord(conversationId, nextRecord)
+        await replaceSteps(conversationId, latestMeta.steps)
       })
     },
   }

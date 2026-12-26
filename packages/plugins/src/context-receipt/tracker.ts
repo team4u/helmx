@@ -2,6 +2,7 @@
  * Pure per-conversation state machine for `builtin:context-receipt`.
  * Tracks a bounded FIFO ring buffer and evaluates Prompt Cache prefix drift only within the same `(model, boundaryEpoch)`.
  */
+import { CONTEXT_RECEIPT_CHANGE_REASONS } from './receipt-values.js'
 import type { ConversationTurnContextEvent } from '@helmx/protocol/browser'
 import {
   CONTEXT_RECEIPT_MAX_HISTORY,
@@ -11,30 +12,15 @@ import {
 } from './contracts.js'
 
 interface ConversationReceiptState {
-  seq: number
   boundaryEpoch: number
-  last?: ContextReceiptRecord
+  hidden: boolean
   history: ContextReceiptRecord[]
 }
 
-const REASON_ORDER: ReadonlyArray<ContextReceiptChangeReason> = [
-  'base_system', 'sections_changed', 'sections_added', 'sections_removed', 'sections_reordered', 'tools_changed',
-]
 const estTokensOfChars = (chars: number): number => Math.ceil(chars / 4)
 
-function commonRelativeOrderChangedIds(
-  prevSections: ReadonlyArray<ContextReceiptSection>,
-  currSections: ReadonlyArray<{ readonly id: string }>,
-): ReadonlySet<string> {
-  const prevIdSet = new Set(prevSections.map((s) => s.id))
-  const currIdSet = new Set(currSections.map((s) => s.id))
-  const prevCommon = prevSections.map((s) => s.id).filter((id) => currIdSet.has(id))
-  const currCommon = currSections.map((s) => s.id).filter((id) => prevIdSet.has(id))
-  return new Set(currCommon.filter((id, i) => id !== prevCommon[i]))
-}
-
 export class ContextReceiptTracker {
-  private readonly maxHistory: number
+  readonly maxHistory: number
   private readonly states = new Map<number, ConversationReceiptState>()
 
   constructor(options?: { maxHistory?: number }) {
@@ -45,7 +31,7 @@ export class ContextReceiptTracker {
   private getOrCreate(conversationId: number): ConversationReceiptState {
     let state = this.states.get(conversationId)
     if (!state) {
-      state = { seq: 0, boundaryEpoch: 0, history: [] }
+      state = { hidden: false, boundaryEpoch: 0, history: [] }
       this.states.set(conversationId, state)
     }
     return state
@@ -53,8 +39,9 @@ export class ContextReceiptTracker {
 
   observe(event: ConversationTurnContextEvent): ContextReceiptSessionDoc {
     const state = this.getOrCreate(event.conversationId)
-    const seq = ++state.seq
-    const { boundaryEpoch, last: prev } = state
+    const { boundaryEpoch, history } = state
+    const prev = history.at(-1)
+    const seq = (prev?.seq ?? 0) + 1
 
     let baselineStatus: ContextReceiptBaselineStatus = 'reset'
     let prefixChanged = false
@@ -80,15 +67,17 @@ export class ContextReceiptTracker {
 
       const prevById = new Map(prev.sections.map((s) => [s.id, s]))
       const currIdSet = new Set(event.sections.map((s) => s.id))
-      const reorderedCommon = commonRelativeOrderChangedIds(prev.sections, event.sections)
-      if (reorderedCommon.size > 0) reasonSet.add('sections_reordered')
+      const common = prev.sections.filter(s => currIdSet.has(s.id))
+      const reordered = new Set(event.sections.filter(s => prevById.has(s.id))
+        .filter((s, i) => s.id !== common[i]?.id).map(s => s.id))
+      if (reordered.size) reasonSet.add('sections_reordered')
 
       sections = event.sections.map((section) => {
         const prior = prevById.get(section.id)
         let diff: ContextReceiptSectionDiff = 'unchanged'
         if (!prior) { diff = 'added'; reasonSet.add('sections_added') }
         else if (prior.sha256 !== section.sha256) { diff = 'changed'; reasonSet.add('sections_changed') }
-        else if (reorderedCommon.has(section.id)) { diff = 'reordered'; reasonSet.add('sections_reordered') }
+        else if (reordered.has(section.id)) diff = 'reordered'
         return toSection(section, diff)
       })
 
@@ -115,15 +104,15 @@ export class ContextReceiptTracker {
       totalEstimatedTokens: event.totalEstimatedTokens,
       ...(estimatedTokensDelta !== undefined ? { estimatedTokensDelta } : {}),
       baselineStatus, prefixChanged, ...(resetReason !== undefined ? { resetReason } : {}),
-      changedReasons: REASON_ORDER.filter((r) => reasonSet.has(r)),
+      changedReasons: CONTEXT_RECEIPT_CHANGE_REASONS.filter((r) => reasonSet.has(r)),
       removedSectionIds, addedToolNames, removedToolNames,
       warnCount: sections.reduce((n, s) => n + (s.tone === 'warn' ? 1 : 0), 0),
     }
 
-    state.last = record
-    state.history.push(record)
-    while (state.history.length > this.maxHistory) state.history.shift()
-    return { latest: record, historyCount: state.history.length }
+    state.hidden = false
+    history.push(record)
+    if (history.length > this.maxHistory) history.shift()
+    return { latest: record, historyCount: history.length }
   }
 
   /** Correlate a settled `pi.assistant` entry with the earliest pending receipt for `(conversationId, taskId)`. */
@@ -146,7 +135,7 @@ export class ContextReceiptTracker {
       }
     }
 
-    const settled: ContextReceiptRecord = {
+    state.history[targetIndex] = {
       ...target,
       outcome: fact.outcome,
       ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),
@@ -154,21 +143,19 @@ export class ContextReceiptTracker {
       ...(promptTokensDelta !== undefined ? { promptTokensDelta } : {}),
       ...(fact.outcome !== 'ok' && fact.errorMessage !== undefined ? { errorMessage: fact.errorMessage } : {}),
     }
-    state.history[targetIndex] = settled
-    if (state.last?.seq === settled.seq) state.last = settled
-    return state.last !== undefined ? { latest: state.last, historyCount: state.history.length } : null
+    return state.hidden ? null : { latest: state.history.at(-1)!, historyCount: state.history.length }
   }
 
   markContextBoundary(conversationId: number, options?: { clearLatest?: boolean }): boolean {
     const state = this.getOrCreate(conversationId)
     state.boundaryEpoch += 1
-    if (options?.clearLatest === true) { state.last = undefined; return true }
+    if (options?.clearLatest === true) { state.hidden = true; return true }
     return false
   }
 
   getLatest(conversationId: number): ContextReceiptGetResult {
     const state = this.states.get(conversationId)
-    return { conversationId, latest: state?.last ?? null, historyCount: state?.history.length ?? 0 }
+    return { conversationId, latest: state?.hidden ? null : state?.history.at(-1) ?? null, historyCount: state?.history.length ?? 0 }
   }
 
   getHistory(conversationId: number, limit?: number): ContextReceiptHistoryResult {

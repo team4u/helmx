@@ -109,12 +109,12 @@ function extractModelPreset({ model, thinkingLevel, modelScope }: PortableTempla
 }
 
 // Export and baseline comparison must agree on every field except model portability.
-const starterFields = (starter: ProfileStarterPrompt) => omitUndefined({
-  label: starter.label.trim(),
-  prompt: normalizeKitText(starter.prompt),
+const promptFields = (prompt: ProfileStarterPrompt, starter = false) => omitUndefined({
+  label: prompt.label.trim(),
+  prompt: normalizeKitText(prompt.prompt),
   // pinToEmpty defaults to true; omit explicit true so UI save round-trips keep identical digests.
-  pinToEmpty: starter.pinToEmpty === false ? false : undefined,
-  autoSend: starter.autoSend === true ? true : undefined,
+  pinToEmpty: starter && prompt.pinToEmpty === false ? false : undefined,
+  autoSend: prompt.autoSend === true ? true : undefined,
 })
 
 const profileFields = (profile: Profile) => omitUndefined({
@@ -122,24 +122,19 @@ const profileFields = (profile: Profile) => omitUndefined({
   tags: profile.tags?.length ? [...profile.tags] : undefined,
   // Preserve `skills` tri-state strictly: `undefined` (all enabled) !== `[]` (all disabled).
   skills: profile.skills !== undefined ? [...profile.skills] : undefined,
+  restrictToCwd: profile.restrictToCwd === true ? true : undefined,
 })
 
 const toPortableProfileSnapshot = (profile: Profile, system: string): PortableProfileSnapshot =>
   omitUndefined({
     id: profile.id, system: normalizeKitText(system), ...profileFields(profile),
     starters: profile.starters?.length ? profile.starters.map(starter => ({
-      ...starterFields(starter), ...extractModelPreset(starter, true),
+      ...promptFields(starter, true), ...extractModelPreset(starter, true),
     })) : undefined,
-    restrictToCwd: profile.restrictToCwd === true ? true : undefined,
   })
 
 const toPortableTemplateSnapshot = (template: PromptTemplate): PortableTemplateSnapshot =>
-  omitUndefined({
-    id: template.id,
-    label: template.label.trim(),
-    prompt: normalizeKitText(template.prompt),
-    autoSend: template.autoSend === true ? true : undefined,
-  })
+  ({ id: template.id, ...promptFields(template) })
 
 const presetsEqual = (a?: PortableTemplateModelPreset, b?: PortableTemplateModelPreset): boolean =>
   canonicalKitJson(a ?? {}) === canonicalKitJson(b ?? {})
@@ -270,10 +265,11 @@ function decodeUtf8OrThrow(buf: Buffer, relPath: string): string {
 }
 
 function collectExportablePluginFiles(
+  files: Record<string, string>,
   rootDir: string,
   targetPrefix: string,
   options: { excludeDirs: ReadonlySet<string>; rejectGzip?: boolean },
-): Record<string, string> {
+): void {
   let rootStat: Stats
   try {
     rootStat = lstatSync(rootDir)
@@ -284,18 +280,16 @@ function collectExportablePluginFiles(
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw kitErr('skill_path_escape', `Plugin directory is invalid or a symlink: ${rootDir}`, 403)
   }
-  const files = walkSafePluginFiles(nativeRealpathSync(rootDir), {
+  const source = walkSafePluginFiles(nativeRealpathSync(rootDir), {
     ...options,
     pathPrefix: targetPrefix,
     symlinkMsg: (rel) => `Refusing to export symlink '${rel}' inside plugin directory`,
     escapeMsg: (rel) => `Plugin file '${rel}' escapes plugin root directory`,
   })
-  const collected: Record<string, string> = {}
-  for (const item of files) {
+  for (const item of source) {
     const safeOutRel = assertSafeSkillRelativePath(`${targetPrefix}/${item.rel}`)
-    collected[safeOutRel] = decodeUtf8OrThrow(readFileSync(item.abs), safeOutRel)
+    files[safeOutRel] = decodeUtf8OrThrow(readFileSync(item.abs), safeOutRel)
   }
-  return collected
 }
 
 // --- `kits-state.json` & upstream kit schemas / parsers ---
@@ -623,9 +617,9 @@ function selectKitAssets<T extends { id: string }>(skillId: string, kind: 'profi
 
 // --- Two-tier secret scanner & export helpers ---
 
-function scanSuspectedSecrets(files: Readonly<Record<string, string>>) {
+function scanSuspectedSecrets(files: Readonly<Record<string, string>>, sortedKeys: readonly string[]) {
   const findings: Array<{ readonly path: string; readonly line: number; readonly kind: string }> = []
-  for (const relPath of Object.keys(files).sort(compareCodeUnit)) {
+  for (const relPath of sortedKeys) {
     const lines = files[relPath]!.split(/\r?\n/)
     for (let i = 0; i < lines.length; i++) {
       const rule = SUSPECTED_SECRET_PATTERNS.find((r) => r.regex.test(lines[i]!))
@@ -658,23 +652,21 @@ function buildStarterSkillMd(skillId: string, opts: {
 
 function applyExportedModelFields(
   out: Record<string, unknown>,
-  src: { model?: string; thinkingLevel?: string; modelScope?: string },
+  src: PortableTemplateModelPreset,
   label: string,
   concretePolicy: 'downgrade' | 'strip',
   warnings: string[],
 ): void {
-  if (src.model) {
-    if (parseModelTierRef(src.model) !== undefined) {
-      out['model'] = src.model
-    } else if (concretePolicy === 'downgrade') {
+  const concrete = src.model && parseModelTierRef(src.model) === undefined
+  if (concrete) {
+    if (concretePolicy === 'downgrade') {
       out['modelHint'] = src.model
       warnings.push(`${label}: downgraded concrete model '${src.model}' to read-only modelHint (use tier/<id> for portable presets)`)
     } else {
       warnings.push(`${label}: stripped concrete model '${src.model}' (use tier/<id> for portable presets)`)
     }
   }
-  if (src.thinkingLevel) out['thinkingLevel'] = src.thinkingLevel
-  if (src.modelScope !== undefined && (out['model'] !== undefined || out['thinkingLevel'] !== undefined)) out['modelScope'] = src.modelScope
+  Object.assign(out, extractModelPreset({ ...src, model: concrete ? undefined : src.model }, true))
 }
 
 // --- KitSyncEngine ---
@@ -979,13 +971,12 @@ export class KitSyncEngine {
       const system = await this.readProfileSystemSafe(profileId)
 
       const exported: Record<string, unknown> = { id: profile.id, ...profileFields(profile) }
-      if (profile.restrictToCwd === true) exported['restrictToCwd'] = true
       if (includeReferencedSkills && profile.skills) {
         for (const refId of profile.skills) if (refId !== skillId) referencedSkillIds.add(refId)
       }
       if (profile.starters?.length) {
         exported['starters'] = profile.starters.map((starter) => {
-          const out = starterFields(starter)
+          const out = promptFields(starter, true)
           applyExportedModelFields(out, starter, `profile '${profileId}' starter '${starter.label}'`, 'strip', warnings)
           return out
         })
@@ -1059,7 +1050,7 @@ export class KitSyncEngine {
         if (!sourceDir) throw kitErr('plugin_source_missing', `installed source directory for plugin '${pluginId}' was not found under Hub installed-plugins`, 404, { pluginId })
         const relTarget = `helmx/plugins/${pluginId}`
         if (pluginInput.mode === 'source') {
-          Object.assign(files, collectExportablePluginFiles(sourceDir, relTarget, { excludeDirs: SOURCE_EXCLUDED_DIRS }))
+          collectExportablePluginFiles(files, sourceDir, relTarget, { excludeDirs: SOURCE_EXCLUDED_DIRS })
           manifestPlugins.push({ id: pluginId, path: relTarget })
           continue
         }
@@ -1078,7 +1069,7 @@ export class KitSyncEngine {
           throw kitErr('plugin_bundle_doctor_failed', `Standalone bundle 4-stage doctor failed for plugin '${pluginId}' (${reason})`, 422, { pluginId, report: doctorReport })
         }
         if (bundleResult.sizeWarning?.trim()) warnings.push(bundleResult.sizeWarning)
-        Object.assign(files, collectExportablePluginFiles(stagingPluginDir, relTarget, { excludeDirs: BUNDLE_PLUGIN_EXCLUDED_DIRS, rejectGzip: true }))
+        collectExportablePluginFiles(files, stagingPluginDir, relTarget, { excludeDirs: BUNDLE_PLUGIN_EXCLUDED_DIRS, rejectGzip: true })
         manifestPlugins.push({ id: pluginId, path: relTarget })
       }
     } finally {
@@ -1089,26 +1080,21 @@ export class KitSyncEngine {
 
   private finalizeExport(files: Readonly<Record<string, string>>, warnings: string[], allowSuspectedSecrets: boolean): SkillKitExportResult {
     const sortedKeys = Object.keys(files).sort(compareCodeUnit)
-    const sortedFiles: Record<string, string> = {}
-    let totalBytes = 0
-    for (const key of sortedKeys) {
-      totalBytes += Buffer.byteLength(files[key]!, 'utf8')
-      sortedFiles[key] = files[key]!
-    }
+    const totalBytes = sortedKeys.reduce((bytes, key) => bytes + Buffer.byteLength(files[key]!, 'utf8'), 0)
     if (totalBytes > SKILL_KIT_EXPORT_MAX_BYTES) {
       throw kitErr('kit_export_too_large', `Exported skill kit total size (${totalBytes} bytes) exceeds the ${SKILL_KIT_EXPORT_MAX_BYTES}-byte (4 MiB) limit`, 413, { totalBytes, maxBytes: SKILL_KIT_EXPORT_MAX_BYTES })
     }
 
     // Tier 1 Secret Gate: registered SecretStash secrets (non-bypassable hard red line).
     const secretHitPaths = sortedKeys
-      .filter((key) => this.deps.kitSync.containsSecret(key) || this.deps.kitSync.containsSecret(sortedFiles[key]!))
+      .filter((key) => this.deps.kitSync.containsSecret(key) || this.deps.kitSync.containsSecret(files[key]!))
       .map((key) => this.deps.redact(key))
     if (secretHitPaths.length > 0) {
       throw kitErr('kit_export_secret_detected', `Refusing to export skill kit: registered secret value detected in ${secretHitPaths.join(', ')} (remove secrets before exporting; this guard cannot be bypassed)`, 422, { files: secretHitPaths })
     }
 
     // Tier 2 Secret Gate: heuristic high-risk patterns (bypassable only with allowSuspectedSecrets: true).
-    const suspected = scanSuspectedSecrets(sortedFiles).map((f) => ({ ...f, path: this.deps.redact(f.path) }))
+    const suspected = scanSuspectedSecrets(files, sortedKeys).map((f) => ({ ...f, path: this.deps.redact(f.path) }))
     if (suspected.length > 0) {
       if (!allowSuspectedSecrets) {
         const locations = suspected.map((f) => `${f.path}:${f.line} (${f.kind})`).join(', ')
@@ -1116,7 +1102,7 @@ export class KitSyncEngine {
       }
       warnings.push(`allowSuspectedSecrets enabled: bypassed heuristic secret warnings at ${suspected.map((f) => `${f.path}:${f.line}`).join(', ')}`)
     }
-    return { files: sortedFiles, totalBytes, warnings }
+    return { files: Object.fromEntries(sortedKeys.map(key => [key, files[key]!])), totalBytes, warnings }
   }
 
   private async resolveInstalledPluginDir(pluginId: string, managedRecord?: PluginPackageRecord): Promise<string | undefined> {

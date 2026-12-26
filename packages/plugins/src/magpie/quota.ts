@@ -40,6 +40,13 @@ export interface QuotaEntry {
 
 export interface QuotaRow extends MagpieStatusQuota {}
 
+export function directProviderOf(modelId: string): string | undefined {
+  const slash = modelId.indexOf('/')
+  if (slash <= 0) return undefined
+  const prefix = modelId.slice(0, slash).trim()
+  return !prefix || prefix === 'group' || prefix === 'auto' ? undefined : prefix
+}
+
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined)
 const clampPct = (v: number): number => Math.max(0, Math.min(100, v))

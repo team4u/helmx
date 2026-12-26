@@ -8,8 +8,10 @@ import {
   HELMX_SEARCH_CAPABILITY_ID, HelmxError, NODE_DETAIL_SECTION_SLOT, SCHEMA_PRIMITIVES, s,
   type Infer, type LocalizedText, type PluginDefinition, type PluginSearchItem, type PluginSearchProvider,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
+import { ensureCompanionSkill } from './companion-skill.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
+import { managementActions } from './tiers/actions.js'
 import { createSerialQueue } from './shared-helpers.js'
 import {
   DELETE_OUTPUT_SCHEMA, LIST_OUTPUT_SCHEMA, MAX_PORT_FORWARD_RULES, MUTATION_OUTPUT_SCHEMA,
@@ -66,15 +68,6 @@ const STATE_BADGE: Record<PortForwardListenerState, LocalizedText> = {
 }
 const LABEL: LocalizedText = { en: 'Port Forwarding', 'zh-CN': '端口映射' }
 
-function requireRuleIndex(items: PortForwardRule[], id: string): number {
-  const index = items.findIndex((r) => r.id === id)
-  if (index === -1) throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-  return index
-}
-
-const replaceAt = (items: PortForwardRule[], index: number, rule: PortForwardRule): PortForwardRule[] =>
-  items.map((r, i) => (i === index ? rule : r))
-
 function normalizeRuleFields(
   input: Partial<Infer<typeof CREATE_INPUT_SCHEMA>>,
   prev?: PortForwardRule,
@@ -84,7 +77,7 @@ function normalizeRuleFields(
   const listenPort = !prev || input.listenPort !== undefined ? normalizePort(input.listenPort, 'listenPort') : prev.listenPort
   const targetHost = !prev || input.targetHost !== undefined ? normalizeHost(input.targetHost, 'targetHost', '127.0.0.1') : prev.targetHost
   const targetPort = !prev || input.targetPort !== undefined ? normalizePort(input.targetPort, 'targetPort') : prev.targetPort
-  const enabled = prev ? (input.enabled ?? prev.enabled) : input.enabled !== false
+  const enabled = input.enabled ?? prev?.enabled ?? true
   const name = !prev || input.name !== undefined
     ? normalizeRuleName(input.name, defaultRuleName(nodeId, listenPort, targetHost, targetPort))
     : prev.name
@@ -138,22 +131,21 @@ export function createPortForwardPlugin(): PluginDefinition {
         return { ...rule, ...manager.getRuntimeEntry(rule.id), ...(nodeOnline !== undefined ? { nodeOnline } : {}) }
       }
 
-      const withRule = <T>(rawId: string, fn: (items: PortForwardRule[], index: number, rule: PortForwardRule) => Promise<T>): Promise<T> =>
-        writeQueue.enqueue(async () => {
+      const withRule = <T>(rawId: string, fn: (rule: PortForwardRule, items: PortForwardRule[]) => Promise<T>) =>
+        writeQueue.enqueue(() => {
           const items = readRules()
-          const index = requireRuleIndex(items, rawId.trim())
-          return fn(items, index, items[index]!)
+          const id = rawId.trim()
+          const rule = items.find(r => r.id === id)
+          if (!rule) throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
+          return fn(rule, items)
         })
+      const replaceRule = (items: PortForwardRule[], next: PortForwardRule) =>
+        persistRules(items.map(rule => rule.id === next.id ? next : rule))
 
       ctx.service({
         id: 'port-forward-runtime',
         prepare: () => manager.resetForStart(),
-        async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
-            pluginId: PORT_FORWARD_PLUGIN_ID, skillId: PORT_FORWARD_SKILL_ID,
-            relativeDir: 'port-forward/skill', missingErrorCode: 'port_forward_skill_missing',
-          }))
-        },
+        start: () => ensureCompanionSkill(ctx, PORT_FORWARD_SKILL_ID),
         reconcile: () => manager.reconcile(),
         async stop() {
           await manager.stop()
@@ -162,18 +154,19 @@ export function createPortForwardPlugin(): PluginDefinition {
         inUse: () => manager.inUseItems(),
       })
 
-      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof LIST_OUTPUT_SCHEMA>>({
+      const action = managementActions(ctx)
+      action({
         id: 'list',
         description: 'List all configured port-forward rules merged with live Hub listener runtime state',
-        exposeToPrompt: false, idempotent: true,
+        idempotent: true,
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: LIST_OUTPUT_SCHEMA,
         handler: () => ({ items: readRules().map(toViewItem), allowPublicBind: getAllowPublicBind() }),
       })
 
-      ctx.action<Infer<typeof CREATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
+      action({
         id: 'create',
         description: 'Create a persistent Hub-to-node TCP port-forward rule and optionally start listening immediately',
-        exposeToPrompt: false, inputSchema: CREATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
+        inputSchema: CREATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           writeQueue.enqueue(async () => {
             const fields = normalizeRuleFields(input)
@@ -197,38 +190,36 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<Infer<typeof UPDATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
+      action({
         id: 'update',
         description: 'Update an existing port-forward rule configuration and reconcile its live Hub listener',
-        exposeToPrompt: false, inputSchema: UPDATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
+        inputSchema: UPDATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
-          withRule(input.id, async (items, index, prev) => {
+          withRule(input.id, async (prev, items) => {
             const fields = normalizeRuleFields(input, prev)
             if (fields.enabled || input.listenHost !== undefined) assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
             assertNoListenConflict(fields, items, prev.id)
             const nextRule: PortForwardRule = { ...prev, ...fields, updatedAt: Date.now() }
             const changed = !sameForwardingEndpoints(prev, nextRule)
-            if (!nextRule.enabled) {
-              await manager.stopRule(prev.id)
-            } else {
-              if (changed) await manager.stopRule(prev.id)
+            if (!nextRule.enabled || changed) await manager.stopRule(prev.id)
+            if (nextRule.enabled) {
               try { await manager.startRule(nextRule) } catch (err) {
                 if (prev.enabled && changed) await manager.startRule(prev, { suppressErrorThrow: true })
                 throw err
               }
             }
-            await persistRules(replaceAt(items, index, nextRule))
+            await replaceRule(items, nextRule)
             manager.syncActivity()
             return { item: toViewItem(nextRule) }
           }),
       })
 
-      ctx.action<Infer<typeof DELETE_INPUT_SCHEMA>, Infer<typeof DELETE_OUTPUT_SCHEMA>>({
+      action({
         id: 'delete',
         description: 'Stop any active listener/tunnels for a port-forward rule and delete it permanently',
-        exposeToPrompt: false, inputSchema: DELETE_INPUT_SCHEMA, outputSchema: DELETE_OUTPUT_SCHEMA,
+        inputSchema: DELETE_INPUT_SCHEMA, outputSchema: DELETE_OUTPUT_SCHEMA,
         handler: (input) =>
-          withRule(input.id, async (items, _index, rule) => {
+          withRule(input.id, async (rule, items) => {
             await manager.stopRule(rule.id, { removeEntry: true })
             await persistRules(items.filter((r) => r.id !== rule.id))
             return { deleted: rule.id }
@@ -239,10 +230,10 @@ export function createPortForwardPlugin(): PluginDefinition {
         ['start', 'Start listening on a port-forward rule and persist enabled=true', true],
         ['stop', 'Stop listening on a port-forward rule, close active tunnels, and persist enabled=false', false],
       ] as const) {
-        ctx.action<Infer<ReturnType<typeof idSchema>>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
-          id, description, exposeToPrompt: false,
+        action({
+          id, description,
           inputSchema: idSchema(`Rule ID to ${id}`), outputSchema: MUTATION_OUTPUT_SCHEMA,
-          handler: (input) => withRule(input.id, async (items, index, rule) => {
+          handler: (input) => withRule(input.id, async (rule, items) => {
             const changed = rule.enabled !== enabled
             const withDesiredState = () => changed ? { ...rule, enabled, updatedAt: Date.now() } : rule
             let nextRule: PortForwardRule
@@ -255,16 +246,16 @@ export function createPortForwardPlugin(): PluginDefinition {
               await manager.stopRule(rule.id)
               nextRule = withDesiredState()
             }
-            if (changed) await persistRules(replaceAt(items, index, nextRule))
+            if (changed) await replaceRule(items, nextRule)
             return { item: toViewItem(nextRule) }
           }),
         })
       }
 
-      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof STOP_ALL_OUTPUT_SCHEMA>>({
+      action({
         id: 'stop_all',
         description: 'Persistently disable all port-forward rules and close all listeners and active tunnels',
-        exposeToPrompt: false, cli: { command: ['port-forward', 'stop-all'] },
+        cli: { command: ['port-forward', 'stop-all'] },
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: STOP_ALL_OUTPUT_SCHEMA,
         handler: () =>
           writeQueue.enqueue(async () => {
@@ -281,10 +272,10 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof PAUSE_RUNTIME_OUTPUT_SCHEMA>>({
+      action({
         id: 'pause_runtime',
         description: 'Close all active Hub listeners and forwarded tunnels in memory without modifying persisted enabled flags',
-        exposeToPrompt: false, cli: { command: ['port-forward', 'pause-runtime'] },
+        cli: { command: ['port-forward', 'pause-runtime'] },
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: PAUSE_RUNTIME_OUTPUT_SCHEMA,
         handler: () => manager.pauseAllRuntime(),
       })

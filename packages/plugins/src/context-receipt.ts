@@ -1,15 +1,12 @@
 /** builtin:context-receipt: per-request context composition breakdown and Prompt Cache stability diagnostics. */
 import { COMPOSER_STATUS_SLOT, HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
+import { sessionAction, sessionTelemetry } from './context-receipt/session.js'
 import {
-  asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId,
-} from './shared-helpers.js'
-import {
-  CONTEXT_INVALIDATION_ENTRY_KINDS, CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
+  CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
   CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
-  CONTEXT_RECEIPT_MAX_HISTORY, CONTEXT_RECEIPT_PLUGIN_ID, asAssistantEntryFact, asConversationTurnContextEvent,
-  type ContextReceiptGetInput, type ContextReceiptGetResult, type ContextReceiptHistoryInput,
-  type ContextReceiptHistoryResult, type ContextReceiptSessionDoc,
+  CONTEXT_RECEIPT_PLUGIN_ID, asAssistantEntryFact, asConversationTurnContextEvent,
+  type ContextReceiptSessionDoc,
 } from './context-receipt/contracts.js'
 import { ContextReceiptTracker } from './context-receipt/tracker.js'
 
@@ -24,11 +21,6 @@ export {
 export interface ContextReceiptPluginOptions { readonly maxHistory?: number }
 
 export function createContextReceiptPlugin(options: ContextReceiptPluginOptions = {}): PluginDefinition {
-  const maxHistory =
-    options.maxHistory !== undefined && Number.isSafeInteger(options.maxHistory) && options.maxHistory >= 1
-      ? options.maxHistory
-      : CONTEXT_RECEIPT_MAX_HISTORY
-
   return {
     id: CONTEXT_RECEIPT_PLUGIN_ID,
     name: { en: 'Context Receipt', 'zh-CN': '上下文回执' },
@@ -40,81 +32,43 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
     version: '0.1.0',
     ...resolvePluginClientAssets(CONTEXT_RECEIPT_PLUGIN_ID, 'context-receipt', 'context_receipt_plugin_client_missing'),
     definePlugin(ctx) {
-      const receiptDoc = ctx.sessionDoc<ContextReceiptSessionDoc | null>(CONTEXT_RECEIPT_DOC, null, { public: true, durable: false })
-      const tracker = new ContextReceiptTracker({ maxHistory })
-      let active = true
-      const writeDoc = (conversationId: number, doc: ContextReceiptSessionDoc | null): void => {
-        ignoreConversationNotFound(() => { receiptDoc.set(conversationId, doc) })
-      }
-
-      ctx.host.onEvent('conversation.turn_context', (raw) => {
-        if (!active) return
-        const event = asConversationTurnContextEvent(raw)
-        if (event) writeDoc(event.conversationId, tracker.observe(event))
-      })
-
-      ctx.host.onEvent('conversation.entry', (raw) => {
-        if (!active) return
-        const entry = asConversationEntryEvent(raw)
-        if (!entry) return
-        if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) {
-          if (tracker.markContextBoundary(entry.conversationId, { clearLatest: entry.kind === 'pi.reset' })) {
-            writeDoc(entry.conversationId, null)
-          }
-          return
-        }
-        if (entry.kind === 'pi.assistant') {
-          const fact = asAssistantEntryFact(raw, (text) => ctx.host.redact(text))
-          const doc = fact ? tracker.observeAssistantEntry(fact) : null
-          if (fact && doc !== null) writeDoc(fact.conversationId, doc)
-        }
-      })
-
-      ctx.host.onEvent('conversation.deleted', (raw) => {
-        if (!active) return
-        const conversationId = asDeletedConversationId(raw)
-        if (conversationId === undefined) return
-        tracker.deleteConversation(conversationId)
-        ignoreConversationNotFound(() => { receiptDoc.delete(conversationId) })
-      })
-
-      ctx.service({
+      const tracker = new ContextReceiptTracker(options)
+      const receipt = sessionTelemetry<ContextReceiptSessionDoc>(ctx, CONTEXT_RECEIPT_DOC, {
         id: 'context-receipt-lifecycle',
-        start: () => { active = true },
-        stop: () => { active = false; tracker.clear() },
-      })
-
-      ctx.action<ContextReceiptGetInput, ContextReceiptGetResult>({
-        id: 'get',
-        description: 'Read the latest context receipt for a conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
-        outputSchema: CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          ctx.host.getConversation(targetId)
-          return tracker.getLatest(targetId)
+        forget: id => tracker.deleteConversation(id),
+        clear: () => tracker.clear(),
+        boundary(id, kind) {
+          if (tracker.markContextBoundary(id, { clearLatest: kind === 'pi.reset' })) receipt.write(id, null)
+        },
+        assistant(raw) {
+          const fact = asAssistantEntryFact(raw, text => ctx.host.redact(text))
+          if (!fact) return
+          const doc = tracker.observeAssistantEntry(fact)
+          if (doc) receipt.write(fact.conversationId, doc)
         },
       })
+      receipt.on('conversation.turn_context', raw => {
+        const event = asConversationTurnContextEvent(raw)
+        if (event) receipt.write(event.conversationId, tracker.observe(event))
+      })
 
-      ctx.action<ContextReceiptHistoryInput, ContextReceiptHistoryResult>({
-        id: 'history',
-        description: 'List recent context receipts (up to 10) for a conversation (--conversation-id or --current)',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA,
-        outputSchema: CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          if (input.limit !== undefined && input.limit > maxHistory) {
-            throw new HelmxError('validation_error', `limit must be an integer between 1 and ${maxHistory}`, 400)
-          }
-          ctx.host.getConversation(targetId)
-          return tracker.getHistory(targetId, input.limit)
-        },
+      const query = { visibility: 'public', idempotent: true } as const
+      sessionAction(ctx, {
+        ...query, id: 'get', description: 'Read the latest context receipt for a conversation (--conversation-id or --current)',
+        inputSchema: CONTEXT_RECEIPT_GET_INPUT_SCHEMA, outputSchema: CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA,
+      }, id => {
+        ctx.host.getConversation(id)
+        return tracker.getLatest(id)
+      })
+      sessionAction(ctx, {
+        ...query, id: 'history', description: 'List recent context receipts (up to 10) for a conversation (--conversation-id or --current)',
+        inputSchema: CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA, outputSchema: CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
+      }, (id, { limit }) => {
+        if (limit !== undefined && limit > tracker.maxHistory) {
+          throw new HelmxError('validation_error', `limit must be an integer between 1 and ${tracker.maxHistory}`, 400)
+        }
+        ctx.host.getConversation(id)
+        return tracker.getHistory(id, limit)
       })
 
       ctx.ui.slot({

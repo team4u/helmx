@@ -35,6 +35,13 @@ const SectionRow = ({ section, t }: { section: ContextReceiptSection; t: (x: Loc
 )
 
 export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
+  return <Receipt key={props.conversation?.id} {...props} />
+}
+
+const failed = (receipt: ContextReceiptRecord) => receipt.outcome !== 'pending' && receipt.outcome !== 'ok'
+const hasIssue = (receipt: ContextReceiptRecord | null) => receipt && (receipt.prefixChanged || receipt.warnCount > 0 || failed(receipt))
+
+function Receipt(props: ComposerStatusSlotProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const displayModel = useModelDisplay()
@@ -56,56 +63,46 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 
   const [open, setOpen] = useState(false)
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
-  const [historyReceipts, setHistoryReceipts] = useState<ReadonlyArray<ContextReceiptRecord> | null>(null)
-  const [historyLoading, setHistoryLoading] = useState(false)
-  const [historyError, setHistoryError] = useState<string | undefined>(undefined)
   const [detailsExpanded, setDetailsExpanded] = useState(false)
-
+  const [history, setHistory] = useState<{ receipts?: ContextReceiptRecord[]; loading?: boolean; error?: string }>({})
   const popoverRef = useRef<HTMLDivElement | null>(null)
-  const prevConversationIdRef = useRef(conversationId)
   const callActionRef = useRef(ctx.callAction)
   callActionRef.current = ctx.callAction
-
-  useEffect(() => {
-    if (prevConversationIdRef.current === conversationId) return
-    prevConversationIdRef.current = conversationId
-    setOpen(false); setSelectedSeq(null); setHistoryReceipts(null); setHistoryError(undefined); setHistoryLoading(false); setDetailsExpanded(false)
-  }, [conversationId])
-
-  useEffect(() => { if (!open) { setSelectedSeq(null); setDetailsExpanded(false) } }, [open])
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    if (!next) { setSelectedSeq(null); setDetailsExpanded(false) }
+  }
 
   const historyCount = doc?.historyCount ?? 0
   const latestSeq = doc?.latest.seq
   const latestOutcome = doc?.latest.outcome
 
   useEffect(() => {
-    if (!open || conversationId === undefined || historyCount <= 1) {
-      setHistoryLoading(false)
-      if (historyCount <= 1) { setHistoryReceipts(null); setHistoryError(undefined) }
-      return
-    }
+    if (historyCount <= 1) { setHistory({}); return }
+    if (!open || conversationId === undefined) return
     let cancelled = false
-    setHistoryLoading(true)
-    setHistoryError(undefined)
+    setHistory(({ receipts }) => ({ receipts, loading: true }))
     void callActionRef.current('history', { conversationId, limit: 10 })
-      .then((res) => {
+      .then(res => {
         if (cancelled) return
         const parsed = parseReceiptHistoryResult(res)
-        if (!parsed) setHistoryError('invalid history response')
-        else setHistoryReceipts(parsed.receipts)
+        if (!parsed) throw new Error('invalid history response')
+        setHistory({ receipts: parsed.receipts })
       })
-      .catch((err) => { if (!cancelled) setHistoryError(errorTextOf(err)) })
-      .finally(() => { if (!cancelled) setHistoryLoading(false) })
+      .catch(err => {
+        if (!cancelled) setHistory(({ receipts }) => ({ receipts, error: errorTextOf(err) }))
+      })
     return () => { cancelled = true }
   }, [open, conversationId, historyCount, latestSeq, latestOutcome])
 
-  const mergedReceipts = useMemo<ReadonlyArray<ContextReceiptRecord>>(() => {
+  const mergedReceipts = useMemo(() => {
     if (!doc) return []
-    if (!historyReceipts?.length) return [doc.latest]
-    let matched = false
-    const merged = historyReceipts.map((item) => (item.seq === doc.latest.seq ? ((matched = true), doc.latest) : item))
-    return matched ? merged : [doc.latest, ...merged]
-  }, [doc, historyReceipts])
+    const { latest } = doc
+    const receipts = history.receipts ?? []
+    return receipts.some(r => r.seq === latest.seq)
+      ? receipts.map(r => r.seq === latest.seq ? latest : r)
+      : [latest, ...receipts]
+  }, [doc, history.receipts])
 
   if (conversationId === undefined || isAgentTurnModel) return null
   const usageDisplay = resolveContextUsageDisplay(conversation?.contextUsage, doc?.latest ?? null, t(C.compactingStatus))
@@ -113,8 +110,9 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 
   const latest = doc?.latest ?? null
   const active = latest ? ((selectedSeq !== null ? mergedReceipts.find((r) => r.seq === selectedSeq) : undefined) ?? latest) : null
-  const pillFailed = latest !== null && latest.outcome !== 'pending' && latest.outcome !== 'ok'
-  const pillHasIssue = !usageDisplay.isCompacting && latest !== null && (latest.prefixChanged || latest.warnCount > 0 || pillFailed)
+  const usage = active?.measuredUsage
+  const delta = usage ? active?.promptTokensDelta : active?.estimatedTokensDelta
+  const pillHasIssue = !usageDisplay.isCompacting && hasIssue(latest)
   const pillToneClass = usageDisplay.tone === 'high' ? ' helmx-toolbar-pill--err' : usageDisplay.tone === 'warn' ? ' helmx-toolbar-pill--warn' : ''
   const hasObservedCache = hasObservedCacheActivity(mergedReceipts)
 
@@ -128,7 +126,6 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 
   const sortedSections = active ? sortSectionsForDisplay(active.sections) : []
   const anomalousSections = sortedSections.filter((s) => s.tone === 'warn' || s.diff !== 'unchanged')
-  const hasIssue = active !== null && (active.prefixChanged || active.warnCount > 0 || (active.outcome !== 'pending' && active.outcome !== 'ok'))
   const statusTone = active?.baselineStatus === 'stable' ? 'ok' : active?.baselineStatus === 'drifted' ? 'warn' : 'neutral'
   const statusLabel = active ? t(active.baselineStatus === 'stable' ? C.statusStable : active.baselineStatus === 'drifted' ? C.statusDrifted : C.statusReset) : ''
   const shares = active ? computeBucketShares(active) : null
@@ -154,7 +151,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 
   const model = displayModel(active?.model ?? conversation?.model)
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -164,7 +161,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           {...(latest ? { 'data-receipt-seq': latest.seq } : {})}
         >
           <span className="truncate mono tabular-nums">{usageDisplay.text}</span>
-          {pillHasIssue ? <span data-context-receipt-dot="true"><StatusLight tone={pillFailed ? 'failed' : 'blocked'} size="sm" decorative /></span> : null}
+          {pillHasIssue ? <span data-context-receipt-dot="true"><StatusLight tone={latest && failed(latest) ? 'failed' : 'blocked'} size="sm" decorative /></span> : null}
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -175,15 +172,11 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
         <PopoverHeader
           divider className="context-receipt-popover-header"
           title={<span className="context-receipt-popover-title">{t(C.popoverTitle)}</span>}
-          subtitle={
-            active ? (
-              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={model.title}>
-                {contextReceiptSubtitle(model.label ?? active.model, active.seq, active.attempt, active.durationMs)}
-              </span>
-            ) : conversation?.model ? (
-              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={model.title}>{model.label ?? conversation.model}</span>
-            ) : undefined
-          }
+          subtitle={active || conversation?.model ? (
+            <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={model.title}>
+              {active ? contextReceiptSubtitle(model.label ?? active.model, active.seq, active.attempt, active.durationMs) : model.label ?? conversation?.model}
+            </span>
+          ) : undefined}
           trailing={<PopoverClose asChild><IconButton variant="ghost" size="xs" icon="x" label={t(C.close)} /></PopoverClose>}
         />
 
@@ -217,37 +210,27 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
                   : active.outcome !== 'ok' ? <Badge tone={active.outcome === 'error' ? 'err' : 'warn'}>{t(OUTCOME_COPY[active.outcome])}</Badge> : null}
               </div>
 
-              {active.measuredUsage ? (
-                <div className="flex-col-xs">
-                  <div className="context-receipt-measured-row mono tabular-nums">
-                    <span className="text-xs text-muted shrink-0">{t(C.measuredPromptLabel)}</span>
-                    <span className="context-receipt-measured-value">{formatCompactTokens(active.measuredUsage.promptTokens)}</span>
-                    {active.promptTokensDelta !== undefined ? <span className="text-xs text-muted">({formatSignedTokenDelta(active.promptTokensDelta)})</span> : null}
+              <div className="flex-col-xs">
+                <div className="context-receipt-measured-row mono tabular-nums">
+                  <span className="text-xs text-muted shrink-0">{t(usage ? C.measuredPromptLabel : C.estimatedPromptLabel)}</span>
+                  <span className="context-receipt-measured-value">{usage ? formatCompactTokens(usage.promptTokens) : `~${formatCompactTokens(active.totalEstimatedTokens)}`}</span>
+                  {delta !== undefined && <span className="text-xs text-muted">({formatSignedTokenDelta(delta)})</span>}
+                  {usage && <>
                     <span className="text-xs text-muted">·</span>
                     <span className="text-xs text-muted shrink-0">{t(C.measuredOutputLabel)}</span>
-                    <span className="context-receipt-measured-value">{formatCompactTokens(active.measuredUsage.outputTokens)}</span>
-                  </div>
-                  {hasObservedCache ? (
-                    <div className="context-receipt-measured-row mono tabular-nums">
-                      <span className="text-xs text-muted shrink-0">{t(C.cacheHitLabel)}</span>
-                      <span className="context-receipt-measured-value">{formatCacheHitPercent(active.measuredUsage.cacheHitRate)}</span>
-                      <span className="text-xs text-muted">
-                        ({t(measuredBreakdownMeta(active.measuredUsage.cacheReadTokens, active.measuredUsage.cacheWriteTokens, active.measuredUsage.inputTokens))})
-                      </span>
-                    </div>
-                  ) : null}
+                    <span className="context-receipt-measured-value">{formatCompactTokens(usage.outputTokens)}</span>
+                  </>}
                 </div>
-              ) : (
-                <div className="flex-col-xs">
+                {usage && hasObservedCache && (
                   <div className="context-receipt-measured-row mono tabular-nums">
-                    <span className="text-xs text-muted shrink-0">{t(C.estimatedPromptLabel)}</span>
-                    <span className="context-receipt-measured-value">~{formatCompactTokens(active.totalEstimatedTokens)}</span>
-                    {active.estimatedTokensDelta !== undefined ? <span className="text-xs text-muted">({formatSignedTokenDelta(active.estimatedTokensDelta)})</span> : null}
+                    <span className="text-xs text-muted shrink-0">{t(C.cacheHitLabel)}</span>
+                    <span className="context-receipt-measured-value">{formatCacheHitPercent(usage.cacheHitRate)}</span>
+                    <span className="text-xs text-muted">({t(measuredBreakdownMeta(usage.cacheReadTokens, usage.cacheWriteTokens, usage.inputTokens))})</span>
                   </div>
-                  {active.outcome === 'ok' ? <div className="context-receipt-note text-xs">{t(C.usageUnreported)}</div>
-                    : active.outcome !== 'pending' && active.errorMessage ? <div className="context-receipt-error break-word">{active.errorMessage}</div> : null}
-                </div>
-              )}
+                )}
+                {!usage && active.outcome === 'ok' && <div className="context-receipt-note text-xs">{t(C.usageUnreported)}</div>}
+                {!usage && failed(active) && active.errorMessage && <div className="context-receipt-error break-word">{active.errorMessage}</div>}
+              </div>
 
               {active.resetReason ? <div className="context-receipt-note text-xs">{t(RESET_REASON_COPY[active.resetReason])}</div> : null}
               {active.changedReasons.length > 0 ? (
@@ -321,15 +304,15 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
                       </ToggleChip>
                     )
                   })}
-                  {historyLoading ? <span className="context-receipt-history-label text-xs">{t(C.historyLoading)}</span> : null}
+                  {history.loading && open ? <span className="context-receipt-history-label text-xs">{t(C.historyLoading)}</span> : null}
                 </div>
               ) : null}
 
-              {historyError ? <div className="context-receipt-error break-word" role="alert">{historyError}</div> : null}
+              {history.error ? <div className="context-receipt-error break-word" role="alert">{history.error}</div> : null}
             </div>
           </>
         )}
-        {hasIssue ? <span className="sr-only" data-context-receipt-issue="true" /> : null}
+        {hasIssue(active) ? <span className="sr-only" data-context-receipt-issue="true" /> : null}
       </PopoverContent>
     </Popover>
   )

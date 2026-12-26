@@ -6,23 +6,17 @@ import { useMemo, type ReactNode } from 'react'
 import './styles.css'
 import type { NodeDetailSlotProps } from '@helmx/protocol/browser'
 import { Badge, Button, Card, HelmxIcon, List, ListRow, StatusLight } from '@helmx/ui'
-import { usePluginContext, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import { PF_RULES_DOC, PF_RUNTIME_DOC, buildScreenTarget, parseRulesDoc, parseRuntimeDoc, synthesizeMappingRow } from './models.ts'
+import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { useMappingRows } from './useMappingRows.ts'
+import { buildScreenTarget } from './models.ts'
 import { PF_COPY as C, pfStatusLabel } from './copy.ts'
 
 export function NodePortForwardsSection(props: NodeDetailSlotProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const rawRules = usePluginDoc(PF_RULES_DOC)
-  const rawRuntime = usePluginDoc(PF_RUNTIME_DOC)
-
-  const nodeRows = useMemo(() => {
-    const rules = parseRulesDoc(rawRules).filter((r) => r.nodeId === props.nodeId)
-    const runtimeById = parseRuntimeDoc(rawRuntime)
-    const stubNodes = [{ id: props.nodeId, kind: props.isLocal ? ('local' as const) : ('byom' as const), online: props.isOnline }]
-    return rules.map((r) => synthesizeMappingRow(r, runtimeById, stubNodes))
-  }, [rawRules, rawRuntime, props.nodeId, props.isLocal, props.isOnline])
+  const nodes = useMemo(() => [{ id: props.nodeId, online: props.isOnline }], [props.nodeId, props.isOnline])
+  const { rows: nodeRows } = useMappingRows(nodes, props.nodeId)
 
   return (
     <Card

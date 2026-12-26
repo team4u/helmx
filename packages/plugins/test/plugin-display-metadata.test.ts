@@ -17,7 +17,12 @@ import { parseNonEmptyLocalizedText, pluginConfigMetadata, pluginConfigPropertie
 import { BUILTIN_PLUGIN_FACTORIES } from '../../hub/src/builtin-plugins.js'
 import { recordPlugin } from './helpers/plugin-registration.js'
 
-const recordAllPlugins = () => Promise.all(BUILTIN_PLUGIN_FACTORIES.map(factory => recordPlugin(factory())))
+const definitions = BUILTIN_PLUGIN_FACTORIES.map(factory => factory())
+
+test('组合根注册 25 个不同的内置插件', () => {
+  assert.equal(definitions.length, 25)
+  assert.equal(new Set(definitions.map(d => d.id)).size, definitions.length)
+})
 
 /** 双语资源断言：必须是 { en, 'zh-CN' } 形态且两种语文案 trim 后非空。 */
 function assertFullyLocalized(where: string, value: unknown): void {
@@ -34,10 +39,6 @@ const HAN = /[\u4e00-\u9fff]/
 
 /** 深走 JSON Schema（input/outputSchema）：全部 description 机器描述固定英文。 */
 function assertEnglishSchemaDescriptions(where: string, node: unknown): void {
-  if (Array.isArray(node)) {
-    node.forEach((child, i) => assertEnglishSchemaDescriptions(`${where}[${i}]`, child))
-    return
-  }
   if (node === null || typeof node !== 'object') return
   for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
     if (key === 'description' && typeof value === 'string') {
@@ -48,60 +49,47 @@ function assertEnglishSchemaDescriptions(where: string, node: unknown): void {
   }
 }
 
-test('显示元数据：全部内置插件 name/description 与 UI/configSchema 文案为 en+zh-CN 双语资源', async () => {
-  const registrations = await recordAllPlugins()
-  assert.equal(registrations.length, 25, '内置插件工厂数量')
-  assert.equal(new Set(registrations.map(r => r.definition.id)).size, registrations.length)
-  for (const { definition, ui, configSchema } of registrations) {
-    assertFullyLocalized(`${definition.id} definition.name`, definition.name)
-    assertFullyLocalized(`${definition.id} definition.description`, definition.description)
-    for (const { surface, spec } of ui) {
-      const where = `${definition.id} ${surface}#${String(spec['id'])}`
-      for (const field of ['label', 'title', 'description'] as const) {
-        if (spec[field] !== undefined) assertFullyLocalized(`${where}.${field}`, spec[field])
-      }
+test.each(definitions)('$id 显示元数据双语，执行文案固定英文', async definition => {
+  const { ui, configSchema, actions, tools } = await recordPlugin(definition)
+  assertFullyLocalized(`${definition.id} definition.name`, definition.name)
+  assertFullyLocalized(`${definition.id} definition.description`, definition.description)
+  for (const { surface, spec } of ui) {
+    const where = `${definition.id} ${surface}#${String(spec['id'])}`
+    for (const field of ['label', 'title', 'description'] as const) {
+      if (spec[field] !== undefined) assertFullyLocalized(`${where}.${field}`, spec[field])
     }
-    const assertConfigCopy = (schema: JsonSchema, prefix: string): void => {
-      for (const [key, field] of Object.entries(pluginConfigProperties(schema) ?? {})) {
-        const path = `${prefix}.${key}`
-        const meta = pluginConfigMetadata(field)
-        assertFullyLocalized(`${path}.title`, meta?.title)
-        if (meta?.description !== undefined) assertFullyLocalized(`${path}.description`, meta.description)
-        assertConfigCopy(field, path)
-      }
-    }
-    for (const schema of configSchema) assertConfigCopy(schema, `${definition.id} config`)
   }
+  const assertConfigCopy = (schema: JsonSchema, prefix: string): void => {
+    for (const [key, field] of Object.entries(pluginConfigProperties(schema) ?? {})) {
+      const path = `${prefix}.${key}`
+      const meta = pluginConfigMetadata(field)
+      assertFullyLocalized(`${path}.title`, meta?.title)
+      if (meta?.description !== undefined) assertFullyLocalized(`${path}.description`, meta.description)
+      assertConfigCopy(field, path)
+    }
+  }
+  for (const schema of configSchema) assertConfigCopy(schema, `${definition.id} config`)
+  for (const action of actions) assertExecutionCopy(`${definition.id} action#${action.id}`, action)
+  for (const tool of tools) assertExecutionCopy(`${definition.id} tool#${tool.name}`, tool)
 })
 
+function assertEnglish(where: string, value: unknown, allowEmpty = false) {
+  assert.ok(typeof value === 'string' && (allowEmpty || value.length > 0), `${where} 必须是纯 string`)
+  assert.doesNotMatch(value, HAN, `${where} 必须固定英文`)
+}
+
 function assertExecutionCopy(where: string, spec: PluginActionSpec<unknown, unknown> | PluginToolSpec<unknown>) {
-  assert.ok(typeof spec.description === 'string' && spec.description.length > 0, `${where}.description 必须是非空纯 string`)
-  assert.equal(HAN.test(spec.description), false, `${where}.description 必须固定英文`)
+  assertEnglish(`${where}.description`, spec.description)
   for (const field of ['promptSnippet', 'promptGuidelines'] as const) {
     const value = spec[field]
     if (value !== undefined) assert.equal(HAN.test(JSON.stringify(value)), false, `${where}.${field} 必须固定英文`)
   }
   assertEnglishSchemaDescriptions(`${where}.inputSchema`, spec.inputSchema)
-}
-
-test('执行文案：action/tool 注册描述固定英文纯 string（不本地化、无中文）', async () => {
-  const registrations = await recordAllPlugins()
-  for (const { definition, actions, tools } of registrations) {
-    for (const action of actions) {
-      const where = `${definition.id} action#${String(action.id)}`
-      assertExecutionCopy(where, action)
-      if (typeof action.exposeAsTool === 'object' && action.exposeAsTool !== null && action.exposeAsTool.description !== undefined) {
-        const toolDesc = action.exposeAsTool.description
-        assert.ok(typeof toolDesc === 'string' && toolDesc.length > 0, `${where} exposeAsTool.description 必须是非空纯 string`)
-        assert.equal(HAN.test(toolDesc), false, `${where} exposeAsTool.description 必须固定英文`)
-      }
-      const cliDescription = action.cli?.description
-      if (cliDescription !== undefined) {
-        assert.ok(typeof cliDescription === 'string', `${where} cli.description 必须是纯 string`)
-        assert.equal(HAN.test(cliDescription as string), false, `${where} cli.description 必须固定英文`)
-      }
-      assertEnglishSchemaDescriptions(`${where}.outputSchema`, action.outputSchema)
+  if ('id' in spec) {
+    if (typeof spec.exposeAsTool === 'object' && spec.exposeAsTool?.description !== undefined) {
+      assertEnglish(`${where} exposeAsTool.description`, spec.exposeAsTool.description)
     }
-    for (const tool of tools) assertExecutionCopy(`${definition.id} tool#${tool.name}`, tool)
+    if (spec.cli?.description !== undefined) assertEnglish(`${where} cli.description`, spec.cli.description, true)
+    assertEnglishSchemaDescriptions(`${where}.outputSchema`, spec.outputSchema)
   }
-})
+}

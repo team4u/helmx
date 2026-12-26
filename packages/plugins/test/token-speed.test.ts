@@ -1,11 +1,8 @@
-import { test } from 'vitest'
+import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { type ConversationStreamEvent, type ConversationSummary, type PluginDefinition, COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
-import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
-import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createTokenSpeedPlugin } from '../src/token-speed.js'
-import { MemoryConfigStore, MemoryDocStore, MemorySessionDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
+import { makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
 import { DOC_WRITE_INTERVAL_MS, TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, asConversationStreamEvent, type TokenSpeedStatus } from '../src/token-speed/contracts.js'
 import { type ConversationTokenSpeedTracker, SlidingWindow, estimateTokensOf } from '../src/token-speed/tracker.js'
 import { tokenSpeedLabelOf } from '../src/token-speed/client/label.js'
@@ -80,7 +77,12 @@ test('SlidingWindow、estimateTokensOf、状态机全景与展示/事件守卫',
   assert.match(tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50, ttftMs: 500 }, 'zh-CN')!.title, /整包响应：500 tok \/ 端到端 4\.0s，含请求等待.*首字延迟 500ms/)
   assert.match(tokenSpeedLabelOf({ ...base, phase: 'decoding', source: 'provider', tps: 52.35 }, 'zh-CN')!.title, /实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s）$/)
 
-  for (const bad of [null, { type: 'conversation.live' }, { type: 'conversation.stream', kind: 'request_start', conversationId: 0, taskId: 1, attempt: 1, at: 1 }, { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: -1 }, { type: 'conversation.stream', kind: 'block_start', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', cjkChars: 1, at: 1 }, { type: 'conversation.stream', kind: 'delta', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', chars: 2, cjkChars: 3, at: 1 }, { type: 'conversation.stream', kind: 'block_end', conversationId: 1, taskId: 1, attempt: 1, blockType: 'thinking', usageOutput: 0, at: 1 }, { type: 'conversation.stream', kind: 'response_end', conversationId: 1, taskId: 1, attempt: 1, stopReason: '', at: 1 }]) {
+  const frame = reqStart(1, 1)
+  for (const bad of [
+    null, { type: 'conversation.live' }, { ...frame, conversationId: 0 }, { ...frame, at: -1 },
+    blkStart(1, 1, 'text', { cjkChars: 1 }), chunk(1, 1, 'text', 2, { cjkChars: 3 }),
+    blkEnd(1, 1, 'thinking', { usageOutput: 0 }), respEnd(1, 1, ''),
+  ]) {
     assert.equal(asConversationStreamEvent(bad), undefined)
   }
   const validDelta = { type: 'conversation.stream', kind: 'delta', conversationId: 2, taskId: 9, attempt: 1, blockType: 'toolCall', chars: 12, cjkChars: 2, usageOutput: 30, at: 42 }
@@ -89,39 +91,39 @@ test('SlidingWindow、estimateTokensOf、状态机全景与展示/事件守卫',
   assert.deepEqual([DOC_WRITE_INTERVAL_MS, def.id, typeof def.clientRoot], [120, TOKEN_SPEED_PLUGIN_ID, 'string'])
 })
 
-async function openPlugin(options?: { now?: () => number }) {
-  const dataDir = await makeTempDir('helmx-token-speed-')
-  const listeners = new Map<string, Set<(p: unknown) => unknown>>(), deleted = new Set<number>(), events: string[] = []
-  const sessionDocs = new MemorySessionDocStore()
-  const base: PluginHostBackend = {
-    ...createPluginHostBackendFixture(),
-    onEvent: (t: string, fn: (p: unknown) => Promise<void> | void) => { const s = listeners.get(t) ?? new Set(); listeners.set(t, s); s.add(fn); return () => s.delete(fn) },
-    emitEvent: (t: string, p: unknown) => {
-      if (t === 'plugin.session_doc.updated' && p && typeof p === 'object') {
-        const d = (p as { doc?: { pluginId?: unknown; name?: unknown; conversationId?: unknown; deleted?: unknown } }).doc
-        if (d && d.deleted !== true && typeof d.pluginId === 'string' && typeof d.name === 'string' && typeof d.conversationId === 'number') events.push(`${d.pluginId}:${d.name}:${d.conversationId}`)
-      }
-      if (t === 'plugin.changed') for (const fn of [...(listeners.get(t) ?? [])]) void fn(p)
-    },
-    getConversation: (id) => { if (deleted.has(id)) throw new HelmxError('not_found', `conv ${id}`, 404); return makeConversationSummary({ id, status: 'working' }) },
+async function openPlugin(t: TestContext, now?: () => number) {
+  const deleted = new Set<number>()
+  const { host, sessionDocs, dispatchEvent: dispatch, emittedEvents, backend } = await openPluginHostHarness(t, {
+    prefix: 'helmx-token-speed-', plugins: [createTokenSpeedPlugin({ now })],
+    backend: { getConversation(id) {
+      if (deleted.has(id)) throw new HelmxError('not_found', `conv ${id}`, 404)
+      return makeConversationSummary({ id, status: 'working' })
+    } },
+  })
+  const emit = backend.emitEvent
+  backend.emitEvent = (type: string, payload: unknown) => {
+    emit(type, payload)
+    if (type === 'plugin.changed') void dispatch(type, payload)
   }
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: base, docs: new MemoryDocStore(), config: new MemoryConfigStore(), sessionDocs })
-  await host.register(createTokenSpeedPlugin(options), { enabled: true })
-  const dispatch = async (t: string, p: unknown) => { for (const fn of [...(listeners.get(t) ?? [])]) await fn(p) }
+  const stream = async (...events: ConversationStreamEvent[]) => {
+    for (const event of events) await dispatch('conversation.stream', event)
+  }
   return {
-    host, deleted, sessionDocs, dispatch,
-    stream: async (...evs: ConversationStreamEvent[]) => { for (const ev of evs) await dispatch('conversation.stream', ev) },
-    docOf: (cid: number) => (host.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, cid)?.value as TokenSpeedStatus | null | undefined) ?? null,
-    writesOf: (cid: number) => events.filter((k) => k === `${TOKEN_SPEED_PLUGIN_ID}:${TOKEN_SPEED_DOC}:${cid}`).length,
-    close: async () => { try { assert.equal(sessionDocs.writes.length, 0) } finally { await host.dispose(); await cleanupDir(dataDir) } },
+    host, deleted, sessionDocs, dispatch, stream,
+    start: (conversationId: number) => stream(reqStart(1, 0, 1, conversationId), blkStart(1, 100, 'text', { conversationId }), chunk(1, 100, 'text', 400, { conversationId })),
+    docOf: (cid: number) => host.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, cid).value as TokenSpeedStatus | null,
+    writesOf: (cid: number) => emittedEvents.filter(({ type, payload }) => {
+      const doc = (payload as { doc?: { pluginId: string; name: string; conversationId: number; deleted?: boolean } })?.doc
+      return type === 'plugin.session_doc.updated' && doc?.pluginId === TOKEN_SPEED_PLUGIN_ID && doc.name === TOKEN_SPEED_DOC && doc.conversationId === cid && doc.deleted !== true
+    }).length,
   }
 }
 
 const convOf = (id: number, status: ConversationSummary['status']) => makeConversationSummary({ id, status })
 const markerEvent = (conversationId: number, kind: 'pi.reset' | 'pi.compaction' | 'helmx.rewind') => ({ type: 'conversation.entry', conversationId, entry: { id: 10, kind } })
 
-test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效 marker、热更新、删除 404 防护与停用/重启用', async () => {
-  const { host, deleted, sessionDocs, dispatch, stream, docOf, writesOf, close } = await openPlugin()
+test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效 marker、热更新、删除 404 防护与停用/重启用', async t => {
+  const { host, deleted, sessionDocs, dispatch, stream, docOf, writesOf, start } = await openPlugin(t)
   try {
     await stream(reqStart(1, 0, 1, 1))
     assert.equal(docOf(1), null)
@@ -133,7 +135,7 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     await stream(blkEnd(1, 160, 'text', { conversationId: 1 }), respEnd(1, 160, 'toolUse', { conversationId: 1, usageOutput: 120 }))
     assert.deepEqual([docOf(1)!.phase, docOf(1)!.outputTokens, docOf(1)!.tps! > 0, writesOf(1)], ['tools', 120, true, w1 + 1])
 
-    await stream(reqStart(1, 0, 1, 2), blkStart(1, 100, 'text', { conversationId: 2 }), chunk(1, 100, 'text', 400, { conversationId: 2 }))
+    await start(2)
     assert.notEqual(docOf(2), null)
     await stream(respEnd(1, 150, 'error', { conversationId: 2 }))
     assert.equal(docOf(2), null)
@@ -156,7 +158,7 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
       assert.deepEqual([docOf(3), sessionDocs.get(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, 3)], [null, undefined])
     }
 
-    await stream(reqStart(1, 0, 1, 19), blkStart(1, 100, 'text', { conversationId: 19 }), chunk(1, 100, 'text', 400, { conversationId: 19 }))
+    await start(19)
     assert.equal(docOf(19)?.windowMs, 1000)
     await stream(chunk(1, 140, 'text', 400, { conversationId: 19 }))
     assert.equal(docOf(19)?.outputTokens, 100)
@@ -176,17 +178,18 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     const reg = (host as unknown as { uiRegistry: { getUiByPlugin(id: string): Array<{ spec: { target?: string } }> } }).uiRegistry
     assert.ok(reg.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID).some((i) => i.spec.target === COMPOSER_STATUS_SLOT))
     await host.disable(TOKEN_SPEED_PLUGIN_ID)
-    await stream(reqStart(1, 0, 1, 4), blkStart(1, 100, 'text', { conversationId: 4 }), chunk(1, 100, 'text', 400, { conversationId: 4 }))
+    await start(4)
     assert.equal(writesOf(4), 0)
     assert.throws(() => docOf(4), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found')
     await host.enable(TOKEN_SPEED_PLUGIN_ID)
     assert.equal(docOf(4), null)
     assert.ok(reg.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID).some((i) => i.spec.target === COMPOSER_STATUS_SLOT))
-  } finally { await close() }
+  } finally { assert.equal(sessionDocs.writes.length, 0) }
+})
 
-  // Trailing-edge flush & timer cancellation on pi.reset / failed turn_settled
+test('Trailing-edge flush & timer cancellation on pi.reset / failed turn_settled', async t => {
   let clk = 100
-  const p2 = await openPlugin({ now: () => clk })
+  const p2 = await openPlugin(t, () => clk)
   try {
     const cid = 11
     await p2.stream(reqStart(1, 100, 1, cid), blkStart(1, 120, 'text', { conversationId: cid }), chunk(1, 120, 'text', 400, { conversationId: cid }))
@@ -207,5 +210,5 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     await p2.host.runHook('turn_settled', { conversation: convOf(cid, 'error'), inputs: [], outcome: 'failed', error: 'err', settledAt: 550 })
     assert.equal(p2.docOf(cid), null)
     await new Promise((r) => setTimeout(r, 160)); assert.equal(p2.docOf(cid), null)
-  } finally { await p2.close() }
+  } finally { assert.equal(p2.sessionDocs.writes.length, 0) }
 })

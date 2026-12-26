@@ -4,17 +4,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test, vi } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PluginHost } from '@helmx/kernel'
+import type { PluginHost } from '@helmx/kernel'
 import { hostBackendStub } from '@helmx/kernel/testing'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
-import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
+import { installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
 import { putBoundedCacheEntry } from '@helmx/plugin-client/pure'
-import { createMermaidPlugin } from '../src/mermaid.js'
+import { registerClientFixture } from './plugin-client-fixture.js'
 import { getMermaidConfig } from '../src/mermaid/client/mermaid-theme.js'
-import { MemoryDocStore, deferred, waitFor } from './helpers/plugin-test-env.js'
+import { deferred, waitFor } from './helpers/plugin-test-env.js'
 
 let dataDir: string
 let clientRoot: string
@@ -222,22 +222,17 @@ async function assertUnmountStaleGuard<P>(
 
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-dom-'))
-  clientRoot = join(dataDir, 'fixture-plugin-src')
-  await mkdir(clientRoot, { recursive: true })
-  await writeFile(join(clientRoot, 'client.tsx'), 'export function Panel() { return "ok" }\n')
-  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostBackendStub(), docs: new MemoryDocStore() })
-  await pluginHost.register({
-    id: 'test:client-dom-fixture', name: 'client DOM 夹具插件', clientRoot,
-    definePlugin(ctx) { ctx.ui.screen({ id: 'panel', label: '夹具面板', client: { module: 'client.tsx', export: 'Panel' } }) },
+  const fixture = await registerClientFixture(dataDir, hostBackendStub(), 'test:client-dom-fixture', 'client DOM 夹具插件', {
+    'client.tsx': 'export function Panel() { return "ok" }\n',
   })
-  await pluginHost.register(createMermaidPlugin())
-  await Promise.all([
-    pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts'),
-    pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
-  ])
+  clientRoot = fixture.clientRoot
+  pluginHost = fixture.pluginHost
 })
 
-afterAll(async () => { await rm(dataDir, { recursive: true, force: true }) })
+afterAll(async () => {
+  await pluginHost?.dispose()
+  await rm(dataDir, { recursive: true, force: true })
+})
 
 test('default+named / as 别名 import：共享 shim 生成合法 ESM 绑定', async () => {
   await writeFile(

@@ -1,11 +1,12 @@
 /** builtin:title: silent first-turn conversation titling + `/title` on-demand refresh command. */
 import { s, HelmxError, parseModelTierRef, type ModelCatalog, type PluginDefinition } from '@helmx/protocol'
 import {
-  asDeletedConversationId, errorMessageOf, getConversationOrUndefined, resolveCatalogExecutionMode, resolveTargetConversationId,
+  asDeletedConversationId, errorMessageOf, getConversationOrUndefined, resolveCatalogExecutionMode,
 } from './shared-helpers.js'
+import { sessionAction } from './context-receipt/session.js'
 import {
   TITLE_ACTION_GENERATE, TITLE_COMMAND_ID, TITLE_COMMAND_SLASH, TITLE_GENERATE_INPUT_SCHEMA, TITLE_GENERATE_OUTPUT_SCHEMA,
-  TITLE_PLUGIN_ID, type TitleGenerateInput, type TitleGenerateResult, type TitlePluginConfig, type TitlePluginOptions,
+  TITLE_PLUGIN_ID, type TitleGenerateResult, type TitlePluginConfig, type TitlePluginOptions,
 } from './title/contracts.js'
 import {
   TITLE_DEFAULT_TIMEOUT_MS, TITLE_MAX_TOKENS, TITLE_SYSTEM_PROMPT,
@@ -49,17 +50,24 @@ async function ignoreUnsupported<T>(fn: () => Promise<T>): Promise<T | undefined
   }
 }
 
-async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal, makeError: () => HelmxError): Promise<T> {
-  let onAbort: (() => void) | undefined
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal, conversationId: number): Promise<T> {
+  let onAbort!: () => void
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(makeError())
+    onAbort = () => reject(titleAbortedError(conversationId))
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
   })
-  aborted.catch(() => undefined)
-  try { return await Promise.race([promise, aborted]) } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort)
-  }
+  try { return await Promise.race([promise, aborted]) }
+  finally { signal.removeEventListener('abort', onAbort) }
+}
+
+function track<T>(tasks: Map<number, TrackedTask<T>>, id: number, run: (controller: AbortController) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const promise = run(controller).finally(() => {
+    if (tasks.get(id)?.controller === controller) tasks.delete(id)
+  })
+  tasks.set(id, { controller, promise })
+  return promise
 }
 
 export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefinition {
@@ -139,10 +147,11 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
       }
 
       const runGenerate = async (
-        conversationId: number, controller: AbortController, autoGuard?: AutoWriteGuard,
+        conversationId: number, controller: AbortController, autoGuard?: AutoWriteGuard, caller?: AbortSignal,
       ): Promise<TitleGenerateResult | undefined> => {
+        const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal
         const isStopped = (): boolean => {
-          if (!stopping && !controller.signal.aborted) return false
+          if (!stopping && !signal.aborted) return false
           if (!autoGuard) throw titleAbortedError(conversationId)
           return true
         }
@@ -168,9 +177,9 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
             ctx.host.completeText({
               conversationId, ...(resolvedModel.model ? { model: resolvedModel.model } : {}),
               systemPrompt: TITLE_SYSTEM_PROMPT, text: buildTitleUserPrompt(transcript.turns),
-              maxTokens: TITLE_MAX_TOKENS, signal: controller.signal,
+              maxTokens: TITLE_MAX_TOKENS, signal,
             }),
-            controller.signal, () => titleAbortedError(conversationId),
+            signal, conversationId,
           )
         } finally { clearTimeout(deadline) }
         if (isStopped()) return undefined
@@ -218,60 +227,31 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         if (stopping || autoTasks.has(conversationId) || manualTasks.has(conversationId)) return
         const decision = isAutoTitleCandidate(payload, cfg().autoTitle !== false)
         if (!decision.eligible) return
-        const controller = new AbortController()
         const guard: AutoWriteGuard = {
           expectedTitle: decision.expectedTitle, firstTurnHumanCount: decision.firstTurnHumanCount,
           settledCompletionSeq: payload.conversation.completionSeq, settledLastEntryId: payload.conversation.lastEntryId,
         }
-        let entry!: TrackedTask<void>
-        const promise = runGenerate(conversationId, controller, guard)
-          .then(() => undefined, () => undefined)
-          .finally(() => { if (autoTasks.get(conversationId) === entry) autoTasks.delete(conversationId) })
-        entry = { controller, promise }
-        autoTasks.set(conversationId, entry)
+        void track(autoTasks, conversationId, controller =>
+          runGenerate(conversationId, controller, guard).then(() => undefined, () => undefined))
       })
 
-      ctx.action<TitleGenerateInput, TitleGenerateResult>({
+      sessionAction(ctx, {
         id: TITLE_ACTION_GENERATE,
         description: 'Generate and apply a concise title for a conversation from its current content (--conversation-id or --current)',
-        exposeToPrompt: false,
-        inputSchema: TITLE_GENERATE_INPUT_SCHEMA,
-        outputSchema: TITLE_GENERATE_OUTPUT_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          if (stopping) throw new HelmxError('plugin_stopping', 'builtin:title is stopping', 409, { conversationId: targetId })
-          autoTasks.get(targetId)?.controller.abort()
-          const existing = manualTasks.get(targetId)
-          if (existing) return existing.promise
-
-          const controller = new AbortController()
-          let detachAbort: (() => void) | undefined
-          if (context.signal) {
-            const onCallerAbort = () => controller.abort()
-            if (context.signal.aborted) controller.abort()
-            else {
-              context.signal.addEventListener('abort', onCallerAbort, { once: true })
-              detachAbort = () => context.signal?.removeEventListener('abort', onCallerAbort)
-            }
+        inputSchema: TITLE_GENERATE_INPUT_SCHEMA, outputSchema: TITLE_GENERATE_OUTPUT_SCHEMA,
+      }, (conversationId, _input, { signal }) => {
+        if (stopping) throw new HelmxError('plugin_stopping', 'builtin:title is stopping', 409, { conversationId })
+        autoTasks.get(conversationId)?.controller.abort()
+        return manualTasks.get(conversationId)?.promise ?? track(manualTasks, conversationId, async controller => {
+          try {
+            const result = await runGenerate(conversationId, controller, undefined, signal)
+            if (!result) throw titleAbortedError(conversationId)
+            return result
+          } catch (err) {
+            if (err instanceof HelmxError) throw err
+            throw new HelmxError('title_generation_failed', ctx.host.redact(errorMessageOf(err)).slice(0, 300), 502, { conversationId })
           }
-          let entry!: TrackedTask<TitleGenerateResult>
-          const promise = (async () => {
-            try {
-              const result = await runGenerate(targetId, controller)
-              if (!result) throw titleAbortedError(targetId)
-              return result
-            } catch (err) {
-              if (err instanceof HelmxError) throw err
-              throw new HelmxError('title_generation_failed', ctx.host.redact(errorMessageOf(err)).slice(0, 300), 502, { conversationId: targetId })
-            } finally {
-              detachAbort?.()
-              if (manualTasks.get(targetId) === entry) manualTasks.delete(targetId)
-            }
-          })()
-          entry = { controller, promise }
-          manualTasks.set(targetId, entry)
-          return promise
-        },
+        })
       })
 
       ctx.ui.command({

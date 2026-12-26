@@ -192,7 +192,7 @@ describe('context-receipt-client-interactions', () => {
       },
     })
 
-    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }, async ({ pill }) => {
+    await withReceiptPill({ harness, ctx, conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }, async ({ pill, rerenderConv }) => {
       const trigger = pill()!
       assertReadingPill(trigger, '12.0%/100k', '', /^上下文 12\.0%\/100k，第 2 次请求$/)
       await actClick(trigger)
@@ -211,6 +211,11 @@ describe('context-receipt-client-interactions', () => {
       shouldFail = true
       await actClick(trigger)
       assert.match(mustQuery(document.body, '.context-receipt-error[role="alert"]').textContent ?? '', /history backend offline/)
+
+      // A new conversation must never fetch history just because the previous popover was open.
+      await rerenderConv(makeConv(11, { tokens: 5_000, contextWindow: 100_000 }))
+      assert.ok(document.body.querySelector('.context-receipt-popover') === null)
+      assert.deepEqual(ctx.actionCalls, Array(2).fill({ actionId: 'history', input: { conversationId: 10, limit: 10 } }))
     })
   })
 

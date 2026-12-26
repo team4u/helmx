@@ -29,20 +29,9 @@ export function createMagpieAutoRefreshCoordinator(
   doc: MagpieVisibilityDocument | undefined = typeof document !== 'undefined' ? document : undefined,
 ): MagpieAutoRefreshCoordinator {
   const subscribers = new Set<MagpieAutoRefreshSubscription>()
-  let timer: ReturnType<typeof setInterval> | undefined
-  let activeIntervalMs = 0
+  let schedule: { timer: ReturnType<typeof setInterval>; interval: number } | undefined
   let inFlight: Promise<void> | null = null
   let lastAttemptAt = 0
-  let visibilityBound = false
-
-  const effectiveIntervalMs = (): number => {
-    let minMs = 0
-    for (const sub of subscribers) {
-      if (sub.intervalMs > 0 && (minMs === 0 || sub.intervalMs < minMs)) minMs = sub.intervalMs
-    }
-    return minMs
-  }
-
   const notifyResult = (checkedAt: number, error?: string): void => {
     for (const sub of [...subscribers]) sub.onResult?.(checkedAt, error)
   }
@@ -60,26 +49,21 @@ export function createMagpieAutoRefreshCoordinator(
   }
 
   const onVisibilityChange = (): void => {
-    if (!isDocumentVisible(doc)) return
-    const interval = effectiveIntervalMs()
-    if (interval > 0 && Date.now() - lastAttemptAt >= interval) triggerOnce()
+    if (schedule && Date.now() - lastAttemptAt >= schedule.interval) triggerOnce()
   }
 
-  const clearTimerAndListener = (): void => {
-    if (timer !== undefined) { clearInterval(timer); timer = undefined; activeIntervalMs = 0 }
-    if (visibilityBound && doc !== undefined) { doc.removeEventListener('visibilitychange', onVisibilityChange); visibilityBound = false }
-  }
-
-  const syncSchedule = (triggerImmediatelyIfDue: boolean): void => {
-    const nextInterval = effectiveIntervalMs()
-    if (subscribers.size === 0 || nextInterval <= 0) { clearTimerAndListener(); return }
-    if (!visibilityBound && doc !== undefined) { doc.addEventListener('visibilitychange', onVisibilityChange); visibilityBound = true }
-    if (timer === undefined || activeIntervalMs !== nextInterval) {
-      if (timer !== undefined) clearInterval(timer)
-      activeIntervalMs = nextInterval
-      timer = globalThis.setInterval(triggerOnce, nextInterval)
+  const syncSchedule = (checkNow: boolean): void => {
+    let interval = 0
+    for (const sub of subscribers) {
+      if (sub.intervalMs > 0 && (!interval || sub.intervalMs < interval)) interval = sub.intervalMs
     }
-    if (triggerImmediatelyIfDue && Date.now() - lastAttemptAt >= nextInterval) triggerOnce()
+    if (schedule?.interval !== interval) {
+      if (schedule) clearInterval(schedule.timer)
+      if (interval && !schedule) doc?.addEventListener('visibilitychange', onVisibilityChange)
+      if (!interval && schedule) doc?.removeEventListener('visibilitychange', onVisibilityChange)
+      schedule = interval ? { timer: globalThis.setInterval(triggerOnce, interval), interval } : undefined
+    }
+    if (checkNow) onVisibilityChange()
   }
 
   return {
@@ -95,7 +79,7 @@ export function createMagpieAutoRefreshCoordinator(
     },
     dispose(): void {
       subscribers.clear()
-      clearTimerAndListener()
+      syncSchedule(false)
       inFlight = null
       lastAttemptAt = 0
     },

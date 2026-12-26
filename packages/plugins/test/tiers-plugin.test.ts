@@ -2,20 +2,23 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelCatalog, type Profile } from '@helmx/protocol'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { PluginHost, type KernelRuntime } from '@helmx/kernel'
+import type { KernelRuntime } from '@helmx/kernel'
 import { createPluginHostBackendFixture, wrapModelsForCompaction } from '@helmx/kernel/testing'
 import { MODEL_TIERS_SKILL_ID, TIERS_PLUGIN_ID, TIERS_STATE_DOC, createTiersPlugin } from '../src/tiers.js'
 import { assertConcreteModelRef, assertTierId, normalizeTierSpec, renderModelTiersCatalogSection } from '../src/tiers/validation.js'
 import { getStarterTierPresets } from '../src/tiers/client/models.js'
-import { MemoryDocStore, MemoryKvStore, assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeFauxProvider, makeTempDir, openMinimalRuntime, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, openPluginHostHarness, assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeFauxProvider, makeTempDir, openMinimalRuntime, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 const makeMultiModelFaux = (): FauxProviderHandle => makeFauxProvider({
   models: [{ id: 'fast', name: 'Fast', reasoning: true }, { id: 'workhorse', name: 'Workhorse', reasoning: true }, { id: 'flagship', name: 'Flagship', reasoning: true }],
 })
-const waitTurnSettle = (kernel: KernelRuntime, cid: number, prevSeq: number) =>
-  waitFor(() => { const s = kernel.conversations.getConversation(cid); return s.completionSeq > prevSeq && s.status !== 'working' }, { timeoutMs: 10_000, intervalMs: 20 })
+async function runTurn(kernel: KernelRuntime, faux: FauxProviderHandle, cid: number, text: string, ...replies: string[]) {
+  const prevSeq = kernel.conversations.getConversation(cid).completionSeq
+  faux.setResponses(replies.map(reply => fauxAssistantMessage(reply)))
+  await kernel.conversations.submitInput(cid, text)
+  await waitFor(() => { const s = kernel.conversations.getConversation(cid); return s.completionSeq > prevSeq && s.status !== 'working' }, { timeoutMs: 10_000, intervalMs: 20 })
+}
 const invokeTier = <T = unknown>(kernel: KernelRuntime, action: string, input: Record<string, unknown> = {}) =>
   kernel.plugins.invokeAction(TIERS_PLUGIN_ID, action, input) as Promise<T>
 const runBeforeTurn = (kernel: KernelRuntime, convId: number) =>
@@ -34,12 +37,10 @@ const openColdRestartTiersKernel = (t: TestContext, dataDir: string, faux: FauxP
 
 async function openTiersPluginHost(t: TestContext, prefix: string, listModels: () => Promise<Record<string, unknown>>, docs = new MemoryDocStore()) {
   const base = createPluginHostBackendFixture()
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(), dataDir: createTempDir(t, prefix), docs, kv: new MemoryKvStore(),
-    host: { ...base, emitEvent: () => {}, onEvent: () => () => {}, skills: { ...base.skills, ensureSkill: async () => {} }, profiles: { ...base.profiles, list: async () => [] }, listModels: listModels as never },
+  const { host } = await openPluginHostHarness(t, {
+    prefix, docs, plugins: [createTiersPlugin()],
+    backend: { skills: { ...base.skills, ensureSkill: async () => {} }, listModels: listModels as never },
   })
-  t.onTestFinished(() => host.dispose().catch(() => {}))
-  await host.register(createTiersPlugin())
   return host
 }
 
@@ -131,10 +132,7 @@ test('integration: default enabled, managed skill, client bundles, reserved name
 
   await invokeTier(kernel, 'apply_template', { id: 'flagship-3' })
   const conv = await kernel.conversations.createConversation({ title: 'prompt-check' })
-  const seq0 = kernel.conversations.getConversation(conv.id).completionSeq
-  faux.setResponses([fauxAssistantMessage('ok')])
-  await kernel.conversations.submitInput(conv.id, 'hello')
-  await waitTurnSettle(kernel, conv.id, seq0)
+  await runTurn(kernel, faux, conv.id, 'hello', 'ok')
 
   const hookOn = await runBeforeTurn(kernel, conv.id)
   assert.equal(hookOn.action, 'transform')
@@ -189,10 +187,7 @@ test('integration: freeze-on-create, thinking precedence, symbolic inheritance, 
   await invokeTier(kernel, 'set', { id: 'coder', model: 'faux/fast', thinkingLevel: 'low' })
   assert.deepEqual([kernel.conversations.getConversation(inherited.id).model, kernel.conversations.getConversation(inherited.id).thinkingLevel, kernel.conversations.getConversation(worker.id).model], ['faux/fast', 'low', 'faux/flagship'])
 
-  const seedSeq = kernel.conversations.getConversation(worker.id).completionSeq
-  faux.setResponses([fauxAssistantMessage('parent-ready'), fauxAssistantMessage('spawn-done'), fauxAssistantMessage('fork-done')])
-  await kernel.conversations.submitInput(worker.id, 'seed')
-  await waitTurnSettle(kernel, worker.id, seedSeq)
+  await runTurn(kernel, faux, worker.id, 'seed', 'parent-ready', 'spawn-done', 'fork-done')
 
   let spawnedId: number | undefined, forkedId: number | undefined
   await kernel.agentSpawn.spawnAgent({ parentConversationId: worker.id, prompt: 'arch', model: 'tier/architect', onResolved: (i) => { spawnedId = i.conversationId } })
@@ -233,10 +228,7 @@ test('integration: freeze-on-create, thinking precedence, symbolic inheritance, 
   assert.equal((await kernel.models.listModels()).modelTiers, undefined)
   assert.throws(() => kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found' && e.status === 404)
 
-  const afterSeq = kernel.conversations.getConversation(worker.id).completionSeq
-  faux.setResponses([fauxAssistantMessage('still-alive')])
-  await kernel.conversations.submitInput(worker.id, 'after disable')
-  await waitTurnSettle(kernel, worker.id, afterSeq)
+  await runTurn(kernel, faux, worker.id, 'after disable', 'still-alive')
   assert.equal(kernel.conversations.getConversation(worker.id).model, 'faux/flagship')
   await kernel.plugins.enable(TIERS_PLUGIN_ID)
 })
@@ -259,10 +251,7 @@ test('integration: cold restart recovery (live #1, tombstoned #1, force-disabled
   for (const [cid, model, lvl] of [[1, 'faux/fast', 'low'], [inhG.id, 'faux/fast', 'low'], [inhP.id, 'faux/workhorse', 'medium'], [frozen.id, 'faux/flagship', 'high']] as const) {
     assert.deepEqual([r2.kernel.conversations.getConversation(cid).model, r2.kernel.conversations.getConversation(cid).thinkingLevel], [model, lvl])
   }
-  const seq2 = r2.kernel.conversations.getConversation(inhG.id).completionSeq
-  faux2.setResponses([fauxAssistantMessage('recovered')])
-  await r2.kernel.conversations.submitInput(inhG.id, 'ping')
-  await waitTurnSettle(r2.kernel, inhG.id, seq2)
+  await runTurn(r2.kernel, faux2, inhG.id, 'ping', 'recovered')
   await r2.kernel.conversations.deleteConversation(1)
   await r2.close()
 
@@ -279,10 +268,7 @@ test('integration: cold restart recovery (live #1, tombstoned #1, force-disabled
   const ap = (await r4.kernel.profiles.get('assistant'))!
   await r4.kernel.profiles.save({ ...ap, name: 'updated while disabled' })
   await r4.kernel.conversations.alignProfileConversations('assistant')
-  const frozenSeq = r4.kernel.conversations.getConversation(frozen.id).completionSeq
-  faux4.setResponses([fauxAssistantMessage('frozen-ok')])
-  await r4.kernel.conversations.submitInput(frozen.id, 'ok')
-  await waitTurnSettle(r4.kernel, frozen.id, frozenSeq)
+  await runTurn(r4.kernel, faux4, frozen.id, 'ok', 'frozen-ok')
   await assertRejectsCode(() => r4.kernel.conversations.submitInput(inhG.id, 'fail'), 'model_tier_not_found')
 
   const { kernel: customK } = await openMinimalRuntime([{

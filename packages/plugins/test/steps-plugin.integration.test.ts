@@ -62,7 +62,12 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
     })),
   })
   let tools: string[] = []
-  faux.setResponses([
+  const turn = async (text: string, replies: Parameters<typeof faux.setResponses>[0], replaceFromEntryId?: number) => {
+    faux.setResponses(replies)
+    await kernel.conversations.submitInput(1, text, replaceFromEntryId === undefined ? {} : { replaceFromEntryId })
+    await kernel.conversations.waitForIdle(1)
+  }
+  await turn('Please refactor and verify this module', [
     context => {
       tools = getCurrentTools(context.messages as never).map(t => t.name)
       return update(0)
@@ -70,9 +75,6 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
     () => update(1),
     fauxAssistantMessage('Working on edits, paused for check-in.'),
   ])
-
-  await kernel.conversations.submitInput(1, 'Please refactor and verify this module')
-  await kernel.conversations.waitForIdle(1)
 
   assert.ok(tools.includes(STEPS_TOOL_UPDATE))
   const view1 = readStepsDoc()
@@ -94,9 +96,7 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
   const humanEntriesBeforeTurn2 = detail1.entries.filter((e) => e.kind === 'helmx.input')
   assert.equal(humanEntriesBeforeTurn2.length, 1)
 
-  faux.setResponses([() => update(3), fauxAssistantMessage('All steps completed.')])
-  await kernel.conversations.submitInput(1, 'Finish remaining steps')
-  await kernel.conversations.waitForIdle(1)
+  await turn('Finish remaining steps', [() => update(3), fauxAssistantMessage('All steps completed.')])
 
   const detail2 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
   const turn2Input = detail2.entries.filter((e) => e.kind === 'helmx.input')[1]!
@@ -104,22 +104,14 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
   await waitFor(() => readStepsDoc() === null && kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1) === undefined)
 
   // Rewind back to before Turn 2 -> restores Turn 1 incomplete checklist (`Inspect done, Edit in_progress`)
-  faux.setResponses([fauxAssistantMessage('Holding before re-running Turn 2.')])
-  await kernel.conversations.submitInput(1, 'Different second turn without update_steps', {
-    replaceFromEntryId: Number(turn2Input.id),
-  })
-  await kernel.conversations.waitForIdle(1)
+  await turn('Different second turn without update_steps', [fauxAssistantMessage('Holding before re-running Turn 2.')], Number(turn2Input.id))
   await waitFor(() => readStepsDoc()?.allTerminal === false)
   const restored = readStepsDoc()!
   assert.equal(restored.steps[0]?.status, 'done')
   assert.equal(restored.steps[1]?.status, 'in_progress')
 
   // Rewind Turn 1 itself -> no update_steps in visible history -> cleared cleanly
-  faux.setResponses([fauxAssistantMessage('Fresh start reply.')])
-  await kernel.conversations.submitInput(1, 'Simple question instead', {
-    replaceFromEntryId: Number(humanEntriesBeforeTurn2[0]!.id),
-  })
-  await kernel.conversations.waitForIdle(1)
+  await turn('Simple question instead', [fauxAssistantMessage('Fresh start reply.')], Number(humanEntriesBeforeTurn2[0]!.id))
   await waitFor(() => readStepsDoc() === null)
   assert.equal(kernel.sessionDocStore.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), undefined)
 

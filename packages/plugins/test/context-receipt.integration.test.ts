@@ -13,9 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createHubHandler } from '@helmx/hub-http'
-import { openHelmxDatabase } from '@helmx/kernel/testing'
-import { COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
+import { composerStatus, withProcessApi } from './plugin-session.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import {
   CONTEXT_RECEIPT_DOC,
@@ -29,23 +27,8 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   const { kernel, faux, dataDir, app } = await openHelmxApp({
     t, prefix: 'helmx-context-receipt-it-', fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] },
   })
-  const summary = kernel.plugins.list().find((item) => item.id === CONTEXT_RECEIPT_PLUGIN_ID)
-  assert.ok(summary, '组合根必须注册 builtin:context-receipt')
-  assert.equal(summary.enabled, true)
-
-  const slot = kernel.plugins
-    .listUi()
-    .find(
-      (item) =>
-        item.pluginId === CONTEXT_RECEIPT_PLUGIN_ID &&
-        (item.spec as { target?: string }).target === COMPOSER_STATUS_SLOT,
-    )
-  assert.ok(slot, '默认启用即向 COMPOSER_STATUS_SLOT 注册药丸')
-  assert.equal((slot.spec as { order?: number }).order, 5, '上下文胶囊须排在 token-speed (10) 与 magpie (20) 之前')
-
-  const client = await kernel.plugins.getClientModule(CONTEXT_RECEIPT_PLUGIN_ID, 'index.tsx')
-  assert.ok(client.code.length > 0)
-  assert.match(client.code, /ContextReceiptPill/)
+  const status = composerStatus(kernel, CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC)
+  await status.assertRegistered(5, /ContextReceiptPill/)
 
   // Disable builtin:title so title auto-generation never consumes faux responses out of turn
   await kernel.plugins.disable('builtin:title')
@@ -82,38 +65,13 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   assert.ok(doc1.latest.sections.length > 0)
 
   // Verify HTTP doc + action parity
-  const handler = createHubHandler(kernel)
-  const procToken = kernel.processTokens.createProcessToken()
-  try {
-    const docRes = await handler(
-      new Request(
-        `http://127.0.0.1:3202/api/plugins/${encodeURIComponent(CONTEXT_RECEIPT_PLUGIN_ID)}/docs/${CONTEXT_RECEIPT_DOC}?conversationId=${conv.id}`,
-        { headers: { authorization: `Bearer ${procToken.token}` } },
-      ),
-    )
-    assert.equal(docRes.status, 200)
-    const docJson = (await docRes.json()) as { value: ContextReceiptSessionDoc | null }
-    assert.equal(docJson.value?.latest.seq, 1)
-
-    const actRes = await handler(
-      new Request(
-        `http://127.0.0.1:3202/api/actions/${encodeURIComponent(CONTEXT_RECEIPT_PLUGIN_ID)}/get`,
-        {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${procToken.token}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({ input: { conversationId: conv.id } }),
-        },
-      ),
-    )
-    assert.equal(actRes.status, 200)
-    const actJson = (await actRes.json()) as ContextReceiptGetResult
-    assert.equal(actJson.latest?.seq, 1)
-  } finally {
-    procToken.dispose()
-  }
+  await withProcessApi(kernel, async request => {
+    const id = encodeURIComponent(CONTEXT_RECEIPT_PLUGIN_ID)
+    const doc = await request(`plugins/${id}/docs/${CONTEXT_RECEIPT_DOC}?conversationId=${conv.id}`)
+    const action = await request(`actions/${id}/get`, { input: { conversationId: conv.id } })
+    assert.deepEqual((await doc.json() as { value: ContextReceiptSessionDoc }).value, doc1)
+    assert.deepEqual(await action.json() as ContextReceiptGetResult, { conversationId: conv.id, ...doc1 })
+  })
 
   // 2. Second turn under same model & plugins -> stable + measured deltas
   const doc2 = await turn('second prompt', 2)
@@ -157,26 +115,9 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   assertReset(doc5, 'context_boundary')
 
   // 6. Disable & re-enable removes UI & doc, and restarts clean without stale memory
-  await kernel.plugins.disable(CONTEXT_RECEIPT_PLUGIN_ID)
-  assert.equal(
-    kernel.plugins.listUi().some((item) => item.pluginId === CONTEXT_RECEIPT_PLUGIN_ID),
-    false,
-  )
-  assert.throws(receipt, (err: unknown) => err instanceof HelmxError && err.status === 404)
-  await kernel.plugins.enable(CONTEXT_RECEIPT_PLUGIN_ID)
-  assert.equal(receipt(), null)
+  await status.restart(conv.id)
 
   // 7. Zero SQLite persistence in helmx_plugin_session_docs
   await app.close()
-  const db = await openHelmxDatabase(dataDir)
-  try {
-    const rows = await db.db.all<{ conversation_id: number }>(
-      'SELECT conversation_id FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ?',
-      CONTEXT_RECEIPT_PLUGIN_ID,
-      CONTEXT_RECEIPT_DOC,
-    )
-    assert.equal(rows.length, 0, 'durable: false must never write to SQLite helmx_plugin_session_docs')
-  } finally {
-    await db.close()
-  }
+  await status.assertTransient(dataDir)
 })

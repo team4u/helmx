@@ -1,11 +1,13 @@
 /** builtin:tiers: semantic model tiers (`tier/<id>`) and reusable preset templates. */
 import {
   HELMX_SEARCH_CAPABILITY_ID, HelmxError, MODEL_EXECUTION_MODES, MODEL_TIERS_CAPABILITY_ID, MODEL_TIER_DESCRIPTION_MAX_LENGTH,
-  SCHEMA_PRIMITIVES, s, type Infer, type ModelCatalog, type ModelTiersCapability, type ModelTierSpec,
+  SCHEMA_PRIMITIVES, s, type ModelCatalog, type ModelTiersCapability, type ModelTierSpec,
   type PluginDefinition, type PluginSearchItem, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
+import { sortTemplates } from './tiers/templates.js'
+import { managementActions, type ActionFields } from './tiers/actions.js'
 import { createSerialQueue } from './shared-helpers.js'
 import {
   MAX_TIERS_COUNT, MODEL_TIERS_SKILL_ID, TIERS_PLUGIN_ID, TIERS_SCREEN_ID, TIERS_STATE_DOC,
@@ -13,7 +15,7 @@ import {
   createEmptyTiersState, type TierTemplate, type TierThinkingLevel, type TiersPluginConfig, type TiersStateDoc,
 } from './tiers/contracts.js'
 import {
-  assertConcreteModelRef, assertRemovedTiersNotInUse, assertTemplateCapacity, assertTemplateId, assertTierId,
+  assertRemovedTiersNotInUse, assertTemplateCapacity, assertTemplateId, assertTierId,
   assertTierSpecModelsNotDisabled, findTierReferences, normalizeTemplateMeta, normalizeTierSpec, normalizeTiersRecord,
   projectTierEntries, renderModelTiersCatalogSection, sanitizeStateDoc,
 } from './tiers/validation.js'
@@ -52,9 +54,6 @@ const SAVE_TEMPLATE_INPUT_SCHEMA = s.object({
   description: s.optional(s.string({ maxLength: TIER_TEMPLATE_DESCRIPTION_MAX_LENGTH })), tiers: s.optional(s.record(TIER_SPEC_SCHEMA)),
 })
 const DELETE_TEMPLATE_INPUT_SCHEMA = s.object({ id: ID_PROP })
-
-const sortTemplates = (templates: Readonly<Record<string, TierTemplate>>): TierTemplate[] =>
-  Object.values(templates).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
 
 type TierSearchCandidate =
   | { kind: 'tier'; id: string; spec: ModelTierSpec; description?: string }
@@ -114,13 +113,22 @@ export function createTiersPlugin(): PluginDefinition {
         }
       }
 
-      const applyRoster = async (nextTiers: Record<string, ModelTierSpec>, opts: { force?: boolean; activeTemplate?: string }) => {
-        const current = readState()
+      const action = managementActions(ctx)
+      function mutate<I, O>(spec: ActionFields<I, O>, run: (input: I, current: TiersStateDoc) => Promise<O>) {
+        action({ ...spec, handler: input => writeQueue.enqueue(() => run(input, readState())) })
+      }
+
+      const saveTemplates = async (templates: TiersStateDoc['templates'], activeTemplate?: string) => {
+        await persist({ tiers: readState().tiers, templates, ...(activeTemplate ? { activeTemplate } : {}) }, false)
+        return sortTemplates(templates)
+      }
+      const loadReferences = () => Promise.all([ctx.host.listModels(), ctx.host.profiles.list()])
+      const applyRoster = async (current: TiersStateDoc, nextTiers: Record<string, ModelTierSpec>, force?: boolean, activeTemplate?: string) => {
         const removed = new Set(Object.keys(current.tiers).filter((id) => !Object.hasOwn(nextTiers, id)))
-        const [catalog, profiles] = await Promise.all([ctx.host.listModels(), ctx.host.profiles.list()])
+        const [catalog, profiles] = await loadReferences()
         for (const spec of Object.values(nextTiers)) assertTierSpecModelsNotDisabled(catalog, spec)
-        assertRemovedTiersNotInUse(removed, catalog, profiles, opts.force)
-        await persist({ tiers: nextTiers, templates: current.templates, ...(opts.activeTemplate ? { activeTemplate: opts.activeTemplate } : {}) })
+        assertRemovedTiersNotInUse(removed, catalog, profiles, force)
+        await persist({ tiers: nextTiers, templates: current.templates, ...(activeTemplate ? { activeTemplate } : {}) })
         return buildListPayload(catalog)
       }
 
@@ -136,8 +144,7 @@ export function createTiersPlugin(): PluginDefinition {
         async stop() { await writeQueue.drain(); snapshot = undefined },
         async inUse() {
           if (Object.keys(readState().tiers).length === 0) return []
-          const [catalog, profiles] = await Promise.all([ctx.host.listModels(), ctx.host.profiles.list()])
-          return findTierReferences(catalog, profiles)
+          return findTierReferences(...await loadReferences())
         },
       })
 
@@ -149,103 +156,89 @@ export function createTiersPlugin(): PluginDefinition {
         return text ? { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'tiers.catalog', text }] } } : { action: 'continue' }
       })
 
-      ctx.action({
+      action({
         id: 'list', description: 'List active semantic model tiers (with live availability) and saved preset templates',
-        exposeToPrompt: false, idempotent: true, inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: LIST_OUTPUT_SCHEMA,
+        idempotent: true, inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: LIST_OUTPUT_SCHEMA,
         handler: () => buildListPayload(),
       })
 
-      ctx.action({
+      mutate({
         id: 'set', description: 'Create or update one semantic model tier binding (e.g. fast -> anthropic/claude-haiku)',
-        exposeToPrompt: false, inputSchema: SET_INPUT_SCHEMA, outputSchema: s.object({ tier: TIER_ENTRY_SCHEMA, tiers: s.array(TIER_ENTRY_SCHEMA) }),
-        handler: (input: Infer<typeof SET_INPUT_SCHEMA>) => writeQueue.enqueue(async () => {
-          const id = assertTierId(input.id)
-          const spec = normalizeTierSpec({
-            model: assertConcreteModelRef(input.model),
-            ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
-            ...(input.description !== undefined ? { description: input.description } : {}),
-          }, id)
-          const catalog = await ctx.host.listModels()
-          assertTierSpecModelsNotDisabled(catalog, spec)
-          const cur = readState()
-          if (!Object.hasOwn(cur.tiers, id) && Object.keys(cur.tiers).length >= MAX_TIERS_COUNT) {
-            throw new HelmxError('validation_error', `At most ${MAX_TIERS_COUNT} model tiers are allowed`, 400, { maxTiers: MAX_TIERS_COUNT })
-          }
-          const nextTiers = { ...cur.tiers, [id]: spec }
-          await persist({ tiers: nextTiers, templates: cur.templates })
-          const tiers = projectTierEntries(nextTiers, catalog)
-          return { tier: tiers.find((e) => e.id === id)!, tiers }
-        }),
+        inputSchema: SET_INPUT_SCHEMA, outputSchema: s.object({ tier: TIER_ENTRY_SCHEMA, tiers: s.array(TIER_ENTRY_SCHEMA) }),
+      }, async ({ id: rawId, ...binding }, cur) => {
+        const id = assertTierId(rawId)
+        const spec = normalizeTierSpec(binding)
+        const catalog = await ctx.host.listModels()
+        assertTierSpecModelsNotDisabled(catalog, spec)
+        if (!Object.hasOwn(cur.tiers, id) && Object.keys(cur.tiers).length >= MAX_TIERS_COUNT) {
+          throw new HelmxError('validation_error', `At most ${MAX_TIERS_COUNT} model tiers are allowed`, 400, { maxTiers: MAX_TIERS_COUNT })
+        }
+        const nextTiers = { ...cur.tiers, [id]: spec }
+        await persist({ tiers: nextTiers, templates: cur.templates })
+        const tiers = projectTierEntries(nextTiers, catalog)
+        return { tier: tiers.find((e) => e.id === id)!, tiers }
       })
 
-      ctx.action({
+      mutate({
         id: 'remove', description: 'Delete a model tier binding (rejects with 409 model_tier_in_use if referenced unless force: true)',
-        exposeToPrompt: false, inputSchema: ID_FORCE_INPUT_SCHEMA, outputSchema: s.object({ removed: s.string(), tiers: s.array(TIER_ENTRY_SCHEMA) }),
-        handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) => writeQueue.enqueue(async () => {
-          const id = assertTierId(input.id)
-          const cur = readState()
-          if (!Object.hasOwn(cur.tiers, id)) throw new HelmxError('model_tier_not_found', `Model tier '${id}' does not exist`, 404, { id })
-          const [catalog, profiles] = await Promise.all([ctx.host.listModels(), ctx.host.profiles.list()])
-          assertRemovedTiersNotInUse(new Set([id]), catalog, profiles, input.force)
-          const nextTiers = { ...cur.tiers }
-          delete nextTiers[id]
-          await persist({ tiers: nextTiers, templates: cur.templates })
-          return { removed: id, tiers: projectTierEntries(nextTiers, catalog) }
-        }),
+        inputSchema: ID_FORCE_INPUT_SCHEMA, outputSchema: s.object({ removed: s.string(), tiers: s.array(TIER_ENTRY_SCHEMA) }),
+      }, async (input, cur) => {
+        const id = assertTierId(input.id)
+        if (!Object.hasOwn(cur.tiers, id)) throw new HelmxError('model_tier_not_found', `Model tier '${id}' does not exist`, 404, { id })
+        const [catalog, profiles] = await loadReferences()
+        assertRemovedTiersNotInUse(new Set([id]), catalog, profiles, input.force)
+        const nextTiers = { ...cur.tiers }
+        delete nextTiers[id]
+        await persist({ tiers: nextTiers, templates: cur.templates })
+        return { removed: id, tiers: projectTierEntries(nextTiers, catalog) }
       })
 
-      ctx.action({
+      mutate({
         id: 'replace', description: 'Atomically replace the entire active model tiers table (used by the Model Tiers UI editor)',
         visibility: 'ui', inputSchema: REPLACE_INPUT_SCHEMA, outputSchema: LIST_OUTPUT_SCHEMA,
-        handler: (input: Infer<typeof REPLACE_INPUT_SCHEMA>) =>
-          writeQueue.enqueue(() => applyRoster(normalizeTiersRecord(input.tiers), { force: input.force })),
-      })
+      }, (input, cur) => applyRoster(cur, normalizeTiersRecord(input.tiers), input.force))
 
-      ctx.action({
-        id: 'save_template', description: 'Save a reusable tier preset template (defaults to snapshotting active tiers when tiers is omitted)',
-        exposeToPrompt: false, cli: { command: ['tiers', 'save-template'] }, inputSchema: SAVE_TEMPLATE_INPUT_SCHEMA,
+      mutate({
+        id: 'save_template', cli: { command: ['tiers', 'save-template'] },
+        description: 'Save a reusable tier preset template (defaults to snapshotting active tiers when tiers is omitted)',
+        inputSchema: SAVE_TEMPLATE_INPUT_SCHEMA,
         outputSchema: s.object({ template: TEMPLATE_SCHEMA, templates: s.array(TEMPLATE_SCHEMA) }),
-        handler: (input: Infer<typeof SAVE_TEMPLATE_INPUT_SCHEMA>) => writeQueue.enqueue(async () => {
-          const id = assertTemplateId(input.id)
-          const meta = normalizeTemplateMeta({ name: input.name, description: input.description })
-          const cur = readState()
-          assertTemplateCapacity(cur.templates, id)
-          const sourceTiers = input.tiers !== undefined ? normalizeTiersRecord(input.tiers) : { ...cur.tiers }
-          if (Object.keys(sourceTiers).length === 0) {
-            throw new HelmxError('validation_error', 'Cannot save an empty tier template: configure at least one tier first or pass tiers explicitly', 400)
-          }
-          const template: TierTemplate = { id, ...meta, tiers: sourceTiers, updatedAt: Date.now() }
-          const nextTemplates = { ...cur.templates, [id]: template }
-          const activeTemplate = input.tiers === undefined ? id : cur.activeTemplate
-          await persist({ tiers: cur.tiers, templates: nextTemplates, ...(activeTemplate ? { activeTemplate } : {}) }, false)
-          return { template, templates: sortTemplates(nextTemplates) }
-        }),
+      }, async (input, cur) => {
+        const id = assertTemplateId(input.id)
+        const meta = normalizeTemplateMeta(input)
+        assertTemplateCapacity(cur.templates, id)
+        const sourceTiers = input.tiers !== undefined ? normalizeTiersRecord(input.tiers) : cur.tiers
+        if (Object.keys(sourceTiers).length === 0) {
+          throw new HelmxError('validation_error', 'Cannot save an empty tier template: configure at least one tier first or pass tiers explicitly', 400)
+        }
+        const template: TierTemplate = { id, ...meta, tiers: sourceTiers, updatedAt: Date.now() }
+        const nextTemplates = { ...cur.templates, [id]: template }
+        const activeTemplate = input.tiers === undefined ? id : cur.activeTemplate
+        return { template, templates: await saveTemplates(nextTemplates, activeTemplate) }
       })
 
-      ctx.action({
-        id: 'apply_template', description: 'Switch the active model tiers roster to a saved preset template in one step',
-        exposeToPrompt: false, cli: { command: ['tiers', 'apply-template'] }, inputSchema: ID_FORCE_INPUT_SCHEMA, outputSchema: LIST_OUTPUT_SCHEMA,
-        handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) => writeQueue.enqueue(async () => {
-          const id = assertTemplateId(input.id)
-          const tpl = readState().templates[id]
-          if (!tpl) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })
-          return applyRoster(normalizeTiersRecord(tpl.tiers), { force: input.force, activeTemplate: id })
-        }),
+      mutate({
+        id: 'apply_template', cli: { command: ['tiers', 'apply-template'] },
+        description: 'Switch the active model tiers roster to a saved preset template in one step',
+        inputSchema: ID_FORCE_INPUT_SCHEMA, outputSchema: LIST_OUTPUT_SCHEMA,
+      }, async (input, cur) => {
+        const id = assertTemplateId(input.id)
+        const tpl = cur.templates[id]
+        if (!tpl) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })
+        return applyRoster(cur, normalizeTiersRecord(tpl.tiers), input.force, id)
       })
 
-      ctx.action({
-        id: 'delete_template', description: 'Delete a saved tier preset template (does not affect currently active tiers)',
-        exposeToPrompt: false, cli: { command: ['tiers', 'delete-template'] }, inputSchema: DELETE_TEMPLATE_INPUT_SCHEMA,
+      mutate({
+        id: 'delete_template', cli: { command: ['tiers', 'delete-template'] },
+        description: 'Delete a saved tier preset template (does not affect currently active tiers)',
+        inputSchema: DELETE_TEMPLATE_INPUT_SCHEMA,
         outputSchema: s.object({ deleted: s.string(), templates: s.array(TEMPLATE_SCHEMA) }),
-        handler: (input: Infer<typeof DELETE_TEMPLATE_INPUT_SCHEMA>) => writeQueue.enqueue(async () => {
-          const id = assertTemplateId(input.id)
-          const cur = readState()
-          if (!Object.hasOwn(cur.templates, id)) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })
-          const nextTemplates = { ...cur.templates }
-          delete nextTemplates[id]
-          await persist({ tiers: cur.tiers, templates: nextTemplates, ...(cur.activeTemplate && cur.activeTemplate !== id ? { activeTemplate: cur.activeTemplate } : {}) }, false)
-          return { deleted: id, templates: sortTemplates(nextTemplates) }
-        }),
+      }, async (input, cur) => {
+        const id = assertTemplateId(input.id)
+        if (!Object.hasOwn(cur.templates, id)) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })
+        const nextTemplates = { ...cur.templates }
+        delete nextTemplates[id]
+        return { deleted: id, templates: await saveTemplates(nextTemplates, cur.activeTemplate === id ? undefined : cur.activeTemplate) }
       })
 
       const redactLine = (v: string | undefined): string | undefined => (v !== undefined ? compactOneLine(ctx.host.redact(v)) : undefined)

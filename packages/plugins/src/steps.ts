@@ -1,7 +1,9 @@
 /** builtin:steps: live task step checklist driven by `update_steps`. */
-import { COMPOSER_DOCK_SLOT, s, type Infer, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_DOCK_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { asConversationEntryEvent, resolveTargetConversationId } from './shared-helpers.js'
+import { sessionAction } from './context-receipt/session.js'
+import { CONVERSATION_INPUT } from './context-receipt/session-contracts.js'
+import { asConversationEntryEvent } from './shared-helpers.js'
 import {
   STEPS_ELIGIBLE_SCOPE,
   STEPS_MAX_ITEMS,
@@ -48,12 +50,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
       const stepsDoc = ctx.sessionDoc<StepsSessionView | null>(STEPS_SESSION_DOC, null, { public: true, durable: false })
       const state = createStepsStateManager({ ctx, recordDoc, stepsDoc, now })
 
-      ctx.service({
-        id: 'steps-runtime',
-        prepare: () => { state.setStopping(false) },
-        start: () => { state.setStopping(false); state.hydrate() },
-        stop: () => state.stop(),
-      })
+      ctx.service({ id: 'steps-runtime', prepare: state.prepare, start: state.start, stop: state.stop })
 
       ctx.tool<UpdateStepsInput>({
         name: STEPS_TOOL_UPDATE,
@@ -70,41 +67,32 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
       })
 
       ctx.hook.onInput(async (payload) => {
-        if (!state.isStopping() && payload.input.origin === 'human' && payload.input.whenBusy !== 'reject' && payload.input.whenPendingAsk !== 'reject') {
-          await state.handleHumanInput(payload.conversationId)
+        if (payload.input.origin === 'human' && payload.input.whenBusy !== 'reject' && payload.input.whenPendingAsk !== 'reject') {
+          await state.transition(payload.conversationId, 'input')
         }
         return { action: 'continue' }
       }, { priority: -40 })
 
-      ctx.hook.onTurnSettled(async (payload) => {
-        if (!state.isStopping()) await state.handleTurnSettled(payload.conversation.id, payload.outcome)
-      })
+      ctx.hook.onTurnSettled(payload => state.transition(payload.conversation.id, payload.outcome))
 
       ctx.host.onEvent('conversation.entry', async (payload) => {
-        if (state.isStopping()) return
         const entry = asConversationEntryEvent(payload)
-        if (entry?.kind === 'pi.reset') await state.handleReset(entry.conversationId)
+        if (entry?.kind === 'pi.reset') await state.transition(entry.conversationId, 'reset')
         else if (entry?.kind === 'helmx.rewind') await state.handleRewind(entry.conversationId)
       })
 
-      const convInputSchema = s.object({
-        conversationId: s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' })),
-      })
-      type ConvInput = Infer<typeof convInputSchema>
-      const registerConvAction = (
-        id: string, description: string, visibility: 'public' | 'ui',
-        fn: (targetId: number) => StepsSessionView | Promise<StepsSessionView>, idempotent?: boolean,
-      ) => {
-        ctx.action<ConvInput, StepsSessionView>({
-          id, description, visibility, exposeToPrompt: false, ...(idempotent ? { idempotent } : {}),
-          inputSchema: convInputSchema, outputSchema: STEPS_SESSION_VIEW_SCHEMA,
-          handler: (input, context) => fn(resolveTargetConversationId(input.conversationId, context)),
-        })
-      }
-
-      registerConvAction('get', 'Read current live checklist steps for a conversation (--conversation-id or --current)', 'public', (id) => state.getView(id), true)
-      registerConvAction('clear', 'Clear live checklist steps for a top-level human conversation (--conversation-id or --current)', 'public', (id) => state.clear(id))
-      registerConvAction('dismiss', 'Dismiss the live checklist tray for the current checklist revision', 'ui', (id) => state.dismiss(id))
+      const view = { inputSchema: CONVERSATION_INPUT, outputSchema: STEPS_SESSION_VIEW_SCHEMA }
+      sessionAction(ctx, {
+        ...view, id: 'get', visibility: 'public', idempotent: true,
+        description: 'Read current live checklist steps for a conversation (--conversation-id or --current)',
+      }, state.getView)
+      sessionAction(ctx, {
+        ...view, id: 'clear', visibility: 'public',
+        description: 'Clear live checklist steps for a top-level human conversation (--conversation-id or --current)',
+      }, state.clear)
+      sessionAction(ctx, {
+        ...view, id: 'dismiss', visibility: 'ui', description: 'Dismiss the live checklist tray for the current checklist revision',
+      }, state.dismiss)
 
       if (hasClientAssets) {
         ctx.ui.slot({ id: 'steps-active-tray', target: COMPOSER_DOCK_SLOT, order: 15, scope: STEPS_ELIGIBLE_SCOPE, client: { module: 'index.tsx', export: 'StepsActiveTray' } })

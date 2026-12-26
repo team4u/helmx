@@ -8,7 +8,7 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { createReactDomHarness } from '@helmx/test-kit/dom'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
 import {
   ConfirmDialog,
@@ -17,11 +17,9 @@ import {
   UiStateProvider,
   UiStateScope,
   UiStateStore,
-  resolveLocalizedText,
-  type HelmxLocale,
   type ScreenHostState,
 } from '@helmx/ui'
-import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
+import { createPluginClientContext, PluginClientContext, PluginClientHostContext } from '@helmx/plugin-client'
 import { createFakeXtermAddonConstructors, createTerminalHostPort, makeTerminalViewItem } from './helpers/terminal-test-harness.js'
 
 const { NotesSidebar } = await import('../src/notes/client/NotesSidebar.tsx')
@@ -39,61 +37,43 @@ import type { PortForwardRule } from '../src/port-forward/client/models.ts'
 
 const e = React.createElement
 const noop = () => {}
-;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+const dom = createReactDomHarness<Root, React.ReactElement>({ react: React, act, loadCreateRoot: async () => createRoot, syncUnmount: true })
+let mounted: Awaited<ReturnType<typeof dom.mountDomRoot>> | undefined
 
-let activeRoot: Root | null = null
-let activeHost: HTMLElement | null = null
-
-const unmountActive = () => {
-  if (activeRoot !== null) { act(() => activeRoot?.unmount()); activeRoot = null }
-  if (activeHost !== null) { activeHost.remove(); activeHost = null }
-}
-
-afterEach(() => {
+afterEach(async () => {
   window.getSelection()?.removeAllRanges()
-  unmountActive()
-  resetHappyDom({ react: React })
+  await mounted?.unmount()
+  mounted = undefined
+  dom.resetHappyDom()
 })
 
 const settleMenuClose = () => act(async () => { await new Promise((r) => window.setTimeout(r, 0)) })
+const localNodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true, hostname: 'hub' }]
 
-function makePluginCtx(pluginId: string, opts: { locale?: HelmxLocale; onAction?: (id: string, inp: unknown) => Promise<unknown> | unknown } = {}): PluginClientContextType {
-  const locale = opts.locale ?? 'en'
-  return {
-    pluginId, callAction: async (id, inp) => (await opts.onAction?.(id, inp)) ?? {},
+async function mountWithProviders(
+  pluginId: string, element: React.ReactElement,
+  overrides: Partial<PluginClientContextType> = {},
+  hostPort = createTerminalHostPort({ locale: 'en', nodes: localNodes }).hostPort,
+) {
+  await mounted?.unmount()
+  const ctx = {
+    ...createPluginClientContext(hostPort, pluginId, undefined),
+    callAction: async () => ({}),
     fetchRoute: async () => { throw new Error('fetchRoute not used') },
-    submitInput: async () => {}, openScreen: noop, openSplitScreen: noop, openAgentStandby: () => true,
-    openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop, closeWorkbench: noop, notify: noop,
-    getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined,
-    theme: 'dark', locale, translate: (text) => resolveLocalizedText(text, locale),
+    ...overrides,
   }
-}
-
-const makeHostPort = (opts: { locale?: HelmxLocale; docs?: Record<string, unknown>; nodes?: NodeInfo[] } = {}): PluginClientHostPort =>
-  createTerminalHostPort({
-    locale: opts.locale ?? 'en',
-    docs: opts.docs,
-    nodes: opts.nodes ?? [{ id: 'local', kind: 'local', online: true, hostname: 'hub' }],
-  }).hostPort
-
-async function mountWithProviders(ctx: PluginClientContextType, element: React.ReactElement, hostPort = makeHostPort()): Promise<HTMLElement> {
-  unmountActive()
-  ensureHappyDom()
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  activeHost = host
-  activeRoot = createRoot(host)
-  const store = new UiStateStore()
-  await act(async () => {
-    activeRoot!.render(
-      e(UiLocaleProvider, { locale: ctx.locale },
-        e(UiStateProvider, { store },
-          e(UiStateScope, { owner: ctx.pluginId },
-            e(PluginClientHostContext.Provider, { value: hostPort },
-              e(PluginClientContext.Provider, { value: ctx }, element))))),
-    )
-  })
-  return host
+  mounted = await dom.mountDomRoot(
+    <UiLocaleProvider locale={ctx.locale}>
+      <UiStateProvider store={new UiStateStore()}>
+        <UiStateScope owner={pluginId}>
+          <PluginClientHostContext.Provider value={hostPort}>
+            <PluginClientContext.Provider value={ctx}>{element}</PluginClientContext.Provider>
+          </PluginClientHostContext.Provider>
+        </UiStateScope>
+      </UiStateProvider>
+    </UiLocaleProvider>,
+  )
+  return mounted.container
 }
 
 const openContextMenu = async (target: EventTarget, init: MouseEventInit = {}): Promise<MouseEvent> => {
@@ -104,11 +84,15 @@ const openContextMenu = async (target: EventTarget, init: MouseEventInit = {}): 
 
 const menuLabels = (): string[] => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? '')
 
+const clickAndSettle = async (item: HTMLElement) => {
+  await dom.actClick(item)
+  await settleMenuClose()
+}
+
 const clickMenuItem = async (label: string) => {
   const item = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent?.trim() ?? '') === label)
   assert.ok(item !== undefined, `Expected menu item "${label}"`)
-  await act(async () => { item.click() })
-  await settleMenuClose()
+  await clickAndSettle(item)
 }
 
 const openButtonMenu = async (btn: HTMLElement) => {
@@ -116,12 +100,15 @@ const openButtonMenu = async (btn: HTMLElement) => {
   return menuLabels()
 }
 
-const selectTextInside = (node: Node) => {
+const assertSelectionBypass = async (node: HTMLElement, clientX: number, clientY: number) => {
   const range = document.createRange()
   range.selectNodeContents(node)
   const sel = window.getSelection()!
   sel.removeAllRanges()
   sel.addRange(range)
+  assert.equal((await openContextMenu(node, { clientX, clientY })).defaultPrevented, false)
+  assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+  sel.removeAllRanges()
 }
 
 const assertDialogHasFocus = (role: 'alertdialog' | 'dialog'): HTMLElement => {
@@ -161,7 +148,7 @@ describe('built-in plugin context menus', () => {
       )
     }
 
-    const host = await mountWithProviders(makePluginCtx('builtin:notes'), e(Harness))
+    const host = await mountWithProviders('builtin:notes', e(Harness))
     assert.equal(document.body.querySelectorAll('.helmx-context-menu-anchor').length, 0)
     const [parentDirRow, childDirRow] = [...host.querySelectorAll<HTMLDivElement>('.notes-tree-dir-row')]
     const fileRow = host.querySelector<HTMLDivElement>('.notes-tree-file-row')!
@@ -189,8 +176,7 @@ describe('built-in plugin context menus', () => {
     await clickMenuItem('Delete')
     assert.deepEqual(events, ['rename-dir:projects/helmx', 'delete-note:projects/helmx/roadmap.md'])
     const alertDialog = assertDialogHasFocus('alertdialog')
-    await act(async () => { [...alertDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click() })
-    await settleMenuClose()
+    await clickAndSettle([...alertDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!)
 
     // Keyboard Shift+F10 anchor fallback
     fileBtn.getBoundingClientRect = () => ({ left: 32, top: 120, right: 210, bottom: 148, width: 178, height: 28, x: 32, y: 120, toJSON: () => ({}) }) as DOMRect
@@ -232,15 +218,12 @@ describe('built-in plugin context menus', () => {
       )
     }
 
-    const host = await mountWithProviders(makePluginCtx('builtin:notes'), e(StreamHarness))
+    const host = await mountWithProviders('builtin:notes', e(StreamHarness))
     const card = host.querySelector<HTMLElement>('.notes-card')!
     const cardMain = card.querySelector<HTMLButtonElement>('.notes-card-main')!
     const excerpt = card.querySelector<HTMLElement>('.notes-card-preview')!
 
-    selectTextInside(excerpt)
-    assert.equal((await openContextMenu(excerpt, { clientX: 200, clientY: 140 })).defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-    window.getSelection()?.removeAllRanges()
+    await assertSelectionBypass(excerpt, 200, 140)
 
     await openContextMenu(card, { clientX: 220, clientY: 160 })
     assert.equal(card.getAttribute('data-context-menu-open'), 'true')
@@ -287,15 +270,12 @@ describe('built-in plugin context menus', () => {
       )
     }
 
-    const overviewHost = await mountWithProviders(makePluginCtx(TERMINAL_PLUGIN_ID), e(OverviewHarness))
+    const overviewHost = await mountWithProviders(TERMINAL_PLUGIN_ID, e(OverviewHarness))
     const exitedCard = overviewHost.querySelector<HTMLElement>('[data-testid="terminal-overview-card"][data-terminal-id="term-exit"]')!
     const exitedTrigger = exitedCard.querySelector<HTMLButtonElement>('.helmx-triage-card-open')!
     const subtitleEl = exitedCard.querySelector<HTMLElement>('.helmx-triage-card-sub')!
 
-    selectTextInside(subtitleEl)
-    assert.equal((await openContextMenu(subtitleEl, { clientX: 260, clientY: 180 })).defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-    window.getSelection()?.removeAllRanges()
+    await assertSelectionBypass(subtitleEl, 260, 180)
 
     const overviewBtnLabels = await openButtonMenu(exitedCard.querySelector<HTMLButtonElement>('[data-testid="terminal-overview-actions-term-exit"]')!)
     assert.ok(overviewBtnLabels.includes('Restart'))
@@ -308,8 +288,7 @@ describe('built-in plugin context menus', () => {
     assert.ok(document.activeElement === exitedTrigger)
 
     await openContextMenu(exitedCard, { clientX: 240, clientY: 160 })
-    await act(async () => { document.body.querySelector<HTMLElement>('[data-testid="terminal-overview-close-term-exit"]')!.click() })
-    await settleMenuClose()
+    await clickAndSettle(document.body.querySelector<HTMLElement>('[data-testid="terminal-overview-close-term-exit"]')!)
     assertDialogHasFocus('alertdialog')
 
     // Part B: TerminalSidebar inside TerminalWorkspaceScreen
@@ -321,16 +300,16 @@ describe('built-in plugin context menus', () => {
         [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: { total: 2, running: 1, attention: 0, byNode: { local: { total: 2, running: 1, attention: 0 } } },
         [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: BUILTIN_DEFAULT_PRESETS },
       },
-      nodes: [{ id: 'local', kind: 'local', online: true, hostname: 'hub' }],
+      nodes: localNodes,
     })
     const sidebarSlot = document.createElement('div')
     document.body.appendChild(sidebarSlot)
     try {
       await mountWithProviders(
-        { ...termHarness.ctx, openSplitScreen: (t) => splitTargets.push(t) },
+        TERMINAL_PLUGIN_ID,
         e(ScreenHostContext.Provider, { value: { hosted: true, active: true, multiDocHosted: false, sidebarSlot } satisfies ScreenHostState },
           e(TerminalWorkspaceScreen, { pluginId: TERMINAL_PLUGIN_ID, screenId: 'workspace', params: { id: 'term-run' }, setParams: noop, inlineDialog: true, xtermCtors: createFakeXtermAddonConstructors().ctors })),
-        termHarness.hostPort,
+        { ...termHarness.ctx, openSplitScreen: (t) => splitTargets.push(t) }, termHarness.hostPort,
       )
       assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-list .helmx-working-set-row').length, 2)
       const runRow = sidebarSlot.querySelector<HTMLDivElement>('[data-terminal-row-id="term-run"]')!
@@ -340,8 +319,7 @@ describe('built-in plugin context menus', () => {
       await openContextMenu(runRow, { clientX: 110, clientY: 145 })
       assert.equal(runRow.getAttribute('data-context-menu-open'), 'true')
       assert.deepEqual(menuLabels(), sidebarLabels)
-      await act(async () => { document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-split-term-run"]')!.click() })
-      await settleMenuClose()
+      await clickAndSettle(document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-split-term-run"]')!)
       assert.equal(splitTargets.length, 1)
       assert.equal(runRow.getAttribute('data-context-menu-open'), null)
       assert.ok(document.activeElement === runRowMain)
@@ -349,15 +327,12 @@ describe('built-in plugin context menus', () => {
       assert.equal((await openContextMenu(runRow, { shiftKey: true, clientX: 110, clientY: 145 })).defaultPrevented, false)
 
       await openContextMenu(runRow, { clientX: 110, clientY: 145 })
-      await act(async () => { document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-rename-term-run"]')!.click() })
-      await settleMenuClose()
+      await clickAndSettle(document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-rename-term-run"]')!)
       const renameDlg = assertDialogHasFocus('dialog')
-      await act(async () => { [...renameDlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click() })
-      await settleMenuClose()
+      await clickAndSettle([...renameDlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!)
 
       await openContextMenu(runRow, { clientX: 110, clientY: 145 })
-      await act(async () => { document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-close-term-run"]')!.click() })
-      await settleMenuClose()
+      await clickAndSettle(document.body.querySelector<HTMLElement>('[data-testid="terminal-sidebar-close-term-run"]')!)
       assertDialogHasFocus('alertdialog')
     } finally {
       sidebarSlot.remove()
@@ -365,7 +340,7 @@ describe('built-in plugin context menus', () => {
   })
 
   test('PortForwardRuleList & PortForwardManagerScreen: right-click actions, guardrails, busy state & ConfirmDialog yield', async () => {
-    const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true, hostname: 'hub' }]
+    const nodes = localNodes
     const rules: PortForwardRule[] = [
       { id: 'pf-1', name: 'redis-local', nodeId: 'local', listenHost: '127.0.0.1', listenPort: 16379, targetHost: '127.0.0.1', targetPort: 6379, enabled: true, createdAt: 1000, updatedAt: 1000 },
       { id: 'pf-2', name: 'metrics-paused', nodeId: 'local', listenHost: '127.0.0.1', listenPort: 19100, targetHost: '127.0.0.1', targetPort: 9100, enabled: false, createdAt: 1001, updatedAt: 1001 },
@@ -379,7 +354,7 @@ describe('built-in plugin context menus', () => {
     // Part A: Isolated PortForwardRuleList
     const listEvents: string[] = []
     const listHost = await mountWithProviders(
-      makePluginCtx('builtin:port-forward'),
+      'builtin:port-forward',
       e(PortForwardRuleList, {
         rows, hasRules: true, nodes, editingId: undefined, busy: false, pendingKey: undefined, onResetFilters: noop,
         onToggle: (row, next) => listEvents.push(`toggle:${row.id}:${next}`),
@@ -392,10 +367,7 @@ describe('built-in plugin context menus', () => {
     assert.deepEqual([listHost.querySelectorAll('[role="switch"]').length, listHost.querySelectorAll('button[aria-label="Delete"]').length], [2, 2])
 
     const routeCode = enabledRow.querySelector<HTMLElement>('.pf-route-listen')!
-    selectTextInside(routeCode)
-    assert.equal((await openContextMenu(routeCode, { clientX: 180, clientY: 100 })).defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
-    window.getSelection()?.removeAllRanges()
+    await assertSelectionBypass(routeCode, 180, 100)
     assert.equal((await openContextMenu(enabledRow, { shiftKey: true, clientX: 180, clientY: 100 })).defaultPrevented, false)
 
     await openContextMenu(enabledRow, { clientX: 190, clientY: 105 })
@@ -414,7 +386,7 @@ describe('built-in plugin context menus', () => {
 
     // Busy disables Start/Stop & Delete
     const busyHost = await mountWithProviders(
-      makePluginCtx('builtin:port-forward'),
+      'builtin:port-forward',
       e(PortForwardRuleList, {
         rows, hasRules: true, nodes, editingId: undefined, busy: true, pendingKey: 'delete:pf-1', onResetFilters: noop,
         onToggle: () => assert.fail('busy must disable Stop/Start'), onRequestDelete: () => assert.fail('busy must disable Delete'), onSelect: noop,
@@ -427,24 +399,25 @@ describe('built-in plugin context menus', () => {
     // Part B: PortForwardManagerScreen Delete -> ConfirmDialog
     const actionCalls: Array<{ actionId: string; input: unknown }> = []
     const notices: Array<{ message: string; tone?: string }> = []
+    const pluginId = 'builtin:port-forward'
+    const docs = { [`${pluginId}/${PF_RULES_DOC}`]: { items: rules }, [`${pluginId}/${PF_RUNTIME_DOC}`]: { byId: runtime } }
     const mgrHost = await mountWithProviders(
+      pluginId, e(PortForwardManagerScreen, { pluginId, screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDialog: true }),
       {
-        ...makePluginCtx('builtin:port-forward', { onAction: (actionId, input) => {
+        async callAction(actionId, input) {
           actionCalls.push({ actionId, input })
           if (actionCalls.length === 1) throw new Error('Listener is busy')
           return {}
-        } }),
+        },
         notify: (message, tone) => notices.push({ message, tone }),
       },
-      e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDialog: true }),
-      makeHostPort({ docs: { [`builtin:port-forward/${PF_RULES_DOC}`]: { items: rules }, [`builtin:port-forward/${PF_RUNTIME_DOC}`]: { byId: runtime } }, nodes }),
+      createTerminalHostPort({ locale: 'en', docs, nodes }).hostPort,
     )
     const confirmDeletion = async () => {
       await openContextMenu(mgrHost.querySelector<HTMLElement>('[data-rule-id="pf-1"]')!, { clientX: 200, clientY: 120 })
       await clickMenuItem('Delete')
       const pfAlert = assertDialogHasFocus('alertdialog')
-      await act(async () => { [...pfAlert.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.className.includes('btn-danger'))!.click() })
-      await settleMenuClose()
+      await clickAndSettle([...pfAlert.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.className.includes('btn-danger'))!)
     }
     await confirmDeletion()
     assert.match(mgrHost.textContent ?? '', /Listener is busy/)
