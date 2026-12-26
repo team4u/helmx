@@ -5,11 +5,11 @@
  * Exports only PascalCase React components and TS types (strict Fast Refresh).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { useIsomorphicLayoutEffect, useKeepAliveBoundary, useScreenTabHost } from '@helmx/ui'
 import { useHostProfiles, usePanelShortcut, usePluginContext, usePluginTranslator, usePlugins, useScreenParams, type HelmxPanel } from '@helmx/plugin-client'
 import {
-  TERMINAL_COPY, isPluginActive, nextTerminalThemeMode, resolveEffectiveTerminalTheme,
+  TERMINAL_COPY, isPluginActive, resolveEffectiveTerminalTheme,
   type KeybarVisibilityOverride, type TerminalListItem, type TerminalRuntimeDetail, type TerminalThemeMode,
 } from './types.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
@@ -18,7 +18,7 @@ import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { useTerminalAppearance } from './live-docs.ts'
 import type { TerminalPreferencesDoc } from './keybindings.ts'
 import {
-  DEFAULT_RECONNECT_GRACE_MS, TerminalViewportSession, deriveViewportStatusPill, resolveMobileLinkMeta, type ViewportSessionHost,
+  DEFAULT_RECONNECT_GRACE_MS, TerminalViewportSession, deriveViewportStatusPill, resolveMobileLinkMeta,
 } from './viewport-session.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
@@ -41,23 +41,11 @@ export interface TerminalViewportUiState {
   themeMode: TerminalThemeMode
 }
 
-export interface TerminalViewportController {
-  toggleSendBox: () => void
-  insertToSendBox: (text: string) => void
-  focusTerminal: () => void
-  openSearch: () => void
-  closeSearch: () => void
-  openUrlExtractor: () => void
-  openSelectMode: () => void
-  adjustFontSize: (delta: number) => void
-  resetFontSize: () => void
-  redraw: () => void
-  clearTerminal: () => Promise<void>
-  toggleKeybar: () => void
-  cycleThemeMode: () => void
-  scrollToBottom: () => void
-  sendSequence: (sequence: string) => void
-}
+export type TerminalViewportController = Pick<TerminalViewportSession,
+  'toggleSendBox' | 'insertToSendBox' | 'focusTerminal' | 'openSearch' | 'closeSearch' | 'openUrlExtractor' |
+  'openSelectMode' | 'adjustFontSize' | 'resetFontSize' | 'redraw' | 'clearTerminal' | 'toggleKeybar' |
+  'cycleThemeMode' | 'scrollToBottom' | 'sendSequence'
+>
 
 export interface TerminalViewportProps {
   terminal: TerminalListItem
@@ -85,6 +73,31 @@ export interface TerminalViewportProps {
   xtermCtors?: XtermAddonConstructors
 }
 
+function useViewportHost(props: TerminalViewportProps) {
+  const ctx = usePluginContext()
+  const t = usePluginTranslator()
+  const profiles = useHostProfiles()
+  const { plugins } = usePlugins()
+  const viewportId = useId()
+  const { active: screenActive } = useScreenTabHost()
+  const effectiveActive = props.active && screenActive
+  const keepAliveBoundary = useKeepAliveBoundary()
+
+  const portForwardActive = useMemo(() => isPluginActive(plugins, 'builtin:port-forward'), [plugins])
+  const appearance = useTerminalAppearance()
+  const { keybarVisibility, isMobileLayout, themeMode } = appearance
+  const keybarChecked = keybarVisibility === 'show' || (keybarVisibility === 'auto' && isMobileLayout)
+  return {
+    ...appearance, props, ctx, t, viewportId, effectiveActive, portForwardActive, profiles, keepAliveBoundary, keybarChecked,
+    effectiveTerminalTheme: resolveEffectiveTerminalTheme(themeMode, ctx.theme),
+    stageRef: useRef<HTMLDivElement>(null), canvasHostRef: useRef<HTMLDivElement>(null),
+    containerRef: useRef<HTMLDivElement>(null), mobileLinkPillRef: useRef<HTMLDivElement>(null),
+    searchInputRef: useRef<HTMLInputElement>(null),
+  }
+}
+
+export type ViewportSessionHost = ReturnType<typeof useViewportHost>
+
 export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const {
     terminal, active, autoFocusOnActivate = false, autoFocusBlocked = false, compact = false,
@@ -94,50 +107,16 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
     onRestart, reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
   } = props
 
-  const ctx = usePluginContext()
-  const t = usePluginTranslator()
-  const profiles = useHostProfiles()
-  const { plugins } = usePlugins()
-  const viewportId = useId()
   const screenParams = useScreenParams()
   const fallbackPanel: HelmxPanel = screenParams?.isSplit === true ? 'split' : 'primary'
-  const { active: screenActive } = useScreenTabHost()
-  const effectiveActive = active && screenActive
-  const keepAliveBoundary = useKeepAliveBoundary()
-
-  const portForwardActive = useMemo(() => isPluginActive(plugins, 'builtin:port-forward'), [plugins])
+  const host = useViewportHost(props)
   const {
-    isMobileLayout, fontSize, setFontSize, defaultFontSize, copyOnSelect,
-    keybarVisibility, setKeybarVisibility, themeMode, setThemeMode,
-  } = useTerminalAppearance()
-  const effectiveTerminalTheme = resolveEffectiveTerminalTheme(themeMode, ctx.theme)
-  const keybarChecked = keybarVisibility === 'show' || (keybarVisibility === 'auto' && isMobileLayout)
-
-  const stageRef = useRef<HTMLDivElement | null>(null)
-  const canvasHostRef = useRef<HTMLDivElement | null>(null)
-  const containerRef = useRef<HTMLDivElement | null>(null)
-  const mobileLinkPillRef = useRef<HTMLDivElement | null>(null)
-  const searchInputRef = useRef<HTMLInputElement | null>(null)
-
-  const toggleKeybar = useCallback(() => setKeybarVisibility(keybarChecked ? 'hide' : 'show'), [keybarChecked, setKeybarVisibility])
-  const cycleThemeMode = useCallback(() => setThemeMode((prev) => nextTerminalThemeMode(prev)), [setThemeMode])
-
-  const hostPayload: ViewportSessionHost = {
-    props, ctx, t, viewportId, effectiveActive, portForwardActive, profiles, isMobileLayout,
-    fontSize, defaultFontSize, copyOnSelect, keybarChecked, effectiveTerminalTheme, keepAliveBoundary,
-    setFontSize, toggleKeybar, cycleThemeMode,
-    getEl: (k) =>
-      k === 'stage' ? stageRef.current
-        : k === 'host' ? canvasHostRef.current
-          : k === 'container' ? containerRef.current
-            : k === 'search' ? searchInputRef.current : mobileLinkPillRef.current,
-  }
-
-  const sessionRef = useRef<TerminalViewportSession | null>(null)
-  if (sessionRef.current === null) sessionRef.current = new TerminalViewportSession(hostPayload)
-  const session = sessionRef.current
-  session.syncHost(hostPayload)
-
+    t, viewportId, effectiveActive, portForwardActive, keepAliveBoundary, isMobileLayout, fontSize,
+    defaultFontSize, copyOnSelect, keybarVisibility, keybarChecked, themeMode, effectiveTerminalTheme,
+    stageRef, canvasHostRef, containerRef, searchInputRef, mobileLinkPillRef,
+  } = host
+  const [session] = useState(() => new TerminalViewportSession(host))
+  session.syncHost(host)
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot)
   const hasBottomPanelOpen = snap.mobilePanelLocked || snap.mobileActivePanel !== 'none'
   const lockedStageHeight = isMobileLayout || hasBottomPanelOpen || snap.mobileKeyboardOpen ? (snap.lockedStageSize?.height ?? null) : null
@@ -145,12 +124,9 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
 
   const isNodeRestarting = snap.connectionPhase === 'reconnecting' && snap.statusReason === 'node_restarting'
   const isTerminalConnError = snap.connectionPhase === 'error' || snap.connectionPhase === 'closed'
-  const inputLocked =
-    snap.connectionPhase === 'reconnecting' || snap.connectionPhase === 'connecting' ||
-    snap.connectionPhase === 'authenticating' || isTerminalConnError || terminal.processState === 'offline'
-  const isGraceGated =
-    !isNodeRestarting && !isTerminalConnError && terminal.processState !== 'offline' &&
-    (snap.connectionPhase === 'connecting' || snap.connectionPhase === 'authenticating' || snap.connectionPhase === 'reconnecting')
+  const connecting = snap.connectionPhase === 'connecting' || snap.connectionPhase === 'authenticating' || snap.connectionPhase === 'reconnecting'
+  const inputLocked = connecting || isTerminalConnError || terminal.processState === 'offline'
+  const isGraceGated = connecting && !isNodeRestarting && terminal.processState !== 'offline'
   const controlsDisabled = inputLocked && !(isGraceGated && !snap.transientGraceElapsed)
 
   useEffect(() => () => session.cleanupTransientResources(), [session])
@@ -181,12 +157,12 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   usePanelShortcut(stageRef, 'focus-composer', () => {
     if (!effectiveActive || autoFocusBlocked || snap.urlDrawerOpen || snap.selectMode || xtermNativeKeyboardDisabled) return false
     if (!isTerminalElementVisible(stageRef.current) || session.getManager() === null) return false
-    return session.focusManager()
+    return session.focusTerminal()
   }, fallbackPanel)
 
   useEffect(() => {
     if (!controllerRef) return
-    controllerRef.current = session.controller
+    controllerRef.current = session
     return () => { controllerRef.current = null }
   }, [controllerRef, session])
 
@@ -206,17 +182,20 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
     return snap.searchMatch.resultCount > 0 ? `${snap.searchMatch.resultCount}` : t(TERMINAL_COPY.noMatches)
   }, [snap.searchQuery, snap.searchRegexError, snap.searchMatch, t])
 
-  const sharedInputProps = {
-    terminalId: terminal.id,
-    nodeId: terminal.nodeId,
+  const shortcutProps = {
     activePresetId: terminal.presetId,
     activeProcess: terminal.activeProcess,
     foregroundCommand: terminal.foregroundCommand,
     processOverride,
+    onSendSequence: session.sendSequence,
+  }
+  const sharedInputProps = {
+    ...shortcutProps,
+    terminalId: terminal.id,
+    nodeId: terminal.nodeId,
     onBlockedAttempt: session.revealTransientStatusNow,
     canAutoFocus: session.canControl,
     getXterm: session.getXterm,
-    onSendSequence: session.sendMobileSequence,
     onSaveDraftAsMacro,
     onUploadAttachments: session.uploadTerminalAttachments,
   }
@@ -226,12 +205,8 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
       {shortcutsPinned ? (
         <DesktopMacroStrip
           disabled={controlsDisabled}
-          activePresetId={terminal.presetId}
-          activeProcess={terminal.activeProcess}
-          foregroundCommand={terminal.foregroundCommand}
-          processOverride={processOverride}
+          {...shortcutProps}
           preferencesOverride={preferences}
-          onSendSequence={session.sendMobileSequence}
           onInsertToSendBox={session.insertToSendBox}
           onOpenProcessSwitcher={onOpenShortcutsPopover}
           onOpenManager={onOpenShortcutsManager}
@@ -256,7 +231,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
           style={lockedStageHeight ? { height: `${lockedStageHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           data-swipe-allow={!snap.selectMode && !snap.touchSelecting ? 'true' : undefined}
-          onClick={session.focusManager}
+          onClick={session.focusTerminal}
         />
 
         {statusPill && !snap.selectMode ? (
@@ -280,18 +255,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
           />
         ) : null}
 
-        <ViewportNoticePills
-          uploadingAttachmentCount={snap.uploadingAttachmentCount}
-          fileDragOver={snap.fileDragOver}
-          selectMode={snap.selectMode}
-          touchSelecting={snap.touchSelecting}
-          copiedNotice={snap.copiedNotice}
-          belowSearch={snap.searchOpen || statusPill !== null}
-          scrollbackState={snap.scrollbackState}
-          desktopSendBoxOpen={snap.desktopSendBoxOpen}
-          hasMobileLink={snap.pendingMobileLink !== null}
-          onScrollToBottom={session.scrollToBottom}
-        />
+        <ViewportNoticePills snapshot={snap} belowSearch={snap.searchOpen || statusPill !== null} onScrollToBottom={session.scrollToBottom} />
 
         {snap.pendingMobileLink && !snap.selectMode ? (
           <ViewportMobileLinkPill
@@ -314,7 +278,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
             disabled={inputLocked || !snap.ownsControls}
             onRunKeybinding={(b) => session.runDesktopKeybinding(b, inputLocked)}
             onOpenShortcutsManager={onOpenShortcutsManager}
-            onClose={() => { session.patch({ desktopSendBoxOpen: false }); if (!session.xtermNativeKeyboardDisabled) session.focusManager() }}
+            onClose={() => { session.patch({ desktopSendBoxOpen: false }); if (!session.xtermNativeKeyboardDisabled) session.focusTerminal() }}
             autoFocus
             pendingInsert={snap.pendingSendBoxInsert}
             onConsumePendingInsert={session.consumePendingSendBoxInsert}
@@ -327,7 +291,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
             terminal={terminal}
             active={effectiveActive}
             onClose={() => session.patch({ selectMode: false })}
-            onExtractLinks={() => { session.patch({ selectMode: false }); session.openUrlDrawer() }}
+            onExtractLinks={() => { session.patch({ selectMode: false }); session.openUrlExtractor() }}
             onAskHelmx={session.handleAskHelmx}
           />
         ) : null}

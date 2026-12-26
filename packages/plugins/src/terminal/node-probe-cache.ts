@@ -3,65 +3,62 @@
  */
 import { HelmxError } from '@helmx/protocol'
 import type { NodeTmuxCapabilities } from './contracts.js'
-import type { NodeTerminalRuntimeContext } from './multiplexer-adapter.js'
+import { getAdapter, type MultiplexerAdapter, type NodeTerminalRuntimeContext } from './multiplexer-adapter.js'
 import { makeUnavailableCapabilities } from './tmux-commands.js'
 
-export interface ReadyNodeProbeSnapshot {
+export interface OnlineBackend {
   capabilities: NodeTmuxCapabilities
   runtimeContext: NodeTerminalRuntimeContext
+  adapter: MultiplexerAdapter
   probeEpoch: number
 }
 
-export class NodeProbeCache {
-  readonly #capabilities = new Map<string, NodeTmuxCapabilities>()
-  readonly #runtimeContexts = new Map<string, NodeTerminalRuntimeContext>()
-  readonly #epochs = new Map<string, number>()
-  readonly #lastInvalid = new Map<string, { epoch: number; capabilities: NodeTmuxCapabilities }>()
+/** One shared probe per node. Existing pipes retain their control dialect while a
+ * refresh is pending, but new processes must always use the current ready snapshot. */
+export class NodeProbe {
+  epoch = 0
+  ready?: OnlineBackend
+  invalid?: NodeTmuxCapabilities
+  #control?: Pick<NodeTmuxCapabilities, 'supportsSubscription' | 'supportsSendKeysHexUtf8'> & { adapter: MultiplexerAdapter }
 
-  epochOf(nodeId: string): number { return this.#epochs.get(nodeId) ?? 0 }
-  getCapabilities(nodeId: string): NodeTmuxCapabilities | undefined { return this.#capabilities.get(nodeId) }
-  getRuntimeContext(nodeId: string): NodeTerminalRuntimeContext | undefined { return this.#runtimeContexts.get(nodeId) }
+  constructor(readonly nodeId: string, private readonly refresh: () => Promise<OnlineBackend>) {}
 
-  getLatestInvalid(nodeId: string): NodeTmuxCapabilities | undefined {
-    const entry = this.#lastInvalid.get(nodeId)
-    return entry && entry.epoch === this.epochOf(nodeId) ? entry.capabilities : undefined
+  get control() {
+    if (!this.#control) throw new HelmxError('terminal_probe_stale', `No control pipe was initialized on node '${this.nodeId}'`, 409, { nodeId: this.nodeId })
+    return this.#control
   }
 
-  isFresh(nodeId: string, probeEpoch: number, stopped: boolean): boolean {
-    return !stopped && this.epochOf(nodeId) === probeEpoch
+  async ensureReady(): Promise<void> {
+    if (!this.ready) await this.refresh()
   }
 
-  syncReady(nodeId: string, capabilities: NodeTmuxCapabilities, runtimeContext: NodeTerminalRuntimeContext): void {
-    this.#capabilities.set(nodeId, capabilities)
-    this.#runtimeContexts.set(nodeId, runtimeContext)
-    this.#lastInvalid.delete(nodeId)
+  // Re-read after the await. A node change can invalidate even a cache hit.
+  get backend(): OnlineBackend {
+    if (this.ready) return this.ready
+    if (this.invalid) throw buildNodeBackendUnavailableError(this.nodeId, this.invalid)
+    throw new HelmxError('terminal_probe_stale', `Terminal backend context on node '${this.nodeId}' was invalidated before execution`, 409, { nodeId: this.nodeId })
   }
 
-  invalidate(nodeId: string, invalidCapabilities?: NodeTmuxCapabilities): number {
-    const nextEpoch = this.epochOf(nodeId) + 1
-    this.#epochs.set(nodeId, nextEpoch)
-    this.#capabilities.delete(nodeId)
-    this.#runtimeContexts.delete(nodeId)
-    if (invalidCapabilities !== undefined) this.#lastInvalid.set(nodeId, { epoch: nextEpoch, capabilities: invalidCapabilities })
-    else this.#lastInvalid.delete(nodeId)
-    return nextEpoch
+  accept(capabilities: NodeTmuxCapabilities, runtimeContext: NodeTerminalRuntimeContext): void {
+    const adapter = getAdapter(runtimeContext.platform)
+    const { supportsSubscription, supportsSendKeysHexUtf8 } = capabilities
+    this.#control = { adapter, supportsSubscription, supportsSendKeysHexUtf8 }
+    this.ready = { adapter, capabilities, runtimeContext, probeEpoch: this.epoch }
+    this.invalid = undefined
   }
 
-  invalidateAll(): void {
-    for (const nodeId of new Set([...this.#epochs.keys(), ...this.#capabilities.keys(), ...this.#runtimeContexts.keys()])) {
-      this.#epochs.set(nodeId, this.epochOf(nodeId) + 1)
-    }
-    this.#capabilities.clear()
-    this.#runtimeContexts.clear()
-    this.#lastInvalid.clear()
+  invalidate(invalid?: NodeTmuxCapabilities): void {
+    this.epoch += 1
+    this.ready = undefined
+    this.invalid = invalid
   }
 
-  assertEpochFresh(nodeId: string, probeEpoch: number, phase: string, state: { stopped: boolean; isNodeOnline: boolean }): void {
-    if (this.isFresh(nodeId, probeEpoch, state.stopped)) return
-    if (!state.isNodeOnline) throw new HelmxError('node_offline', `Compute node '${nodeId}' went offline before ${phase}`, 409, { nodeId })
-    const latestInvalid = this.getLatestInvalid(nodeId)
-    if (latestInvalid !== undefined) {
-      throw buildNodeBackendUnavailableError(nodeId, latestInvalid, `Terminal backend context on node '${nodeId}' became unavailable before ${phase}`)
+  assertEpochFresh(probeEpoch: number, phase: string, stopped: boolean, isNodeOnline: boolean): void {
+    if (!stopped && this.epoch === probeEpoch) return
+    const { nodeId, invalid } = this
+    if (!isNodeOnline) throw new HelmxError('node_offline', `Compute node '${nodeId}' went offline before ${phase}`, 409, { nodeId })
+    if (invalid !== undefined) {
+      throw buildNodeBackendUnavailableError(nodeId, invalid, `Terminal backend context on node '${nodeId}' became unavailable before ${phase}`)
     }
     throw new HelmxError('terminal_probe_stale', `Terminal backend context on node '${nodeId}' was invalidated before ${phase}`, 409, { nodeId })
   }
