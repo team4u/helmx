@@ -12,7 +12,7 @@ import {
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const m = await importWorkflowModels()
-const { WorkflowToolView, WorkflowWorkbenchPanel } = await loadWorkflowComponents('index.tsx', 'workbench.tsx')
+const { WorkflowWorkbenchPanel } = await loadWorkflowComponents('workbench.tsx')
 const summary = (id: number, status: ConversationSummary['status'], parent?: number): ConversationSummary =>
   makeConvSummary(id, { status, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
 
@@ -72,8 +72,7 @@ test('纯逻辑：Phase 分组 / 日志 / 统计 / 模型聚合 / 恢复与重�
     m.resolveRunElapsedMs(run({ status: 'completed', createdAt: 1_000, settledAt: 31_000, updatedAt: 99_000 }), t0),
     m.resolveNodeElapsedMs(node({ id: 'a', status: 'running', startedAt: t0 }), t0 + 5_000), m.resolveNodeElapsedMs(node({ id: 'b', status: 'done', durationMs: 800 })),
     timing.wallElapsedMs, timing.nodeTotalDurationMs, timing.measuredNodeCount,
-    m.resolveSubagentElapsedMs({ status: 'done', durationMs: 34, isBackgroundHandle: true }), m.resolveSubagentElapsedMs({ status: 'working', startedAt: t0, nowMs: t0 + 5_000 }),
-  ], [4_000, undefined, 30_000, 5_000, 800, 10_000, 7_000, 2, undefined, 5_000])
+  ], [4_000, undefined, 30_000, 5_000, 800, 10_000, 7_000, 2])
 
   const snippetCases: Array<[Parameters<typeof m.resolveNodeStatusSnippet>[0], 'en' | 'zh-CN', unknown]> = [
     [{ status: 'working', runNode: node({ id: 'x', phaseTitle: '编译项目' }) }, 'en', { text: '编译项目' }],
@@ -99,7 +98,6 @@ test('DOM：同源有效状态不假完成、零 Emoji 无分屏按钮；瘦身 
     result: { report: 'docs/report.md' },
   })
   const h1 = createWorkflowHostHarness({ conversationId: 1, conversations: [summary(1, 'idle'), makeConvSummary(11, { status: 'working', parentConversationId: 1, doing: '后台补测试' })], runsByConversation: { 1: [wfRun] }, locale: 'en' })
-  await h1.withMounted(e(WorkflowToolView, { callId: 'call-x', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1 }), (ui) => { assert.match(ui.container.innerHTML, /helmx-status-light-working/) })
   await h1.withMounted(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }), async (ui) => {
     await actClick(ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
     const html = ui.container.innerHTML

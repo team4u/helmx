@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
-import { Button, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
+import { Button, Callout, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, toolNodeProgressLabel, traceOpenChildLabel } from './copy.js'
-import { ElapsedClock } from './ElapsedClock.js'
+import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
+import { ExternalExecutionSlot, WorktreeSlots } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
-import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromConversation, statusFromRunNode } from './models.js'
+import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromRun, statusFromRunNode } from './models.js'
 import { inspectString } from './parsers.js'
-import { readSwitchModelToolTrace, useSubagentToolTrace, useWorkflowToolTrace } from './tool-trace.js'
+import { readSwitchModelToolTrace, toolCallFailed, useSubagentToolTrace, useWorkflowToolTrace } from './tool-trace.js'
 
 interface ToolDetailNavigationProps {
   childId?: number
@@ -38,32 +39,40 @@ function ToolDetailNavigation({ childId, runId, useTasks, onClose }: ToolDetailN
   )
 }
 
+function useToolCallItems(props: ToolDetailProps, background: boolean) {
+  const { locale, t } = useT()
+  const failed = toolCallFailed(props)
+  const callRunning = props.status === 'running' && !failed
+  const callStart = firstPositiveTimestamp(props.startedAt)
+  const callStatus = failed ? statusLabel('error', locale)
+    : props.status === 'unknown' ? t(COPY.toolDataUnavailable)
+      : background ? t(callRunning ? COPY.toolDispatching : COPY.toolDispatched)
+        : statusLabel(callRunning ? 'working' : 'done', locale)
+  const items = [
+    { key: t(background ? COPY.toolDispatchStatus : COPY.toolCallStatus), value: callStatus },
+    { key: t(background ? COPY.toolDispatchDuration : COPY.toolCallDuration), value: <ElapsedClock active={callRunning} startedAt={callStart} settledMs={props.durationMs} fallback={t(COPY.toolDataUnavailable)} /> },
+  ]
+  return { items, callRunning, callStart }
+}
+
 export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
   const { locale, t } = useT()
   const trace = useSubagentToolTrace(props)
   const { bgRun, childId, childSummary, execInfo, execMeta, inputRec } = trace
   const unavailable = t(COPY.toolDataUnavailable)
-  const background = trace.isBgHandle || bgRun !== undefined
-  const callRunning = props.status === 'running' && !trace.callFailed
-  const callStatus = trace.callFailed ? statusLabel('error', locale)
-    : props.status === 'unknown' ? unavailable
-      : background ? t(callRunning ? COPY.toolDispatching : COPY.toolDispatched)
-        : statusLabel(callRunning ? 'working' : 'done', locale)
-
+  const { items, callRunning, callStart } = useToolCallItems(props, trace.background)
   const runId = bgRun?.id ?? execInfo?.runId
   const runNode = bgRun?.nodes?.[0]
   const childStart = firstPositiveTimestamp(childSummary?.runStartedAt)
-  const callStart = firstPositiveTimestamp(props.startedAt)
   // A resumed conversation may expose a different turn's status and cumulative elapsed time.
-  const currentChildTurn = callRunning && trace.isLatest && childStart !== undefined && childSummary !== undefined
-    && (childSummary.status === 'working' || childSummary.status === 'blocked' || trace.hasPendingAsk)
-    && (callStart !== undefined ? childStart >= callStart : childSummary.parentToolCallId === props.callId)
+  const currentChildTurn = callRunning && trace.isLatest && childSummary !== undefined
+    && (childSummary.status === 'working' || trace.hasPendingAsk)
+    && (callStart !== undefined && childStart !== undefined ? childStart >= callStart : childSummary.parentToolCallId === props.callId)
   const inlineStatus = trace.recordedStatus === 'failed' && execInfo === undefined ? undefined : trace.recordedStatus
-  const childStatus = currentChildTurn ? trace.hasPendingAsk ? 'blocked' : statusFromConversation(childSummary) : undefined
   const executionStatus = bgRun !== undefined
-    ? trace.hasPendingAsk && bgRun.status === 'running' ? statusLabel('blocked', locale) : runStatusLabel(bgRun.status, locale)
-    : inlineStatus !== undefined && inlineStatus !== 'running' ? runStatusLabel(inlineStatus, locale)
-      : childStatus !== undefined ? statusLabel(childStatus, locale) : unavailable
+    ? trace.hasPendingAsk && bgRun.status === 'running' ? 'blocked' : statusFromRun(bgRun)
+    : inlineStatus !== undefined && inlineStatus !== 'running' ? statusFromRun({ status: inlineStatus })
+      : currentChildTurn ? trace.hasPendingAsk ? 'blocked' : 'working' : undefined
   const runNodeActive = runNode?.status === 'running' && bgRun?.status === 'running'
   const executionStart = runNodeActive ? firstPositiveTimestamp(runNode.startedAt) : currentChildTurn && !runNode ? childStart : undefined
   const executionDuration = runNode ? resolveNodeElapsedMs(runNode) : undefined
@@ -72,29 +81,46 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
   const recordedModel = runNode?.model ? { model: runNode.model, thinkingLevel: runNode.thinkingLevel }
     : currentChildTurn && childSummary.model ? { model: childSummary.model, thinkingLevel: childSummary.thinkingLevel } : undefined
   const model = recordedModel ?? requestedModel
-  const worktree = execMeta?.worktree
+  const { worktree } = execMeta
+  const nodeId = execMeta.nodeId ?? childSummary?.nodeId
+  const externalId = childId === undefined ? execMeta.executionId : undefined
+  const agentType = execMeta.agentType ?? (inputRec ? inspectString(inputRec, 'agentType') : undefined)
+  const error = bgRun?.error ?? runNode?.error
 
   return (
     <>
       <ToolDetailSection
-        title={trace.toolLabel ?? trace.resolvedTitle.text}
+        title={trace.title}
         actions={childId !== undefined || runId !== undefined ? <ToolDetailNavigation childId={childId} runId={runId} useTasks={bgRun !== undefined} onClose={props.onClose} /> : undefined}
       >
         <KvGrid items={[
-          { key: t(background ? COPY.toolDispatchStatus : COPY.toolCallStatus), value: callStatus },
-          { key: t(background ? COPY.toolDispatchDuration : COPY.toolCallDuration), value: <ElapsedClock active={callRunning} startedAt={callStart} settledMs={props.durationMs} fallback={unavailable} /> },
-          { key: t(COPY.toolExecutionStatus), value: executionStatus },
+          ...items,
+          { key: t(COPY.toolExecutionStatus), value: executionStatus ? statusLabel(executionStatus, locale) : unavailable },
           { key: t(COPY.toolExecutionDuration), value: <ElapsedClock active={executionStart !== undefined} startedAt={executionStart} settledMs={executionDuration} fallback={unavailable} /> },
           { key: t(recordedModel === undefined && requestedModel?.model ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model?.model ? <ModelBadge model={model.model} thinkingLevel={model.thinkingLevel} /> : unavailable },
+          ...(execMeta.nodeId ? [{ key: t(COPY.nodeKvNode), value: <span className="mono">{execMeta.nodeId}</span> }] : []),
+          ...(externalId ? [{ key: t(COPY.nodeKvExecution), value: (
+            <span className="flex-row-sm">
+              <span className="mono">{externalId}</span>
+              <span onClickCapture={props.onClose}>
+                <ExternalExecutionSlot executionId={externalId} agentType={agentType} label={trace.title} nodeId={nodeId} status={executionStatus} surface="trace" />
+              </span>
+            </span>
+          ) }] : []),
           ...(worktree === undefined && inputRec?.['isolation'] === 'worktree' ? [{ key: t(COPY.toolRequestedIsolation), value: t(COPY.nodeKvWorktree) }] : []),
           ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
         ]} />
+        {error ? <Callout tone={executionStatus === 'aborted' ? 'warn' : 'err'}>{error}</Callout> : null}
       </ToolDetailSection>
       <ToolDetailSection title={t(COPY.nodeSectionPrompt)}>
         {trace.prompt !== undefined ? <ToolDetailText text={trace.prompt} /> : <span className="text-muted">{t(COPY.toolPromptUnavailable)}</span>}
       </ToolDetailSection>
       {worktree ? (
-        <ToolDetailSection title={t(COPY.nodeKvWorktree)}>
+        <ToolDetailSection title={t(COPY.nodeKvWorktree)} actions={
+          <span onClickCapture={props.onClose}>
+            <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={props.conversationId} trace />
+          </span>
+        }>
           <KvGrid items={[
             ...(worktree.branch ? [{ key: t(COPY.toolWorktreeBranch), value: <span className="mono">{worktree.branch}</span> }] : []),
             { key: t(COPY.toolWorktreePath), value: <span className="mono">{worktree.path}</span> },
@@ -107,21 +133,24 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
 
 export function WorkflowToolDetail(props: ToolDetailProps): ReactNode {
   const { locale, t } = useT()
-  const { run, runId, status, title, recordedStatus, done, total } = useWorkflowToolTrace(props)
+  const { run, runId, status, title, background, recordedStatus, done, total } = useWorkflowToolTrace(props)
+  const { items } = useToolCallItems(props, background)
   const unavailable = t(COPY.toolDataUnavailable)
-  const runStatus = run?.status ?? (runId !== undefined ? recordedStatus : undefined)
-  const executionStatus = runStatus !== undefined && runStatus !== 'running' ? runStatusLabel(runStatus, locale)
-    : run !== undefined ? statusLabel(status, locale) : unavailable
+  const executionStatus = status ? statusLabel(status, locale)
+    : runId && recordedStatus && recordedStatus !== 'running' ? runStatusLabel(recordedStatus, locale) : unavailable
   const nodes = run?.nodes ?? []
 
   return (
     <>
       <ToolDetailSection title={title} actions={runId !== undefined ? <ToolDetailNavigation runId={runId} useTasks={run !== undefined} onClose={props.onClose} /> : undefined}>
         <KvGrid items={[
+          ...items,
           { key: t(COPY.toolExecutionStatus), value: executionStatus },
+          { key: t(COPY.toolExecutionDuration), value: run ? <WorkflowTimingClock run={run} fallback={unavailable} /> : unavailable },
           { key: t(COPY.toolNodeProgress), value: total > 0 ? toolNodeProgressLabel(done, total, locale) : unavailable },
           ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
         ]} />
+        {run?.error ? <Callout tone={run.status === 'aborted' ? 'warn' : 'err'}>{run.error}</Callout> : null}
       </ToolDetailSection>
       {nodes.length > 0 ? (
         <List density="compact" label={t(COPY.toolNodeList)}>

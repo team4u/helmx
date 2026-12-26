@@ -239,7 +239,6 @@ export interface WorkflowHostLog {
   loadDetailCalls: number[]
   liveSubscriptions: number[]
   standbyOpens: Array<{ profileId?: string; options?: SDKTypes.OpenAgentStandbyOptions }>
-  activeToolCallIds: Set<string>
 }
 
 export function createWorkflowHostHarness(init: {
@@ -258,14 +257,14 @@ export function createWorkflowHostHarness(init: {
   locale?: HelmxLocale
   serverNowMs?: number
   worktreeSlots?: WorktreeSlotComponents
+  externalExecutionSlot?: ReactTypes.ComponentType<Record<string, unknown>>
   listNodeDirs?: SDKTypes.PluginClientNodesPort['listNodeDirs']
   onAction?: (pluginId: string, actionId: string, input: unknown) => Promise<unknown> | unknown
 }) {
-  const activeToolCallIds = new Set<string>()
   const timelineToolCallsStore = SDK.createTimelineToolCallsStore(init.timelineToolCalls)
   const log: WorkflowHostLog = {
     actions: [], drawers: [], workbenchTabs: [], workbenchOpens: [], workbenchParams: [],
-    screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], standbyOpens: [], activeToolCallIds,
+    screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], standbyOpens: [],
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
   const emptyRuns: WorkflowRunSummary[] = []
@@ -314,6 +313,12 @@ export function createWorkflowHostHarness(init: {
   const lives = init.conversationLives ?? {}
   const loadErrors = init.loadErrors ?? {}
   const pluginsSnapshot = { plugins: [], screens: [] }
+
+  const slotMap = [
+    ['builtin:workflow/worktree-inspect', 'builtin:changes', 'workflow-worktree-inspect', 'WorkflowWorktreeInspectSlot', init.worktreeSlots?.WorktreeInspectSlot],
+    ['builtin:workflow/worktree-trace-inspect', 'builtin:changes', 'workflow-trace-inspect', 'WorktreeTraceInspectSlot', init.worktreeSlots?.WorktreeTraceInspectSlot],
+    ['builtin:workflow/external-execution-inspect', 'test:external', 'inspect', 'Inspect', init.externalExecutionSlot],
+  ] as const
 
   const basePort: SDKTypes.PluginClientHostPort = createProxyMock<SDKTypes.PluginClientHostPort>({
     getAuthenticated: () => true,
@@ -370,23 +375,13 @@ export function createWorkflowHostHarness(init: {
     loadConversationDetail: (convId: number) => { log.loadDetailCalls.push(convId) },
     slots: {
       collectItems: (qualified: string) => {
-        const ws = init.worktreeSlots
-        if (!ws) return []
-        const slotMap = [
-          ['builtin:workflow/worktree-inspect', 'workflow-worktree-inspect', 'WorkflowWorktreeInspectSlot', ws.WorktreeInspectSlot],
-          ['builtin:workflow/worktree-trace-inspect', 'workflow-trace-inspect', 'WorktreeTraceInspectSlot', ws.WorktreeTraceInspectSlot],
-        ] as const
-        const hit = slotMap.find(([target, , , Comp]) => target === qualified && Comp !== undefined)
-        return hit ? [{ pluginId: 'builtin:changes', contributionId: hit[1], spec: { id: hit[1], target: qualified, client: { module: 'slots.tsx', export: hit[2] } } }] : []
+        const hit = slotMap.find(([target, , , , component]) => target === qualified && component !== undefined)
+        if (!hit) return []
+        const [target, pluginId, id, name] = hit
+        return [{ pluginId, contributionId: id, spec: { id, target, client: { module: 'slots.tsx', export: name } } }]
       },
       renderItem: (item: { pluginId: string; contributionId: string }, options: { conversationId?: number; slotProps?: Record<string, unknown> }) => {
-        const ws = init.worktreeSlots
-        const Component =
-          item.contributionId === 'workflow-worktree-inspect' || item.contributionId === 'worktree-inspect'
-            ? ws?.WorktreeInspectSlot
-            : item.contributionId === 'workflow-trace-inspect' || item.contributionId === 'worktree-trace-inspect'
-              ? ws?.WorktreeTraceInspectSlot
-              : undefined
+        const Component = slotMap.find(([, pluginId, id]) => pluginId === item.pluginId && id === item.contributionId)?.[4]
         if (!Component) return null
         const slotCtx = SDK.createPluginClientContext(basePort, item.pluginId, options.conversationId ?? init.conversationId)
         return React.createElement(SDK.PluginClientContext.Provider, { value: slotCtx }, React.createElement(Component, options.slotProps ?? {}))
@@ -410,10 +405,6 @@ export function createWorkflowHostHarness(init: {
   }, (prop) => (prop.startsWith('subscribe') ? () => NOOP : prop === 'openAgentStandby' || prop === 'openArtifactPreview' ? NOOP : undefined))
 
   const ctx = SDK.createPluginClientContext(basePort, 'builtin:workflow', init.conversationId)
-  const toolActivityRegistry: SDKTypes.ToolActivityRegistry = {
-    activeToolCallIds,
-    registerActivity: (callId) => { activeToolCallIds.add(callId); return () => { activeToolCallIds.delete(callId) } },
-  }
 
   const wrap = (node: ReactTypes.ReactNode): ReactTypes.ReactElement =>
     React.createElement(
@@ -422,10 +413,7 @@ export function createWorkflowHostHarness(init: {
         SDK.PluginClientHostContext.Provider, { value: basePort },
         React.createElement(
           SDK.PluginClientContext.Provider, { value: ctx },
-          React.createElement(
-            SDK.ToolActivityContext.Provider, { value: toolActivityRegistry },
-            React.createElement(SDK.TimelineToolCallsContext.Provider, { value: timelineToolCallsStore }, node),
-          ),
+          React.createElement(SDK.TimelineToolCallsContext.Provider, { value: timelineToolCallsStore }, node),
         ),
       ),
     )
@@ -451,7 +439,7 @@ export function createWorkflowHostHarness(init: {
   }
 
   return {
-    log, port: basePort, ctx, timelineToolCallsStore, mountNode, withMounted,
+    log, port: basePort, ctx, mountNode, withMounted,
     renderSsr: (node: ReactTypes.ReactNode): string => renderToString(wrap(node)),
     setRuns: (conversationId: number, runs: WorkflowRunSummary[]) => { sessionRuns.set(conversationId, runs); emitSet(listeners) },
     setConversations: (conversations: ConversationSummary[]) => { currentConversations = conversations; emitSet(hostListeners) },
