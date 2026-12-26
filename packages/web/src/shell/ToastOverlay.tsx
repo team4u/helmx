@@ -6,17 +6,16 @@ import { isImeComposing } from '../lib/ime.js'
 import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
-  useAuthenticated,
   useConversations,
   useGroupedUi,
   useNotices,
-  usePluginDocsSubset,
   usePlugins,
   useStoreActions,
 } from '../lib/store-context.js'
 import type { ResolvedTarget, ToastNotice } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
+import { useActivityDocs } from './use-attention-indicator.js'
 import { executeOmniboxDismissAction } from './activity-dismiss.js'
 import {
   collectNoticeDismissDocRefs,
@@ -71,7 +70,6 @@ const subscribeToVisibility = (listener: () => void) => {
 }
 
 function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
-  const authenticated = useAuthenticated()
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -81,7 +79,6 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     pauseNoticeTimer,
     resumeNoticeTimer,
     pushNotice,
-    ensurePluginDoc,
     invokePluginAction,
   } = useStoreActions()
   const { t } = useWebLocale()
@@ -166,20 +163,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
       }),
     [visibleNotices, conversations, plugins, groupedUi.screens],
   )
-  const dismissDocKeys = useMemo(
-    () => dismissDocRefs.map((ref) => `${ref.pluginId}/${ref.doc}`),
-    [dismissDocRefs],
-  )
-  const pluginDocs = usePluginDocsSubset(dismissDocKeys)
-
-  useEffect(() => {
-    if (!authenticated || dismissDocRefs.length === 0) return
-    for (const ref of dismissDocRefs) {
-      if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) {
-        void ensurePluginDoc(ref.pluginId, ref.doc)
-      }
-    }
-  }, [authenticated, dismissDocRefs, pluginDocs, ensurePluginDoc])
+  const pluginDocs = useActivityDocs(dismissDocRefs)
 
   const returnFocus = useCallback(() => {
     const enclosingDialog = overlayRef.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')

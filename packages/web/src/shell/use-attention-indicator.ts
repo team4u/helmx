@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useActiveModal,
-  useAuthConnection,
+  useAuthenticated,
   useConversationBackgroundSlice,
   useConversations,
   useHelmxSelector,
@@ -27,7 +27,7 @@ import {
   type ScreenEntriesAttentionIndicator,
 } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
-import { collectViewedScreenTargets } from './screen-status-model.js'
+import { collectViewedScreenTargets, type ScreenActivityDocRef } from './screen-status-model.js'
 import { extractRailQuickEntries, extractSidebarViews, type SidebarViewItem } from './sidebar-model.js'
 
 export interface GlobalAttentionValue {
@@ -61,29 +61,48 @@ function globalIndicator(trees: Trees, background: ConversationBackgroundIndex, 
   return indicator
 }
 
-export function useGlobalAttention(): GlobalAttentionValue {
-  const { authenticated } = useAuthConnection()
-  const location = useLocationTargets()
-  const reading = useHelmxSelector((s) => s.readingPaneTarget)
-  const primaryTarget = reading ?? location.primaryTarget
-  const rightTarget = reading ? null : location.rightTarget
-  const stage = useRightStage()
-  const rightStage = reading ? undefined : stage
-  const activeModal = useActiveModal()
-  const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
-  const trees = useAttentionTrees()
+export function useActivityDocs(refs: readonly ScreenActivityDocRef[], enabled = true) {
+  const authenticated = useAuthenticated()
   const { ensurePluginDoc } = useStoreActions()
-  const background = snapshot.byConversation
+  const keys = useMemo(() => refs.map(({ pluginId, doc }) => `${pluginId}/${doc}`), [refs])
+  const docs = usePluginDocsSubset(keys)
+  useEffect(() => {
+    if (!authenticated || !enabled) return
+    for (const { pluginId, doc } of refs) if (!Object.hasOwn(docs, `${pluginId}/${doc}`)) void ensurePluginDoc(pluginId, doc)
+  }, [refs, docs, authenticated, enabled, ensurePluginDoc])
+  return docs
+}
 
+export function useActivityBackground() {
+  const authenticated = useAuthenticated()
+  const { ensurePluginDoc } = useStoreActions()
+  const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
   useEffect(() => {
     if (!authenticated) return
-    for (const ref of badgeDocs) if (pendingBadgeDocs.has(`${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
+    for (const { pluginId, doc } of badgeDocs) if (pendingBadgeDocs.has(`${pluginId}/${doc}`)) void ensurePluginDoc(pluginId, doc)
   }, [badgeDocs, pendingBadgeDocs, authenticated, ensurePluginDoc])
+  return { background: snapshot.byConversation, pendingBadgeDocs }
+}
 
-  const viewedConversationIds = useMemo(
-    () => collectViewedConversationIds({ primaryTarget, rightTarget, rightStage, activeModal }),
-    [primaryTarget, rightTarget, rightStage, activeModal],
-  )
+export function useReadingTargets(includeCollapsed = false) {
+  const location = useLocationTargets()
+  const reading = useHelmxSelector((s) => s.readingPaneTarget)
+  const stage = useRightStage()
+  const primaryTarget = reading ?? location.primaryTarget
+  const rightTarget = reading ? null : location.rightTarget
+  const rightStage = !reading && (includeCollapsed || location.rightOpen) ? stage : undefined
+  return useMemo(() => ({ primaryTarget, rightTarget, rightStage }), [primaryTarget, rightTarget, rightStage])
+}
+
+export function useViewedConversations(targets: ReturnType<typeof useReadingTargets>) {
+  const activeModal = useActiveModal()
+  return useMemo(() => collectViewedConversationIds({ ...targets, activeModal }), [targets, activeModal])
+}
+
+export function useGlobalAttention(): GlobalAttentionValue {
+  const trees = useAttentionTrees()
+  const { background } = useActivityBackground()
+  const viewedConversationIds = useViewedConversations(useReadingTargets(true))
   const indicator = useMemo(
     () => globalIndicator(trees, background, viewedConversationIds),
     [trees, background, viewedConversationIds],
@@ -96,30 +115,12 @@ const toMobileNavScreenEntries = (items: ReadonlyArray<SidebarViewItem>): Mobile
     .map(({ pluginId, label, target, badge }) => ({ pluginId, label, target, ...(badge !== undefined ? { badge } : {}) }))
 
 function useScreenEntriesAttention(entries: ReadonlyArray<MobileNavScreenEntry>): ScreenEntriesAttentionIndicator {
-  const { authenticated } = useAuthConnection()
-  const location = useLocationTargets()
-  const reading = useHelmxSelector((s) => s.readingPaneTarget)
-  const primaryTarget = reading ?? location.primaryTarget
-  const rightTarget = reading ? null : location.rightTarget
-  const rightOpen = !reading && location.rightOpen
-  const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
-  const { ensurePluginDoc } = useStoreActions()
   const { locale } = useWebLocale()
-
+  const targets = useReadingTargets()
+  const viewedScreenTargets = useMemo(() => collectViewedScreenTargets(targets), [targets])
   const docRefs = useMemo(() => collectMobileNavAttentionDocs(entries, groupedUi.screens), [entries, groupedUi.screens])
-  const docKeys = useMemo(() => docRefs.map((r) => `${r.pluginId}/${r.doc}`), [docRefs])
-  const pluginDocs = usePluginDocsSubset(docKeys)
-
-  useEffect(() => {
-    if (!authenticated) return
-    for (const ref of docRefs) if (!Object.hasOwn(pluginDocs, `${ref.pluginId}/${ref.doc}`)) void ensurePluginDoc(ref.pluginId, ref.doc)
-  }, [docRefs, pluginDocs, authenticated, ensurePluginDoc])
-
-  const viewedScreenTargets = useMemo(
-    () => collectViewedScreenTargets({ primaryTarget, rightTarget, rightStage: rightOpen ? rightStage : undefined }),
-    [primaryTarget, rightTarget, rightOpen, rightStage],
-  )
+  const pluginDocs = useActivityDocs(docRefs)
   return useMemo(
     () => buildScreenEntriesAttention({ entries, screens: groupedUi.screens, pluginDocs, viewedScreenTargets, locale }),
     [entries, groupedUi.screens, pluginDocs, viewedScreenTargets, locale],

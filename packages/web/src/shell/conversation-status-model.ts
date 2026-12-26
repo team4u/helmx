@@ -19,6 +19,27 @@ export function publishBackgroundIndex(index: ConversationBackgroundIndex): Conv
 }
 export const isPublishedBackgroundIndex = (index: ConversationBackgroundIndex) => immutableIndexes.has(index)
 
+type ConversationLinks = ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>
+const childIndexes = new WeakMap<ConversationLinks, Map<number, number[]>>()
+
+// Set iteration visits newly added children in breadth-first order, even for overlapping roots or cycles.
+export function conversationSubtreeIds(conversations: ConversationLinks, roots: Iterable<number>, immutable = false): Set<number> {
+  let children = immutable && childIndexes.get(conversations)
+  if (!children) {
+    children = new Map<number, number[]>()
+    for (const { id, parentConversationId } of conversations) {
+      if (parentConversationId === undefined) continue
+      const siblings = children.get(parentConversationId)
+      if (siblings) siblings.push(id)
+      else children.set(parentConversationId, [id])
+    }
+    if (immutable) childIndexes.set(conversations, children)
+  }
+  const ids = new Set(roots)
+  for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child)
+  return ids
+}
+
 export const collectEnabledPluginIds = (plugins: ReadonlyArray<{ id: string } & PluginActivityLike>): Set<string> =>
   new Set(plugins.filter((p) => isPluginSummaryActive(p)).map((p) => p.id))
 

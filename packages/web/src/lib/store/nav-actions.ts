@@ -12,7 +12,7 @@ import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { isDocumentModal, previewKey, type DocumentModal, type PreviewOpenIntent } from '../preview-model.js'
 import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
-import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
+import { activeTargetForPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
   annotateRightStageFrame,
@@ -37,7 +37,7 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../right-stage-model.js'
-import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
+import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch } from '../space-navigation.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type HelmxStoreValue, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
@@ -82,7 +82,7 @@ export function createStoreNavActions(
   let searchFocusSeq = 0
   let entryLookup: NavSlice['highlightedEntry'] = null
 
-  const patchNav = (patch: Partial<NavSlice>): void => store.patchNav(patch)
+  const { patchNav } = store
 
   /** `anchor` carries a conversation entry deep link that resolved to the already-primary conversation: the live target adopts it so the hash stays shareable. */
   const primaryRevealPatch = (nav: NavSlice, shouldFocus: boolean, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): Partial<NavSlice> => {
@@ -159,24 +159,8 @@ export function createStoreNavActions(
       isDocumentModal(nav.activeModal) ? { activeModal: null } : undefined)
   }
 
-  const buildSpaceTargetInput = (): SpaceTargetInput => {
-    const live = store.getLiveState()
-    const catalog = store.getCatalogSlice()
-    return {
-      conversations: live.conversations,
-      profiles: catalog.profiles,
-      plugins: live.plugins,
-      assetsLoaded: catalog.profilesLoaded || catalog.assetsLoaded,
-      grouped: store.getGroupedUi(),
-      sidebarViews: store.getPrefsSlice().uiPreferences.sidebarViews,
-    }
-  }
-
   const publicNavActions: PublicStoreNavActions = {
-    setFocusedPanel: (panel) => {
-      const nav = store.getNavSlice()
-      patchNav({ focusedPanel: nav.rightMaximized && nav.rightOpen ? 'split' : resolveFocusedPanel(panel, nav.rightOpen) })
-    },
+    setFocusedPanel: (panel) => patchNav({ focusedPanel: panel }),
     setSidebarCollapsed: (collapsed) => {
       const nav = store.getNavSlice()
       persistSidebarCollapsed(collapsed)
@@ -187,14 +171,8 @@ export function createStoreNavActions(
       patchNav({ sidebarCollapsed: collapsed })
     },
     toggleSidebarCollapsed: () => {
-      const nav = store.getNavSlice()
-      if (nav.focusMode) {
-        persistSidebarCollapsed(false)
-        const patch = exitFocusModePatch(nav, { sidebarCollapsed: false })
-        if (patch) patchNav(patch)
-        return
-      }
-      publicNavActions.setSidebarCollapsed(!nav.sidebarCollapsed)
+      const { focusMode, sidebarCollapsed } = store.getNavSlice()
+      publicNavActions.setSidebarCollapsed(!focusMode && !sidebarCollapsed)
     },
     setFocusMode: (enabled) => {
       const nav = store.getNavSlice()
@@ -245,19 +223,9 @@ export function createStoreNavActions(
     pinRightTab: (key) => commitRightStageInPlace((s) => pinRightStageTab(s, key)),
     reorderRightTab: (fromKey, toIndex) => commitRightStageInPlace((s) => reorderRightStageTab(s, fromKey, toIndex)),
     // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
-    closeRightTab: (key, opts) => tabs.guardedCloseRightTabs([key], opts),
-    closeOtherRightTabs: (keepKey, opts) => {
-      const live = store.getRightStage().tabs.map(rightStageFrameKey)
-      if (!live.includes(keepKey)) return
-      const keys = live.filter((k) => k !== keepKey)
-      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: keepKey })
-    },
-    closeRightTabsToRight: (pivotKey, opts) => {
-      const tabsNow = store.getNavSlice().rightStage.tabs
-      const idx = tabsNow.findIndex((f) => rightStageFrameKey(f) === pivotKey)
-      const keys = idx === -1 ? [] : tabsNow.slice(idx + 1).map(rightStageFrameKey)
-      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: pivotKey })
-    },
+    closeRightTab: (key, opts) => tabs.close('split', [key], opts),
+    closeOtherRightTabs: (key, opts) => tabs.closeRelative('split', key, 'others', opts),
+    closeRightTabsToRight: (key, opts) => tabs.closeRelative('split', key, 'right', opts),
 
     promoteRightTargetToPrimary: (key) => {
       const nav = store.getNavSlice()
@@ -291,7 +259,7 @@ export function createStoreNavActions(
         patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
         return
       }
-      tabs.guardedCloseRightTabs(nav.rightStage.tabs.map(rightStageFrameKey), opts)
+      tabs.close('split', nav.rightStage.tabs.map(rightStageFrameKey), opts)
     },
 
     openFilePreview: (opts) => {
@@ -312,8 +280,7 @@ export function createStoreNavActions(
 
     setRightMaximized: (maximized) => {
       const nav = store.getNavSlice()
-      const next = maximized && nav.rightOpen
-      if (next !== nav.rightMaximized) patchNav({ rightMaximized: next, ...(next ? { focusedPanel: 'split' as const } : {}) })
+      if (nav.rightOpen && maximized !== nav.rightMaximized) patchNav({ rightMaximized: maximized })
     },
     toggleRightMaximized: () => publicNavActions.setRightMaximized(!store.getNavSlice().rightMaximized),
     setRightLocked: (locked) => {
@@ -434,7 +401,7 @@ export function createStoreNavActions(
     },
 
     openSpace: (space) => {
-      const res = resolveSpaceSwitch(space, store.getNavSlice().primaryTarget, tabs.getOpenTargetsByMru(), buildSpaceTargetInput())
+      const res = resolveSpaceSwitch(space, store.getNavSlice().primaryTarget, tabs.getOpenTargetsByMru(), tabs.buildSpaceTargetInput())
       if (res.kind === 'already-in-space') return
       if (res.kind === 'unavailable') {
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.noOpenableEntry'), body: space === 'views' ? store.ttInternal('shell.nav.noViewsBody') : store.ttInternal('shell.nav.noConversationsBody') })
@@ -496,7 +463,7 @@ export function createStoreNavActions(
 
     performHomeLanding: (initialLocation) => {
       if (!isSameLocationState(store.getLocationState(), initialLocation)) return
-      const input = buildSpaceTargetInput()
+      const input = tabs.buildSpaceTargetInput()
       const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
       if (!restored) {
         const home = defaultSpaceTarget('conversations', input)

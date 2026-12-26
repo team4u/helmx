@@ -72,28 +72,69 @@ export function SidebarViewsManager({
     if (fromIndex !== toIndex) onChangePreference(reorderPinnedSidebarViews(preference, entries, fromIndex, toIndex))
   }
 
-  if (entries.length === 0) {
+  const renderSection = (isPinned: boolean) => {
+    const items = isPinned ? pinned : unpinned
     return (
-      <div className="sidebar-group sidebar-views-manager">
-        <div className="sidebar-views-manager-bar">
-          <span className="sidebar-group-header">{t('shell.sidebar.viewsManageOpen')}</span>
-          <div className="sidebar-views-manager-actions">
-            <Button variant="secondary" size="xs" onClick={onDone}>
-              {t('shell.sidebar.viewsManageDone')}
-            </Button>
-          </div>
+      <div className="sidebar-views-manager-section" data-section={isPinned ? 'pinned' : 'unpinned'}>
+        <div className="sidebar-views-manager-section-label">
+          <span>{t(isPinned ? 'shell.sidebar.viewsManagePinnedSection' : 'shell.sidebar.viewsManageUnpinnedSection')}</span>
+          <span className="tabular-nums">{items.length}</span>
         </div>
-        <EmptyState compact title={t('shell.nav.noOpenableEntry')} hint={t('shell.nav.noViewsBody')} />
+        {items.length === 0 ? (
+          <div className="sidebar-views-manager-empty">
+            {t(isPinned ? 'shell.sidebar.viewsManageNonePinnedHint' : 'shell.sidebar.viewsManageAllPinnedHint')}
+          </div>
+        ) : (
+          <div className="sidebar-views-manager-list">
+            {items.map(({ screenKey, icon, label }, idx) => (
+              <div
+                key={screenKey}
+                className={`sidebar-views-manage-row${isPinned && draggingKey === screenKey ? ' is-dragging' : ''}`}
+                data-screen-key={screenKey}
+                data-drop-position={isPinned && dropIndicator?.key === screenKey ? dropIndicator.position : undefined}
+                draggable={isPinned ? items.length > 1 : undefined}
+                onDragStart={isPinned ? (e) => onDragStart(e, screenKey) : undefined}
+                onDragOver={isPinned ? (e) => onDragOver(e, screenKey) : undefined}
+                onDrop={isPinned ? (e) => onDrop(e, screenKey) : undefined}
+                onDragEnd={isPinned ? clearDrag : undefined}
+              >
+                {isPinned && <span className="sidebar-views-manage-grip" aria-hidden="true">
+                  <HelmxIcon name="grip-vertical" size={12} />
+                </span>}
+                <HelmxIcon name={icon} size={14} className="sidebar-views-manage-icon" />
+                <span className="sidebar-views-manage-label" title={label}>{label}</span>
+                <span className="sidebar-views-manage-controls">
+                  {isPinned && ([-1, 1] as const).map((delta) => (
+                    <IconButton
+                      key={delta}
+                      variant="ghost"
+                      size="xs"
+                      icon={delta < 0 ? 'arrow-up' : 'arrow-down'}
+                      label={t(delta < 0 ? 'shell.sidebar.viewsManageMoveUp' : 'shell.sidebar.viewsManageMoveDown', { label })}
+                      disabled={!items[idx + delta]}
+                      onClick={() => move(screenKey, delta)}
+                    />
+                  ))}
+                  <Switch
+                    checked={isPinned}
+                    aria-label={t(isPinned ? 'shell.sidebar.viewsManageUnpin' : 'shell.sidebar.viewsManagePin', { label })}
+                    onChange={(checked) => togglePin(screenKey, checked)}
+                  />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     )
   }
 
   return (
-    <div className="sidebar-group sidebar-views-manager" data-testid="sidebar-views-manager">
+    <div className="sidebar-group sidebar-views-manager" data-testid={entries.length ? 'sidebar-views-manager' : undefined}>
       <div className="sidebar-views-manager-bar">
         <span className="sidebar-group-header">{t('shell.sidebar.viewsManageOpen')}</span>
         <div className="sidebar-views-manager-actions">
-          {customized && (
+          {entries.length > 0 && customized && (
             <Tooltip content={t('shell.sidebar.viewsManageReset')} side="bottom">
               <Button variant="inline" size="xs" onClick={onResetPreference}>
                 {t('shell.sidebar.viewsManageReset')}
@@ -106,90 +147,9 @@ export function SidebarViewsManager({
         </div>
       </div>
 
-      <div className="sidebar-views-manager-section" data-section="pinned">
-        <div className="sidebar-views-manager-section-label">
-          <span>{t('shell.sidebar.viewsManagePinnedSection')}</span>
-          <span className="tabular-nums">{pinned.length}</span>
-        </div>
-        {pinned.length === 0 ? (
-          <div className="sidebar-views-manager-empty">{t('shell.sidebar.viewsManageNonePinnedHint')}</div>
-        ) : (
-          <div className="sidebar-views-manager-list">
-            {pinned.map((entry, idx) => (
-              <div
-                key={entry.screenKey}
-                className={`sidebar-views-manage-row${draggingKey === entry.screenKey ? ' is-dragging' : ''}`}
-                data-screen-key={entry.screenKey}
-                data-drop-position={dropIndicator?.key === entry.screenKey ? dropIndicator.position : undefined}
-                draggable={pinned.length > 1}
-                onDragStart={(e) => onDragStart(e, entry.screenKey)}
-                onDragOver={(e) => onDragOver(e, entry.screenKey)}
-                onDrop={(e) => onDrop(e, entry.screenKey)}
-                onDragEnd={clearDrag}
-              >
-                <span className="sidebar-views-manage-grip" aria-hidden="true">
-                  <HelmxIcon name="grip-vertical" size={12} />
-                </span>
-                <HelmxIcon name={entry.icon} size={14} className="sidebar-views-manage-icon" />
-                <span className="sidebar-views-manage-label" title={entry.label}>
-                  {entry.label}
-                </span>
-                <span className="sidebar-views-manage-controls">
-                  <IconButton
-                    variant="ghost"
-                    size="xs"
-                    icon="arrow-up"
-                    label={t('shell.sidebar.viewsManageMoveUp', { label: entry.label })}
-                    disabled={idx === 0}
-                    onClick={() => move(entry.screenKey, -1)}
-                  />
-                  <IconButton
-                    variant="ghost"
-                    size="xs"
-                    icon="arrow-down"
-                    label={t('shell.sidebar.viewsManageMoveDown', { label: entry.label })}
-                    disabled={idx === pinned.length - 1}
-                    onClick={() => move(entry.screenKey, 1)}
-                  />
-                  <Switch
-                    checked
-                    aria-label={t('shell.sidebar.viewsManageUnpin', { label: entry.label })}
-                    onChange={(checked) => togglePin(entry.screenKey, checked)}
-                  />
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="sidebar-views-manager-section" data-section="unpinned">
-        <div className="sidebar-views-manager-section-label">
-          <span>{t('shell.sidebar.viewsManageUnpinnedSection')}</span>
-          <span className="tabular-nums">{unpinned.length}</span>
-        </div>
-        {unpinned.length === 0 ? (
-          <div className="sidebar-views-manager-empty">{t('shell.sidebar.viewsManageAllPinnedHint')}</div>
-        ) : (
-          <div className="sidebar-views-manager-list">
-            {unpinned.map((entry) => (
-              <div key={entry.screenKey} className="sidebar-views-manage-row" data-screen-key={entry.screenKey}>
-                <HelmxIcon name={entry.icon} size={14} className="sidebar-views-manage-icon" />
-                <span className="sidebar-views-manage-label" title={entry.label}>
-                  {entry.label}
-                </span>
-                <span className="sidebar-views-manage-controls">
-                  <Switch
-                    checked={false}
-                    aria-label={t('shell.sidebar.viewsManagePin', { label: entry.label })}
-                    onChange={(checked) => togglePin(entry.screenKey, checked)}
-                  />
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {entries.length ? <>{renderSection(true)}{renderSection(false)}</> : (
+        <EmptyState compact title={t('shell.nav.noOpenableEntry')} hint={t('shell.nav.noViewsBody')} />
+      )}
     </div>
   )
 }

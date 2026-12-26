@@ -3,7 +3,7 @@ import type { StatusLightTone } from '@helmx/ui'
 import { resolveWorkbenchPanelBadge } from '../conversation/workbench-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type QualifiedUiSpec } from '../lib/types.js'
-import { conversationStatusTooltip, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
 const STANDING_STATUS_RANK: Record<string, number> = { error: 4, blocked: 3, working: 2, done: 1 }
@@ -142,27 +142,14 @@ export function resolveConversationSubtreeBackground(
 ): ConversationBackgroundActivity | undefined {
   if (!background?.size) return undefined
   if (!conversations?.length) return background.get(conversationId)
-  const childrenByParent = new Map<number, number[]>()
-  for (const conv of conversations) {
-    if (conv.parentConversationId === undefined) continue
-    const list = childrenByParent.get(conv.parentConversationId)
-    if (list) list.push(conv.id)
-    else childrenByParent.set(conv.parentConversationId, [conv.id])
-  }
   let active = false
   const parts: string[] = []
-  const visited = new Set<number>()
-  const queue = [conversationId]
-  for (let i = 0; i < queue.length; i++) {
-    const id = queue[i]!
-    if (visited.has(id)) continue
-    visited.add(id)
+  for (const id of conversationSubtreeIds(conversations, [conversationId], isPublishedBackgroundIndex(background))) {
     const act = background.get(id)
     if (act?.active) {
       active = true
       for (const frag of act.summary.split(SUMMARY_SEPARATOR)) appendUniqueFragment(parts, frag)
     }
-    for (const childId of childrenByParent.get(id) ?? []) if (!visited.has(childId)) queue.push(childId)
   }
   return active ? { active: true, summary: parts.join(SUMMARY_SEPARATOR) } : undefined
 }

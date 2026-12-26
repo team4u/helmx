@@ -17,7 +17,7 @@ import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { collectAttentionTrees, composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import { collectEnabledPluginIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
-import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, type ScreenActivityDocRef } from './screen-status-model.js'
+import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
 
@@ -160,7 +160,7 @@ export function buildGlobalActivitySummary(
   const enabledIds = collectEnabledPluginIds(plugins)
   const enabledScreens = screens.filter((s) => enabledIds.has(s.pluginId))
   const screenByCoord = new Map(enabledScreens.map((s) => [`${s.pluginId}/${s.spec.id}`, s] as const))
-  const existingConvIds = new Set(conversations.map((c) => c.id))
+  const existingConvIds = conversationIndex(conversations)
   const items: GlobalActivityItem[] = []
 
   for (const agg of attentionTrees) {
@@ -227,8 +227,7 @@ export function buildGlobalActivitySummary(
     if (bucket === 'unread_done' && isViewed) continue
     const screenEntry = screenByCoord.get(coord)
     const tabKey = targetToWorkspaceTabKey(pi.target, enabledScreens)
-    const mr = pi.source.markRead
-    const markRead = mr && (pi.statusTone === 'done' || pi.statusTone === 'failed') && (mr.tones ?? ['done']).includes(pi.statusTone) ? mr : undefined
+    const markRead = screenMarkReadAction(pi.source.markRead, pi.statusTone)
     items.push({
       id: `plugin:${coord}:${pi.itemId}`,
       sourceKind: 'plugin',
@@ -310,35 +309,43 @@ export function resolveTabsButtonStatusLight(
   return null
 }
 
+function activityFields(item: GlobalActivityItem, scope?: { conv?: ConversationSummary }) {
+  const { title, icon, sourceLabel, pluginId, screenId, statusTone, statusLabel } = item
+  const conv = scope?.conv
+  return {
+    title, icon, breadcrumb: [sourceLabel],
+    workspaceTabStatusTone: statusTone,
+    workspaceTabStatusLabel: statusLabel,
+    affinity: item.sourceKind === 'conversation' && scope
+      ? { surfaces: ['conversation', 'overview'] as const, ...pickDefinedFields(item, 'conversationId'), ...(conv?.profileId ? { profileId: conv.profileId } : {}) }
+      : { surfaces: ['screen'] as const, ...(pluginId ? { pluginId } : {}), ...(screenId ? { screenId } : {}) },
+    searchTerms: {
+      primary: dedupeStrings([title]),
+      breadcrumb: dedupeStrings([sourceLabel]),
+      aliases: dedupeStrings([
+        ...buildStatusSearchAliases(statusTone, false, false, statusLabel),
+        item.detail, scope && item.metaText, pluginId, screenId,
+        pluginId && screenId ? `${pluginId}/${screenId}` : undefined,
+        conv?.profileId, conv?.cwd,
+      ]),
+    },
+  }
+}
+
 export function buildGlobalActivityOmniboxItems(summary: GlobalActivitySummary | undefined): OmniboxItem[] {
-  if (!summary?.items.length) return []
   const out: OmniboxItem[] = []
-  for (const item of summary.items) {
+  for (const item of summary?.items ?? []) {
     if (item.sourceKind !== 'plugin' || item.openTabKey !== null) continue
     const detail = item.detail?.trim() || item.statusLabel
     const hasUniqueTabKey = item.tabKey.includes('?') || (item.target.kind === 'screen' && (!item.target.params || Object.keys(item.target.params).length === 0))
     out.push({
+      ...activityFields(item),
       id: `activity:${item.id}`,
       kind: 'resource',
       scope: 'pages',
       group: 'pages',
-      title: item.title,
-      breadcrumb: [item.sourceLabel],
       subtitle: detail ? `${item.sourceLabel} · ${detail}` : item.sourceLabel,
-      icon: item.icon,
       ...(hasUniqueTabKey ? { workspaceTabKey: item.tabKey } : {}),
-      workspaceTabStatusTone: item.statusTone,
-      workspaceTabStatusLabel: item.statusLabel,
-      affinity: { surfaces: ['screen'], ...(item.pluginId ? { pluginId: item.pluginId } : {}), ...(item.screenId ? { screenId: item.screenId } : {}) },
-      searchTerms: {
-        primary: dedupeStrings([item.title]),
-        breadcrumb: dedupeStrings([item.sourceLabel]),
-        aliases: dedupeStrings([
-          ...buildStatusSearchAliases(item.statusTone, false, false, item.statusLabel),
-          item.detail, item.pluginId, item.screenId,
-          item.pluginId && item.screenId ? `${item.pluginId}/${item.screenId}` : undefined,
-        ]),
-      },
       intent: { type: 'navigate', target: item.target },
     })
   }
@@ -363,11 +370,9 @@ export function buildActivityScopeOmniboxItem(
     kind: item.sourceKind === 'conversation' ? 'conversation' : 'resource',
     scope: 'activity',
     group: BUCKET_META[item.bucket].omniboxGroup,
-    title: item.title,
-    breadcrumb: [item.sourceLabel],
+    ...activityFields(item, { conv }),
     ...(subtitle ? { subtitle } : {}),
     ...(item.metaText ? { metaText: item.metaText } : {}),
-    icon: item.icon,
     ...(item.openTabKey
       ? {
           statusBadge: { label: ctx.t(isActive ? 'modals.omnibox.status.current' : 'shell.activity.openCue'), tone: isActive ? ('accent' as const) : ('neutral' as const) },
@@ -376,8 +381,6 @@ export function buildActivityScopeOmniboxItem(
           ...(openTab && openTab.fixed !== true ? { workspaceTabClosable: true } : {}),
         }
       : {}),
-    workspaceTabStatusTone: item.statusTone,
-    workspaceTabStatusLabel: item.statusLabel,
     ...(conv ? { conv } : {}),
     activity: {
       bucket: item.bucket,
@@ -391,20 +394,6 @@ export function buildActivityScopeOmniboxItem(
       ...(item.rootConversationId !== undefined ? { rootConversationId: item.rootConversationId, rootTitle: item.title } : {}),
       ...(item.conversationId !== undefined ? { targetConversationId: item.conversationId } : {}),
       ...pickDefinedFields(item, 'previewConversationId', 'erroredConversationIds', 'unreadConversationId', 'pluginId', 'pluginItemId', 'markRead'),
-    },
-    affinity:
-      item.sourceKind === 'conversation'
-        ? { surfaces: ['conversation', 'overview'], ...(item.conversationId !== undefined ? { conversationId: item.conversationId } : {}), ...(conv?.profileId ? { profileId: conv.profileId } : {}) }
-        : { surfaces: ['screen'], ...(item.pluginId ? { pluginId: item.pluginId } : {}), ...(item.screenId ? { screenId: item.screenId } : {}) },
-    searchTerms: {
-      primary: dedupeStrings([item.title]),
-      breadcrumb: dedupeStrings([item.sourceLabel]),
-      aliases: dedupeStrings([
-        ...buildStatusSearchAliases(item.statusTone, false, false, item.statusLabel),
-        item.detail, item.metaText, item.pluginId, item.screenId,
-        item.pluginId && item.screenId ? `${item.pluginId}/${item.screenId}` : undefined,
-        conv?.profileId, conv?.cwd,
-      ]),
     },
     intent: nav.kind === 'activate-tab' ? { type: 'activate-tab', tabKey: nav.tabKey, splitTarget: item.target } : { type: 'navigate', target: item.target },
   }

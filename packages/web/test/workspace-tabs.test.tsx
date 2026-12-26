@@ -1189,6 +1189,26 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual([guardCalls, guardStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]), guardStore.getWorkspaceTabs().recentlyClosed.map((x) => x.key)], [3, [['agent:assistant', true]], ['c/1', 'c/3', 'c/2']])
   })
 
+  test('a confirmation from the previous session cannot close a reopened tab', async () => {
+    const store = makeTestStore({ conversations: [makeConv(1), makeConv(2)], profiles: DEFAULT_PROFILES })
+    const approval = deferred<boolean>()
+    store.registerWorkspaceTabCloseGuard('c/1', () => approval.promise)
+    store.actions.closeWorkspaceTab('c/1')
+    store.prepareLogoutHistoryReset()
+    store.finishLogoutStateReset()
+    store.runInBatch(() => {
+      store.commitInternal({ auth: { ...store.getAuthSlice(), authenticated: true } })
+      store.updateLive((state) => ({ ...state, conversations: [makeConv(1), makeConv(2)] }))
+      store.actions.openTarget(convT(1))
+      store.actions.openTarget(convT(2))
+    })
+    const before = store.getWorkspaceTabs()
+    assert.ok(getTab(store, 'c/1'))
+    approval.resolve(true)
+    await flushMacrotask()
+    assert.equal(store.getWorkspaceTabs(), before)
+  })
+
   test('sidebar pinned/preview nav shells, Omnibox Open badge + Reopen command, and resolveRightFrameIcon', async () => {
     const sidebarUi: HelmxStoreValue['uiContributions'] = [
       ...NOTES_UI,

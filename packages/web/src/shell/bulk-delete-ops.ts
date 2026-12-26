@@ -4,6 +4,7 @@ import {
   type AskSpec,
   type ConversationSummary,
 } from '@helmx/protocol/browser'
+import { conversationSubtreeIds } from './conversation-status-model.js'
 import { coreRpc } from '../lib/api.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { errorText } from '../lib/error-text.js'
@@ -34,34 +35,16 @@ export function computeDeletionImpact(
 ): DeletionImpactSummary {
   const targetSet = new Set(targetIds)
   const convById = new Map(conversations.map((c) => [c.id, c]))
-  const childrenByParent = new Map<number, number[]>()
-  for (const c of conversations) {
-    if (c.parentConversationId !== undefined) {
-      const list = childrenByParent.get(c.parentConversationId)
-      if (list) list.push(c.id)
-      else childrenByParent.set(c.parentConversationId, [c.id])
-    }
-  }
   const askCountByConv = new Map<number, number>()
   for (const a of pendingAsks ?? []) {
     if (a.status === 'pending') askCountByConv.set(a.conversationId, (askCountByConv.get(a.conversationId) ?? 0) + 1)
   }
 
-  const visited = new Set<number>()
-  const queue = [...targetSet]
-  for (let i = 0; i < queue.length; i += 1) {
-    const id = queue[i]!
-    if (visited.has(id)) continue
-    visited.add(id)
-    for (const childId of childrenByParent.get(id) ?? []) if (!visited.has(childId)) queue.push(childId)
-  }
-
-  let descendantCount = 0
+  const visited = conversationSubtreeIds(conversations, targetSet)
   let activeRunCount = 0
   let pendingAskCount = 0
   let knownArtifactCount = 0
   for (const id of visited) {
-    if (!targetSet.has(id)) descendantCount += 1
     const c = convById.get(id)
     if (c?.status === 'working') activeRunCount += 1
     pendingAskCount += Math.max(c?.pendingAskCount ?? 0, askCountByConv.get(id) ?? 0)
@@ -69,7 +52,7 @@ export function computeDeletionImpact(
   }
   return {
     targetCount: targetSet.size,
-    descendantCount,
+    descendantCount: visited.size - targetSet.size,
     totalConversationCount: visited.size,
     activeRunCount,
     pendingAskCount,

@@ -1,4 +1,4 @@
-import { HELMX_LOCALES, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
+import { HELMX_LOCALES, resolveLocalizedText, type HelmxLocale, type LocalizedText, type ScreenActivityMarkReadSpec } from '@helmx/protocol/browser'
 import type { OmniboxItem } from './types.js'
 
 export function extractLocalizedStrings(text: LocalizedText | undefined): string[] {
@@ -56,12 +56,22 @@ export type OmniboxDismissIndicatorAction =
       readonly footerKey: 'modals.omnibox.footerMarkRead' | 'modals.omnibox.footerDismissError'
     }
 
-const clearConvError = (conversationIds: ReadonlyArray<number>): OmniboxDismissIndicatorAction => ({
+export const clearConvError = (conversationIds: ReadonlyArray<number>): OmniboxDismissIndicatorAction => ({
   kind: 'clear-conv-error', conversationIds, labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
 })
-const markConvRead = (conversationId: number): OmniboxDismissIndicatorAction => ({
+export const markConvRead = (conversationId: number): OmniboxDismissIndicatorAction => ({
   kind: 'mark-conv-read', conversationId, labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
 })
+
+export function markPluginRead(
+  pluginId: string, itemId: string, markRead: ScreenActivityMarkReadSpec, failed: boolean,
+): OmniboxDismissIndicatorAction {
+  return {
+    kind: 'mark-plugin-read', pluginId, itemId, actionId: markRead.actionId, itemIdParam: markRead.itemIdParam ?? 'id',
+    labelKey: failed ? 'shell.overview.dismissError' : 'shell.overview.markRead',
+    footerKey: failed ? 'modals.omnibox.footerDismissError' : 'modals.omnibox.footerMarkRead',
+  }
+}
 
 export function resolveOmniboxItemDismissAction(item: OmniboxItem | undefined): OmniboxDismissIndicatorAction | null {
   if (item === undefined) return null
@@ -72,16 +82,7 @@ export function resolveOmniboxItemDismissAction(item: OmniboxItem | undefined): 
       return act.unreadConversationId !== undefined ? markConvRead(act.unreadConversationId) : null
     }
     if (act.markRead !== undefined && act.pluginId !== undefined && act.pluginItemId !== undefined) {
-      const isFailed = act.statusTone === 'failed'
-      return {
-        kind: 'mark-plugin-read',
-        pluginId: act.pluginId,
-        actionId: act.markRead.actionId,
-        itemIdParam: act.markRead.itemIdParam ?? 'id',
-        itemId: act.pluginItemId,
-        labelKey: isFailed ? 'shell.overview.dismissError' : 'shell.overview.markRead',
-        footerKey: isFailed ? 'modals.omnibox.footerDismissError' : 'modals.omnibox.footerMarkRead',
-      }
+      return markPluginRead(act.pluginId, act.pluginItemId, act.markRead, act.statusTone === 'failed')
     }
     return null
   }

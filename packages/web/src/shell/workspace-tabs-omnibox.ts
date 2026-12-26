@@ -1,5 +1,6 @@
-import type { StatusLightTone } from '@helmx/ui'
+import type { StatusLightTone, TabStripItem } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
 import { isPaneGroupTab } from './pane-actions.js'
@@ -64,114 +65,86 @@ export function buildStatusSearchAliases(
   return aliases
 }
 
-const findConv = (target: ResolvedTarget | null, convById: ReadonlyMap<number, ConversationSummary>) =>
-  target?.kind === 'conversation' ? convById.get(target.conversationId) : undefined
+function tabItem(
+  catalog: WorkspaceTabsCatalog, tab: TabStripItem, target: ResolvedTarget | null,
+  location?: { activeKey: string; rank: number },
+): OmniboxItem {
+  const { key, label } = tab
+  const open = location && tab
+  const active = key === location?.activeKey
+  const conv = target?.kind === 'conversation' ? conversationIndex(catalog.conversations).get(target.conversationId) : undefined
+  const group = resolveWorkspaceTabGroup(key, catalog)
+  const subtitle = open?.subtitle ?? resolveWorkspaceTabSubtitle(key, catalog)
+  const groupedSubtitle = open && resolveWorkspaceTabGroupedSubtitle(key, catalog)
+  const title = open ? label : conv?.title.trim() || label.trim() || key
+  const affinity = resolveTabAffinity(target, conv)
+  const icon = open ? open.icon : 'rotate-ccw'
+  const aliases = open ? buildStatusSearchAliases(open.statusTone, !!open.dirty, !!open.preview, open.statusLabel)
+    : ['closed', 'reopen', 'restore', '最近关闭', '恢复']
+  aliases.push(group.label, subtitle ?? '', groupedSubtitle ?? '', open?.title ?? '')
+  if (conv) aliases.push(conv.profileId, `#${conv.id}`, String(conv.id), ...(conv.tags ?? []))
+  if (open && target?.kind === 'agent') aliases.push(target.profileId, 'new topic', 'standby', '新话题', '待命')
+  if (target?.kind === 'screen') {
+    aliases.push(target.pluginId, target.screenId)
+    if (open) aliases.push(`${target.pluginId}/${target.screenId}`)
+  }
+  const item: OmniboxItem = {
+    id: `${open ? 'tab' : 'closed-tab'}:${key}`,
+    kind: 'tab',
+    scope: 'tabs',
+    group: open ? 'open-tabs' : 'closed-tabs',
+    title,
+    ...(subtitle ? { subtitle } : {}),
+    ...(groupedSubtitle ? { groupedSubtitle } : {}),
+    ...(conv ? { metaText: `#${conv.id}`, conv } : {}),
+    ...(icon !== undefined ? { icon } : {}),
+    ...(affinity ? { affinity } : {}),
+    workspaceTabKey: key,
+    statusBadge: {
+      label: catalog.t(!open ? 'modals.omnibox.status.closed' : active ? 'modals.omnibox.status.current' : 'modals.omnibox.status.open'),
+      tone: active ? 'accent' : 'neutral',
+    },
+    searchTerms: {
+      primary: dedupeStrings([title, conv?.title]),
+      breadcrumb: dedupeStrings([group.label]),
+      aliases: dedupeStrings(aliases),
+      ...(open && conv ? { exactTokens: [`#${conv.id}`] } : {}),
+    },
+    intent: {
+      type: open ? 'activate-tab' : 'reopen-closed-tab', tabKey: key,
+      ...(target && !isPaneGroupTab(key) ? { splitTarget: target } : {}),
+    },
+  }
+  if (location) {
+    item.workspaceTabActive = active
+    item.workspaceTabClosable = !tab.fixed
+    item.workspaceTabMruRank = location.rank
+    if (tab.preview) item.workspaceTabPreview = true
+    if (tab.dirty) item.workspaceTabDirty = true
+    if (tab.statusTone !== undefined) item.workspaceTabStatusTone = tab.statusTone
+    if (tab.statusLabel !== undefined) item.workspaceTabStatusLabel = tab.statusLabel
+  }
+  return item
+}
 
 export function buildWorkspaceOpenTabItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const workspaceTabs = ctx.workspaceTabs
-  if (!workspaceTabs?.strip.tabs.length) return []
+  const workspace = ctx.workspaceTabs
+  if (!workspace?.strip.tabs.length) return []
   const catalog = buildCatalog(ctx)
-  const mruRankByKey = new Map<string, number>()
-  buildWorkspaceTabMruKeys(workspaceTabs.strip).forEach((k, i) => {
-    if (!mruRankByKey.has(k)) mruRankByKey.set(k, i)
-  })
-  const convById = new Map(ctx.conversations.map((c) => [c.id, c] as const))
-  const { activeKey, tabs } = workspaceTabs.strip
-
-  return tabs.map((tab, i) => {
-    const target = resolveWorkspaceTabTarget(workspaceTabs, tab.key)
-    const conv = findConv(target, convById)
-    const group = resolveWorkspaceTabGroup(tab.key, catalog)
-    const subtitle = typeof tab.subtitle === 'string' ? tab.subtitle : resolveWorkspaceTabSubtitle(tab.key, catalog)
-    const groupedSubtitle = resolveWorkspaceTabGroupedSubtitle(tab.key, catalog)
-    const isActive = tab.key === activeKey
-    const isPreview = tab.preview === true
-    const isDirty = tab.dirty === true
-    const affinity = resolveTabAffinity(target, conv)
-    return {
-      id: `tab:${tab.key}`,
-      kind: 'tab',
-      scope: 'tabs',
-      group: 'open-tabs',
-      title: tab.label,
-      ...(subtitle ? { subtitle } : {}),
-      ...(groupedSubtitle ? { groupedSubtitle } : {}),
-      ...(conv ? { metaText: `#${conv.id}`, conv } : {}),
-      ...(tab.icon !== undefined ? { icon: tab.icon } : {}),
-      statusBadge: { label: ctx.t(isActive ? 'modals.omnibox.status.current' : 'modals.omnibox.status.open'), tone: isActive ? 'accent' : 'neutral' },
-      ...(affinity ? { affinity } : {}),
-      workspaceTabKey: tab.key,
-      workspaceTabActive: isActive,
-      workspaceTabClosable: tab.fixed !== true,
-      ...(isPreview ? { workspaceTabPreview: true } : {}),
-      ...(isDirty ? { workspaceTabDirty: true } : {}),
-      ...(tab.statusTone !== undefined ? { workspaceTabStatusTone: tab.statusTone } : {}),
-      ...(tab.statusLabel !== undefined ? { workspaceTabStatusLabel: tab.statusLabel } : {}),
-      workspaceTabMruRank: mruRankByKey.get(tab.key) ?? mruRankByKey.size + i,
-      searchTerms: {
-        primary: dedupeStrings([tab.label, ...(conv ? [conv.title] : [])]),
-        breadcrumb: dedupeStrings([group.label]),
-        aliases: dedupeStrings([
-          ...buildStatusSearchAliases(tab.statusTone, isDirty, isPreview, tab.statusLabel),
-          group.label,
-          subtitle,
-          groupedSubtitle,
-          tab.title,
-          ...(conv ? [conv.profileId, `#${conv.id}`, String(conv.id), ...(conv.tags ?? [])] : []),
-          ...(target?.kind === 'agent' ? [target.profileId, 'new topic', 'standby', '新话题', '待命'] : []),
-          ...(target?.kind === 'screen' ? [target.pluginId, target.screenId, `${target.pluginId}/${target.screenId}`] : []),
-        ]),
-        ...(conv ? { exactTokens: [`#${conv.id}`] } : {}),
-      },
-      intent: { type: 'activate-tab', tabKey: tab.key, ...(target && !isPaneGroupTab(tab.key) ? { splitTarget: target } : {}) },
-    }
-  })
+  const ranks = new Map(buildWorkspaceTabMruKeys(workspace.strip).map((key, i) => [key, i]))
+  return workspace.strip.tabs.map((tab, i) => tabItem(catalog, tab, resolveWorkspaceTabTarget(workspace, tab.key),
+    { activeKey: workspace.strip.activeKey, rank: ranks.get(tab.key) ?? ranks.size + i }))
 }
 
 export function buildWorkspaceClosedTabItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const workspaceTabs = ctx.workspaceTabs
-  if (!workspaceTabs?.recentlyClosed.length) return []
+  const workspace = ctx.workspaceTabs
+  if (!workspace?.recentlyClosed.length) return []
   const catalog = buildCatalog(ctx)
-  const openKeys = new Set(workspaceTabs.strip.tabs.map((t) => t.key))
-  const convById = new Map(ctx.conversations.map((c) => [c.id, c] as const))
-  const items: OmniboxItem[] = []
-
-  for (const entry of workspaceTabs.recentlyClosed) {
-    if (items.length >= MAX_OMNIBOX_CLOSED_TABS) break
-    if (openKeys.has(entry.key) || isWorkspaceTabKeyPruned(entry.key, catalog)) continue
-    const target = entry.target ?? parseWorkspaceTabKeyToTarget(entry.key)
-    const conv = findConv(target, convById)
-    const group = resolveWorkspaceTabGroup(entry.key, catalog)
-    const subtitle = resolveWorkspaceTabSubtitle(entry.key, catalog)
-    const affinity = resolveTabAffinity(target, conv)
-    const title = conv?.title.trim() || entry.label.trim() || entry.key
-    items.push({
-      id: `closed-tab:${entry.key}`,
-      kind: 'tab',
-      scope: 'tabs',
-      group: 'closed-tabs',
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      ...(conv ? { metaText: `#${conv.id}`, conv } : {}),
-      icon: 'rotate-ccw',
-      statusBadge: { label: ctx.t('modals.omnibox.status.closed'), tone: 'neutral' },
-      ...(affinity ? { affinity } : {}),
-      workspaceTabKey: entry.key,
-      searchTerms: {
-        primary: dedupeStrings([title, ...(conv ? [conv.title] : [])]),
-        breadcrumb: dedupeStrings([group.label]),
-        aliases: dedupeStrings([
-          'closed', 'reopen', 'restore', '最近关闭', '恢复',
-          group.label,
-          subtitle,
-          ...(conv ? [conv.profileId, `#${conv.id}`, String(conv.id), ...(conv.tags ?? [])] : []),
-          ...(target?.kind === 'screen' ? [target.pluginId, target.screenId] : []),
-        ]),
-      },
-      intent: { type: 'reopen-closed-tab', tabKey: entry.key, ...(target && !isPaneGroupTab(entry.key) ? { splitTarget: target } : {}) },
-    })
-  }
-  return items
+  const openKeys = new Set(workspace.strip.tabs.map((tab) => tab.key))
+  return workspace.recentlyClosed
+    .filter(({ key }) => !openKeys.has(key) && !isWorkspaceTabKeyPruned(key, catalog))
+    .slice(0, MAX_OMNIBOX_CLOSED_TABS)
+    .map((entry) => tabItem(catalog, entry, entry.target ?? parseWorkspaceTabKeyToTarget(entry.key)))
 }
 
 export function buildWorkspaceOmniboxTabGroups(ctx: OmniboxDomainBuildContext): OmniboxTabGroupBucket[] {

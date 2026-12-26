@@ -5,11 +5,8 @@ import { omniboxGroupLabelKey } from './omnibox-labels.js'
 import { OmniboxRow, type OmniboxRowProps } from './OmniboxRow.js'
 import type { DedicatedOmniboxScope, OmniboxItem, OmniboxSection } from './types.js'
 
-export interface OmniboxListProps extends Pick<
-  OmniboxRowProps,
-  | 'searchText' | 'navRowTitle' | 'background' | 't'
-  | 'onExecute' | 'onCloseTab' | 'onPreviewItem' | 'onStartRename' | 'onCommitRename'
-  | 'onCancelRename' | 'onToggleArchive' | 'onCopyText' | 'onDismissIndicator' | 'onHover' | 'onPaneAction' | 'allowSplit'
+export interface OmniboxListProps extends Omit<OmniboxRowProps,
+  'item' | 'idx' | 'isSelected' | 'optionCount' | 'optionId' | 'rename'
 > {
   listboxId: string
   rows: ReadonlyArray<OmniboxItem>
@@ -27,12 +24,11 @@ export interface OmniboxListProps extends Pick<
 }
 
 export function OmniboxList({
-  listboxId, rows, sections, searchText, selectedIdx, rename, onRenameChange, rowIndexById,
-  navRowTitle, background, t, onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename,
-  onCancelRename, onToggleArchive, onCopyText, onDismissIndicator, onSectionAction, onOpenDirectory,
-  onHover, onPaneAction, allowSplit, onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore,
+  listboxId, rows, sections, selectedIdx, rename, rowIndexById, onSectionAction, onOpenDirectory,
+  onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore, ...rowProps
 }: OmniboxListProps): React.JSX.Element | null {
   if (rows.length === 0 && !showLoadMore) return null
+  const { onHover, t } = rowProps
   const virtual = rows.length > 60 && rows[0]?.scope === 'activity'
   const renameIdx = rename ? rowIndexById.get(rename.id) ?? -1 : -1
   const renderItem = (item: OmniboxItem) => {
@@ -40,17 +36,30 @@ export function OmniboxList({
     return (
       <OmniboxRow
         key={item.id} item={item} idx={idx} isSelected={idx === selectedIdx} optionCount={virtual ? rows.length : undefined}
-        rename={rename?.id === item.id ? rename : undefined} onRenameChange={onRenameChange} optionId={`${listboxId}-opt-${idx}`}
-        searchText={searchText} navRowTitle={navRowTitle} background={background} t={t}
-        onExecute={onExecute} onCloseTab={onCloseTab} onPreviewItem={onPreviewItem}
-        onStartRename={onStartRename} onCommitRename={onCommitRename} onCancelRename={onCancelRename}
-        onToggleArchive={onToggleArchive} onCopyText={onCopyText} onDismissIndicator={onDismissIndicator} onHover={onHover} onPaneAction={onPaneAction} allowSplit={allowSplit}
+        {...rowProps} rename={rename?.id === item.id ? rename : undefined} optionId={`${listboxId}-opt-${idx}`}
       />
     )
   }
-  const loadMoreId = 'omnibox:load-more'
-  const loadMoreIdx = rowIndexById.get(loadMoreId) ?? -1
-  const loadMoreSel = loadMoreIdx >= 0 && loadMoreIdx === selectedIdx
+  const actionRow = (id: string, label: string, run: () => void) => {
+    const idx = rowIndexById.get(id)
+    const selected = idx !== undefined && idx === selectedIdx
+    const more = id === 'omnibox:load-more'
+    return (
+      <div className={more ? 'omnibox-load-more' : 'omnibox-action-row-wrap'}>
+        <Button
+          variant="inline" size="xs" id={idx === undefined ? undefined : `${listboxId}-opt-${idx}`}
+          role="option" aria-selected={selected} tabIndex={-1}
+          data-idx={idx} data-omnibox-id={id} data-omnibox-load-more={more ? 'true' : undefined}
+          className={`${more ? 'omnibox-load-more-btn' : 'omnibox-view-all-btn'} omnibox-action-row${selected ? ' is-selected' : ''}`}
+          onMouseEnter={(e) => onHover(id, e.clientX, e.clientY, false)}
+          onMouseMove={(e) => onHover(id, e.clientX, e.clientY, true)}
+          onClick={run}
+        >
+          {label}
+        </Button>
+      </div>
+    )
+  }
 
   return (
     <div id={listboxId} role="listbox" aria-label={t('modals.palette.resultsAria')} className="palette-listbox">
@@ -60,8 +69,6 @@ export function OmniboxList({
         const showAsyncDivider = section.zone === 'async' && prevZone !== undefined && prevZone !== 'async'
         const sectionReactKey = section.sectionId ?? section.key
         const viewAllId = `omnibox:view-all:${sectionReactKey}`
-        const viewAllIdx = rowIndexById.get(viewAllId) ?? -1
-        const viewAllSel = viewAllIdx >= 0 && viewAllIdx === selectedIdx
         const hasHeaderActions = Boolean(section.filterToSurfaceAction || section.sectionAction || section.directoryAction)
 
         return (
@@ -100,39 +107,12 @@ export function OmniboxList({
                 pinnedIndices={[selectedIdx - start, renameIdx - start]}
                 renderRow={(i) => renderItem(section.items[i]!)} />
             ) : section.items.map(renderItem)}
-            {section.viewAllScope !== undefined && (
-              <div className="omnibox-action-row-wrap">
-                <Button
-                  variant="inline" size="xs" id={viewAllIdx >= 0 ? `${listboxId}-opt-${viewAllIdx}` : undefined}
-                  role="option" aria-selected={viewAllSel} tabIndex={-1}
-                  data-idx={viewAllIdx >= 0 ? viewAllIdx : undefined} data-omnibox-id={viewAllId}
-                  className={`omnibox-view-all-btn omnibox-action-row${viewAllSel ? ' is-selected' : ''}`}
-                  onMouseEnter={(e) => onHover(viewAllId, e.clientX, e.clientY, false)}
-                  onMouseMove={(e) => onHover(viewAllId, e.clientX, e.clientY, true)}
-                  onClick={() => onJumpScope(section.viewAllScope!)}
-                >
-                  {t('modals.omnibox.viewAll', { count: section.totalCount })}
-                </Button>
-              </div>
-            )}
+            {section.viewAllScope !== undefined && actionRow(viewAllId,
+              t('modals.omnibox.viewAll', { count: section.totalCount }), () => onJumpScope(section.viewAllScope!))}
           </React.Fragment>
         )
       })}
-      {showLoadMore && onLoadMore && (
-        <div className="omnibox-load-more">
-          <Button
-            variant="inline" size="xs" id={loadMoreIdx >= 0 ? `${listboxId}-opt-${loadMoreIdx}` : undefined}
-            role="option" aria-selected={loadMoreSel} tabIndex={-1}
-            data-idx={loadMoreIdx >= 0 ? loadMoreIdx : undefined} data-omnibox-id={loadMoreId} data-omnibox-load-more="true"
-            className={`omnibox-load-more-btn omnibox-action-row${loadMoreSel ? ' is-selected' : ''}`}
-            onMouseEnter={(e) => onHover(loadMoreId, e.clientX, e.clientY, false)}
-            onMouseMove={(e) => onHover(loadMoreId, e.clientX, e.clientY, true)}
-            onClick={onLoadMore}
-          >
-            {t('modals.omnibox.loadMore')}
-          </Button>
-        </div>
-      )}
+      {showLoadMore && onLoadMore && actionRow('omnibox:load-more', t('modals.omnibox.loadMore'), onLoadMore)}
     </div>
   )
 }

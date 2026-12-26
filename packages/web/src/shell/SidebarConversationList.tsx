@@ -135,15 +135,21 @@ const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
-function makeConversationRowHandlers(opts: {
-  renaming: boolean
-  renamable: boolean
-  openConversationId: number
-  shouldSuppressClick: () => boolean
-  ctx: SidebarRowContext
-  onStartRename: () => void
-}) {
-  const { renaming, renamable, openConversationId, shouldSuppressClick, ctx, onStartRename } = opts
+function useConversationRow(
+  ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, titleDraft: string, pending: boolean,
+  { openConversationId = conversation.id, splitId = conversation.id, shouldSuppressClick = () => false }: {
+    openConversationId?: number; splitId?: number; shouldSuppressClick?: () => boolean
+  } = {},
+) {
+  const { t } = useWebLocale()
+  const renamable = isConversationRenamable(conversation)
+  const onStartRename = () => ctx.onStartRename(conversation)
+  const prependItems: RowMenuPrependItem[] = [{
+    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
+    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(splitId),
+  }]
+  const hasActions = hasConversationRowActions({ conversation, enableDelete: true, prependItemsCount: prependItems.length })
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming || !hasActions })
   const activate = (e: MouseEvent): void => {
     if (renaming || shouldSuppressClick()) { e.preventDefault(); e.stopPropagation(); return }
     if (isSplitOpenClickEvent(e)) { e.preventDefault(); ctx.onOpenSplit(openConversationId); return }
@@ -160,6 +166,27 @@ function makeConversationRowHandlers(opts: {
   const skip = (e: MouseEvent<HTMLDivElement>) => shouldSkipNavRowClick(e.target, e.currentTarget)
 
   return {
+    hasActions, contextMenu,
+    titleSlot: renaming ? (
+      <InlineTitleInput
+        titleDraft={titleDraft}
+        pending={pending}
+        ariaLabel={t('common.rename')}
+        onDraftChange={ctx.onTitleDraftChange}
+        onCommit={() => ctx.onCommitRename(conversation)}
+        onCancel={() => ctx.onCancelRename(conversation.id)}
+      />
+    ) : undefined,
+    actions: renaming ? undefined : (
+      <ConversationRowActionsMenu
+        conversation={conversation}
+        enableDelete
+        prependItems={prependItems}
+        onRequestRename={renamable ? onStartRename : undefined}
+        triggerTabIndex={-1}
+        contextMenu={contextMenu.menuProps}
+      />
+    ),
     rowHandlers: {
       onClick: (e: MouseEvent<HTMLDivElement>) => {
         if (renaming || shouldSuppressClick()) { e.preventDefault(); e.stopPropagation(); return }
@@ -265,7 +292,6 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   const { t } = useWebLocale()
   const presence = getConversationPresence(navigation, descendant.conv.id)
   const { titleText, anchor: chipAnchor, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
-  const renamable = isConversationRenamable(descendant.conv)
   const subtreeCount = descendant.subtreeDescendantCount ?? 0
   const descSignals = [
     (descendant.subtreeErrorCount ?? 0) > 0 ? t('shell.sidebar.overviewSubtreeError', { count: descendant.subtreeErrorCount ?? 0 }) : '',
@@ -274,16 +300,9 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   const descBranchLabel = t('shell.sidebar.overviewDirectSubBadge', { count: subtreeCount })
   const descMetaTitle = descSignals.length > 0 ? `${descBranchLabel} · ${descSignals.join(' · ')}` : descBranchLabel
 
-  const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
-    renaming, renamable,
-    openConversationId: descendant.conv.id, shouldSuppressClick: () => false, ctx, onStartRename: () => ctx.onStartRename(descendant.conv),
-  })
-  const hasActions = hasConversationRowActions({ conversation: descendant.conv, enableDelete: true, prependItemsCount: 1 })
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming || !hasActions })
-  const prependItems: RowMenuPrependItem[] = [{
-    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
-    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(descendant.conv.id),
-  }]
+  const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
+    ctx, descendant.conv, renaming, titleDraft, renamePending,
+  )
 
   return (
     <div
@@ -293,16 +312,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
       {...rowHandlers}
       {...contextMenu.triggerProps}
     >
-      {renaming ? (
-        <InlineTitleInput
-          titleDraft={titleDraft}
-          pending={renamePending}
-          ariaLabel={t('common.rename')}
-          onDraftChange={ctx.onTitleDraftChange}
-          onCommit={() => ctx.onCommitRename(descendant.conv)}
-          onCancel={() => ctx.onCancelRename(descendant.conv.id)}
-        />
-      ) : (
+      {titleSlot ?? (
         <button
           type="button"
           className="nav-item-main nav-open"
@@ -333,18 +343,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
           ) : undefined
         }
         status={status}
-        actions={
-          renaming ? null : (
-            <ConversationRowActionsMenu
-              conversation={descendant.conv}
-              enableDelete
-              prependItems={prependItems}
-              onRequestRename={renamable ? () => ctx.onStartRename(descendant.conv) : undefined}
-              triggerTabIndex={-1}
-              contextMenu={contextMenu.menuProps}
-            />
-          )
-        }
+        actions={actions ?? null}
       />
     </div>
   )
@@ -380,7 +379,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
 
   const isRenamingRoot = renamingId === card.root.id
   const isLocatedRoot = locatedConversationId === card.root.id
-  const renamableRoot = isConversationRenamable(card.root)
   const canSwipeArchive = isConversationArchivable(card.root)
   const canSwipePin = isConversationPinnable(card.root)
   const swipeEnabled = !isRenamingRoot && (canSwipeArchive || canSwipePin)
@@ -397,9 +395,12 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   }, [])
   useEffect(() => () => clearLongPress(), [clearLongPress])
 
-  const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: isRenamingRoot || !hasActions })
-  const shouldSuppressClick = useCallback(() => Date.now() < suppressClickUntilRef.current, [])
+  const { rowHandlers, buttonHandlers, contextMenu, hasActions, titleSlot, actions } = useConversationRow(
+    ctx, card.root, isRenamingRoot, titleDraft, renamePending, {
+      openConversationId: primaryTargetId, splitId: card.targetConversationId,
+      shouldSuppressClick: () => Date.now() < suppressClickUntilRef.current,
+    },
+  )
 
   const handleTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     clearLongPress()
@@ -535,14 +536,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   const singleLine = leadingParts.length === 0 && runningTimer === undefined && trailingParts.length === 0
   const headLeadingNode = singleLine ? trailingNode : undefined
 
-  const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
-    renaming: isRenamingRoot, renamable: renamableRoot,
-    openConversationId: primaryTargetId, shouldSuppressClick, ctx, onStartRename: () => ctx.onStartRename(card.root),
-  })
-  const prependItems: RowMenuPrependItem[] = [{
-    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
-    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(card.targetConversationId),
-  }]
   const isHeadActionsOnly = !status.hasLight && headLeadingNode === undefined && !isRenamingRoot
   const previewDisabled = isRenamingRoot || contextMenu.open || swipeUi !== null
 
@@ -596,18 +589,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchCancel}
             headClassName="sidebar-overview-head"
-            titleSlot={
-              isRenamingRoot ? (
-                <InlineTitleInput
-                  titleDraft={titleDraft}
-                  pending={renamePending}
-                  ariaLabel={t('common.rename')}
-                  onDraftChange={ctx.onTitleDraftChange}
-                  onCommit={() => ctx.onCommitRename(card.root)}
-                  onCancel={() => ctx.onCancelRename(card.root.id)}
-                />
-              ) : undefined
-            }
+            titleSlot={titleSlot}
             title={titleText}
             titleLeading={<>
               {main && <Badge tone="accent" className="shrink-0"><HelmxIcon name="star" size={11} aria-hidden="true" />{locale === 'zh-CN' ? '主会话' : 'Main'}</Badge>}
@@ -628,18 +610,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             statusSlotClassName="sidebar-status-slot"
             status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
             actionsClassName="nav-item-row-actions"
-            actions={
-              isRenamingRoot ? undefined : (
-                <ConversationRowActionsMenu
-                  conversation={card.root}
-                  enableDelete
-                  prependItems={prependItems}
-                  onRequestRename={renamableRoot ? () => ctx.onStartRename(card.root) : undefined}
-                  triggerTabIndex={-1}
-                  contextMenu={contextMenu.menuProps}
-                />
-              )
-            }
+            actions={actions}
             metaClassName="sidebar-overview-meta"
             metaTextClassName="sidebar-overview-meta-text"
             meta={
@@ -742,9 +713,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
     heldUnreadTimersRef.current.set(id, setTimeout(() => {
       heldUnreadTimersRef.current.delete(id)
       if (renamingIdRef.current === id) return
-      setHeldUnreadIds((prev) => { if (!prev.has(id)) return prev; const next = new Set(prev); next.delete(id); return next })
+      releaseHeldUnread(id)
     }, 750))
-  }, [externalStore])
+  }, [externalStore, releaseHeldUnread])
 
   const effectiveConversations = useMemo(
     () => (heldUnreadIds.size === 0 ? store.conversations : store.conversations.map((c) => (heldUnreadIds.has(c.id) && !c.unread ? { ...c, unread: true } : c))),
