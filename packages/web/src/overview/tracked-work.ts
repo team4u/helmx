@@ -1,26 +1,37 @@
-import { isPlainObject, isValidCoreOwnerId, type AskSpec, type ConversationSummary, type ConversationTrackingDoc } from '@helmx/protocol/browser'
+import {
+  isConversationArchived, isPlainObject, isValidCoreOwnerId,
+  type AskSpec, type ConversationSummary, type ConversationTrackingDoc, type DraftScope,
+} from '@helmx/protocol/browser'
 import { canUseAssistant } from '../assistant/personal.js'
 import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
 import type { AttentionTreeAggregate } from '../shell/attention-model.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { selectAttentionTrees } from '../shell/use-attention-indicator.js'
-import { readConversationDirectory, type ConversationDirectory } from './conversation-groups.js'
+import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
+import { isIndependent, projectOf, readConversationDirectory, type ConversationDirectory } from './conversation-groups.js'
 import type { PendingRequests } from './tree-attention.js'
 import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
 
-type Work = NonNullable<ConversationTrackingDoc['work']>[number]
+type Work = NonNullable<ConversationTrackingDoc['work']>[number] & {
+  sourceScope?: DraftScope
+  targetScope?: DraftScope
+  ownerScope?: DraftScope
+}
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0
 const text = (value: unknown) => typeof value === 'string' && !!value.trim()
 function isWork(row: unknown): row is Work {
   if (!isPlainObject(row)) return false
-  const { ask, scope } = row
+  const { ask } = row
   return text(row.workId) && positive(row.sourceConversationId) && positive(row.targetConversationId)
     && (row.ownerConversationId === undefined || positive(row.ownerConversationId))
     && text(row.title) && text(row.phase) && Number.isSafeInteger(row.updatedAt) && Number(row.updatedAt) >= 0
     && (ask === undefined || isPlainObject(ask) && positive(ask.conversationId) && text(ask.askId))
-    && (scope === undefined || isPlainObject(scope) && text(scope.pluginId) && text(scope.id))
+    && [row.scope, row.sourceScope, row.targetScope, row.ownerScope].every(scope =>
+      scope === undefined || isPlainObject(scope) && text(scope.pluginId) && text(scope.id))
+    && (!row.scope || !row.sourceScope && !row.targetScope)
+    && (!row.ownerScope || positive(row.ownerConversationId))
 }
 
 export interface TrackedWork {
@@ -31,7 +42,10 @@ export interface TrackedWork {
   updatedAt: number
   target: ConversationSummary
   source: ConversationSummary
+  ownerConversationId?: number
   ask?: AskSpec
+  // Project changes can show the original request without prompting every composer in the project.
+  projectAsk?: AskSpec
   isCurrent: () => boolean
 }
 
@@ -53,6 +67,16 @@ export function globalWork(state: HelmxZustandState, conversationId?: number) {
 export function trackedWork(store: HelmxExternalStore, { docs, trees, directories, asks, active, conversationId, global }: WorkInputs) {
   const result = new Map<string, TrackedWork>()
   const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
+  const viewer = !global && conversationId !== undefined
+    ? projectOf(directories, resolveNotificationRootId(store.getState().summaryById, conversationId)) : undefined
+  const inProject = (scope?: DraftScope) => !!scope && viewer?.directory.pluginId === scope.pluginId && viewer.group?.id === scope.id
+  function matches(c: ConversationSummary, scope?: DraftScope) {
+    if (!scope) return !c.hasGroupMembership && isIndependent(directories, c.id)
+    return directories.some(d => {
+      const group = d.byConversation.get(c.id)
+      return d.pluginId === scope.pluginId && group?.id === scope.id && !group.archived
+    })
+  }
   let roots: Map<number, AttentionTreeAggregate> | undefined
   for (const [docKey, doc] of Object.entries(docs)) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation) || !Array.isArray(doc.work)) continue
@@ -60,34 +84,39 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
       if (!isWork(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
       const owner = work.ownerConversationId
       const targetId = work.targetConversationId
-      if (!global && conversationId !== owner && conversationId !== targetId) continue
+      const targetScope = work.scope ?? work.targetScope
+      const direct = global || conversationId === owner || conversationId === targetId
+      if (!direct && !inProject(targetScope) && !inProject(work.ownerScope)) continue
+      if (owner !== undefined) {
+        const current = store.getConversationSummary(owner)
+        if (!current || current.parentConversationId !== undefined || isConversationArchived(current) || !matches(current, work.ownerScope)) continue
+      }
       roots ??= new Map(trees.map(tree => [tree.root.id, tree]))
       const tree = roots.get(targetId)
+      const target = tree?.root ?? store.getConversationSummary(targetId)
+      if (target && (target.parentConversationId !== undefined || !matches(target, targetScope))) continue
       const key = JSON.stringify([docKey, work.workId])
       if (!tree) {
-        // A missing execution can still have a result to review. Never expose a stale request or link.
-        if (global && !store.getConversationSummary(targetId) && ['blocked', 'uncertain', 'review'].includes(work.phase)) {
+        // Archived roots still have summaries. Never expose their old requests or links.
+        if (target ? isConversationArchived(target) : ['blocked', 'uncertain', 'review'].includes(work.phase)) {
           const { workId, title, targetConversationId, phase, updatedAt } = work
           unavailable.set(key, { key, workId, title, targetConversationId, phase, updatedAt })
         }
         continue
       }
-      const scope = work.scope
-      if (scope && !directories.some(d => {
-        const group = d.groups.get(scope.id)
-        return d.pluginId === scope.pluginId && group && !group.archived && d.byConversation.get(targetId) === group
-          && (owner === undefined || d.byConversation.get(owner) === group)
-      })) continue
       const ref = work.ask
       const source = ref ? tree.members.find(c => c.id === ref.conversationId) : tree.root
       if (!source) continue
       const ask = ref && asks.get(source.id)?.find(a => a.status === 'pending' && a.conversationId === source.id && a.id === ref.askId)
       if (ref && (!ask || ask.ownerPluginId && !isValidCoreOwnerId(ask.ownerPluginId) && !active.has(ask.ownerPluginId))) continue
       if (!result.has(key)) result.set(key, {
-        key, workId: work.workId, title: work.title, phase: work.phase, updatedAt: work.updatedAt, target: tree.root, source, ask,
+        key, workId: work.workId, title: work.title, phase: work.phase, updatedAt: work.updatedAt, target: tree.root, source,
+        ownerConversationId: owner, ...(direct ? { ask } : { projectAsk: ask }),
         isCurrent: () => {
           const current = currentWork(store, docKey, conversationId)?.work.find(item => item.key === key)
-          return !!ask && !!current?.ask && current.target.id === targetId && askDraftKey(current.ask) === askDraftKey(ask)
+          const request = direct ? current?.ask : current?.projectAsk
+          return !!ask && !!request && current?.target.id === targetId && current.ownerConversationId === owner
+            && askDraftKey(request) === askDraftKey(ask)
         },
       })
     }

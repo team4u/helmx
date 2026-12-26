@@ -86,7 +86,8 @@ function mergeWork(items: ActivityItem[], work: TrackedWork[], directories: Acti
     if (item.ask) requests.set(item.ask.id, item)
     else if (item.source === item.root || item.kind === 'running') representatives.set(item.root.id, item)
   }
-  for (const row of work) {
+  for (const entry of work) {
+    const row = entry.projectAsk ? { ...entry, ask: entry.projectAsk } : entry
     const { ask, target: root, source, phase, updatedAt } = row
     const project = projectOf(directories, root.id)?.group?.label
     if (ask) {
