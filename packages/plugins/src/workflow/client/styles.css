@@ -286,16 +286,3 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-
-.wf-activity-preview { display: grid; gap: 4px; min-width: 0; }
-.wf-activity-preview-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.wf-activity-preview-row > :last-child { margin-inline-start: auto; flex-shrink: 0; }
-.wf-activity-preview-detail {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: clip;
-  overflow-wrap: anywhere;
-  color: var(--fg-secondary);
-  margin: 0;
-}

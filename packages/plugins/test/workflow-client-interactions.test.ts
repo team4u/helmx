@@ -347,32 +347,3 @@ test('aborted 卡片：resumable=false 隐藏续跑并展示双语原因与 warn
     assert.ok(subCard.textContent!.includes('不可续跑（停止前尚未建立子会话，请直接重新发起）') && subCard.querySelector('.wf-node-details .callout-warn') !== null)
   })
 })
-
-test('workflow activity preview follows inspected node progress and settlement from the run signal', async () => {
-  const client = await importWorkflowClientModule('library.tsx', undefined, { realHooks: true })
-  const Preview = client['WorkflowActivityPreview'] as React.ComponentType<Record<string, unknown>>
-  const first = makeWorkflowNode({ id: 'first', label: 'Prepare workspace', status: 'done' })
-  const second = makeWorkflowNode({ id: 'second', label: 'Verify changes', status: 'running' })
-  let run = makeRun({ id: 'wf_preview', name: 'Regression checks', status: 'running', nodes: [first, second] })
-  const signalKey = 'builtin:workflow/runs-signal'
-  const h = createWorkflowHostHarness({
-    conversationId: 1, locale: 'en', pluginDocs: { [signalKey]: { rev: 1 } },
-    onAction: (_pluginId, id, input) => {
-      assert.equal(id, 'inspect')
-      assert.deepEqual(input, { runId: 'wf_preview' })
-      return { run }
-    },
-  })
-  await h.withMounted(e(Preview, { surface: 'screen', params: { run: run.id } }), async ({ container }) => {
-    await act(async () => {})
-    assert.match(container.textContent ?? '', /1\/2 completed/)
-    assert.ok(container.querySelector('[aria-label="Running"]'))
-    assert.match(container.textContent ?? '', /Verify changes/)
-    assert.ok(container.querySelector('button') === null)
-    run = { ...run, status: 'completed', updatedAt: 20, settledAt: 20, nodes: [first, { ...second, status: 'done' }] }
-    await act(async () => h.setPluginDoc(signalKey, { rev: 2 }))
-    assert.match(container.textContent ?? '', /2\/2 completed/)
-    assert.ok(container.querySelector('[aria-label="Completed"]'))
-    assert.equal(h.log.actions.length, 2)
-  })
-})

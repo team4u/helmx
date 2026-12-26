@@ -238,7 +238,7 @@ describe('builtin:terminal client frontend', () => {
         }],
       })
       for (const [mod, exp] of [
-        ['screen.tsx', 'TerminalWorkspaceScreen'], ['screen.tsx', 'TerminalActivityPreview'], ['workbench.tsx', 'TerminalWorkbenchPanel'],
+        ['screen.tsx', 'TerminalWorkspaceScreen'], ['workbench.tsx', 'TerminalWorkbenchPanel'],
         ['slots.tsx', 'NodeTerminalsSection'], ['slots.tsx', 'TerminalSettingsPanel'],
       ] as const) assert.ok(built.manifest.modules[mod]?.exports.includes(exp))
       const bundle = await readFile(join(outDir, built.manifest.modules['screen.tsx']!.entryFile), 'utf8')

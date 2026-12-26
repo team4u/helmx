@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Button, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal,
-  DialogTitle, EmptyState, HelmxIcon, IconButton, LoadingState, usePersistedState,
+  DialogTitle, EmptyState, HelmxIcon, LoadingState, usePersistedState,
 } from '@helmx/ui'
 import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import { paneLabel } from '../shell/pane-actions.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey, isAltShiftActivityKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
@@ -76,7 +75,6 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const feedbackActionRef = useRef<HTMLButtonElement | null>(null)
-  const activityActionRef = useRef<HTMLButtonElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
   const recall = useRef<{ index: number; draft: string } | null>(null)
   const attachInputRef = useCallback((el: HTMLInputElement | null) => { inputRef.current = el; setInputEl(el) }, [])
@@ -214,17 +212,18 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (search.composingRef.current || isImeComposing(e)) return
     const targetEl = e.target instanceof HTMLElement ? e.target : null
     if (targetEl?.closest('.omnibox-rename-form') !== null) return
-    const headerActions = [activityActionRef.current, feedbackActionRef.current].filter((button) => button !== null)
-    const actionIndex = headerActions.findIndex((button) => button === targetEl)
-    if (actionIndex !== -1) {
-      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const next = e.shiftKey ? (headerActions[actionIndex - 1] ?? inputRef.current) : headerActions[actionIndex + 1]
-        if (next) { e.preventDefault(); next.focus() }
+    const feedbackAction = feedbackActionRef.current
+    if (feedbackAction && targetEl === feedbackAction) {
+      if (e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        inputRef.current?.focus()
       }
       return
     }
-    if (headerActions.length > 0 && targetEl === inputRef.current && e.key === 'Tab' && isPlainKey(e)) {
-      e.preventDefault(); headerActions[0]?.focus(); return
+    if (feedbackAction && targetEl === inputRef.current && e.key === 'Tab' && isPlainKey(e)) {
+      e.preventDefault()
+      feedbackAction.focus()
+      return
     }
     const insidePreview = previewCmd !== null && e.target instanceof Node && previewRef.current?.contains(e.target) === true
 
@@ -322,7 +321,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     : parsed.searchText === '' ? t('modals.palette.emptyHint') : (degradedMessages[0] ?? t('modals.palette.noResults'))
 
   const itemActions = {
-    t, searchText: parsed.searchText, allowSplit: !catalog.groupActive,
+    t, searchText: parsed.searchText,
     onExecute: executeItem, onCloseTab: catalog.closeWorkspaceTabFromOmnibox,
     onToggleArchive: catalog.toggleArchiveConversationFromOmnibox,
     onDismissIndicator: catalog.dismissItemIndicatorFromOmnibox,
@@ -365,9 +364,6 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                 onEnableContextOnly={handleEnableContextOnly} itemPreviewOpen={showItemPreview}
                 canPreview={canPreviewSelected}
                 onToggleItemPreview={() => { setPreviewCmd(null); setItemPreviewOpen((prev) => !prev) }}
-                activityAction={effectiveScope === 'activity' && catalog.tileActivity && (
-                  <IconButton ref={activityActionRef} size="xs" icon="layout-grid" label={paneLabel(locale, 'tileActivity')} title={paneLabel(locale, 'tileActivity')} onClick={catalog.tileActivity} />
-                )}
               />
 
               {catalog.feedback && (
@@ -425,7 +421,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                     {...itemActions} listboxId={listboxId} rows={rows} sections={sections}
                     selectedIdx={selectedIdx} rename={rename} onRenameChange={draft => setRename(current => current && { ...current, draft })} rowIndexById={rowIndexById}
                     navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
-                    background={catalog.background} onPaneAction={catalog.runPaneAction}
+                    background={catalog.background}
                     onPreviewItem={handlePreviewItem}
                     onStartRename={handleStartRename} onCommitRename={handleCommitRename} onCancelRename={handleCancelRename}
                     onSectionAction={(id) => { if (id === 'mark-all-done-read') void catalog.markAllDoneActivityReadFromOmnibox() }}
@@ -448,7 +444,6 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                 secondaryActionLabel={selectedRow?.secondaryAction?.label}
                 dismissIndicatorLabel={selectedDismissAction !== null ? t(selectedDismissAction.footerKey) : undefined}
                 canCloseTab={selectedRow?.workspaceTabClosable === true}
-                allowSplit={!catalog.groupActive}
                 canPreview={canPreviewSelected}
                 canRename={selectedRow?.conv !== undefined}
                 canArrowSwitchScope={search.query === '' && previewCmd === null}

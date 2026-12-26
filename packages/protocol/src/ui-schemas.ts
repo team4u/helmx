@@ -73,12 +73,6 @@ const ActivitySchema = s.object({
   markRead: s.optional(MarkReadSchema),
 })
 
-const ActivityPreviewSchema = s.object({
-  export: field.pattern(/^[A-Za-z_$][A-Za-z0-9_$]*$/),
-  screenParam: field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9._-]+$/),
-  workbenchPanel: s.optional(field.pattern(UI_SPEC_PATTERNS.screenParamKey)),
-})
-
 const CompletionSourceSchema = s.union([
   s.object({
     kind: s.literal('action'),
@@ -128,7 +122,7 @@ const TimelineMatchMetaSchema = s.object({ renderer: field.nonEmpty })
 /** JSON schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
 export const UI_SPEC_SCHEMAS = Object.freeze({
   'sidebar.item': openObject({ badge: s.optional(SidebarBadgeSchema), conversationGroups: s.optional(ConversationGroupsSchema) }),
-  screen: openObject({ keywords: s.optional(Keywords), workspaceTabs: s.optional(WorkspaceTabsSchema), activity: s.optional(ActivitySchema), activityPreview: s.optional(ActivityPreviewSchema) }),
+  screen: openObject({ keywords: s.optional(Keywords), workspaceTabs: s.optional(WorkspaceTabsSchema), activity: s.optional(ActivitySchema) }),
   'timeline.renderer': openObject({ matchMeta: s.optional(TimelineMatchMetaSchema), coalesceAdjacent: field.optBool }),
   'markdown.codeBlock': openObject({ languages: s.array(field.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
   'tool.view': openObject({

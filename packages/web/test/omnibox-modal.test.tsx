@@ -202,17 +202,6 @@ describe('omnibox-modal', () => {
     assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
   })
 
-  test('tiled workbench supplies the new topic role and forbids split actions', async () => {
-    const store = makeTestStore(topicOptions)
-    store.actions.createSplitGroup([workbench, topicOptions.primaryTarget])
-    await mountModal(store, { splitMode: true })
-    const row = topicRow()
-    assert.ok(row && !row.title && !row.querySelector('.omnibox-row-more-btn'))
-    await actClick(row)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.equal(store.getRightOpen(), false)
-  })
-
   test('Mod+K on a narrow project deep link opens the right project standby and preserves the left conversation', async () => {
     const { happyDOM } = window as Window & { happyDOM?: { setViewport(size: { width: number; height: number }): void } }
     assert.ok(happyDOM)

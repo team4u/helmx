@@ -111,13 +111,12 @@ export interface OmniboxScopeBarProps {
   itemPreviewOpen?: boolean
   canPreview?: boolean
   onToggleItemPreview?: () => void
-  activityAction?: React.ReactNode
 }
 
 export function OmniboxScopeBar({
   effectiveScope, scopeCounts, visibleScopes = OMNIBOX_SCOPES, activityHighestTone = null, onSelectScope,
   contextOnly = false, canFilterToSurface = false, surfaceLabel, surfaceIcon, onEnableContextOnly,
-  itemPreviewOpen = false, canPreview = false, onToggleItemPreview, activityAction,
+  itemPreviewOpen = false, canPreview = false, onToggleItemPreview,
 }: OmniboxScopeBarProps): React.JSX.Element {
   const { t } = useWebLocale()
   const showContextToggle = !contextOnly && canFilterToSurface && Boolean(surfaceLabel) && onEnableContextOnly !== undefined
@@ -137,9 +136,8 @@ export function OmniboxScopeBar({
           ))}
         </TabsList>
       </Tabs>
-      {(activityAction || showContextToggle || (canPreview && onToggleItemPreview)) && (
+      {(showContextToggle || (canPreview && onToggleItemPreview)) && (
         <div className="omnibox-scope-bar-actions">
-          {activityAction}
           {showContextToggle && (
             <button
               type="button" className="helmx-toolbar-pill omnibox-context-toggle-btn" data-omnibox-context-toggle="true"
@@ -172,7 +170,6 @@ export interface OmniboxFooterProps {
   secondaryActionLabel?: string
   dismissIndicatorLabel?: string
   canCloseTab?: boolean
-  allowSplit?: boolean
   canPreview?: boolean
   canRename?: boolean
   canArrowSwitchScope?: boolean
@@ -181,14 +178,14 @@ export interface OmniboxFooterProps {
 }
 
 export function OmniboxFooter({
-  secondaryActionLabel, dismissIndicatorLabel, canCloseTab = false, allowSplit = true, canPreview = false,
+  secondaryActionLabel, dismissIndicatorLabel, canCloseTab = false, canPreview = false,
   canRename = false, canArrowSwitchScope = false, canRecallQuery = false, onOpenShortcuts,
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
   const hints: Array<{ key: string; kbd: string; label: string }> = [
     { key: 'select', kbd: '↑↓', label: t('modals.palette.footerSelect') },
     { key: 'open', kbd: 'Enter', label: t('modals.palette.footerOpen') },
-    ...(allowSplit ? [{ key: 'split', kbd: formatModShortcut('Enter'), label: t('modals.palette.footerSplit') }] : []),
+    { key: 'split', kbd: formatModShortcut('Enter'), label: t('modals.palette.footerSplit') },
     ...(dismissIndicatorLabel !== undefined ? [{ key: 'dismiss', kbd: formatShortcutDisplay('Alt+M'), label: dismissIndicatorLabel }] : []),
     ...(canPreview ? [{ key: 'preview', kbd: formatShortcutDisplay('Alt+P'), label: t('modals.omnibox.footerPreview') }] : []),
     ...(canRename ? [{ key: 'rename', kbd: formatShortcutDisplay('Alt+R'), label: t('modals.omnibox.footerRename') }] : []),

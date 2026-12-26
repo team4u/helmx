@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePendingActions } from '../centers/center-hooks.js'
 import { copyToClipboard, useModelDisplay } from '@helmx/ui'
 import { buildAsyncMessageItems } from '../conversation/omnibox-contributor.js'
@@ -11,7 +11,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
-import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
@@ -26,7 +25,6 @@ import type { ResolvedTarget } from '../lib/types.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
-import { isPaneGroupTab, PaneActionsContext, splitPaneTargets, uniquePaneTargets } from '../shell/pane-actions.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { useActivityItems } from '../shell/use-activity-items.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from '../shell/use-group-tab-items.js'
@@ -49,11 +47,11 @@ type OmniboxFeedback = Parameters<HelmxStoreActions['pushNotice']>[0]
 
 /** Remote search and local actions must refer to the same pane and conversation. */
 export function useOmniboxContext() {
-  const { target: activeTarget, panel: activePanel, paneId: activePaneId } = useCommandFocus()
+  const { target: activeTarget, panel: activePanel } = useCommandFocus()
   const activeConversationId = activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined
   const activeConversation = useConversationSummary(activeConversationId)
   const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
-  return { activeTarget, activePanel, activePaneId, activeConversationId, activeConversation, activeSurface }
+  return { activeTarget, activePanel, activeConversationId, activeConversation, activeSurface }
 }
 
 export interface UseOmniboxCatalogOptions {
@@ -72,7 +70,7 @@ export type OmniboxCatalog = ReturnType<typeof useOmniboxCatalog>
 export function useOmniboxCatalog({
   inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false,
 }: UseOmniboxCatalogOptions) {
-  const { activeTarget, activePanel, activePaneId, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
+  const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
   const conversations = useConversations()
   const { authenticated } = useAuthConnection()
   const { primaryTarget, rightOpen, rightLocked } = useLocationTargets()
@@ -94,8 +92,6 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
-  const paneActions = useContext(PaneActionsContext)
-  const groupActive = isPaneGroupTab(workspaceTabs.strip.activeKey)
   const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
@@ -163,7 +159,7 @@ export function useOmniboxCatalog({
     releaseFeedback()
     onClose()
   }, [releaseFeedback, onClose])
-  const runPaneAction = useCallback((run: () => void) => {
+  const navigateAfterClose = useCallback((run: () => void) => {
     skipCloseAutoFocusRef.current = true
     close()
     run()
@@ -184,7 +180,7 @@ export function useOmniboxCatalog({
     // 客户端实现的命令经编辑器分发（无本地处理器时显式失败），不走宿主直调 actionId。
     if (cmd.spec.acceptsArgs === true || cmd.spec.requiresClient === true || (cmd.spec.actionId === undefined && cmd.spec.target?.trim().startsWith('command:') === true)) {
       skipCloseAutoFocusRef.current = true
-      const detail: HelmxShortcutDetail = { action: 'run-plugin-command', panel: activePanel, ...(activePaneId ? { paneId: activePaneId } : {}), pluginId: cmd.pluginId, commandId: cmd.spec.id, source: 'palette' }
+      const detail: HelmxShortcutDetail = { action: 'run-plugin-command', panel: activePanel, pluginId: cmd.pluginId, commandId: cmd.spec.id, source: 'palette' }
       window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>(HELMX_SHORTCUT_EVENT, { detail }))
       return
     }
@@ -192,52 +188,37 @@ export function useOmniboxCatalog({
     void executePluginSlashAction(cmd, {
       invokePluginAction: actions.invokePluginAction, pushNotice: actions.pushNotice, locale, t, conversationId: activeConversation?.id,
     }).catch(() => { /* The command reports its own failure. */ })
-  }, [actions, activePanel, activePaneId, locale, activeConversation?.id, t])
+  }, [actions, activePanel, locale, activeConversation?.id, t])
 
   const scopedPluginCommands = useMemo(() => commandsForConversation(groupedUi.commands, activeConversation), [groupedUi.commands, activeConversation])
   const localePref = storeLocalePref ?? 'auto'
   const openTargetRaw = useCallback((target: string) => actions.openTarget(target), [actions.openTarget])
   const { openWorkspaceTabKeys, reopenableWorkspaceTab } = useWorkspaceTabHistory(workspaceTabs)
 
-  const convertPaneTargets = useMemo(() => paneActions && rightOpen
-    ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
-    : [], [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryTarget])
-  const setWorkbenchOpen = useCallback((open: boolean) => {
-    if (!activePaneId) { actions.setWorkbenchOpen(open); return }
-    const scope = externalStore && focusedPaneShortcutScope(externalStore)
-    if (scope?.id === activePaneId) scope.workbench?.()
-  }, [actions, activePaneId, externalStore])
-
   const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
-    activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
-    ...(paneActions ? { paneActions, convertPaneTargets } : {}),
+    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, displayModel, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
     scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
-    locale, t, setWorkbenchOpen, closeRightStage: actions.closeRightStage,
+    locale, t, setWorkbenchOpen: actions.setWorkbenchOpen, closeRightStage: actions.closeRightStage,
     expandRightStage: actions.expandRightStage, toggleRightLocked: actions.toggleRightLocked,
     moveWorkspaceTabToRightStage: actions.moveWorkspaceTabToRightStage, reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
     onInvokePluginCommand: invokePluginCommand, openTargetRaw, openShortcuts: openShortcutsModal, openActivity: openActivityModal,
     toggleSidebarCollapsed: actions.toggleSidebarCollapsed, toggleTheme: actions.toggleTheme,
     setLocalePreference: actions.setLocalePreference, setLocale: actions.setLocale, setQuietNotify: actions.setQuietNotify,
   }), [
-    activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, profiles, templates, providers, credentials, models, displayModel, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
-    openShortcutsModal, openActivityModal, setWorkbenchOpen, paneActions, convertPaneTargets,
+    openShortcutsModal, openActivityModal,
   ])
 
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(globalActivity, showFeedback)
   const activityHighestTone = activityItems[0]?.activity?.statusTone ?? null
-  const activityTargets = useMemo(() => uniquePaneTargets(activityItems.flatMap(({ activity, intent }) => {
-    if (activity?.bucket === 'unread_done') return []
-    if (intent.type === 'navigate') return [intent.target]
-    return intent.type === 'activate-tab' && intent.splitTarget ? [intent.splitTarget] : []
-  }), groupedUi.screens), [activityItems, groupedUi.screens])
 
   const asyncMessageItems = useMemo(() => buildAsyncMessageItems(messages, conversations, t, activeConversation?.id), [messages, conversations, t, activeConversation?.id])
   const asyncPluginItems = useMemo(() => buildAsyncPluginResourceItems(pluginItems, conversations, plugins, locale, groupedUi.screens), [pluginItems, conversations, plugins, locale, groupedUi.screens])
@@ -280,7 +261,7 @@ export function useOmniboxCatalog({
 
   const executeItem = useCallback((item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => {
     const intent = options?.secondary === true && item.secondaryAction !== undefined ? item.secondaryAction.intent : item.intent
-    const forceSplit = options?.forceSplit === true && !groupActive && !('tabKey' in intent && isPaneGroupTab(intent.tabKey))
+    const forceSplit = options?.forceSplit === true
     if (query.trim() !== '') recordOmniboxQueryHistory(query)
     if (item.recentEligible === true) setFrecencyEntries((prev) => recordFrecencyUse(prev, item.id))
 
@@ -302,16 +283,16 @@ export function useOmniboxCatalog({
     }
     if (intent.type === 'workbench') {
       const { type: _type, ...target } = intent
-      runPaneAction(() => actions.openRightWorkbench(target))
+      navigateAfterClose(() => actions.openRightWorkbench(target))
       return
     }
 
     if (intent.type === 'new-topic') {
-      const panel = forceSplit || !groupActive && activePanel === 'split' ? 'split' : 'primary'
-      runPaneAction(() => void startNewTopic(externalStore, { source: activeTarget, panel }))
+      const panel = forceSplit ? 'split' : activePanel
+      navigateAfterClose(() => void startNewTopic(externalStore, { source: activeTarget, panel }))
       return
     }
-    const nav = resolveIntentNavigation(intent, groupActive ? 'primary' : activePanel, forceSplit)
+    const nav = resolveIntentNavigation(intent, activePanel, forceSplit)
     if (nav !== null) {
       skipCloseAutoFocusRef.current = true
       const opts = nav.split || nav.highlightEntryId !== undefined
@@ -330,10 +311,10 @@ export function useOmniboxCatalog({
       if (nav.focusAnchor !== undefined) actions.focusSearchAnchor(nav.focusAnchor)
       return
     }
-    if (intent.type === 'activate-tab') runPaneAction(() => actions.activateWorkspaceTab(intent.tabKey))
-    else if (intent.type === 'reopen-closed-tab') runPaneAction(() => actions.reopenClosedWorkspaceTab(intent.tabKey))
+    if (intent.type === 'activate-tab') navigateAfterClose(() => actions.activateWorkspaceTab(intent.tabKey))
+    else if (intent.type === 'reopen-closed-tab') navigateAfterClose(() => actions.reopenClosedWorkspaceTab(intent.tabKey))
     else if (intent.type === 'run') { if (intent.skipCloseAutoFocus) skipCloseAutoFocusRef.current = true; close(); intent.run() }
-  }, [actions, activePanel, activeTarget, close, externalStore, groupActive, query, runPaneAction, runPluginSecondaryAction, t])
+  }, [actions, activePanel, activeTarget, close, externalStore, query, navigateAfterClose, runPluginSecondaryAction, t])
 
   const { closeTab: closeWorkspaceTabFromOmnibox } = useWorkspaceTabClose(workspaceTabs.strip, close, 'omnibox')
 
@@ -371,16 +352,15 @@ export function useOmniboxCatalog({
   }, [showFeedback, t])
 
   const openDirectoryTarget = useCallback((target: ResolvedTarget) => {
-    runPaneAction(() => actions.openTarget(target, { history: 'push' }))
-  }, [actions.openTarget, runPaneAction])
+    navigateAfterClose(() => actions.openTarget(target, { history: 'push' }))
+  }, [actions.openTarget, navigateAfterClose])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
     if (skipCloseAutoFocusRef.current) { skipCloseAutoFocusRef.current = false; event.preventDefault() }
   }, [])
 
   return {
-    search, primaryTarget, close, runPaneAction, groupActive,
-    ...(paneActions && activityTargets.length >= 2 ? { tileActivity: () => runPaneAction(() => paneActions.create(activityTargets)) } : {}),
+    search, primaryTarget, close,
     feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
     ...view, activityHighestTone,

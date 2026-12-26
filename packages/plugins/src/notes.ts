@@ -986,7 +986,6 @@ export function createNotesPlugin(): PluginDefinition {
         icon: 'book-open',
         description: { en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder, and read or edit standard Markdown notes.', 'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录筛选，并阅读或编辑标准 Markdown 文档。' },
         keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '知识库'],
-        activityPreview: { export: 'NoteActivityPreview', screenParam: 'path' },
         workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' },
         client: { module: 'client.tsx', export: 'NotesLibraryScreen' },
       })

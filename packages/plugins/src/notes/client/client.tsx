@@ -8,7 +8,6 @@
  */
 import './hub-widgets.css'
 
-export { NoteActivityPreview } from './NoteActivityPreview.tsx'
 export { NotesLibraryScreen, type NotesLibraryScreenProps } from './screen.tsx'
 export {
   ComposerCaptureMenuItem,

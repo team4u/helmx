@@ -3,7 +3,6 @@ import type { LocalePreference } from '../lib/types.js'
 import { defineOmniboxContributor, omniboxCommandItem } from '../omnibox/center-items.js'
 import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
 import type { OmniboxItem } from '../omnibox/types.js'
-import { isPaneGroupTab, paneLabel, workspacePaneTarget } from './pane-actions.js'
 import { buildGlobalActivityOmniboxItems } from './activity-model.js'
 import {
   formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut,
@@ -14,7 +13,7 @@ import {
 } from './workspace-tabs-omnibox.js'
 
 function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { locale, rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
+  const { rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
   const list: OmniboxItem[] = [
     omniboxCommandItem({
       id: 'builtin:new-conversation', group: 'context', title: t('modals.palette.cmd.newConversation'),
@@ -25,62 +24,34 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     }),
   ]
 
-  const activeKey = workspaceTabs?.strip.activeKey ?? ''
-  const groupActive = isPaneGroupTab(activeKey)
-  if (ctx.paneActions) {
-    const paneActions = ctx.paneActions
-    const activeGroup = paneActions.groups.find((group) => `group:${group.id}` === activeKey)
-    const currentTarget = workspaceTabs && workspacePaneTarget(workspaceTabs, activeKey)
-    const pushPaneCommand = (id: string, title: string, icon: string, run: () => void, aliases: string[]) => {
-      list.push(omniboxCommandItem({
-        id, title, icon, group: 'context', search: { primary: [title], aliases },
-        intent: { type: 'run', run, skipCloseAutoFocus: true },
-      }))
-    }
-    pushPaneCommand('builtin:tile-panes', paneLabel(locale, 'choose'), 'layout-grid', () => paneActions.pick(currentTarget ? [currentTarget] : []), ['tile', 'pane', 'split', 'tabs', '平铺', '分屏', '标签'])
-    if (currentTarget) {
-      pushPaneCommand('builtin:join-tab-group', paneLabel(locale, 'join'), 'folder', () => paneActions.join(currentTarget, activeKey), ['group', 'tabs', '标签组', '编组'])
-    }
-    if (currentTarget && paneActions.canFloat) {
-      pushPaneCommand('builtin:float-pane', paneLabel(locale, 'float'), 'picture-in-picture-2', () => paneActions.float(currentTarget), ['float', 'window', '悬浮窗', '浮窗'])
-    }
-    if (activeGroup) {
-      pushPaneCommand('builtin:add-group-panes', paneLabel(locale, 'add'), 'plus', () => paneActions.pick([], activeGroup.id), ['add', 'group', '添加', '标签组'])
-    }
-    const targets = ctx.convertPaneTargets
-    if (targets && targets.length >= 2) {
-      pushPaneCommand('builtin:convert-split-group', paneLabel(locale, 'convert'), 'columns', () => paneActions.create(targets), ['split', 'group', '双屏', '标签组'])
-    }
-  }
-
-  if (rightOpen && !groupActive) {
+  if (rightOpen) {
     if (toggleRightLocked) {
       const locked = rightLocked === true
       const title = t(locked ? 'modals.palette.cmd.unlockSplit' : 'modals.palette.cmd.lockSplit')
       list.push(omniboxCommandItem({
         id: 'builtin:toggle-right-lock', group: 'context', title, icon: locked ? 'pin-off' : 'pin',
-        search: { primary: [title, 'Lock right panel', 'Unlock right panel', 'Pin split panel', '锁定右侧分屏', '取消锁定右侧分屏'], aliases: ['split', 'right', 'lock', 'pin', 'sticky', '分屏', '右侧', '锁定', '固定'] },
+        search: { primary: [title, 'Lock right panel', 'Unlock right panel', 'Pin split panel', '锁定工作台', '取消锁定工作台'], aliases: ['split', 'right', 'lock', 'pin', 'sticky', '工作台', '右侧', '锁定', '固定'] },
         intent: { type: 'run', run: () => toggleRightLocked() },
       }))
     }
     list.push(omniboxCommandItem({
       id: 'builtin:close-split', group: 'context', title: t('modals.palette.cmd.closeSplit'), icon: 'panel-right', emptyStateVisible: true,
-      search: { primary: [t('modals.palette.cmd.closeSplit'), 'Close right split view', 'Close right panel', '关闭右侧分屏', '关闭右侧面板'], aliases: ['split', 'right', 'close', '分屏', '右侧', '关闭'] },
+      search: { primary: [t('modals.palette.cmd.closeSplit'), 'Close right split view', 'Close right panel', '关闭工作台'], aliases: ['split', 'right', 'close', '工作台', '右侧', '关闭'] },
       intent: { type: 'run', run: () => closeRightStage() },
     }))
-  } else if (!groupActive && (rightCollapsedTabCount ?? 0) > 0 && expandRightStage) {
+  } else if ((rightCollapsedTabCount ?? 0) > 0 && expandRightStage) {
     list.push(omniboxCommandItem({
       id: 'builtin:expand-split', group: 'context', title: t('modals.palette.cmd.expandSplit'), shortcut: formatModShortcut('J'), icon: 'panel-right-open', emptyStateVisible: true,
-      search: { primary: [t('modals.palette.cmd.expandSplit'), 'Show right panel', 'Expand right split', '展开右侧分屏', '展开右侧面板'], aliases: ['split', 'right', 'open', 'expand', 'show', '分屏', '右侧', '展开'] },
+      search: { primary: [t('modals.palette.cmd.expandSplit'), 'Show right panel', 'Expand right split', '展开工作台'], aliases: ['split', 'right', 'open', 'expand', 'show', '工作台', '右侧', '展开'] },
       intent: { type: 'run', run: () => expandRightStage() },
     }))
   }
 
   const activeTab = workspaceTabs?.strip.tabs.find((tab) => tab.key === workspaceTabs.strip.activeKey)
-  if (!groupActive && moveWorkspaceTabToRightStage && workspaceTabs && workspaceTabs.strip.tabs.length > 1 && activeTab && activeTab.fixed !== true) {
+  if (moveWorkspaceTabToRightStage && workspaceTabs && workspaceTabs.strip.tabs.length > 1 && activeTab && activeTab.fixed !== true) {
     list.push(omniboxCommandItem({
       id: 'builtin:move-tab-to-right', group: 'context', title: t('modals.palette.cmd.moveTabToRight'), icon: 'panel-right',
-      search: { primary: [t('modals.palette.cmd.moveTabToRight'), 'Move current tab to right panel', 'Move to split', '将当前标签移至右侧分屏', '移至右侧分屏'], aliases: ['split', 'right', 'move', 'tab', '分屏', '右侧', '移动', '标签'] },
+      search: { primary: [t('modals.palette.cmd.moveTabToRight'), 'Move current tab to right panel', 'Move to split', '将当前标签移至工作台', '移至工作台'], aliases: ['split', 'right', 'move', 'tab', '工作台', '右侧', '移动', '标签'] },
       intent: { type: 'run', run: () => moveWorkspaceTabToRightStage() },
     }))
   }
@@ -105,7 +76,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         type: 'run', skipCloseAutoFocus: true,
         run: () => {
           if (typeof window !== 'undefined') {
-            const event = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-activity', panel: ctx.activePanel, ...(ctx.activePaneId ? { paneId: ctx.activePaneId } : {}), source: 'palette' }, cancelable: true })
+            const event = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-activity', panel: ctx.activePanel, source: 'palette' }, cancelable: true })
             window.dispatchEvent(event)
             if (event.defaultPrevented) return
           }

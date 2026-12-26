@@ -13,7 +13,7 @@ import { extractOmniboxPreviewTurns, fetchWorkspaceFilePreviewHead, formatPrevie
 import type { OmniboxItem } from './types.js'
 
 export interface OmniboxItemPreviewProps extends Pick<OmniboxRowProps,
-  'item' | 'searchText' | 't' | 'onExecute' | 'onStartRename' | 'onToggleArchive' | 'onCloseTab' | 'onCopyText' | 'onDismissIndicator' | 'allowSplit'
+  'item' | 'searchText' | 't' | 'onExecute' | 'onStartRename' | 'onToggleArchive' | 'onCloseTab' | 'onCopyText' | 'onDismissIndicator'
 > {
   onClose: () => void
   dismissPending?: boolean
@@ -32,7 +32,7 @@ function resolvePreviewConvId(item: OmniboxItem): number | undefined {
 
 export function OmniboxItemPreview({
   item, searchText, t, onClose, onExecute, onStartRename, onToggleArchive, onCloseTab,
-  onCopyText, onDismissIndicator, dismissPending = false, allowSplit = true, alwaysShowBack = false, className,
+  onCopyText, onDismissIndicator, dismissPending = false, alwaysShowBack = false, className,
 }: OmniboxItemPreviewProps): React.JSX.Element {
   const fileIntent = item.intent.type === 'workspace-file' ? item.intent : null
   const previewConvId = fileIntent ? undefined : resolvePreviewConvId(item)
@@ -53,7 +53,7 @@ export function OmniboxItemPreview({
   const { data: result, loading, error } = useResourceRead(key, load, { ignoreAbort: true, initialLoading: false })
   const pending = loading && !result ? <LoadingState label={t('common.loadingPreview')} iconSize={13} />
     : error !== null ? <EmptyState compact title={t('modals.omnibox.previewLoadFailed', { error })} /> : null
-  const canSplit = allowSplit && canSplitOmniboxItem(item)
+  const canSplit = canSplitOmniboxItem(item)
   const canRename = item.conv !== undefined && onStartRename !== undefined
   const canArchive = item.conv !== undefined && isConversationArchivable(item.conv) && onToggleArchive !== undefined
   const archived = item.conv !== undefined && isConversationArchived(item.conv)
