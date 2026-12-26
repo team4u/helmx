@@ -623,6 +623,30 @@ export function resetEnvStandbyDraft(from: string, to: string): boolean {
   return true
 }
 
+/** A panel move keeps attachments, environment and model together. An in-flight send owns its original address. */
+export function moveStandbyDraft(store: UiStateStore, target: AgentTarget, destination: 'primary' | 'split'): boolean {
+  const from = standbyDraftKey({ ...target, panel: destination === 'primary' ? 'split' : 'primary' })
+  const to = standbyDraftKey({ ...target, panel: destination })
+  if (from === to) return true
+  const state = standbyStore.getState()
+  const draft = state.drafts.get(from)
+  const fromScope = standbyDraftScopeKey(from)
+  const toScope = standbyDraftScopeKey(to)
+  if (draft?.sending || isStandbyDraftDirty(to) || readSavedComposerDraft(store, toScope)) return false
+  const saved = readSavedComposerDraft(store, fromScope)
+  if (saved) {
+    store.set(draftAddress(toScope), saved, SESSION_DRAFT_OPTIONS)
+    store.clear(draftAddress(fromScope), SESSION_DRAFT_OPTIONS)
+  }
+  if (draft) {
+    const drafts = new Map(state.drafts)
+    drafts.delete(from)
+    drafts.set(to, draft)
+    setStandbyDrafts(drafts)
+  }
+  return true
+}
+
 export type StandbyDraftTransferResult = 'none' | 'moved' | 'target-occupied'
 
 export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: string, preserveEnvironment = false): StandbyDraftTransferResult {

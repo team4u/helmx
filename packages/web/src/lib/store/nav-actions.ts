@@ -235,9 +235,7 @@ export function createStoreNavActions(
       const frame = key !== undefined ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key) : activeRightStageFrame(nav.rightStage)
       const nextPrimary = frame ? rightStageFrameAsResolvedTarget(frame) : null
       if (!(frame && nextPrimary)) return
-      // Promoting removes the right frame; like swapping, never move a frame with unsaved edits away.
-      if (tabs.isRightTabDirty(rightStageFrameKey(frame))) { tabs.notifyDirtyRightFrameBlocked(); return }
-      tabs.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
+      tabs.promoteRightTab(nextPrimary, rightStageFrameKey(frame))
     },
 
     collapseRightStage: () => patchNav({ rightCollapsed: true }),
@@ -322,6 +320,7 @@ export function createStoreNavActions(
         return
       }
 
+      if (!resolvedReplace && tabs.revealPrimaryDraft(anchored)) return
       const screens = store.getGroupedUi().screens
       if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
         store.runInBatch(() => {

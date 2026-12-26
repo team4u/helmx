@@ -27,7 +27,7 @@
 .helmx-main-stage { flex: 1 1 0%; min-width: 0; height: 100%; display: flex; overflow: hidden; }
 .helmx-main-stage:focus, .helmx-primary-pane:focus, .helmx-right-pane:focus { outline: none; }
 .helmx-primary-pane { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; position: relative; }
-.conversation-window-stage, .screen-window-stage, .screen-window-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.workspace-editor-slot, .workspace-editor, .workspace-editor-body, .conversation-window-stage, .screen-window-stage, .screen-window-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .screen-window-frame { overflow: hidden; }
 .conversation-window-stage.is-idle, .screen-window-stage.is-idle, .screen-window-frame[hidden], .helmx-right-pane[hidden], .right-stage-shell[hidden], .right-stage-frame[hidden] { display: none; }
 .helmx-right-pane { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); overflow: hidden; position: relative; container-type: inline-size; }

@@ -92,7 +92,7 @@ export function transitionPrimary(
   // Pinning the current target preserves the manually selected locked frame.
   const reveal = intent.reveal && nav.rightOpen && (!inline || nav.rightMaximized) && (locked || (!changed && target.kind === 'conversation'))
   if (reveal) patch.rightCollapsed = true
-  if (intent.mode === 'pinned' && !intent.replaceTarget && !changed) return { patch, next: previous }
+  if (intent.mode === 'pinned' && !intent.replaceTarget && !promotedRightFrameKey && !changed) return { patch, next: previous }
 
   const next = { ...previous }
   const editMemory = () => {
@@ -180,33 +180,24 @@ export function transferToRight(
   const active = key === state.strip.activeKey
   const moved = active ? nav.primaryTarget : resolveWorkspaceTabTarget(state, key)
   if (!moved) return
-  if (!active && isDuplicateOfPrimaryTarget(moved, nav.primaryTarget, screens)) return
   const frame = annotateRightStageFrame(moved, screens)
   const memory = new Map(owner.memory)
   memory.delete(key)
   const patch: NavigationChange = { rightCollapsed: false, rightMaximized: false, focusedPanel: 'split' }
-  if (key === nav.rightLockKey) {
-    patch.rightLockKey = null
-    if (!active) {
-      const saved = memory.get(state.strip.activeKey)
-      memory.delete(state.strip.activeKey)
-      patch.rightStage = saved?.stage ?? EMPTY_RIGHT_STAGE
-    }
-  }
-  if (active) patch.workbenchParams = null
   const tabs = detachWorkspaceTab(state, key, catalog, dynamicMetaByKey)
   if (tabs === state || !tabs.strip.activeKey) return
-  let stage = patch.rightStage ?? nav.rightStage
+  const primary = active ? resolveWorkspaceTabTarget(tabs, tabs.strip.activeKey) : nav.primaryTarget
+  if (!primary || isDuplicateOfPrimaryTarget(frame, primary, screens)) return
   if (active) {
-    const fallback = resolveWorkspaceTabTarget(tabs, tabs.strip.activeKey)
-    if (!fallback || isSameResolvedTarget(fallback, moved)) return
-    patch.primaryTarget = fallback
-    if (!nav.rightLocked || nav.rightLockKey === key) {
-      patch.rightLockKey = null
-      const saved = memory.get(tabs.strip.activeKey)
-      memory.delete(tabs.strip.activeKey)
-      stage = excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, fallback, { screens, protectedKeys })
-    }
+    patch.primaryTarget = primary
+    patch.workbenchParams = null
+  }
+  let stage = nav.rightStage
+  if ((active && !nav.rightLocked) || key === nav.rightLockKey) {
+    patch.rightLockKey = null
+    const saved = memory.get(tabs.strip.activeKey)
+    memory.delete(tabs.strip.activeKey)
+    stage = excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, primary, { screens, protectedKeys })
   }
   patch.rightStage = openRightStageTab(stage, frame, { mode: 'pinned', protectedKeys })
   return { tabs, patch, next: { ...owner, memory, autoCollapsed: !active && owner.autoCollapsed } }

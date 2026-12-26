@@ -280,7 +280,7 @@ describe('right-stage-draft-guard', () => {
     await waitForCondition(() => S().rightStage.tabs.length === 1)
   })
 
-  test('background and collapsed vetoes surface a visible confirmation; ctx.closeScreen is guarded unless forced; promoting a dirty frame is blocked', async () => {
+  test('background and collapsed vetoes surface a visible confirmation; ctx.closeScreen is guarded unless forced; moves preserve the dirty editor and its close guard', async () => {
     await mountDrafts('e.md')
     await openDoc('f.md')
     await actType(draftInput('e.md'), 'e draft')
@@ -304,17 +304,27 @@ describe('right-stage-draft-guard', () => {
     await waitForCondition(() => S().rightStage.tabs.length === 1)
     assert.equal(q('[role="alertdialog"]'), null)
 
-    // Promoting moves the frame away: dirty frames are refused with the same notice as swapping.
-    await actType(draftInput('f.md'), 'f draft')
+    const input = draftInput('f.md')
+    await actType(input, 'f draft')
     await waitForCondition(() => q(`.helmx-tab-strip-item[data-tab-key="${frameKey('f.md')}"]`)?.getAttribute('data-dirty') === 'true')
-    await act(async () => S().promoteRightTargetToPrimary(frameKey('f.md')))
-    await waitForCondition(() => S().notices.some((n) => n.title.length > 0))
-    assert.deepEqual([S().primaryTarget.kind, S().rightStage.tabs.length], ['conversation', 1])
-    await actClick(q<HTMLButtonElement>('[data-testid="mark-clean"]')!)
-    await waitForCondition(() => q(`.helmx-tab-strip-item[data-tab-key="${frameKey('f.md')}"]`)?.getAttribute('data-dirty') === null)
-    await act(async () => S().promoteRightTargetToPrimary(frameKey('f.md')))
-    await waitForCondition(() => S().primaryTarget.kind === 'screen')
+    const calls = control.guards.length
+    control.modes['f.md'] = 'veto'
+    await doAndSettle(() => S().promoteRightTargetToPrimary(frameKey('f.md')))
+    assert.equal(S().primaryTarget.kind, 'screen')
     assert.equal(S().rightStage.tabs.length, 0)
+    assert.ok(q('.helmx-primary-pane [data-testid="draft-input"]') === input && input.value === 'f draft')
+    const main = S().workspaceTabs.strip.activeKey
+    assert.ok(S().workspaceTabs.strip.tabs.find(tab => tab.key === main)?.dirty)
+    await doAndSettle(() => S().moveWorkspaceTabToRightStage(main))
+    assert.equal(visibleDocPath(), 'f.md')
+    assert.ok(input === draftInput('f.md') && input.value === 'f draft')
+    assert.equal(control.guards.length, calls)
+    assert.deepEqual(S().workspaceTabs.recentlyClosed, [])
+    await doAndSettle(() => S().closeRightTab(frameKey('f.md')))
+    await waitForCondition(() => q('[role="alertdialog"]') !== null)
+    assert.equal(control.guards.length, calls + 1)
+    await actClick(dialogButton('Keep editing'))
+    assert.ok(input === draftInput('f.md') && input.value === 'f draft')
   })
 
   test('mobile Open yields to a collapsed right editor’s confirmation and keeps its draft on cancel', async () => {

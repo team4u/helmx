@@ -1153,6 +1153,29 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     },
   )
 
+  test('a standby move transfers its full draft and refuses to overwrite a destination draft', () => {
+    const store = makeTestStore({ conversations: [makeConv(1)], profiles: DEFAULT_PROFILES })
+    const target = agentT('assistant')
+    const primary = standbyDraftKey({ ...target, panel: 'primary' })
+    const right = standbyDraftKey({ ...target, panel: 'split' })
+    store.actions.openTarget(target, { tabMode: 'pinned' })
+    updateStandbyDraft(primary, { text: 'first draft', model: 'example/model' })
+    store.actions.moveWorkspaceTabToRightStage()
+    assert.equal(getStandbyDraft(right).text, 'first draft')
+    assert.equal(getStandbyDraft(primary).text, '')
+    updateStandbyDraft(primary, { text: 'second draft' })
+    store.actions.promoteRightTargetToPrimary()
+    assert.equal(getStandbyDraft(primary).text, 'second draft')
+    assert.equal(getStandbyDraft(right).text, 'first draft')
+    updateStandbyDraft(primary, { text: '' })
+    store.actions.promoteRightTargetToPrimary()
+    assert.equal(getStandbyDraft(primary).text, 'first draft')
+    assert.equal(getStandbyDraft(primary).model, 'example/model')
+    assert.equal(getStandbyDraft(right).text, '')
+    store.dispose()
+    resetStandbyDrafts()
+  })
+
   test('a confirmation from the previous session cannot close a reopened tab', async () => {
     const store = makeTestStore({ conversations: [makeConv(1), makeConv(2)], profiles: DEFAULT_PROFILES })
     const approval = deferred<boolean>()

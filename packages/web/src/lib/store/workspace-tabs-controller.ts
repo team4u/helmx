@@ -3,7 +3,7 @@
  * Single owner of `WorkspaceTabsControllerState` and per-tab companion right-stage memory.
  */
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
-import { clearPendingComposerInserts, getComposerDirtySummary, isStandbyDraftDirty, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts } from '../../conversation/conversation-stores.js'
+import { clearPendingComposerInserts, getComposerDirtySummary, isStandbyDraftDirty, moveStandbyDraft, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts } from '../../conversation/conversation-stores.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
@@ -313,6 +313,15 @@ export class StoreWorkspaceTabsController {
 
   openRightFrame = (stage: RightStageState, frame: RightStageFrame, mode: RightStageTabMode): RightStageState =>
     openRightStageTab(stage, frame, { mode, protectedKeys: this.getRightStageDirtyKeys() })
+
+  revealPrimaryDraft(target: ResolvedTarget): boolean {
+    if (target.kind !== 'screen' || !this.tabs.dynamicMeta.get(this.tabKeyOf(target))?.dirty) return false
+    this.store.runInBatch(() => {
+      this.openPrimary(target, { reveal: true })
+      if (!isInlineRightStageViewport() || this.state.nav.rightMaximized) this.store.navActions.collapseRightStage()
+    })
+    return true
+  }
 
   /** A second editor for the same document would start from disk, masking the unsaved version. */
   revealRightDraft = (target: ResolvedTarget): boolean => {
@@ -838,7 +847,9 @@ export class StoreWorkspaceTabsController {
       if (!keys.length) return
       if (force === true) return this.finalizeGuardedClose(new Set(keys), [], fallbackActiveKey)
       if (this.revealCompanionDraft(keys)) return
-      return this.runCloseGuards(keys, (allowed, vetoed) => this.finalizeGuardedClose(allowed, vetoed, fallbackActiveKey))
+      return this.runCloseGuards(keys, (allowed, vetoed) => {
+        if (!this.revealCompanionDraft([...allowed])) this.finalizeGuardedClose(allowed, vetoed, fallbackActiveKey)
+      })
     }
     if (force === true) return this.removeRightTabs(keys, fallbackActiveKey)
     void this.closeInOrder(keys, fallbackActiveKey)
@@ -924,6 +935,17 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  promoteRightTab(target: ResolvedTarget, frameKey: string): void {
+    const key = this.tabKeyOf(target)
+    if (!this.live || this.tabs.inFlight.split.has(frameKey) || this.tabs.inFlight.primary.has(key)) return
+    if (isWorkspaceTargetPruned(target, this.buildCatalog())) return
+    if (this.tabs.dynamicMeta.get(key)?.dirty) return this.notifyDirtyRightFrameBlocked()
+    this.store.runInBatch(() => {
+      if (target.kind === 'agent' && !moveStandbyDraft(this.store.uiState, target, 'primary')) return this.notifyDirtyRightFrameBlocked()
+      this.openPrimary(target, { promotedRightFrameKey: frameKey, mode: 'pinned' })
+    })
+  }
+
   moveTabToRightStage = (key = this.workspace.strip.activeKey): void => {
     const { strip } = this.workspace
     const tab = strip.tabs.find(item => item.key === key)
@@ -936,7 +958,11 @@ export class StoreWorkspaceTabsController {
     if (this.tabs.inFlight.split.has(frameKey)) return
     if (this.isRightTabDirty(frameKey)) return this.notifyDirtyRightFrameBlocked()
     const plan = transferToRight(nav, this.workspace, this.tabs.owner, key, this.buildCatalog(), this.tabs.dynamicMeta, this.getRightStageDirtyKeys())
-    if (plan) this.commitLayout(plan)
+    if (!plan) return
+    this.store.runInBatch(() => {
+      if (moved.kind === 'agent' && !moveStandbyDraft(this.store.uiState, moved, 'split')) return this.notifyDirtyRightFrameBlocked()
+      this.commitLayout(plan)
+    })
   }
 
   get publicActions() {
