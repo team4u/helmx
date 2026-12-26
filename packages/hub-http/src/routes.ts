@@ -8,22 +8,11 @@ import {
   CORE_OPERATIONS,
   HelmxError,
   type NodeIssuedToken,
-  type OmniboxSearchQuery,
-  type OmniboxSuggestQuery,
   type ProcessTokenScope,
-  type ProviderConfig,
 } from '@helmx/protocol'
 import {
-  createAskCommands,
-  createConversationCommands,
-  createModelCommands,
-  createNodeCommands,
-  createPluginCommands,
-  createPreferenceCommands,
-  createProfileCommands,
+  createCoreCommands,
   createProfileReplaceCommand,
-  createSkillCommands,
-  createTemplateCommands,
   ForwardSessionNotFoundError,
   parseIdParam,
   parseSearchTerms,
@@ -39,7 +28,6 @@ import {
   type AskCommandsDeps,
   type ConversationCommandsDeps,
   type ConversationService,
-  type CoreOperationCommand,
   type EventHub,
   type EventResumeCredentials,
   type ModelCommandsDeps,
@@ -57,9 +45,7 @@ import {
   type TemplateCommandsDeps,
 } from '@helmx/kernel'
 import {
-  bindCoreOperationCommands,
   createCoreOperationRouter,
-  httpOperationCaller,
   type CoreOperationHttpHandlerFn,
 } from './core-operation-router.js'
 import {
@@ -138,16 +124,16 @@ export async function verifyBearerToken(kernel: AuthRoutesTarget, token: string)
   return (await requireAccount(kernel).verifyToken(token)) === true ? { kind: 'user' } : null
 }
 
-function strictWaitHandler(command: CoreOperationCommand): CoreOperationHttpHandlerFn {
+function strictWaitHandler<T extends { wait?: boolean }>(command: CoreOperationHttpHandlerFn<T>): CoreOperationHttpHandlerFn<T> {
   return async (input, ctx) => {
     const wait = ctx.route.url.searchParams.get('wait')
     if (wait !== null && wait !== '1' && wait !== 'true') throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
-    const result = await command(input, httpOperationCaller(ctx))
+    const result = await command(input, ctx)
     return input.wait === true ? jsonOk(ctx.redactor, result) : result
   }
 }
 
-function forwardNotFoundAsResponse(handler: CoreOperationHttpHandlerFn): CoreOperationHttpHandlerFn {
+function forwardNotFoundAsResponse<T>(handler: CoreOperationHttpHandlerFn<T>): CoreOperationHttpHandlerFn<T> {
   return async (input, ctx) => {
     try { return await handler(input, ctx) } catch (error) {
       if (error instanceof ForwardSessionNotFoundError) return errorResponse(ctx.redactor, 404, 'not_found', 'forwarding session not found or already stopped')
@@ -157,36 +143,28 @@ function forwardNotFoundAsResponse(handler: CoreOperationHttpHandlerFn): CoreOpe
 }
 
 const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kernel: CoreRoutesTarget) => {
-  const convCommands = createConversationCommands(kernel)
-  const askCommands = createAskCommands(kernel)
-  const nodeCommands = bindCoreOperationCommands(createNodeCommands(kernel))
-  const pluginCommands = createPluginCommands(kernel, {
-    doctorAllowsTarget: false,
-    redact: kernel.stash ? (text) => kernel.stash!.redact(text) : undefined,
-  })
-  const profileReplace = createProfileReplaceCommand(kernel)
-  const skillAction = (id: string): CoreOperationHttpHandlerFn => (input, { route }) =>
+  const redact = kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined
+  const commands = createCoreCommands(kernel, kernel.plugins, { redact })
+  const skillAction = (id: string): CoreOperationHttpHandlerFn<unknown> => (input, { route }) =>
     kernel.plugins.invokeAction('core:skills', id, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
   const omniboxOptions = (request: Request) => ({
     signal: request.signal,
     surfaceParamsFirst: true,
-    redact: kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined,
+    redact,
   })
 
   return {
-    ...bindCoreOperationCommands(convCommands),
-    'conversations.send': strictWaitHandler(convCommands['conversations.send']),
-    'conversations.rewrite': strictWaitHandler(convCommands['conversations.rewrite']),
-    'conversations.continue': strictWaitHandler(convCommands['conversations.continue']),
+    ...commands,
+    'conversations.send': strictWaitHandler(commands['conversations.send']),
+    'conversations.rewrite': strictWaitHandler(commands['conversations.rewrite']),
+    'conversations.continue': strictWaitHandler(commands['conversations.continue']),
 
-    ...bindCoreOperationCommands(askCommands),
-    ...nodeCommands,
-    'nodes.forward_inspect': forwardNotFoundAsResponse(nodeCommands['nodes.forward_inspect']),
-    'nodes.forward_stop': forwardNotFoundAsResponse(nodeCommands['nodes.forward_stop']),
+    'nodes.forward_inspect': forwardNotFoundAsResponse(commands['nodes.forward_inspect']),
+    'nodes.forward_stop': forwardNotFoundAsResponse(commands['nodes.forward_stop']),
     'nodes.issue': {
       validate: (input) => { if (input.hubUrl !== undefined) requireHttpUrl(input.hubUrl, 'hubUrl') },
       handle: async (input) => {
-        const issued = await kernel.nodes.issueNodeToken(input.nodeId as string, input.hubUrl !== undefined ? { hubUrl: input.hubUrl as string } : undefined)
+        const issued = await kernel.nodes.issueNodeToken(input.nodeId, input.hubUrl !== undefined ? { hubUrl: input.hubUrl } : undefined)
         return {
           nodeId: issued.nodeId, token: issued.token, createdAt: issued.createdAt,
           ...(issued.hubAccess !== undefined ? { hubAccess: issued.hubAccess } : {}),
@@ -195,27 +173,23 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       },
     },
 
-    ...bindCoreOperationCommands(createProfileCommands(kernel)),
-    'profiles.update': (input, ctx) => profileReplace(input, httpOperationCaller(ctx)),
-    ...bindCoreOperationCommands(createTemplateCommands(kernel)),
-    ...bindCoreOperationCommands(createPreferenceCommands(kernel)),
-    ...bindCoreOperationCommands(createModelCommands(kernel)),
+    'profiles.update': createProfileReplaceCommand(kernel),
 
     'providers.list': () => kernel.providers.list(),
     'providers.set': async ({ providers }) => {
-      const saved = await kernel.providers.save(providers as ProviderConfig[])
+      const saved = await kernel.providers.save(providers)
       await kernel.models.reloadModels()
       return saved
     },
 
     'credentials.list': async () => (await kernel.credentials.list()).map((id) => ({ id, configured: true })),
     'credentials.set': async ({ id, value }) => {
-      requireUtf16LengthAtMost('value', value as string, 64 * 1024)
-      await kernel.credentials.set(id as string, value as string)
+      requireUtf16LengthAtMost('value', value, 64 * 1024)
+      await kernel.credentials.set(id, value)
       await kernel.models.reloadModels()
       return { ok: true }
     },
-    'credentials.delete': async (input) => { await kernel.credentials.delete(input.id as string); await kernel.models.reloadModels(); return { ok: true } },
+    'credentials.delete': async (input) => { await kernel.credentials.delete(input.id); await kernel.models.reloadModels(); return { ok: true } },
 
     'auth.status': async (_input, { route }) => {
       const { configured } = await requireAccount(kernel).status()
@@ -226,39 +200,37 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       if (!isSetupOriginAllowed(route.request, route.request.headers.get('origin'))) {
         throw new HelmxError('origin_not_allowed', 'cross-site Origin is not allowed on /api/auth/setup', 403)
       }
-      return { token: (await requireAccount(kernel).setup(input.password as string)).token }
+      return { token: (await requireAccount(kernel).setup(input.password)).token }
     },
-    'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password as string)).token }),
+    'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password)).token }),
 
-    ...bindCoreOperationCommands(createSkillCommands(kernel)),
     'skills.kits_status': skillAction('kits_status'),
     'skills.kits_record': skillAction('kits_record'),
     'skills.kits_export': skillAction('kits_export'),
 
     'omnibox.search': {
       validate: (input) => {
-        if (parseSearchTerms(input.q as string).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
+        if (parseSearchTerms(input.q).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
       },
       handle: (input, { route }) => runOmniboxSearch(
         kernel,
-        input as unknown as OmniboxSearchQuery,
+        input,
         omniboxOptions(route.request),
       ),
     },
     'omnibox.suggest': (input, { route }) => runOmniboxSuggest(
       kernel,
-      input as unknown as OmniboxSuggestQuery,
+      input,
       omniboxOptions(route.request),
     ),
 
-    ...bindCoreOperationCommands(pluginCommands),
-    'plugins.disable': (input, ctx) => pluginCommands['plugins.disable']({
+    'plugins.disable': (input, ctx) => commands['plugins.disable']({
       ...input,
       force: ctx.body.force === true || ctx.query.force === true,
-    }, httpOperationCaller(ctx)),
-    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source as string, input.enable !== undefined ? { enable: input.enable as boolean } : {}),
-    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id as string, input.source !== undefined ? { source: input.source as string } : {}),
-    'plugins.remove': (input) => requirePluginManagement(kernel).remove(input.id as string),
+    }, ctx),
+    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source, input.enable !== undefined ? { enable: input.enable } : {}),
+    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id, input.source !== undefined ? { source: input.source } : {}),
+    'plugins.remove': (input) => requirePluginManagement(kernel).remove(input.id),
   }
 })
 

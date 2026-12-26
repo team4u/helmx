@@ -8,7 +8,7 @@ import {
   HelmxError,
   isValidForwardId,
   isValidNodeId,
-  type CoreHandlerOperationKey,
+  type CoreRpcContract,
   type CoreOperationParamValidator,
   type CoreOperationSpec,
   type JsonSchema,
@@ -19,8 +19,6 @@ import {
   requireIdParam,
   ValidationError,
   type CoreOperationCaller,
-  type CoreOperationCommand,
-  type CoreOperationCommands,
 } from '@helmx/kernel'
 import {
   decodeSegment,
@@ -39,7 +37,7 @@ export const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = 
   CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
 )
 
-export interface CoreOperationHttpHandlerContext {
+export interface CoreOperationHttpHandlerContext extends CoreOperationCaller {
   readonly route: RouteContext
   readonly redactor: JsonRedactor | undefined
   readonly body: Readonly<Record<string, unknown>>
@@ -58,31 +56,11 @@ export interface CoreOperationHttpHandlerObject<TInput = Record<string, unknown>
 export type CoreOperationHttpHandler<TInput = Record<string, unknown>, TResult = unknown> =
   | CoreOperationHttpHandlerObject<TInput, TResult>
   | CoreOperationHttpHandlerFn<TInput, TResult>
+type HttpInput<K> = K extends keyof CoreRpcContract ? CoreRpcContract[K]['input'] : Record<string, unknown>
 export type CoreOperationHttpHandlers<TOps extends readonly CoreOperationSpec[]> = {
-  readonly [K in TOps[number]['key']]: CoreOperationHttpHandler
+  readonly [K in TOps[number]['key']]: CoreOperationHttpHandler<HttpInput<K>>
 }
 export interface CoreOperationRouterOptions { readonly defaultMethodNotAllowed?: boolean }
-
-export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreOperationCaller {
-  const isProcess = ctx.route.authKind === 'process'
-  return {
-    ...(isProcess && ctx.route.processScope ? { conversationId: ctx.route.processScope.conversationId } : {}),
-    agentOrigin: isProcess,
-    forkDefaultsToHuman: !isProcess,
-    nodeDirsCwdScope: false,
-    signal: ctx.route.request.signal,
-  }
-}
-
-export function bindCoreOperationCommands<const TOps extends readonly CoreOperationSpec[]>(
-  commands: CoreOperationCommands<TOps>,
-): { readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationHttpHandlerFn } {
-  const bound: Record<string, CoreOperationHttpHandlerFn> = {}
-  for (const [k, cmd] of Object.entries(commands) as [string, CoreOperationCommand][]) {
-    bound[k] = (input, ctx) => cmd(input, httpOperationCaller(ctx))
-  }
-  return bound as { readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationHttpHandlerFn }
-}
 
 interface RouteGroup {
   pattern: string[]
@@ -181,7 +159,8 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
   const groups = groupRoutes(operations, options.defaultMethodNotAllowed)
 
   return (kernel: TKernel) => {
-    let handlerRecord: Record<string, CoreOperationHttpHandler> | undefined
+    type Key = TOps[number]['key']
+    let handlerRecord: CoreOperationHttpHandlers<TOps> | undefined
     return async (ctx: RouteContext, redactor: JsonRedactor | undefined): Promise<Response | undefined> => {
       const group = groups[ctx.segments.length]?.find(({ pattern }) =>
         pattern.every((literal, i) => !literal || ctx.segments[i] === literal))
@@ -190,8 +169,8 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       if (!route) return group.methodNotAllowed ? methodNotAllowed(redactor, ctx.method) : routeNotFound(redactor)
       const { spec, parts } = route
       const { http, key } = spec
-      handlerRecord ??= handlers(kernel) as Record<string, CoreOperationHttpHandler>
-      const handler = handlerRecord[key]
+      handlerRecord ??= handlers(kernel)
+      const handler = handlerRecord[key as Key]
       if (!handler) throw new HelmxError('internal_error', `core operation ${key} has no HTTP handler`, 500)
       const { validate, handle } = typeof handler === 'function' ? { validate: undefined, handle: handler } : handler
 
@@ -226,8 +205,17 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       const queryObj = extractQueryParams(spec, ctx.url)
       const merged = { ...bodyObj, ...queryObj, ...pathObj }
       assertBodySchema(spec.inputSchema, merged, `${key} request`)
-      const handlerCtx: CoreOperationHttpHandlerContext = { route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj }
-      const result = await handle(validate ? (validate(merged, handlerCtx) ?? merged) : merged, handlerCtx)
+      const isProcess = ctx.authKind === 'process'
+      const handlerCtx: CoreOperationHttpHandlerContext = {
+        route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj,
+        ...(isProcess && ctx.processScope ? { conversationId: ctx.processScope.conversationId } : {}),
+        agentOrigin: isProcess,
+        forkDefaultsToHuman: !isProcess,
+        nodeDirsCwdScope: false,
+        signal: ctx.request.signal,
+      }
+      const input = merged as HttpInput<Key>
+      const result = await handle(validate?.(input, handlerCtx) ?? input, handlerCtx)
       if (result instanceof Response) return result
 
       const { status = 200, responseHeaders } = http

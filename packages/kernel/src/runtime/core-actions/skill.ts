@@ -1,8 +1,7 @@
 /**
  * `core:skills` commands shared by `core:skills.*` actions and `/api/skills*` JSON routes.
  */
-import { SKILL_CORE_OPERATIONS, filterSkillSummaries } from '@helmx/protocol'
-import { pickDefined } from '../../shared/json.js'
+import { SKILL_CORE_OPERATIONS, filterSkillSummaries, pickDefinedFields } from '@helmx/protocol'
 import type { SkillStorePort } from '../../platform-ports.js'
 import { normalizeSkillSaveBody } from '../../shared/request-validation.js'
 import { readSkillForOperation, type ScopedSkillService } from '../scoped-skills.js'
@@ -15,29 +14,19 @@ export type SkillCommandsDeps = {
 
 export function createSkillCommands(deps: SkillCommandsDeps): CoreOperationCommands<typeof SKILL_CORE_OPERATIONS> {
   return {
-    'skills.list': async (input) => filterSkillSummaries(await deps.scopedSkills.listHub(), input.q as string | undefined),
+    'skills.list': async (input) => filterSkillSummaries(await deps.scopedSkills.listHub(), input.q),
     'skills.catalog': async (input, caller) => {
-      const catalog = await deps.scopedSkills.listCatalog(pickDefined({
-        nodeId: input.nodeId as string | undefined, cwd: input.cwd as string | undefined, conversationId: input.conversationId as number | undefined,
-      }), caller.conversationId)
-      const q = input.q as string | undefined
+      const { q } = input
+      const scope = pickDefinedFields(input, 'nodeId', 'cwd', 'conversationId')
+      const catalog = await deps.scopedSkills.listCatalog(scope, caller.conversationId)
       return q !== undefined ? { ...catalog, skills: filterSkillSummaries(catalog.skills, q) } : catalog
     },
-    'skills.read': (input, caller) =>
-      readSkillForOperation(
-        deps.scopedSkills,
-        pickDefined({
-          id: input.id as string,
-          path: input.path as string | undefined,
-          nodeId: input.nodeId as string | undefined,
-          cwd: input.cwd as string | undefined,
-          conversationId: input.conversationId as number | undefined,
-        }),
-        caller.conversationId,
-      ),
-    'skills.save': ({ id, ...body }) => deps.skills.saveCustomSkill(id as string, normalizeSkillSaveBody(body as Parameters<typeof normalizeSkillSaveBody>[0])),
+    'skills.read': (input, caller) => readSkillForOperation(deps.scopedSkills, {
+      id: input.id, ...pickDefinedFields(input, 'path', 'nodeId', 'cwd', 'conversationId'),
+    }, caller.conversationId),
+    'skills.save': ({ id, ...body }) => deps.skills.saveCustomSkill(id, normalizeSkillSaveBody(body)),
     'skills.delete': async (input) => {
-      await deps.skills.deleteCustomSkill(input.id as string)
+      await deps.skills.deleteCustomSkill(input.id)
       return { ok: true }
     },
   }

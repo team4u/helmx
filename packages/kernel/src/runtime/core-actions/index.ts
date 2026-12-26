@@ -5,6 +5,7 @@
 import {
   ASK_CORE_OPERATIONS,
   CONVERSATION_CORE_OPERATIONS,
+  type CORE_OPERATIONS,
   HelmxError,
   MODEL_CORE_OPERATIONS,
   NODE_CORE_OPERATIONS,
@@ -14,9 +15,9 @@ import {
   SKILL_CORE_OPERATIONS,
   TEMPLATE_CORE_OPERATIONS,
   filterModelCatalog,
+  pickDefinedFields,
   redactJsonValue,
-  type AskResponse,
-  type AskStatus,
+  type CoreRpcContract,
   type CoreHandlerOperationKey,
   type CoreOperationSpec,
   type PluginActionContext,
@@ -29,13 +30,13 @@ import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-va
 import type { AskService } from '../asks.js'
 import type { ConversationService } from '../conversation-service.js'
 import { assertNotSelfConversationId, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
-import { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults, type ModelDefaultsPatch } from '../model-config-helpers.js'
+import { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults } from '../model-config-helpers.js'
 import type { ModelRegistry } from '../model-registry.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import type { UiPreferencesStore } from '../ui-preferences-store.js'
-import { createConversationCommands } from './conversation.js'
-import { createNodeCommands } from './node.js'
-import { createSkillCommands } from './skill.js'
+import { createConversationCommands, type ConversationCommandsDeps } from './conversation.js'
+import { createNodeCommands, type NodeCommandsDeps } from './node.js'
+import { createSkillCommands, type SkillCommandsDeps } from './skill.js'
 
 export { createConversationCommands, type ConversationCommandsDeps } from './conversation.js'
 export { createNodeCommands, ForwardSessionNotFoundError, type NodeCommandsDeps } from './node.js'
@@ -56,8 +57,20 @@ export type CoreOperationCommand<TIn = Record<string, unknown>, TOut = unknown> 
   caller: CoreOperationCaller,
 ) => Promise<TOut> | TOut
 
+// Both entry points validate before dispatch. These inputs differ from the HTTP client
+// when the action can omit a path parameter, select a doctor target, or patch a profile by id.
+type CommandInputs = {
+  'nodes.upgrade_check': Partial<CoreRpcContract['nodes.upgrade_check']['input']>
+  'plugins.manifest': { id?: string }
+  'plugins.doctor': CoreRpcContract['plugins.doctor']['input'] & { target?: string }
+  'profiles.update': CoreRpcContract['profiles.create']['input']
+}
+
+type CommandInput<K> = K extends keyof CommandInputs ? CommandInputs[K]
+  : K extends keyof CoreRpcContract ? CoreRpcContract[K]['input'] : Record<string, unknown>
+
 export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
-  readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationCommand
+  readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationCommand<CommandInput<K>>
 }
 
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
@@ -75,7 +88,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
   operations: TOps,
   commands: CoreOperationCommands<TOps>,
 ): void {
-  const commandRecord = commands as Record<string, CoreOperationCommand | undefined>
+  type Key = CoreHandlerOperationKey<TOps>
   for (const spec of operations) {
     if (spec.action === false) continue
     const actionSpec = spec.action
@@ -98,12 +111,12 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       pluginHost.registerCoreAction(`core:${spec.domain}`, metadata, { delegate: spec.delegate })
       continue
     }
-    const command = commandRecord[spec.key]
+    const command = commands[spec.key as Key]
     if (!command) throw new Error(`Missing core action command for operation ${spec.key}`)
     pluginHost.registerCoreAction(`core:${spec.domain}`, {
       ...metadata,
       handler: async (input: unknown, context): Promise<unknown> =>
-        stripUndefinedProperties(await command(input as Record<string, unknown>, actionCaller(context)), {
+        stripUndefinedProperties(await command(input as CommandInput<Key>, actionCaller(context)), {
           onCycle: 'throw',
           cycleErrorMessage: 'Core action output contains a circular reference',
           objectFilter: 'all-objects',
@@ -124,25 +137,22 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
   const { asks } = deps
   return {
     'asks.list': (input) => {
-      const filter = pickDefined({
-        conversationId: input.conversationId as number | undefined,
-        status: input.status as AskStatus | undefined,
-      })
+      const filter = pickDefinedFields(input, 'conversationId', 'status')
       return Object.keys(filter).length > 0 ? asks.listAsks(filter) : asks.listAsks()
     },
     'asks.cancel': async (input) => {
-      await asks.cancelAsk(input.id as string)
+      await asks.cancelAsk(input.id)
       return { ok: true }
     },
     'asks.answer': async (input, caller) => {
       const { id, ...response } = input
       if (caller.conversationId !== undefined) {
-        const conversationId = asks.conversationIdOfAsk(id as string)
+        const conversationId = asks.conversationIdOfAsk(id)
         if (conversationId !== undefined) {
           assertNotSelfConversationId(caller.conversationId, conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
         }
       }
-      await asks.answerAsk(id as string, response as unknown as AskResponse)
+      await asks.answerAsk(id, response)
       return { ok: true }
     },
   }
@@ -160,21 +170,21 @@ export function createModelCommands(
   redact?: (text: string) => string,
 ): CoreOperationCommands<typeof MODEL_CORE_OPERATIONS> {
   return {
-    'models.list': async (input) => filterModelCatalog(await deps.models.listModels(), input.q as string | undefined),
+    'models.list': async (input) => filterModelCatalog(await deps.models.listModels(), input.q),
     'models.providers': () => {
       const providers = deps.models.listModelProviders()
       return redact ? redactJsonValue(providers, redact) : providers
     },
-    'models.refresh': (input) => deps.models.refreshModels(normalizeModelRefreshInput(input as { provider?: string; providers?: string[]; force?: boolean })),
+    'models.refresh': (input) => deps.models.refreshModels(normalizeModelRefreshInput(input)),
     'models.test': async ({ provider }) => {
-      const result = await deps.models.testProviderConnection(provider as string)
+      const result = await deps.models.testProviderConnection(provider)
       return redact ? redactJsonValue(result, redact) : result
     },
     'models.default_get': () => getModelDefaults(deps.models),
-    'models.default': async (input) => ({ ok: true, ...(await updateModelDefaults(deps.models, input as ModelDefaultsPatch)) }),
+    'models.default': async (input) => ({ ok: true, ...(await updateModelDefaults(deps.models, input)) }),
     'models.filter': async (input) => ({
       ok: true,
-      catalog: await deps.models.setDisabledModels(input.provider as string | undefined, input.disabledModels as string[]),
+      catalog: await deps.models.setDisabledModels(input.provider, input.disabledModels),
     }),
   }
 }
@@ -206,19 +216,19 @@ export function createProfileCommands(deps: ProfileCommandsDeps): CoreOperationC
   const hooks = profileHooks(deps)
   return {
     'profiles.list': () => deps.profiles.list(),
-    'profiles.get': (input) => deps.profiles.getEnriched(input.id as string),
-    'profiles.create': (input) => deps.profiles.createProfile(normalizeProfileBody(input as Parameters<typeof normalizeProfileBody>[0]), hooks),
-    'profiles.update': (input) => deps.profiles.patchProfile(input.id as string, input, normalizeProfileBody(input as Parameters<typeof normalizeProfileBody>[0]), hooks),
+    'profiles.get': (input) => deps.profiles.getEnriched(input.id),
+    'profiles.create': (input) => deps.profiles.createProfile(normalizeProfileBody(input), hooks),
+    'profiles.update': (input) => deps.profiles.patchProfile(input.id, { ...input }, normalizeProfileBody(input), hooks),
     'profiles.delete': async (input) => {
-      await deps.profiles.deleteProfile(input.id as string, hooks)
+      await deps.profiles.deleteProfile(input.id, hooks)
       return { ok: true }
     },
   }
 }
 
-export function createProfileReplaceCommand(deps: ProfileCommandsDeps): CoreOperationCommand {
+export function createProfileReplaceCommand(deps: ProfileCommandsDeps): CoreOperationCommand<CoreRpcContract['profiles.update']['input']> {
   const hooks = profileHooks(deps)
-  return ({ profileId, ...body }) => deps.profiles.replaceProfile(profileId as string, normalizeProfileBody(body as Parameters<typeof normalizeProfileBody>[0]), hooks)
+  return ({ profileId, ...body }) => deps.profiles.replaceProfile(profileId, normalizeProfileBody(body), hooks)
 }
 
 export type TemplateCommandsDeps = {
@@ -230,9 +240,9 @@ export function createTemplateCommands(deps: TemplateCommandsDeps): CoreOperatio
   const hooks = { assertModelEnabled: (providerId: string, modelId: string) => deps.models.assertModelEnabled(providerId, modelId) }
   return {
     'templates.list': () => deps.templates.list(),
-    'templates.save': (input) => deps.templates.save(input.id as string, input, hooks),
+    'templates.save': (input) => deps.templates.save(input.id, input, hooks),
     'templates.delete': async (input) => {
-      await deps.templates.delete(input.id as string)
+      await deps.templates.delete(input.id)
       return { ok: true }
     },
   }
@@ -265,50 +275,66 @@ export function createPluginCommands(
   return {
     'plugins.list': () => plugins.list(),
     'plugins.config_catalog': () => plugins.listConfigCatalog(),
-    'plugins.manifest': (input) => input.id === undefined && plugins.listManifests ? plugins.listManifests() : plugins.getManifest(input.id as string),
+    'plugins.manifest': (input) => input.id === undefined && plugins.listManifests ? plugins.listManifests() : plugins.getManifest(input.id!),
     'plugins.doc': (input) => {
-      const name = parseDocNameParam(input.name as string)
+      const name = parseDocNameParam(input.name)
       return input.conversationId !== undefined
-        ? plugins.getPublicSessionDoc(input.pluginId as string, name, input.conversationId as number)
-        : plugins.getPublicDoc(input.pluginId as string, name)
+        ? plugins.getPublicSessionDoc(input.pluginId, name, input.conversationId)
+        : plugins.getPublicDoc(input.pluginId, name)
     },
-    'plugins.config_get': (input) => readSanitizedPluginConfig(plugins, input.id as string, options.redact),
+    'plugins.config_get': (input) => readSanitizedPluginConfig(plugins, input.id, options.redact),
     'plugins.doctor': async (input) => {
-      const target = resolvePluginDoctorTarget(input as { target?: string; path?: string; id?: string }, { allowTarget: options.doctorAllowsTarget })
+      const target = resolvePluginDoctorTarget(input, { allowTarget: options.doctorAllowsTarget })
       return requirePluginManagement(deps).doctor(target)
     },
     'plugins.config_set': async (input) => {
-      await plugins.setConfig(input.id as string, input.values as Record<string, unknown>)
+      await plugins.setConfig(input.id, input.values)
       return { ok: true }
     },
     'plugins.enable': async (input) => {
-      await plugins.enable(input.id as string)
+      await plugins.enable(input.id)
       return plugins.list()
     },
     'plugins.disable': async (input) => {
-      await plugins.disable(input.id as string, input.force === true ? { force: true } : undefined)
+      await plugins.disable(input.id, input.force === true ? { force: true } : undefined)
       return plugins.list()
     },
-    'plugins.reload': (input) => requirePluginManagement(deps).reload(input.id as string),
+    'plugins.reload': (input) => requirePluginManagement(deps).reload(input.id),
     'plugins.rescan': () => requirePluginManagement(deps).rescan(),
   }
 }
 
+type CommandDeps = ConversationCommandsDeps & ProfileCommandsDeps & ModelCommandsDeps & NodeCommandsDeps &
+  AskCommandsDeps & SkillCommandsDeps & TemplateCommandsDeps & PreferenceCommandsDeps & { readonly pluginManagement?: PluginManagementPort }
+
+type CoreCommandsOptions =
+  | { registrar: CoreActionRegistrar; redact: (text: string) => string }
+  | { registrar?: never; redact?: (text: string) => string }
+
+/** Keep the action manifest order and the set of handlers shared with the transport in one place. */
+export function createCoreCommands(
+  deps: CommandDeps,
+  plugins: PluginCommandsHost,
+  { registrar, redact }: CoreCommandsOptions,
+): CoreOperationCommands<typeof CORE_OPERATIONS> {
+  function bind<Ops extends readonly CoreOperationSpec[]>(operations: Ops, commands: CoreOperationCommands<Ops>) {
+    if (registrar) registerCoreActionsFromOperations(registrar, operations, commands)
+    return commands
+  }
+  const pluginDeps = { plugins, get pluginManagement() { return deps.pluginManagement } }
+  return {
+    ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps)),
+    ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps)),
+    ...bind(MODEL_CORE_OPERATIONS, createModelCommands(deps, registrar ? redact : undefined)),
+    ...bind(NODE_CORE_OPERATIONS, createNodeCommands(deps)),
+    ...bind(PLUGIN_CORE_OPERATIONS, createPluginCommands(pluginDeps, { doctorAllowsTarget: !!registrar, redact })),
+    ...bind(ASK_CORE_OPERATIONS, createAskCommands(deps)),
+    ...bind(SKILL_CORE_OPERATIONS, createSkillCommands(deps)),
+    ...bind(TEMPLATE_CORE_OPERATIONS, createTemplateCommands(deps)),
+    ...bind(PREFERENCE_CORE_OPERATIONS, createPreferenceCommands(deps)),
+  }
+}
+
 export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: PluginHost): void {
-  const redact = (text: string) => runtime.stash.redact(text)
-  registerCoreActionsFromOperations(pluginHost, CONVERSATION_CORE_OPERATIONS, createConversationCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, PROFILE_CORE_OPERATIONS, createProfileCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, MODEL_CORE_OPERATIONS, createModelCommands(runtime, redact))
-  registerCoreActionsFromOperations(pluginHost, NODE_CORE_OPERATIONS, createNodeCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, PLUGIN_CORE_OPERATIONS, createPluginCommands({
-    plugins: pluginHost,
-    get pluginManagement() { return runtime.pluginManagement },
-  }, {
-    doctorAllowsTarget: true,
-    redact,
-  }))
-  registerCoreActionsFromOperations(pluginHost, ASK_CORE_OPERATIONS, createAskCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, SKILL_CORE_OPERATIONS, createSkillCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, TEMPLATE_CORE_OPERATIONS, createTemplateCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, PREFERENCE_CORE_OPERATIONS, createPreferenceCommands(runtime))
+  createCoreCommands(runtime, pluginHost, { registrar: pluginHost, redact: text => runtime.stash.redact(text) })
 }
