@@ -5,8 +5,9 @@ import { PipeFrameDecoder, type DecodedPipeFrame, type NormalizedPipeProcessInpu
 
 export function spawnPipeChild({ command, args, cwd, detached }: NormalizedPipeProcessInput, env: NodeJS.ProcessEnv) {
   const child = spawn(command, args, { cwd, env, detached, stdio: 'pipe' })
+  // EMFILE/ENFILE leave stdio unset. Return the child so callers can observe its pending spawn error.
   // A consumer can detach its error handlers during shutdown. EPIPE must not escape the bridge.
-  for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on('error', () => undefined)
+  for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.on('error', () => undefined)
   return child
 }
 
@@ -19,7 +20,7 @@ export function signalPipeChild(child: ChildProcessWithoutNullStreams, signal: N
 export function destroyPipeChild(child: ChildProcessWithoutNullStreams, stop: boolean) {
   if (stop) signalPipeChild(child)
   for (const stream of [child.stdin, child.stdout, child.stderr]) {
-    try { stream.destroy() } catch { /* already closed */ }
+    try { stream?.destroy() } catch { /* already closed */ }
   }
 }
 

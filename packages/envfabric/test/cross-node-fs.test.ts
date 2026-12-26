@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { hash } from 'node:crypto'
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
@@ -199,6 +200,20 @@ test.for(['local', 'scoped-node'] as const)('scoped filesystem and command cance
   await fs.removeDir('folders/empty-b', { recursive: false })
   await fs.removeDir('folders', { recursive: true })
   await fs.removeDir('archive', { recursive: false })
+
+  // The test project targets ES2023, before the resizable ArrayBuffer declarations.
+  const buffer = Reflect.construct(ArrayBuffer, [3, { maxByteLength: 8 }]) as ArrayBuffer & { resize(size: number): void }
+  const bytes = new Uint8Array(buffer, 1)
+  const original = Buffer.from([1, 2])
+  bytes.set(original)
+  const pending = fs.writeBinary('snapshot.bin', bytes, { maxBytes: original.length })
+  buffer.resize(8)
+  bytes.fill(9)
+  const written = await pending
+  assert.deepEqual(await readFile(path.join(vaultRoot, 'snapshot.bin')), original)
+  assert.equal(written.size, original.length)
+  assert.equal(written.sha256, hash('sha256', original))
+  await rejectsHelmx(fs.writeBinary('snapshot.bin', bytes, { maxBytes: original.length }), 'payload_too_large', 413)
 
   const pngPayload = new Uint8Array(20 * 1024)
   pngPayload.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)

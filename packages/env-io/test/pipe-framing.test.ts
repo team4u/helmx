@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { describe, test } from 'vitest'
 import { HelmxError, NODE_PIPE_FRAME, NODE_PIPE_FRAME_HEADER_BYTES, NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES as MAX } from '@helmx/protocol'
 import {
@@ -11,6 +12,27 @@ const isPipeProtoErr = (err: unknown) => err instanceof HelmxError && err.code =
 const isInvalidErr = (err: unknown) => (err as { code?: string })?.code === 'invalid'
 
 describe('env-io shared pipe framing, WS raw-data decode, and input validators', () => {
+  test('pipe spawn reports EMFILE through the child error event even without stdio', (t) => {
+    if (process.platform === 'win32') return t.skip('requires POSIX descriptor limits')
+    // Exhaust descriptors only in the probe, so a stray child error also fails its exit status.
+    const dist = process.env.VITEST_USE_DIST === '1'
+    const transport = new URL(dist ? '../dist/pipe-transport.js' : '../src/pipe-transport.ts', import.meta.url)
+    const probe = `
+      import assert from 'node:assert/strict'
+      import { once } from 'node:events'
+      import { openSync, closeSync } from 'node:fs'
+      import { spawnPipeChild } from ${JSON.stringify(transport.href)}
+      const fds = []
+      try {
+        assert.throws(() => { while (fds.length < 64) fds.push(openSync('/dev/null', 'r')) }, { code: 'EMFILE' })
+        const child = spawnPipeChild({ command: process.execPath, args: ['-v'], cwd: process.cwd() }, {})
+        await assert.rejects(once(child, 'spawn'), { code: 'EMFILE' })
+      } finally { fds.forEach(closeSync) }
+    `
+    execFileSync('sh', ['-c', 'ulimit -n 64 && exec "$@"', 'sh', process.execPath,
+      ...(dist ? [] : ['--import', import.meta.resolve('tsx')]), '--input-type=module', '-e', probe])
+  })
+
   test('encodes and decodes 5-byte pipe frames across arbitrary 1-byte chunk splits', () => {
     const eof = { type: NODE_PIPE_FRAME.STDIN_EOF, payload: Buffer.alloc(0) }
     const exit = { type: NODE_PIPE_FRAME.EXIT, payload: Buffer.from('{"exitCode":0,"signal":null}') }

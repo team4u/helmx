@@ -46,6 +46,25 @@ function makeControlledNode() {
 const WAIT_MS = 200
 
 describe('RemoteExecutionEnv bounded RPC wait for file operations', () => {
+  test('malformed reader IDs fail at open with node and path diagnostics', async () => {
+    const path = '/w/bad-reader'
+    for (const value of [null, {}, { readerId: 12 }, { readerId: '' }, { readerId: '  ' }]) {
+      const open = async () => ({ ok: true, value })
+      const rpc = { envOpenTextLineReader: open, envOpenBinaryReader: open, envOpenDirReader: open } as unknown as NodeEnvRpcFunctions
+      const env = new RemoteExecutionEnv({ getNodeEnvRpc: () => rpc }, { nodeId: 'reader-node', cwd: '/w' })
+      for (const result of await Promise.all([
+        env.openTextLineReader(path, BACKGROUND_CONTEXT),
+        env.openBinaryReader(path, undefined, BACKGROUND_CONTEXT),
+        env.openDirReader(path, BACKGROUND_CONTEXT),
+      ])) {
+        assert.ok(!result.ok)
+        assert.equal(result.error.path, path)
+        assert.match(result.error.message, /reader-node/)
+        assert.match(result.error.message, /readerId/)
+      }
+    }
+  })
+
   test('disconnect inside lock window without reconnect: throws node_offline after timeout, releases lock, unblocks queue', async () => {
     const node = makeControlledNode()
     const env = new RemoteExecutionEnv(node.resolver, { nodeId: 'offline-node', cwd: '/w', rpcWaitTimeoutMs: WAIT_MS })
