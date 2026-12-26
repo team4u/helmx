@@ -39,7 +39,6 @@ export function hasStandbyBrief(member: StandbyMember): boolean {
 export interface BoardBadgeEntry { groupId: string; coordinatorConversationId: number; count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: LocalizedText }
 export interface BoardBadgesDoc { byConversation: Record<string, BoardBadgeEntry> }
 export interface BoardViewHeadline { text: string; tone: 'info' | 'warn' | 'err' | 'ok'; kind: 'normal' | 'stall' | 'blocker' | 'unmerged' | 'closed'; targetMember?: string; refSeq?: number }
-export interface BoardFrontlineSummary { seq: number; from: string; to: string; kind: BoardPostKind; digest: string }
 export interface BoardMemberActivitySummary { seq: number; kind: BoardPostKind; digest: string; direction: 'authored' | 'received' }
 export interface MemberLiveSnapshot { liveState: MemberLiveState; model?: string; thinkingLevel?: string; doing?: string | null; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }
 export type BoardStateMember = GroupMemberState & {
@@ -56,12 +55,8 @@ export interface BoardStateDoc {
   activeWorkingMembers: string[]
   archivedMemberCount?: number
   nextArchivedBefore?: number
-  frontline?: BoardFrontlineSummary
 }
-export interface BoardViewDoc extends Omit<BoardStateDoc, 'frontline' | 'members'> {
-  members: BoardViewMember[]
-  posts: BoardPost[]
-}
+export interface BoardViewDoc extends BoardStateDoc { members: BoardViewMember[] }
 
 export function postDigestLine(body: string, maxChars = 120): string {
   const first = body.split(/\r?\n/).map(line => line.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''

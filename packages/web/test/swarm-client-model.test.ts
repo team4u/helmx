@@ -2,6 +2,7 @@
  * builtin:swarm 纯模型与 UI 注册契约测试（无 DOM / Happy-DOM / esbuild 依赖，归入 pure 池）。
  */
 import assert from 'node:assert/strict'
+import { makeConversation } from './helpers/fixtures.js'
 import { describe, test } from 'vitest'
 import { COMPOSER_DOCK_SLOT, parseNonEmptyLocalizedText, type HelmxPluginContext, type LocalizedText } from '@helmx/protocol'
 import {
@@ -163,6 +164,17 @@ describe('swarm-client-model', () => {
     assert.deepEqual(buildSwarmTraySummary(flipped, []).items.map((i) => i.conversationId), [101, 102, 103])
   })
 
+  test('工作台以会话当前模型展示活跃成员，归档后固定在归档模型和思考强度', () => {
+    const view = parseBoardView(boardViewFixture({ members: [
+      makeMember('author', 51, { model: 'provider/dispatched', thinkingLevel: 'low' }),
+      makeMember('reviewer', 52, { lifecycle: 'archived', model: 'provider/archived', thinkingLevel: 'medium' }),
+    ] }))!
+    const conversations = [51, 52].map(id => makeConversation({ id, model: 'provider/current', thinkingLevel: 'high' }))
+    assert.deepEqual(buildSwarmPanelModel(view, conversations).rows.map(m => [m.model, m.thinkingLevel]), [
+      ['provider/current', 'high'], ['provider/archived', 'medium'],
+    ])
+  })
+
   test('多组列表模型：索引容量常量同步、严格边界解析、来源覆盖优先级与同名时间消歧', () => {
     assert.equal(SWARM_INDEX_CLOSED_GROUPS_CAP, MAX_INDEX_CLOSED_GROUPS)
     const indexDoc = {
@@ -211,7 +223,7 @@ describe('swarm-client-model', () => {
     const posts250 = Array.from({ length: 250 }, (_, i) => ({
       ...makePost(i + 1, { groupId: base.group.id, refs: i + 1 === 250 ? [12] : [], createdAt: T0 + (i + 1) * 1000 }), kind: 'handoff' as const,
     }))
-    const full = buildSwarmPanelModel({ ...base, group: { ...base.group, headSeq: 250 }, posts: posts250 }, [], { recentLimit: null })
+    const full = buildSwarmPanelModel({ ...base, group: { ...base.group, headSeq: 250 } }, [], { posts: posts250, recentLimit: null })
     assert.deepEqual([full.recentPosts.length, full.recentPosts[0]?.seq, full.recentPosts.at(-1)?.seq], [250, 1, 250])
     assert.ok(full.recentPosts.some((p) => p.seq === 12))
   })

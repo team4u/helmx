@@ -56,8 +56,7 @@ export function resolveSwarmToolFacts(toolName: string, input: unknown, meta: Re
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
     }
-    case 'swarm_board_read':
-    case 'swarm_board_status': if (isNonNegInt(meta?.['postCount'])) facts.postCount = meta['postCount']; break
+    case 'swarm_board_read': if (isNonNegInt(meta?.['postCount'])) facts.postCount = meta['postCount']; break
     case 'swarm_abort_worker': if (typeof meta?.['aborted'] === 'boolean') facts.aborted = meta['aborted']; break
     case 'swarm_switch_worker_model': {
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)

@@ -1,31 +1,8 @@
 /**
- * Pure navigation state transitions & Markdown `#seq` linkification for Swarm board post references.
+ * Markdown `#seq` linkification for Swarm board post references.
  */
-export const MAX_POST_PEEK_DEPTH = 20
-export const MAX_POST_JUMP_BACK_DEPTH = 20
 export const SWARM_POST_HREF_PREFIX = '#swarm-post-'
-
-export interface PostPeekState { originSeq: number; trail: number[] }
-
-export const openPostPeek = (originSeq: number, targetSeq: number): PostPeekState => ({ originSeq, trail: [targetSeq] })
-export function pushPostPeek(state: PostPeekState, targetSeq: number, maxDepth = MAX_POST_PEEK_DEPTH): PostPeekState {
-  const idx = state.trail.indexOf(targetSeq)
-  if (idx !== -1) return idx === state.trail.length - 1 ? state : { ...state, trail: state.trail.slice(0, idx + 1) }
-  const appended = [...state.trail, targetSeq]
-  return { ...state, trail: appended.length > maxDepth ? appended.slice(-maxDepth) : appended }
-}
-export const popPostPeek = (state: PostPeekState): PostPeekState | undefined =>
-  state.trail.length <= 1 ? undefined : { ...state, trail: state.trail.slice(0, -1) }
-export const currentPeekSeq = (state: PostPeekState): number => state.trail[state.trail.length - 1]!
-export const previousPeekSeq = (state: PostPeekState): number | undefined => state.trail.length >= 2 ? state.trail[state.trail.length - 2] : undefined
-
-export function pushJumpBack(stack: readonly number[], originSeq: number, targetSeq: number, maxDepth = MAX_POST_JUMP_BACK_DEPTH): number[] {
-  if (originSeq === targetSeq || stack[stack.length - 1] === originSeq) return stack as number[]
-  const next = [...stack, originSeq]
-  return next.length > maxDepth ? next.slice(-maxDepth) : next
-}
-export const popJumpBack = (stack: readonly number[]): { targetSeq: number | undefined; nextStack: number[] } =>
-  stack.length === 0 ? { targetSeq: undefined, nextStack: [] } : { targetSeq: stack[stack.length - 1], nextStack: stack.slice(0, -1) }
+export interface PostPeekState { originSeq: number; targetSeq: number }
 
 export function parseSwarmPostHref(href: string): number | undefined {
   if (!href.startsWith(SWARM_POST_HREF_PREFIX)) return undefined

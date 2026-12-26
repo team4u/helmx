@@ -50,10 +50,6 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
   if (view.group.retainedWorktrees?.length) {
     lines.push(`Retained worktrees: ${view.group.retainedWorktrees.map((w) => `@${w.memberName}:${w.branch} (+${w.commitsAhead}, ${w.nodeId !== 'local' ? `node=${w.nodeId}, ` : ''}${w.path})`).join('; ')}`)
   }
-  if (view.posts.length > 0) {
-    const recent = view.posts.slice(-5).map(formatBoardPostLine)
-    lines.push(`Recent posts (${recent.length}/${view.posts.length}):\n${recent.join('\n')}`)
-  }
   return lines.join('\n')
 }
 
@@ -198,12 +194,12 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'board_status', cli: 'Inspect swarm collaboration group board status',
-    description: 'Inspect live swarm collaboration group status, member cursors and live states, activeWorkingMembers, and retained worktrees.',
+    description: 'Inspect live swarm collaboration group status, member cursors and live states, activeWorkingMembers, and retained worktrees. Use swarm_board_read for messages.',
     idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardStatusInputSchema, outputSchema: Schemas.boardStatusOutputSchema,
     handler: (input, c) => boardStatus(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatBoardStatusSummary(r),
     projectPresentationMeta: (_i, r) => ({
-      ...groupMeta(r.group.id, r.group.title), seq: r.group.headSeq, postCount: r.posts.length,
+      ...groupMeta(r.group.id, r.group.title), seq: r.group.headSeq,
       groupStatus: r.group.status, headline: truncateUtf8(redact(r.headline.text), 512),
       activeWorkerCount: r.group.activeWorkerCount,
       ...(r.group.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: r.group.maxWorkersPerGroup } : {}),

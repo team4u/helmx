@@ -542,15 +542,12 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       const validId = assertGroupId(groupId)
       const group = getGroup(validId)
       if (!group) throw groupNotFoundError(validId)
-      const cfg = getCoordinator().getConfig(), posts: BoardPost[] = []
-      let bytes = 0
-      for (const post of archivedBefore === undefined ? scanPosts(group.id, { descending: true }) : []) {
-        posts.push(post); bytes += Buffer.byteLength(JSON.stringify(post))
-        if (posts.length >= cfg.boardPreviewLimit || bytes >= 256 * 1024) break
-      }
       const archive = groupCatalog().page(group, archivedBefore)
-      const { view } = synthesizeBoardView({ group, posts: posts.reverse(), headlinePosts: group.status === 'active' ? projectPosts(group) : [], archivedMembers: archive.members,
-        nextArchivedBefore: archive.next, previewLimit: cfg.boardPreviewLimit, maxWorkersPerGroup: cfg.maxWorkersPerGroup, resolveMemberLive })
+      const view = synthesizeBoardView({
+        group, posts: group.status === 'active' ? projectPosts(group) : [],
+        archivedMembers: archive.members, nextArchivedBefore: archive.next,
+        maxWorkersPerGroup: getCoordinator().getConfig().maxWorkersPerGroup, resolveMemberLive,
+      })
       for (const member of view.members) {
         if (member.lifecycle !== 'active' || member.liveState !== 'idle') continue
         const paused = countPausedUnreadWakeups(member, scanPosts(group.id, { sinceSeq: member.readCursorSeq, target: member.name }), group.headSeq)

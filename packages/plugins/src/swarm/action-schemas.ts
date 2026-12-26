@@ -188,7 +188,6 @@ export const boardStatusOutputSchema = s.object({
     text: s.string(), targetMember: s.optional(s.string()), refSeq: s.optional(s.number()),
   }),
   members: s.array(boardMemberViewSchema),
-  posts: s.array(boardPostSchema),
   activeWorkingMembers: s.array(s.string()),
 })
 

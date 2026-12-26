@@ -15,14 +15,14 @@ export function PostWakeBadge({ post, locale }: PostWakeBadgeProps): ReactNode {
 }
 
 export interface PostRefButtonsProps {
-  refs: readonly number[]; locale: HelmxLocale; className?: string; onPick: (refSeq: number, anchor: HTMLButtonElement) => void
+  refs: readonly number[]; locate?: boolean; locale: HelmxLocale; className?: string; onPick: (refSeq: number, anchor: HTMLButtonElement) => void
 }
-export function PostRefButtons({ refs, locale, className, onPick }: PostRefButtonsProps): ReactNode {
+export function PostRefButtons({ refs, locate, locale, className, onPick }: PostRefButtonsProps): ReactNode {
   if (refs.length === 0) return null
   return (
     <div className={`sw-panel-post-refs flex-row-sm flex-wrap${className ? ` ${className}` : ''}`}>
       {refs.map((refSeq) => (
-        <button key={refSeq} type="button" className="sw-panel-post-ref mono tabular-nums" aria-label={C.panelRefJumpLabel(refSeq, locale)} onClick={(e) => onPick(refSeq, e.currentTarget)}>
+        <button key={refSeq} type="button" className="sw-panel-post-ref mono tabular-nums" aria-label={locate ? C.locateRefLabel(refSeq, locale) : C.panelRefJumpLabel(refSeq, locale)} onClick={(e) => onPick(refSeq, e.currentTarget)}>
           {`#${refSeq}`}
         </button>
       ))}

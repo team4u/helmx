@@ -18,7 +18,7 @@ import {
   assertBoardPost, assertCollabGroupRecord, assertGroupId, assertIndexDoc, assertMemberName,
   buildReceiptPostSnapshots, createSwarmPlugin, diagnoseStallRootCause, evaluateGroupQuiescence,
   evaluateSilentExit, findIdleCatchupAnchorPost as findIdleAnchor, isMemberStandby, resolveBoardTargets,
-  resolveDefaultWake, resolveSwarmConfig, shouldFlushCoordinatorReport, synthesizeBoardView,
+  resolveDefaultWake, resolveSwarmConfig, shouldFlushCoordinatorReport, synthesizeBoardState, synthesizeBoardView,
   type BoardPost, type BoardReceiptPost, type CollabGroupRecord, type GroupMemberState,
 } from '../src/swarm.js'
 import { checkCoordinatorEligibility, registerSwarmActions } from '../src/swarm/actions.js'
@@ -68,16 +68,14 @@ test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and s
     ['swarm-coordinator', 'swarm-worker', 'swarm-worker-archived', 'swarm-coordinator-archived', { tags: ['swarm-coordinator'] }, { tags: ['swarm-coordinator', 'swarm-worker'] }],
   )
 
-  assert.deepEqual(resolveSwarmConfig({}), { maxWorkersPerGroup: 12, boardPreviewLimit: 80, maxPeerHopsWithoutCoordinator: 16 })
-  assert.deepEqual(resolveSwarmConfig({ maxWorkersPerGroup: 2, boardPreviewLimit: 200, maxPeerHopsWithoutCoordinator: 4 }), {
-    maxWorkersPerGroup: 2, boardPreviewLimit: 200, maxPeerHopsWithoutCoordinator: 4,
+  assert.deepEqual(resolveSwarmConfig({}), { maxWorkersPerGroup: 12, maxPeerHopsWithoutCoordinator: 16 })
+  assert.deepEqual(resolveSwarmConfig({ maxWorkersPerGroup: 2, maxPeerHopsWithoutCoordinator: 4 }), {
+    maxWorkersPerGroup: 2, maxPeerHopsWithoutCoordinator: 4,
   })
   for (const [cfg, re] of [
     [{ maxWorkersPerGroup: 1 }, /2\.\.32/],
     [{ maxWorkersPerGroup: 33 }, /2\.\.32/],
     [{ maxWorkersPerGroup: 4.5 }, /2\.\.32/],
-    [{ boardPreviewLimit: 19 }, /20\.\.200/],
-    [{ boardPreviewLimit: 201 }, /20\.\.200/],
     [{ maxPeerHopsWithoutCoordinator: 1 }, /2\.\.100/],
     [{ maxPeerHopsWithoutCoordinator: 101 }, /2\.\.100/],
   ] as const) {
@@ -140,7 +138,7 @@ test('swarm-unit2: default wake derivation and Fail-Closed target resolution', (
   assert.ok(typeof nodeIdProp['description'] === 'string' && nodeIdProp['description'].length > 0)
 })
 
-test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-constant <active_swarm_group> sections', () => {
+test('swarm-unit3: board state, alerts, and byte-constant <active_swarm_group> sections', () => {
   const group = makeGroup({ headSeq: 2 })
   const posts = [
     makePost(1),
@@ -149,24 +147,26 @@ test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-cons
   const liveWorking = (m: GroupMemberState) =>
     m.conversationId === 12 ? { liveState: 'working' as const, model: 'faux/faux-1' } : { liveState: 'idle' as const, model: 'faux/faux-1' }
 
-  const first = synthesizeBoardView({ group, posts, previewLimit: 80, resolveMemberLive: liveWorking })
-  const second = synthesizeBoardView({ group, posts, previewLimit: 80, resolveMemberLive: liveWorking })
-  assert.equal(first.digest, second.digest)
-  assert.deepEqual(first.view.activeWorkingMembers, ['verifier'])
+  const status = synthesizeBoardView({ group, posts, resolveMemberLive: liveWorking })
+  const first = synthesizeBoardState({ group, posts, resolveMemberLive: liveWorking })
+  assert.equal('posts' in status, false)
+  assert.deepEqual(first.state.headline, status.headline)
+  assert.deepEqual(first.state.activeWorkingMembers, ['verifier'])
   assert.equal(first.badge.tone, 'accent')
   assert.equal(first.badge.count, 2)
   assert.deepEqual(first.badge.footerText, { en: '1 working', 'zh-CN': '1 项执行中' })
-  assert.equal('edges' in first.view, false)
-  assert.deepEqual(first.localizedHeadline, { en: 'Active: @verifier', 'zh-CN': '执行中：@verifier' })
+  assert.equal(first.state.headline.text, 'Active: @verifier')
 
-  const errored = synthesizeBoardView({
-    group, posts, previewLimit: 80,
+  const errored = synthesizeBoardState({
+    group, posts,
     resolveMemberLive: (m) => (m.conversationId === 12 ? { liveState: 'error', model: 'faux/faux-2' } : { liveState: 'idle', model: 'faux/faux-1' }),
   })
-  assert.notEqual(errored.digest, first.digest)
   assert.equal(errored.badge.tone, 'warn')
   assert.deepEqual(errored.badge.footerText, { en: 'Member @verifier stopped in error state', 'zh-CN': '成员 @verifier 因错误停止' })
-  assert.equal(errored.view.headline.kind, 'blocker')
+  assert.equal(errored.state.headline.kind, 'blocker')
+
+  const stalled = synthesizeBoardState({ group, posts: [makePost(2, { kind: 'stall', body: 'Waiting for @author' })], resolveMemberLive: () => ({ liveState: 'idle' }) })
+  assert.deepEqual([stalled.state.headline.kind, stalled.state.headline.refSeq, stalled.badge.tone], ['stall', 2, 'warn'])
 
   const coordSec = activeSwarmGroupCoordinatorSection('grp_test_1')
   assert.equal(coordSec, activeSwarmGroupCoordinatorSection('grp_test_1'))
@@ -626,9 +626,9 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
   ])
   const resolveMemberLive = (m: GroupMemberState) => (m.conversationId !== undefined ? liveMap.get(m.conversationId) : undefined) ?? { liveState: 'missing' as const }
 
-  const syn1 = synthesizeBoardView({ group, posts, previewLimit: 80, resolveMemberLive })
-  assert.doesNotThrow(() => validateOrThrow(boardStatusOutputSchema, syn1.view, 'board_status output schema'))
-  const byName = (n: string) => syn1.view.members.find((m) => m.name === n)!
+  const syn1 = synthesizeBoardView({ group, posts, resolveMemberLive })
+  assert.doesNotThrow(() => validateOrThrow(boardStatusOutputSchema, syn1, 'board_status output schema'))
+  const byName = (n: string) => syn1.members.find((m) => m.name === n)!
   assert.deepEqual([byName('author').runDurationMs, byName('author').runStartedAt, byName('author').pendingAskSince, byName('author').turnCount], [15_000, 60_000, undefined, 1])
   assert.deepEqual([byName('verifier').liveState, byName('verifier').runDurationMs, byName('verifier').turnCount, byName('verifier').runStartedAt], ['missing', 9_000, 2, undefined])
   assert.deepEqual([byName('retired').runDurationMs, byName('retired').turnCount, byName('retired').runStartedAt], [31_000, 4, undefined])
@@ -663,6 +663,10 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
   liveMap.set(11, { liveState: 'idle', model: 'openai/gpt-5', runDurationMs: 28_000, turnCount: 3 })
   projections.syncCoordinatorProjection(1)
   assert.equal(setCalls.length, 3)
+  liveMap.set(11, { liveState: 'idle', model: 'faux/changed' })
+  projections.syncCoordinatorProjection(1)
+  projections.syncCoordinatorProjection(1)
+  assert.equal(setCalls.length, 4, 'a live model change must update the projection exactly once')
 })
 
 test('swarm-unit12: assertWorkerNodeId unifies validation with @helmx/protocol NODE_ID_PATTERN', () => {
@@ -801,7 +805,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.doesNotThrow(() => validateOrThrow(closeGroupOutputSchema, { closed: true, groupId: 'grp_1', retainedWorktrees: [validRetained] }, 'valid'))
   assert.throws(() => validateOrThrow(closeGroupOutputSchema, { closed: true, groupId: 'grp_1', retainedWorktrees: [missingNodeId] }, 'missing nodeId'))
 
-  const baseView = synthesizeBoardView({ group: validGroup, posts: [makePost(1)], previewLimit: 80, resolveMemberLive: () => ({ liveState: 'idle' }) }).view
+  const baseView = synthesizeBoardView({ group: validGroup, posts: [makePost(1)], resolveMemberLive: () => ({ liveState: 'idle' }) })
   assert.equal(parseBoardView(baseView)?.group.retainedWorktrees?.[0]?.nodeId, 'remote-a')
   const brokenView = structuredClone(baseView) as unknown as { group: { retainedWorktrees: Array<Record<string, unknown>> } }
   delete brokenView.group.retainedWorktrees[0]!['nodeId']
@@ -1400,11 +1404,17 @@ test('swarm-unit22: dispatch replay keeps the original model and effort after sw
     ],
   }))
   const board = synthesizeBoardView({
-    group: parsedGroup, posts: [makePost(1)], previewLimit: 80,
+    group: parsedGroup, posts: [makePost(1)],
     resolveMemberLive: (m) => (m.conversationId === 11 ? { liveState: 'working', model: 'openai/gpt-5.1' } : { liveState: 'missing' }),
   })
-  assert.equal(board.view.members.find((m) => m.name === 'author')?.model, 'openai/gpt-5.1')
-  assert.equal(board.view.members.find((m) => m.name === 'verifier')?.model, 'anthropic/claude-sonnet-4-5')
+  assert.equal(board.members.find((m) => m.name === 'author')?.model, 'openai/gpt-5.1')
+  assert.equal(board.members.find((m) => m.name === 'verifier')?.model, 'anthropic/claude-sonnet-4-5')
+
+  const input = { group: parsedGroup, posts: [], resolveMemberLive: () => ({ liveState: 'idle' as const, model: 'faux/current', thinkingLevel: 'high' }) }
+  for (const view of [synthesizeBoardView(input), synthesizeBoardState(input).state]) {
+    assert.deepEqual(view.members.map(m => [m.model, m.thinkingLevel]), [['faux/current', 'high'], ['anthropic/claude-sonnet-4-5', undefined]])
+  }
+  assert.equal(parsedGroup.members[0]!.model, 'openai/gpt-5')
 
   const convs = new Map<number, Record<string, unknown>>([[1, { id: 1, title: 'Coord', profileId: 'assistant', tags: [COORDINATOR_TAG], nodeId: 'local', cwd: '/repo', status: 'idle' }]])
   const group = makeGroup({ id: 'grp_m_persist', coordinatorConversationId: 1, members: [] })
@@ -1576,7 +1586,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq, restore swept 
   posts.push(w2Passive)
   group.headSeq = w2Passive.seq
   const actions = captureSwarmActions(fakeCoordinator)
-  const { view } = synthesizeBoardView({ group, posts, previewLimit: 50, resolveMemberLive: liveOf })
+  const view = synthesizeBoardView({ group, posts, resolveMemberLive: liveOf })
   view.members.find((m) => m.name === 'w2')!.pausedWakeupCount = 1
   const formattedStatus = actions.get('board_status')!.exposeAsTool!.formatOutput!({}, view)
   assert.match(formattedStatus, /@w2 \([^)]*pausedWakeups=1/)
@@ -1618,10 +1628,9 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
   assert.ok(['maxWorkers="6"', 'group limit (6)', 'swarm_archive_worker'].every((s) => sec6.includes(s)))
 
   const baseGroup = makeGroup({ id: 'grp_live_sw', coordinatorConversationId: 1, headSeq: 1, members: [makeMember({ name: 'w1', conversationId: 201, model: 'openai/gpt-5', thinkingLevel: 'low' })] })
-  const bv1 = synthesizeBoardView({ group: baseGroup, posts: [makePost(1)], previewLimit: 50, maxWorkersPerGroup: 6, resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'high' }) })
-  const bv2 = synthesizeBoardView({ group: baseGroup, posts: [makePost(1)], previewLimit: 50, maxWorkersPerGroup: 6, resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'max' }) })
-  assert.deepEqual([bv1.view.group.maxWorkersPerGroup, bv1.view.members[0]!.thinkingLevel, bv2.view.members[0]!.thinkingLevel], [6, 'high', 'max'])
-  assert.notEqual(bv1.digest, bv2.digest)
+  const bv1 = synthesizeBoardView({ group: baseGroup, posts: [makePost(1)], maxWorkersPerGroup: 6, resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'high' }) })
+  const bv2 = synthesizeBoardView({ group: baseGroup, posts: [makePost(1)], maxWorkersPerGroup: 6, resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'max' }) })
+  assert.deepEqual([bv1.group.maxWorkersPerGroup, bv1.members[0]!.thinkingLevel, bv2.members[0]!.thinkingLevel], [6, 'high', 'max'])
   assert.ok(formatCoordinatorReportEnvelope({ group: baseGroup, posts: [makePost(1)], fromSeq: 1, toSeq: 1, activeWorkingMembers: ['w1'], maxWorkersPerGroup: 6 }).includes('activeWorkers="1/6"'))
 
   const convs = new Map<number, Record<string, unknown>>([
@@ -1700,11 +1709,11 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
   assert.match(formatWorkerWakeupEnvelope({ group: standbyGroup, member: standby, posts: [standbyBrief], fromSeq: 1, toSeq: 1 }), /Active peers: \(none\)/)
   assert.match(formatCoordinatorReportEnvelope({ group: mixedGroup, posts: [authorDone], fromSeq: 3, toSeq: 3, activeWorkingMembers: [], idleMembers: ['@verifier (standby)', '@author'], maxWorkersPerGroup: 12 }), /idleMembers: @verifier \(standby\), @author/)
 
-  const standbyView = synthesizeBoardView({ group: standbyGroup, posts: [standbyBrief], previewLimit: 80, resolveMemberLive: () => ({ liveState: 'idle', turnCount: 0 }) })
-  assert.equal(standbyView.view.headline.text, '1 standby member(s) ready')
+  const standbyView = synthesizeBoardView({ group: standbyGroup, posts: [standbyBrief], resolveMemberLive: () => ({ liveState: 'idle', turnCount: 0 }) })
+  assert.equal(standbyView.headline.text, '1 standby member(s) ready')
   const actions = captureSwarmActions(makeFakeGroupCoordinator(standbyGroup, new Map()))
   assert.match(actions.get('dispatch_worker')!.exposeAsTool!.formatOutput!({}, { workerConversationId: 301, groupId: gid, name: 'verifier', postSeq: 1, wake: false, activeWorkerCount: 1, maxWorkersPerGroup: 12, remainingWorkerSlots: 11 }), /@verifier \(#301\) \[standby, wake=false\]/)
-  assert.match(actions.get('board_status')!.exposeAsTool!.formatOutput!({}, standbyView.view), /@verifier \(#301, active, standby, cursor=0\/0\)/)
+  assert.match(actions.get('board_status')!.exposeAsTool!.formatOutput!({}, standbyView), /@verifier \(#301, active, standby, cursor=0\/0\)/)
   const postFmt = actions.get('board_post')!.exposeAsTool!.formatOutput!
   assert.match(postFmt({}, { post: { ...workerPassive, resolvedTargets: ['verifier'] } }), /Note: wake=false recorded passively without waking @verifier/)
   assert.doesNotMatch(postFmt({}, { post: { ...authorDone, wake: false, resolvedTargets: ['coordinator'] } }), /Note: wake=false/)

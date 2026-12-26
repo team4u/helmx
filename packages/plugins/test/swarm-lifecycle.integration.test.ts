@@ -409,8 +409,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const chunk = await execDerivedTool(kernel, 'swarm_board_read', { groupId, seqs: [posted.post.seq], postOffset: 0 }, { conversationId: coord.id })
       assert.equal(chunk.presentationMeta.chunkSeq, posted.post.seq)
       assert.equal(chunk.presentationMeta.boardPosts, undefined)
-      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: o.posts.length, groupStatus: 'active', headline: o.headline.text }))
-      assert.ok(statusRes.members.length === 1 && Array.isArray(statusRes.posts))
+      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: undefined, groupStatus: 'active', headline: o.headline.text }))
+      assert.ok(statusRes.members.length === 1 && !('posts' in statusRes))
 
       await env.waitIdle(workerId)
       const aborted = await checkTool<{ aborted: boolean; settled: boolean }>('swarm_abort_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, memberName: 'alpha', aborted: false, settled: true }))
@@ -644,7 +644,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
       const byArchivedCoord = await env.invoke<BoardViewDoc>('board_status', {}, evictedCoord.id)
       assert.equal(byArchivedCoord.group.id, evictedGroup.groupId)
-      assert.ok(byArchivedCoord.posts.length >= 1)
+      assert.ok((await env.invoke<{ posts: BoardPost[] }>('board_read', { groupId: byArchivedCoord.group.id }, evictedCoord.id)).posts.length >= 1)
       assert.equal((await env.invoke<BoardViewDoc>('board_status', {}, evictedWorker.workerConversationId)).group.id, evictedGroup.groupId)
     })
   })

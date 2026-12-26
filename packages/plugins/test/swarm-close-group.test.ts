@@ -65,7 +65,7 @@ function makeHarness(options: HarnessOptions = {}) {
     },
   })
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
-    config: { maxWorkersPerGroup: 8, boardPreviewLimit: 60, maxPeerHopsWithoutCoordinator: 4 },
+    config: { maxWorkersPerGroup: 8, maxPeerHopsWithoutCoordinator: 4 },
     settlingWorkers: (options.settlingWorkers ?? []).map((id) => nativeRuntimeKey(id)),
     ...(options.onWaitForWorkerSettled
       ? { waitForWorkerSettled: async (input) => { calls.push(`wait:${input.conversationId}`); return options.onWaitForWorkerSettled!({ conversationId: input.conversationId!, memberName: input.memberName }) } }

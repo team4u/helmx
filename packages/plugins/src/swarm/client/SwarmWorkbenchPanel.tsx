@@ -96,13 +96,13 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       {model.retainedWorktrees?.length ? <SwarmRetainedWorktreesSection locale={s.locale} items={model.retainedWorktrees} coordinatorConversationId={effectiveBoard.group.coordinatorConversationId} /> : null}
       <SwarmBoardPostsSection
         locale={s.locale} conversationId={currentConvId} effectiveBoard={effectiveBoard} model={model}
-        historyExpanded={s.historyExpanded} highlightedSeq={s.highlightedSeq} jumpBackStack={s.jumpBackStack}
+        historyExpanded={s.historyExpanded} highlightedSeq={s.highlightedSeq} returnSeq={s.returnSeq}
         peekState={s.peekState} peekPost={s.peekPost} peekAnchorRef={s.peekAnchorRef}
         peekLoading={s.peekReadState.loading} peekError={s.peekReadState.error}
         hasEarlier={s.readState.hasEarlier} loadingEarlier={s.readState.loadingEarlier} readLoading={s.readState.loading} readError={s.readState.error}
-        resolvePostConversationId={resolvePostConversationId} onToggleHistory={() => s.setHistoryExpanded((v) => !v)}
-        onJumpBack={s.handleJumpBack} onDismissJumpBack={() => s.setJumpBackStack([])} onLoadEarlier={s.readState.loadEarlier} onShowLatest={s.readState.showLatest}
-        onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek} onPushPeekRef={s.pushPeekRef} onPopPeekRef={s.popPeekRef}
+        resolvePostConversationId={resolvePostConversationId} onToggleHistory={s.toggleHistory}
+        onJumpBack={s.handleJumpBack} onDismissJumpBack={() => s.setReturnPoint(undefined)} onLoadEarlier={s.readState.loadEarlier} onShowLatest={s.readState.showLatest}
+        onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek}
         onLocateFromPeek={s.handleLocateFromPeek} onRetryPeek={s.peekReadState.retry} onClosePeek={() => s.setPeekState(undefined)}
       />
       {isCoordinatorActive ? (

@@ -58,11 +58,10 @@ export const HISTORY_PARTICIPANT_SCOPE: ConversationScope = {
 }
 export const DEFAULT_SWARM_CONFIG: SwarmConfig = {
   maxWorkersPerGroup: 12,
-  boardPreviewLimit: 80,
   maxPeerHopsWithoutCoordinator: 16,
 }
 
-export interface SwarmConfig { maxWorkersPerGroup: number; boardPreviewLimit: number; maxPeerHopsWithoutCoordinator: number }
+export interface SwarmConfig { maxWorkersPerGroup: number; maxPeerHopsWithoutCoordinator: number }
 export interface CollabGroupRecord extends Infer<typeof collabGroupRecordSchema> {}
 export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
 export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'createdAt'> {
@@ -323,7 +322,6 @@ export function resolveSwarmConfig(raw: Record<string, unknown>): SwarmConfig {
   }
   return {
     maxWorkersPerGroup: readBounded('maxWorkersPerGroup', 2, 32),
-    boardPreviewLimit: readBounded('boardPreviewLimit', 20, 200),
     maxPeerHopsWithoutCoordinator: readBounded('maxPeerHopsWithoutCoordinator', 2, 100),
   }
 }
