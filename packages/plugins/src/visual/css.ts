@@ -79,7 +79,8 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
     if (error instanceof Error && 'offset' in error && typeof error.offset === 'number') ctx.position(error.offset)
     throw new VisualError('css', 'Invalid syntax')
   }
-  if (referenceRules.has(attr)) checkReferenceValue(attr, generate(ast))
+  const reference = referenceRules.has(attr) ? generate(ast) : undefined
+  if (reference !== undefined) checkReferenceValue(attr, reference)
   let count = 0
   walk(ast, function (node) {
     ctx.position(node.loc?.start.offset ?? 0)
@@ -148,7 +149,7 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
       case 'Comment': throw new VisualError('css')
     }
   })
-  const result = generate(ast)
+  const result = reference ?? generate(ast)
   check(!/[\\<&]/.test(result), 'css')
   return result
 }

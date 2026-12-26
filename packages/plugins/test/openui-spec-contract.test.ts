@@ -7,18 +7,12 @@ import { library } from '../src/openui/library.js'
 test('the public registry supplies component, function and action signatures', () => {
   const spec = library.toSpec()
   for (const name of [
-    'Card',
-    'Grid',
-    'ChoiceGroup',
-    'Table',
-    'SchemaForm',
-    'Sparkline',
-    'Heatmap',
-    'LineChart',
-    'BarChart',
-    'DonutChart',
+    'Card', 'Column', 'Row', 'Grid', 'Box', 'Text', 'Icon', 'Badge', 'Divider', 'ListItem', 'Tile', 'Accordion', 'Tabs',
+    'Markdown', 'Metric', 'KeyValue', 'Steps', 'BarList', 'Callout', 'Table',
+    'ChoiceGroup', 'Button', 'TextInput', 'Select', 'Switch', 'CheckboxGroup', 'SchemaForm',
+    'Sparkline', 'Heatmap', 'LineChart', 'BarChart', 'DonutChart', 'Progress', 'Trend',
   ]) {
-    assert.ok(spec.components[name]?.signature.startsWith(name + '('))
+    assert.ok(spec.components[name]?.signature.startsWith(name + '('), name)
   }
   assert.ok(spec.functions?.['Event'])
   for (const name of ['Call', 'Refresh', 'Send', 'Open', 'Export']) assert.ok(spec.actions?.[name])

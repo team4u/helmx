@@ -1,5 +1,5 @@
 /** Pure SVG geometry helpers for openui charts (no React, no DOM): paths, arcs, heatmap color, a11y summaries. */
-import { type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
+import { isChartTone, type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
 import { formatChartValue, formatSignedDelta } from './data-format.ts'
 
 export interface Point { x: number; y: number }
@@ -18,24 +18,23 @@ export function linePath(points: ReadonlyArray<Point>, breaks: ReadonlySet<numbe
 }
 
 /** Monotone-x cubic interpolation (Fritsch–Carlson) so lines never overshoot the data range. */
-export function monotonePath(points: ReadonlyArray<Point>, breaks: ReadonlySet<number>): string {
-  if (points.length < 3) return linePath(points, breaks)
-  const segments = splitSegments(points, breaks)
-  return segments.map((seg) => monotoneSegment(seg)).filter(Boolean).join(' ')
-}
-
-function splitSegments(points: ReadonlyArray<Point>, breaks: ReadonlySet<number>): Point[][] {
-  const segments: Point[][] = []
-  let current: Point[] = []
-  for (let i = 0; i < points.length; i++) {
-    if (i > 0 && breaks.has(i)) {
-      if (current.length > 0) segments.push(current)
-      current = []
+export function curvePaths(points: readonly Point[], breaks: ReadonlySet<number>, baseline?: number) {
+  const lines: string[] = []
+  const areas: string[] = []
+  let start = 0
+  for (let end = 1; end <= points.length; end++) {
+    if (end !== points.length && !breaks.has(end)) continue
+    const segment = points.slice(start, end)
+    const line = monotoneSegment(segment)
+    lines.push(line)
+    // Closing each run separately keeps gaps empty and the top contour identical.
+    if (baseline !== undefined && segment.length > 1) {
+      const y = round2(baseline)
+      areas.push(`${line}L${round2(points[end - 1]!.x)} ${y}L${round2(points[start]!.x)} ${y}Z`)
     }
-    current.push(points[i]!)
+    start = end
   }
-  if (current.length > 0) segments.push(current)
-  return segments
+  return { line: lines.join(' '), area: areas.join(' ') }
 }
 
 function monotoneSegment(points: ReadonlyArray<Point>): string {
@@ -78,16 +77,6 @@ function monotoneSegment(points: ReadonlyArray<Point>): string {
 
 const round2 = (v: number): number => Math.round(v * 100) / 100
 
-/** Area fill path whose top contour matches `monotonePath` exactly (no straight-line detachment under curves). */
-export function areaPath(_line: string, baselineY: number, points: ReadonlyArray<Point>, breaks: ReadonlySet<number>): string {
-  if (points.length < 2) return ''
-  const by = round2(baselineY)
-  return splitSegments(points, breaks)
-    .filter((seg) => seg.length > 1)
-    .map((seg) => `${monotoneSegment(seg)}L${round2(seg[seg.length - 1]!.x)} ${by}L${round2(seg[0]!.x)} ${by}Z`)
-    .join(' ')
-}
-
 export interface Arc { d: string; mid: Point; largeArc: boolean }
 
 /** Donut arc path from `start` to `end` (radians, clockwise from 12 o'clock). */
@@ -97,23 +86,19 @@ export function arcPath(cx: number, cy: number, r: number, innerR: number, start
   const p = (angle: number, radius: number): Point => ({ x: cx + radius * Math.cos(angle - Math.PI / 2), y: cy + radius * Math.sin(angle - Math.PI / 2) })
   if (full) {
     // Two 180-degree arcs per circle (opposite winding for inner cutout) so a 100% ring has zero seam crack.
-    const r2 = round2(r)
-    const ir2 = round2(innerR)
-    const cx2 = round2(cx)
-    const outer = `M${cx2} ${round2(cy - r)}A${r2} ${r2} 0 1 1 ${cx2} ${round2(cy + r)}A${r2} ${r2} 0 1 1 ${cx2} ${round2(cy - r)}Z`
-    const d = innerR <= 0
-      ? outer
-      : `${outer} M${cx2} ${round2(cy - innerR)}A${ir2} ${ir2} 0 1 0 ${cx2} ${round2(cy + innerR)}A${ir2} ${ir2} 0 1 0 ${cx2} ${round2(cy - innerR)}Z`
+    const circle = (radius: number, sweep: 0 | 1) => {
+      const top = `${round2(cx)} ${round2(cy - radius)}`
+      const arc = `A${round2(radius)} ${round2(radius)} 0 1 ${sweep} `
+      return `M${top}${arc}${round2(cx)} ${round2(cy + radius)}${arc}${top}Z`
+    }
+    const d = innerR <= 0 ? circle(r, 1) : `${circle(r, 1)} ${circle(innerR, 0)}`
     return { d, mid: p(start + Math.PI, (r + innerR) / 2), largeArc: true }
   }
   const largeArc = sweep > Math.PI
-  const o0 = p(start, r)
-  const o1 = p(end, r)
-  const i0 = p(end, innerR)
-  const i1 = p(start, innerR)
-  const d = innerR <= 0
-    ? `M${round2(cx)} ${round2(cy)}L${round2(o0.x)} ${round2(o0.y)}A${round2(r)} ${round2(r)} 0 ${largeArc ? 1 : 0} 1 ${round2(o1.x)} ${round2(o1.y)}Z`
-    : `M${round2(o0.x)} ${round2(o0.y)}A${round2(r)} ${round2(r)} 0 ${largeArc ? 1 : 0} 1 ${round2(o1.x)} ${round2(o1.y)}L${round2(i0.x)} ${round2(i0.y)}A${round2(innerR)} ${round2(innerR)} 0 ${largeArc ? 1 : 0} 0 ${round2(i1.x)} ${round2(i1.y)}Z`
+  const point = ({ x, y }: Point) => `${round2(x)} ${round2(y)}`
+  const arc = (radius: number, sweep: 0 | 1) =>
+    `${point(p(sweep ? start : end, radius))}A${round2(radius)} ${round2(radius)} 0 ${Number(largeArc)} ${sweep} ${point(p(sweep ? end : start, radius))}`
+  const d = innerR <= 0 ? `M${point({ x: cx, y: cy })}L${arc(r, 1)}Z` : `M${arc(r, 1)}L${arc(innerR, 0)}Z`
   const midAngle = (start + end) / 2
   const mid = p(midAngle, (r + innerR) / 2)
   return { d, mid, largeArc }
@@ -149,23 +134,11 @@ export function heatScale(domain: { min: number; max: number }, kind: HeatColorS
 }
 
 /** Semantic status color variable (for explicit `tone` props). */
-export const toneVariable = (tone: ChartTone): string => {
-  switch (tone) {
-    case 'ok': return 'var(--ok)'
-    case 'warn': return 'var(--warn)'
-    case 'err': return 'var(--err)'
-    default: return 'var(--accent)'
-  }
-}
-
-const CHART_COLOR_VARS = [
-  'var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)',
-  'var(--chart-5)', 'var(--chart-6)', 'var(--chart-7)', 'var(--chart-8)',
-] as const
+export const toneVariable = (tone: ChartTone): string => `var(--${isChartTone(tone) ? tone : 'accent'})`
 
 /** Categorical Quiet Surface chart palette token (`--chart-1` .. `--chart-8`). */
 export const chartColorVariable = (index: number): string =>
-  CHART_COLOR_VARS[(((index % CHART_PALETTE_SIZE) + CHART_PALETTE_SIZE) % CHART_PALETTE_SIZE)]!
+  `var(--chart-${1 + ((index % CHART_PALETTE_SIZE) + CHART_PALETTE_SIZE) % CHART_PALETTE_SIZE})`
 
 /** Explicit semantic tone wins; otherwise pull from the categorical chart palette. */
 export const seriesColorVariable = (tone: ChartTone | undefined, index: number): string =>
@@ -216,21 +189,21 @@ export function trendText(value: number, baseline: number, decimals: number | un
 }
 
 /** Polyline path for Sparkline; includes optional `compare` baseline in the Y domain so the line and baseline/end-dot always align. */
-export const sparklinePath = (values: ReadonlyArray<number | null>, width: number, height: number, pad = 2, compare?: number | null): string => {
+export const sparklineGeometry = (values: ReadonlyArray<number | null>, width: number, height: number, pad = 2, compare?: number | null) => {
   const present = values.filter((v): v is number => v !== null)
-  if (present.length === 0) return ''
+  if (present.length === 0) return null
   const hasCompare = typeof compare === 'number' && Number.isFinite(compare)
   const min = Math.min(...present, ...(hasCompare ? [compare] : []))
   const max = Math.max(...present, ...(hasCompare ? [compare] : []))
   const span = max - min || 1
   const inner = width - pad * 2
   const h = height - pad * 2
+  const project = (value: number) => pad + h - ((value - min) / span) * h
   const pts: Point[] = []
   values.forEach((v, i) => {
     if (v === null) return
     const x = pad + (values.length === 1 ? inner / 2 : (i / (values.length - 1)) * inner)
-    const y = pad + h - ((v - min) / span) * h
-    pts.push({ x, y })
+    pts.push({ x, y: project(v) })
   })
-  return linePath(pts, new Set())
+  return { path: linePath(pts, new Set()), last: pts.at(-1)!, baseline: hasCompare ? project(compare) : undefined }
 }

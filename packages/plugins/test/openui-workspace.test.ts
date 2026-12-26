@@ -2,17 +2,16 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeEach, test, type TestContext } from 'vitest'
 import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
-import { buttonByText, createMemoryStorage, createReactDomHarness, mustQuery, resetHappyDom } from '@helmx/test-kit/dom'
+import { buttonByText, createMemoryStorage, mustQuery, resetHappyDom } from '@helmx/test-kit/dom'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import { computeCardId, PINNED_CARDS_PERSIST_KEY, type PinnedCardEntry } from '../src/openui/client/workspace/pinned-model.js'
 import { setupOpenUiClient } from './helpers/openui-client.js'
 
-const { React, ReactDOMClient, HelmxUi, HelmxPluginClient, loadBundle } = await setupOpenUiClient()
+const { React, dom, persisted, loadBundle, choose } = await setupOpenUiClient()
 const { OpenUiWorkbenchPanel } = await loadBundle<{
   OpenUiWorkbenchPanel: React.ComponentType<WorkbenchPanelProps>
 }>('workspace/workbench.tsx')
-const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => ReactDOMClient.createRoot })
 beforeEach(() => resetHappyDom())
 
 function card(title: string, env: string): PinnedCardEntry {
@@ -28,7 +27,6 @@ async function mount(t: TestContext, initialEntryId?: string, first = a) {
   const key = `helmx:state:v1:${encodeURIComponent('plugin:builtin:openui')}:${PINNED_CARDS_PERSIST_KEY}@${encodeURIComponent('conv:7')}`
   const injected = { ...first, params: { ...first.params, unbound: 1, apiKey: 'unsafe', nested: { value: 2 } }, result: 'private' }
   local.setItem(key, JSON.stringify({ v: [injected, b], t: 1 }))
-  const store = new HelmxUi.UiStateStore({ localStorage: local, autoBindUnload: false })
   const actions: string[] = []
   const port = createProxyMock<PluginClientHostPort>({
     getTheme: () => 'light', getLocale: () => 'en', subscribePrefs: () => () => {}, notify: () => {},
@@ -36,26 +34,14 @@ async function mount(t: TestContext, initialEntryId?: string, first = a) {
     invokePluginAction: async () => { actions.push('call') },
     submitConversationInput: async () => { actions.push('send') },
   } satisfies Partial<PluginClientHostPort>, () => undefined)
-  const render = (id: number, entryId?: string) => {
-    const ctx = HelmxPluginClient.createPluginClientContext(port, 'builtin:openui', id)
-    return React.createElement(HelmxUi.UiLocaleProvider, { locale: 'en' },
-      React.createElement(HelmxUi.UiStateProvider, { store },
-        React.createElement(HelmxUi.UiStateScope, { owner: 'plugin:builtin:openui', lockOwner: true },
-          React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
-            React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: ctx },
-              React.createElement(OpenUiWorkbenchPanel, { conversation: makeConversationSummary({ id }), params: { entryId } }))))))
-  }
+  const wrap = persisted(port, local)
+  const render = (id: number, entryId?: string) => wrap(id, React.createElement(OpenUiWorkbenchPanel, {
+    conversation: makeConversationSummary({ id }), params: { entryId },
+  }))
   const mounted = await dom.mountDomRoot(render(7, initialEntryId))
   t.onTestFinished(mounted.unmount)
   const saved = (): PinnedCardEntry[] => JSON.parse(local.getItem(key)!).v
   return { host: mounted.host, actions, saved, navigate: (id: number, entryId?: string) => mounted.rerender(render(id, entryId)) }
-}
-
-async function choose(host: ParentNode, label: string) {
-  const trigger = mustQuery(host, 'button[aria-label="More card actions"]')
-  await dom.actEvent(trigger, new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-  await dom.actClick(items.find((el) => el.textContent === label))
 }
 
 const dialog = () => mustQuery(document, '.helmx-modal')

@@ -2,7 +2,7 @@ import type { TestContext } from 'vitest'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { createProxyMock } from '@helmx/test-kit'
-import { buttonByText, createReactDomHarness, mustQuery, queryByText } from '@helmx/test-kit/dom'
+import { buttonByText, mustQuery, queryByText } from '@helmx/test-kit/dom'
 import { setupOpenUiClient } from './openui-client.js'
 
 const actions = new Map<string, ReturnType<PluginClientHostPort['getActionManifest']>>()
@@ -31,18 +31,10 @@ interface MountOptions {
 
 /** Use the compiled chat entry so the parser, variable store and dispatch all run together. */
 export async function setupOpenUiFixtures() {
-  const { React, ReactDOMClient, HelmxPluginClient, HelmxUi, loadBundle } = await setupOpenUiClient()
+  const { React, dom, withHost, HelmxUi, loadBundle, primitives } = await setupOpenUiClient()
   const { OpenUiCodeBlock } = await loadBundle<{
     OpenUiCodeBlock: React.ComponentType<MarkdownCodeBlockProps>
   }>('index.tsx')
-  const dom = createReactDomHarness({
-    react: React,
-    act: async fn => {
-      await React.act(fn)
-    },
-    loadCreateRoot: async () => ReactDOMClient.createRoot,
-  })
-
   async function mount(t: TestContext, code: string, options: MountOptions = {}) {
     const calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; intent?: 'query' }> = []
     const sends: Array<{ conversationId: number; text: string; whenBusy?: string }> = []
@@ -71,7 +63,6 @@ export async function setupOpenUiFixtures() {
       } satisfies Partial<PluginClientHostPort>,
       () => undefined,
     )
-    const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:openui', 19)
     const view = options.onStateChange
       ? await loadBundle<typeof import('../../src/openui/client/card-view.js')>('card-view.tsx')
       : undefined
@@ -80,19 +71,17 @@ export async function setupOpenUiFixtures() {
       const card = view
         ? React.createElement(view.OpenUiCardView, { ...props, onStateChange: options.onStateChange })
         : React.createElement(OpenUiCodeBlock, { ...props, language: 'ui' })
-      return React.createElement(
-        HelmxPluginClient.PluginClientHostContext.Provider,
-        { value: port },
-        React.createElement(
-          HelmxPluginClient.PluginClientContext.Provider,
-          { value: pluginCtx },
-          React.createElement(HelmxUi.KeepAliveBoundary, { active } as import('@helmx/ui').KeepAliveBoundaryProps, card),
-        ),
-      )
+      return withHost(port, 19, React.createElement(HelmxUi.KeepAliveBoundary, { active } as import('@helmx/ui').KeepAliveBoundaryProps, card))
     }
     const { container, rerender, unmount } = await dom.mountDomRoot(entry(code))
     t.onTestFinished(unmount)
-    return { container, calls, sends, notices, render: (source: string, active = true) => rerender(entry(source, active)) }
+    const button = (label: string | RegExp) => buttonByText(container, label)
+    return {
+      container, calls, sends, notices, button,
+      get text() { return container.textContent },
+      click: (label: string | RegExp) => dom.actClick(button(label)),
+      render: (source: string, active = true) => rerender(entry(source, active)),
+    }
   }
 
   async function pickOption(container: HTMLElement, label: string) {
@@ -109,5 +98,5 @@ export async function setupOpenUiFixtures() {
     await dom.actClick(buttonByText(dialog, answer))
   }
 
-  return { React, ReactDOMClient, loadBundle, mount, dom, pickOption, respondToDialog }
+  return { React, primitives, mount, dom, pickOption, respondToDialog }
 }

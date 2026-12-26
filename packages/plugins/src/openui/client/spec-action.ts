@@ -1,7 +1,7 @@
 import { evaluate } from '@openuidev/lang-core'
-import { ACTION_KEY, ACTION_KEY_HINT, actionKey } from '../data-contract.js'
+import { actionKey } from '../data-contract.js'
 import { checkPublicInput } from '../secret.js'
-import { parseNavigationTarget, type PluginClientActionPort, type usePluginContext } from '@helmx/plugin-client'
+import { isRecord, parseNavigationTarget, type PluginClientActionPort, type usePluginContext } from '@helmx/plugin-client'
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
 import { downloadExport, serializeExport } from './data-export.ts'
 import { eventValues } from './events.ts'
@@ -41,7 +41,7 @@ export async function executeAction(
   scope: EvalScope,
   program: ReadyProgram,
   host: ReturnType<typeof usePluginContext>,
-  getAction: PluginClientActionPort['getActionManifest'],
+  catalog: ActionCatalog,
   conversationId: number | undefined,
   locale: SpecRenderContext['locale'],
   gate: SequenceGate,
@@ -49,7 +49,7 @@ export async function executeAction(
 ): Promise<void> {
   const step = singleStep(raw)
   const secret = scope['$secret'] === true
-  const manifest = checkAction(step, program.defaults, createClientCatalog(getAction), secret)
+  const manifest = checkAction(step, program.defaults, catalog, secret)
   const seq = gate.issue()
   if (step.type === 'set') {
     const value = evaluate(step.valueAST, program.view.evaluationContext)
@@ -69,17 +69,16 @@ export async function executeAction(
   switch (step.name) {
     case 'Call':
     case 'Refresh': {
-      const id = p['actionId']
-      const match = typeof id === 'string' && ACTION_KEY.exec(id)
-      if (!match || !match[1] || !match[2]) throw new Error(ACTION_KEY_HINT)
-      const [, pluginId, actionId] = match
-      const input = p['input'] === undefined ? {} : p['input']
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Action input must be an object')
+      // checkAction just resolved the live manifest and verified its fully qualified ID.
+      if (!manifest || actionKey(manifest) !== p.actionId) throw new Error('Invalid action destination')
+      const { pluginId, id: actionId } = manifest
+      const input = p.input === undefined ? {} : p.input
+      if (!isRecord(input)) throw new Error('Action input must be an object')
       if (!secret) checkPublicInput(input, manifest)
       measureData(input)
       const key = p['resultKey']
       if (key !== undefined) gate.claim(`$${key}`, seq)
-      const output = await host.callAction(actionId, input as Record<string, unknown>, {
+      const output = await host.callAction(actionId, input, {
         pluginId,
         conversationId,
         ...(step.name === 'Refresh' ? { intent: 'query' as const } : {}),

@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeEach, test, type TestContext } from 'vitest'
 import { createProxyMock } from '@helmx/test-kit'
-import { buttonByText, createMemoryStorage, createReactDomHarness, mustQuery, resetHappyDom, stubResizeObserver, withMockClipboard } from '@helmx/test-kit/dom'
+import { buttonByText, createMemoryStorage, mustQuery, resetHappyDom, stubResizeObserver, withMockClipboard } from '@helmx/test-kit/dom'
 import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import {
@@ -11,10 +11,9 @@ import {
 } from '../src/openui/client/workspace/pinned-model.js'
 import { setupOpenUiClient } from './helpers/openui-client.js'
 
-const { React, ReactDOMClient, HelmxUi, HelmxPluginClient, loadBundle } = await setupOpenUiClient()
+const { React, dom, persisted, loadBundle, choose, menu } = await setupOpenUiClient()
 type Block = MarkdownCodeBlockProps & Pick<ToolViewProps, 'detail'>
 const { OpenUiCodeBlock } = await loadBundle<{ OpenUiCodeBlock: React.ComponentType<Block> }>('index.tsx')
-const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => ReactDOMClient.createRoot })
 beforeEach(() => resetHappyDom())
 
 const plain = 'root = Card([Text("Hello")], "Welcome")'
@@ -76,35 +75,14 @@ async function mount(t: TestContext, code: string, overrides: Partial<Block> = {
     submitConversationInput: async () => { actions.push('send') },
     notify: () => {}, openWorkbench: (frame) => { opened.push(frame) },
   } satisfies Partial<PluginClientHostPort>, () => undefined)
-  const store = new HelmxUi.UiStateStore({ localStorage: local, autoBindUnload: false })
+  const wrap = persisted(port, local)
   const render = (props: Partial<Block>) => {
     const block = { conversationId: 42, language: 'ui', code, ...props }
-    const ctx = HelmxPluginClient.createPluginClientContext(port, 'builtin:openui', block.conversationId)
-    return React.createElement(HelmxUi.UiLocaleProvider, { locale: 'en' },
-      React.createElement(HelmxUi.UiStateProvider, { store },
-        React.createElement(HelmxUi.UiStateScope, { owner: 'plugin:builtin:openui', lockOwner: true },
-          React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
-            React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, React.createElement(OpenUiCodeBlock, block))))))
+    return wrap(block.conversationId, React.createElement(OpenUiCodeBlock, block))
   }
   const mounted = await dom.mountDomRoot(render(overrides))
   t.onTestFinished(mounted.unmount)
   return { ...mounted, opened, actions, local, update: (props: Partial<Block>) => mounted.rerender(render(props)) }
-}
-
-async function menu(host: ParentNode) {
-  // Radix returns focus on the next task. Finish closing the previous overlay before opening another.
-  await dom.flushMacrotask()
-  const trigger = mustQuery(host, 'button[aria-label="More card actions"]')
-  await dom.actEvent(trigger, new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  await dom.waitForCondition(() => !!document.querySelector('[role="menuitem"]'))
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-}
-
-async function choose(host: ParentNode, label: string) {
-  const items = await menu(host)
-  const item = items.find(el => el.textContent === label)
-  assert.ok(item, `Missing card action ${label}`)
-  await dom.actClick(item)
 }
 
 test('only More is permanent, pin preserves verbatim source and opens the scoped workbench, unpin survives a cold restore', async (t) => {
