@@ -64,32 +64,45 @@ export async function writeActionFiles(targetDir: string, result: unknown, requi
   }
   mkdirSync(targetDir, { recursive: true })
   const rootReal = nativeRealpathSync(targetDir)
+  // Existing subdirectories can be mounts or have their own case-folding rules.
+  // Group aliases of the same physical directory into one collision check.
+  const groups = new Map<string, { dir: string; paths: string[] }>()
   for (const { rel } of entries) {
     const segs = rel.split('/')
-    let cur = rootReal
-    for (let i = 0; i < segs.length; i++) {
-      cur = join(cur, segs[i]!)
+    let dir = rootReal
+    let i = 0
+    for (; i < segs.length; i++) {
+      const cur = join(dir, segs[i]!)
       const st = lstatOptional(cur)
       if (!st) break
       if (st.isSymbolicLink()) throw new CliError(`refusing to write through symlink at "${rel}" inside "${targetDir}"`, 'invalid_target_dir')
-      const isLast = i === segs.length - 1
-      if (isLast && !st.isFile()) throw new CliError(`existing path "${rel}" inside "${targetDir}" is not a regular file`, 'invalid_target_dir')
-      if (!isLast && !st.isDirectory()) throw new CliError(`existing parent path "${segs.slice(0, i + 1).join('/')}" inside "${targetDir}" is not a directory`, 'invalid_target_dir')
+      if (i === segs.length - 1) {
+        if (!st.isFile()) throw new CliError(`existing path "${rel}" inside "${targetDir}" is not a regular file`, 'invalid_target_dir')
+        break
+      }
+      if (!st.isDirectory()) throw new CliError(`existing parent path "${segs.slice(0, i + 1).join('/')}" inside "${targetDir}" is not a directory`, 'invalid_target_dir')
+      dir = cur
     }
+    const { dev, ino } = lstatSync(dir, { bigint: true })
+    const key = ino ? `${dev}:${ino}` : nativeRealpathSync(dir)
+    const group = groups.get(key) ?? { dir, paths: [] }
+    group.paths.push(segs.slice(i).join('/'))
+    groups.set(key, group)
   }
-  // A volume can fold case or normalize Unicode regardless of the host OS.
-  // Let it resolve names in an empty sibling tree before touching existing output.
-  const probe = mkdtempSync(join(rootReal, '.helmx-check-'))
-  try {
-    for (const { rel } of entries) {
-      const file = join(probe, rel)
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(file, '', { flag: 'wx' })
+  for (const { dir, paths } of groups.values()) {
+    let probe: string | undefined
+    try {
+      probe = mkdtempSync(join(dir, '.helmx-check-'))
+      for (const rel of paths) {
+        const file = join(probe, rel)
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, '', { flag: 'wx' })
+      }
+    } catch (error) {
+      throw new CliError(`Cannot create distinct paths under "${dir}": ${errMessage(error)}`, 'invalid_target_dir')
+    } finally {
+      if (probe) rmSync(probe, { recursive: true, force: true })
     }
-  } catch (error) {
-    throw new CliError(`Cannot create distinct paths on the output volume: ${errMessage(error)}`, 'invalid_target_dir')
-  } finally {
-    rmSync(probe, { recursive: true, force: true })
   }
   for (const { rel, content } of entries) {
     const dest = join(rootReal, rel)

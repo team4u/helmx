@@ -422,6 +422,21 @@ test('dynamic UTF-8 file output requires an explicit directory and preflights th
       assert.equal(await fsp.readFile(path.join(cwd, 'distinct', second), 'utf8'), 'two')
     }
   }
+  const nested = path.join(outDir, 'nested')
+  await fsp.mkdir(nested)
+  await fsp.writeFile(path.join(nested, 'Foo.ts'), 'existing')
+  const aliases = await fsp.stat(path.join(nested, 'foo.ts')).catch(() => undefined)
+  result = { ...good, files: { 'a.txt': 'new', 'nested/Foo.ts': 'one', 'nested/foo.ts': 'two' } }
+  if (aliases) {
+    await fail(write, 'invalid_target_dir')
+    assert.equal(await fsp.readFile(path.join(nested, 'Foo.ts'), 'utf8'), 'existing')
+    assert.equal(await fsp.readFile(path.join(outDir, 'a.txt'), 'utf8'), 'old')
+  } else {
+    await json(write)
+    assert.deepEqual((await fsp.readdir(nested)).sort(), ['Foo.ts', 'foo.ts'])
+    await fsp.writeFile(path.join(outDir, 'a.txt'), 'old')
+  }
+  await fsp.rm(nested, { recursive: true })
   result = good
   await fsp.symlink(cwd, path.join(outDir, 'nested'), 'junction')
   await fail(write, 'invalid_target_dir')
