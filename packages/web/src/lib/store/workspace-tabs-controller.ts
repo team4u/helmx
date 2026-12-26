@@ -317,7 +317,8 @@ export class StoreWorkspaceTabsController {
       this.setWorkbenchLock(false)
     }
     const resolved = this.state.nav
-    if (resolved.rightOpen && (resolved.rightStage !== previous.nav.rightStage || !previous.nav.rightOpen ||
+    if (resolved.rightOpen && (resolved.primaryTarget.kind === 'screen' || resolved.primaryTarget.kind === 'conversation') &&
+        (resolved.rightStage !== previous.nav.rightStage || !previous.nav.rightOpen ||
         resolved.primaryTarget !== previous.nav.primaryTarget || this.screens !== previous.groupedUi.screens)) {
       const collision = resolveLockedRightStageForTarget(resolved.rightStage, resolved.primaryTarget, this.screens)
       if (collision.kind === 'switch') this.store.patchNav({ rightStage: collision.stage })

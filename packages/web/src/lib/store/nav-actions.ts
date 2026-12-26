@@ -225,7 +225,7 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const stage = activateRightStageTab(nav.rightStage, key)
       const frame = activeRightStageFrame(stage)
-      if (frame && isDuplicateOfPrimaryTarget(frame, nav.primaryTarget, store.getGroupedUi().screens)) return revealPrimary(nav, true)
+      if ((frame?.kind === 'conversation' || frame?.kind === 'screen') && isDuplicateOfPrimaryTarget(frame, nav.primaryTarget, store.getGroupedUi().screens)) return revealPrimary(nav, true)
       patchNav({ rightStage: stage, rightCollapsed: false })
     },
     pinRightTab: (key) => patchNav({ rightStage: pinRightStageTab(store.getRightStage(), key) }),

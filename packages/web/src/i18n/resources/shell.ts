@@ -136,7 +136,7 @@ export const shellMessages = defineMessages({
   'shell.status.liveLost': ['Live connection lost, reconnecting', '实时连接断开，正在重连'],
   'shell.paneTag.main': ['Main', '主'],
   'shell.paneTag.both': ['Main·Workbench', '主·工作台'],
-  'shell.pane.main': ['Open in main view', '主标签页已打开'],
+  'shell.pane.main': ['Open in main view', '在主标签页打开'],
   'shell.pane.split': ['Open in workbench', '工作台已打开'],
   'shell.pane.both': ['Open in both main tabs and workbench', '主标签页和工作台均已打开'],
   'shell.node.title': ['Node: {id}', '运行节点：{id}'],
