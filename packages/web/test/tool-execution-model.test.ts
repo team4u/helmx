@@ -46,7 +46,9 @@ test('foldable summaries prefer a settled choice and never expose input prose or
     presentationMeta: { choice: { en: 'Accepted', 'zh-CN': '已批准' }, summary: 'Review' } })
   const fold = (value: ToolTrace) => isFoldableStep({ kind: 'tool', tool: value })
   assert.equal(fold(tool), false)
-  assert.equal(toolLinePresentation(tool, 'zh-CN').summary, '已批准')
+  assert.equal(toolLinePresentation(tool, 'zh-CN').title, '已批准')
+  const sensitive = toolLinePresentation({ ...tool, presentationMeta: { ...tool.presentationMeta, summary: 'Token refresh' } }, 'en')
+  assert.deepEqual([sensitive.title, sensitive.summary], ['Accepted', '[REDACTED]'])
   for (const partial of [{ status: 'running' }, { isError: true }, { status: 'unknown' }] as const) {
     assert.equal(fold({ ...tool, ...partial }), true)
     assert.equal(toolLinePresentation({ ...tool, ...partial }, 'en').summary, 'Review')

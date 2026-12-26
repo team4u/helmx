@@ -519,7 +519,7 @@ test('plan_propose projects an explicit cancellation using only the redacted sin
   assert.equal(presentationMeta?.['outcome'], 'cancelled')
   assert.equal(presentationMeta?.['summary'], 'v1 · Deploy [REDACTED]')
   assert.deepEqual(presentationMeta?.['decision'], {
-    en: 'Cancelled approval for v1 · Deploy [REDACTED]', 'zh-CN': '已取消审批 v1 · Deploy [REDACTED]',
+    en: 'Approval cancelled', 'zh-CN': '已取消审批',
   })
   assert.equal(h.readSessionDoc(1).mode, 'planning')
 })
@@ -576,7 +576,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   assert.match(String(resRevise.output), /\[REDACTED\]/)
   assert.deepEqual(resRevise.presentationMeta, {
     kind: 'propose', title: 'Refactor Auth', version: 1, outcome: 'revised', summary: 'v1 · Refactor Auth',
-    decision: { en: 'Requested revisions to v1 · Refactor Auth', 'zh-CN': '退回修改 v1 · Refactor Auth' },
+    decision: { en: 'Revisions requested', 'zh-CN': '退回修改' },
   })
 
   // Superseded & AbortSignal
@@ -630,7 +630,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   assert.equal(h.readSessionDoc(1).approved?.handoffUsed, true)
   assert.equal(resOk.presentationMeta?.['executionThinkingLevel'], 'high')
   assert.deepEqual(resOk.presentationMeta?.['decision'], {
-    en: 'Approved v1 · Refactor Auth for a fresh context', 'zh-CN': '已批准 v1 · Refactor Auth，在新上下文执行',
+    en: 'Approved for fresh context', 'zh-CN': '已批准在新上下文执行',
   })
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'neutral')
 
@@ -651,7 +651,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
     assert.equal(res.presentationMeta?.['outcome'], expOutcome)
     assert.equal(res.presentationMeta?.['executionModel'], expModel)
     assertBilingual(res.presentationMeta?.['decision'], expOutcome)
-    if (!checkHandoff) assert.deepEqual(res.presentationMeta?.['decision'], { en: 'Approved v2 · Feature Y', 'zh-CN': '已批准 v2 · Feature Y' })
+    if (!checkHandoff) assert.deepEqual(res.presentationMeta?.['decision'], { en: 'Plan approved', 'zh-CN': '计划已批准' })
     if (checkHandoff) assert.ok(typeof res.control?.handoff === 'string' && Buffer.byteLength(res.control.handoff, 'utf8') <= PLAN_HANDOFF_MAX_BYTES)
     else assert.equal(res.control, undefined)
   }
@@ -907,9 +907,9 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.equal(h.readSessionDoc(1).approved?.handoffConversationId, convB.id)
   assert.equal(resOk.presentationMeta?.['handoffConversationId'], convB.id)
   assert.deepEqual(resOk.presentationMeta?.['decision'], {
-    en: `Approved v1 · Cross-Profile Feature and handed off to @reviewer #${convB.id}`,
-    'zh-CN': `已批准 v1 · Cross-Profile Feature，交接给 @reviewer #${convB.id}`,
+    en: 'Approved and handed off', 'zh-CN': '已批准并交接',
   })
+  assert.equal(resOk.presentationMeta?.['summary'], `@reviewer #${convB.id} · v1 · Cross-Profile Feature`)
 
   // Same-profile approve_handoff keeps in-place reset
   await h.mode('planning')

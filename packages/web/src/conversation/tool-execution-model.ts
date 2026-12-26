@@ -97,11 +97,13 @@ export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): st
 
 export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, target?: string) {
   const error = isToolFailed(tool)
-  const text = toolPublicText(tool, 'decisionField') ?? toolPublicText(tool, 'summaryField')
+  const decision = toolPublicText(tool, 'decisionField')
+  const text = toolPublicText(tool, 'summaryField')
   const summary = text ? publicLine(resolveLocalizedText(text, locale))
     : target ?? (tool.toolView?.spec.foldable ? activityTarget(tool, true) : toolSummaryText(tool.toolName, tool.input))
   return {
-    title: tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
+    title: decision ? publicLine(resolveLocalizedText(decision, locale))
+      : tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
     icon: error ? 'x' : toolStatusIcon(tool),
     spinning: tool.status === 'running' && !error,
     error,

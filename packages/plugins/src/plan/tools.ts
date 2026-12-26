@@ -31,20 +31,21 @@ function planSummary(title: string, version: number): string {
 
 function proposeMeta(draft: PlanDraftSummary, outcome: PlanProposeOutcome, extra: ProposeMetaExtra = {}): PlanToolPresentationMeta {
   const { title, version } = draft
-  const summary = planSummary(title, version)
+  let summary = planSummary(title, version)
   let decision: { en: string; 'zh-CN': string } | undefined
   if (outcome === 'approved') {
-    decision = { en: `Approved ${summary}`, 'zh-CN': `已批准 ${summary}` }
+    decision = { en: 'Plan approved', 'zh-CN': '计划已批准' }
   } else if (outcome === 'approved_handoff') {
-    const target = extra.executionProfileId && extra.handoffConversationId !== undefined
-      ? `@${extra.executionProfileId} #${extra.handoffConversationId}` : undefined
-    decision = target
-      ? { en: `Approved ${summary} and handed off to ${target}`, 'zh-CN': `已批准 ${summary}，交接给 ${target}` }
-      : { en: `Approved ${summary} for a fresh context`, 'zh-CN': `已批准 ${summary}，在新上下文执行` }
+    if (extra.executionProfileId && extra.handoffConversationId !== undefined) {
+      decision = { en: 'Approved and handed off', 'zh-CN': '已批准并交接' }
+      summary = `@${extra.executionProfileId} #${extra.handoffConversationId} · ${summary}`
+    } else {
+      decision = { en: 'Approved for fresh context', 'zh-CN': '已批准在新上下文执行' }
+    }
   } else if (outcome === 'revised') {
-    decision = { en: `Requested revisions to ${summary}`, 'zh-CN': `退回修改 ${summary}` }
+    decision = { en: 'Revisions requested', 'zh-CN': '退回修改' }
   } else if (outcome === 'cancelled' && extra.cancelledByUser) {
-    decision = { en: `Cancelled approval for ${summary}`, 'zh-CN': `已取消审批 ${summary}` }
+    decision = { en: 'Approval cancelled', 'zh-CN': '已取消审批' }
   }
   return {
     kind: 'propose', title, version, outcome, summary, ...(decision ? { decision } : {}),

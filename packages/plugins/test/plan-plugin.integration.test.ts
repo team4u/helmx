@@ -265,7 +265,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
       .map(e => (e.model?.[0] as { details?: { kind?: string; decision?: { 'zh-CN': string } } })?.details)
       .filter(meta => meta?.kind === 'propose')
     assert.deepEqual(proposals.map(meta => meta?.decision?.['zh-CN']), [
-      '退回修改 v1 · Cache Rollout', '已取消审批 v1 · Cache Rollout', undefined, '已批准 v1 · Cache Rollout',
+      '退回修改', '已取消审批', undefined, '计划已批准',
     ])
 
     const restored = await capturedTurn(cid, 'verify tools restored', 'tools restored')

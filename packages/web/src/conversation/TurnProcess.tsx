@@ -22,6 +22,7 @@ const PREVIEW_LINES = 4
 type Block = Exclude<AssistantSegment, { kind: 'step-group' }>
 interface TurnProcessProps {
   records: readonly AssistantSegment[]
+  visibleBlocks?: readonly Block[]
   state: TurnProcessState
   conversationId: number
   elapsed?: string
@@ -58,7 +59,7 @@ function buildStepTimingTooltip(
   return details && shortcutHint ? `${details}\n${shortcutHint}` : details || shortcutHint
 }
 
-export function TurnProcess({ records, state, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
+export function TurnProcess({ records, visibleBlocks, state, conversationId, elapsed, showShortcutHint, onInspect, renderBlock, onOpenDetail }: TurnProcessProps) {
   const { t } = useWebLocale()
   const bodyId = useId()
   const [open, setOpen] = useState(false)
@@ -83,7 +84,9 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
     const output = rows.filter((row): row is ActivityOutput => row.kind === 'output' && row.quietMs === undefined)
     if (output.length !== seen.length || output.some((line, i) => line.key !== seen[i]?.key)) remember(output)
   }
-  if (records.length === 0) return null
+  // A remote approval can move the open step out of the log, even removing the last group.
+  const moved = selected && visibleBlocks?.find(block => block.kind === 'tool' && block.key === selected.key)
+  const detailSteps = moved?.kind === 'tool' ? [moved] : steps
 
   // Without tool time anchors, the cumulative duration may double-count parallel work.
   const historyDuration = summary.toolWallDurationMs === undefined ? undefined
@@ -114,7 +117,7 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
     return null
   }
   const item = (row: ActivityRow) => <ActivityItem key={row.key} row={row} interactive>{renderRow(row)}</ActivityItem>
-  return (
+  const process = records.length > 0 && (
     <div className="msg-ai-process trace-process-group">
       <TimelineRow data-process-toggle="shell" title={title} tooltip={timing}
         summary={state === 'running' ? activity?.phase : undefined}
@@ -147,9 +150,14 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
       {open && !full && scroll.showLatest && <div className="trace-process-latest">
         <Button size="xs" variant="ghost" icon="arrow-down" onClick={scroll.followLatest}>{t('conv.exec.latest')}</Button>
       </div>}
+    </div>
+  )
+  return (
+    <>
+      {process}
       {note?.kind === 'text' && selected ? <TimelineDetail trigger={selected.trigger} title={t('conv.exec.note')} onClose={() => setSelected(null)}>
         {renderBlock(note)}
-      </TimelineDetail> : selected && <TraceDetails steps={steps} selected={selected} onSelect={setSelected} conversationId={conversationId} />}
-    </div>
+      </TimelineDetail> : selected && <TraceDetails steps={detailSteps} selected={selected} onSelect={setSelected} conversationId={conversationId} />}
+    </>
   )
 }

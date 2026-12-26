@@ -76,7 +76,7 @@ ctx.ui.toolView({
 })
 ```
 
-`summaryField` names a public `LocalizedText` in `presentationMeta`. Keep it short. Use `decisionField` for the user's actual choice only. A successful call with that field stays visible once, outside the process.
+`summaryField` names a public `LocalizedText` in `presentationMeta`. Keep it short. Use `decisionField` for a short verdict replacing the title. Keep user text in the separate summary. A successful call with that field stays visible once, outside the process.
 
 Use `TimelineDetailRow` for independent reports. Put the task name on the line, with model and elapsed time when known. Keep results, copy and jumps in the detail reader. The host handles paging and focus.
 
