@@ -27,6 +27,7 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     const events: HelmxEvent[] = []
     const store = new UiPreferencesStore({
       config,
+      assertIndependent: id => assert.equal(id, 27),
       assertWritable: () => { if (!writable) throw new HelmxError('storage_read_only', 'read-only host', 503) },
       events: { publish: (type, payload) => { events.push(assembleHelmxEvent(type, payload, (s) => s)) } },
     })

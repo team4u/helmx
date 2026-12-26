@@ -123,7 +123,7 @@ const WorkbenchBadgeSchema = TB.strictObj({
 
 const GroupLabel = TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })])
 const ConversationGroupsSchema = TB.strictObj({
-  doc: CompleterDocName, label: GroupLabel, groupParam: ScreenParamKey,
+  doc: CompleterDocName, membershipDoc: TB.opt(CompleterDocName), label: GroupLabel, groupParam: ScreenParamKey,
   homeParams: TB.opt(ScreenParamsSchema),
   links: TB.opt(TB.arr(TB.strictObj({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
 })

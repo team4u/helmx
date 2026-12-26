@@ -4,22 +4,24 @@ import {
   Button, Callout, Dialog, DialogTitle, EmptyState, HelmxIcon, IconButton, List, ListRow, LoadingState, MobileSheet,
   ModalDialog, SearchBox, Stack, useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader,
 } from '@helmx/ui'
+import { PERSONAL_DRAFT_PURPOSE } from '../conversation/conversation-stores.js'
 import { EmbeddedDraft } from '../conversation/GroupComposerHost.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, useHelmxExternalStore, useProfilesSlice, useSseConnected, useStoreActions, useUiPreferences } from '../lib/store-context.js'
+import { useConversations, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useSseConnected, useStoreActions, useUiPreferences } from '../lib/store-context.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { isIndependent } from '../overview/conversation-groups.js'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import { AssistantActivity, ChangesButton } from './AssistantActivity.js'
-import { canLinkAssistant } from './personal.js'
+import { canLinkAssistant, canUseAssistant } from './personal.js'
 
 function AssistantPicker({ close }: { close: () => void }) {
   const { t } = useWebLocale()
   const mobile = useIsMobileViewport()
   const { assistantConversationId } = useUiPreferences()
-  const { setAssistantConversation } = useStoreActions()
+  const store = useHelmxExternalStore()
+  const { setAssistantConversation, pushNotice } = useStoreActions()
   const { directoryIssue, directories } = useConversationGrouping('status')
   const connected = useSseConnected()
   const [query, setQuery] = useState('')
@@ -27,7 +29,14 @@ function AssistantPicker({ close }: { close: () => void }) {
   const term = query.trim().toLocaleLowerCase()
   const choices = useConversations().filter(c => canLinkAssistant(c) && isIndependent(directories, c.id) &&
     (!term || `${c.title} #${c.id} ${c.profileId}`.toLocaleLowerCase().includes(term))).sort((a, b) => b.updatedAt - a.updatedAt)
-  const choose = (id?: number) => { setAssistantConversation(id); close() }
+  const choose = (id?: number) => {
+    if (id !== undefined && (!store || !canUseAssistant(store.zustand.getState(), id))) {
+      pushNotice({ type: 'notification', level: 'warning', title: t('shell.assistant.unavailable') })
+      return
+    }
+    setAssistantConversation(id)
+    close()
+  }
   const title = t('shell.assistant.select')
   const body = <Stack gap="md" className="assistant-picker">
     <div className="text-muted">{t('shell.assistant.selectHint')}</div>
@@ -82,12 +91,14 @@ function AssistantDraft({ isSplit }: { isSplit?: boolean }) {
   if (!profile) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
   const onAccepted = (id: number) => {
     if (!store?.getAuthenticated()) return
-    if (store.getPrefsSlice().uiPreferences.assistantConversationId !== undefined) {
+    if (store.getConversationSummary(id) && !canUseAssistant(store.zustand.getState(), id)) {
+      pushNotice({ type: 'notification', level: 'warning', title: t('shell.assistant.unavailable') })
+    } else if (store.getPrefsSlice().uiPreferences.assistantConversationId !== undefined) {
       pushNotice({ type: 'notification', level: 'warning', title: t('shell.assistant.unbound', { id }) })
     } else setAssistantConversation(id)
   }
   return <><div className="assistant-first-hint">{t('shell.assistant.new')}</div>
-    <EmbeddedDraft profileId={profile} isSplit={!!isSplit} purpose={{ key: 'personal', onAccepted }} />
+    <EmbeddedDraft profileId={profile} isSplit={!!isSplit} purpose={{ key: PERSONAL_DRAFT_PURPOSE, onAccepted }} />
   </>
 }
 
@@ -96,9 +107,8 @@ export function AssistantHome({ isSplit }: { isSplit?: boolean }) {
   const { t } = useWebLocale()
   const { openTarget } = useStoreActions()
   const { assistantConversationId: id } = useUiPreferences()
-  const { directories, directoryIssue } = useConversationGrouping('status')
-  const summary = useConversations().find(c => c.id === id)
-  const available = id && canLinkAssistant(summary) && isIndependent(directories, id)
+  const { directoryIssue } = useConversationGrouping('status')
+  const available = useHelmxSelector(s => !!id && canUseAssistant(s, id))
   return <div className="helmx-pane assistant-home">
     <AssistantHeader isSplit={isSplit} />
     <AssistantActivity />

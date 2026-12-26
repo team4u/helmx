@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import type { ArtifactMetadata, ConversationInit, ConversationSummary, Profile } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, type ArtifactMetadata, type ConversationInit, type ConversationSummary, type Profile } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -60,6 +60,7 @@ const makeLog = (): DepLog => ({ creates: [], patches: [], uploads: [], submits:
 
 function makeDeps(log: DepLog, nextId = { value: 9 }): StandbySendDeps {
   return {
+    assertIndependent: async () => {},
     isProviderActive: () => true,
     isScopeAvailable: () => true,
     create: async (init) => {
@@ -92,6 +93,41 @@ const run = (coordinate: Parameters<typeof executeStandbySend>[0], deps: Standby
 
 describe('standby-model', () => {
   afterEach(() => resetStandbyDrafts())
+
+  test('personal draft checks each upload and the final submission, preserving both kinds of attachment on rejection', async () => {
+    const target = { ...assistant, purpose: 'personal' }
+    const key = standbyDraftKey(target)
+    const log = makeLog()
+    const deps = makeDeps(log)
+    const { draft } = admitStandbyFiles(getStandbyDraft(key), [makeFile('a.txt'), makeFile('b.txt')], enT)
+    updateStandbyDraft(key, { ...draft, text: 'private', inputMeta: { other: { enabled: true } } })
+    let grouped = false
+    const upload = deps.upload
+    deps.assertIndependent = async () => { if (grouped) throw new Error('membership changed') }
+    deps.upload = async (id, file) => {
+      grouped = true
+      return upload(id, file)
+    }
+    for (const expected of [1, 2]) {
+      grouped = false
+      assert.equal(await run(target, deps), 'failed')
+      assert.equal(log.uploads.length, expected)
+      assert.equal(log.submits.length, 0)
+      const retained = getStandbyDraft(key)
+      assert.equal(retained.error, 'membership changed')
+      assert.equal(retained.text, 'private')
+      assert.equal(retained.uploaded.length, expected)
+      assert.equal(retained.localFiles.length, 2 - expected)
+    }
+    grouped = false
+    log.failures.submit = new Error('joined during submit')
+    assert.equal(await run(target, deps), 'failed')
+    assert.equal(getStandbyDraft(key).uploaded.length, 2)
+    assert.equal(await run(target, deps), 'sent')
+    assert.deepEqual(log.submits.map(s => s.payload.meta), Array(2).fill({ other: { enabled: true }, [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+    assert.equal(log.creates.length, 1)
+    assert.equal(log.uploads.length, 2)
+  })
 
   test('executeStandbySend: dedupe, step order, defaults, nextTurn override, background notice, and post-clear state', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })

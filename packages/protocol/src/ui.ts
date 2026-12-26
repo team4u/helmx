@@ -63,6 +63,8 @@ export interface SidebarItemSpec extends UiSpecBase {
   /** Public grouping directory. groupParam selects the group on the sidebar item's screen. */
   conversationGroups?: {
     doc: string
+    /** Public durable sessionDoc. Presence of a row denotes membership. Delete it on detach. */
+    membershipDoc?: string
     label: LocalizedText
     groupParam: string
     /** Explicit homepage and management destinations on the same screen. */

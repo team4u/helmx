@@ -56,6 +56,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     title: TB.str,
     profileId: TB.nonEmpty,
     tags: TB.arr(TB.str),
+    hasGroupMembership: TB.optBool,
     parentConversationId: TB.optPosInt,
     parentToolCallId: TB.optStr,
     forkedFrom: TB.opt(TB.strictObj({ conversationId: TB.safePosInt, entryId: TB.optPosInt })),

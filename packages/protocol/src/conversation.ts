@@ -13,6 +13,9 @@ export function isConversationStatus(value: unknown): value is ConversationStatu
   return typeof value === 'string' && CONVERSATION_STATUS_SET.has(value)
 }
 
+/** Input metadata key. { scopeId: null } requires independence from every group provider. */
+export const CORE_CONVERSATION_GROUPS = 'core:conversationGroups'
+
 export type InputOrigin = 'human' | 'agent' | 'trigger'
 export type WhenBusy = 'steer' | 'followUp' | 'reject'
 export type WhenPendingAsk = 'supersede' | 'reject'
@@ -50,6 +53,8 @@ export interface ConversationSummary {
   id: number
   title: string
   profileId: string
+  /** A provider has a durable membership record, even if its directory is offline. */
+  hasGroupMembership?: boolean
   tags: string[]
   parentConversationId?: number
   parentToolCallId?: string
