@@ -86,9 +86,6 @@
     "service",
     "setup",
     "skills delete",
-    "skills export-kit",
-    "skills kits",
-    "skills kits-record",
     "skills list",
     "skills read",
     "skills save",
@@ -1173,59 +1170,6 @@
       ]
     },
     {
-      "key": "skills.kits_export",
-      "http": "POST /api/skills/kits/export",
-      "queryParams": [],
-      "cliCommand": "skills export-kit",
-      "cliPositionals": [],
-      "inputFields": [
-        "allowSuspectedSecrets",
-        "description",
-        "includeReferencedSkills",
-        "name",
-        "plugins",
-        "profiles",
-        "skillId",
-        "templates",
-        "version"
-      ]
-    },
-    {
-      "key": "skills.kits_record",
-      "http": "POST /api/skills/kits/:id/record",
-      "queryParams": [],
-      "cliCommand": "skills kits-record",
-      "cliPositionals": [
-        "id:req"
-      ],
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "id",
-        "nodeId",
-        "plugins",
-        "profiles",
-        "remove",
-        "templates"
-      ]
-    },
-    {
-      "key": "skills.kits_status",
-      "http": "GET /api/skills/kits",
-      "queryParams": [
-        "conversationId",
-        "cwd",
-        "nodeId"
-      ],
-      "cliCommand": "skills kits",
-      "cliPositionals": [],
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "nodeId"
-      ]
-    },
-    {
       "key": "skills.list",
       "http": "GET /api/skills",
       "queryParams": [
@@ -2084,6 +2028,17 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:read_text",
+      "visibility": "public",
+      "inputFields": [
+        "editable",
+        "limit",
+        "offset",
+        "path",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:remove_vault",
       "visibility": "public",
       "inputFields": [
@@ -2447,7 +2402,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:export",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "allowSuspectedSecrets",
         "description",
@@ -2462,7 +2417,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:record",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "conversationId",
         "cwd",
@@ -2476,7 +2431,7 @@
     },
     {
       "qualifiedId": "builtin:skill-kits:status",
-      "visibility": "internal",
+      "visibility": "public",
       "inputFields": [
         "conversationId",
         "cwd",
@@ -3304,6 +3259,11 @@
       ]
     },
     {
+      "qualifiedId": "builtin:worktree:resolve_worktree",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
       "qualifiedId": "builtin:worktree:worktree_attach_current",
       "visibility": "public",
       "inputFields": []
@@ -3879,44 +3839,6 @@
       ]
     },
     {
-      "qualifiedId": "core:skills:kits_export",
-      "visibility": "public",
-      "inputFields": [
-        "allowSuspectedSecrets",
-        "description",
-        "includeReferencedSkills",
-        "name",
-        "plugins",
-        "profiles",
-        "skillId",
-        "templates",
-        "version"
-      ]
-    },
-    {
-      "qualifiedId": "core:skills:kits_record",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "id",
-        "nodeId",
-        "plugins",
-        "profiles",
-        "remove",
-        "templates"
-      ]
-    },
-    {
-      "qualifiedId": "core:skills:kits_status",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "cwd",
-        "nodeId"
-      ]
-    },
-    {
       "qualifiedId": "core:skills:list",
       "visibility": "public",
       "inputFields": [
@@ -4089,6 +4011,9 @@
     "builtin:projects:screen:projects",
     "builtin:projects:sidebar.item:projects",
     "builtin:projects:workbench.panel:projects",
+    "builtin:skill-kits:plugin.slot:badge",
+    "builtin:skill-kits:plugin.slot:details",
+    "builtin:skill-kits:plugin.slot:status",
     "builtin:steps:plugin.slot:steps-active-tray",
     "builtin:steps:tool.view:steps-tool-row",
     "builtin:swarm:composer.completer:swarm-board-members",
@@ -4135,6 +4060,8 @@
     "builtin:workflow:commandPalette:view-runs",
     "builtin:workflow:composer.completer:workflow-picker",
     "builtin:workflow:plugin.slot:active-tray",
+    "builtin:workflow:plugin.slot:skill-badge",
+    "builtin:workflow:plugin.slot:skill-files",
     "builtin:workflow:screen:library",
     "builtin:workflow:sidebar.item:workflow-library",
     "builtin:workflow:timeline.renderer:background-report",
@@ -4142,6 +4069,7 @@
     "builtin:workflow:tool.view:subagent-card",
     "builtin:workflow:tool.view:switch-model-card",
     "builtin:workflow:tool.view:workflow-card",
-    "builtin:workflow:workbench.panel:tasks"
+    "builtin:workflow:workbench.panel:tasks",
+    "builtin:worktree:plugin.slot:worktree-badge"
   ]
 }

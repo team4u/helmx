@@ -199,7 +199,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
   }
   assert.ok(Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-authoring.md'))
   assert.ok(HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills list') && HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills read'))
-  for (const absent of ['references/generative-ui.md', 'helmx workflows', 'generative-ui', 'app-builder', 'plugin-dev', 'builtin:skill-kits.']) {
+  for (const absent of ['references/generative-ui.md', 'helmx workflows', 'generative-ui', 'app-builder', 'plugin-dev', 'skill-kits']) {
     assert.equal(HELMX_CLI_SKILL_MD.includes(absent), false, `helmx-cli leaked ${absent}`)
   }
   for (const required of [
@@ -212,7 +212,6 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
     '--parent-conversation-id <id>', '--instructions <text>', '--restrict-to-cwd',
     'run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })',
     'pluginId: "core:"', 'pluginId: "builtin:"', 'helmx actions list --json', 'run_action({ actionId, describe: true })',
-    'core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export', 'helmx skills export-kit',
     'core:models.list', 'core:models.providers', 'core:models.refresh', 'core:models.test', 'core:models.default_get', 'core:models.default', 'core:models.filter',
     'core:plugins.list', 'core:plugins.config_catalog', 'core:plugins.manifest', 'core:plugins.doc', 'core:plugins.config_get', 'core:plugins.doctor',
     'core:plugins.config_set', 'core:plugins.enable', 'core:plugins.disable', 'core:plugins.reload', 'core:plugins.rescan',

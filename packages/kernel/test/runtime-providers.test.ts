@@ -6,6 +6,7 @@ import { test, type TestContext } from 'vitest'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { createModels, type Provider } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import { CONVERSATION_TOOL_POLICY_CAPABILITY_ID, type ConversationToolPolicyCapability } from '@helmx/protocol'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService, ProviderService } from '@helmx/platform'
 import { ModelRegistry, type KernelRuntime } from '../src/runtime/index.js'
@@ -87,6 +88,27 @@ test('runtime provider registration: catalog, ownership, conflicts, idempotent u
   assert.ok(events.length > 0)
 })
 
+test('a tool policy that becomes active after admission prevents the actual external provider request', async t => {
+  const kernel = await openBare(t)
+  const faux = fauxP('external')
+  let invoked = false, restricted = false
+  faux.setResponses([() => { invoked = true; return fauxAssistantMessage('unexpected') }])
+  await kernel.plugins.register(makeTestPlugin('test:late-policy', ctx => {
+    ctx.provider(faux.provider, { executionMode: 'agent_turn' })
+    ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+      appliesTo: id => id === 1 && restricted,
+      resolve: () => ({ readOnlyActions: true, allowsTool: () => false }),
+    })
+    ctx.hook.onBeforeTurn(() => { restricted = true; return { action: 'continue' } })
+  }))
+  await kernel.conversations.updateConversation(1, { model: 'external/m1' })
+  await kernel.conversations.submitInput(1, 'queued before the policy change')
+  await kernel.conversations.waitForIdle(1)
+  const result = kernel.conversations.getConversation(1)
+  assert.ok(result.requiresHostTools && !invoked)
+  assert.match(result.lastError ?? '', /requires host-managed tools/)
+})
+
 test('runtime provider in-flight stream teardown preflight (409 when busy) and stop-time refresh guard', async (t) => {
   const kernel = await openBare(t, { prefix: 'helmx-runtime-busy-' })
   const faux = fauxP('plugin-busy', 'busy-model')
@@ -163,6 +185,29 @@ test('refreshModels: target filtering, error reporting, events, and corrupt mode
   await assertRejectsCode(() => openRuntime(dataDir, { useFaux: false, autoResume: false }), 'models_store_corrupted')
 })
 
+test('a request waiting for authentication cannot open a retired provider, even after its ID is reused', async t => {
+  const kernel = await openBare(t)
+  for (const reuse of [false, true]) {
+    const faux = fauxP('retiring-agent')
+    const authenticating = deferred<void>(), release = deferred<void>()
+    let called = false
+    faux.setResponses([() => { called = true; return fauxAssistantMessage('stale') }])
+    const retire = await kernel.models.registerRuntimeProvider(faux.provider, undefined, { executionMode: 'agent_turn' })
+    const models = kernel.models.models
+    const model = models.getModel('retiring-agent', 'm1')!
+    const pending = models.streamSimple(model, { messages: [] }, {
+      transformHeaders: async headers => { authenticating.resolve(); await release.promise; return headers },
+    }).result()
+    await authenticating.promise
+    await retire()
+    if (reuse) await kernel.models.registerRuntimeProvider(fauxP('retiring-agent').provider)
+    release.resolve()
+    const message = await pending
+    assert.equal(called, false)
+    assert.match(message.errorMessage ?? '', /no longer registered/)
+  }
+})
+
 test('during provider unregister rebuild window: new streams reject with runtime_provider_retiring', async (t) => {
   const dataDir = useTempDir(t, 'helmx-provider-retiring-')
   await ensureDataDir(dataDir)
@@ -172,7 +217,7 @@ test('during provider unregister rebuild window: new streams reject with runtime
   const registry = new ModelRegistry({
     modelSource: { listProviderConfigs: async () => { if (++listCalls >= 2) await listGate.promise; return providersSvc.list() }, getProviderConfig: (id) => providersSvc.get(id), listApiKeys: () => credentialsSvc.listAll() },
     defaultsStore: new JsonConfigFile(join(dataDir, 'config.json')), stash: new SecretStash(), modelsStore: createFileModelsStore(dataDir),
-    setModels: (m) => { current = m as typeof current }, externalModels: false, events: { publish: (type) => { published.push(type) } }, pluginHost: () => undefined, alignAllConversations: async () => {},
+    setModels: (m) => { current = m as typeof current }, externalModels: false, events: { publish: (type) => { published.push(type) } }, pluginHost: () => undefined, resolveTurnConversationId: () => undefined, alignAllConversations: async () => {},
   }, createModels(), {})
 
   const unregister = await registry.registerRuntimeProvider(makeFauxModels({ provider: 'retire-p', models: [{ id: 'm1' }] }).faux.provider, 'test:retire')

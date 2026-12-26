@@ -62,7 +62,7 @@ import {
   type RouteContext,
 } from './http-utils.js'
 import { handleMcpDomain } from './mcp.js'
-import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesHost, type PluginRoutesTarget } from './plugin-routes.js'
+import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessAuth } from './process-auth.js'
 import {
   getConversationFile,
@@ -85,7 +85,6 @@ export interface ConversationRoutesTarget extends ConversationCommandsDeps, AskC
 }
 export interface AssetRoutesTarget extends SkillCommandsDeps {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
-  readonly plugins: Pick<PluginRoutesHost, 'invokeAction'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
 export type ConversationArtifactUploadTarget = Pick<AssetRoutesTarget, 'conversations'> & { readonly artifacts: Pick<ArtifactService, 'writeUploaded'> }
@@ -146,8 +145,6 @@ function forwardNotFoundAsResponse<T>(handler: CoreOperationHttpHandlerFn<T>): C
 const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kernel: CoreRoutesTarget) => {
   const redact = kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined
   const commands = createCoreCommands(kernel, kernel.plugins, { redact })
-  const skillAction = (id: string): CoreOperationHttpHandlerFn<unknown> => (input, { route }) =>
-    kernel.plugins.invokeAction('core:skills', id, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
   const omniboxOptions = ({ request }: RouteContext) => ({ signal: request.signal, surfaceParamsFirst: true, redact })
 
   return {
@@ -196,10 +193,6 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       return { token: (await requireAccount(kernel).setup(input.password)).token }
     },
     'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password)).token }),
-
-    'skills.kits_status': skillAction('kits_status'),
-    'skills.kits_record': skillAction('kits_record'),
-    'skills.kits_export': skillAction('kits_export'),
 
     'omnibox.search': (input, { route }) => {
       if (parseSearchTerms(input.q).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
@@ -261,7 +254,7 @@ function nodeSpecial(ctx: RouteContext, kernel: NodeRoutesTarget, redactor: Json
 }
 
 export const handleConversationsDomain = coreDomain('conversations', conversationSpecial)
-export const handleSkillsDomain = coreDomain<Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>>('skills', skillSpecial)
+export const handleSkillsDomain = coreDomain<Pick<AssetRoutesTarget, 'skills' | 'scopedSkills'>>('skills', skillSpecial)
 export const handleNodeDomain = coreDomain('nodes', nodeSpecial)
 export const handlePluginsDomain = coreDomain('plugins', handlePluginSpecialRoute)
 

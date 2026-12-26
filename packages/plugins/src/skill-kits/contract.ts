@@ -1,13 +1,17 @@
 /** Companion Skill Kit (`helmx/kit.json`) contracts, baseline sync DTOs, and browser-safe validators. */
-import type { RequestBody } from './request-schemas.js'
-import type { ProfileStarterPrompt, PromptModelScope, SkillScopeTarget } from './assets.js'
-import { HelmxError } from './error.js'
-import { isReservedPluginNamespace } from './namespace.js'
-import { assertSafeSkillRelativePath } from './skill-contract.js'
-import { isAbsoluteTargetPath } from './target-path.js'
+import {
+  HelmxError, SCHEMA_PRIMITIVES, SKILL_ID_PATTERN, TEMPLATE_ID_PATTERN, assertSafeSkillRelativePath,
+  isAbsoluteTargetPath, isReservedPluginNamespace, s,
+  type Infer, type ProfileStarterPrompt, type PromptModelScope,
+} from '@helmx/protocol'
 
+import {
+  SKILL_KIT_ASSET_STATUSES, SKILL_KIT_PLUGIN_STATUSES, SKILL_KIT_STATUSES, SKILL_KIT_SOURCES,
+  type SkillKitStatus, type SkillKitAssetStatus, type SkillKitPluginStatus,
+} from './status-values.js'
+
+export { SKILL_KIT_MANIFEST_PATH, type SkillKitStatus, type SkillKitAssetStatus, type SkillKitPluginStatus } from './status-values.js'
 export const SKILL_KIT_SCHEMA_VERSION = 1 as const
-export const SKILL_KIT_MANIFEST_PATH = 'helmx/kit.json' as const
 export const SKILL_KIT_DIR_PREFIX = 'helmx/' as const
 export const SKILL_KIT_EXPORT_MAX_BYTES = 4 * 1024 * 1024
 export const SKILL_KIT_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
@@ -16,34 +20,6 @@ export type SkillKitPluginExportMode = (typeof SKILL_KIT_PLUGIN_MODES)[number]
 
 export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
-export const SKILL_KITS_ACTION_STATUS = 'status' as const
-export const SKILL_KITS_ACTION_RECORD = 'record' as const
-export const SKILL_KITS_ACTION_EXPORT = 'export' as const
-
-export type KitSyncScope = SkillScopeTarget
-
-export const SKILL_KIT_STATUSES = ['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'] as const
-export type SkillKitStatus = (typeof SKILL_KIT_STATUSES)[number]
-
-export const SKILL_KIT_ASSET_STATUSES = [
-  'uninstalled',
-  'unmanaged_collision',
-  'deleted_locally',
-  'up_to_date',
-  'local_ahead',
-  'clean_update',
-  'conflict',
-  'owned_by_other_kit',
-] as const
-export type SkillKitAssetStatus = (typeof SKILL_KIT_ASSET_STATUSES)[number]
-
-export const SKILL_KIT_PLUGIN_STATUSES = [
-  'missing',
-  'source_changed',
-  'installed',
-  'remote_plugin_path_unsupported',
-] as const
-export type SkillKitPluginStatus = (typeof SKILL_KIT_PLUGIN_STATUSES)[number]
 
 export const SKILL_KIT_FORBIDDEN_PROFILE_FIELDS = ['nodeId', 'cwd', 'managedByPlugin', 'system'] as const
 
@@ -156,7 +132,7 @@ export interface SkillKitPluginStatusItem {
 
 export interface SkillKitStatusSummary {
   skillId: string
-  source?: 'data' | 'agents' | 'node'
+  source?: (typeof SKILL_KIT_SOURCES)[number]
   version?: string
   status: SkillKitStatus
   error?: string
@@ -171,9 +147,52 @@ export interface SkillKitsStatusResponse {
   kits: SkillKitStatusSummary[]
 }
 
-export interface SkillKitRecordInput extends RequestBody<'skillKitRecord'> {
-  id: string
+const skillId = s.string({ pattern: SKILL_ID_PATTERN })
+const { safePositiveInt, nodeIdString, nonEmptyString, nonWhitespaceString, idString } = SCHEMA_PRIMITIVES
+const scope = {
+  conversationId: s.optional(safePositiveInt),
+  nodeId: s.optional(nodeIdString),
+  cwd: s.optional(nonEmptyString),
 }
+const scopeRules = {
+  not: { anyOf: [
+    { required: ['conversationId', 'nodeId'] },
+    { required: ['cwd'], not: { required: ['nodeId'] } },
+  ] },
+}
+const assets = {
+  profiles: s.optional(s.array(idString)),
+  templates: s.optional(s.array(s.string({ pattern: TEMPLATE_ID_PATTERN }))),
+}
+export const statusInput = s.object(scope, scopeRules)
+const assetStatus = s.object({ id: nonEmptyString, status: s.enum(SKILL_KIT_ASSET_STATUSES) }, { additionalProperties: true })
+const pluginStatus = s.object({ id: nonEmptyString, status: s.enum(SKILL_KIT_PLUGIN_STATUSES), sourceKey: s.string() }, { additionalProperties: true })
+export const statusOutput = s.object({
+  kits: s.array(s.object({
+    skillId, source: s.optional(s.enum(SKILL_KIT_SOURCES)), version: s.optional(s.string()), status: s.enum(SKILL_KIT_STATUSES),
+    error: s.optional(s.string()), errorCode: s.optional(s.string()), syncedAt: s.optional(s.number()),
+    profiles: s.array(assetStatus), templates: s.array(assetStatus), plugins: s.array(pluginStatus),
+  })),
+})
+export const recordInput = s.object({
+  id: skillId, ...scope, remove: s.optional(s.boolean()), ...assets,
+  plugins: s.optional(s.array(nonEmptyString)),
+}, scopeRules)
+export const exportInput = s.object({
+  skillId,
+  name: s.optional(nonWhitespaceString),
+  description: s.optional(nonWhitespaceString),
+  version: s.optional(nonWhitespaceString),
+  ...assets,
+  includeReferencedSkills: s.optional(s.boolean()),
+  plugins: s.optional(s.array(s.object({
+    id: nonEmptyString, mode: s.enum(SKILL_KIT_PLUGIN_MODES), source: s.optional(nonWhitespaceString),
+  }, { anyOf: [{ not: { required: ['source'] } }, { properties: { mode: { const: 'reference' } } }] }))),
+  allowSuspectedSecrets: s.optional(s.boolean()),
+})
+export type SkillKitRecordInput = Infer<typeof recordInput>
+export type SkillKitExportInput = Infer<typeof exportInput>
+export type SkillKitExportPluginInput = NonNullable<SkillKitExportInput['plugins']>[number]
 
 export interface SkillKitRecordResult {
   ok: true
@@ -181,11 +200,6 @@ export interface SkillKitRecordResult {
   removed?: true
   state?: SyncedKitState
 }
-
-type SkillKitPluginInput = NonNullable<SkillKitExportInput['plugins']>[number]
-export interface SkillKitExportPluginInput extends SkillKitPluginInput {}
-
-export interface SkillKitExportInput extends RequestBody<'skillKitExport'> {}
 
 export interface SkillKitExportResult {
   files: Record<string, string>
@@ -347,13 +361,4 @@ export function assertRemotePluginSource(raw: unknown, errorCode = 'kit_manifest
     return src
   }
   fail(`unsupported remote plugin source (expected npm:<spec>, git:<repo>[@<ref>], or https:// Git URL): ${src}`)
-}
-
-export function isValidRemotePluginSource(raw: string): boolean {
-  try {
-    assertRemotePluginSource(raw)
-    return true
-  } catch {
-    return false
-  }
 }

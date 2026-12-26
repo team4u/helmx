@@ -13,6 +13,7 @@ import type {
   PluginProviderTurnTraceOptions,
   Profile,
   PromptTemplate,
+  SkillScopeTarget,
   SkillSummary,
 } from './assets.js'
 import type {
@@ -71,7 +72,6 @@ import type {
 } from './plugin-dto.js'
 import type { PluginManifestTool } from './plugin-manifest.js'
 import type { HelmxHostReadOnlyGitHistoryApi, ScopedFsTarget, ScopedNodeFs, TargetPathRef } from './scoped-fs.js'
-import type { KitSyncScope } from './skill-kits.js'
 import type { ClientComponentRef, PluginUiContribution, PluginUiRegistry } from './ui.js'
 
 export * from './plugin-dto.js'
@@ -238,9 +238,35 @@ export interface ProvidedCapability<T = unknown> {
   readonly impl: T
 }
 
-export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
-export interface DispatchToolsCapability {
+export interface ToolNamesCapability {
   readonly toolNames: readonly string[]
+}
+export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
+export type DispatchToolsCapability = ToolNamesCapability
+/** Interactive prompts and persistent task UI, including action-backed tool aliases. */
+export const INTERACTION_TOOLS_CAPABILITY_ID = 'helmx.interaction-tools' as const
+
+/** A synchronous restriction on the caller's model tools and actions. Resolve anew at admission. */
+export const CONVERSATION_TOOL_POLICY_CAPABILITY_ID = 'helmx.conversation-tool-policy' as const
+export interface ConversationToolPolicy {
+  allowsTool(name: string): boolean
+  readonly readOnlyActions: boolean
+}
+export interface ConversationToolPolicyCapability {
+  /** Also evaluated when projecting summaries. Use local membership only, without reading the summary. */
+  appliesTo(conversationId: number): boolean
+  resolve(conversationId: number): ConversationToolPolicy
+}
+
+export function resolveConversationToolPolicy(
+  providers: readonly ProvidedCapability<ConversationToolPolicyCapability>[], conversationId: number,
+): ConversationToolPolicy | undefined {
+  const policies = providers.filter(p => p.impl.appliesTo(conversationId)).map(p => p.impl.resolve(conversationId))
+  if (policies.length === 0) return
+  return {
+    allowsTool: name => policies.every(p => p.allowsTool(name)),
+    readOnlyActions: policies.some(p => p.readOnlyActions),
+  }
 }
 
 export const MODEL_TIERS_CAPABILITY_ID = 'helmx.model-tiers' as const
@@ -585,16 +611,16 @@ export interface HelmxHostAssetApi {
   listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
   createArtifact(conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }): Promise<ArtifactMetadata>
   readArtifact(conversationId: number, artifactId: string, options?: ReadArtifactOptions): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
-  readonly kitSync: HelmxHostKitSyncApi
+  readonly assetSources: HelmxHostAssetSources
 }
 
-export interface HelmxHostKitSyncApi {
-  getKitsStatePath(): string
+export interface HelmxHostAssetSources {
+  getHubDataDir(): string
   getStagingRoot(): string
   getInstalledPluginsDir(): string
-  resolveLocalSkillDir(skill: SkillSummary, scope: KitSyncScope): string | undefined
-  listSkills(scope: KitSyncScope, conversationId?: number): Promise<SkillSummary[]>
-  readRemoteSkillFile(skill: SkillSummary, relPath: string, scope: KitSyncScope): Promise<string>
+  resolveLocalSkillDir(skill: SkillSummary, scope: SkillScopeTarget): string | undefined
+  listSkills(scope: SkillScopeTarget, conversationId?: number): Promise<SkillSummary[]>
+  readRemoteSkillFile(skill: SkillSummary, relPath: string, scope: SkillScopeTarget): Promise<string>
   listTemplates(): Promise<PromptTemplate[]>
   containsSecret(text: string): boolean
   assertWritable(): void

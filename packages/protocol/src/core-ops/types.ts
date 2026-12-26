@@ -1,6 +1,5 @@
 /** Declarative Core Operation Contract driving Hub HTTP API + `core:*` Actions + Static Core CLI (server/CLI-only). */
 import { pickDefinedFields } from '../json-safe.js'
-import type { TSchema } from 'typebox'
 import type { ConversationScope } from '../conversation.js'
 import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
 import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey } from '../core-rpc-routes.js'
@@ -54,11 +53,6 @@ export interface CoreOperationCliSpec {
   readonly sharedCommand?: boolean
 }
 
-export interface CoreOperationDelegate {
-  readonly pluginId: string
-  readonly actionId: string
-}
-
 export interface CoreOperationActionSpec {
   readonly idempotent?: boolean
   readonly readOnly?: boolean
@@ -78,15 +72,10 @@ export interface CoreOperationSpec<TKey extends string = string, TDomain extends
   readonly http: CoreOperationHttpSpec
   readonly cli: CoreOperationCliSpec
   readonly action: CoreOperationActionSpec | false
-  readonly delegate?: CoreOperationDelegate
 }
 
 export type CoreOperationKey<TOps extends readonly CoreOperationSpec[]> = TOps[number]['key']
 export type CoreActionOperations<TOps extends readonly CoreOperationSpec[]> = Extract<TOps[number], { readonly action: CoreOperationActionSpec }>
-export type CoreDelegatedOperations<TOps extends readonly CoreOperationSpec[]> = Extract<CoreActionOperations<TOps>, { readonly delegate: CoreOperationDelegate }>
-export type CoreHandlerOperations<TOps extends readonly CoreOperationSpec[]> = Exclude<CoreActionOperations<TOps>, { readonly delegate: CoreOperationDelegate }>
-export type CoreHandlerOperationKey<TOps extends readonly CoreOperationSpec[]> = CoreHandlerOperations<TOps>['key']
-export type CoreDelegatedOperationKey<TOps extends readonly CoreOperationSpec[]> = CoreDelegatedOperations<TOps>['key']
 export type CoreActionOperationKey<TOps extends readonly CoreOperationSpec[]> = CoreActionOperations<TOps>['key']
 
 export const CORE_EMPTY_INPUT_SCHEMA: Schema<Record<string, never>> = SCHEMA_PRIMITIVES.emptyObject
@@ -128,31 +117,25 @@ export const withIdSchema = (base: unknown, idSchema: JsonSchema = CORE_ID_SCHEM
 type SplitRouteKey<K extends CoreHttpRouteKey> = K extends `${infer D}.${infer I}` ? { readonly domain: D; readonly id: I } : never
 type CoreOpActionInput = CoreOperationActionSpec | false | undefined
 type ResolvedAction<A extends CoreOpActionInput> = A extends false ? false : CoreOperationActionSpec
-type ResolvedDelegate<D extends CoreOperationDelegate | undefined> = D extends CoreOperationDelegate ? { readonly delegate: D } : unknown
 
-export interface DefineCoreOpInput<
-  TAction extends CoreOpActionInput = undefined,
-  TDelegate extends CoreOperationDelegate | undefined = undefined,
-> {
+export interface DefineCoreOpInput<TAction extends CoreOpActionInput = undefined> {
   readonly description: ExecutionText
-  readonly inputSchema?: JsonSchema | TSchema
-  readonly outputSchema?: JsonSchema | TSchema
-  readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path' | 'bodySchema'> & { readonly bodySchema?: JsonSchema | TSchema }
+  readonly inputSchema?: JsonSchema
+  readonly outputSchema?: JsonSchema
+  readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path'>
   readonly cli?: Partial<CoreOperationCliSpec>
   readonly action?: TAction
-  readonly delegate?: TDelegate
 }
 
 export function defineCoreOp<
   const K extends CoreHttpRouteKey,
   const TAction extends CoreOpActionInput = undefined,
-  const TDelegate extends CoreOperationDelegate | undefined = undefined,
 >(
   key: K,
-  spec: DefineCoreOpInput<TAction, TDelegate>,
+  spec: DefineCoreOpInput<TAction>,
 ): CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {
   readonly action: ResolvedAction<TAction>
-} & ResolvedDelegate<TDelegate> {
+} {
   const [domain, id] = key.split('.') as [string, string]
   return {
     key,
@@ -164,10 +147,9 @@ export function defineCoreOp<
     http: { ...CORE_HTTP_ROUTES[key], ...spec.http },
     cli: { ...spec.cli, command: spec.cli?.command ?? [domain, id.replaceAll('_', '-')] },
     action: spec.action === false ? false : { exposeToPrompt: false, ...spec.action },
-    ...(spec.delegate !== undefined ? { delegate: spec.delegate } : {}),
   } as CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {
     readonly action: ResolvedAction<TAction>
-  } & ResolvedDelegate<TDelegate>
+  }
 }
 
 export const reqPos = (field: string, label?: string): readonly CoreOperationPositionalSpec[] => [

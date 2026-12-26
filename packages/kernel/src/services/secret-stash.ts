@@ -65,8 +65,6 @@ export class SecretStash {
 
   /**
    * Check whether `text` contains any currently registered secret plaintext without exposing which secret matched.
-   * Exposed to plugins as `ctx.host.kitSync.containsSecret` for security export gates (e.g. the
-   * `builtin:skill-kits` companion kit export) as a non-bypassable red line.
    */
   containsSecret(text: string): boolean {
     if (text === '' || this.globalRedactions.size === 0) return false

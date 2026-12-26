@@ -5,7 +5,7 @@
 > - **解决的问题**：定义微内核向插件开放的全部后端生命周期、动作、存储、安全边界与前端 UI 挂载契约，使功能可以热插拔且不向内核渗漏业务特判。
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
->   - **10 种 `ctx.ui` 表面 + 12 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
+>   - **10 种 `ctx.ui` 表面 + 宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
 >   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；`ctx.host` 暴露跨节点受控文件/目录树/只读 Git 历史基座与无状态 `completeText` 单次模型补全；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
@@ -51,6 +51,7 @@ flowchart LR
 插件通过 `ctx.action({ id, inputSchema, outputSchema, idempotent?, ... })` 声明的动作自动同步映射到 HTTP、CLI、`run_action`、Workflow 与 Web 五端（拓扑图见 [overview.md](./overview.md)）。
 
 - **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 列出当前可用动作，传入插件或关键词时还会返回参数摘要。支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
+- **会话工具策略**（`CONVERSATION_TOOL_POLICY_CAPABILITY_ID`）。策略提供方用 `appliesTo(id)` 同步判断成员身份，命中后由 `resolve(id)` 返回 `allowsTool` 与 `readOnlyActions`。成员判断也用于会话摘要，仅读取插件内的成员索引，避免回读会话引起递归。命中任意策略的会话带 `requiresHostTools: true`，只能选用宿主可以控制工具调用的模型。宿主在组装提示词、列出动作和执行前应用所有提供方的限制。动作提供方通过 `readOnly: true` 声明只读语义，工具提供方可用 `DISPATCH_TOOLS_CAPABILITY_ID` 和 `INTERACTION_TOOLS_CAPABILITY_ID` 声明派工与交互工具名。用法见[临时问](../plugins/btw.md)。
 - **独立分叉初始化**（`FORK_INITIALIZER_CAPABILITY_ID`）。宿主在新顶层分叉可见前同步调用 `initializeFork({ sourceConversationId, targetConversationId })`。插件可根据来源写入目标的 `sessionDoc`，禁止异步操作。抛错会撤销新会话并清理其会话文档。具有 `parentConversationId` 的执行子会话跳过这一步。
 - **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
@@ -100,6 +101,8 @@ flowchart LR
 | **`presentationMeta`** | Web UI 与 `tool.view` 组件 | 落入 `toolResult.details` 的有界展示元数据（硬上限 **64 KiB / 嵌套深度 12 / 2,000 个 JSON 节点**）；前端 `ToolViewProps` 通过 `input`、`status`、`result`、`presentationMeta`、`resultTruncation`、`artifactRef` 读取数据。 |
 | **`isError` / `control`** | 运行时执行器（`PluginToolControl`） | 顶层 `isError` 标记失败状态；`control`（`{ handoff?, terminate? }`）传递执行交接或终止信号，不污染大模型自然语言输出。 |
 
+动作工具在直接调用和经 `run_action` 调用时共用 `projectPresentationMeta` 和 `presentationMetaSchema`。`run_action` 保留原始动作 JSON 文本。工具别名的 `formatOutput` 只影响直接调用。宿主先按当前会话匹配 `toolView.scope`，再按优先级选取展示声明。
+
 ### 5.2 动态 HTTP 路由（`ctx.route`）：`liveTasks` 与出站脱敏
 
 1. **流式响应生命周期绑定 `liveTasks`**：`dispatchPluginRoute` 不仅在路由处理函数运行期间占用 `liveTasks`，当响应包含非空 `ReadableStream` 时，会持续追踪到**流读完 EOF、出错或请求 `request.signal` 中止**才释放任务计数。从而保证 SSE/长下载流式接口不会被热重载或停用中途切断。
@@ -111,7 +114,7 @@ flowchart LR
 
 ---
 
-## 6. 前端 `ctx.ui` 10 大表面与 12 个宿主插槽
+## 6. 前端 `ctx.ui` 10 大表面与宿主插槽
 
 插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
 
@@ -123,12 +126,12 @@ flowchart LR
 | `screen` | `'screen'` | 完整独立管理或工作区页面，使用 `@helmx/ui` 的 `<Screen>`、`<ScreenToolbar>` 和 `<ScreenSection>`。`workspaceTabs` 声明多文档平级标签。`workspaceTabs.itemStatus` 与 `activity: ScreenActivitySpec` 是两种互斥的活动来源，由 `validateScreenSpec` 校验。活动项用于桌面 Omnibox「活动」、移动端切换器「活动」和标签状态灯。`activity` 可通过 `quietNotify` 控制后台通知。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息。独立记录用 `<TimelineDetailRow>`，宿主按消息顺序提供连续浏览，插件提供摘要与详情正文。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、视觉卡片、OpenUI）可视化渲染器。 |
-| `toolView` | `'tool.view'` | 定制工具调用的时间线摘要和详情正文。可通过 `actionId` 匹配本插件经 `run_action` 或 MCP 执行的动作。用 `client` 注册行组件，用可选的 `detailClient` 注册详情组件。`replaceRow: true` 时用宿主的 `props.detail` 打开详情。默认 `placement: 'process'`。`foldable` 步骤可用 `hideFromPreview` 跳过动态预览，用 `summaryField` 提供单行摘要，用 `decisionField` 标记已结算的审批决定。只提供 `title` 和 `detailClient` 时使用普通工具行。成功的 `answer` 卡片按生成顺序穿插在正文中，`after-answer` 操作置于本段回答末尾。详见[时间线展示约定](../plugins/plugin-development.md)。宿主管理详情容器、连续浏览和原始诊断。详情组件消费 `ToolDetailProps`，业务事实来自 `input` 与 `presentationMeta`。 |
+| `toolView` | `'tool.view'` | 插件以 `toolNames` 和本插件的 `actionId` 匹配工具、`run_action` 和 MCP 调用。`placement` 决定展示位置，默认 `step`。`line` 按顺序指定公开摘要、模型与思考强度、决定的来源。宿主统一渲染行、动态预览和大纲，管理详情、连续浏览与原始诊断。`detailClient` 提供详情正文，`client` 提供自定义行或回答卡片。详见[时间线展示约定](../plugins/plugin-development.md)。 |
 | `composerCompleter` | `'composer.completer'` | 声明 `@`、`#`、`:` 补全数据源。候选可回写文本，或附带结构化 `ContextReference`。宿主按数据源分组，在草稿中插入引用并保留其他正文。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页。`visibleFor: { doc, byConversationField }` 按公开文档中的会话映射控制可见性。支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
-| `slot` | `'plugin.slot'` | 精准注入宿主预留的 12 个界面扩展插槽之一。 |
+| `slot` | `'plugin.slot'` | 向宿主或插件预留的插槽贡献组件。 |
 
 ### 6.2 输入框资源引用
 
@@ -146,7 +149,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 
 原生工具、`run_action` 和绑定会话的进程令牌调用可在 `context.turnReferences` 读取当前回合人类输入中的结构化引用。插件按实际操作决定是否需要确认。人工调用和插件内部 Action 调用仍用各自的操作上下文。
 
-### 6.3 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 12 项）
+### 6.3 宿主保留插槽全表（`HOST_SLOT_CATALOG`）
 
 定义真源见 [ui.ts](../../packages/protocol/src/ui.ts)：
 
@@ -155,9 +158,13 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情弹窗扩展分区（如端口转发列表、远端探测工具） |
+| `SKILL_CATALOG_SLOT` | `builtin:skill/catalog` | `SkillCatalogSlotProps` | `none` | 技能中心按作用域挂载一次，提供目录级提示和文件分组。技能预览只传当前技能供文件分组。 |
+| `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `SkillBadgeSlotProps` | `none` | 技能卡片和详情标题的只读徽标。 |
+| `SKILL_DETAIL_SECTION_SLOT` | `builtin:skill/detail-section` | `SkillDetailSlotProps` | `none` | 技能详情弹窗的补充信息和操作。 |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `ComposerStatusSlotProps` (`conversation?`, `composer?`, `effectiveModel?`, `profileId?`) | `optional` | 输入框**下方**遥测状态行（如 `builtin:token-speed` 解码速率、`builtin:magpie` 配额指示、`builtin:context-receipt` 上下文回执药丸；支持待命态与已有会话） |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftScope?`、`setDraftScope?`、`draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
+| `COMPOSER_ENV_SLOT` | `builtin:composer/environment` | `ComposerEnvSlotProps` (`conversationId`, `nodeId`, `cwd`, `offline`) | `required` | 会话执行环境锁定后，在输入框上方的目录旁显示只读徽标。有徽标时宿主同时显示路径。 |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。组件声明 `supportsMenuOnly = true` 可在侧栏和总览复用。`menuOnly` 时只提供菜单，在布局效果中用 `retainMenu()` 保持弹窗和在途操作，返回释放函数。导航后调用 `onNavigate?.()` 关闭手机抽屉。 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `ConversationThreadsSlotProps` (`header`, `map`, `inline`) | `required` | 登记关联条目和调用，按位置展示讨论、进展及结论 |
@@ -165,7 +172,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 
-### 6.3 插件快捷键校验与待命态（Standby）功能对等
+### 6.4 插件快捷键校验与待命态（Standby）功能对等
 
 1. **快捷键语法与冲突拦截**：
    - `command` 注册的可选 `shortcut` 由 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 严格校验：最大长度 **32 字符**，必须为单一修饰键和弦（`<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|标点>`），并由 `normalizeCommandSpec` 归一化；

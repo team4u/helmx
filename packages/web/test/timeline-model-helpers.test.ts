@@ -55,7 +55,7 @@ test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => 
   assert.ok(!('structuredOutput' in full) && !('siblingCalls' in full))
 })
 
-const actionView = { pluginId: 'builtin:demo', spec: { id: 'suggest', toolNames: ['demo_suggest'], actionId: 'suggest_discussion', replaceRow: true } }
+const actionView = { pluginId: 'builtin:demo', spec: { id: 'suggest', toolNames: ['demo_suggest'], actionId: 'suggest_discussion' } }
 const actionInput = { actionId: 'builtin:demo.suggest_discussion', input: { topic: 'test' } }
 
 test('toolView 只匹配本插件的动作执行和显式启用的直接 MCP 工具，按优先级和声明顺序选择', () => {

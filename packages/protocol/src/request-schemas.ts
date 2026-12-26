@@ -5,7 +5,7 @@ import type { SkillSaveRequest } from './http.js'
 import type { UiPreferences } from './ui-preferences.js'
 import { s, type Infer } from './schema-builder.js'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
-import { MODEL_REF_PATTERN, PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
+import { MODEL_REF_PATTERN, PROMPT_MODEL_SCOPES } from './assets.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT } from './context-reference.js'
 import {
   CONVERSATION_LIST_SORTS,
@@ -23,13 +23,11 @@ import {
 import { HELMX_LOCALES } from './locale.js'
 import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
-import { SKILL_KIT_PLUGIN_MODES } from './skill-kits.js'
 import { field, MAX_SAFE_INT, object, openObject, optional, patternMap, UI_PREFERENCES_SCHEMA } from './wire.js'
 import { ENV_NAME_REGEX } from './utils.js'
 
 export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
   id: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,
-  templateId: TEMPLATE_ID_PATTERN,
   nodeId: NODE_ID_REGEX,
   skillId: SKILL_ID_PATTERN,
   modelRef: MODEL_REF_PATTERN,
@@ -42,7 +40,6 @@ export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
 })
 
 const IdString = field.pattern(REQUEST_SCHEMA_PATTERNS.id)
-const TemplateIdString = field.pattern(REQUEST_SCHEMA_PATTERNS.templateId)
 const ModelRefString = field.pattern(REQUEST_SCHEMA_PATTERNS.modelRef)
 const ThinkingLevelSchema = field.choice(['', ...MODEL_THINKING_LEVELS] as const)
 const PromptModelScopeSchema = field.choice(PROMPT_MODEL_SCOPES)
@@ -243,26 +240,6 @@ export const REQUEST_SCHEMAS = Object.freeze({
       maxProperties: 100,
       description: 'Optional relative reference file map (POSIX relative path such as references/checklist.md -> UTF-8 content; max 100 files)',
     })),
-  }),
-  skillKitRecord: s.object({
-    conversationId: s.optional(s.integer({ minimum: 1, maximum: MAX_SAFE_INT })),
-    nodeId: s.optional(field.nodeId),
-    cwd: field.optNonEmpty,
-    remove: field.optBool,
-    profiles: s.optional(s.array(IdString)),
-    templates: s.optional(s.array(TemplateIdString)),
-    plugins: s.optional(s.array(field.nonEmpty)),
-  }),
-  skillKitExport: s.object({
-    skillId: field.pattern(REQUEST_SCHEMA_PATTERNS.skillId),
-    name: field.optNonWhitespace,
-    description: field.optNonWhitespace,
-    version: field.optNonWhitespace,
-    profiles: s.optional(s.array(IdString)),
-    includeReferencedSkills: field.optBool,
-    templates: s.optional(s.array(TemplateIdString)),
-    plugins: s.optional(s.array(s.object({ id: field.nonEmpty, mode: field.choice(SKILL_KIT_PLUGIN_MODES), source: field.optNonWhitespace }))),
-    allowSuspectedSecrets: field.optBool,
   }),
   providersPut: s.object({ providers: s.array(ProviderItemSchema) }),
   credentialPut: s.object({ value: field.nonEmpty }),

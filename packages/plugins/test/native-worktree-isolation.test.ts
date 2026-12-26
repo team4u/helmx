@@ -146,6 +146,15 @@ describe('运行租约释放与对账', { concurrent: true }, () => {
 })
 
 describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注入', { concurrent: true }, () => {
+  it('当前会话的精确有效登记无需执行 Git，其他会话须核实磁盘事实', async () => {
+    const { kvStore, isolation, execCalls } = makeFakeIsolation({ gatedExistsPath: '/checkout' })
+    seedFakeRecord(kvStore, 'local:/checkout')
+    assert.equal((await isolation.resolveWorktree(42)).kind, 'managed')
+    assert.equal(execCalls.length, 0)
+    assert.equal((await isolation.resolveWorktree(43)).kind, 'unknown')
+    assert.equal(execCalls.length, 1)
+  })
+
   it('元数据/权限/参数校验 + 完整 hold 生命周期 + 独立注册与 isPathInUse', async () => {
     const dir = dirFor('t22-life')
     const repo = makeGitRepo(join(dir, 'repo'))
@@ -232,7 +241,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     const repo2 = makeGitRepo(join(dir2, 'repo'))
     const solo = await openWorkflowPluginHost({ repoDir: repo2, dataDir: join(dir2, 'data'), docs: new MemoryKvStore(), plugins: 'worktree-only' })
     try {
-      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'worktree_attach_current', 'worktree_detach_current'])
+      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'resolve_worktree', 'worktree_attach_current', 'worktree_detach_current'])
       for (const tn of ['cleanup_worktree', 'worktree_attach_current', 'worktree_detach_current']) assert.ok(solo.host.listTools().some((t) => t.name === tn))
     } finally { await solo.close(); rmSync(dir2, { recursive: true, force: true }) }
 
@@ -297,7 +306,8 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     try {
       assert.equal((await runTurn({ conversation: { ...baseTurn.conversation, id: 32 } })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID), false)
       const acq = (await h2.host.invokeAction('builtin:worktree', 'acquire_worktree', { conversationId: 31, parentConversationId: 1, requestCwd: repo2, hold: { holdId: 'g:a', label: 'a' } }, {}, caller)) as { worktreeId: string; path: string; branch: string; baseCommit: string }
-      const inj = await runTurn()
+      const onTree = { ...baseTurn.conversation, cwd: acq.path }
+      const inj = await runTurn({ conversation: onTree })
       const sec = inj.sections.find((s) => s.id === WORKTREE_CONTEXT_SECTION_ID)!
       assert.ok(sec && sec.text.includes(acq.worktreeId) && sec.text.includes(`- branch: ${acq.branch}`) && sec.text.includes(`- baseCommit: ${acq.baseCommit.slice(0, 12)}`) && sec.text.includes('不包含源工作区未提交的改动'))
       const rec = rawRecords(docs2).find((r) => r.id === acq.worktreeId)!
@@ -308,10 +318,12 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
       assert.equal((await runTurn({ conversation: makeConversationSummary({ id: 34, nodeId: 'remote-x', cwd: acq.path }) })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID), false)
 
       await h2.host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: acq.worktreeId, holdId: 'g:a' }, {}, caller)
-      assert.ok((await runTurn({ sections: inj.sections })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID))
+      assert.ok((await runTurn({ conversation: onTree, sections: inj.sections })).sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID))
+      const backInRepo = await runTurn({ sections: inj.sections })
+      assert.ok(!backInRepo.sections.some(s => s.id === WORKTREE_CONTEXT_SECTION_ID))
       const cIn = await cleanupFailClosedThenProceed((i) => h2.host.invokeAction('builtin:worktree', 'cleanup_worktree', i, {}, caller), { worktreeId: acq.worktreeId, deleteBranch: true })
       await h2.host.invokeAction('builtin:worktree', 'cleanup_worktree', cIn, {}, caller)
-      const afterClean = await runTurn({ sections: inj.sections })
+      const afterClean = await runTurn({ conversation: onTree, sections: inj.sections })
       assert.ok(!afterClean.sections.some((s) => s.id === WORKTREE_CONTEXT_SECTION_ID) && afterClean.tools.some((t) => t.name === 'cleanup_worktree'))
     } finally { await h2.close(); rmSync(dir2, { recursive: true, force: true }) }
 

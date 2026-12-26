@@ -182,13 +182,16 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
   tree: s.array(NOTE_TREE_NODE_SCHEMA, { description: 'Directory tree of all visible Vault folders containing Markdown notes' }),
 })
 
-export const READ_INPUT_SCHEMA = s.object({
-  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
+export const READ_TEXT_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
   path: NOTE_PATH_PROP,
   editable: s.optional(s.boolean({ description: 'Return complete numbered lines and a revision for line-based edits' })),
   offset: s.optional(s.integer({ minimum: 1, description: 'Optional 1-based starting line number in the Markdown file' })),
   limit: s.optional(s.integer({ minimum: 1, description: 'Optional maximum number of lines to return starting from offset (defaults to line 1)' })),
+})
+
+export const READ_INPUT_SCHEMA = s.extend(READ_TEXT_INPUT_SCHEMA, {
+  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
 })
 
 export const NOTE_BACKLINK_SCHEMA = s.object({

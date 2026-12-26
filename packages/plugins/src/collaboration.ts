@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability,
   CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
@@ -96,6 +97,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)
       registerConsult(ctx)
+      ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [DISCUSSION_TOOL] })
       registerDiscussion(ctx)
       const topics = registerTopics(ctx, changed)
       registerGuidance(ctx, work, topics)
@@ -108,7 +110,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'DispatchHistory' } })
       ctx.ui.slot({ id: 'results', target: `${ctx.pluginId}/results`, client: { module: 'results.tsx', export: 'RecentResults' } })
       ctx.ui.toolView({
-        id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true, placement: 'after-answer',
+        id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], placement: 'after-answer',
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       ctx.ui.timelineRenderer({
@@ -119,7 +121,8 @@ export function createCollaborationPlugin(): PluginDefinition {
         ['work_create', 'Track work', '记录工作'], ['work_update', 'Update work', '更新工作'], ['work_wait', 'Wait for an event', '设置等待'],
       ] as const) {
         ctx.ui.toolView({
-          id: actionId, actionId, toolNames: [`collaboration_${actionId}`], title: { en, 'zh-CN': zh }, foldable: true,
+          id: actionId, actionId, toolNames: [`collaboration_${actionId}`], title: { en, 'zh-CN': zh },
+          line: [{ source: 'input', summary: actionId === 'work_create' ? 'title' : 'workId' }],
           detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
         })
       }
@@ -127,11 +130,19 @@ export function createCollaborationPlugin(): PluginDefinition {
         id: 'brief', kinds: ['helmx.input'], matchMeta: { renderer: 'collaboration:brief' },
         client: { module: 'brief.tsx', export: 'ProjectBrief' },
       })
-      ctx.ui.toolView({ id: 'brief_assistant', actionId: 'brief_assistant', toolNames: ['collaboration_brief_assistant'], title: { en: 'Brief assistant', 'zh-CN': '向助手汇报' }, foldable: true })
-      ctx.ui.toolView({ id: 'consult', actionId: 'consult', toolNames: ['collaboration_consult'], title: { en: 'Consult', 'zh-CN': '只读咨询' }, foldable: true })
+      ctx.ui.toolView({ id: 'brief_assistant', actionId: 'brief_assistant', toolNames: ['collaboration_brief_assistant'], title: { en: 'Brief assistant', 'zh-CN': '向助手汇报' }, line: [{ source: 'input', summary: 'summary' }] })
+      ctx.ui.toolView({ id: 'consult', actionId: 'consult', toolNames: ['collaboration_consult'], title: { en: 'Consult', 'zh-CN': '只读咨询' }, line: [{ source: 'input', summary: 'text' }] })
       for (const kind of ['dispatch', 'report']) {
         ctx.ui.toolView({
-          id: kind, actionId: kind, toolNames: [`collaboration_${kind}`], foldable: true,
+          id: kind, actionId: kind, toolNames: [`collaboration_${kind}`],
+          line: kind === 'dispatch' ? [
+            { source: 'input', summary: 'title', model: 'nextTurnModel', thinkingLevel: 'nextTurnThinkingLevel' },
+            { source: 'input', summary: 'targetConversationId', model: 'model', thinkingLevel: 'thinkingLevel' },
+            { source: 'meta', summary: 'targetConversationId' },
+          ] : [
+            { source: 'meta', summary: 'recipientConversationId' },
+            { source: 'meta', summary: 'sourceConversationId' },
+          ],
           title: kind === 'dispatch' ? { en: 'Delegate', 'zh-CN': '委托' } : { en: 'Report', 'zh-CN': '汇报' },
           detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
         })

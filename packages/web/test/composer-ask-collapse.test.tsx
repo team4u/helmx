@@ -7,13 +7,16 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { Fragment, act, createElement as e } from 'react'
 import { readFileSync } from 'node:fs'
-import type { ConversationEntry, ConversationSummary, NodeInfo } from '@helmx/protocol'
+import { COMPOSER_ENV_SLOT, type ConversationEntry, type ConversationSummary, type NodeInfo } from '@helmx/protocol'
+import { applyEventFrame } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { actClick, actKey, actType, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { composerStore, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { makeAsk, makeConversation, makeEntry, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeConversation, makeEntry, makePlugin, makeTestStore } from './helpers/fixtures.js'
 
+const { importBuiltinClientModule } = await import('./helpers/builtin-clients.js')
+const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { conversationsApi } = await import('../src/lib/api.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
@@ -180,12 +183,12 @@ describe('composer short-screen fold & env telemetry', () => {
     }
   })
 
-  test('read-only env telemetry stays silent for local default cwd, flags worktree / non-default / offline remote nodes, and never replaces the editable env bar', async () => {
+  test('read-only env telemetry stays silent for local default cwd, flags non-default / offline remote nodes, and never replaces the editable env bar', async () => {
     const profile = { id: 'assistant', name: 'Assistant', model: 'faux/faux-1', cwd: '/root/code/helm' }
-    const cases: Array<{ conv: Partial<ConversationSummary>; nodes?: NodeInfo[]; expect: 'hidden' | 'worktree' | 'nonDefault' | 'offline' | 'remote' }> = [
+    const cases: Array<{ conv: Partial<ConversationSummary>; nodes?: NodeInfo[]; expect: 'hidden' | 'nonDefault' | 'offline' | 'remote' }> = [
       { conv: {}, expect: 'hidden' },
       { conv: { cwd: '/root/code/helm/' }, expect: 'hidden' },
-      { conv: { cwd: '/root/code/helm/.helmx-worktrees/helm-7e0e6e0c' }, expect: 'worktree' },
+      { conv: { cwd: '/root/code/helm/.helmx-worktrees/helm-7e0e6e0c' }, expect: 'nonDefault' },
       { conv: { cwd: '/srv/project' }, expect: 'nonDefault' },
       { conv: { nodeId: 'gpu-box', cwd: '/srv/project' }, nodes: [{ id: 'gpu-box', kind: 'byom', hostname: 'gpu-worker-01', online: true }], expect: 'remote' },
       { conv: { nodeId: 'gpu-box', cwd: '/root/code/helm' }, nodes: [{ id: 'gpu-box', kind: 'byom', hostname: 'gpu-worker-01', online: false }], expect: 'offline' },
@@ -199,8 +202,8 @@ describe('composer short-screen fold & env telemetry', () => {
         assert.ok(row !== null, JSON.stringify(extra))
         const text = row.textContent ?? ''
         const title = row.title
-        if (expect === 'worktree') assert.deepEqual([text.includes('工作树') || text.includes('worktree'), text.includes('/root/code/helm/.helmx-worktrees/helm-7e0e6e0c'), row.getAttribute('data-worktree')], [true, true, 'true'])
-        if (expect === 'nonDefault') assert.ok(text.includes('/srv/project') && q(host, '.composer-env-telemetry-node') === null && q(host, '.composer-env-telemetry-cwd')!.title.includes('/root/code/helm'))
+        assert.ok(title.includes(profile.name))
+        if (expect === 'nonDefault') assert.ok(text === c.cwd && q(host, '.composer-env-telemetry-node') === null && q(host, '.composer-env-telemetry-cwd')!.title.includes('/root/code/helm'))
         if (expect === 'remote') assert.ok(text.includes('gpu-box') && text.includes('/srv/project') && !text.includes('offline') && !text.includes('gpu-worker-01') && title.includes('gpu-box (gpu-worker-01)'))
         if (expect === 'offline') assert.ok(text.includes('gpu-box') && text.includes('offline') && text.includes('/root/code/helm'))
         assert.ok(q(host, '.composer-env-bar') === null)
@@ -217,6 +220,69 @@ describe('composer short-screen fold & env telemetry', () => {
       await actKey(cwdInput, 'Enter')
       assert.ok(q(host, '.composer-env-error')?.textContent?.includes('absolute path'))
     })
+  })
+
+  test.each([false, true])('环境徽标只随会话坐标查询，停用后保留宿主提示（移动端 %s）', async mobile => {
+    const pluginId = 'builtin:worktree'
+    const c = conv({ cwd: '/checkout' })
+    const remote = conv({ id: 2, cwd: '/other', nodeId: 'remote' })
+    const late = deferred<unknown>()
+    const calls: unknown[] = []
+    const store = composerStore(c, {
+      locale: mobile ? 'zh-CN' : 'en', conversations: [c, remote],
+      plugins: [makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
+      uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'worktree-badge', target: COMPOSER_ENV_SLOT, client: { module: 'index.tsx', export: 'WorktreeBadge' } } }],
+      actionOverrides: { invokePluginAction: async (plugin, action, input, conversationId) => {
+        calls.push([plugin, action, input, conversationId])
+        if (calls.length === 2) return late.promise
+        if (conversationId === 2) return { conversationId, nodeId: 'remote', cwd: remote.cwd, kind: 'linked' }
+        return { conversationId, nodeId: 'local', cwd: c.cwd, kind: 'managed' }
+      } },
+    })
+    seedPluginClientModule(pluginId, 'index.tsx', await importBuiltinClientModule(pluginId))
+    const media = mockMatchMedia(query => mobile && query.includes('max-width'))
+    const style = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: COMPOSER_CSS }))
+    try {
+      await withComposerEditor(store, c, async ({ host, show, type }) => {
+        const row = () => q(host, '.composer-env-telemetry-row')!
+        const badge = () => q(host, '.composer-env-slot .badge')
+        const label = mobile ? '工作树' : 'worktree'
+        assert.equal(getComputedStyle(row()).display, 'flex')
+        assert.equal(row().textContent, c.cwd + label)
+        assert.ok(q(host, '.composer-env-slot button') === null)
+        await type('draft')
+        await type('draft more')
+        assert.deepEqual(calls, [[pluginId, 'resolve_worktree', {}, c.id]])
+        const moved = { ...c, cwd: '/repo-worktrees/moved' }
+        await show(moved)
+        assert.deepEqual([badge()?.textContent, getComputedStyle(row()).display], [undefined, 'none'])
+        await show(remote)
+        await act(async () => late.resolve({ conversationId: c.id, nodeId: 'local', cwd: moved.cwd, kind: 'none' }))
+        assert.equal(row().textContent, 'remote' + remote.cwd + label)
+        assert.equal(badge()?.title, mobile ? 'Git 关联工作树' : 'Linked Git worktree')
+        // A reply about a different node must not follow a directory with the same name.
+        await show({ ...remote, nodeId: 'gpu' })
+        assert.equal(row().textContent, 'gpu' + remote.cwd)
+        await show(remote)
+        assert.equal(badge()?.textContent, label)
+        const setRemoteOnline = (online: boolean) => act(async () => store.updateLive(s => ({ ...s, nodes: [{ id: 'remote', kind: 'byom', online }] })))
+        await setRemoteOnline(false)
+        assert.ok(badge() === null && row().textContent?.includes(mobile ? '离线' : 'offline'))
+        await setRemoteOnline(true)
+        assert.equal(badge()?.textContent, label)
+        await act(async () => store.updateLive(s => applyEventFrame({ ...s, seq: 0 }, {
+          seq: 1, event: { type: 'plugin.changed', plugin: makePlugin({ id: pluginId, enabled: false, status: 'disabled' }), ui: [] },
+        })))
+        assert.equal(row().textContent, 'remote' + remote.cwd)
+        await show(c)
+        assert.ok(q(host, '.composer-env-telemetry-row') === null)
+        assert.equal(calls.length, 7)
+      })
+    } finally {
+      style.remove()
+      media.restore()
+      resetPluginClientCache()
+    }
   })
 
   test('transient overflow readings during fold or width changes never stick: empty and short drafts keep the quiet toolbar, `+` / Shift+E still open the editor, a truly overflowing draft surfaces the button', async () => {

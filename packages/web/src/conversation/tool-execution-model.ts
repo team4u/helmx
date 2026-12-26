@@ -1,9 +1,9 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
-import { activityTarget, publicLine } from './conversation-activity-model.js'
+import { nativeToolSummary, publicLine, type ToolLineMode } from './conversation-activity-model.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { toolPlacement, toolPublicText, type ToolPlacement } from './tool-placement.js'
-import { hasPendingTool, type FoldableStep, toolStatusIcon, toolSummaryText, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
+import { toolPlacement, toolLineFields, type ToolPlacement } from './tool-placement.js'
+import { hasPendingTool, type FoldableStep, toolStatusIcon, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
 export const isToolFailed = (t: ToolTrace): boolean => t.isError || t.status === 'error'
@@ -86,19 +86,17 @@ export function findLatestProcessTurnKey(items: readonly TimelineItem[], present
   return items.findLast(item => item.kind === 'assistant' && presentationFor(item).processBlocks.length > 0)?.key
 }
 
-export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, target?: string) {
+export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, mode: ToolLineMode = 'full') {
   const error = isToolFailed(tool)
-  const decision = toolPublicText(tool, 'decisionField')
-  const text = toolPublicText(tool, 'summaryField')
-  const summary = text ? publicLine(resolveLocalizedText(text, locale))
-    : target ?? (tool.toolView?.spec.foldable ? activityTarget(tool, true) : toolSummaryText(tool.toolName, tool.input))
+  const { outcome, summary, badge } = toolLineFields(tool)
+  const title = outcome ?? tool.toolView?.spec.title
   return {
-    title: decision ? publicLine(resolveLocalizedText(decision, locale))
-      : tool.toolView?.spec.title ? resolveLocalizedText(tool.toolView.spec.title, locale) : tool.toolName,
+    title: title ? publicLine(resolveLocalizedText(title, locale)) : tool.toolName,
+    summary: summary ? publicLine(resolveLocalizedText(summary, locale)) : nativeToolSummary(tool, mode),
+    badge,
     icon: error ? 'x' : toolStatusIcon(tool),
     spinning: tool.status === 'running' && !error,
     error,
-    summary,
   }
 }
 

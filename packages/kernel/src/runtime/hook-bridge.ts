@@ -118,6 +118,11 @@ export class HookBridge {
         name: 'helmx-hook-bridge',
         hooks: [
           hook(ToolTask, {
+            beforeTool: (call, api) => {
+              const policy = this.options.pluginHost()?.toolPolicy(api.conversationId)
+              if (policy && !policy.allowsTool(call.name)) return { block: `Tool '${call.name}' is not allowed in conversation ${api.conversationId}` }
+              return undefined
+            },
             afterTool: async (call, result, api) => {
               let effective = result
               const schemas = this.resolveToolSchemas(call.name)
@@ -230,21 +235,21 @@ export class HookBridge {
     const currentEpoch = this.options.prefixEpoch?.() ?? 0
     const initialNames = new Set(runtimeTools.map((t) => t.name))
 
+    const host = this.options.pluginHost()
+    const policy = host?.toolPolicy(conversationId)
     const frozen = this.frozenPrefixes.get(conversationId)
-    const inherit = frozen !== undefined && frozen.pluginEpoch === currentEpoch && frozen.model === summary.model &&
+    const inherit = !policy && frozen !== undefined && frozen.pluginEpoch === currentEpoch && frozen.model === summary.model &&
       frozen.profileId === summary.profileId && frozen.nodeId === (summary.nodeId ?? 'local') && frozen.cwd === summary.cwd &&
       frozen.toolNames.every(n => initialNames.has(n))
     if (frozen && !inherit) this.frozenPrefixes.delete(conversationId)
 
-    const host = this.options.pluginHost()
     const unscopedByName = new Map((host ? host.listTools() : []).map((s) => [s.name, s]))
     const scopedPluginTools = host && unscopedByName.size > 0 ? host.listTools(summary) : []
     const kernelScopedTools = matchesConversationScope(ASK_USER_SCOPE, summary)
       ? runtimeTools : runtimeTools.filter((t) => t.name !== ASK_USER_TOOL_NAME)
     const scopedNames = new Set(scopedPluginTools.map((t) => t.name))
-    const effectiveTools = unscopedByName.size > 0
-      ? kernelScopedTools.filter((t) => !unscopedByName.has(t.name) || scopedNames.has(t.name))
-      : kernelScopedTools
+    const effectiveTools = kernelScopedTools.filter(t => unscopedByName.has(t.name)
+      ? scopedNames.has(t.name) : !policy || policy.allowsTool(t.name))
 
     let preparedTurn: PreparedTurnContext | undefined
     const buildPayload = async (): Promise<BeforeTurnHookPayload> => {
@@ -284,7 +289,7 @@ export class HookBridge {
       return finish(messages)
     }
     const requestNames = new Set(effectiveTools.map((t) => t.name))
-    const finalNames = new Set(transformed.tools.map(t => t.name))
+    const finalNames = new Set(transformed.tools.map(t => t.name).filter(name => requestNames.has(name)))
     const outcomeSections = transformed.sections
     const postSkillSections = preparedTurn
       ? this.options.turnContext!.applyPostSections(outcomeSections, preparedTurn.resolvePostSections(requestNames.has(LOAD_SKILL_TOOL_NAME) && finalNames.has(LOAD_SKILL_TOOL_NAME)))
@@ -308,7 +313,7 @@ export class HookBridge {
     if (host && requestNames.has('run_action') && finalNames.has('run_action')) {
       const entries: ActionDirectoryEntry[] = []
       const recall = new Set(['grep', 'get', 'entry'])
-      for (const m of host.listActions()) {
+      for (const m of host.listActions(conversationId)) {
         if (m.visibility === 'ui' || m.visibility === 'internal' || !matchesConversationScope(m.scope, summary)) continue
         if (m.pluginId === 'core:conversations') recall.delete(m.id)
         if (m.exposeAsTool === true || m.exposeToPrompt === false) continue

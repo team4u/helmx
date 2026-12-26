@@ -30,6 +30,7 @@ import {
   type JsonSafeValue,
   type JsonSchema,
   type LocalizedText,
+  type ToolNamesCapability,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
 import type {
@@ -499,10 +500,7 @@ export { DISPATCH_TOOLS_CAPABILITY_ID }
 /** 能力契约：协作规划/协调工具白名单（如 Swarm Coordinator / Workflow steer 工具集，供单轨守卫剥离外部轨道）。 */
 export const PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID = 'helmx.planning-orchestration-tools' as const
 
-/** 工具名清单能力的公共形状（派工与规划协调共用；与 protocol `DispatchToolsCapability` 结构兼容）。 */
-export interface ToolNamesCapability {
-  readonly toolNames: readonly string[]
-}
+export type { ToolNamesCapability }
 
 export type PlanningOrchestrationToolsCapability = ToolNamesCapability
 

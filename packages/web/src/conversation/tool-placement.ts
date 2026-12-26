@@ -1,27 +1,56 @@
-import { parseNonEmptyLocalizedText } from '@helmx/protocol/browser'
-import type { QualifiedToolView, ToolTrace } from './timeline-model.js'
+import { MODEL_THINKING_LEVELS, parseNonEmptyLocalizedText, type LocalizedText, type ModelThinkingLevel } from '@helmx/protocol/browser'
+import { isSensitiveToolInputKey, redactDisplayText } from './credential-patterns.js'
+import { actionToolInput, isPlainRecord, type ToolTrace } from './timeline-model.js'
 
-export function toolRowView(tool: ToolTrace): QualifiedToolView | undefined {
-  const view = tool.toolView
-  if (view?.spec.detailClient && !view.spec.client && !view.spec.replaceRow) return undefined
-  return view
+export function toolRowView(tool: ToolTrace) {
+  return tool.toolView?.spec.client ? tool.toolView : undefined
 }
 
-export function toolPublicText(tool: ToolTrace, field: 'summaryField' | 'decisionField') {
-  const key = tool.toolView?.spec[field]
-  const meta = tool.presentationMeta
-  if (!key || !meta || !Object.hasOwn(meta, key)) return undefined
-  if (field === 'decisionField' && (tool.status !== 'done' || tool.isError)) return undefined
-  return parseNonEmptyLocalizedText(meta[key])
+function own(source: unknown, key: string | undefined): unknown {
+  if (!key || isSensitiveToolInputKey(key) || !isPlainRecord(source) || !Object.hasOwn(source, key)) return
+  return source[key]
+}
+
+function outcome(tool: ToolTrace) {
+  if (tool.status !== 'done' || tool.isError) return
+  for (const row of tool.toolView?.spec.line ?? []) {
+    if (!row.outcome) continue
+    const value = parseNonEmptyLocalizedText(own(tool.presentationMeta, row.outcome))
+    if (value) return value
+  }
+}
+
+/** Only fields explicitly published by the contribution may reach a row or background preview. */
+export function toolLineFields(tool: ToolTrace) {
+  const spec = tool.toolView?.spec
+  const input = actionToolInput(tool)
+  let summary: LocalizedText | undefined
+  let badge: { model: string; thinkingLevel?: ModelThinkingLevel } | undefined
+  for (const row of spec?.line ?? []) {
+    const source = row.source === 'meta' ? tool.presentationMeta : input
+    if (!summary && row.summary) {
+      const value = own(source, row.summary)
+      summary = typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? `#${value}` : parseNonEmptyLocalizedText(value)
+    }
+    if (!badge && row.model) {
+      const value = own(source, row.model)
+      if (typeof value !== 'string' || !value.trim()) continue
+      const { text, status } = redactDisplayText(value)
+      if (status !== 'clean' || /[\r\n]/.test(text)) continue
+      // Do not combine a resolved model with another source's requested effort.
+      const level = own(source, row.thinkingLevel)
+      badge = { model: text.trim().slice(0, 512), thinkingLevel: MODEL_THINKING_LEVELS.find(item => item === level) }
+    }
+  }
+  return { summary, badge, outcome: outcome(tool) }
 }
 
 /** Unsettled answer cards remain inspectable in the process with their own row client. */
 export function toolPlacement(tool: ToolTrace) {
-  if (tool.toolName === 'ask_user' || toolPublicText(tool, 'decisionField')) return 'decision'
-  const view = toolRowView(tool)
-  if (!view || view.spec.foldable) return 'step'
-  const placement = view.spec.placement
-  if (!placement || placement === 'process') return 'record'
+  if (tool.toolName === 'ask_user' || outcome(tool)) return 'decision'
+  const placement = tool.toolView?.spec.placement
+  if (!placement || placement === 'step' || placement === 'log') return 'step'
+  if (placement === 'record') return placement
   return tool.status === 'done' && !tool.isError ? placement : 'process'
 }
 

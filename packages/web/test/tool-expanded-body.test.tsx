@@ -416,9 +416,9 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     await rerender(rowUi({ toolName: 'bash', status: 'unknown', isError: false }))
     assert.ok(host.querySelector('.helmx-timeline-row-trailing') === null && host.querySelector('.helmx-timeline-row-leading .lucide-circle'))
 
-    // inline tool.view uses the default readable body
+    // A plugin without a row client uses the host detail reader.
     await rerender(rowUi({ toolName: 'subagent', input: { prompt: '保留插件的原始输入' }, resultText: '原始派工结果', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } }))
-    assert.ok(host.querySelector('.trace-toolview'))
+    assert.ok(!host.querySelector('.trace-toolview'))
     await actClick(host.querySelector('button.helmx-timeline-row-body'))
     assert.ok(findDetail()?.querySelector('.trace-tool-body'))
     assert.match(findDetail()?.textContent ?? '', /保留插件的原始输入/)
@@ -584,7 +584,7 @@ test('注记独立打开，回答插件停用后同一调用切回宿主正文�
   const conversation = makeConversation({ id: 7, status: 'working' })
   const model = makeTestStore({ conversations: [conversation], plugins: [makePlugin({ id: pluginId, clientHashes: { 'index.tsx': 'answer' } })],
     uiContributions: [{ pluginId, surface: 'tool.view', spec: {
-      id: 'card', toolNames: ['card'], placement: 'answer', replaceRow: true,
+      id: 'card', toolNames: ['card'], placement: 'answer',
       client: { module: 'index.tsx', export: 'Card' }, detailClient: { module: 'index.tsx', export: 'Detail' },
     } }],
   })
@@ -814,7 +814,7 @@ test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透
     // 1. replaceRow + TimelineRow detail + nav + sibling action (22x22)
     await withHostStyles(tvUi(trace({
       key: 'sub-1', toolName: 'subagent', durationMs: 3210, input: { prompt: 'worker prompt excerpt' },
-      toolView: { pluginId: 'demo:tv', spec: { id: 'rr', toolNames: ['subagent'], replaceRow: true, foldable: true, client: { module: 'index.tsx', export: 'PluginToolRow' } } },
+      toolView: { pluginId: 'demo:tv', spec: { id: 'rr', toolNames: ['subagent'], replaceRow: true, client: { module: 'index.tsx', export: 'PluginToolRow' } } },
     })), async ({ host }) => {
       const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
       const disc = rowButton(row)
@@ -980,8 +980,8 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
     },
   }, 'h-tl-1')
 
-  const baseConv = makeConversation(1, { title: '主会话', cwd: '/repo', model: 'faux/m1', createdAt: 1, updatedAt: 1 })
-  const uiContributions = [{ pluginId: 'demo:wf-probe', surface: 'tool.view' as const, spec: { id: 'sp', toolNames: ['subagent'], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentProbe' } } }]
+  const baseConv = makeConversation(1, { title: '主会话', tags: ['worker'], cwd: '/repo', model: 'faux/m1', createdAt: 1, updatedAt: 1 })
+  const uiContributions = [{ pluginId: 'demo:wf-probe', surface: 'tool.view' as const, spec: { id: 'sp', toolNames: ['subagent'], scope: { tags: ['worker'] }, placement: 'record', replaceRow: true, client: { module: 'index.tsx', export: 'SubagentProbe' } } }]
   const plugins = [makePlugin({ id: 'demo:wf-probe', clientHashes: { 'index.tsx': 'h-tl-1' } })]
   const metaNative = { ok: true, execution: { conversationId: 42 } }
   const metaExternal = { ok: true, execution: { executionId: 'pane-99' } }
@@ -995,12 +995,14 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
     toolRes(4, 'ext_1', 'subagent', { text: '外部首轮完成', details: metaExternal }),
   ]
   const noop = () => {}
-  const tlUi = (entries: ConversationEntry[], live?: ConversationLive) =>
+  const tlUi = (entries: ConversationEntry[], live?: ConversationLive, conversation = baseConv) =>
     e(HostStoreProviders, { value: makeTestStore({ conversations: [baseConv], conversationDetails: { 1: { ...baseConv, entries } }, conversationLives: live ? { 1: live } : {}, plugins, uiContributions }) },
-      e(ConversationTimeline, { conversation: live ? { ...baseConv, status: 'working' } : baseConv, detailEntries: entries, ...(live ? { live } : {}), onRequestEdit: noop }))
+      e(ConversationTimeline, { conversation: live ? { ...conversation, status: 'working' } : conversation, detailEntries: entries, ...(live ? { live } : {}), onRequestEdit: noop }))
 
   try {
-    await withMountedRoot(tlUi(initialEntries), async ({ host, rerender }) => {
+    await withMountedRoot(tlUi(initialEntries, undefined, { ...baseConv, tags: [] }), async ({ host, rerender }) => {
+      assert.ok(host.querySelector('[data-process-toggle="shell"]') && !host.querySelector('.subagent-probe'))
+      await rerender(tlUi(initialEntries))
       await waitForCondition(() => host.querySelectorAll('.subagent-probe').length === 2)
       assert.deepEqual(receivedProps.get('sub_1')!['presentationMeta'], metaNative)
       assert.deepEqual(receivedProps.get('ext_1')!['presentationMeta'], metaExternal)
@@ -1041,7 +1043,7 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
     Detail: ({ input }: { input: { name: string } }) => e('span', null, input.name),
   }, 'h1')
   const { store: subStore, workbenchCalls } = touchedFileWorkbench([makePlugin({ id: 'demo:subtasks', clientHashes: { 'index.tsx': 'h1' } })])
-  const toolView = { pluginId: 'demo:subtasks', spec: { id: 'dispatch', toolNames: ['subagent'], title: 'Dispatch', foldable: true, showModel: true, detailClient: { module: 'index.tsx', export: 'Detail' } } }
+  const toolView = { pluginId: 'demo:subtasks', spec: { id: 'dispatch', toolNames: ['subagent'], title: 'Dispatch', line: [{source: 'meta' as const, model: 'model', thinkingLevel: 'effort'}, {source: 'input' as const, summary: 'name', model: 'model', thinkingLevel: 'effort'}], detailClient: { module: 'index.tsx', export: 'Detail' } } }
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
   const subtasks = (running: boolean) => e(AssistantTurnView, { conversation: conv, onForkFromHere: async () => {}, turn: {
     kind: 'assistant', key: 'turn:9', entryIds: [901, 902], live: running,
@@ -1102,7 +1104,9 @@ test('AssistantTurnView：连续派工与详情、TurnTouchedFilesBar 联动与�
     const regTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
       kind: 'assistant', key: 'turn:22', entryIds: [2201], live: false,
       segments: [
-        { kind: 'tool', key: 'tool:gen-err', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true, input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) },
+        { kind: 'tool', key: 'tool:gen-err', tool: trace({ key: 'tool:gen-err', toolName: 'webhook_call', status: 'error', isError: true,
+          toolView: { pluginId: 'demo', spec: { id: 'hook', toolNames: ['webhook_call'], line: [{ source: 'input', summary: 'endpoint' }] } },
+          input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' } }) },
       ],
     }
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: regTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {

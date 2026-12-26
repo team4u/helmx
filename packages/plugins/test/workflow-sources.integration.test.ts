@@ -6,9 +6,9 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { testRegistryOf, withLocalSkillHome } from '@helmx/envfabric/testing'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
-import { HelmxError, type BoundedFileReadResult, type NodeEnvRpcFunctions, type RpcResult, type ScopedFileReadOptions, type SkillKitsStatusResponse } from '@helmx/protocol'
+import { HelmxError, type BoundedFileReadResult, type NodeEnvRpcFunctions, type RpcResult, type ScopedFileReadOptions } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary, type WorkflowSaveResult } from '../src/contracts.js'
-import { createSkillKitsPlugin } from '../src/skill-kits.js'
+import { createSkillKitsPlugin, type SkillKitsStatusResponse } from '../src/skill-kits.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 import {
@@ -296,7 +296,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
     await assertRejectsCode(() => wfSave(kernel, { skill: { skillId: 'remote-kit', path: 'workflows/hub-only.js' } }, { conversationId: remoteConv.id }), 'not_found', 404)
     await kernel.plugins.register(createSkillKitsPlugin())
     for (const [scope, version] of [[{ conversationId: remoteConv.id }, '1.0.0'], [{ nodeId: 'remote-box' }, '2.0.0'], [{}, '3.0.0']] as const) {
-      const { kits } = await kernel.plugins.invokeAction('core:skills', 'kits_status', scope) as SkillKitsStatusResponse
+      const { kits } = await kernel.plugins.invokeAction('builtin:skill-kits', 'status', scope) as SkillKitsStatusResponse
       assert.equal(kits.find(({ skillId }) => skillId === 'remote-kit')?.version, version)
     }
     const savedRemoteStandalone = await wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/deploy.js', nodeId: 'remote-box', overwrite: true })

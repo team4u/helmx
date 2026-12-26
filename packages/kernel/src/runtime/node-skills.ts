@@ -337,14 +337,14 @@ export async function readSelectedNodeSkill(
   }
 }
 
-export async function readRemoteKitFile(host: NodeSkillsHostPort, nodeId: string, cwd: string, directory: string, path: string): Promise<string> {
+export async function readRemoteSkillSourceFile(host: NodeSkillsHostPort, nodeId: string, cwd: string, directory: string, path: string): Promise<string> {
   const rel = assertSafeSkillRelativePath(path)
-  if (!host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `node '${nodeId}' is offline; cannot read companion skill kit`, 409)
+  if (!host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `node '${nodeId}' is offline; cannot read skill source`, 409)
   const env = host.executionEnv(nodeId, cwd)
   const target = joinUnderCwd(directory, rel)
   const read = await readNodeFile(env, target, directory, true)
   if (read.kind === 'content') return read.text
-  if (read.kind === 'absent') throw new HelmxError('not_found', `companion skill kit file not found: ${host.redact(rel)}`, 404)
+  if (read.kind === 'absent') throw new HelmxError('not_found', `skill source file not found: ${host.redact(rel)}`, 404)
   const error = formatNodeFileFailure(host.redact(rel), read.failure, (s) => host.redact(s))
   if (read.failure.stage === 'outside_dir') throw new HelmxError('skill_path_escape', error, 403)
   throw new HelmxError('node_skill_read_failed', error, 502)

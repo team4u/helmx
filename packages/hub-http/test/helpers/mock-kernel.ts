@@ -147,6 +147,7 @@ export async function createPluginHostHarness(
     redactText: opts.redactText,
     host: {
       ...createPluginHostBackendFixture(),
+      getConversation: id => makeSummary(id),
       emitEvent: () => {},
       redact: (text) => (stash ? stash.redact(text) : text),
       issueScopedProcessToken: (scope) => processTokens.createScopedProcessToken(scope),

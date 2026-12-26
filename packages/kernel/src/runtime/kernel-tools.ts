@@ -1,22 +1,19 @@
-/**
- * Kernel tool factory: `run_action` meta-tool.
- *
- * `subagent` / `SubagentWorkflow` moved to the `builtin:workflow` plugin and `cleanup_worktree` to `builtin:worktree`
- * (`ctx.tool` declarations); the kernel retains only plugin-agnostic foundational meta-tools.
- */
-import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
+/** Native discovery, inspection and invocation of registered actions. */
+import { defineTool, type ToolRegistration, type ToolExecutionResult } from '@earendil-works/pi-durable'
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
 import {
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope, safeResultText,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, matchesConversationScope,
   type ActionManifest, type ConversationActionGuardCapability, type ConversationSummary,
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/index.js'
 import { compactActionSignature } from './action-prompts.js'
+import { actionToolResult, type ActionToolResultOptions } from './tools/tool-result-contract.js'
 import { toolTextError } from './tools/tool-target.js'
 
 type ActionHost = Pick<PluginHost, 'invokeAction' | 'listActions'> & Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
 interface ActionToolDeps {
   getPluginHost(): ActionHost | undefined
+  actionPresentation(qualifiedId: string): ActionToolResultOptions | undefined
   getConversation(id: number): ConversationSummary
   redact(text: string): string
 }
@@ -50,7 +47,7 @@ function discover(host: ActionHost, conversation: ConversationSummary, redact: (
   const prefix = filter?.endsWith(':')
   const q = query?.trim().toLowerCase()
   return host
-    .listActions()
+    .listActions(conversation.id)
     .filter((m) => {
       if (!isPublic(m)) return false
       if (filter !== undefined && !(prefix ? m.pluginId.startsWith(filter) : m.pluginId === filter)) return false
@@ -79,7 +76,7 @@ const runActionParameters = obj({
 })
 
 /** `run_action` meta-tool: discover (`discover`), inspect (`describe`), or invoke plugin/core actions on demand. */
-export function createRunActionTool({ getPluginHost, getConversation, redact }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
+export function createRunActionTool({ getPluginHost, getConversation, redact, actionPresentation }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
   return defineTool({
     name: 'run_action',
     description:
@@ -115,10 +112,10 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
         const actionId = qualified.slice(dot + 1)
         const host = getPluginHost()
         if (!host) return fail('plugin host not initialized')
-        const lookup = () => host.listActions().find((m) => m.pluginId === pluginId && m.id === actionId)
+        const lookup = () => host.listActions(conversationId).find((m) => m.pluginId === pluginId && m.id === actionId)
         if (args.describe === true) {
           const manifest = lookup()
-          if (!manifest) return fail(`Plugin '${pluginId}' does not declare action '${actionId}' (or is disabled)`)
+          if (!manifest) return fail(`Plugin '${pluginId}' does not declare action '${actionId}' for this conversation, is disabled, or is outside the allowed scope`)
           if (!isPublic(manifest)) return fail(`Action '${qualified}' has visibility '${manifest.visibility}' and cannot be inspected via run_action`)
           if (!matchesConversationScope(manifest.scope, getConversation(conversationId))) {
             return fail(`Action '${qualified}' cannot be queried in conversation ${conversationId} (outside allowed scope)`)
@@ -126,7 +123,7 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
           return success(redact(JSON.stringify(manifest, null, 2)))
         }
 
-        // Only invocation runs guards. prepareAction resolves delegated idempotence against the actual input.
+        // Only invocation runs guards. Discovery and schema inspection stay read-only.
         const caller = { conversationId, signal: context.abortSignal }
         const input = args.input ?? {}
         const guards = host.consumeCapability?.<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID) ?? []
@@ -138,8 +135,10 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
             provider.impl?.assertActionAllowed?.({ conversationId, pluginId, actionId, idempotent, surface: 'run_action' })
           }
         }
+        // Capture the projection before the call. A plugin can reload as soon as the action settles.
+        const presentation = actionPresentation(qualified)
         const result = await host.invokeAction(pluginId, actionId, input, caller, { surface: 'run_action' })
-        return success(safeResultText(result, redact))
+        return actionToolResult(result, input, redact, presentation) as ToolExecutionResult
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error))
       }

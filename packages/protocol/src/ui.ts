@@ -1,5 +1,5 @@
 /** Frontend UI extension contracts, surface registry (`UI_SURFACES`), and shared SDK export lists (browser-safe). */
-import type { ModelCatalog, ModelCatalogEntry, Profile } from './assets.js'
+import type { ModelCatalog, ModelCatalogEntry, Profile, SkillScopeTarget, SkillSummary } from './assets.js'
 import type { ContextReference } from './context-reference.js'
 import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, ConversationSummary, ToolResultTruncation, WhenBusy } from './conversation.js'
 import type { NotificationEvent } from './events.js'
@@ -109,17 +109,14 @@ export interface MarkdownCodeBlockProps {
   interrupted?: boolean
 }
 
-export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as const
+export const TOOL_VIEW_PLACEMENTS = ['step', 'log', 'record', 'answer', 'after-answer'] as const
 
 /**
+ * A step participates in the live preview by default. Log entries stay in the expanded
+ * process unless they fail. Records and successful answer cards remain visible.
+ * Each line source names public top-level fields. The first value of each kind wins.
+ * A model and its thinking level are read together. An outcome promotes a completed step.
  * actionId is plugin-local. Hosts also match action tools and mcp__helmx__ aliases.
- * hideFromPreview keeps a foldable step in the expanded log. Failures always stay eligible for preview.
- * summaryField names a public LocalizedText line in presentationMeta. decisionField names
- * a short verdict replacing the tool title. Its row stays outside collapsed steps.
- * showModel displays the model and effort pair from presentationMeta or the requested pair from input.
- * The host uses title for regular rows. Placement defaults to
- * process. Successful answer and after-answer rows need a client, replaceRow and no folding.
- * Pending and failed calls stay in the process. detailClient renders in the host dialog.
  */
 export interface ToolViewSpec extends UiSpecBase, SurfaceFields<'tool.view'> {
   priority?: number
@@ -229,9 +226,13 @@ export interface PluginSlotContributionSpec extends UiSpecBase, SurfaceFields<'p
 export const PROFILE_DETAIL_SECTION_SLOT = 'builtin:profile/detail-section' as const
 export const MODEL_PROVIDER_DETAIL_SECTION_SLOT = 'builtin:model/provider-detail-section' as const
 export const NODE_DETAIL_SECTION_SLOT = 'builtin:node/detail-section' as const
+export const SKILL_CATALOG_SLOT = 'builtin:skill/catalog' as const
+export const SKILL_BADGE_SLOT = 'builtin:skill/badge' as const
+export const SKILL_DETAIL_SECTION_SLOT = 'builtin:skill/detail-section' as const
 export const COMPOSER_STATUS_SLOT = 'builtin:composer/status' as const
 export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
+export const COMPOSER_ENV_SLOT = 'builtin:composer/environment' as const
 export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
 export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
@@ -241,7 +242,8 @@ export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
-  COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT,
+  SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
+  COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
   COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
@@ -265,9 +267,13 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail dialog extension section'),
   hostSlot(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model', 'provider-detail-section', 'ModelProviderDetailSlotProps', 'none', 'Model provider detail dialog extension section'),
   hostSlot(NODE_DETAIL_SECTION_SLOT, 'builtin:node', 'detail-section', 'NodeDetailSlotProps', 'none', 'Existing node detail dialog extension section'),
+  hostSlot(SKILL_CATALOG_SLOT, 'builtin:skill', 'catalog', 'SkillCatalogSlotProps', 'none', 'Skill catalog diagnostics and file group registration for the center and preview'),
+  hostSlot(SKILL_BADGE_SLOT, 'builtin:skill', 'badge', 'SkillBadgeSlotProps', 'none', 'Read-only badges on skill cards and detail titles'),
+  hostSlot(SKILL_DETAIL_SECTION_SLOT, 'builtin:skill', 'detail-section', 'SkillDetailSlotProps', 'none', 'Skill detail information and actions'),
   hostSlot(COMPOSER_STATUS_SLOT, 'builtin:composer', 'status', 'ComposerStatusSlotProps', 'optional', 'Read-only telemetry row below composer (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_TOOLBAR_SLOT, 'builtin:composer', 'toolbar', 'ComposerToolbarSlotProps', 'optional', 'Compact interactive input controls inside composer toolbar (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_MENU_SLOT, 'builtin:composer', 'menu', 'ComposerMenuSlotProps', 'optional', 'Action and mode items inside the composer unified + dropdown menu (persisted conversation or standby draft)'),
+  hostSlot(COMPOSER_ENV_SLOT, 'builtin:composer', 'environment', 'ComposerEnvSlotProps', 'required', 'Read-only badges beside the locked working directory above the composer'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
   hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
   hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and threads view'),
@@ -292,6 +298,42 @@ export interface NodeDetailSlotProps {
   isLocal: boolean
   isOnline: boolean
   isNew: boolean
+}
+
+/** Shared by all slots in one center. Identity changes when the catalog scope changes. */
+export interface SkillCenterScope {
+  readonly target: SkillScopeTarget
+  readonly isSplit: boolean
+}
+
+export interface SkillFilePresentation {
+  group: string
+  groupIcon: string
+  order: number
+  icon?: string
+}
+
+/** Files described by a contribution are counted separately from ordinary references. */
+export type SkillFilePresentations = ReadonlyMap<string, ReadonlyMap<string, SkillFilePresentation>>
+
+export type SkillCatalogSlotProps = {
+  skills: readonly SkillSummary[]
+  /** Register by skill ID and relative path from a layout effect and return the disposer. */
+  registerFiles: (files: SkillFilePresentations) => () => void
+} & (
+  | { mode: 'center'; scope: SkillCenterScope; revision: string }
+  | { mode: 'preview' }
+)
+
+export interface SkillBadgeSlotProps {
+  scope: SkillCenterScope
+  skill: SkillSummary
+  placement: 'card' | 'detail'
+}
+
+export interface SkillDetailSlotProps {
+  scope: SkillCenterScope
+  skill: SkillSummary
 }
 
 export interface ProfileDetailSlotProps {
@@ -560,6 +602,14 @@ export interface ComposerController {
 export interface ComposerScopeProps {
   conversation: ConversationSummary
   composer: ComposerController
+}
+
+/** Return null when there is no badge. A visible badge also reveals the working directory. */
+export interface ComposerEnvSlotProps {
+  conversationId: number
+  nodeId: string
+  cwd: string
+  offline: boolean
 }
 
 export interface ComposerStatusSlotProps {

@@ -36,7 +36,7 @@ const seededFetch: typeof fetch = async () => new Response('', { headers: { 'x-h
 const outlineItems = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
 const exampleToolView = {
   pluginId: 'builtin:workflow', surface: 'tool.view',
-  spec: { id: 'example-card', toolNames: ['example'], replaceRow: true, client: { module: 'index.tsx', export: 'ExampleToolView' } },
+  spec: { id: 'example-card', toolNames: ['example'], placement: 'record' as const, line: [{ source: 'input' as const, summary: 'prompt' }], client: { module: 'index.tsx', export: 'ExampleToolView' } },
 }
 
 async function withScrollSpy<T>(fn: (scrolled: HTMLElement[]) => Promise<T>): Promise<T> {
@@ -179,7 +179,7 @@ describe('conversation-outline', () => {
     const popNodes = buildConversationOutline(buildTimelineItems([
       qEntry(1, '人类第一问'), aEntry(2, [{ type: 'toolCall', id: 'c1', name: 'example', arguments: { prompt: '巡检' } }], { stopReason: 'toolUse' }),
       trEntry(21, 'c1', 'example'), aEntry(22, [{ type: 'text', text: '# 一级结论\n详情' }], { stopReason: 'stop' }), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
-    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }] }), undefined, enT)
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], placement: 'record' as const, line: [{ source: 'input' as const, summary: 'prompt' }] } }] }), undefined, enT)
     const store = makeTestStore()
     const renderPop = (showModeToggle: boolean) => e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes: popNodes, showModeToggle, portalled: false, forceMount: true, onSelectTarget: () => {} }))
     await withMountedRoot(renderPop(true), async ({ host, rerender }) => {
@@ -397,7 +397,7 @@ describe('conversation-outline', () => {
     const nodes = buildConversationOutline(buildTimelineItems([
       qEntry(701, '巡检'), aEntry(702, [{ type: 'toolCall', id: 'c-err', name: 'example', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
       qEntry(703, '重试'), aEntry(704, [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry(7041, 'c-last', 'bash'),
-    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'example-card', toolNames: ['example'], placement: 'record' as const, line: [{ source: 'input' as const, summary: 'prompt' }] } }] }), { latestAssistantTurnFailed: true }, enT)
     const failedCard = nodes.find((n) => n.kind === 'card' && n.status === 'error')
     assert.ok(failedCard !== null, 'fixture yields an error tool card')
     const store = makeTestStore()

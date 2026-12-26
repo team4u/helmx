@@ -13,14 +13,20 @@ import { asPlainRecord, inspectString, parseSubagentExecutionInfo, readToolPrese
 
 export const toolCallFailed = (props: ToolDetailProps): boolean => props.status === 'error' || props.isError === true
 
+function workflowInput(props: ToolDetailProps, action: string) {
+  const args = asPlainRecord(props.input)
+  return args?.actionId === `builtin:workflow.${action}` ? asPlainRecord(args.input) : args
+}
+
 export function useSubagentToolTrace(props: ToolDetailProps) {
   const { locale } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
   const viewerConvId = props.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
 
   const presentationMeta = readToolPresentationMeta(props)
+  const inputRec = workflowInput(props, 'subagent')
   const execInfo = useMemo(() => parseSubagentExecutionInfo(presentationMeta), [presentationMeta])
   const execMeta = useMemo(() => resolveSubagentExecutionMeta({ callId: props.callId, presentationMeta }, viewerConvId, runs), [props.callId, presentationMeta, viewerConvId, runs])
-  const relatedChildId = useMemo(() => resolveSubagentConversationId({ callId: props.callId, input: props.input, presentationMeta }, viewerConvId, conversations), [props.callId, props.input, presentationMeta, viewerConvId, conversations])
+  const relatedChildId = useMemo(() => resolveSubagentConversationId({ callId: props.callId, input: inputRec, presentationMeta }, viewerConvId, conversations), [props.callId, inputRec, presentationMeta, viewerConvId, conversations])
 
   const bgRun = execMeta.run
   const childId = execInfo?.conversationId ?? bgRun?.nodes?.[0]?.conversationId ?? relatedChildId
@@ -37,9 +43,8 @@ export function useSubagentToolTrace(props: ToolDetailProps) {
 
   const background = bgRun !== undefined || execInfo?.background === true
   const hasPendingAsk = isLatest && (childSummary?.status === 'blocked' || childConv.pendingAsks.length > 0 || (childSummary?.pendingAskCount ?? 0) > 0)
-  const inputRec = asPlainRecord(props.input)
   const { label: toolLabel, prompt } = extractToolMetaLabel(inputRec)
-  const title = toolLabel ?? resolveNodeTitle({ kind: 'agent', conversationId: childId, summary: childSummary, run: bgRun, toolPrompt: prompt }, locale).text
+  const title = (presentationMeta && inspectString(presentationMeta, 'label')) ?? toolLabel ?? resolveNodeTitle({ kind: 'agent', conversationId: childId, summary: childSummary, run: bgRun, toolPrompt: prompt }, locale).text
   const recordedStatus = readWorkflowRunStatus(presentationMeta?.['status'])
   return { execInfo, execMeta, childId, childSummary, bgRun, isLatest, background, hasPendingAsk, title, inputRec, prompt, recordedStatus }
 }
@@ -57,14 +62,14 @@ export function useWorkflowToolTrace(props: ToolDetailProps) {
   }, [run, viewerConvId, conversations, runs])
 
   const background = isBackgroundWorkflowResultHandle(presentationMeta)
-  const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(props.input, locale, presentationMeta)
+  const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(workflowInput(props, 'run_graph'), locale, presentationMeta)
   const runId = run?.id ?? (presentationMeta ? inspectString(presentationMeta, 'runId') : undefined)
   const nodes = run?.nodes ?? []
   return { run, runId, status, title, background, recordedStatus: readWorkflowRunStatus(presentationMeta?.['status']), done: nodes.filter((node) => node.status === 'done').length, total: nodes.length }
 }
 
 export function readSwitchModelToolTrace(props: ToolDetailProps) {
-  const meta = readToolPresentationMeta(props), input = asPlainRecord(props.input)
+  const meta = readToolPresentationMeta(props), input = workflowInput(props, 'switch_model')
   const metaOrInput = (key: string) => (meta ? inspectString(meta, key) : undefined) ?? (input ? inspectString(input, key) : undefined)
   const rawMode = meta?.['appliedMode']
   const mode: keyof typeof SWITCH_MODEL_APPLIED_COPY | undefined = rawMode === 'live' || rawMode === 'restarted' || rawMode === 'idle' ? rawMode : undefined

@@ -85,8 +85,8 @@ export interface BtwKvRecord extends Omit<BtwSessionState, 'id' | 'baselineEntry
 
 export const BTW_PLUGIN_NAME: LocalizedText = { en: 'Quick Side Question (/btw)', 'zh-CN': '旁路快问 (/btw)' }
 export const BTW_PLUGIN_DESCRIPTION: LocalizedText = {
-  en: 'Ask temporary side questions with /btw in a forked native side conversation without polluting the parent history, reusing the parent prompt prefix cache.',
-  'zh-CN': '通过 /btw 发起不污染主会话历史的临时分叉旁问：复用右舞台原生对话面板与父会话提示词前缀缓存，支持多轮追问、一键转正为正式对话或随时销毁。',
+  en: 'Ask temporary side questions with /btw in a forked native side conversation without polluting the parent history.',
+  'zh-CN': '通过 /btw 发起不污染主会话历史的临时分叉旁问：复用右舞台原生对话面板，支持多轮追问、一键转正为正式对话或随时销毁。',
 }
 export const BTW_COMMAND_TITLE: LocalizedText = { en: 'Quick side question', 'zh-CN': '旁路快问' }
 export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
@@ -126,7 +126,6 @@ export const BTW_ASK_OUTPUT_SCHEMA = s.object({
   model: s.optional(s.string({ description: 'Effective model identifier used for the run' })),
   profileId: s.optional(s.string({ description: 'Effective Profile ID answering the side question' })),
   crossProfile: s.optional(s.boolean({ description: 'Whether the side question targeted a different Profile than the parent conversation' })),
-  prefixInherited: s.boolean({ description: 'Whether the parent prompt prefix was frozen for cache reuse' }),
   startedAt: s.number({ description: 'Start timestamp in epoch milliseconds' }),
   settledAt: s.optional(s.number({ description: 'Settlement timestamp in epoch milliseconds' })),
   durationMs: s.optional(s.number({ description: 'Elapsed duration in milliseconds' })),
@@ -142,7 +141,7 @@ export const BTW_ASK_INPUT_SCHEMA = s.object({
   expectedScope: expectedScopeSchema,
   question: s.string({ minLength: 1, maxLength: BTW_MAX_QUESTION_CHARS, description: 'Side question text to ask without writing into the parent conversation history (supports leading "@<profileId> <question>" for cross-profile assist)' }),
   conversationId: CONVERSATION_ID_PROP,
-  profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile prefix-cached fork)' })),
+  profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile history fork)' })),
   ...draftInputFields,
   model: s.optional({ ...draftInputFields.model, description: 'Model for the temporary conversation (defaults to plugin config, then the parent model or target Profile)' }),
   timeoutMs: s.optional(s.integer({ minimum: BTW_MIN_TIMEOUT_MS, maximum: BTW_MAX_TIMEOUT_MS, description: 'Limit the initial turn in milliseconds (5000-600000). Defaults to the configured timeout for one-shot questions and no limit with keepOpen.' })),

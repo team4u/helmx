@@ -72,10 +72,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
 
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
-  ['/showModel', 'showModel must be boolean'],
-  ['/hideFromPreview', 'hideFromPreview must be boolean'],
-  ...['summaryField', 'decisionField'].map((key): PathRule => [`/${key}`, `${key} must name a top-level presentation metadata field`]),
-  ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
+  ['/line', 'line requires 1-8 sources mapping public top-level fields from input or meta'],
   ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],
   ['/toolNames', ' toolNames must be non-empty string array'],
   ['/actionId', 'actionId must be a valid action identifier'],
@@ -310,12 +307,18 @@ export class UiSpecValidation {
   private 'tool.view'(): void {
     const { spec } = this;
     this.schema(TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
-    for (const key of ['hideFromPreview', 'summaryField', 'decisionField']) {
-      if (spec[key] && !spec.foldable) this.reject(`${key} requires a foldable view`);
+    const fields = UI_SPEC_SCHEMAS['tool.view'].properties;
+    for (const key of Object.keys(spec)) {
+      if (!Object.hasOwn(fields, key) && !['id', 'title', 'client', 'scope', 'priority'].includes(key)) this.fail(`unknown tool view field '${key}'`);
     }
-    if (spec.placement !== undefined && spec.placement !== 'process' && (!spec.client || !spec.replaceRow || spec.foldable)) {
-      this.reject(`placement '${spec.placement}' requires a client with replaceRow: true and cannot be foldable`);
+    for (const row of (spec.line ?? []) as Spec[]) {
+      if (row.thinkingLevel && !row.model) this.fail('line thinkingLevel requires a model in the same source');
+      if (row.outcome && (row.source !== 'meta' || (spec.placement ?? 'step') !== 'step')) this.fail('line outcome requires a step and a meta source');
     }
+    if (spec.placement === 'answer' || spec.placement === 'after-answer') {
+      if (!spec.client) this.fail(`placement '${spec.placement}' requires a client`);
+      if (spec.replaceRow !== undefined) this.fail('answer cards always replace the row');
+    } else if (spec.replaceRow && !spec.client) this.fail('replaceRow requires a client');
   }
 
   private 'settings.panel'(): void {

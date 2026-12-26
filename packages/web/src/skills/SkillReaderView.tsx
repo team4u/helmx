@@ -1,7 +1,7 @@
 import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { formatSkillOrigin, type SkillSummary } from '@helmx/protocol/browser'
+import { formatSkillOrigin, type SkillFilePresentation, type SkillSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, LoadingState, PaneToolbar,
   Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger,
@@ -90,7 +90,7 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery('') }}>
       <PopoverTrigger asChild>
         <Button variant="secondary" size="sm" className="skill-file-picker-trigger w-full" aria-label={t('skills.drawer.chooseFile')} aria-haspopup="dialog" aria-expanded={open} title={activeFile?.displayPath ?? SKILL_MAIN_FILENAME}>
-          <HelmxIcon name={skillFileIconName(activePath)} size={13} className="skill-file-picker-trigger-icon shrink-0" />
+          <HelmxIcon name={activeFile?.presentation?.icon ?? skillFileIconName(activePath)} size={13} className="skill-file-picker-trigger-icon shrink-0" />
           <span className="skill-file-picker-trigger-label flex-1 truncate text-sm mono">{activeFile?.fileName ?? SKILL_MAIN_FILENAME}</span>
           <HelmxIcon name="chevron-down" size={13} className="skill-file-picker-trigger-chevron shrink-0" />
         </Button>
@@ -119,7 +119,7 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
                 return (
                   <PopoverItem key={item.path || '__main__'} id={flatIndex >= 0 ? `${listId}-opt-${flatIndex}` : undefined} ref={flatIndex >= 0 ? nav.getItemRef(flatIndex) : undefined}
                     role="option" aria-selected={selected} active={flatIndex === nav.activeIndex} selected={selected} data-file-path={item.path}
-                    className="skill-file-picker-item" icon={skillFileIconName(item.path)} meta={skillFileGroupItemMeta(item, group.key) || undefined}
+                    className="skill-file-picker-item" icon={item.presentation?.icon ?? skillFileIconName(item.path)} meta={skillFileGroupItemMeta(item, group.key) || undefined}
                     trailing={selected ? <HelmxIcon name="check" size={13} className="skill-file-picker-check" /> : undefined}
                     title={item.displayPath} onMouseEnter={(e) => { if (flatIndex >= 0) nav.hoverIndex(flatIndex, e) }} onClick={() => handleSelectEntry(item.path)}>
                     <span className="skill-file-picker-item-name truncate text-sm mono">{item.fileName}</span>
@@ -135,11 +135,12 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
 }
 
 export interface SkillReaderViewProps {
+  filePresentation?: ReadonlyMap<string, SkillFilePresentation>
   skill: SkillSummary | null; open: boolean; inline?: boolean; initialContent?: string; nodeScope?: SkillScope
   readSkill?: (id: string, path?: string) => Promise<{ text: string }>; catalogLoading?: boolean; catalogError?: string | null
 }
 
-export function SkillReaderView({ skill, open, inline = false, initialContent, nodeScope, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
+export function SkillReaderView({ skill, filePresentation, open, inline = false, initialContent, nodeScope, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
   const { t } = useWebLocale()
   const scrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -152,7 +153,7 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const [linkNotice, setLinkNotice] = useState<Parameters<HelmxStoreActions['pushNotice']>[0] | null>(null)
   useEffect(() => { setLinkNotice(null) }, [open, skillKey, activePath])
 
-  const files = useMemo(() => buildSkillFileList(skill?.references, t), [skill?.references, t])
+  const files = useMemo(() => buildSkillFileList(skill?.references, t, filePresentation), [skill?.references, t, filePresentation])
   const activeIndex = Math.max(0, files.findIndex((f) => f.path === activePath))
   const activeFile = files[activeIndex]
   const activeDisplayPath = activeFile?.displayPath ?? SKILL_MAIN_FILENAME

@@ -112,6 +112,7 @@ sequenceDiagram
 ### 4. 受管技能与前端界面
 
 - **受管技能 `lead`** 与 `workflow` 一同注册和停用，分别受 Profile 技能白名单控制。`lead` 定义单执行者的协作分工，工具用法见 `workflow`。
+- **技能中心**通过 `SKILL_CATALOG_SLOT` 和 `SKILL_BADGE_SLOT` 显示 `workflows/` 中的脚本数量和文件分组。停用工作流插件后，这些脚本仍可作为普通参考文件阅读。
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
   - 子代理汇报、工作流汇报和子代理收到的纠偏各占一条独立消息。单行显示类型和任务名或来源会话，失败、中止和损坏也保持单行。点击打开详情，可查看和复制原文、阅读 Markdown 结果或错误诊断，并按可用资源打开来源会话、子会话、工作台、工作树或外部执行。

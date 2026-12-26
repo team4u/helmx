@@ -77,6 +77,9 @@ export function createLedger(ctx: HelmxPluginContext) {
   const open = new Set<Dispatch>()
   const records = new Map<string, Dispatch>()
   const byTarget = new Map<number, Set<Dispatch>>()
+  // Even archived revisions determine the next arrival time after eviction or restart.
+  const lastReportAt = new Map<string, number>()
+  const nextReportAt = (task: Dispatch) => Math.max(Date.now(), (lastReportAt.get(task.dispatchId) ?? 0) + 1)
   const wakes = new Set<Dispatch>()
   const outbox = new Set<Dispatch>()
   const queued = new Set<Dispatch>()
@@ -135,6 +138,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     wakes.clear()
     open.clear()
     byTarget.clear()
+    lastReportAt.clear()
     outbox.clear()
     queued.clear()
     asking.clear()
@@ -160,11 +164,9 @@ export function createLedger(ctx: HelmxPluginContext) {
   function findReport(task: Dispatch, id: string) {
     return task.reports.find(r => r.reportId === id) ?? reports.get(`${task.dispatchId}:${id}`)
   }
-  // An older revision can arrive in the same millisecond as the current one, then leave the working set.
-  const lastReportAt = new WeakMap<Dispatch, number>()
   // Only the delivery backlog and the newest report belong in the working set.
   function rememberReport(task: Dispatch, report: Report) {
-    lastReportAt.set(task, Math.max(lastReportAt.get(task) ?? 0, report.createdAt))
+    lastReportAt.set(task.dispatchId, Math.max(lastReportAt.get(task.dispatchId) ?? 0, report.createdAt))
     if (!task.reports.includes(report)) task.reports.push(report)
     task.reports.sort(reportOrder)
     const last = latestReport(task)
@@ -205,6 +207,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       tasks.delete(task.dispatchId)
       removed.push(task.dispatchId)
       records.delete(task.dispatchId)
+      lastReportAt.delete(task.dispatchId)
       outbox.delete(task)
       unwatch(task)
       const peers = byTarget.get(task.targetConversationId)
@@ -214,6 +217,5 @@ export function createLedger(ctx: HelmxPluginContext) {
     await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
     return removed
   }
-  const nextReportAt = (task: Dispatch) => Math.max(Date.now(), (lastReportAt.get(task) ?? 0) + 1)
-  return { nextReportAt, prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
+  return { prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, nextReportAt, saveReport, removeIf, createPeer }
 }

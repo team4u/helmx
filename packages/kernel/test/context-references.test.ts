@@ -268,7 +268,7 @@ describe('KernelRuntime unified @ Context References', () => {
     await kernel.conversations.waitForIdle(conv.id)
     assert.deepEqual(settled.flatMap((p) => p.inputs).find((i) => (i.references?.length ?? 0) > 0)?.references, [queuedRef])
 
-    // contextHint validation, redaction, and 1024-byte comment cap
+    // contextHint validation, redaction, and 1024-byte cap
     const convSummary = makeConversationSummary({ id: 1, title: 'hint-test', profileId: 'default', cwd: workDir })
     const redact = (s: string) => s.replaceAll('sk-hint-secret', '[REDACTED]')
     const unusedRead = async (): Promise<never> => { throw new Error('unused') }
@@ -286,6 +286,8 @@ describe('KernelRuntime unified @ Context References', () => {
 
     const results: Record<string, { content: string; totalBytes: number; readMoreHint?: string; contextHint?: string }> = {
       excerpt: { content: 'line 10\nline 11', totalBytes: 15, readMoreHint: 'SHOULD_NOT_APPEAR_WHEN_NOT_TRUNCATED', contextHint: 'Excerpt L10--L11\nsecret sk-hint-secret' },
+      path: { content: 'partial', totalBytes: 9999, readMoreHint: 'Use read_text {"path":"a--b.md","offset":3} to continue' },
+      delimiter: { content: 'short body', totalBytes: 10, contextHint: ']]> --flag' },
       plain: { content: 'short body', totalBytes: 10, readMoreHint: 'FALLBACK_ONLY' },
       'huge-context': { content: 'small', totalBytes: 5, contextHint: '中'.repeat(600) },
       'huge-readmore': { content: 'partial', totalBytes: 9999, readMoreHint: '🚀'.repeat(400), contextHint: 'SHOULD_NOT_APPEAR_WHEN_TRUNCATED' },
@@ -298,12 +300,14 @@ describe('KernelRuntime unified @ Context References', () => {
       redact,
     })).block!
 
-    assert.ok(block.includes('id="excerpt" label="excerpt" truncated="false"') && block.includes('<!-- Excerpt L10- -L11 secret [REDACTED] -->'))
+    assert.ok(block.includes('id="excerpt" label="excerpt" truncated="false"') && block.includes('<context_hint><![CDATA[Excerpt L10--L11 secret [REDACTED]]]></context_hint>'))
     assert.ok(!block.includes('SHOULD_NOT_APPEAR_WHEN_NOT_TRUNCATED') && !block.includes('SHOULD_NOT_APPEAR_WHEN_TRUNCATED') && !block.includes('sk-hint-secret'))
+    assert.ok(block.includes('Use read_text {"path":"a--b.md","offset":3} to continue'))
+    assert.ok(block.includes(']]]]><![CDATA[> --flag]]></context_hint>'))
     const plainMatch = block.match(/<context_reference[^>]*id="plain"[^>]*>([\s\S]*?)<\/context_reference>/)
-    assert.ok(plainMatch !== null && !plainMatch[1]!.includes('<!--'))
+    assert.ok(plainMatch !== null && !plainMatch[1]!.includes('<context_hint>'))
     for (const [id, trunc] of [['huge-context', 'false'], ['huge-readmore', 'true']] as const) {
-      const m = block.match(new RegExp(`<context_reference[^>]*id="${id}"[^>]*truncated="${trunc}">[\\s\\S]*?<!-- ([\\s\\S]*?) -->`))
+      const m = block.match(new RegExp(`<context_reference[^>]*id="${id}"[^>]*truncated="${trunc}">[\\s\\S]*?<context_hint><!\\[CDATA\\[([\\s\\S]*?)\\]\\]></context_hint>`))
       assert.ok(m !== null && Buffer.byteLength(m[1]!, 'utf8') > 0 && Buffer.byteLength(m[1]!, 'utf8') <= CONTEXT_REF_MAX_HINT_BYTES && !m[1]!.includes('\uFFFD'))
     }
   })

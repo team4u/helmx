@@ -481,6 +481,7 @@ async function resolveTurnOverride(
       503, { conversationId: id, profileId: convMeta.profileId },
     )
   }
+  ctx.registry.assertConversationModelAllowed(id, chosen.provider)
   // Explicit selections report a missing model before checking its disabled flag.
   if (override?.model === undefined) ctx.assertResolvedModelEnabled(chosen)
   if (!override) return undefined

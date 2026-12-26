@@ -329,7 +329,6 @@ test('CapabilityRegistry: CRUD, scope, presentationMetaSchema, visibility matrix
     [{ surface: 'plugin', callerPluginId: '   ' }, ['public', 'ui']],
     ...['trusted:caller', 'ui:peer', 'builtin:swarm'].map((callerPluginId): [ActionCallerIdentity, PluginActionVisibility[]] =>
       [{ surface: 'plugin', callerPluginId }, ['public', 'ui', 'internal']]),
-    [{ surface: 'delegate', callerPluginId: 'core:demo' }, ['public', 'ui', 'internal']],
   ]
   for (const [caller, allowed] of callers) {
     calls.length = 0

@@ -110,7 +110,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
   test('a trailing newline after an answer view keeps the external reply visible and copyable', () => {
     const entry = makeAsst(2, [{ type: 'text', text: 'Final answer' }, { type: 'text', text: '\n' }], { responseId: 'with-card' })
     const turn = buildTimelineItems([makeHuman(1, 'Check'), entry], {
-      toolViews: [{ pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Card' } } }],
+      toolViews: [{ pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'answer', client: { module: 'index.tsx', export: 'Card' } } }],
       externalTraces: { settled: [{ turnId: 'with-card', toolSteps: [{ callId: 'one', toolName: 'offer', status: 'done', afterContentIndex: 1 }] }] },
     })[1] as AssistantTurn
     const { visibleBlocks, copyText } = presentAssistantTurn(turn)

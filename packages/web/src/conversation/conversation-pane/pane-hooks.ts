@@ -1,4 +1,5 @@
 /** Consolidated hooks for ConversationPane: actions, outline, and timeline normalization. */
+import { matchesUiScope } from '../../lib/types.js'
 import { isQuiet } from '../../lib/quiet-turn.js'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
@@ -167,8 +168,12 @@ export function useTimelineItems({ conversationId, detailEntries, summary, detai
   compacting: boolean
   staged?: boolean
 }): ReadonlyArray<TimelineItem> {
-  const { timelineRenderers, toolViews } = useGroupedUi()
-  const quiet = isQuiet(summary ?? detail)
+  const { timelineRenderers, toolViews: views } = useGroupedUi()
+  const target = summary ?? detail
+  const quiet = isQuiet(target)
+  const toolViews = useMemo(() => views.some(view => view.spec.scope)
+    ? views.filter(view => matchesUiScope(target, view.spec.scope)) : views,
+  [views, target?.id, target?.tags, target?.model, target?.ownedBy, target?.profileId, target?.parentConversationId])
   const externalTraces = useExternalTurnTraces({
     conversationId, detailEntries,
     modelRefs: [summary?.model, summary?.effectiveModelRef, summary?.modelOverride, detail?.model, detail?.effectiveModelRef, detail?.modelOverride],

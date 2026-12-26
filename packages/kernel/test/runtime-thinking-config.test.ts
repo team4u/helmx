@@ -48,7 +48,7 @@ const makeRegistry = (
       setModels: () => {},
       externalModels: false,
       events: { publish: () => {} },
-      pluginHost: () => undefined,
+      pluginHost: () => undefined, resolveTurnConversationId: () => undefined,
       alignAllConversations: async () => {},
       ...overrides,
     },

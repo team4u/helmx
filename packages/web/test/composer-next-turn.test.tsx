@@ -18,7 +18,7 @@ const { conversationsApi } = await import('../src/lib/api.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 
 const BASE_MODELS = [
-  { id: 'external/ValetVipImageModel1', provider: 'external', modelId: 'ValetVipImageModel1', label: 'DeepSeek-V4.1-Flash', available: true, thinkingLevels: ['off'] },
+  { id: 'external/ValetVipImageModel1', provider: 'external', modelId: 'ValetVipImageModel1', executionMode: 'agent_turn' as const, label: 'DeepSeek-V4.1-Flash', available: true, thinkingLevels: ['off'] },
   ...pickerModels,
   { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'high'] },
 ]
@@ -118,6 +118,20 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const t2 = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!.title
       assert.ok(t2.includes('anthropic/claude-opus-4-6') && t2.includes('baseline: anthropic/claude-3-7-sonnet') && !t2.includes('baseline: default'))
     })
+  })
+
+  test('a host tool policy hides external providers and their tiers from both Session and Temp', async () => {
+    const tiers = [...TEST_TIERS, { id: 'external-tier', model: 'external/ValetVipImageModel1', available: true }]
+    await withComposerApp(makeConv(1, { requiresHostTools: true }), async h => {
+      const pop = openPopover(h.host)
+      const names = () => [...pop.querySelectorAll('.composer-model-row-name')].map(row => row.textContent)
+      const expected = ['tier/claude-auto', ...BASE_MODELS.slice(1).map(model => model.modelId)]
+      assert.deepEqual(names(), expected)
+      act(() => findTempTab(pop).click())
+      assert.deepEqual(names(), expected)
+      await h.show(makeConv(1, { requiresHostTools: false }))
+      assert.ok(names().includes('tier/external-tier') && names().includes('DeepSeek-V4.1-Flash'))
+    }, tiers)
   })
 
   test('right-click and shortcut open the same model picker with Temp selected', async () => {

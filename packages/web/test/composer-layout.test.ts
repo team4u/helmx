@@ -6,7 +6,6 @@ import {
   envDraftError,
   envDraftOnNodeChange,
   formatEnvSubtitle,
-  isWorktreeCwd,
   resolveComposerCollapsed,
   resolveComposerEnvTelemetry,
   resolveConversationDefaultEnv,
@@ -76,19 +75,15 @@ test('envDraftOnNodeChange, envDraftError, and formatEnvSubtitle (POSIX / Window
   ] as const) assert.equal(formatEnvSubtitle(opts, enT).text, expectedText)
 })
 
-test('default env precedence (model default > profile pin) and worktree detection', () => {
+test('default env precedence (model default > profile pin)', () => {
   assert.deepEqual(resolveConversationDefaultEnv({}), { nodeId: 'local' })
   assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' }), { nodeId: 'gpu-box', cwd: '/work' })
   assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work', modelNodeId: 'local', modelCwd: ' /home/me ' }), { nodeId: 'local', cwd: '/home/me' })
   // A model default node without a model cwd does not borrow a cwd pinned to another node.
   assert.deepEqual(resolveConversationDefaultEnv({ profileCwd: '/work', modelNodeId: 'gpu-box' }), { nodeId: 'gpu-box' })
-  for (const [cwd, expected] of [
-    ['/root/code/helm/.helmx-worktrees/helm-7e0e6e0c', true], ['/root/code/helm-worktrees/feat-x', true], ['C:\\code\\helm\\.helmx-worktrees\\x', true],
-    ['/root/code/helm', false], ['/root/code/.helmx-worktrees', false], ['/srv/project', false], ['', false],
-  ] as const) assert.equal(isWorktreeCwd(cwd), expected, cwd)
 })
 
-test('read-only env telemetry: silent for local + default + online, visible for remote / offline / worktree / non-default cwd', () => {
+test('read-only env telemetry: silent for local + default + online, visible for remote / offline / non-default cwd', () => {
   const local = { nodeId: 'local', cwd: '/root/code/helm' }
   const defaults = resolveConversationDefaultEnv({ profileCwd: '/root/code/helm' })
   // Local node, default directory (also with trailing-slash noise), online: nothing to add to the top bar subtitle.
@@ -97,10 +92,11 @@ test('read-only env telemetry: silent for local + default + online, visible for 
   assert.equal(resolveComposerEnvTelemetry({ ...local, defaultEnv: resolveConversationDefaultEnv({}), nodeOnline: true }).visible, false)
   // Non-default directory on the local node.
   const nonDefault = resolveComposerEnvTelemetry({ ...local, cwd: '/srv/project', defaultEnv: defaults, nodeOnline: true })
-  assert.deepEqual([nonDefault.visible, nonDefault.showNode, nonDefault.showCwd, nonDefault.nonDefaultCwd, nonDefault.defaultCwd, nonDefault.worktree], [true, false, true, true, '/root/code/helm', false])
-  // Managed worktree checkout: visible even when the default directory is unknown, flagged as worktree.
-  const worktree = resolveComposerEnvTelemetry({ ...local, cwd: '/root/code/helm/.helmx-worktrees/helm-7e0e6e0c', defaultEnv: resolveConversationDefaultEnv({}), nodeOnline: true })
-  assert.deepEqual([worktree.visible, worktree.showCwd, worktree.worktree, worktree.nonDefaultCwd], [true, true, true, false])
+  assert.deepEqual([nonDefault.visible, nonDefault.showNode, nonDefault.showCwd, nonDefault.nonDefaultCwd, nonDefault.defaultCwd], [true, false, true, true, '/root/code/helm'])
+  // A path alone cannot establish a deviation from an unknown default.
+  for (const cwd of ['/root/code/.helmx-worktrees/topic', '/root/code/helm-worktrees/feat-x', 'C:\\code\\helm-worktrees\\x']) {
+    assert.equal(resolveComposerEnvTelemetry({ ...local, cwd, defaultEnv: resolveConversationDefaultEnv({}) }).visible, false)
+  }
   // Remote node that is the profile default: silent while online with the default cwd, reported when offline.
   const remoteDefaults = resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' })
   const remote = { nodeId: 'gpu-box', cwd: '/work', defaultEnv: remoteDefaults }

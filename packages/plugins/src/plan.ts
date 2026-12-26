@@ -3,7 +3,7 @@
  * artifact archival, and optional fresh-context/model handoff.
  */
 import {
-  COMPOSER_DOCK_SLOT,
+  COMPOSER_DOCK_SLOT, INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability,
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -87,6 +87,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
       registerPlanHooks(ctx, state)
+      ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE] })
       registerPlanTools(ctx, state, getExecutionModel)
 
       registerReadOnlyGuard(ctx, id => state.getRecord(id)?.mode === 'planning'
@@ -119,7 +120,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         ctx.action<I, PlanSessionView>({
           ...publicAction, id, description: `${description} (--conversation-id or --current)`,
           inputSchema, outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-          ...(id === 'get' ? { idempotent: true } : {}),
+          ...(id === 'get' ? { idempotent: true, readOnly: true } : {}),
           handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
         })
       }
@@ -204,11 +205,11 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         const detailClient = { module: 'index.tsx', export: 'PlanToolDetail' }
         ctx.ui.toolView({
           id: 'plan-save', toolNames: [PLAN_TOOL_SAVE], title: { en: 'Save plan', 'zh-CN': '保存计划' },
-          foldable: true, summaryField: 'summary', detailClient,
+          line: [{ source: 'meta', summary: 'summary' }], detailClient,
         })
         ctx.ui.toolView({
           id: 'plan-propose', toolNames: [PLAN_TOOL_PROPOSE], title: { en: 'Propose plan', 'zh-CN': '提交计划' },
-          foldable: true, summaryField: 'summary', decisionField: 'decision', detailClient,
+          line: [{ source: 'meta', summary: 'summary', outcome: 'decision' }], detailClient,
         })
       }
     },

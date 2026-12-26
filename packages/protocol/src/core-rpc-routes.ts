@@ -22,7 +22,6 @@ import type { NodeForwardSession } from './node-forward.js'
 import type * as Plugin from './plugin-dto.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
 import type * as Search from './search.js'
-import type * as Kits from './skill-kits.js'
 import type { RequestBody } from './request-schemas.js'
 import type { UiPreferences } from './ui-preferences.js'
 
@@ -237,11 +236,6 @@ const routes = {
   ),
   'skills.save': rpc<IdInput & Http.SkillSaveRequest, Assets.SkillSummary>()('PUT', '/api/skills/:id', { ...BY_ID, ...REQUIRED }),
   'skills.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/skills/:id', BY_ID),
-  'skills.kits_status': rpc<Assets.SkillScopeTarget, Kits.SkillKitsStatusResponse>()(
-    'GET', '/api/skills/kits', { queryParams: ['nodeId', 'cwd', 'conversationId'] },
-  ),
-  'skills.kits_record': rpc<Kits.SkillKitRecordInput, Kits.SkillKitRecordResult>()('POST', '/api/skills/kits/:id/record', { ...BY_ID, ...OPTIONAL }),
-  'skills.kits_export': rpc<Kits.SkillKitExportInput, Kits.SkillKitExportResult>()('POST', '/api/skills/kits/export', REQUIRED),
 
   'templates.list': rpc<EmptyInput, Assets.PromptTemplate[]>()('GET', '/api/templates'),
   'templates.save': rpc<TemplateInput, Assets.PromptTemplate>()('PUT', '/api/templates/:id', { ...BY_ID, ...REQUIRED }),

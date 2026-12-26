@@ -331,7 +331,7 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
 
     assert.ok(get('builtin:steps').tools.some((x) => x.name === 'update_steps' && x.presentationMetaSchema !== undefined))
     assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'ui'])
-    assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.foldable], ['builtin:composer/dock', 'steps-tool-row', true])
+    assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.placement], ['builtin:composer/dock', 'steps-tool-row', 'log'])
 
     assert.deepEqual([docFlags('builtin:port-forward', 'rules'), docFlags('builtin:port-forward', 'runtime')], [[true, true], [false, true]])
     assert.ok(get('builtin:port-forward').actions.every((a) => a.exposeToPrompt === false))
@@ -362,8 +362,9 @@ test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 pre
 
     const notes = get('builtin:notes')
     assert.deepEqual([docFlags('builtin:notes', 'meta'), docFlags('builtin:notes', 'sources'), notes.tools.length], [[false, true], [true, true], 0])
-    assert.deepEqual(notes.actions.map((a) => a.id).sort(), ['add_vault', 'capture_conversation', 'complete_notes', 'create', 'create_folder', 'delete', 'delete_asset', 'delete_folder', 'edit', 'grep', 'history', 'import', 'import_asset', 'index', 'init_git', 'list_assets', 'read', 'remove_vault', 'rename', 'rename_folder', 'revision', 'save', 'search', 'update_vault', 'vaults'])
+    assert.deepEqual(notes.actions.map((a) => a.id).sort(), ['add_vault', 'capture_conversation', 'complete_notes', 'create', 'create_folder', 'delete', 'delete_asset', 'delete_folder', 'edit', 'grep', 'history', 'import', 'import_asset', 'index', 'init_git', 'list_assets', 'read', 'read_text', 'remove_vault', 'rename', 'rename_folder', 'revision', 'save', 'search', 'update_vault', 'vaults'])
     assert.ok(notes.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'notes'))
+    for (const id of ['read_text', 'grep']) assert.equal(act('builtin:notes', id)?.readOnly, true)
     for (const id of ['vaults', 'complete_notes', 'index', 'search', 'read', 'history', 'revision', 'list_assets']) assert.equal(act('builtin:notes', id)?.idempotent, true)
     for (const id of ['add_vault', 'update_vault', 'remove_vault', 'create', 'save', 'delete', 'capture_conversation', 'init_git', 'import', 'import_asset', 'delete_asset']) assert.equal(act('builtin:notes', id)?.idempotent, false)
     assert.deepEqual([uiSpec('builtin:notes', 'screen')?.id, uiSpec('builtin:notes', 'composer.completer')?.id, notes.ui.filter((u) => u.surface === 'sidebar.item').length], ['library', 'note-references', 2])

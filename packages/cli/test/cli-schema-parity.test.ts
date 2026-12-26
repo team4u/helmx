@@ -110,8 +110,6 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   profileCreate: { command: ['profiles', 'create'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '[id]' }, exempt: PROFILE_EXEMPT },
   profileUpdate: { command: ['profiles', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '<id>' }, exempt: PROFILE_EXEMPT },
   skillSave: { command: ['skills', 'save'] },
-  skillKitRecord: { command: ['skills', 'kits-record'], aliases: { nodeId: 'node', profiles: 'profile', templates: 'template', plugins: 'plugin' } },
-  skillKitExport: { command: ['skills', 'export-kit'], aliases: { profiles: 'profile', includeReferencedSkills: 'with-skills', templates: 'template', plugins: 'plugin' } },
   templateSave: { command: ['templates', 'save'], aliases: { thinkingLevel: 'thinking' } },
   uiPreferencesPut: { command: ['preferences', 'ui'], aliases: { sidebarViews: 'input', assistantConversationId: 'assistant' } },
   providersPut: { command: ['providers', 'set'], aliases: { providers: 'input' } },

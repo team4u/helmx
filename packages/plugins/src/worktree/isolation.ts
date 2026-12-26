@@ -7,7 +7,7 @@ import { FileError, type Result } from '@earendil-works/pi-durable/env'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
-import type { WorktreeExecOptions, WorktreeExecResult } from './worktree-git.js'
+import { normalizePathValue, probeLinkedWorktree, type WorktreeExecOptions, type WorktreeExecResult } from './worktree-git.js'
 import { continueWithWorktree, spawnWithWorktree, type IsolationSpawnContext } from './isolation-spawn.js'
 import type {
   AcquireWorktreeInput,
@@ -188,6 +188,23 @@ export class WorktreeIsolation {
     const released = this.allocator.releaseHold(input.worktreeId, input.pluginId, input.holdId)
     if (released) await this.store.flush()
     return { released }
+  }
+
+  activeAt(nodeId: string, cwd: string) {
+    return this.store.findByLocation(nodeId, cwd, { activeOnly: true })
+  }
+
+  async resolveWorktree(conversationId: number, signal?: AbortSignal) {
+    const { nodeId = 'local', cwd } = this.deps.host.getConversation(conversationId)
+    const location = { conversationId, nodeId, cwd }
+    // A binding can outlive a cwd change. A retained path can also be reused by another repository.
+    const record = this.activeAt(nodeId, cwd)
+    if (record?.conversationId === conversationId && normalizePathValue(record.path) === normalizePathValue(cwd)) return { ...location, kind: 'managed' as const }
+    if (!this.deps.host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `节点 ${nodeId} 离线，无法识别 Git 工作树`, 409)
+    const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd, signal)
+    if (probe.kind !== 'linked') return { ...location, kind: probe.kind }
+    const managed = record && normalizePathValue(record.path) === probe.root && normalizePathValue(record.repoRoot) === probe.mainPath
+    return { ...location, kind: managed ? 'managed' as const : 'linked' as const }
   }
 
   async attachCurrent(conversationId: number, signal?: AbortSignal): Promise<AttachCurrentResult> {

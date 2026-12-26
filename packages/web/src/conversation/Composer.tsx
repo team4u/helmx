@@ -2,9 +2,11 @@ import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   COMPOSER_DOCK_SLOT,
+  COMPOSER_ENV_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  type ComposerEnvSlotProps,
   type ComposerMenuSlotProps,
   type ComposerScopeProps,
   type ConversationSummary,
@@ -287,7 +289,7 @@ export const Composer = memo(function Composer({
       })),
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],
   )
-  // Read-only environment telemetry: only deviations from the profile/model default, offline nodes and worktree checkouts.
+  const hasEnvSlot = staged && !!conversation.cwd.trim() && groupedUi.pluginSlots.some(({ spec }) => spec.target === COMPOSER_ENV_SLOT)
   const envNodeId = conversation.nodeId || 'local'
   const envNodeInfo = useMemo(() => nodes.find((n) => n.id === envNodeId), [nodes, envNodeId])
   const envNodeLabel = envNodeId === 'local' ? t('common.localMachine') : envNodeId
@@ -301,7 +303,10 @@ export const Composer = memo(function Composer({
     })
     return resolveComposerEnvTelemetry({ nodeId: envNodeId, cwd: conversation.cwd, defaultEnv, nodeOnline: envNodeInfo?.online })
   }, [conversation.effectiveModelRef, conversation.model, conversation.cwd, conversationProfile, hostModels, envNodeId, envNodeInfo])
-  const envTooltip = t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })
+  const envTooltip = t('composer.env.subtitleTooltip', {
+    profileLabel: conversationProfile?.name?.trim() || conversation.profileId,
+    nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet'),
+  })
 
   // Short-screen idle collapse: folds to one row while this conversation's dock shows pending cards.
   const dockPendingKey = useAskDockPendingKey(conversation.id)
@@ -350,9 +355,9 @@ export const Composer = memo(function Composer({
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
-              ) : envTelemetry.visible ? (
-                <div className="composer-env-telemetry-row" title={envTooltip} data-worktree={envTelemetry.worktree ? 'true' : undefined}>
-                  <span className="composer-env-telemetry">
+              ) : envTelemetry.visible || hasEnvSlot ? (
+                <div className="composer-env-telemetry-row" title={envTooltip} data-badge-only={!envTelemetry.visible || undefined}>
+                  <div className="composer-env-telemetry">
                     {envTelemetry.showNode ? (
                       <span className="composer-env-telemetry-node" title={envNodeTooltip}>
                         <HelmxIcon name="server" size={11} />
@@ -360,13 +365,19 @@ export const Composer = memo(function Composer({
                         {envTelemetry.offline ? <Badge tone="warn">{t('composer.env.nodeOfflineTag')}</Badge> : null}
                       </span>
                     ) : null}
-                    {envTelemetry.showCwd ? (
-                      <span className="composer-env-telemetry-cwd mono" title={envTelemetry.nonDefaultCwd ? t('composer.env.nonDefaultCwdTitle', { defaultCwd: envTelemetry.defaultCwd ?? '' }) : conversation.cwd}>
+                    {envTelemetry.showCwd || hasEnvSlot ? (
+                      <span className="composer-env-telemetry-cwd mono" data-badge-only={!envTelemetry.showCwd || undefined}
+                        title={envTelemetry.nonDefaultCwd ? t('composer.env.nonDefaultCwdTitle', { defaultCwd: envTelemetry.defaultCwd ?? '' }) : conversation.cwd}>
                         <HelmxIcon name="folder" size={11} /><span>{conversation.cwd}</span>
                       </span>
                     ) : null}
-                    {envTelemetry.worktree ? <Badge tone="neutral">{t('composer.env.worktreeTag')}</Badge> : null}
-                  </span>
+                    {hasEnvSlot ? (
+                      <PluginSlot
+                        ownerPluginId="builtin:composer" name={COMPOSER_ENV_SLOT} className="composer-env-slot" conversationId={conversation.id}
+                        slotProps={{ conversationId: conversation.id, nodeId: envNodeId, cwd: conversation.cwd, offline: envTelemetry.offline } satisfies ComposerEnvSlotProps}
+                      />
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
             </>

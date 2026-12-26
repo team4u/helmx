@@ -60,6 +60,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     tags: s.array(field.str),
     /** A durable membership can survive an offline directory. */
     hasGroupMembership: field.optBool,
+    /** The current tool policy can only be enforced by a host-managed tool loop. */
+    requiresHostTools: field.optBool,
     parentConversationId: field.optPosInt,
     parentToolCallId: field.optStr,
     forkedFrom: s.optional(s.object({ conversationId: field.safePosInt, entryId: field.optPosInt })),
