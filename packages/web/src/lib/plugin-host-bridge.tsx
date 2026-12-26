@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo } from 'react'
 import { PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import { formatModelDisplay, type HostModelEntry } from '@helmx/protocol/browser'
 import { useStore } from 'zustand'
@@ -11,9 +11,7 @@ import type { HelmxExternalStore } from './helmx-store.js'
 import { createPluginClientHostPort } from './plugin-client-host.js'
 
 function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalStore; children: React.ReactNode }) {
-  const subscribeUi = useCallback((fn: () => void) => store.zustand.subscribe((s) => s.live.uiContributions, () => fn()), [store])
-  const getUi = useCallback(() => store.zustand.getState().live.uiContributions, [store])
-  const uiContributions = useSyncExternalStore(subscribeUi, getUi, getUi)
+  const uiContributions = useStore(store.zustand, (s) => s.live.uiContributions)
   const hasCodeBlockPreview = useCallback(
     (language: string) => matchMarkdownCodeBlock(uiContributions, language)?.spec.client !== undefined,
     [uiContributions],

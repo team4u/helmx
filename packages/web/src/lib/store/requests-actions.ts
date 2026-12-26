@@ -19,8 +19,8 @@ import {
 import { reconcilePluginClientCache } from '../plugin-client.js'
 import { isConversationTailTrimmed } from '../../conversation/entry-window-model.js'
 import { isAbortError } from '../request-manager.js'
-import { evictSessionDocSubscriptions, restoreSessionDocSubscriptions } from '../session-docs.js'
-import { isConversationStatusActive } from '../sync-watermarks.js'
+import { reconcileSessionDocs } from '../session-docs.js'
+import { artifactWatermark, isConversationStatusActive } from '../sync-watermarks.js'
 import { defaultConversationDetailTurns } from '../types.js'
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
@@ -120,10 +120,7 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
         store.setLoadErrors((prev) => omitPluginDocLoadErrors(prev, reconciled.invalidatedDocPluginIds))
       }
       reconcilePluginClientCache(reconciled.state.plugins)
-      for (const id of reconciled.inactivePluginIds) evictSessionDocSubscriptions(id)
-      for (const plugin of reconciled.state.plugins) {
-        if (isPluginSummaryActive(plugin)) restoreSessionDocSubscriptions(plugin.id, { includePermanentErrors: reconciled.invalidatedDocPluginIds.has(plugin.id) })
-      }
+      reconcileSessionDocs(reconciled)
     })
   }
 
@@ -258,26 +255,22 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
 
   const loadConversationArtifacts = async (id: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined> => {
     const key = `artifacts:${id}`
-    const existing = requests.inFlight(key)
-    if (existing) {
-      const latest = store.getConversationSummary(id) ?? store.getLiveState().conversationDetails[id]
-      const inFlight = requests.artifactsInFlight.get(id)
-      if (inFlight && latest && !isConversationStatusActive(latest.status) &&
-        (inFlight.watermark?.stateChangeSeq !== latest.stateChangeSeq || inFlight.watermark?.lastEntryId !== latest.lastEntryId)) {
-        inFlight.dirty = true
-      }
-      return existing as Promise<PublicArtifactMetadata[] | undefined>
-    }
     const silent = opts?.silent === true
     const hasCached = store.getConversationArtifactsMap()[id] !== undefined
     const sampled = store.getConversationSummary(id)
     const sampledActive = sampled !== undefined && isConversationStatusActive(sampled.status)
-    const sampledWm = sampled && !sampledActive ? { stateChangeSeq: sampled.stateChangeSeq, lastEntryId: sampled.lastEntryId } : undefined
-    const read = { dirty: false, watermark: sampledWm }
-    requests.artifactsInFlight.set(id, read)
-
+    const watermark = !sampledActive && sampled ? artifactWatermark(sampled) : undefined
+    const latestSummary = () => store.getConversationSummary(id) ?? store.getConversationDetail(id)
+    let dirty = false
+    let refresh: Promise<PublicArtifactMetadata[] | undefined> | undefined
     const result = await requests.runControlled({
       key,
+      onJoin: () => {
+        const latest = latestSummary()
+        if (latest && !isConversationStatusActive(latest.status) &&
+            (watermark?.stateChangeSeq !== latest.stateChangeSeq || watermark?.lastEntryId !== latest.lastEntryId)) dirty = true
+      },
+      onSettled: () => { if (dirty) refresh = loadConversationArtifacts(id, { silent: true }) },
       onStart: () => { if (!silent || !hasCached) store.reportLoad(key) },
       onError: (err) => {
         if (!silent || store.getConversationArtifactsMap()[id] === undefined) {
@@ -293,22 +286,16 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
           store.reportLoad(key)
           store.setConversationArtifacts((prev) => (prev[id] === reconciled ? prev : { ...prev, [id]: reconciled }))
         })
-        const latest = store.getConversationSummary(id) ?? store.getLiveState().conversationDetails[id]
-        const latestActive = latest !== undefined && isConversationStatusActive(latest.status)
-        const wm = !sampledActive && !latestActive && !read.dirty
-          ? (sampledWm ?? (latest ? { stateChangeSeq: latest.stateChangeSeq, lastEntryId: latest.lastEntryId } : undefined))
-          : undefined
+        if (isStale()) return undefined
+        const latest = latestSummary()
+        const wm = !sampledActive && !dirty && (!latest || !isConversationStatusActive(latest.status))
+          ? watermark ?? (latest && artifactWatermark(latest)) : undefined
         if (wm) requests.artifactsWatermarks.set(id, wm)
         else requests.artifactsWatermarks.delete(id)
         return reconciled
       },
     })
-
-    if (requests.artifactsInFlight.get(id) === read) {
-      requests.artifactsInFlight.delete(id)
-      if (read.dirty) return loadConversationArtifacts(id, { silent: true })
-    }
-    return result
+    return refresh ?? result
   }
 
   const ensurePluginDoc = async (pluginId: string, name: string, options?: { force?: boolean }): Promise<unknown> => {

@@ -475,7 +475,7 @@ test('ModelCenter(isSplit=true):「配置插件」与「全局默认」跳转保
       ] as const) {
         await withTestStore(center, storeOptions, async ({ container, store }) => {
           await actClick(buttonByText(container, label)!)
-          const { primaryTarget, rightTarget } = store.zustand.getState().locationTargets
+          const { primaryTarget, rightTarget } = store.getNavSlice()
           assert.deepEqual(primaryTarget, primary)
           assert.deepEqual(rightTarget, target)
         })

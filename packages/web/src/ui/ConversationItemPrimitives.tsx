@@ -31,7 +31,7 @@ export function ConversationViewActionsMenu({
   contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
   const { t } = useWebLocale()
-  const inGroup = useHelmxSelector((state) => state.locationTargets.primaryTarget.kind === 'group', () => false)
+  const inGroup = useHelmxSelector((state) => state.nav.primaryTarget.kind === 'group', () => false)
   const prependItems: RowMenuPrependItem[] = [{
     key: 'open-split',
     icon: 'panel-right',

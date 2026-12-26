@@ -3,10 +3,9 @@
  */
 import type { PublicArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
 
-export interface ArtifactsSyncWatermark {
-  stateChangeSeq: number
-  lastEntryId: number | undefined
-}
+export type ArtifactsSyncWatermark = Pick<ConversationSummary, 'stateChangeSeq' | 'lastEntryId'>
+export const artifactWatermark = ({ stateChangeSeq, lastEntryId }: ArtifactsSyncWatermark): ArtifactsSyncWatermark =>
+  ({ stateChangeSeq, lastEntryId })
 
 /** 是否处于执行中（working 或 blocked 审批阻塞）：活跃期不作为产物稳定水位，也不在事件流中反复全量拉取产物。 */
 export function isConversationStatusActive(status: ConversationSummary['status']): boolean {

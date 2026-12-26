@@ -218,7 +218,7 @@ describe('timeline-workbench-ux', () => {
     assert.ok(workbenchBtn.classList.contains('btn-primary') && workbenchBtn.getAttribute('aria-pressed') === 'true')
     await actClick(workbenchBtn)
     assert.equal(baseStore.getRightOpen(), false)
-    assert.equal(baseStore.zustand.getState().locationTargets.rightCollapsed, true)
+    assert.equal(baseStore.getNavSlice().rightCollapsed, true)
     assert.ok(baseStore.getRightStage().tabs.length > 0)
 
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42, isSplit: true }))
@@ -409,7 +409,7 @@ describe('timeline-workbench-ux', () => {
           invoke(s)
           assert.deepEqual(s.getRightStage().tabs, onlyChild)
           assert.equal(s.getRightOpen(), mode === 'inline')
-          assert.equal(s.zustand.getState().locationTargets.rightCollapsed, mode !== 'inline')
+          assert.equal(s.getNavSlice().rightCollapsed, mode !== 'inline')
           assert.equal(s.getRightMaximized(), false)
           assert.equal(s.getNavSlice().focusedPanel, 'primary')
         }
@@ -721,7 +721,7 @@ describe('timeline-workbench-ux', () => {
       assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'wf_second')
       assert.deepEqual(receivedParams.at(-1), { runId: 'wf_second' })
       await act(async () => { pStore.actions.setWorkbenchTab('artifacts') })
-      assert.equal(pStore.zustand.getState().workbench.workbenchParams, null)
+      assert.equal(pStore.getNavSlice().workbenchParams, null)
       await act(async () => { pStore.actions.setWorkbenchTab('plugin:sample/tasks') })
       assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'none')
     })

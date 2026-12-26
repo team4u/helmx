@@ -139,15 +139,15 @@ test('openConversationInSplit 与 openTarget：右舞台标签组联动、宽/�
   createPluginClientContext(createPluginClientHostPort(wbOpenStore), 'test:plugin', 1).openConversationInSplit(42)
   assert.equal(wbOpenStore.getActiveModal(), null)
   assert.deepEqual(wbOpenStore.getRightStage().tabs, [{ kind: 'workbench', tab: 'artifacts' }, { kind: 'conversation', conversationId: 42 }])
-  assert.equal(wbOpenStore.zustand.getState().workbench.workbenchOpen, false)
+  assert.equal(wbOpenStore.getNavSlice().workbenchOpen, false)
   wbOpenStore.actions.closeRightTab('c:42')
   assert.deepEqual(wbOpenStore.getRightStage().tabs, [{ kind: 'workbench', tab: 'artifacts' }])
-  assert.equal(wbOpenStore.zustand.getState().workbench.workbenchOpen, true)
+  assert.equal(wbOpenStore.getNavSlice().workbenchOpen, true)
 
   const wbClosedStore = makeTestStore({ workbenchOpen: false })
   createPluginClientContext(createPluginClientHostPort(wbClosedStore), 'test:plugin', undefined).openConversationInSplit(7)
   assert.deepEqual(wbClosedStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
-  assert.equal(wbClosedStore.zustand.getState().workbench.workbenchOpen, false)
+  assert.equal(wbClosedStore.getNavSlice().workbenchOpen, false)
 
   const desktopStore = makeTestStore({ rightTarget: null }); const desktopCalls = spyOpenTarget(desktopStore)
   withMatchMedia(false, () => { createPluginClientHostPort(desktopStore).openTarget('screen:builtin:changes/inspector?conv=1', { split: true }) })

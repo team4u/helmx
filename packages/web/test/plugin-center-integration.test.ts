@@ -330,7 +330,7 @@ test.each([false, true])('PluginCenter → SkillCenter 导航与 Hash 往返（�
       await actClick(host.querySelector(selector))
       const target = { kind: 'skills', skillId } as const
       assert.deepEqual(calls.at(-1), { target, opts: options })
-      const { primaryTarget, rightTarget } = store.zustand.getState().locationTargets
+      const { primaryTarget, rightTarget } = store.getNavSlice()
       assert.deepEqual(primaryTarget, isSplit ? chat : target)
       assert.deepEqual(rightTarget, isSplit ? target : null)
       const location = { primaryTarget, rightFrame: rightTarget, activeModal: null }
@@ -353,7 +353,7 @@ test('PluginCenter(isSplit=true) 供应商链接经 pluginNav.navigate 留在右
     await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDialog: true }), async ({ host }) => {
       await waitForCondition(() => host.querySelector('.plugin-dialog-provider-link') !== null)
       await actClick(host.querySelector<HTMLButtonElement>('.plugin-dialog-provider-link')!)
-      const locs = store.zustand.getState().locationTargets
+      const locs = store.getNavSlice()
       assert.deepEqual(locs.primaryTarget, primary)
       assert.deepEqual(locs.rightTarget, { kind: 'models', providerId: 'magpie' })
     })

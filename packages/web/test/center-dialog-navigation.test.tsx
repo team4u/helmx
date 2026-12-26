@@ -55,7 +55,7 @@ test('useCenterDialogNavigation: primary target resolution, unknown/foreign targ
 
   act(() => h.nav().navigate({ kind: 'skills', skillId: 'git-commit' }, { history: 'push' }))
   assert.deepEqual(h.calls.at(-1), { target: { kind: 'skills', skillId: 'git-commit' }, opts: { history: 'push' } })
-  assert.deepEqual(h.store.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'git-commit' })
+  assert.deepEqual(h.store.getNavSlice().primaryTarget, { kind: 'skills', skillId: 'git-commit' })
   assert.equal(h.nav().target, null)
 })
 
@@ -67,8 +67,8 @@ test('useCenterDialogNavigation: split pane targets rightTarget with split: true
 
   act(() => split.nav().select('a'))
   assert.deepEqual(split.calls.at(-1), { target: { kind: 'nodes', nodeId: 'a' }, opts: { split: true } })
-  assert.deepEqual(split.store.zustand.getState().locationTargets.rightTarget, { kind: 'nodes', nodeId: 'a' })
-  assert.deepEqual(split.store.zustand.getState().locationTargets.primaryTarget, { kind: 'nodes', nodeId: 'c' })
+  assert.deepEqual(split.store.getNavSlice().rightTarget, { kind: 'nodes', nodeId: 'a' })
+  assert.deepEqual(split.store.getNavSlice().primaryTarget, { kind: 'nodes', nodeId: 'c' })
 
   act(() => split.nav().navigate({ kind: 'nodes' }, { history: 'replace' }))
   assert.deepEqual(split.calls.at(-1), { target: { kind: 'nodes' }, opts: { split: true, history: 'replace' } })

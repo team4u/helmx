@@ -18,6 +18,7 @@ import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { assetsApi, getStoredToken, nodesApi, pluginsApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
+import { selectHostNodes, selectHostProfiles } from './store/zustand-state.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
@@ -66,11 +67,11 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getModels: store.getHostModelsSlice,
     subscribeModels: sub((s) => s.hostModelsSlice),
     refreshModels: async () => { const res = await assetsApi.refreshModels(); await store.actions.refreshAssets(); return res },
-    getNodes: store.getHostNodesSlice,
-    subscribeNodes: sub((s) => s.hostNodesSlice),
+    getNodes: () => selectHostNodes(store.getState()),
+    subscribeNodes: sub(selectHostNodes),
     listNodeDirs: (nodeId, opts) => nodesApi.listDirs(nodeId, opts),
-    getProfiles: store.getHostProfilesSlice,
-    subscribeProfiles: sub((s) => s.hostProfilesSlice),
+    getProfiles: () => selectHostProfiles(store.getState()),
+    subscribeProfiles: sub(selectHostProfiles),
     getPluginDocValue: store.getPluginDoc,
     hasPluginDoc: store.hasPluginDoc,
     subscribePluginDoc: store.subscribePluginDoc,

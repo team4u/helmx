@@ -36,7 +36,7 @@ import {
   isPluginSummaryActive,
   omitPluginDocLoadErrors,
   parseResumedConversationLives,
-  sameClientHashes,
+  pluginChanges,
   sseClientTimings,
   type SseCursor,
 } from './live-state.js'
@@ -46,12 +46,13 @@ import { activeRightStageFrame, collectRightStageConversationIds } from './right
 import { observeServerEpoch } from './server-clock.js'
 import {
   evictSessionDocsOfConversation,
+  reconcileSessionDocs,
   evictSessionDocSubscriptions,
   restoreSessionDocSubscriptions,
 } from './session-docs.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { readResilientSseStream } from './sse-stream.js'
-import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
+import { artifactWatermark, isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
 import { modalConversationId } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
@@ -134,34 +135,14 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   reconcilePluginClientCache(snap.plugins)
   reconcileAnchoredStandbyDrafts(snap.conversations)
 
-  const stalePluginIds = new Set<string>()
-  const nextPlugins = new Map(snap.plugins.map(p => [p.id, p]))
-  for (const prev of prevLive.plugins) {
-    const next = nextPlugins.get(prev.id)
-    if (!next || !isPluginSummaryActive(next) || !isPluginSummaryActive(prev) || !sameClientHashes(prev.clientHashes, next.clientHashes)) {
-      stalePluginIds.add(prev.id)
-    }
-  }
-  for (const next of snap.plugins) if (!isPluginSummaryActive(next)) stalePluginIds.add(next.id)
-  for (const id of stalePluginIds) {
-    const next = nextPlugins.get(id)
-    if (!next || !isPluginSummaryActive(next)) evictSessionDocSubscriptions(id)
-  }
-  for (const id of deletedConvs.keys()) {
-    evictSessionDocsOfConversation(id)
-    store.requests.artifactsWatermarks.delete(id)
-    store.requests.prevVisibleConversationIds.delete(id)
-  }
-  for (const next of snap.plugins) {
-    if (!isPluginSummaryActive(next)) continue
-    const becameOrReloaded = !prevPlugins.has(next.id) || stalePluginIds.has(next.id)
-    restoreSessionDocSubscriptions(next.id, { includePermanentErrors: becameOrReloaded })
-  }
+  const changes = pluginChanges(prevPlugins, snap.plugins, 'snapshot')
+  reconcileSessionDocs(changes, deletedConvs)
+  for (const id of deletedConvs.keys()) store.requests.forgetConversation(id)
 
   store.setLoadErrors((prev) =>
     withoutKeys(prev, Object.keys(prev).filter(key => {
       const docPluginId = extractDocErrorPluginId(key)
-      if (docPluginId !== undefined) return stalePluginIds.has(docPluginId)
+      if (docPluginId !== undefined) return prevPlugins.has(docPluginId) ? changes.invalidatedDocPluginIds.has(docPluginId) : changes.inactivePluginIds.has(docPluginId)
       if (key.startsWith('conversation:') || key.startsWith('history:') || key.startsWith('artifacts:')) {
         const id = Number(key.slice(key.indexOf(':') + 1))
         return Number.isInteger(id) && !nextConvIds.has(id)
@@ -204,10 +185,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
     } else if (artifactsMap[id] === undefined) {
       void store.actions.loadConversationArtifacts(id, { silent: true })
     } else if (!store.requests.artifactsWatermarks.has(id)) {
-      store.requests.artifactsWatermarks.set(id, {
-        stateChangeSeq: nextSummary.stateChangeSeq,
-        lastEntryId: nextSummary.lastEntryId,
-      })
+      store.requests.artifactsWatermarks.set(id, artifactWatermark(nextSummary))
     }
     unreadSync.clearVisibleConversationUnread(id)
   }
@@ -292,7 +270,7 @@ function dispatchFrameSideEffects(
   if (event.type === 'plugin.doc.updated' && 'doc' in event) {
     if (store.getLiveState().plugins.some((p) => p.id === event.doc.pluginId && isPluginSummaryActive(p))) {
       const key = `doc:${event.doc.pluginId}/${event.doc.name}`
-      store.requests.clearDocFailure(key)
+      store.requests.acceptPluginDoc(key)
       store.reportLoad(key)
     }
   }
@@ -345,8 +323,7 @@ function dispatchFrameSideEffects(
     unreadSync.unreadClearInFlight.current.delete(deletedId)
     unreadSync.unreadClearedSeq.current.delete(deletedId)
     const dropKeys = store.requests.abortConversation(deletedId)
-    store.requests.artifactsWatermarks.delete(deletedId)
-    store.requests.prevVisibleConversationIds.delete(deletedId)
+    store.requests.forgetConversation(deletedId)
     syncDeletedConversationNav(store, deletedId, deletedSummary)
     store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
     store.setConversationArtifacts(prev => withoutKeys(prev, [deletedId]))

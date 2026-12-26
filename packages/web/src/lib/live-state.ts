@@ -114,48 +114,56 @@ export function omitPluginDocLoadErrors(prev: Record<string, string>, pluginIds:
   }))
 }
 
-export interface ReconcilePluginsResult {
-  state: LiveState
+export interface PluginChanges {
   inactivePluginIds: Set<string>
   invalidatedDocPluginIds: Set<string>
+  activePluginIds: Set<string>
 }
 
-export function reconcilePluginsState(state: LiveState, nextPlugins: readonly PluginSummary[]): ReconcilePluginsResult {
-  const previous = new Map(state.plugins.map(p => [p.id, p]))
-  const inactivePluginIds = new Set<string>()
+// A snapshot replaces global documents. A catalog refresh has only metadata and must detect
+// structural changes itself, keeping cached documents on config-only updates.
+export function pluginChanges(
+  previous: ReadonlyMap<string, PluginSummary>, plugins: readonly PluginSummary[], source: 'snapshot' | 'catalog',
+): PluginChanges {
+  const activePluginIds = new Set<string>()
+  const inactivePluginIds = new Set(previous.keys())
   const invalidatedDocPluginIds = new Set<string>()
-  const markInactive = (id: string) => {
-    inactivePluginIds.add(id)
-    invalidatedDocPluginIds.add(id)
+  for (const plugin of plugins) {
+    const { id } = plugin
+    if (!isPluginSummaryActive(plugin)) { inactivePluginIds.add(id); continue }
+    activePluginIds.add(id)
+    inactivePluginIds.delete(id)
+    const old = previous.get(id)
+    if (!old || !isPluginSummaryActive(old) || !sameClientHashes(old.clientHashes, plugin.clientHashes) ||
+        (source === 'catalog' && old !== plugin && !sameNonConfigPluginMetadata(old, plugin))) invalidatedDocPluginIds.add(id)
   }
-  const active = new Set<string>()
+  for (const id of inactivePluginIds) invalidatedDocPluginIds.add(id)
+  return { activePluginIds, inactivePluginIds, invalidatedDocPluginIds }
+}
+
+export function reconcilePluginsState(state: LiveState, nextPlugins: readonly PluginSummary[]) {
+  const previous = new Map(state.plugins.map(p => [p.id, p]))
   const merged = nextPlugins.map(incoming => {
     const old = previous.get(incoming.id)
-    const plugin = old && sameJsonValue(old, incoming) ? old : incoming
-    if (isPluginSummaryActive(plugin)) {
-      active.add(plugin.id)
-      if (!old || !isPluginSummaryActive(old) || (old !== plugin &&
-        (!sameClientHashes(old.clientHashes, plugin.clientHashes) || !sameNonConfigPluginMetadata(old, plugin)))) {
-        invalidatedDocPluginIds.add(plugin.id)
-      }
-    } else markInactive(plugin.id)
-    return plugin
+    return old && sameJsonValue(old, incoming) ? old : incoming
   })
+  const changes = pluginChanges(previous, merged, 'catalog')
   const isInactive = (id: string) => {
-    if (active.has(id)) return false
-    markInactive(id)
+    if (changes.activePluginIds.has(id)) return false
+    // A plugin may already have disappeared from the list while its docs or UI are still cached.
+    changes.inactivePluginIds.add(id)
+    changes.invalidatedDocPluginIds.add(id)
     return true
   }
-  for (const plugin of state.plugins) isInactive(plugin.id)
   const ui = state.uiContributions.filter(item => !isInactive(item.pluginId))
   const pluginDocs = withoutKeys(state.pluginDocs, Object.keys(state.pluginDocs).filter(key => {
     const id = key.slice(0, Math.max(0, key.lastIndexOf('/')))
-    return !id || isInactive(id) || invalidatedDocPluginIds.has(id)
+    return !id || isInactive(id) || changes.invalidatedDocPluginIds.has(id)
   }))
   const plugins = merged.length === state.plugins.length && merged.every((p, i) => p === state.plugins[i]) ? state.plugins : merged
   const uiContributions = ui.length === state.uiContributions.length ? state.uiContributions : ui
   const unchanged = plugins === state.plugins && uiContributions === state.uiContributions && pluginDocs === state.pluginDocs
-  return { state: unchanged ? state : { ...state, plugins, uiContributions, pluginDocs }, inactivePluginIds, invalidatedDocPluginIds }
+  return { state: unchanged ? state : { ...state, plugins, uiContributions, pluginDocs }, ...changes }
 }
 
 function isLiveShape(value: unknown): value is ConversationLive {

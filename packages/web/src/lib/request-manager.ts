@@ -12,9 +12,19 @@ function parseConversationDetailKey(key: string): number | undefined {
 }
 
 export interface ControlledRequestContext { signal: AbortSignal; isStale: () => boolean; release: () => void }
-export interface ControlledRequestOptions<T> { key: string; onStart?: () => void; onError?: (err: unknown) => void; exec: (ctx: ControlledRequestContext) => Promise<T | undefined> }
-interface PendingRequest { controller: AbortController; task?: Promise<unknown> }
-interface ArtifactRead { dirty: boolean; watermark?: ArtifactsSyncWatermark }
+export interface ControlledRequestOptions<T> {
+  key: string
+  onStart?: () => void
+  onJoin?: () => void
+  onError?: (err: unknown) => void
+  onSettled?: () => void
+  exec: (ctx: ControlledRequestContext) => Promise<T | undefined>
+}
+interface PendingRequest {
+  controller: AbortController
+  task?: Promise<unknown>
+  onJoin?: () => void
+}
 
 export class StoreRequestManager {
   sessionEpoch = 0
@@ -23,8 +33,7 @@ export class StoreRequestManager {
   private readonly failedDocs = new Map<string, number>()
   failedDocRetryCooldownMs = FAILED_DOC_RETRY_COOLDOWN_MS
   readonly artifactsWatermarks = new Map<number, ArtifactsSyncWatermark>()
-  readonly artifactsInFlight = new Map<number, ArtifactRead>()
-  readonly prevVisibleConversationIds = new Set<number>()
+  private readonly prevVisibleConversationIds = new Set<number>()
   readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void
   private assetsController?: AbortController
@@ -45,6 +54,12 @@ export class StoreRequestManager {
     return true
   }
 
+  acceptPluginDoc(key: string): void {
+    // A newer live value supersedes both the response and any late failure of the same read.
+    this.clearDocFailure(key)
+    this.abortRequestKey(key)
+  }
+
   invalidatePluginDocRequests(pluginId: string): void {
     const prefix = `doc:${pluginId}/`
     for (const k of [...this.failedDocs.keys()]) if (k.startsWith(prefix)) this.failedDocs.delete(k)
@@ -54,7 +69,6 @@ export class StoreRequestManager {
   inFlight(key: string) { return this.pending.get(key)?.task }
 
   abortRequestKey(key: string): void {
-    if (key.startsWith('artifacts:')) this.artifactsInFlight.delete(Number(key.slice(10)))
     const current = this.pending.get(key)
     this.pending.delete(key)
     if (current?.task) current.controller.abort()
@@ -80,6 +94,11 @@ export class StoreRequestManager {
     return keys
   }
 
+  forgetConversation(id: number): void {
+    this.artifactsWatermarks.delete(id)
+    this.prevVisibleConversationIds.delete(id)
+  }
+
   syncVisibleConversations(nextVisible: Set<number>): void {
     for (const id of this.prevVisibleConversationIds) {
       if (!nextVisible.has(id)) this.abortConversation(id)
@@ -88,11 +107,15 @@ export class StoreRequestManager {
     for (const id of nextVisible) this.prevVisibleConversationIds.add(id)
   }
 
-  runControlled<T>({ key, onStart, onError, exec }: ControlledRequestOptions<T>): Promise<T | undefined> {
+  runControlled<T>({ key, onStart, onJoin, onError, onSettled, exec }: ControlledRequestOptions<T>): Promise<T | undefined> {
     if (this.resetting) return Promise.resolve(undefined)
-    const existing = this.inFlight(key)
-    if (existing) return existing as Promise<T | undefined>
-    const request: PendingRequest = { controller: new AbortController() }
+    const existing = this.pending.get(key)
+    if (existing?.task) {
+      const task = existing.task
+      existing.onJoin?.()
+      return task as Promise<T | undefined>
+    }
+    const request: PendingRequest = { controller: new AbortController(), onJoin }
     const { signal } = request.controller
     const isStale = () => this.pending.get(key) !== request
     // A detail merge may open another page synchronously. Keep ownership until settlement,
@@ -111,7 +134,10 @@ export class StoreRequestManager {
         if (!isAbortError(error) && !isStale()) onError?.(error)
         return undefined
       } finally {
-        if (!isStale()) this.pending.delete(key)
+        if (!isStale()) {
+          this.pending.delete(key)
+          onSettled?.()
+        }
       }
     }
     // Publish the promise before calling any hook, including a reentrant onStart.
@@ -140,7 +166,6 @@ export class StoreRequestManager {
         this.prevVisibleConversationIds.clear()
       }
       this.failedDocs.clear()
-      this.artifactsInFlight.clear()
     } finally {
       this.resetting = outer
     }

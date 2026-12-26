@@ -4,6 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { deferred } from '@helmx/test-kit'
 import { eventFrame } from './helpers/shell-api.js'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
@@ -531,6 +532,23 @@ describe('sse-resume', () => {
       URL.createObjectURL = origCreate
       URL.revokeObjectURL = origRevoke
     }
+  })
+
+  test.each(['success', 'error'])('a pushed document supersedes the late %s of a forced refresh', async outcome => {
+    const pluginId = 'test:docs'
+    const key = `${pluginId}/state`
+    const read = deferred<Response>()
+    await withSseHarness({ onFetch: path => path === '/api/plugins/test%3Adocs/docs/state' ? read.promise : undefined }, async h => {
+      const stream = await h.openSnapshot({ plugins: [pluginSummary(pluginId)] })
+      const pending = h.store().retryPluginDoc(pluginId, 'state')
+      stream.send(eventFrame(2, { type: 'plugin.doc.updated', doc: { pluginId, name: 'state', value: 'new' } }))
+      await h.waitFor(s => s.pluginDocs[key] === 'new')
+      read.resolve(outcome === 'error' ? docErr('old') : jsonOk({ value: 'old' }))
+      await actDo(() => pending)
+      assert.equal(h.store().pluginDocs[key], 'new')
+      assert.equal(h.store().loadErrors[`doc:${key}`], undefined)
+      assert.ok(!h.store().notices.some(n => n.body?.includes('old')))
+    })
   })
 
   test('plugin.changed inflight rejection, non-config-only doc/loadErrors clearing, and syncPlugins full reconciliation', async () => {

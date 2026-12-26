@@ -18,7 +18,7 @@ export function PluginScreenActions({ screen, title, cardName }: {
 }) {
   const { t } = useOptionalWebLocale()
   const actions = useOptionalStoreActions()
-  const inGroup = useHelmxSelector((state) => state.locationTargets.primaryTarget.kind === 'group', () => false)
+  const inGroup = useHelmxSelector((state) => state.nav.primaryTarget.kind === 'group', () => false)
   if (!actions) return null
   const target = { kind: 'screen' as const, pluginId: screen.pluginId, screenId: screen.screenId }
   const card = cardName !== undefined

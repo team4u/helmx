@@ -7,6 +7,7 @@ import {
   evictSessionDocsOfConversation,
   getSessionDocState,
   patchSessionDocTimings,
+  reconcileSessionDocs,
   resetSessionDocSubscriptions,
   resetSessionDocTimings,
   restoreSessionDocSubscriptions,
@@ -74,6 +75,18 @@ describe('session-docs', () => {
     assert.equal(calls, 4)
     fresh()
     assert.equal(getSessionDocState(key).error, undefined)
+  })
+
+  test('整批重新启用与会话删除并发时，只发布最终状态，已删会话不会复活', () => {
+    const removed = { ...key, conversationId: 99 }
+    const events: Array<[number, string | undefined]> = []
+    for (const k of [key, removed]) subscribeSessionDoc(k, () => events.push([k.conversationId, getSessionDocState(k).error]))
+    evictSessionDocSubscriptions(key.pluginId)
+    events.length = 0
+    const activePluginIds = new Set([key.pluginId])
+    reconcileSessionDocs({ activePluginIds, invalidatedDocPluginIds: activePluginIds }, new Set([removed.conversationId]))
+    restoreSessionDocSubscriptions(key.pluginId)
+    assert.deepEqual(events, [[42, undefined], [99, 'Conversation 99 deleted; conversation document subscription aborted']])
   })
 
   test('ref-count、Bearer、多元组防抖复用、update/delete/单调 seq 与单 tuple 帧错隔离', async () => {

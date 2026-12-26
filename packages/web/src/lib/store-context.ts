@@ -16,7 +16,7 @@ import type {
 } from './helmx-store.js'
 import { isPluginSummaryActive } from './live-state.js'
 import type { SessionDocKey } from './session-docs.js'
-import { EMPTY_TREE_WORKSPACES } from './store/zustand-state.js'
+import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
 import type { ActiveModal, FocusedPanel, GroupedUiSpecs, HelmxStoreValue, ResolvedTarget, RightStageState, SearchFocusAnchor, ToastNotice } from './types.js'
 import type { WorkspaceLocationState } from './url-hash-model.js'
 
@@ -99,12 +99,14 @@ export const useOptionalPlugins = (): PluginSummary[] | undefined => useHelmxSel
 export const usePluginCatalogReady = (): boolean => useHelmxSelector((s) => s.auth.kernelBootId !== null || s.live.plugins.length > 0, () => false)
 export const useGroupedUi = (): GroupedUiSpecs => useHelmxSelector((s) => s.groupedUi)
 export const useOptionalGroupedUi = (): GroupedUiSpecs | undefined => useHelmxSelector((s) => s.groupedUi, () => undefined)
-export const usePluginsUi = (): PluginsUiSlice => useHelmxSelector((s) => s.pluginsUiSlice)
+export const usePluginsUi = (): PluginsUiSlice => useHelmxSelector(useShallow(({ live, groupedUi }) => ({
+  plugins: live.plugins, uiContributions: live.uiContributions, groupedUi,
+})))
 export const useNodes = (): NodeInfo[] => useHelmxSelector((s) => s.live.nodes)
 export const useOptionalNodes = (): NodeInfo[] | undefined => useHelmxSelector((s) => s.live.nodes, () => undefined)
 export const usePluginDocsSubset = (docKeys: ReadonlyArray<string>): Readonly<Record<string, unknown>> => useSubsetMap((s) => s.live.pluginDocs, docKeys, EMPTY_PLUGIN_DOCS_SUBSET)
 export const useLoadErrorsSubset = (errorKeys: ReadonlyArray<string>): Readonly<Record<string, string>> => useSubsetMap((s) => s.loadErrors, errorKeys, EMPTY_LOAD_ERRORS_SUBSET)
-export const useLocationTargets = (): LocationTargetsSlice => useHelmxSelector((s) => s.locationTargets)
+export const useLocationTargets = (): LocationTargetsSlice => useHelmxSelector(useShallow(selectLocationTargets))
 export const useFocusedPanel = (): FocusedPanel => useHelmxSelector((s) => s.nav.focusedPanel)
 export const usePrimaryTarget = (): ResolvedTarget => useHelmxSelector((s) => s.nav.primaryTarget)
 export const useWorkspaceTabs = (): WorkspaceTabsControllerState => useHelmxSelector((s) => s.workspaceTabs)
@@ -118,7 +120,9 @@ export const useRememberedRightConversationIds = (): ReadonlyArray<number> => us
 export const useHasRememberedRightConversations = (): boolean => useHelmxSelector((s) => s.rememberedRightConversationIds.length > 0)
 export const useRightMaximized = (): boolean => useHelmxSelector((s) => s.nav.rightMaximized)
 export const useRightLocked = (): boolean => useHelmxSelector((s) => s.nav.rightLocked)
-export const useWorkbenchState = (): WorkbenchSlice => useHelmxSelector((s) => s.workbench)
+export const useWorkbenchState = (): WorkbenchSlice => useHelmxSelector(useShallow(({ nav }) => ({
+  workbenchOpen: nav.workbenchOpen, workbenchTab: nav.workbenchTab, workbenchParams: nav.workbenchParams,
+})))
 export const useActiveModal = (): ActiveModal => useHelmxSelector((s) => s.nav.activeModal)
 export const useLocationState = (): WorkspaceLocationState => useHelmxSelector((s) => s.locationState)
 export const useHighlightedEntry = (): { conversationId: number; entryId: number } | null => useHelmxSelector((s) => s.nav.highlightedEntry)

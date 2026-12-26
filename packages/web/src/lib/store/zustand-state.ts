@@ -13,8 +13,6 @@ import {
   type ConversationSummary,
   type HelmxLocale,
   type HostModelsSlice,
-  type HostNodesSlice,
-  type HostProfilesSlice,
   type PluginSummary,
   type UiPreferences,
   type UsePluginsResult,
@@ -49,11 +47,9 @@ import type {
   ConversationBackgroundSlice,
   LocationTargetsSlice,
   NavSlice,
-  PluginsUiSlice,
   PrefsSlice,
   ProfilesSlice,
   StoreUpdater,
-  WorkbenchSlice,
 } from './types.js'
 
 export const ESC_ABORT_NOTICE_ID = 'esc-abort-confirm'
@@ -111,11 +107,8 @@ export interface HelmxZustandState {
   notices: ToastNotice[]
   homeLandingSettled: boolean
   profilesSlice: ProfilesSlice
-  hostProfilesSlice: HostProfilesSlice | undefined
   hostModelsSlice: HostModelsSlice | undefined
-  hostNodesSlice: HostNodesSlice | undefined
   groupedUi: GroupedUiSpecs
-  pluginsUiSlice: PluginsUiSlice
   pluginsSnapshot: UsePluginsResult
   summaryById: ReadonlyMap<number, ConversationSummary>
   treeWorkspacesByConv: ReadonlyMap<number, ReadonlyArray<WorkspaceConversationNode>>
@@ -123,8 +116,6 @@ export interface HelmxZustandState {
   pendingAsksByConv: ReadonlyMap<number, AskSpec[]>
   backgroundBadgeDocKeys: Set<string>
   conversationBackground: ConversationBackgroundSlice
-  locationTargets: LocationTargetsSlice
-  workbench: WorkbenchSlice
   locationState: WorkspaceLocationState
   homeLandingPending: boolean
 }
@@ -158,13 +149,13 @@ function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | '
   }
 }
 
-function locationTargets({ primaryTarget, rightTarget, rightOpen, rightCollapsed, rightMaximized, rightLocked, focusedPanel }: NavSlice): LocationTargetsSlice {
+export function selectLocationTargets({ nav }: HelmxZustandState): LocationTargetsSlice {
+  const { primaryTarget, rightTarget, rightOpen, rightCollapsed, rightMaximized, rightLocked, focusedPanel } = nav
   return { primaryTarget, rightTarget, rightOpen, rightCollapsed, rightMaximized, rightLocked, focusedPanel }
 }
 
-function workbench({ workbenchOpen, workbenchTab, workbenchParams }: NavSlice): WorkbenchSlice {
-  return { workbenchOpen, workbenchTab, workbenchParams }
-}
+export const selectHostNodes = ({ live }: HelmxZustandState) => live.nodesLoaded ? live.nodes : undefined
+export const selectHostProfiles = ({ catalog }: HelmxZustandState) => catalog.profilesLoaded ? catalog.profiles : undefined
 
 function locationState({ primaryTarget, rightStage, rightOpen, activeModal }: NavSlice): WorkspaceLocationState {
   return { primaryTarget, rightFrame: rightOpen ? activeRightStageFrame(rightStage) ?? null : null, activeModal }
@@ -234,11 +225,8 @@ export function createHelmxZustandStore(options: {
     notices: [],
     homeLandingSettled: !options.needsHomeLanding,
     profilesSlice: { profiles: [], profilesLoaded: false, assetsLoaded: false },
-    hostProfilesSlice: undefined,
     hostModelsSlice: undefined,
-    hostNodesSlice: undefined,
     groupedUi,
-    pluginsUiSlice: { plugins: live.plugins, uiContributions: live.uiContributions, groupedUi },
     pluginsSnapshot: { plugins: live.plugins, screens: groupedUi.screens },
     summaryById: conversationIndex(live.conversations),
     treeWorkspacesByConv: new Map(),
@@ -250,8 +238,6 @@ export function createHelmxZustandStore(options: {
       pendingBadgeDocs: EMPTY_PENDING_BADGE_DOCS,
       snapshot: { unknown: false, byConversation: EMPTY_BACKGROUND_INDEX },
     },
-    locationTargets: locationTargets(nav),
-    workbench: workbench(nav),
     locationState: location,
     homeLandingPending: options.needsHomeLanding,
   }
@@ -360,9 +346,6 @@ export function deriveNextCatalogPatch(prev: HelmxZustandState, patch: Partial<C
   if (profiles !== catalog.profiles || profilesLoaded !== catalog.profilesLoaded || assetsLoaded !== catalog.assetsLoaded) {
     out.profilesSlice = { profiles, profilesLoaded, assetsLoaded }
   }
-  if (profilesLoaded !== catalog.profilesLoaded || (profilesLoaded && profiles !== catalog.profiles)) {
-    out.hostProfilesSlice = profilesLoaded ? profiles : undefined
-  }
   if (modelsLoaded !== prev.modelsLoaded) out.modelsLoaded = modelsLoaded
   const ready = assetsLoaded && modelsLoaded
   if (ready !== (catalog.assetsLoaded && prev.modelsLoaded) || (ready && (next.models !== catalog.models || next.modelDefaults !== catalog.modelDefaults))) {
@@ -390,10 +373,6 @@ export function deriveNextNavPatch(
     t?.kind === 'conversation' && t.conversationId === nav.requestedAsk?.conversationId)) nav.requestedAsk = undefined
   if (shallowEqualObj(prev.nav, nav)) return null
   const out: Partial<HelmxZustandState> = { nav }
-  const targets = locationTargets(nav)
-  const bench = workbench(nav)
-  if (!shallowEqualObj(prev.locationTargets, targets)) out.locationTargets = targets
-  if (!shallowEqualObj(prev.workbench, bench)) out.workbench = bench
   const location = locationState(nav)
   const before = prev.locationState.rightFrame
   const after = location.rightFrame
@@ -466,14 +445,10 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
   const groupedUi = uiChanged ? groupUiContributions(nextLive.uiContributions) : prev.groupedUi
   if (uiChanged) out.groupedUi = groupedUi
   if (nextLive.plugins !== prev.live.plugins || uiChanged) {
-    out.pluginsUiSlice = { plugins: nextLive.plugins, uiContributions: nextLive.uiContributions, groupedUi }
     out.pluginsSnapshot = { plugins: nextLive.plugins, screens: groupedUi.screens }
   }
   if (convsChanged || uiChanged || nextLive.pluginDocs !== prev.live.pluginDocs) {
     Object.assign(out, recomputeBackground(prev, groupedUi.workbenchPanels, nextLive.conversations, nextLive.pluginDocs, prev.prefs.locale, change))
-  }
-  if (nextLive.nodesLoaded !== prev.live.nodesLoaded || (nextLive.nodesLoaded && nextLive.nodes !== prev.live.nodes)) {
-    out.hostNodesSlice = nextLive.nodesLoaded ? nextLive.nodes : undefined
   }
   return out
 }

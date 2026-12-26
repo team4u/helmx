@@ -98,14 +98,14 @@ test('createPluginClientContext：callAction、submitInput、getPluginDoc(Sessio
   const wbStore = makeTestStore({})
   const wbCtx = createPluginClientContext(createPluginClientHostPort(wbStore), 'builtin:workflow', 1)
   wbCtx.openWorkbench('tasks', { runId: 'wf_99', nodeId: 'step1' })
-  assert.deepEqual([wbStore.zustand.getState().workbench.workbenchOpen, wbStore.zustand.getState().workbench.workbenchTab, wbStore.zustand.getState().workbench.workbenchParams], [true, 'plugin:builtin:workflow/tasks', { tab: 'plugin:builtin:workflow/tasks', conversationId: 1, params: { runId: 'wf_99', nodeId: 'step1' } }])
-  const prevRef = wbStore.zustand.getState().workbench.workbenchParams?.params
+  assert.deepEqual([wbStore.getNavSlice().workbenchOpen, wbStore.getNavSlice().workbenchTab, wbStore.getNavSlice().workbenchParams], [true, 'plugin:builtin:workflow/tasks', { tab: 'plugin:builtin:workflow/tasks', conversationId: 1, params: { runId: 'wf_99', nodeId: 'step1' } }])
+  const prevRef = wbStore.getNavSlice().workbenchParams?.params
   wbCtx.openWorkbench('tasks', { runId: 'wf_99' })
-  assert.notEqual(wbStore.zustand.getState().workbench.workbenchParams?.params, prevRef)
-  wbStore.actions.setWorkbenchTab('artifacts'); assert.equal(wbStore.zustand.getState().workbench.workbenchParams, null)
-  wbCtx.openWorkbench('tasks', { runId: 'wf_100' }); assert.deepEqual(wbStore.zustand.getState().workbench.workbenchParams?.params, { runId: 'wf_100' })
+  assert.notEqual(wbStore.getNavSlice().workbenchParams?.params, prevRef)
+  wbStore.actions.setWorkbenchTab('artifacts'); assert.equal(wbStore.getNavSlice().workbenchParams, null)
+  wbCtx.openWorkbench('tasks', { runId: 'wf_100' }); assert.deepEqual(wbStore.getNavSlice().workbenchParams?.params, { runId: 'wf_100' })
   wbCtx.closeWorkbench()
-  assert.deepEqual([wbStore.zustand.getState().workbench.workbenchOpen, wbStore.zustand.getState().workbench.workbenchParams], [false, null])
+  assert.deepEqual([wbStore.getNavSlice().workbenchOpen, wbStore.getNavSlice().workbenchParams], [false, null])
 })
 
 test('插件成功提示仅在明确提供查看目标时展示入口', () => {

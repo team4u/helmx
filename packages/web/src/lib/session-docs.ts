@@ -9,6 +9,7 @@ import {
   type SessionDocMultiplexFrame,
 } from '@helmx/protocol/browser'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot, notifyUnauthorizedResponse } from './api.js'
+import type { PluginChanges } from './live-state.js'
 import { readResilientSseStream } from './sse-stream.js'
 
 export interface SessionDocKey {
@@ -488,49 +489,44 @@ export function resetSessionDocSubscriptions(): void {
   for (const entry of [...entries.values()]) teardownEntry(entry)
 }
 
-function evictMatchingEntries(
-  match: (e: EntryState) => boolean,
-  kind: TerminationKind,
-  message: string,
+// A full catalog change must visit each subscription once. A deleted conversation takes
+// precedence even when its plugin is re-enabled in the very same snapshot.
+export function reconcileSessionDocs(
+  changes: Partial<PluginChanges>, deleted?: { has(id: number): boolean },
 ): void {
   let changed = false
   for (const entry of [...entries.values()]) {
-    if (!match(entry)) continue
-    terminateEntry(entry, kind, message)
+    const { pluginId, conversationId } = entry.key
+    const reason = entry.terminated?.kind
+    if (reason === 'invalid_key') continue
+    if (deleted?.has(conversationId)) {
+      terminateEntry(entry, 'conversation_deleted', `Conversation ${conversationId} deleted; conversation document subscription aborted`)
+    } else if (reason !== 'conversation_deleted' && changes.inactivePluginIds?.has(pluginId)) {
+      terminateEntry(entry, 'plugin_disabled', `Plugin ${pluginId} disabled; conversation document subscription aborted`)
+    } else {
+      if (!changes.activePluginIds?.has(pluginId) || !hasHolders(entry)) continue
+      if (reason !== 'plugin_disabled' && !(reason === undefined && entry.permanentError && changes.invalidatedDocPluginIds?.has(pluginId))) continue
+      Object.assign(entry, { terminated: undefined, permanentError: undefined, error: undefined, deleted: false, lastSeq: -1, snapshot: undefined })
+      stream.activeSignature = ''
+      stream.haltedSignature = undefined
+      notify(entry)
+    }
     changed = true
   }
-  if (changed) {
-    if (collectActiveSubscriptions().length === 0) abortMultiplexStream()
-    else scheduleStreamSync()
-  }
+  if (!changed) return
+  if (collectActiveSubscriptions().length === 0) abortMultiplexStream()
+  else scheduleStreamSync()
 }
 
 export const evictSessionDocSubscriptions = (pluginId: string): void =>
-  evictMatchingEntries(
-    (e) => e.key.pluginId === pluginId && (e.terminated === undefined || e.terminated.kind === 'plugin_disabled'),
-    'plugin_disabled',
-    `Plugin ${pluginId} disabled; conversation document subscription aborted`,
-  )
+  reconcileSessionDocs({ inactivePluginIds: new Set([pluginId]) })
 
 export const evictSessionDocsOfConversation = (conversationId: number): void =>
-  evictMatchingEntries(
-    (e) => e.key.conversationId === conversationId && e.terminated?.kind !== 'invalid_key',
-    'conversation_deleted',
-    `Conversation ${conversationId} deleted; conversation document subscription aborted`,
-  )
+  reconcileSessionDocs({}, new Set([conversationId]))
 
-export function restoreSessionDocSubscriptions(pluginId: string, opts?: { includePermanentErrors?: boolean }): void {
-  const includePermanent = opts?.includePermanentErrors !== false
-  let changed = false
-  for (const entry of [...entries.values()]) {
-    if (entry.key.pluginId !== pluginId || !hasHolders(entry)) continue
-    const recoverable = entry.terminated?.kind === 'plugin_disabled' || (includePermanent && entry.terminated === undefined && entry.permanentError === true)
-    if (!recoverable) continue
-    Object.assign(entry, { terminated: undefined, permanentError: undefined, error: undefined, deleted: false, lastSeq: -1, snapshot: undefined })
-    notify(entry)
-    changed = true
-  }
-  if (changed) { stream.activeSignature = ''; stream.haltedSignature = undefined; scheduleStreamSync() }
+export function restoreSessionDocSubscriptions(pluginId: string): void {
+  const activePluginIds = new Set([pluginId])
+  reconcileSessionDocs({ activePluginIds, invalidatedDocPluginIds: activePluginIds })
 }
 
 const EMPTY_STATE: EntrySnapshot = { hasValue: false, deleted: false, connected: false }

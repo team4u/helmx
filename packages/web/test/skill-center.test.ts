@@ -576,7 +576,7 @@ test('SkillDetailDialog & SkillCenter: bidirectional owner navigation in primary
     return { calls, real }
   }
   const assertSplitHash = (store: HelmxExternalStore, expectedRight: unknown) => {
-    const loc = store.zustand.getState().locationTargets
+    const loc = store.getNavSlice()
     assert.deepEqual([loc.primaryTarget, loc.rightTarget], [primary, expectedRight])
     const parsed = parseLocationHash(formatLocationHash({ primaryTarget: loc.primaryTarget, rightFrame: loc.rightTarget, activeModal: null }))
     assert.deepEqual([parsed.primaryTarget, parsed.rightFrame], [primary, expectedRight])
@@ -612,7 +612,7 @@ test('SkillDetailDialog & SkillCenter: bidirectional owner navigation in primary
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect plugin'))
         assert.deepEqual(primarySpy.calls.at(-1), { target: pluginTarget, opts: undefined })
-        assert.deepEqual([primaryStore.zustand.getState().locationTargets.primaryTarget, primaryStore.zustand.getState().locationTargets.rightTarget], [pluginTarget, null])
+        assert.deepEqual([primaryStore.getNavSlice().primaryTarget, primaryStore.getNavSlice().rightTarget], [pluginTarget, null])
       })
     },
   )

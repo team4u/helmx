@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { LocalizedText } from '@helmx/ui'
@@ -70,6 +70,9 @@ describe('helmx-store-rerender-isolation', () => {
   })
 
   test('conversation.live 只更新同一会话的时间线，侧栏、静态面板与其他分屏不重渲染', async () => {
+    // An elapsed-time tick is an independent source of sidebar commits on slow workers.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    onTestFinished(() => { vi.useRealTimers() })
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
@@ -150,6 +153,9 @@ describe('helmx-store-rerender-isolation', () => {
         await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', thinking: 'Review the change', tools: [], updatedAt: 990 })) })
         await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', tools: [{ callId: 'check', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }], updatedAt: 991 })) })
 
+        resetCounts()
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+        assert.ok(counts.sidebar! > 0, 'the live elapsed timer still updates its sidebar row')
         resetCounts()
         for (let i = 1; i <= 10; i++) {
           await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: `streaming token #${i}`, tools: [], updatedAt: 1000 + i })) })

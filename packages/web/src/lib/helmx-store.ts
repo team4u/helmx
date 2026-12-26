@@ -13,8 +13,6 @@ import type {
   ConversationSummary,
   HelmxLocale,
   HostModelsSlice,
-  HostNodesSlice,
-  HostProfilesSlice,
   LocalizedText,
   PluginSummary,
   SidebarViewsPreference,
@@ -24,9 +22,7 @@ import type {
 import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
-import { clearPendingComposerInserts } from '../conversation/conversation-stores.js'
-import { resetRecoverableDrafts } from '../conversation/conversation-stores.js'
-import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
+import { clearPendingComposerInserts, resetRecoverableDrafts, resetStandbyDrafts } from '../conversation/conversation-stores.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
@@ -147,8 +143,7 @@ export class HelmxExternalStore {
   lastSyncedLocation: WorkspaceLocationState
   pendingHistoryMode: 'push' | 'replace' | null = null
   private sidebarWorkingSetIds: readonly number[] = []
-  private snapshotSourceState: HelmxZustandState | null = null
-  private snapshotCache: HelmxStoreValue | null = null
+  private readonly snapshots = new WeakMap<HelmxZustandState, HelmxStoreValue>()
   private pendingBatchState: HelmxZustandState | null = null
 
   readonly requestActions: StoreRequestActions
@@ -259,8 +254,6 @@ export class HelmxExternalStore {
       this.pendingBatchState = null
     }
     if (finalState !== start) {
-      // A dormant full-store consumer must not pin an obsolete catalog after logout.
-      this.snapshotSourceState = this.snapshotCache = null
       if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
     }
@@ -322,8 +315,6 @@ export class HelmxExternalStore {
   getCatalogSlice = (): CatalogSlice => this.getStateInternal().catalog
   getProfilesSlice = (): ProfilesSlice => this.getStateInternal().profilesSlice
   getHostModelsSlice = (): HostModelsSlice | undefined => this.getStateInternal().hostModelsSlice
-  getHostNodesSlice = (): HostNodesSlice | undefined => this.getStateInternal().hostNodesSlice
-  getHostProfilesSlice = (): HostProfilesSlice | undefined => this.getStateInternal().hostProfilesSlice
   getLiveState = (): LiveState => this.getStateInternal().live
   getConversations = (): ConversationSummary[] => this.getStateInternal().live.conversations
   getConversationArtifactsMap = (): Record<number, PublicArtifactMetadata[]> => this.getStateInternal().conversationArtifacts
@@ -358,20 +349,16 @@ export class HelmxExternalStore {
 
   getSnapshot = (): HelmxStoreValue => {
     const s = this.getStateInternal()
-    if (this.snapshotSourceState === s && this.snapshotCache !== null) return this.snapshotCache
+    const cached = this.snapshots.get(s)
+    if (cached) return cached
+    const { seq: _seq, pendingEntries: _pending, pendingEntryOverflow: _overflow, ...live } = s.live
+    const { modelDefaults: _defaults, ...catalog } = s.catalog
     const next: HelmxStoreValue = {
-      conversations: s.live.conversations, conversationDetails: s.live.conversationDetails, conversationLives: s.live.conversationLives,
-      pendingAsks: s.live.pendingAsks, plugins: s.live.plugins, uiContributions: s.live.uiContributions, groupedUi: s.groupedUi,
-      pluginDocs: s.live.pluginDocs, nodes: s.live.nodes, nodesLoaded: s.live.nodesLoaded,
-      ...s.auth, ...s.prefs,
-      profiles: s.catalog.profiles, profilesLoaded: s.catalog.profilesLoaded, assetsLoaded: s.catalog.assetsLoaded,
-      models: s.catalog.models, providers: s.catalog.providers, credentials: s.catalog.credentials, skills: s.catalog.skills,
-      actions: s.catalog.actions, pluginConfigCatalog: s.catalog.pluginConfigCatalog, templates: s.catalog.templates,
-      conversationArtifacts: s.conversationArtifacts, loadErrors: s.loadErrors, workspaceTabs: s.workspaceTabs, splitGroups: s.splitGroups,
-      ...s.nav, notices: s.notices, ...this.actions,
+      ...live, ...catalog, ...s.auth, ...s.prefs, ...s.nav, ...this.actions,
+      groupedUi: s.groupedUi, conversationArtifacts: s.conversationArtifacts, loadErrors: s.loadErrors,
+      workspaceTabs: s.workspaceTabs, splitGroups: s.splitGroups, notices: s.notices,
     }
-    this.snapshotSourceState = s
-    this.snapshotCache = next
+    this.snapshots.set(s, next)
     return next
   }
 

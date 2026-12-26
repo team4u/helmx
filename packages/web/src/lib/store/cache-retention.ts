@@ -178,7 +178,7 @@ export class StoreCacheRetentionController {
   }
 
   private hasArtifactReader(id: number): boolean {
-    return this.store.hasArtifactListeners(id) || this.store.requests.artifactsInFlight.has(id)
+    return this.store.hasArtifactListeners(id) || this.store.requests.inFlight(`artifacts:${id}`) !== undefined
   }
 
   private pruneConversationCaches(candidateIds: Iterable<number>): void {
