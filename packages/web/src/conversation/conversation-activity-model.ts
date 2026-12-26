@@ -64,7 +64,7 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
   if (path) return compact ? formatCompactFilePath(path) : path
   if (tool.toolView?.spec.title) {
     const args = tool.toolView.spec.actionId && isStringRecord(input?.input) ? input.input : input
-    const target = publicLine(args?.label ?? args?.name ?? args?.title ?? tool.presentationMeta?.label)
+    const target = publicLine(args?.label ?? args?.name ?? args?.title ?? tool.presentationMeta?.label ?? args?.agentType)
     const id = args?.targetConversationId ?? tool.presentationMeta?.targetConversationId
     if (target) return target
     if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return `#${id}`

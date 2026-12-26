@@ -193,17 +193,19 @@ export function resolveSubagentConversationId(
   parentConvId: number,
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId'>>,
 ): number | undefined {
-  const fromMeta = parseSubagentExecutionInfo(input.presentationMeta)?.conversationId
-  if (fromMeta !== undefined) return fromMeta
-  if (input.callId) { const hit = conversations.find((c) => c.parentConversationId === parentConvId && c.parentToolCallId === input.callId); if (hit) return hit.id }
+  const info = parseSubagentExecutionInfo(input.presentationMeta)
+  if (info?.conversationId !== undefined || info?.executionId !== undefined) return info.conversationId
+  if (asPlainRecord(input.presentationMeta)?.ok === false) return undefined
   const resumeId = parseResumeConvId(input.input)
-  return resumeId !== undefined && conversations.some((c) => c.id === resumeId && c.parentConversationId === parentConvId) ? resumeId : undefined
+  if (resumeId !== undefined) return conversations.some((c) => c.id === resumeId && c.parentConversationId === parentConvId) ? resumeId : undefined
+  if (!input.callId) return undefined
+  const hits = conversations.filter(c => c.parentConversationId === parentConvId && c.parentToolCallId === input.callId)
+  return hits.length === 1 ? hits[0]!.id : undefined
 }
 
 export function resolveSubagentExecutionMeta(input: { callId: string | undefined; presentationMeta?: unknown }, parentConvId: number, runs: ReadonlyArray<WorkflowRunSummary>): SubagentExecutionMeta {
   const info = parseSubagentExecutionInfo(input.presentationMeta)
-  const run = (input.callId ? runs.find((r) => r.conversationId === parentConvId && r.parentToolCallId === input.callId) : undefined)
-    ?? (info?.runId?.startsWith('wf_') ? runs.find((r) => r.conversationId === parentConvId && r.id === info.runId) : undefined)
+  const run = resolveWorkflowRunForTool(input, parentConvId, runs)
   const n = run?.nodes?.[0]
   const worktree = run?.nodes?.find((x) => x.worktree !== undefined)?.worktree ?? info?.worktree
   const executionId = n?.executionId ?? info?.executionId, nodeId = n?.nodeId ?? info?.nodeId, effectiveCwd = n?.effectiveCwd ?? info?.effectiveCwd
@@ -211,10 +213,13 @@ export function resolveSubagentExecutionMeta(input: { callId: string | undefined
 }
 
 export function resolveWorkflowRunForTool(input: { callId: string | undefined; presentationMeta?: unknown }, parentConvId: number, runs: ReadonlyArray<WorkflowRunSummary>): WorkflowRunSummary | undefined {
-  if (input.callId) { const byCall = runs.find((r) => r.conversationId === parentConvId && r.parentToolCallId === input.callId); if (byCall) return byCall }
   const meta = asPlainRecord(input.presentationMeta)
-  const runId = typeof meta?.['runId'] === 'string' ? meta['runId'] : typeof meta?.['id'] === 'string' ? meta['id'] : undefined
-  return runId ? runs.find((r) => r.conversationId === parentConvId && r.id === runId) : undefined
+  const runId = meta && (inspectString(meta, 'runId') ?? inspectString(meta, 'id'))
+  // A provider may reuse call IDs. An explicit receipt must never bind to a different run.
+  if (runId) return runs.find(r => r.conversationId === parentConvId && r.id === runId)
+  if (!input.callId || meta?.ok === false) return undefined
+  const hits = runs.filter(r => r.conversationId === parentConvId && r.parentToolCallId === input.callId)
+  return hits.length === 1 ? hits[0] : undefined
 }
 
 export const isBackgroundWorkflowResultHandle = (presentationMeta: unknown): boolean => asPlainRecord(presentationMeta)?.['background'] === true

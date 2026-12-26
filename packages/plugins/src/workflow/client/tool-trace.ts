@@ -25,7 +25,7 @@ export function useSubagentToolTrace(props: ToolDetailProps) {
   const relatedChildId = useMemo(() => resolveSubagentConversationId({ callId: props.callId, input: props.input, presentationMeta }, viewerConvId, conversations), [props.callId, props.input, presentationMeta, viewerConvId, conversations])
 
   const bgRun = execMeta.run
-  const childId = relatedChildId ?? bgRun?.nodes?.[0]?.conversationId
+  const childId = execInfo?.conversationId ?? bgRun?.nodes?.[0]?.conversationId ?? relatedChildId
   const childConv = useConversation(childId, { includeDetail: false, includeLive: false })
   const childSummary = useMemo(() => (childId !== undefined ? (conversations.find((c) => c.id === childId) ?? childConv.summary) : undefined), [childId, conversations, childConv.summary])
   // Only the open detail needs to check for a later call targeting this child.

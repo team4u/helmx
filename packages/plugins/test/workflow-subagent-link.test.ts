@@ -24,6 +24,8 @@ test('resolveSubagentConversationId：优先级与 resume 匹配/跨父拒绝；
   ]
   for (const [call, expected] of metaCases) assert.equal(m.resolveSubagentConversationId(call, 1, convs), expected)
 
+  assert.equal(m.resolveSubagentConversationId({ callId: 'call-abc' }, 1, [...convs, conv(13, 1, 'call-abc')]), undefined)
+  assert.equal(m.resolveSubagentConversationId({ callId: 'call-abc', presentationMeta: { ok: false } }, 1, convs), undefined)
   const resumeConvs = [conv(21, 1), conv(22, 2)]
   for (const [resume, expected] of [['21', 21], [21, 21], ['22', undefined], ['worker-1', undefined], [0, undefined], [-21, undefined], [1.5, undefined], [99, undefined]] as const) {
     assert.equal(m.resolveSubagentConversationId({ callId: 'call-xyz', input: { resume } }, 1, resumeConvs), expected)
@@ -36,6 +38,13 @@ test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWor
   assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf' }, 2, dual), undefined)
   assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-missing', presentationMeta: { ok: true, runId: 'run-a' } }, 1, dual)?.id, 'run-a')
   assert.equal(m.resolveWorkflowRunForTool({ callId: undefined }, 1, dual), undefined)
+
+  const reused = [dual[0]!, wfRun('wf_later', 1, 'completed', 12, 'call-wf')]
+  const later = { callId: 'call-wf', presentationMeta: { ok: true, runId: 'wf_later' } }
+  assert.equal(m.resolveSubagentExecutionMeta(later, 1, reused).run?.id, 'wf_later')
+  assert.equal(m.resolveWorkflowRunForTool(later, 1, dual), undefined)
+  assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf' }, 1, reused), undefined)
+  assert.equal(m.resolveWorkflowRunForTool({ callId: 'call-wf', presentationMeta: { ok: false } }, 1, dual), undefined)
 
   for (const [raw, expected] of [[{ ok: true, background: true, runId: 'wf_1' }, true], [{ ok: true, runId: 'wf_1' }, false], ['{"background":true}', false]] as const) {
     assert.equal(m.isBackgroundWorkflowResultHandle(raw), expected)
