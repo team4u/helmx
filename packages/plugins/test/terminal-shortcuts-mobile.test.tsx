@@ -522,6 +522,102 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     )
   })
 
+  test('SendBox records the submitted text without clearing edits made during delayed Enter', async () => {
+    const advance = startTerminalClock()
+    const sent: string[] = []
+    await mountSendBox({ onSendSequence: seq => sent.push(seq) }, undefined, async ({ textarea }) => {
+      await actType(textarea, 'first')
+      await actKey(textarea, 'Enter')
+      await actType(textarea, 'next\nline')
+      await actKey(textarea, 'Enter')
+      await advance(40)
+      assert.deepEqual(sent, ['\x1b[200~first\x1b[201~', '\r'])
+      assert.equal(textarea.value, 'next\nline')
+      assert.equal((await actKey(textarea, 'ArrowUp')).defaultPrevented, false)
+      textarea.setSelectionRange(0, 1)
+      assert.equal((await actKey(textarea, 'ArrowUp')).defaultPrevented, false)
+      textarea.setSelectionRange(0, 0)
+      await actKey(textarea, 'ArrowUp')
+      assert.equal(textarea.value, 'first')
+      await actKey(textarea, 'ArrowDown')
+      assert.equal(textarea.value, 'next\nline')
+    })
+  })
+
+  test('SendBox accepts a single dispatch per batch and preserves newer text after reopening', async () => {
+    const advance = startTerminalClock()
+    const harness = createHarness({ locale: 'en' })
+    const sent: string[] = []
+    const props = { terminalId: 'term-reopen', onSendSequence: (seq: string) => sent.push(seq) }
+    await mountSendBox(props, harness, async ({ textarea }) => {
+      await actType(textarea, 'first')
+      await act(async () => {
+        for (let i = 0; i < 2; i++) textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+    })
+    await mountSendBox(props, harness, async ({ textarea }) => {
+      await actType(textarea, 'reopened')
+      await advance(40)
+      assert.equal(textarea.value, 'reopened')
+      assert.deepEqual(sent, ['\x1b[200~first\x1b[201~', '\r'])
+    })
+  })
+
+  test('SendBox commits a middle @ completion at its new caret and invalidates multi-line confirmation', async () => {
+    const harness = makeWorkspaceFilesHarness([{ path: 'src/index.ts', name: 'index.ts', dir: 'src', icon: 'file' }])
+    const props = { terminalId: 'term-middle', mentionDebounceMs: 0, onSendSequence: () => {}, getXterm: () => ({ modes: { bracketedPasteMode: false } }) }
+    await mountSendBox(props, harness, async ({ container, textarea }) => {
+      await actType(textarea, 'one\n suffix')
+      textarea.setSelectionRange(4, 4)
+      await clickTestId(container, 'terminal-sendbox-mention-trigger')
+      await clickTestId(container, 'terminal-sendbox-send')
+      assert.ok(container.textContent?.includes('仍然发送'))
+      await actKey(textarea, 'Tab')
+      const prefix = 'one\n@src/index.ts '
+      assert.deepEqual([textarea.value, textarea.selectionStart, textarea.selectionEnd], [prefix + ' suffix', prefix.length, prefix.length])
+      assert.ok(!container.textContent?.includes('仍然发送'))
+      assert.ok(document.activeElement === textarea)
+    })
+  })
+
+  test('SendBox consumes an external insertion once and releases the previous mention keyboard scope', async () => {
+    const harness = makeWorkspaceFilesHarness([{ path: 'abc', name: 'abc', dir: '', icon: 'file' }])
+    const consumed: number[] = []
+    const render = (seq?: number) => React.createElement(SendBox, {
+      terminalId: 'term-insert', mentionDebounceMs: 0, onSendSequence: () => {},
+      pendingInsert: seq ? { seq, text: 'new' } : null, onConsumePendingInsert: id => consumed.push(id),
+    })
+    await withMountedTerminal(render(), harness, async ({ container, rerender }) => {
+      const textarea = byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      await actType(textarea, 'read @a')
+      assert.ok(hasTestId(document.body, 'terminal-sendbox-mentions'))
+      textarea.setSelectionRange(5, 7)
+      await rerender(render(1))
+      await rerender(render(1))
+      assert.deepEqual(consumed, [1])
+      assert.ok(!hasTestId(document.body, 'terminal-sendbox-mentions'))
+      assert.equal((await actKey(textarea, 'Tab')).defaultPrevented, false)
+      assert.equal(textarea.value, 'read new')
+    })
+  })
+
+  test('SendBox restores native modified input when a template returns to a textarea', async () => {
+    const sent: string[] = []
+    const props: React.ComponentProps<typeof SendBox> = {
+      terminalId: 'term-slots', pendingInsert: { seq: 1, text: 'echo {{topic}}' },
+      activeModifiers: { ctrl: 'locked', alt: 'off', shift: 'off' }, onSendSequence: seq => sent.push(seq),
+    }
+    await withMountedTerminal(React.createElement(SendBox, props), createHarness({ locale: 'en' }), async ({ container }) => {
+      await actClick(mustQuery<HTMLButtonElement>(container, '.template-slot-edit-btn'))
+      const textarea = byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      const event = new InputEvent('beforeinput', { cancelable: true, bubbles: true, inputType: 'insertText', data: 'c' })
+      await act(async () => { textarea.dispatchEvent(event) })
+      assert.ok(event.defaultPrevented)
+      assert.deepEqual(sent, ['\x03'])
+      assert.equal(textarea.value, 'echo ')
+    })
+  })
+
   test('SendBox keeps newer file results when an older search settles last', async () => {
     const fileResult = (basename: string) => ({ items: [{ path: `src/${basename}`, name: basename, dir: 'src', icon: 'file-code' }] })
     const older = deferred<ReturnType<typeof fileResult>>()
