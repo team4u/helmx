@@ -423,7 +423,7 @@ export function Sidebar({
   const plugins = usePlugins()
   const conversations = useConversations()
   const { profiles } = useProfilesSlice()
-  const { openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
+  const { setActiveModal, openTarget, pushNotice, openSpace, updateSidebarViewsPreference, resetSidebarViewsPreference, setSidebarCollapsed, toggleSidebarCollapsed } = useStoreActions()
   const { locale, t } = useWebLocale()
 
   const openSidebarTarget = useCallback(
