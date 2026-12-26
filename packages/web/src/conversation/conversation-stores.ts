@@ -115,7 +115,12 @@ export function clearConversationFormDirty(key: string): void {
 // ============================================================================
 // 2. Recoverable Composer Draft Store
 // ============================================================================
-export interface RecoverableComposerDraft {
+export interface ComposerDraftScope {
+  groups?: DraftScope[]
+  independent?: true
+}
+
+export interface RecoverableComposerDraft extends ComposerDraftScope {
   conversationId: number
   text: string
   templateSession?: TemplateSessionState
@@ -1170,11 +1175,10 @@ export const MAX_INPUT_HISTORY_ITEMS = 25
 export const MAX_HISTORY_TEXT_CHARS = 4000
 export const MAX_PERSISTED_DRAFT_CHARS = 16_000
 
-export interface PersistedSessionDraft {
+export interface PersistedSessionDraft extends ComposerDraftScope {
   readonly text: string
   readonly references: ContextReference[]
   readonly updatedAt: number
-  readonly groups?: DraftScope[]
   readonly modelOverride?: NextTurnModelOverride
 }
 export interface InputHistoryItem {
@@ -1348,8 +1352,12 @@ const CONVERSATION_DRAFT_OPTIONS = {
   parse(raw: unknown): PersistedSessionDraft | undefined {
     if (!isPlainObject(raw)) return
     const draft = parsePersistedSessionDraft(raw)
-    if (!draft || !Array.isArray(raw.groups) || !raw.groups.every(isDraftScope)) return draft ?? undefined
-    return { ...draft, groups: raw.groups.map(({ pluginId, id }) => ({ pluginId, id })) }
+    if (!draft || (raw.independent !== undefined && raw.independent !== true)) return
+    if (raw.independent) draft.independent = true
+    if (Array.isArray(raw.groups) && raw.groups.every(isDraftScope)) {
+      draft.groups = raw.groups.map(({ pluginId, id }) => ({ pluginId, id }))
+    }
+    return draft
   },
 } as const
 const draftOptions = (key: string) => key.startsWith('conv:') ? CONVERSATION_DRAFT_OPTIONS : SESSION_DRAFT_OPTIONS
@@ -1368,7 +1376,7 @@ export function useComposerDraftPersistence() {
     return {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
-      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride; groups?: DraftScope[] }): void {
+      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
         if (!store || !scopeKey) return
         const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
         if (saved === undefined) clearSavedDraft(scopeKey)

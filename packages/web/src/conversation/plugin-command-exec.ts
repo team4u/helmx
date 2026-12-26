@@ -104,8 +104,11 @@ export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOpti
       const invoked = commandRegistry.invoke(cmd.pluginId, cmd.spec.id, invokeMeta)
       if (invoked.handled) {
         if (invoked.result != null && typeof (invoked.result as PromiseLike<void>).then === 'function') {
-          if (awaitLocalResult) await invoked.result
-          else void Promise.resolve(invoked.result).catch(notifyFailure)
+          if (awaitLocalResult) {
+            setPending(true, cmd)
+            try { await invoked.result }
+            finally { if (isCurrentGeneration(generation)) setPending(false, null) }
+          } else void Promise.resolve(invoked.result).catch(notifyFailure)
         }
         return
       }

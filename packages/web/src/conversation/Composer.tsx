@@ -221,7 +221,7 @@ export const Composer = memo(function Composer({
     resetKey: conversation.id,
     referencesDisabled: sendState.sending,
     onFiles: sendState.uploadFiles,
-    commandsDisabled: sendState.runningCommand !== null,
+    commandsDisabled: sendState.sendInFlight,
     startersDisabled: sendState.sendInFlight,
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>} />
@@ -393,7 +393,7 @@ export const Composer = memo(function Composer({
                       : sendState.recoverableDraft.kind === 'prefill' ? 'composer.send.recoverableBannerPrefill'
                       : sendState.recoverableDraft.kind === 'withdrawn' ? 'composer.send.recoverableBannerWithdrawn' : 'composer.send.recoverableBannerDraft')}
                   >
-                    <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissRecoverableDraft}>{t('composer.send.dismissDraft')}</Button>
                   </ComposerRecoveryBanner>
                 ) : sendState.savedSessionDraft !== null && sendState.editingEntryId === null ? (
@@ -402,7 +402,7 @@ export const Composer = memo(function Composer({
                     className="composer-session-draft-banner"
                     text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || displayModel(sendState.savedSessionDraft.modelOverride?.model).title || sendState.savedSessionDraft.modelOverride?.thinkingLevel || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
                   >
-                    <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>
                   </ComposerRecoveryBanner>
                 ) : null}
@@ -417,7 +417,7 @@ export const Composer = memo(function Composer({
                       <HelmxIcon name="edit" size={12} />
                       <span>{t(working ? 'conv.composer.editingWorking' : 'conv.composer.editingIdle')}</span>
                     </span>
-                    <Button variant="ghost" size="xs" icon="x" className="composer-edit-cancel" onClick={sendState.cancelEdit} title={hideKeyboardHints ? t('common.cancel') : t('conv.composer.cancelEditTitle')}>
+                    <Button variant="ghost" size="xs" icon="x" className="composer-edit-cancel" disabled={sendState.sendInFlight} onClick={sendState.cancelEdit} title={hideKeyboardHints ? t('common.cancel') : t('conv.composer.cancelEditTitle')}>
                       <span>{t('common.cancel')}</span>
                       {hideKeyboardHints ? null : <Kbd size="sm" desktopOnly>Esc</Kbd>}
                     </Button>
