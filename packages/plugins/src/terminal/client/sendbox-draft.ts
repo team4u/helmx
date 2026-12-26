@@ -93,7 +93,12 @@ export function useSendBoxDraft({ terminalId, autoFocus, canAutoFocus, pendingIn
   }
 
   function insert(chunk: string, kind: 'snippet' | 'mention' | 'attachment', original?: ReturnType<typeof selection>) {
-    const { draft, start, end } = original?.draft === latest.current ? original : selection()
+    // A second SendBox can update this terminal before React notifies this instance.
+    const shared = store?.get(address, '', storage)
+    const remoteEdit = shared !== undefined && !latest.current.session && shared !== latest.current.text
+    const { draft, start, end } = remoteEdit
+      ? { draft: { text: shared }, start: shared.length, end: shared.length }
+      : original?.draft === latest.current ? original : selection()
     const prefix = draft.text.slice(0, start)
     const space = kind !== 'snippet' && /\S$/.test(prefix) ? ' ' : ''
     const before = prefix + space + chunk

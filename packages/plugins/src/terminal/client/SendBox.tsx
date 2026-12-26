@@ -71,10 +71,12 @@ const COMPLETION_NAV_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'Ent
 
 export function SendBox(props: SendBoxProps): ReactNode {
   // Persisted drafts are scoped by terminal. In-flight work and transient editor state must be too.
-  return <SendBoxEditor key={props.terminalId} {...props} />
+  const terminal = useRef(props.terminalId)
+  useIsomorphicLayoutEffect(() => { terminal.current = props.terminalId }, [props.terminalId])
+  return <SendBoxEditor key={props.terminalId} {...props} currentTerminal={terminal} />
 }
 
-function SendBoxEditor(props: SendBoxProps): ReactNode {
+function SendBoxEditor(props: SendBoxProps & { currentTerminal: { current: SendBoxProps['terminalId'] } }): ReactNode {
   const {
     terminalId, nodeId, activePresetId, activeProcess, foregroundCommand, processOverride = null,
     preferencesOverride, disabled = false, mode = 'mobile', getXterm, onSendSequence, onRunKeybinding,
@@ -184,7 +186,7 @@ function SendBoxEditor(props: SendBoxProps): ReactNode {
     updatePending({ uploads: inFlight.current.uploads + 1 })
     try {
       const formatted = formatAttachedPathsForTerminal(await onUploadAttachments(files))
-      if (formatted && cardRef.current) draft.insert(formatted, 'attachment', selection)
+      if (formatted && props.currentTerminal.current === terminalId) draft.insert(formatted, 'attachment', selection)
     } finally { updatePending({ uploads: inFlight.current.uploads - 1 }) }
   }
 

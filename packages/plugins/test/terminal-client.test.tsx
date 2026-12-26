@@ -2562,6 +2562,45 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
+  test('two SendBoxes that share a terminal keep both attachment paths from the same batch', async () => {
+    const gate = deferred<void>()
+    const props = {
+      terminalId: 'shared', onSendSequence: () => {},
+      onUploadAttachments: async (files: readonly File[]) => { await gate.promise; return [`/${files[0]!.name}`] },
+    }
+    await withMountedTerminal(<><SendBox {...props} mode="desktop" /><SendBox {...props} mode="mobile" /></>, createHarness(), async ({ container }) => {
+      const inputs = [...container.querySelectorAll<HTMLTextAreaElement>('[data-testid="terminal-sendbox-input"]')]
+      await actType(inputs[0]!, 'read')
+      await act(async () => {
+        inputs.forEach((el, index) => {
+          el.setSelectionRange(4, 4)
+          const clipboardData = makeClipboardData([new File(['data'], `${index}.txt`)])
+          el.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+        })
+      })
+      await act(async () => gate.resolve())
+      assert.deepEqual(inputs.map(el => el.value), ['read /0.txt /1.txt ', 'read /0.txt /1.txt '])
+    })
+  })
+
+  test('a successful upload still reaches its terminal draft while the SendBox is hidden', async () => {
+    const upload = deferred<string[]>()
+    const view = <SendBox terminalId="hidden" onSendSequence={() => {}} onUploadAttachments={() => upload.promise} />
+    await withMountedTerminal(view, createHarness(), async ({ container, rerender }) => {
+      const input = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      await actType(input(), 'read')
+      await act(async () => {
+        input().setSelectionRange(4, 4)
+        const clipboardData = makeClipboardData([new File(['abc'], 'a.txt')])
+        input().dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+      })
+      await rerender(<div />)
+      await act(async () => upload.resolve(['/a.txt']))
+      await rerender(view)
+      assert.equal(input().value, 'read /a.txt ')
+    })
+  })
+
   test('SendBox detaches outstanding uploads when changing terminals', async () => {
     const upload = deferred<string[]>()
     const render = (terminalId: string) => React.createElement(SendBox, { terminalId, onSendSequence: () => {}, onUploadAttachments: () => upload.promise })
