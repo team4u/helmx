@@ -24,7 +24,7 @@ import {
   useAskCardSubmission,
 } from '../ask-dock-model.js'
 import { AskFieldInput } from '../AskDockFields.js'
-import { clearConversationFormDirty, setConversationFormDirty } from '../conversation-stores.js'
+import { clearConversationFormDirty, setConversationFormDirty } from '../composer-dirty.js'
 import { askDraftKey } from './ask-drafts.js'
 import { askInputLayout } from './schema-model.js'
 import { useConversationDirtySink } from '../conversation-window-model.js'

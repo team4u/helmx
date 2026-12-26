@@ -27,12 +27,8 @@ import {
   type CompletionGroup,
   type MergedCompletionItem,
 } from './composer-completion-model.js'
-import {
-  partitionSlashMenuItems,
-  useComposerSlashPrefs,
-  type InputHistoryItem,
-  type UseComposerSlashPrefsResult,
-} from './conversation-stores.js'
+import { partitionSlashMenuItems, useComposerSlashPrefs, type UseComposerSlashPrefsResult } from './composer-slash-prefs.js'
+import { type InputHistoryItem } from './composer-persistence.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const SLASH_VISIBLE_LIMIT = 100

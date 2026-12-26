@@ -12,7 +12,9 @@ import type { MountedCenterHandle } from './helpers/center-harness.js'
 import { type TestStoreOverrides } from './helpers/store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
-import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import {
+  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
 import {
   SKILL_FILE_PICKER_FLAT_MAX_FILES, buildSkillFileGroups, buildSkillFileList,
   filterSkillFileEntries, shouldUseGroupedSkillFilePicker, skillFileGroupItemMeta, countSkillReferences,

@@ -8,6 +8,7 @@ import {
   Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent, PopoverHeader,
   PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, Tooltip, shouldBypassContextMenu,
   useFieldControlProps, useIsomorphicLayoutEffect, useKeepAliveBoundary,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
 import { usePluginClientHost } from '../host-port.js'
@@ -314,8 +315,8 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
             className="composer-popover composer-model-popover"
             onOpenAutoFocus={(event) => {
               event.preventDefault()
-              const isCoarseTouch = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none) and (pointer: coarse)').matches
-              ;(isCoarseTouch ? state.contentRef : state.searchInputRef).current?.focus({ preventScroll: true })
+              const target = isCoarseTouchViewport() ? state.contentRef : state.searchInputRef
+              target.current?.focus({ preventScroll: true })
             }}
             onCloseAutoFocus={(event) => {
               // Radix defers focus restoration. A reopened picker already owns focus.

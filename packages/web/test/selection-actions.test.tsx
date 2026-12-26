@@ -6,7 +6,9 @@ import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
-import { getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import {
+  getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
 import { Composer } from '../src/conversation/Composer.js'
 import { ConversationSelection, ConversationSelectionBar } from '../src/conversation/ConversationSelection.js'
 import { TimelineFixture } from './helpers/timeline-fixture.js'

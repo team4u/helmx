@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeAll, test } from 'vitest'
-import { getStandbyDraft, standbyDraftKey } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'

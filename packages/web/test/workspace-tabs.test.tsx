@@ -8,7 +8,10 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
-import { clearComposerDirty, getStandbyDraft, resetStandbyDrafts, setComposerDirty, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
+import {
+  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'

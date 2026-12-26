@@ -10,7 +10,7 @@ import { useRightStage, useStoreActions } from '../lib/store-context.js'
 import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { attachmentsOfEditTarget } from './composer-model.js'
-import { formatRecoverableDraftSummary, setRecoverableDraft, type RecoverableComposerDraft } from './conversation-stores.js'
+import { formatRecoverableDraftSummary, setRecoverableDraft, type RecoverableComposerDraft } from './composer-recovery.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { EditRequestTarget } from './timeline-input.js'
 

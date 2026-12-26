@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isElementVisibleInDocument, useHasOpenOverlay } from '@helmx/ui'
-import { EMPTY_COMPOSER_DIRTY_SUMMARY, EMPTY_STANDBY_DIRTY_KEYS, getComposerDirtySummary, standbyDirtyDraftKeys, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts } from '../conversation/conversation-stores.js'
+import {
+  EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty,
+} from '../conversation/composer-dirty.js'
+import {
+  EMPTY_STANDBY_DIRTY_KEYS, standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts,
+} from '../conversation/agent-standby/standby-drafts.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { useActiveModal, useAuthConnection, useLocationTargets, useRightStage, useRightTabMeta, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
@@ -51,7 +56,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   const { t } = useWebLocale()
 
   const composerSummary = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
-  const standbyDirtyKeys = useSyncExternalStore(subscribeStandbyDrafts, standbyDirtyDraftKeys, () => EMPTY_STANDBY_DIRTY_KEYS)
+  const standbyDirtyKeys = useSyncExternalStore(subscribeDirtyStandbyDrafts, standbyDirtyDraftKeys, () => EMPTY_STANDBY_DIRTY_KEYS)
   const rightTabMeta = useRightTabMeta()
 
   const primaryVisible = !(rightOpen && isInlineRightStage && rightMaximized)

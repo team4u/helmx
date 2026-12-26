@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
 import { useConversations } from '../lib/store-context.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
-import { getComposerDirtySummary } from './conversation-stores.js'
+import { getComposerDirtySummary } from './composer-dirty.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import {
   DEFAULT_CONVERSATION_WINDOW_LIMIT,

@@ -13,11 +13,12 @@ import { conversationsApi, coreRpc, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { NextTurnModelOverride } from '../src/conversation/composer-model.js'
 import { useComposerSend, type ComposerSendInput, type ComposerSendApi } from '../src/conversation/composer-send.js'
-import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
+import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
 import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
 import type { EditRequestTarget } from '../src/conversation/timeline-input.js'
 import { flushAct, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makePlugin } from './helpers/fixtures.js'
+import { applyEventFrame } from '../src/lib/live-state.js'
 import { makeTestStore } from './helpers/store.js'
 
 const pingCommand: QualifiedCommand = { pluginId: 'builtin:demo', spec: { id: 'ping', title: 'Ping', slash: 'ping', actionId: 'ping' } }
@@ -539,10 +540,17 @@ test('关闭上传进度仍等待文件上传完成并携带附件发送', async
   assert.deepEqual(api.submits, [[1, { text: 'first', attachments: ['a'] }]])
 })
 
-test.each([true, false])('登出后迟到的提交不重建会话历史或失败草稿，失败=%s', async failed => {
+test.each([
+  ['logout', true], ['logout', false], ['delete', true], ['delete', false],
+] as const)('%s 后迟到的提交不重建会话历史或失败草稿，失败=%s', async (reason, failed) => {
   const { h, finish } = await startPending('submit')
   h.unmount()
-  h.store.prepareLogoutHistoryReset()
+  if (reason === 'logout') h.store.prepareLogoutHistoryReset()
+  else {
+    h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
+    h.store.pruneDeletedConversation(1)
+    assert.equal(h.store.getConversationSummary(1), undefined)
+  }
   await finish(failed ? new Error('late') : undefined)
   const history = h.store.uiState.get({ owner: 'host', key: 'composer-input-history', scopeKey: 'conv:1' }, [], { tier: 'session' })
   assert.deepEqual([history, getRecoverableDraft(1)], [[], null])

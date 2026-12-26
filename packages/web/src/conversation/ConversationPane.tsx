@@ -23,7 +23,7 @@ import { conversationDraftProviders } from './agent-standby/conversation-draft-s
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
 import type { ComposerPrefill } from './composer-send.js'
-import { setRecoverableDraft } from './conversation-stores.js'
+import { setRecoverableDraft } from './composer-recovery.js'
 import { attachmentsOfEditTarget, referencesOfEditTarget, sendingPendingVisible } from './composer-model.js'
 import { ConversationConfirmDialogs, type ConversationConfirmAction } from './conversation-pane/ConversationConfirmDialogs.js'
 import { ConversationPaneActions } from './conversation-pane/ConversationPaneActions.js'

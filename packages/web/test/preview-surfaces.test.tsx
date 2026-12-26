@@ -8,13 +8,13 @@ import { clickTab, flushPreview as flush, trackObjectUrls } from './helpers/prev
 import { actPointerDown, clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withPreviewFetch } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-inserts.js'
 
 const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFileSurface.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { ArtifactPreviewSurface } = await import('../src/conversation/ArtifactPreviewSurface.js')
 const { ArtifactPreviewModal } = await import('../src/conversation/ArtifactPreviewModal.js')
-const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
+const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/composer-inserts.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 

@@ -15,9 +15,9 @@ import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 import {
-  getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, resetStandbyDrafts,
-  setStandbyDraftInputMeta, standbyDraftKey, updateStandbyDraft,
-} from '../src/conversation/conversation-stores.js'
+  getStandbyDraft, resetStandbyDrafts, setStandbyDraftInputMeta, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyFocusRequest, requestStandbyFocus } from '../src/conversation/standby-focus.js'
 import { appendComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')

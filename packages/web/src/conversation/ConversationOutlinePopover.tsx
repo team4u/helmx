@@ -12,6 +12,7 @@ import {
   scrollListItemIntoView,
   useOutlineTree,
   type OutlineTreeItem,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { usePanelShortcut, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -340,8 +341,7 @@ export function ConversationOutlinePopover({
           aria-label={effectiveAccessibilityLabel}
           onOpenAutoFocus={(e) => {
             e.preventDefault()
-            const isCoarseTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true
-            if (isCoarseTouch) popoverContentRef.current?.focus({ preventScroll: true })
+            if (isCoarseTouchViewport()) popoverContentRef.current?.focus({ preventScroll: true })
             else searchInputRef.current?.focus()
           }}
           onEscapeKeyDown={(e) => {

@@ -197,6 +197,12 @@ test('controller integration: setDraft+submit reject policy, failure rollback, e
     assert.ok(readComposerText(ta) === 'abcdef' && captured.at(-1)!.body.text === '独立消息')
     await act(async () => { setComposerSelection(ta, 1, 4); controller.insertText('X') })
     assert.equal(readComposerText(ta), 'aXef')
+    act(() => { controller.setDraft(''); controller.insertText('abc') })
+    await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())) })
+    act(() => controller.insertText('!'))
+    assert.equal(readComposerText(ta), 'abc!')
+    act(() => { controller.setDraft('prefix '); controller.insertText('suffix') })
+    assert.equal(readComposerText(ta), 'prefix suffix')
   }, false)
 })
 

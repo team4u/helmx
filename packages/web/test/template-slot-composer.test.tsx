@@ -14,8 +14,10 @@ import { clickMenuItem, getByRole, getByText, queryAllByRole } from './helpers/d
 import { withApiStubs, withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/fixtures.js'
 import { conversationsApi, assetsApi, type SubmitInputPayload } from '../src/lib/api.js'
-import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
-import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
+import {
+  getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
+} from '../src/conversation/agent-standby/standby-drafts.js'
+import { resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
 import {
   appendComposerText,
   findVisibleComposerEditor,

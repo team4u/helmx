@@ -18,10 +18,8 @@ import {
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import {
-  detachAnchoredStandbyDraft,
-  isAnchoredConversationProgressed,
-  reconcileAnchoredStandbyDrafts,
-} from '../conversation/conversation-stores.js'
+  detachAnchoredStandbyDraft, isAnchoredConversationProgressed, reconcileAnchoredStandbyDrafts,
+} from '../conversation/agent-standby/standby-drafts.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from './browser-notification.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'

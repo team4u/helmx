@@ -8,7 +8,7 @@ import { mountDomRoot, waitForCondition, type MountedDomRoot } from './dom-harne
 import { stubFetchJson, type FetchJsonStubHandle, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation } from './fixtures.js'
 import { isApplePlatform, SIDEBAR_COLLAPSED_STORAGE_KEY, type HelmxShortcutDetail } from '../../src/shell/shortcuts-model.js'
-import { resetStandbyDrafts } from '../../src/conversation/conversation-stores.js'
+import { resetStandbyDrafts } from '../../src/conversation/agent-standby/standby-drafts.js'
 import { clearWindowUiStateStorage } from './store.js'
 
 export interface FetchHarnessOptions {

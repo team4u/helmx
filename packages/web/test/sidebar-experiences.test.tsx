@@ -14,7 +14,8 @@ import {
 import {
   actDoubleClick, actHover, actTouch, getByRole, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
-import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
+import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeTestStore } from './helpers/fixtures.js'
 import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'

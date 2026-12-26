@@ -5,6 +5,7 @@ import { type ConversationSummary, type Profile } from '@helmx/protocol/browser'
 import {
   Button, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet,
   Popover, PopoverContent, PopoverHeader, PopoverTrigger, useModelDisplay,
+  isCoarseTouchViewport,
 } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -15,16 +16,10 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
+import { getStandbyDraft, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
-  getStandbyDraft,
-  isCoarseTouchViewport,
-  resolveStandbyEffectiveModel,
-  resolveStandbyThinkingLevel,
-  standbyEnvError,
-  updateStandbyDraft,
-  type StandbyDefaultEnv,
-  type StandbyDraftState,
-} from './conversation-stores.js'
+  resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
+} from './agent-standby/standby-model.js'
 import { useComposerModelPicker } from './model-picker-adapter.js'
 import { useEnvNodeHome } from './use-env-node-home.js'
 

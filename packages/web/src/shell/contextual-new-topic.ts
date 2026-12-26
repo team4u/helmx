@@ -1,7 +1,7 @@
 import { flushSync } from 'react-dom'
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget } from '../conversation/agent-standby/conversation-draft-scope.js'
-import { embeddedTopicEditor } from '../conversation/conversation-stores.js'
+import { embeddedTopicEditor } from '../conversation/standby-focus.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { isSameCommandFocus, resolveCommandFocus } from '../lib/command-focus.js'
 import { draftGroup, readGroupDirectory } from '../lib/conversation-directory.js'

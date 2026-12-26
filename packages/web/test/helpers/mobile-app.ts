@@ -1,6 +1,6 @@
 import * as React from 'react'
 import type { ConversationSummary, HelmxSnapshot, Profile } from '@helmx/protocol'
-import { resetStandbyDrafts } from '../../src/conversation/conversation-stores.js'
+import { resetStandbyDrafts } from '../../src/conversation/agent-standby/standby-drafts.js'
 import { mockMatchMedia, withMountedRoot } from './dom-harness.js'
 import { stubFetchJson, type FetchJsonRouteEntry } from './fetch-stub.js'
 import { snapshotRoute, modelRoutes } from './shell-api.js'

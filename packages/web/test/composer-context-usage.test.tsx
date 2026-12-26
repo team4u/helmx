@@ -9,7 +9,9 @@ import { readFileSync } from 'node:fs'
 import { act, createElement as e } from 'react'
 import type { ComposerMenuSlotProps, ComposerScopeProps, ComposerStatusSlotProps, ComposerToolbarSlotProps, ConversationSummary } from '@helmx/protocol'
 import { COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT } from '@helmx/protocol'
-import { getStandbyDraft, resetStandbyDrafts, standbyDirtyDraftKeys, standbyDraftKey } from '../src/conversation/conversation-stores.js'
+import {
+  getStandbyDraft, resetStandbyDrafts, standbyDirtyDraftKeys, standbyDraftKey,
+} from '../src/conversation/agent-standby/standby-drafts.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { applySnapshot, emptyLiveState, mergeConversationDetail } from '../src/lib/live-state.js'
 import { actClick, actKey, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'

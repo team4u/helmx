@@ -17,7 +17,7 @@ const { withStoreRoot } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { coreRpc, conversationsApi } = await import('../src/lib/api.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
-const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/conversation-stores.js')
+const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/agent-standby/standby-drafts.js')
 
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `Conv ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })

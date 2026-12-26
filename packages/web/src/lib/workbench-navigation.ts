@@ -1,9 +1,8 @@
 import type { PluginClientNavigationPort, WorkbenchNavigation } from '@helmx/plugin-client'
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import {
-  getComposerDirtySummary, isStandbyDraftDirty, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts,
-} from '../conversation/conversation-stores.js'
+import { getComposerDirtySummary, subscribeComposerDirty } from '../conversation/composer-dirty.js'
+import { isStandbyDraftDirty, standbyDraftKey, subscribeDirtyStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
 import { isWorkbenchPanelVisible, WORKBENCH_ARTIFACTS_TAB_ID } from '../conversation/workbench-model.js'
 import { hasAnyOpenOverlay } from '../shell/shortcuts-model.js'
 import type { HelmxExternalStore, HelmxZustandState } from './helmx-store.js'
@@ -69,7 +68,7 @@ export function createWorkbenchNavigation(store: HelmxExternalStore): BindNaviga
       })
       const viewport = subscribeMediaQuery(`(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`, notify)
       const composer = subscribeComposerDirty(notify)
-      const standby = subscribeStandbyDrafts(() => { if (store.getRightStage().tabs.some(frame => frame.kind === 'agent')) notify() })
+      const standby = subscribeDirtyStandbyDrafts(() => { if (store.getRightStage().tabs.some(frame => frame.kind === 'agent')) notify() })
       release = () => { unsubscribe(); viewport(); composer(); standby() }
     }
     return () => {

@@ -2511,6 +2511,116 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
+  test('SendBox merges concurrent uploads with the latest slot values and keeps sending blocked until both settle', async () => {
+    const first = deferred<string[]>(), second = deferred<string[]>()
+    const props = {
+      terminalId: 'term-upload', pendingInsert: { seq: 1, text: 'review {{topic}}' }, onSendSequence: () => {},
+      onUploadAttachments: (files: readonly File[]) => files[0]?.name === 'a.txt' ? first.promise : second.promise,
+    }
+    await withMountedTerminal(React.createElement(SendBox, props), createHarness({ locale: 'en' }), async ({ container }) => {
+      const slot = mustQuery<HTMLInputElement>(container, 'input[data-slot-name="topic"]')
+      const send = byTestId<HTMLButtonElement>(container, 'terminal-sendbox-send')
+      const paste = (name: string) => act(async () => {
+        const clipboardData = makeClipboardData([new File(['abc'], name, { type: 'text/plain' })])
+        slot.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+      })
+      await actType(slot, 'old')
+      await paste('a.txt')
+      await paste('b.txt')
+      await actType(slot, 'new')
+      await act(async () => second.resolve(['/b.txt']))
+      assert.ok(send.disabled)
+      await act(async () => first.resolve(['/a.txt']))
+      assert.ok(!send.disabled)
+      assert.equal(byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input').value, 'review new /b.txt /a.txt ')
+    })
+  })
+
+  test('SendBox inserts same-batch uploads at the captured selection without stealing focus from another field', async () => {
+    const gate = deferred<void>()
+    const props = {
+      terminalId: 'term-selection', onSendSequence: () => {},
+      onUploadAttachments: async (files: readonly File[]) => { await gate.promise; return [`/${files[0]!.name}`] },
+    }
+    await withMountedTerminal(<><SendBox {...props} /><input data-testid="other-field" /></>, createHarness({ locale: 'en' }), async ({ container }) => {
+      const textarea = byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      const other = byTestId<HTMLInputElement>(container, 'other-field')
+      await actType(textarea, 'read old tail')
+      textarea.focus()
+      textarea.setSelectionRange(5, 9)
+      await act(async () => {
+        for (const name of ['one', 'two']) {
+          const clipboardData = makeClipboardData([new File(['abc'], name)])
+          textarea.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+        }
+        textarea.setSelectionRange(0, 0)
+        other.focus()
+      })
+      await act(async () => gate.resolve())
+      assert.equal(textarea.value, 'read /one /two tail')
+      assert.ok(document.activeElement === other)
+    })
+  })
+
+  test('two SendBoxes that share a terminal keep both attachment paths from the same batch', async () => {
+    const gate = deferred<void>()
+    const props = {
+      terminalId: 'shared', onSendSequence: () => {},
+      onUploadAttachments: async (files: readonly File[]) => { await gate.promise; return [`/${files[0]!.name}`] },
+    }
+    await withMountedTerminal(<><SendBox {...props} mode="desktop" /><SendBox {...props} mode="mobile" /></>, createHarness(), async ({ container }) => {
+      const inputs = [...container.querySelectorAll<HTMLTextAreaElement>('[data-testid="terminal-sendbox-input"]')]
+      await actType(inputs[0]!, 'read')
+      await act(async () => {
+        inputs.forEach((el, index) => {
+          el.setSelectionRange(4, 4)
+          const clipboardData = makeClipboardData([new File(['data'], `${index}.txt`)])
+          el.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+        })
+      })
+      await act(async () => gate.resolve())
+      assert.deepEqual(inputs.map(el => el.value), ['read /0.txt /1.txt ', 'read /0.txt /1.txt '])
+    })
+  })
+
+  test('a successful upload still reaches its terminal draft while the SendBox is hidden', async () => {
+    const upload = deferred<string[]>()
+    const view = <SendBox terminalId="hidden" onSendSequence={() => {}} onUploadAttachments={() => upload.promise} />
+    await withMountedTerminal(view, createHarness(), async ({ container, rerender }) => {
+      const input = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      await actType(input(), 'read')
+      await act(async () => {
+        input().setSelectionRange(4, 4)
+        const clipboardData = makeClipboardData([new File(['abc'], 'a.txt')])
+        input().dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+      })
+      await rerender(<div />)
+      await act(async () => upload.resolve(['/a.txt']))
+      await rerender(view)
+      assert.equal(input().value, 'read /a.txt ')
+    })
+  })
+
+  test('SendBox detaches outstanding uploads when changing terminals', async () => {
+    const upload = deferred<string[]>()
+    const render = (terminalId: string) => React.createElement(SendBox, { terminalId, onSendSequence: () => {}, onUploadAttachments: () => upload.promise })
+    await withMountedTerminal(render('one'), createHarness({ locale: 'en' }), async ({ container, rerender }) => {
+      const input = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+      await actType(input(), 'original')
+      await act(async () => {
+        const clipboardData = makeClipboardData([new File(['abc'], 'a.txt', { type: 'text/plain' })])
+        input().dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData }))
+      })
+      await rerender(render('two'))
+      await actType(input(), 'other')
+      assert.ok(!byTestId<HTMLButtonElement>(container, 'terminal-sendbox-send').disabled)
+      await act(async () => upload.resolve(['/a.txt']))
+      assert.equal(input().value, 'other')
+      await rerender(render('one'))
+      assert.equal(input().value, 'original')
+    })
+  })
+
   test('TerminalWsClient wakes from long mobile backoff on visibility/online/pageshow, guards burst in-flight connects, defers hidden KeepAlive wake, and fast-probes half-open sockets', async () => {
     const advance = startTerminalClock()
     const activeSockets: FakeWebSocket[] = [], hiddenSockets: FakeWebSocket[] = []

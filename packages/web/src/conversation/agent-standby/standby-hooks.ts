@@ -30,31 +30,17 @@ import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
-  admitStandbyFiles,
-  clearStandbyDraft,
-  clearStandbyFocusRequest,
-  conversationDraftScopeKey,
-  currentStandbyDraftEpoch,
-  executeStandbySend,
-  getStandbyDraft,
-  getStandbyFocusRequest,
-  resetEnvStandbyDraft,
-  shouldAutoFocusStandbyTextarea,
-  standbyDraftKey,
-  standbyDraftScopeKey,
-  standbyManageAction,
-  transferStandbyDraftOnProfileSwitch,
-  updateStandbyDraft,
-  useComposerDraftPersistence,
-  useFocusComposerShortcut,
-  useStandbyFocusRequest,
-  type FocusComposerShortcutTarget,
-  type StandbyDraftState,
-  type StandbyFocusRequest,
-  type StandbyModelDefaultEnv,
-  type StandbySendModelPreflight,
-  type StandbySendResult,
-} from '../conversation-stores.js'
+  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, resetEnvStandbyDraft,
+  standbyDraftKey, transferStandbyDraftOnProfileSwitch, updateStandbyDraft, type StandbyDraftState,
+} from './standby-drafts.js'
+import {
+  clearStandbyFocusRequest, getStandbyFocusRequest, shouldAutoFocusStandbyTextarea,
+  useStandbyFocusRequest, type StandbyFocusRequest,
+} from '../standby-focus.js'
+import { conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-persistence.js'
+import { executeStandbySend, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
+import { standbyManageAction, type StandbyModelDefaultEnv } from './standby-model.js'
+import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-focus.js'
 import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from '../plugin-command-exec.js'
 import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 

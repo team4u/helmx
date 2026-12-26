@@ -22,7 +22,9 @@ import type {
 import { areUiPreferencesEqual, cloneUiPreferences, createDefaultUiPreferences, parseUiPreferencesOrNull, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
-import { clearPendingComposerInserts, resetRecoverableDrafts, resetStandbyDrafts } from '../conversation/conversation-stores.js'
+import { clearPendingComposerInserts } from '../conversation/composer-inserts.js'
+import { resetRecoverableDrafts } from '../conversation/composer-recovery.js'
+import { resetStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
@@ -323,7 +325,7 @@ export class HelmxExternalStore {
   getLoadErrorsMap = (): Record<string, string> => this.getStateInternal().loadErrors
   getNavSlice = (): NavSlice => this.getStateInternal().nav
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.getStateInternal().workspaceTabs
-  pruneDeletedConversation = (id: number): void => { clearPendingComposerInserts(id); this.workspaceTabs.pruneDeletedConversation(id) }
+  pruneDeletedConversation = (id: number): void => this.workspaceTabs.pruneDeletedConversation(id)
   getPrimaryTarget = (): ResolvedTarget => this.getStateInternal().nav.primaryTarget
   setSidebarWorkingSet = (ids: readonly number[]): void => { this.sidebarWorkingSetIds = ids }
   getSidebarWorkingSet = (): readonly number[] => this.sidebarWorkingSetIds

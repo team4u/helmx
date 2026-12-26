@@ -8,22 +8,21 @@ import { act, createElement as e } from 'react'
 import type { ArtifactMetadata, ConversationDetail, ConversationLive, ConversationSummary, Profile, QueuedConversationInput } from '@helmx/protocol'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, HELMX_MAX_ATTACHMENT_BYTES } from '../src/conversation/composer-drag-drop.js'
-import { clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert, flushPendingComposerInserts } from '../src/conversation/conversation-stores.js'
+import {
+  clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert,
+  flushPendingComposerInserts,
+} from '../src/conversation/composer-inserts.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import { containsSensitiveCredentialPattern } from '../src/conversation/credential-patterns.js'
 import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
-  COMPOSER_DRAFT_KEY,
-  COMPOSER_INPUT_HISTORY_KEY,
-  buildMergedInputHistory,
-  conversationDraftScopeKey,
-  pushSessionInputHistory,
-  standbyDraftScopeKey,
+  COMPOSER_DRAFT_KEY, COMPOSER_INPUT_HISTORY_KEY, buildMergedInputHistory, parsePersistedInputHistory,
+  MAX_HISTORY_TEXT_CHARS, conversationDraftScopeKey, pushSessionInputHistory, standbyDraftScopeKey,
   type InputHistoryItem,
-} from '../src/conversation/conversation-stores.js'
-import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/conversation-stores.js'
-import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
-import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
+} from '../src/conversation/composer-persistence.js'
+import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/composer-slash-prefs.js'
+import { getRecoverableDraft, setRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
+import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -181,6 +180,59 @@ describe('composer experience upgrades', () => {
         assert.deepEqual(store.uiState.get<string[]>({ owner: 'host', key: 'composer-slash-favorites' }, [], { tier: 'local' }), ['cmd:/new'])
       })
     } finally { anchor.remove() }
+  })
+
+  test('history deduplicates the stored text across sends, reload and timeline reconstruction', () => {
+    const text = 'a'.repeat(MAX_HISTORY_TEXT_CHARS + 10)
+    const session = pushSessionInputHistory(pushSessionInputHistory([], text, [], 1), text, [], 2)
+    assert.equal(session.length, 1)
+    assert.deepEqual(parsePersistedInputHistory(session), session)
+    const entry = { id: 21, kind: 'helmx.input', createdAt: 1000, data: { id: 'in-21', text, origin: 'human' } } as unknown as ConversationDetail['entries'][number]
+    assert.deepEqual(buildMergedInputHistory(session, [entry]), session)
+    assert.deepEqual(parsePersistedInputHistory([{ text: `${text} password=example123` }]), [])
+  })
+
+  test('the same saved history prefix keeps each distinct set of context references', () => {
+    const prefix = 'x'.repeat(MAX_HISTORY_TEXT_CHARS)
+    const entries = [1, 2].map(id => ({
+      id, kind: 'helmx.input' as const, createdAt: id,
+      data: { text: prefix + id, origin: 'human', references: [{ provider: 'test:files', id: `f${id}`, label: `File ${id}` }] },
+    }))
+    const [first, second] = entries.map(entry => entry.data)
+    const one = pushSessionInputHistory([], first!.text, first!.references, 1)
+    const both = pushSessionInputHistory(one, second!.text, second!.references, 2)
+    const timeline = entries as unknown as ConversationDetail['entries']
+    const ids = (items: InputHistoryItem[]) => items.map(item => item.references?.[0]?.id)
+    assert.deepEqual(ids(buildMergedInputHistory([], timeline)), ['f2', 'f1'])
+    assert.deepEqual(ids(buildMergedInputHistory(one, timeline)), ['f1', 'f2'])
+    assert.deepEqual(ids(parsePersistedInputHistory(both)), ['f2', 'f1'])
+  })
+
+  test('queued text and a direct insert in one render replace the selection once and keep arrival order', async () => {
+    const conversation = makeConv(51)
+    const store = makeTestStore({ conversations: [conversation] })
+    await withComposerEditor(store, conversation, async ({ host, initialEditor }) => {
+      await typeComposerText(initialEditor, 'a-b')
+      setComposerSelection(initialEditor, 1, 2)
+      await act(async () => {
+        host.setAttribute('inert', '')
+        assert.equal(dispatchComposerInsert({ conversationId: 51, insertText: '1' }), false)
+        host.removeAttribute('inert')
+        assert.equal(dispatchComposerInsert({ conversationId: 51, insertText: '2' }), true)
+      })
+      await flushAct()
+      assert.equal(readComposerText(initialEditor), 'a12b')
+    })
+  })
+
+  test('deleting a conversation releases all recoverable drafts for that conversation only', () => {
+    const store = makeTestStore({ conversations: [makeConv(81), makeConv(82)] })
+    for (const conversationId of [81, 82, 81]) setRecoverableDraft({ conversationId, text: 'retry', kind: 'failed', attachments: [] })
+    store.pruneDeletedConversation(81)
+    assert.equal(getRecoverableDraft(81), null)
+    assert.equal(getRecoverableDraft(82)?.text, 'retry')
+    store.prepareLogoutHistoryReset()
+    assert.equal(getRecoverableDraft(82), null)
   })
 
   test('session draft recovery, input history popover, conversation-switch isolation, secret redaction, delete/logout eviction & inert bridge', async () => {

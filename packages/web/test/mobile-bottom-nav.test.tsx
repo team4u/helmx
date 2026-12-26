@@ -16,7 +16,7 @@ import {
   MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX, activeMobileBottomNavTab, formatMobileNavTabCount,
   isVisualViewportKeyboardOpen,
 } from '../src/shell/mobile-bottom-nav-model.js'
-import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState } from '../src/shell/workspace-tabs-model.js'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'

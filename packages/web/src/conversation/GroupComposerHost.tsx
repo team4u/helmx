@@ -6,7 +6,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
-import { canRestoreStandbyDraft, isStandbyDraftDirty, standbyDraftKey, useStandbyDraft } from './conversation-stores.js'
+import {
+  canRestoreStandbyDraft, isStandbyDraftDirty, standbyDraftKey, useStandbyDraft,
+} from './agent-standby/standby-drafts.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 
 interface GroupEditorProps {

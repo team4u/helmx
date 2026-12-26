@@ -25,7 +25,6 @@ import { createWakeDispatcher, type WakeDispatcherPorts } from './wake-dispatche
 interface MemberHealingPorts extends WakeDispatcherPorts {
   readonly countPausedWakeups: SwarmCoordinator['groups']['countPausedWakeups']
   readonly appendPost: SwarmCoordinator['groups']['appendPost']
-  readonly releaseManagedWorker: (conversationId: number) => void
   readonly logDiagnostic: (message: string) => void
 }
 
@@ -151,23 +150,22 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const reconcileDeletedWorker = async (groupId: string, conversationId: number, opts?: { deferDelivery?: boolean }): Promise<void> => {
-    ports.releaseManagedWorker(conversationId)
     const current = ports.getGroup(groupId)
     const targetMember = current?.status === 'active' ? current.members.find((m) => m.conversationId === conversationId && m.lifecycle === 'active') : undefined
     if (!targetMember) return
-    if (targetMember.worktreeId) {
-      try { await releaseWorktreeHold(ports.ctx, groupId, targetMember.name, targetMember.worktreeId) } catch (err) {
-        if (!isIgnorableWorktreeError(err)) ports.getCoordinator().reportError(`释放已删除成员 @${targetMember.name} 的工作树持有锁失败`, err)
-      }
-    }
-    await ports.updateGroupMeta(groupId, (draft, block) => {
+    const archived = await ports.updateGroupMeta(groupId, (draft, block) => {
       const target = findActiveMember(draft, targetMember.name)
       if (target?.conversationId !== conversationId) return false
-      block(`Member @${target.name} (#${conversationId}) conversation was deleted while active; worktree hold released and member archived.`, target.lastWakeTaskSeq, opts)
+      block(`Member @${target.name} (#${conversationId}) conversation was deleted while active. The member has been archived.`, target.lastWakeTaskSeq, opts)
       target.lifecycle = 'archived'; target.archivedAt = Date.now()
       clearMemberTaskFields(target, true)
       draft.updatedAt = Date.now()
     })
+    if (archived && targetMember.worktreeId) {
+      try { await releaseWorktreeHold(ports.ctx, groupId, targetMember.name, targetMember.worktreeId) } catch (err) {
+        if (!isIgnorableWorktreeError(err)) ports.getCoordinator().reportError(`释放已删除成员 @${targetMember.name} 的工作树持有锁失败`, err)
+      }
+    }
   }
 
   const reconcileMemberRecoveryState = async (groupId: string, m: GroupMemberState): Promise<void> => {
