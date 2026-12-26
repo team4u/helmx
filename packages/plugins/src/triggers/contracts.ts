@@ -45,6 +45,8 @@ const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.is
 const isFiniteTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
 export const triggerSourceTag = (kind: TriggerKind, id: string): string => `${kind}:${id}`
+// helmx.input retains origin and requestId across restarts, independently of text transformations.
+export const triggerRequestPrefix = (kind: TriggerKind, id: string): string => `trigger:${triggerSourceTag(kind, id)}:`
 export const webhookSecretKey = (id: string): string => `webhook:${id}`
 
 export function parseTriggerSourceTag(tags: readonly string[]): { kind: TriggerKind; id: string } | undefined {

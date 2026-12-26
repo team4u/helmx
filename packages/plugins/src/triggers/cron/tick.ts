@@ -2,8 +2,10 @@
  * cron per-tick decision (`decideTick`), envelope construction, and single-job tick execution
  * (claim-flush-before-dispatch, single catch-up, overlap skipping, and decision-failure backoff).
  */
+import { randomUUID } from 'node:crypto'
 import { HelmxError, type ExternalTriggerEnvelope, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf } from '../../shared-helpers.js'
+import { triggerRequestPrefix } from '../contracts.js'
 import type { TriggerDeliveryTarget } from '../delivery.js'
 import { DECISION_RETRY_FLOOR_MS, type CronClock, type CronDeps, type CronJob } from './contracts.js'
 import { advanceAfterFire, nextFireTime, prevFireTime } from './parse.js'
@@ -38,6 +40,7 @@ export function decideTick(job: CronJob, now: number): TickDecision {
 export const buildCronEnvelope = (job: CronJob, fireAt: number): ExternalTriggerEnvelope => ({
   id: `cron:${job.id}:${fireAt}`,
   source: `cron:${job.id}`,
+  requestId: `${triggerRequestPrefix('cron', job.id)}${randomUUID()}`,
   text: job.text,
   whenBusy: 'followUp',
   createdAt: fireAt,

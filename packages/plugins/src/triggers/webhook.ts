@@ -13,7 +13,7 @@ import {
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
   assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
-  webhookPublicMeta, webhookSecretKey,
+  triggerRequestPrefix, webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
 import { assertTriggerProfileExists, buildTriggerDeliveryTarget, runOnce, type DispatchTriggerHelper } from './delivery.js'
@@ -450,7 +450,7 @@ function createWebhookRequestHandler(
         await dispatch(
           {
             id: `webhook:${id}:${auth.deliveryId}`,
-            requestId: `trigger:webhook:${id}:${metaAtDispatch.rev}:${auth.timestamp}:${auth.deliveryId}`,
+            requestId: `${triggerRequestPrefix('webhook', id)}${metaAtDispatch.rev}:${auth.timestamp}:${auth.deliveryId}`,
             source: `webhook:${id}`,
             text: host.redact(text),
             whenBusy: 'followUp',
