@@ -77,6 +77,22 @@ describe('toConversationEntry & deriveConversationLive', () => {
     assert.ok(empty.text === '' && empty.tools.length === 0)
   })
 
+  it('keeps repeated call arguments with their executing tasks as live slots finish or reorder', () => {
+    const run = { taskId: 1, inputs: [], turns: 1 }
+    const a = { taskId: 2, callId: 'same', name: 'read', status: 'running' }
+    const b = { ...a, taskId: 3 }
+    const c = { ...a, taskId: 4, name: 'write' }
+    const content = ['a', 'b', 'c'].map((path, index) => ({ type: 'toolCall', name: index === 2 ? 'write' : 'read', id: 'same', arguments: { path } }))
+    const entry = { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content }] }
+    const inputs = (state: ReturnType<typeof observeLiveTools>) => deriveConversationLive(1, state, 100).tools.map(slot => slot.input)
+    const first = observeLiveTools({ run, tools: [a, b, c] }, entry)
+    assert.deepEqual(inputs(first), [{ path: 'a' }, { path: 'b' }, { path: 'c' }])
+    assert.deepEqual(inputs(observeLiveTools({ run, tools: [b, a] }, undefined, first)), [{ path: 'b' }, { path: 'a' }])
+    assert.deepEqual(inputs(observeLiveTools({ run, tools: [a] }, undefined, first)), [{ path: 'a' }])
+    assert.deepEqual(inputs(observeLiveTools({ run, tools: [{ ...a, taskId: 5 }] }, undefined, first)), [undefined])
+    assert.deepEqual(inputs(observeLiveTools({ run, tools: [{ ...a, arguments: { path: 'known' } }, b] }, entry)), [{ path: 'known' }, { path: 'b' }])
+  })
+
   it('times only continuous running slots, independently of parallel tools, preview redaction and frame time', () => {
     const run = { taskId: 1, inputs: [], turns: 1 }
     const a = { callId: 'shared', name: 'stream', taskId: 2, status: 'running' }
