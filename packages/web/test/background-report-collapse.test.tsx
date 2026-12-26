@@ -394,6 +394,7 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
       detailEntries: pending ? entries.slice(0, 2) : entries, live: pending ? makeLive([]) : undefined, onRequestEdit: () => {},
     })
     await withStoreRoot(store, timeline(true), async ({ host, rerender }) => {
+      await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
       await actClick(mustQuery(host, '[data-offer]'))
       const detail = mustQuery(document.body, '.helmx-timeline-detail')
       await rerender(timeline(false))
@@ -405,7 +406,7 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
         const card = mustQuery(host, '[data-offer]')
         const process = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
         if (live) {
-          assert.ok(!process.hidden)
+          assert.ok(process.hidden)
           await renderConv(makeConv({ status: 'idle' }), null)
         }
         assert.ok(process.hidden && process.textContent?.includes('检查中'))
@@ -439,8 +440,8 @@ test('等待回传的文字留在执行中，连续汇报后各回合独立收�
     await withStoreRoot(store, timeline(5), async ({ host, rerender }) => {
       await flushAct()
       const first = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
-      assert.ok(!first.hidden && first.textContent?.includes('浏览器复测已通过'))
-      assert.match(host.textContent ?? '', /Running process/)
+      assert.ok(first.hidden && first.textContent?.includes('浏览器复测已通过'))
+      assert.match(host.textContent ?? '', /Waiting for reports/)
       await rerender(timeline(9))
       await flushAct()
       const bodies = [...host.querySelectorAll<HTMLElement>('.msg-ai-process-body')]

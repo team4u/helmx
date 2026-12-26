@@ -14,7 +14,7 @@ import { afterAll, describe, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
-import { HelmxError, validateOrThrow } from '@helmx/protocol'
+import { HelmxError, validateOrThrow, type ToolViewSpec } from '@helmx/protocol'
 import { sleep, waitFor } from '@helmx/test-kit'
 import { createGitTemplate } from '@helmx/test-kit/git'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -343,7 +343,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const env = getEnv()
       const { kernel } = env.app
       const coord = await env.createCoord('Meta Coord')
-      const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec] : [])
+      const views = kernel.plugins.listUi().flatMap(u => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view' ? [u.spec as ToolViewSpec] : [])
       assert.deepEqual(views.flatMap(view => view.toolNames).sort(), [...SWARM_TOOL_NAMES].sort())
       assert.deepEqual(views.filter(view => view.batch).flatMap(view => view.toolNames), ['swarm_dispatch_worker'])
       for (const view of views) {

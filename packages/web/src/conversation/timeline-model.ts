@@ -566,14 +566,6 @@ export function resolveAssistantAnchorEntry(entryIds: ReadonlyArray<number>, ent
   return lastTextEntry ?? lastAssistant
 }
 
-export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): string | undefined {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!
-    if (item.kind === 'assistant' && item.segments.some((s) => s.kind === 'step-group')) return item.key
-  }
-  return undefined
-}
-
 export function unionDurationMs(intervals: ReadonlyArray<readonly [number, number]>): number | undefined {
   const valid = intervals.filter(([s, e]) => typeof s === 'number' && typeof e === 'number' && Number.isFinite(s) && Number.isFinite(e) && e > s)
   if (valid.length === 0) return undefined

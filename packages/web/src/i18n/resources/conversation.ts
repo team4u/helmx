@@ -110,8 +110,6 @@ export const conversationMessages = defineMessages({
   'conv.exec.prevStep': ['Previous step', '上一步'],
   'conv.exec.nextStep': ['Next step', '下一步'],
   'conv.exec.runningOnlyCount': ['{running} running', '{running} 进行中'],
-  'conv.exec.subtasksTitle': ['Subtasks ({count})', '子任务 ({count})'],
-  'conv.exec.swarmTasksTitle': ['Swarm tasks ({count})', '协作任务 ({count})'],
   'conv.exec.batchToggle': ['Toggle {title}', '展开或收起{title}'],
   'conv.exec.parallelTimeHint': ['Wall-clock {wall} (parallel cumulative {cumulative})', '实际并行耗时 {wall}（累计 {cumulative}）'],
   'conv.thinking.steps': ['Thinking ({count} steps)', '思考过程 ({count} 步)'],

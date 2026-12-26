@@ -21,7 +21,6 @@ import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId,
 import {
   buildAssistantModelBoundaries,
   collectToolCallsByName,
-  findLatestProcessTurnKey,
   isQueuedTimelineItem,
   lastEditableHumanInput,
   type EditRequestTarget,
@@ -29,6 +28,7 @@ import {
   type TimelineItem,
   type TurnFailureSegment,
 } from './timeline-model.js'
+import { findLatestProcessTurnKey } from './tool-execution-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {

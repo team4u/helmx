@@ -14,9 +14,8 @@ import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, SubtaskBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
+import { StepGroup, ToolBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnProcess } from './TurnProcess.js'
-import { splitProcess } from './turn-process.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
@@ -98,9 +97,8 @@ function AssistantTurnContent({
   const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
   const backgroundCount = isCurrentTurn && !inherited ? backgroundCalls.filter((id) => activeToolCallIds?.has(id)).length : 0
   const waitingForReport = backgroundCount > 0
-  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
-  const failureKey = activeFailure?.key ?? (turn.endedWithFailure ? turn.segments.findLast(block => block.kind === 'failure')?.key : undefined)
-  const { records, visible } = useMemo(() => splitProcess(presentation.processBlocks, failureKey), [presentation, failureKey])
+  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport, activeFailureKey: activeFailure?.key }), [turn, isBlocked, waitingForReport, activeFailure?.key])
+  const { processBlocks: records, visibleBlocks } = presentation
   // A running tool can move from the process into the reply while its dialog is open.
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
@@ -192,10 +190,10 @@ function AssistantTurnContent({
       return <StepGroup key={block.key} steps={block.steps} active={block.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={open && block === liveGroup} onInspect={onInspectTool} />
     }
     if (block.kind === 'failure') {
-      return <div key={block.key}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
+      return <div key={block.key} data-answer-block={answerIndex}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
     }
     if (block.kind === 'tool-batch') {
-      return <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
+      return <ToolBatchGroup key={block.key} answerIndex={answerIndex} batch={block.batch} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
     const row = <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
     return answerIndex === undefined ? row : <div key={block.key} data-answer-block={answerIndex}>{row}</div>
@@ -205,13 +203,12 @@ function AssistantTurnContent({
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
         {records.length > 0 && (
-          <TurnProcess records={records} running={processRunning} interrupted={!!turn.endedWithFailure && !failureKey}
+          <TurnProcess records={records} running={processRunning} interrupted={!!turn.endedWithFailure && !visibleBlocks.some(block => block.kind === 'failure')}
             backgroundCount={backgroundCount} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
             {open => records.map(block => renderBlock(block, open))}
           </TurnProcess>
         )}
-        {visible.map(block => renderBlock(block))}
-        {presentation.answerBlocks.map((block, index) => renderBlock(block, false, index))}
+        {visibleBlocks.map((block, index) => renderBlock(block, false, index))}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
@@ -277,7 +274,7 @@ function AssistantTurnContent({
             ) : null}
           </div>
         ) : null}
-        {liveStatus && (isBlocked || !records.length || presentation.answerBlocks.length > 0) && (
+        {liveStatus && (isBlocked || !records.length || presentation.answerState === 'provisional') && (
           <TurnLiveIndicator status={liveStatus} elapsedMs={isBlocked ? liveTiming?.waitingMs : records.length ? undefined : liveTiming?.currentRunMs} />
         )}
       </div>

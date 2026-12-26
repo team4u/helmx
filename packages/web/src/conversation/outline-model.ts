@@ -162,11 +162,11 @@ function appendAssistantNodes(
   turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator,
 ): void {
   const anchorId = String(turn.entryIds[0] ?? turn.key)
-  const { processBlocks, answerBlocks } = presentAssistantTurn(turn)
+  const { processBlocks, visibleBlocks } = presentAssistantTurn(turn)
   // A batch has one outline anchor per tool, in rendered order.
-  const segments = processBlocks.flatMap<AssistantSegment>(block => block.kind === 'tool-batch'
+  const segments = [...processBlocks, ...visibleBlocks].flatMap<AssistantSegment>(block => block.kind === 'tool-batch'
     ? block.tools.map(tool => ({ kind: 'tool' as const, key: tool.key, tool }))
-    : [block]).concat(answerBlocks)
+    : [block])
   const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(segments)
   const totalHeadings = allHeadings.length
   const hasText = textSegments.some((seg) => seg.text.trim() !== '')

@@ -877,7 +877,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
     uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
     actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
   })
-  const makeCardView = (toolNames: string[]) => ({ pluginId: 'demo:subtasks', spec: { id: `c-${toolNames[0]}`, toolNames, replaceRow: true, client: { module: 'index.tsx', export: 'SubRow' } } })
+  const makeCardView = (toolNames: string[]) => ({ pluginId: 'demo:subtasks', spec: { id: `c-${toolNames[0]}`, toolNames, replaceRow: true, batch: toolNames.includes('subagent') ? { id: 'jobs', title: 'Subtasks', icon: 'bot' } : undefined, client: { module: 'index.tsx', export: 'SubRow' } } })
   const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
   const t0 = 1_700_000_000_000
 
@@ -894,6 +894,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
   try {
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }), async ({ host, rerender }) => {
       const batchBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      assert.ok(!batchBtn.closest('[hidden], .msg-ai-process'))
       assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
       assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
       assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行|0\/2/)

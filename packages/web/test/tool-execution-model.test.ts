@@ -5,7 +5,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
-  resolveBatchableTaskKind, summarizeToolCollection,
+  summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
@@ -72,7 +72,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
     kind: 'step-group', key, stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: `${key}:tool`, status }) }],
   })
   const plain: AssistantTurn = { kind: 'assistant', key: 'turn:plain', entryIds: [1], live: false, segments: [text('answer', '答案')] }
-  assert.deepEqual(presentAssistantTurn(plain).answerBlocks, plain.segments)
+  assert.deepEqual(presentAssistantTurn(plain).visibleBlocks, plain.segments)
 
   const mixed: AssistantTurn = {
     kind: 'assistant', key: 'turn:mixed', entryIds: [2], live: false,
@@ -80,7 +80,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
   }
   const mixedView = presentAssistantTurn(mixed)
   assert.deepEqual(mixedView.processBlocks.map((b) => b.kind), ['text', 'step-group'])
-  assert.deepEqual(mixedView.answerBlocks, [mixed.segments[2]])
+  assert.deepEqual(mixedView.visibleBlocks, [mixed.segments[2]])
   assert.equal(mixedView.answerState, 'complete')
 
   const failure: AssistantSegment = { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'Provider finish_reason: error' }] }
@@ -90,19 +90,19 @@ test('presentAssistantTurn separates process text and final answer while preserv
   }
   const failedView = presentAssistantTurn(failed)
   assert.deepEqual(failedView.processBlocks.map((b) => b.kind), ['text', 'failure'])
-  assert.deepEqual(failedView.answerBlocks, [])
+  assert.deepEqual(failedView.visibleBlocks, [])
 
   const recovered: AssistantTurn = { ...mixed, segments: [failure, ...mixed.segments] }
   const recoveredView = presentAssistantTurn(recovered)
   assert.deepEqual(recoveredView.processBlocks.map((b) => b.kind), ['failure', 'text', 'step-group'])
-  assert.deepEqual(recoveredView.answerBlocks, [mixed.segments[2]])
+  assert.deepEqual(recoveredView.visibleBlocks, [mixed.segments[2]])
   assert.equal(recoveredView.answerState, 'complete')
   assert.equal(presentAssistantTurn({ ...recovered, live: true }).answerState, 'provisional')
 
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
-  assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).answerBlocks, [])
-  assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).answerBlocks, [])
-  assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
+  assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).visibleBlocks, [])
+  assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).visibleBlocks, [])
+  assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).visibleBlocks, [])
 })
 
 const cardView = (name: string, placement: 'answer' | 'after-answer'): QualifiedToolView => ({
@@ -123,15 +123,15 @@ test('图文按生成顺序混排，后续操作稳定置尾，复制取最后�
   ]
   const result = presentAssistantTurn({ ...reply, segments })
   assert.deepEqual(result.processBlocks.map(b => b.key), ['progress'])
-  assert.deepEqual(result.answerBlocks.map(b => b.key), ['first', 'one', 'last', 'two', 'suggest1', 'suggest2'])
+  assert.deepEqual(result.visibleBlocks.map(b => b.key), ['first', 'one', 'last', 'two', 'suggest1', 'suggest2'])
   assert.equal(result.copyText, '第二段')
   assert.equal(result.answerState, 'complete')
   for (const view of [chart, offer]) {
     const only = presentAssistantTurn({ ...reply, segments: [card('only', view)] })
     assert.equal(only.answerState, 'complete')
     assert.equal(only.copyText, '')
-    assert.deepEqual(only.answerBlocks.map(b => b.key), ['only'])
-    assert.ok(!only.hasProcess)
+    assert.deepEqual(only.visibleBlocks.map(b => b.key), ['only'])
+    assert.ok(!only.processBlocks.length)
   }
 })
 
@@ -148,7 +148,7 @@ test('成功图文后继续思考、步骤或失败重试不丢正文，后续�
   ]
   const result = presentAssistantTurn({ ...reply, segments })
   assert.deepEqual(result.processBlocks.map(b => b.key), ['intro', 'work', 'think', 'failed', 'invalid', 'failure'])
-  assert.deepEqual(result.answerBlocks.map(b => b.key), ['first', 'one', 'caption', 'last', 'suggest'])
+  assert.deepEqual(result.visibleBlocks.map(b => b.key), ['first', 'one', 'caption', 'last', 'suggest'])
   assert.equal(result.copyText, '第二段')
   assert.equal(result.answerState, 'complete')
 })
@@ -160,7 +160,7 @@ test('未成功卡片留在过程，等待和中止不把文字当作最终回�
       const pending = presentAssistantTurn({ ...reply, segments })
       assert.equal(pending.hasOpenProcess, status !== 'error')
       assert.deepEqual(pending.processBlocks, segments)
-      assert.deepEqual(pending.answerBlocks, [])
+      assert.deepEqual(pending.visibleBlocks, [])
       assert.equal(pending.answerState, 'empty')
     }
   }
@@ -169,14 +169,14 @@ test('未成功卡片留在过程，等待和中止不把文字当作最终回�
     presentAssistantTurn(turn, { blocked: true }), presentAssistantTurn(turn, { waitingForReport: true }),
     presentAssistantTurn({ ...turn, followedByReport: true }), presentAssistantTurn({ ...turn, endedWithFailure: true }),
   ]) {
-    assert.deepEqual(result.answerBlocks.map(b => b.key), ['one'])
+    assert.deepEqual(result.visibleBlocks.map(b => b.key), ['one'])
     assert.deepEqual(result.processBlocks.map(b => b.key), ['progress'])
     assert.equal(result.copyText, '')
     assert.equal(result.answerState, 'empty')
   }
   const interrupted = presentAssistantTurn({ ...turn, interrupted: true })
   assert.equal(interrupted.answerState, 'interrupted')
-  assert.deepEqual(interrupted.answerBlocks.map(b => b.key), ['one'])
+  assert.deepEqual(interrupted.visibleBlocks.map(b => b.key), ['one'])
   assert.equal(interrupted.copyText, '')
 })
 
@@ -200,7 +200,7 @@ test('原生调用从执行中到结果落库只展示一次，阶段文字保�
   ]) {
     const result = presentAssistantTurn(items.find(item => item.kind === 'assistant')!)
     assert.deepEqual(result.processBlocks.map(b => b.key), ['text:0'])
-    assert.deepEqual(result.answerBlocks.map(b => b.key), ['tool:one', 'tool:two'])
+    assert.deepEqual(result.visibleBlocks.map(b => b.key), ['tool:one', 'tool:two'])
     assert.equal(result.copyText, '')
   }
 })
@@ -226,7 +226,7 @@ test('实时轨迹与落库图文按同一位置拼接，停用插件后仍保�
   ]) {
     const turn = items.find(item => item.kind === 'assistant')!
     const result = presentAssistantTurn(turn)
-    assert.deepEqual(result.answerBlocks.map(b => b.kind === 'text' ? b.text : b.tool.callId), ['开头', 'b', '结论', 'd', 'a'])
+    assert.deepEqual(result.visibleBlocks.map(b => b.kind === 'text' ? b.text : b.kind === 'tool' ? b.tool.callId : b.key), ['开头', 'b', '结论', 'd', 'a'])
     assert.deepEqual(result.processBlocks.map(b => b.kind), ['step-group'])
     assert.equal(result.copyText, '结论')
     assert.equal(result.answerState, turn.live ? 'provisional' : 'complete')
@@ -235,7 +235,7 @@ test('实时轨迹与落库图文按同一位置拼接，停用插件后仍保�
   assert.deepEqual(disabled.processBlocks.flatMap(b => b.kind === 'step-group'
     ? b.steps.map(step => step.kind === 'tool' ? step.tool.callId : step.thinking.text) : [b.key]),
     ['a', 'text:0', 'b', '继续核实', 'c', 'text:1', 'd'])
-  assert.deepEqual(disabled.answerBlocks, [])
+  assert.deepEqual(disabled.visibleBlocks, [])
 })
 
 test('插话和后续输入保持独立条目，卡片只在所属分片内排列', () => {
@@ -265,9 +265,9 @@ test('插话和后续输入保持独立条目，卡片只在所属分片内排�
     assert.deepEqual(items.map(item => item.kind), ['human', 'assistant', 'plugin-card', 'assistant', 'human'])
     const [before, after] = items.filter(item => item.kind === 'assistant').map(turn => presentAssistantTurn(turn))
     assert.deepEqual(before!.processBlocks.map(b => b.key), ['text:0'])
-    assert.deepEqual(before!.answerBlocks.map(b => b.key), ['tool:before'])
+    assert.deepEqual(before!.visibleBlocks.map(b => b.key), ['tool:before'])
     assert.equal(before!.answerState, 'empty')
-    assert.deepEqual(after!.answerBlocks.map(b => b.key), ['text:0', 'tool:after'])
+    assert.deepEqual(after!.visibleBlocks.map(b => b.key), ['text:0', 'tool:after'])
     assert.equal(after!.copyText, '插话后')
   }
 })
@@ -308,7 +308,7 @@ test('presentAssistantTurn keeps tool-stage text in the process when retry is ab
   assert.equal(turns.length, 1)
   const turn = turns[0]!
   const view = presentAssistantTurn(turn)
-  assert.deepEqual(view.answerBlocks, [])
+  assert.deepEqual(view.visibleBlocks, [])
   assert.deepEqual(view.processBlocks.map((b) => b.kind), ['failure', 'step-group', 'text'])
   assert.equal(turn.interrupted, undefined)
 })
@@ -324,29 +324,28 @@ test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution
   // groupTurnRenderSegments
   const mkView = (pluginId: string, id: string, toolNames: string[], exp: string, module = 'index.tsx') =>
     ({ pluginId, spec: { id, toolNames, replaceRow: true, client: { module, export: exp } } })
-  const subView = mkView('builtin:workflow', 'subagent-card', ['subagent'], 'SubagentToolView')
-  const swarmView = mkView('builtin:swarm', 'swarm-tool-trace', ['swarm_board_read', 'swarm_dispatch_worker'], 'SwarmToolView', 'conversation.tsx')
+  const subView: QualifiedToolView = mkView('builtin:workflow', 'subagent-card', ['subagent'], 'SubagentToolView')
+  subView.spec.batch = { id: 'tasks', title: 'Subtasks', icon: 'bot' }
+  const boardView = mkView('builtin:swarm', 'board', ['swarm_board_read'], 'SwarmToolView', 'conversation.tsx')
+  const swarmView: QualifiedToolView = mkView('builtin:swarm', 'dispatch', ['swarm_dispatch_worker'], 'SwarmToolView', 'conversation.tsx')
+  swarmView.spec.batch = { id: 'tasks', title: 'Swarm tasks', icon: 'network' }
   const segments: AssistantSegment[] = [
     { kind: 'tool', key: 'tool:step1', tool: trace({ key: 'tool:step1', toolName: 'update_steps', toolView: mkView('builtin:steps', 'steps-tool-row', ['update_steps'], 'StepsToolRow') }) },
     { kind: 'tool', key: 'tool:plan1', tool: trace({ key: 'tool:plan1', toolName: 'plan_propose', toolView: mkView('builtin:plan', 'plan-tool-row', ['plan_propose'], 'PlanToolRow') }) },
-    { kind: 'tool', key: 'tool:board1', tool: trace({ key: 'tool:board1', toolName: 'swarm_board_read', toolView: swarmView }) },
+    { kind: 'tool', key: 'tool:board1', tool: trace({ key: 'tool:board1', toolName: 'swarm_board_read', toolView: boardView }) },
     { kind: 'tool', key: 'tool:s1', tool: trace({ key: 'tool:s1', toolName: 'subagent', toolView: subView, input: { name: 'Worker A' } }) },
     { kind: 'tool', key: 'tool:s2', tool: trace({ key: 'tool:s2', toolName: 'subagent', toolView: subView, input: { name: 'Worker B' } }) },
-    { kind: 'tool', key: 'tool:sw1', tool: trace({ key: 'tool:sw1', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { name: 'reading' } }) },
-    { kind: 'tool', key: 'tool:sw2', tool: trace({ key: 'tool:sw2', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { name: 'bench' } }) },
+    { kind: 'tool', key: 'tool:sw1', tool: trace({ key: 'tool:sw1', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { memberName: 'reading' } }) },
+    { kind: 'tool', key: 'tool:sw2', tool: trace({ key: 'tool:sw2', toolName: 'swarm_dispatch_worker', toolView: swarmView, input: { memberName: 'bench' } }) },
     { kind: 'tool', key: 'tool:ask', tool: trace({ key: 'tool:ask', toolName: 'ask_user', input: { title: 'Confirm?' } }) },
     { kind: 'tool', key: 'tool:s3', tool: trace({ key: 'tool:s3', toolName: 'subagent', toolView: subView, input: { name: 'Worker C' } }) },
     { kind: 'text', key: 'text:1', text: 'Done.' },
   ]
-  assert.equal(resolveBatchableTaskKind((segments[0] as Extract<AssistantSegment, { kind: 'tool' }>).tool), undefined)
-  assert.equal(resolveBatchableTaskKind((segments[2] as Extract<AssistantSegment, { kind: 'tool' }>).tool), undefined)
-  assert.equal(resolveBatchableTaskKind((segments[3] as Extract<AssistantSegment, { kind: 'tool' }>).tool), 'subagent')
-  assert.equal(resolveBatchableTaskKind((segments[5] as Extract<AssistantSegment, { kind: 'tool' }>).tool), 'swarm-dispatch')
 
   const blocks = groupTurnRenderSegments(segments)
   assert.deepEqual(blocks.map((b) => b.kind), ['tool', 'tool', 'tool', 'tool-batch', 'tool-batch', 'tool', 'tool', 'text'])
-  if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batchKind === 'subagent' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
-  if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batchKind === 'swarm-dispatch' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
+  if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batch.title === 'Subtasks' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
+  if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batch.title === 'Swarm tasks' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
 
   const described = describeStepGroup(steps, enT)
   assert.equal(described.title, 'Thinking and steps · 5')

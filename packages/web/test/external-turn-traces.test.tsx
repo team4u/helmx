@@ -112,8 +112,8 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       toolViews: [{ pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Card' } } }],
       externalTraces: { settled: [{ turnId: 'with-card', toolSteps: [{ callId: 'one', toolName: 'offer', status: 'done', afterContentIndex: 1 }] }] },
     })[1] as AssistantTurn
-    const { answerBlocks, copyText } = presentAssistantTurn(turn)
-    assert.deepEqual(answerBlocks.map(block => block.kind === 'tool' ? block.tool.callId : block.text), ['Final answer', 'one'])
+    const { visibleBlocks, copyText } = presentAssistantTurn(turn)
+    assert.deepEqual(visibleBlocks.map(block => block.kind === 'tool' ? block.tool.callId : block.kind === 'text' ? block.text : block.key), ['Final answer', 'one'])
     assert.equal(copyText, 'Final answer')
   })
 

@@ -1,20 +1,7 @@
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { toolRowView, type ToolTrace } from './timeline-model.js'
+import type { ToolTrace } from './timeline-model.js'
 import type { TurnRenderBlock } from './tool-execution-model.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
-
-/** Standalone rows own navigation, approvals and live plugin subscriptions even when the log is closed. */
-export function splitProcess(blocks: readonly TurnRenderBlock[], terminalFailureKey?: string) {
-  const records: TurnRenderBlock[] = []
-  const visible: TurnRenderBlock[] = []
-  for (const block of blocks) {
-    const standalone = block.kind === 'tool-batch' || (block.kind === 'tool' &&
-      (toolRowView(block.tool)?.spec.placement ?? 'process') === 'process')
-    if (standalone || (block.kind === 'failure' && block.key === terminalFailureKey)) visible.push(block)
-    else records.push(block)
-  }
-  return { records, visible }
-}
 
 function shortLine(text: string): string {
   return text.slice(0, 320).trim().split('\n', 1)[0]!.replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()

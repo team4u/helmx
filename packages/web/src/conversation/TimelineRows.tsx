@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, HelmxIcon, IconButton, LoadingState,
-  StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
+  resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { isRecord, useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -32,7 +32,7 @@ import {
 import {
   describeStepGroup,
   toolLinePresentation,
-  type StandaloneTaskBatchKind,
+  type ToolBatch,
   type ToolCollectionSummary,
 } from './tool-execution-model.js'
 
@@ -285,20 +285,22 @@ function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
   )
 }
 
-export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
-  batchKind,
+export const ToolBatchGroup = memo(function ToolBatchGroup({
+  batch,
+  answerIndex,
   tools,
   summary,
   conversationId,
   activeToolCallIds,
 }: {
-  batchKind: StandaloneTaskBatchKind
+  batch: ToolBatch
+  answerIndex?: number
   tools: ReadonlyArray<ToolTrace>
   summary: ToolCollectionSummary
   conversationId: number
   activeToolCallIds?: ReadonlySet<string>
 }): ReactNode {
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const bodyId = useId()
   const [selected, setSelected] = useState<DetailSelection | null>(null)
@@ -322,18 +324,17 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
     return () => el.removeEventListener('helmx:reveal-outline-card', onReveal)
   }, [tools, setOpen])
 
-  const isSubagent = batchKind === 'subagent'
-  const title = t(isSubagent ? 'conv.exec.subtasksTitle' : 'conv.exec.swarmTasksTitle', { count: tools.length })
+  const title = `${resolveLocalizedText(batch.title, locale)} (${tools.length})`
   const settledDone = tools.filter((tool) => tool.status === 'done' && !tool.isError && !(tool.callId && activeToolCallIds?.has(tool.callId))).length
   const allSettledDone = !hasActive && settledDone >= tools.length && tools.length > 0
   const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
   const lightLabel = hasActive ? t('conv.exec.runningOnlyCount', { running: runningCount }) : t('status.completed')
 
   return (
-    <div ref={rootRef} className="trace-group trace-subtask-batch">
+    <div ref={rootRef} className="trace-group trace-subtask-batch" data-answer-block={answerIndex}>
       <TimelineRow
         title={title}
-        icon={hasActive ? 'loader' : isSubagent ? 'bot' : 'network'}
+        icon={hasActive ? 'loader' : batch.icon}
         spinning={hasActive}
         summary={summary.targetsPreview || undefined}
         disclosure={{ open, controls: bodyId, label: t('conv.exec.batchToggle', { title }), onToggle: toggle }}
