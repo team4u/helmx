@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import '../../src/styles.css'
 import '../../src/responsive.css'
 import { DirectoryPickerModal, PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
-import { Button, Input, ModalDialog, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
+import { Button, Input, ModalDialog, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, MobilePreviewBar, MobilePreviewProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
 import { MarkdownView } from '../../src/conversation/MarkdownView.js'
 import { preloadWebLocale } from '../../src/i18n/catalog.js'
@@ -62,7 +62,7 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
           <DialogContent className="right-stage-overlay-dialog" aria-describedby={undefined}>
             <DialogTitle className="sr-only">Split file preview</DialogTitle>
             <Button onClick={() => setNested(true)}>Inspect steps</Button>
-            {nested && <ModalDialog open dockable allowDock={false} allowMinimize={false} title="Steps" onClose={() => setNested(false)}>
+            {nested && <ModalDialog open allowFullscreen title="Steps" onClose={() => setNested(false)}>
               {sampleTabs.map(tab => <p key={tab.key}>{tab.label}</p>)}
             </ModalDialog>}
             <PaneToolbar className="preview-surface-toolbar" start={<Button onClick={() => setSplitPreview(false)}>Return from split</Button>} meta="notes.md" />
@@ -124,7 +124,7 @@ function Fixture({ store }: { store: HelmxExternalStore }) {
           <DropdownMenu.Content side="top" portalled><DropdownMenu.Item>Menu item</DropdownMenu.Item></DropdownMenu.Content>
         </DropdownMenu>
       </ModalDialog>
-      <ModalMinimizedBar />
+      <MobilePreviewBar />
       <ToastOverlay />
     </main>
   )
@@ -204,7 +204,7 @@ if (noticeVersion !== null) {
       <HelmxExternalStoreContext.Provider value={store}>
         <PluginClientHostContext.Provider value={hostPort}>
           <PluginClientContext.Provider value={mermaidContext}>
-            <ModalWindowProvider><Fixture store={store} /></ModalWindowProvider>
+            <MobilePreviewProvider><Fixture store={store} /></MobilePreviewProvider>
           </PluginClientContext.Provider>
         </PluginClientHostContext.Provider>
       </HelmxExternalStoreContext.Provider>

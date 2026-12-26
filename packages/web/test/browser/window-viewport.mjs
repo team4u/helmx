@@ -62,7 +62,7 @@ const clearsControls = async (selector, titlebar, height) => {
 }
 const closePreview = async (name) => {
   await click(name)
-  await browser('wait', '--fn', `!document.querySelector('.helmx-modal-fullscreen, .helmx-modal-docked')`)
+  await browser('wait', '--fn', `!document.querySelector('.helmx-modal-fullscreen')`)
 }
 
 try {
@@ -160,13 +160,10 @@ try {
     await insideTitlebar('.helmx-modal-header-actions button:last-child', titlebar)
     await click('Zoom in (+)')
     await browser('wait', '--text', '120%')
-    if (width > 860) {
-      await click('Dock to side')
-      assert.deepEqual(await verticalBounds('.helmx-modal-docked'), { top: 0, bottom: height })
-      await insideTitlebar('.helmx-modal-header-actions button:last-child', titlebar)
-      await click('Minimize')
-      await browser('click', '[data-modal-restore-id]')
-      await browser('wait', '.helmx-modal-docked')
+    if (width <= 860) {
+      await click('Suspend preview')
+      await browser('click', '[data-resume-preview]')
+      await browser('wait', '.helmx-modal-fullscreen')
       await browser('wait', '--text', '120%')
     }
     await closePreview('Close (Esc)')
@@ -306,12 +303,7 @@ try {
   await click('Open diagram')
   await browser('wait', '.helmx-modal-fullscreen')
   await toastIsHidden()
-  await click('Dock to side')
-  await browser('wait', '.helmx-modal-docked')
-  await browser('wait', visibleToast)
-  await browser('focus', '.helmx-modal-docked button[aria-label="Minimize"]')
-  await browser('press', 'Enter')
-  await browser('wait', '[data-modal-restore-id]')
+  await closePreview('Close (Esc)')
   await browser('wait', visibleToast)
   await click('Open provider configuration')
   await toastIsHidden()
@@ -321,7 +313,7 @@ try {
   await click('Close')
   await browser('wait', visibleToast)
   assert.doesNotMatch(await browser('snapshot', '-s', visibleToast), /Saved provider configuration for Fixture provider/)
-  console.log('Toast modal, local save, keyboard Undo, docking and minimize: passed')
+  console.log('Toast modal, local save, keyboard Undo and preview dismissal: passed')
 
   // Mount the real app and reproduce the update notice with system chrome at either edge.
   for (const { width, height, titlebar } of cases) {

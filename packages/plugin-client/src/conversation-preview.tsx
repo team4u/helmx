@@ -40,7 +40,7 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}
   </>
-  return <ModalDialog open dockable sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
+  return <ModalDialog open allowFullscreen mobilePreview sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
     className={creating ? undefined : 'conversation-preview'} title={creating ? title : <span className="sr-only">{title}</span>}
-    windowTitle={title} titleExtra={controls} headerActions={actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
+    titleExtra={controls} headerActions={actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
 }

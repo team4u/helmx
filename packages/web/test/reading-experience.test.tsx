@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { KeepAliveBoundary, ModalMinimizedBar, ModalWindowProvider } from '@helmx/ui'
+import { KeepAliveBoundary, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import {
   CORE_CONVERSATION_REF_PROVIDER,
   CORE_WORKSPACE_REF_PROVIDER,
@@ -279,7 +279,7 @@ describe('reading-experience', () => {
     })
   })
 
-  test('wide table modal (streaming/CSV/Activity hide/inert minimize), StandardCodeBlock auto-fold/fold viewport pin/changes jump, and TimelineHumanMessage context refs', async () => {
+  test('wide table modal (streaming/CSV/Activity hide/inert suspension), StandardCodeBlock auto-fold/fold viewport pin/changes jump, and TimelineHumanMessage context refs', async t => {
     const store = makeTestStore()
     const md = '| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | "hi,all" |'
     const tree = (text: string) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming: true }))
@@ -305,12 +305,14 @@ describe('reading-experience', () => {
       assert.ok(dlStub.calls.length === 1 && /text\/csv/.test(dlStub.calls[0]!.type) && (await dlStub.calls[0]!.text()) === 'A,B,C,D\n1,2,3,"""hi,all"""\n4,5,6,streamed')
     })
 
-    // Activity hide & inert split close wide table & unregister minimized windows
+    // Closing an inert split removes its suspended table preview.
+    const media = mockMatchMedia(query => query.includes('max-width: 860px'))
+    t.onTestFinished(media.restore)
     const kaTree = (staged: boolean, inert = false) => e(HostStoreProviders, { value: store },
-      e(ModalWindowProvider, null,
+      e(MobilePreviewProvider, null,
         e(KeepAliveBoundary, { active: staged, children: e(ConversationVisibilityContext.Provider, { value: { conversationId: 1, staged } }, e('section', { inert, 'data-conversation-staged': String(staged) }, e(MarkdownView, { text: '| Name | Result |\n|---|---|\n| 1 | Wide |', conversationId: 1 }))) }),
         e('button', { type: 'button', 'data-helmx-panel': 'primary', tabIndex: 0 }, 'Other pane'),
-        e(ModalMinimizedBar),
+        e(MobilePreviewBar),
       ))
     await withMountedRoot(kaTree(true), async ({ host, rerender }) => {
       const scroller = host.querySelector<HTMLElement>('.msg-md-table-scroll')!
@@ -326,14 +328,16 @@ describe('reading-experience', () => {
       await rerender(kaTree(true))
       assert.ok(document.querySelector('.helmx-modal-fullscreen') === null)
       await openTbl()
-      await actClick(document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen button[aria-label="Minimize"]')!)
-      assert.ok(document.querySelector('[data-modal-restore-id]') !== null)
+      await actClick(document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen button[aria-label="Suspend preview"]')!)
+      assert.ok(document.querySelector('[data-resume-preview]') !== null)
       await rerender(kaTree(true, true))
       await flushMacrotask()
-      assert.ok(document.querySelector('[data-modal-restore-id]') === null)
+      assert.ok(document.querySelector('[data-resume-preview]') === null)
       await rerender(kaTree(true))
       await openTbl()
     })
+
+    media.restore()
 
     // StandardCodeBlock auto-fold, fold viewport pin, download & changes workbench jump
     const cbStore = makeTestStore({ conversations: [makeConv(1)], plugins: [realChangesPlugin], uiContributions: [realChangesPanel] })

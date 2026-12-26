@@ -1,5 +1,5 @@
 /**
- * Dockable side-by-side Git version history & CAS-guarded restore inspector (`NoteHistoryDrawer`).
+ * Git version history & CAS-guarded restore inspector (`NoteHistoryDrawer`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -113,7 +113,7 @@ export const NoteHistoryDrawer = memo(function NoteHistoryDrawer({
   return (
     <>
       <ModalDialog
-        open={open} onClose={onClose} onCloseAutoFocus={onCloseAutoFocus} dockable defaultWindowMode="docked" size="lg" flushBody inline={inline}
+        open={open} onClose={onClose} onCloseAutoFocus={onCloseAutoFocus} allowFullscreen size="lg" flushBody inline={inline}
         icon="history" className="notes-history-panel" title={t(HISTORY_COPY.drawerTitle)}
         titleExtra={noteTitle.trim() !== '' ? <Badge tone="neutral">{noteTitle}</Badge> : undefined}
         description={notePath}

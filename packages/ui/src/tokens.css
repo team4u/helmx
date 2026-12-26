@@ -12,7 +12,6 @@
   --conversation-gutter: 24px;
   --helmx-window-top: 0px;
   --helmx-window-height: calc(100dvh - var(--helmx-window-top));
-  --helmx-modal-dock-width: clamp(360px, 42vw, 760px);
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

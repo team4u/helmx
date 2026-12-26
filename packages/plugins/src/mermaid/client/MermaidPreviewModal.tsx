@@ -57,7 +57,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
 
   return (
     <ModalDialog
-      open dockable onClose={onClose} size="fullscreen" flushBody
+      open mobilePreview onClose={onClose} size="fullscreen" flushBody
       title={t(C.previewTitle)} closeLabel={t(C.closeTitle)} className="mermaid-preview-modal"
       onOpenAutoFocus={(event) => { if (focusStage()) event.preventDefault() }}
       toolbar={

@@ -2,10 +2,7 @@ import React from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { DialogRoot, DialogPortal, DialogTitle, DialogDescription, DialogOverlay, DialogContent, type DialogFrameOptions } from './DialogFrame.js'
 
-export interface DialogProps extends RadixDialog.DialogProps, DialogFrameOptions {
-  /** Override whether this dialog occupies a modal z-index slot in `overlayStack`. */
-  overlayActive?: boolean
-}
+export interface DialogProps extends RadixDialog.DialogProps, DialogFrameOptions {}
 export interface DialogPortalProps extends RadixDialog.DialogPortalProps { inline?: boolean }
 export interface DialogOverlayProps extends RadixDialog.DialogOverlayProps {}
 export interface DialogContentProps extends RadixDialog.DialogContentProps {}

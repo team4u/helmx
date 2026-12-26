@@ -2,7 +2,6 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMicrotasks, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSkill, stubStoreActions } from './helpers/fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
@@ -11,7 +10,6 @@ import type { ScopedSkillTransport } from '../src/skills/skill-scope-api.js'
 
 ensureHappyDom()
 
-const { ModalDockStageSlot, ModalWindowProvider, ModalWindowRegistry } = await import('@helmx/ui')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { SkillPreviewModal } = await import('../src/skills/SkillPreviewModal.js')
 
@@ -117,7 +115,7 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
     assert.ok(missingConv.host.querySelector('[role="alert"]')?.textContent?.includes('#999'))
   })
 
-  it('closes foreground modal before opening SkillCenter, while docked viewer stays open', async () => {
+  it('closes foreground modal before opening SkillCenter', async () => {
     const events: string[] = []
     const skill = makeSkill({ id: 'git-commit', name: 'Git Commit', source: 'agents' })
     const readTransport: Pick<ScopedSkillTransport, 'readFile'> = { readFile: async () => ({ text: '# Git Commit' }) }
@@ -133,25 +131,6 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
     await actClick(buttonByText(host, 'Open in Skills Center')!)
     assert.deepEqual(events, ['close', 'open:skills:git-commit'])
     assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'skills', skillId: 'git-commit' })
-
-    // Docked mode keeps viewer open when jumping to SkillCenter
-    events.length = 0
-    const registry = new ModalWindowRegistry({ canDock: true })
-    const dockedStore = makeTestStore({ locale: 'en', assetsLoaded: true, sseConnected: true, skills: [skill] })
-    stubStoreActions(dockedStore, { openTarget: (t) => recordTarget(t) })
-    const dockedMounted = await mountDomRoot(e(
-      HostStoreProviders, { value: dockedStore },
-      e(ModalWindowProvider, {
-        registry, canDock: true,
-        children: e(React.Fragment, null, e(ModalDockStageSlot), e(SkillPreviewModal, { skillId: 'git-commit', windowId: 'skill:hub:git-commit', onClose: () => { events.push('close') }, readTransport })),
-      }),
-    ))
-    mountedRoots.push(dockedMounted)
-    await flushMicrotasks()
-    await act(async () => { registry.setMode('skill:hub:git-commit', 'docked') })
-    await waitForCondition(() => Boolean(document.body.querySelector('.helmx-modal-docked .skill-reader-doc')?.textContent?.includes('Git Commit')))
-    await actClick(buttonByText(document.body.querySelector('.helmx-modal-docked')!, 'Open in Skills Center')!)
-    assert.deepEqual(events, ['open:skills:git-commit'])
   })
 
   it('shouldOpenCenterInRightSplit handles wide/narrow & empty/occupied right stage boundaries', () => {

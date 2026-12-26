@@ -109,7 +109,7 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
     if (last) setPages([...pages, { createdAt: last.createdAt, dispatchId: last.dispatchId }])
   }
   const task = selected && data?.dispatches.find(d => d.dispatchId === selected.dispatchId && d.targetConversationId === selected.targetConversationId && visible(d))
-  return <ModalDialog open dockable title={selected ? t('Report', '工作回报') : t('Recent results', '最近回报')}
+  return <ModalDialog open allowFullscreen mobilePreview title={selected ? t('Report', '工作回报') : t('Recent results', '最近回报')}
     onClose={close} meta={task && <MonoId value={`#${task.targetConversationId}`} />}>
     <Stack gap="md">
       {selected && <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => setView('all')}>

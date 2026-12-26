@@ -79,7 +79,7 @@ export function DreamChanges({ change }: { change: DreamChange }): ReactNode {
       <Button size="sm" variant="inline" aria-haspopup="dialog" onClick={() => setOpen(true)}>{title}</Button>
       <HelperText className="tabular-nums">{time}</HelperText>
       {diff && (
-        <ModalDialog open dockable size="lg" title={title} meta={time} onClose={() => setOpen(false)}>
+        <ModalDialog open allowFullscreen mobilePreview size="lg" title={title} meta={time} onClose={() => setOpen(false)}>
           {diff.partial && <Callout tone="warn">{t(C.dreamPartial)}</Callout>}
           {diff.changed ? <DiffView hunks={diff.hunks} wrapLines showLineNumbers={!diff.partial} showHunkHeaders={!diff.partial} foldThresholdRows={80} ariaLabel={title} />
             : !diff.partial && <EmptyState compact title={t(C.dreamNoChanges)} />}

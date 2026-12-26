@@ -101,7 +101,7 @@ export function NoteInternalLinkPreview({ request, store, onClose, onEnter, onLe
 
   if (request.mobile) {
     return (
-      <ModalDialog open sheet dockable allowDock={false} allowMinimize={false} flushBody size="lg"
+      <ModalDialog open sheet allowFullscreen flushBody size="lg"
         className="notes-link-preview-sheet" portalContainer={portalContainer} title={titleText} headerActions={actions}
         onClose={() => { returnFocus.current = true; onClose() }} onCloseAutoFocus={onCloseAutoFocus}>
         {reader}

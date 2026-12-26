@@ -61,7 +61,7 @@ describe('right-stage-doc-tabs', () => {
       const [open, setOpen] = useState(false)
       return <>
         <button type="button" onClick={() => setOpen(true)}>Open inspector</button>
-        <ModalDialog open={open} onClose={() => setOpen(false)} dockable defaultWindowMode="docked" title="Inspector" className="test-stage-inspector">
+        <ModalDialog open={open} onClose={() => setOpen(false)} allowFullscreen title="Inspector" className="test-stage-inspector">
           <p>Inspector contents</p>
         </ModalDialog>
       </>

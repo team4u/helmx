@@ -78,7 +78,7 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
 
   return (
     <div onKeyDown={navigation !== undefined ? onKeyDown : undefined}>
-      <ModalDialog open sheet={compact} dockable allowDock={false} allowMinimize={false} onClose={onClose}
+      <ModalDialog open sheet={compact} allowFullscreen onClose={onClose}
         className="helmx-timeline-detail" size="lg" title={titleText} icon={icon} titleExtra={meta} headerActions={headerActions}>
         {body}
       </ModalDialog>

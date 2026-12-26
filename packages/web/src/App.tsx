@@ -9,7 +9,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentType,
   type CSSProperties,
   type ExoticComponent,
@@ -21,10 +20,8 @@ import {
   Button,
   HelmxIcon,
   LoadingState,
-  ModalDockStageSlot,
-  ModalMinimizedBar,
-  ModalWindowProvider,
-  ModalWindowRegistry,
+  MobilePreviewBar,
+  MobilePreviewProvider,
   Stack,
   StatusLight,
   TooltipProvider,
@@ -80,7 +77,6 @@ import { useQuietNotifier } from './shell/use-quiet-notifier.js'
 import { useToastAnchor } from './shell/use-toast-anchor.js'
 import { useVersionWatcher } from './shell/use-version-watcher.js'
 import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
-import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
 import { WorkspaceEditors } from './shell/WorkspaceEditors.js'
 import { WorkspaceHeader } from './shell/WorkspaceHeader.js'
@@ -264,8 +260,6 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
 
-  const [modalWindowRegistry] = useState(() => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }))
-  const modalWindowSnap = useSyncExternalStore(modalWindowRegistry.subscribe, modalWindowRegistry.getSnapshot, modalWindowRegistry.getSnapshot)
   const [mobileSurface, setMobileSurface] = useState<'drawer' | 'tabs' | null>(null)
   const sidebarOpen = mobileSurface === 'drawer'
   const mobileTabSwitcherOpen = mobileSurface === 'tabs'
@@ -303,7 +297,6 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const rememberedDrafts = useRememberedRightDrafts()
   const mountRightStage = rightStage.tabs.length > 0 || rememberedDrafts.length > 0 || (isInlineRightStage && hasRememberedRight)
   const showOverlayRightStage = rightOpen && !isInlineRightStage
-  const hasDockedModal = !isDrawerViewport && !focusMode && modalWindowSnap.dockedEntry !== null
   const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending && !focusMode)
   const shortViewport = useMediaQuery('(max-height: 450px)')
   const showMobileBottomNav = isDrawerViewport && !shortViewport && authenticated && !homeLandingPending && !focusMode && !mobileKeyboardOpen
@@ -311,12 +304,10 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const lastFocus = useRef<{ element: HTMLElement; testId: string | null }>(null)
   const rememberFocus = (element: HTMLElement) => { lastFocus.current = { element, testId: element.getAttribute('data-testid') } }
   const beforeFocusMode = useRef<{
-    element?: HTMLElement; testId?: string | null; dockedId?: string; autoFocused: boolean
+    element?: HTMLElement; testId?: string | null; autoFocused: boolean
   } | null>(null)
   const justRestoredFocusRef = useRef(false)
   const prevFocusModeRef = useRef(focusMode)
-  const rightOpenRef = useRef(rightOpen)
-  rightOpenRef.current = rightOpen
 
   useEffect(() => {
     const wasFocus = prevFocusModeRef.current
@@ -325,24 +316,19 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
       const hasLive = active !== null && active !== document.body && active !== document.documentElement
       setMobileSurface(null)
-      const docked = modalWindowRegistry.getSnapshot().dockedEntry
       const pane = primaryPaneRef.current
-      const autoFocused = !!pane && (!hasLive || !!active.closest('.helmx-sidebar, .workspace-tab-bar, .helmx-right-pane, .helmx-modal-dock-slot, .mobile-bottom-nav, .mobile-nav-toggle'))
+      const autoFocused = !!pane && (!hasLive || !!active.closest('.helmx-sidebar, .workspace-tab-bar, .helmx-right-pane, .mobile-bottom-nav, .mobile-nav-toggle'))
       beforeFocusMode.current = {
         element: hasLive ? active : lastFocus.current?.element,
         testId: (hasLive ? active.getAttribute('data-testid') : null) ?? lastFocus.current?.testId,
-        dockedId: docked?.id, autoFocused,
+        autoFocused,
       }
-      if (docked) modalWindowRegistry.setMode(docked.id, 'minimized')
       if (autoFocused) focusVisibleElementInContainer(pane, { preferSelector: COMPOSER_PREFER_SELECTOR })
       return
     }
     if (wasFocus && !focusMode) {
-      const { dockedId, element: prevEl, testId: prevTestId, autoFocused } = beforeFocusMode.current ?? {}
+      const { element: prevEl, testId: prevTestId, autoFocused } = beforeFocusMode.current ?? {}
       beforeFocusMode.current = null
-      if (dockedId && !isDrawerViewport && !rightOpenRef.current && modalWindowRegistry.getSnapshot().entries.some((e) => e.id === dockedId && e.mode === 'minimized')) {
-        modalWindowRegistry.setMode(dockedId, 'docked')
-      }
       const active = document.activeElement
       const shouldRestore = !active || active === document.body || active === document.documentElement || (active instanceof Element && (active.closest('.focus-mode-exit-btn') !== null || !isElementVisibleInDocument(active)))
       if (shouldRestore || autoFocused) {
@@ -355,17 +341,9 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         }
       }
     }
-  }, [focusMode, isDrawerViewport, modalWindowRegistry])
+  }, [focusMode])
 
-  const handleModalDockActivate = useCallback(() => { if (rightOpenRef.current) collapseRightStage() }, [collapseRightStage])
-  const prevShowInlineRef = useRef(showInlineRightStage)
   const prevRightFocusRef = useRef<{ showInlineRightStage: boolean; focusedPanel: FocusedPanel; activeKey: string }>({ showInlineRightStage, focusedPanel, activeKey: rightStage.activeKey })
-
-  useEffect(() => {
-    const wasInline = prevShowInlineRef.current
-    prevShowInlineRef.current = showInlineRightStage
-    if (!wasInline && showInlineRightStage && modalWindowSnap.dockedEntry) modalWindowRegistry.setMode(modalWindowSnap.dockedEntry.id, 'minimized')
-  }, [showInlineRightStage, modalWindowSnap.dockedEntry, modalWindowRegistry])
 
   useEffect(() => {
     const prev = prevRightFocusRef.current
@@ -521,11 +499,10 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   if (!authenticated) return <AuthGate />
 
   return (
-    <ModalWindowProvider registry={modalWindowRegistry} hideFloatingWindows={focusMode} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
-      <WorkspaceEditors>
+    <MobilePreviewProvider>
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${hasDockedModal ? ' has-modal-dock' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
         onFocusCapture={(e) => {
           if (focusMode || !(e.target instanceof HTMLElement) || e.target === shellRef.current) return
           rememberFocus(e.target)
@@ -562,6 +539,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         />
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
           <WorkspaceHeader connectionDelayMs={connectionBannerDelayMs} />
+          <WorkspaceEditors>
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
@@ -609,7 +587,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               </div>
             )}
           </div>
-          {!focusMode && <ModalMinimizedBar />}
+          {!focusMode && <MobilePreviewBar />}
           {showMobileBottomNav && (
             <MobileBottomNav
               tabSwitcherOpen={mobileTabSwitcherOpen}
@@ -619,8 +597,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               portalContainer={shellEl}
             />
           )}
+          </WorkspaceEditors>
         </main>
-        <ModalDockStageSlot />
         <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
         {activeModal?.kind === 'command-palette' && (
           isDrawerViewport && activeModal.initialScope === 'activity' ? <TaskView onClose={closeModal} /> : (
@@ -636,8 +614,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         )}
         {toastPortalHost ? createPortal(toast, toastPortalHost) : toast}
       </div>
-      </WorkspaceEditors>
-    </ModalWindowProvider>
+    </MobilePreviewProvider>
   )
 }
 

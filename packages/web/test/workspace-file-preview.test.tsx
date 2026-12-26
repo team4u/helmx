@@ -5,11 +5,11 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
-import { ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@helmx/ui'
+import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
-import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { getByRole, openMenuAndClick, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub, withPreviewFetch } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
@@ -469,7 +469,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     })
   })
 
-  test('in-place refresh (turn settlement/manual/focus/visibilitychange), error stale badge, minimize suppress/restore, and prefetch-then-open', async () => {
+  test('in-place refresh (turn settlement/manual/focus/visibilitychange), error stale badge, suspension and prefetch-then-open', async t => {
     // In-place refresh preserving DOM & scrollTop
     await withObjectUrlShim(async (shim) => {
       let currentContent = '# Version 1\n\nInitial body'
@@ -568,10 +568,10 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       })
     })
 
-    // Minimized suppresses refresh and revalidates on restore
+    // Suspension suppresses refresh and revalidates on restore
     await withObjectUrlShim(async () => {
       let fetches = 0
-      let content = '# Initial Minimized Test'
+      let content = '# Initial Suspended Test'
       const subscriptions: AbortSignal[] = []
       await withFetchStub(async (input, init) => {
         if (String(input).includes('/files/watch')) {
@@ -582,29 +582,31 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         return new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })
       }, async () => {
         const store = makeTestStore({ conversations: [conv(8, '/repo', { status: 'working', completionSeq: 1 })] })
-        const registry = new ModalWindowRegistry({ canDock: true })
+        const media = mockMatchMedia(query => query.includes('max-width'))
+        t.onTestFinished(media.restore)
         await withMountedRoot(
           <HostStoreProviders value={store}>
-            <ModalWindowProvider registry={registry} canDock>
-              <ModalMinimizedBar />
-              <WorkspaceFilePreviewModal conversationId={8} path="docs/parked.md" windowId="file:8:docs/parked.md" onClose={() => {}} inline />
-            </ModalWindowProvider>
+            <MobilePreviewProvider>
+              <MobilePreviewBar />
+              <WorkspaceFilePreviewModal conversationId={8} path="docs/parked.md" onClose={() => {}} inline />
+            </MobilePreviewProvider>
           </HostStoreProviders>,
           async () => {
             await flush()
             assert.equal(fetches, 1)
-            await clickAndFlush(document.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]'))
+            await clickAndFlush(document.querySelector<HTMLButtonElement>('button[aria-label="Suspend preview"]'))
             assert.deepEqual(subscriptions.map((signal) => signal.aborted), [true])
-            content = '# Updated While Minimized'
+            content = '# Updated While Suspended'
             await act(async () => { window.dispatchEvent(new Event('focus')); store.updateLive((p) => ({ ...p, conversations: [conv(8, '/repo', { status: 'idle', completionSeq: 2 })] })) })
             await flush()
             assert.equal(fetches, 1)
-            await clickAndFlush(document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore'))
+            await clickAndFlush(document.querySelector<HTMLButtonElement>('[data-resume-preview]'))
             assert.deepEqual(subscriptions.map((signal) => signal.aborted), [true, false])
             assert.equal(fetches, 2)
-            assert.match(document.body.textContent ?? '', /Updated While Minimized/)
+            assert.match(document.body.textContent ?? '', /Updated While Suspended/)
           },
         )
+        media.restore()
       })
     })
 
@@ -840,9 +842,9 @@ test('artifact links in one answer share its document sequence without duplicate
   })
 })
 
-test('floating HTML previews lose script authorization when hidden and cancel pending assets on page hide', async () => {
+test('HTML previews lose script authorization on suspension and cancel pending assets on page hide', async t => {
   const store = makeTestStore({ conversations: [conv(8, '/repo')] })
-  const registry = new ModalWindowRegistry({ canDock: true })
+  t.onTestFinished(mockMatchMedia(query => query.includes('max-width')).restore)
   const assets: AbortSignal[] = []
   await withObjectUrlShim(() => withPreviewFetch(async (input, init) => {
     const path = new URL(String(input), 'http://test').searchParams.get('path')!
@@ -857,18 +859,18 @@ test('floating HTML previews lose script authorization when hidden and cancel pe
     } })
   }, () => withMountedRoot(
     <HostStoreProviders value={store}>
-      <ModalWindowProvider registry={registry} canDock>
-        <WorkspaceFilePreviewModal conversationId={8} path="page.html" windowId="html-preview" onClose={() => {}} inline />
-      </ModalWindowProvider>
+      <MobilePreviewProvider>
+        <MobilePreviewBar />
+        <WorkspaceFilePreviewModal conversationId={8} path="page.html" onClose={() => {}} inline />
+      </MobilePreviewProvider>
     </HostStoreProviders>, async () => {
       const run = () => document.querySelector<HTMLButtonElement>('button[aria-label="Run JavaScript"]')
       await waitForCondition(() => !!run() && !run()?.disabled)
-      await act(async () => registry.setMode('html-preview', 'floating'))
       await actClick(run())
       assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
-      await act(async () => registry.setFloatingWindowsHidden(true))
+      await actClick(document.querySelector('[aria-label="Suspend preview"]'))
       assert.ok(!document.querySelector('.html-preview-stage iframe'))
-      await act(async () => registry.setFloatingWindowsHidden(false))
+      await actClick(document.querySelector('[data-resume-preview]'))
       await waitForCondition(() => assets.length === 2)
       assert.ok(run())
       await act(async () => { window.dispatchEvent(new Event('pagehide')) })

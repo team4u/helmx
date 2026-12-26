@@ -12,7 +12,6 @@ import {
   useKeepAliveBoundary,
   useKeepAliveCleanup,
   useVisibleSubscription,
-  type ModalWindowMode,
   type ZoomPanSize,
 } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -510,9 +509,9 @@ export function useArtifactPreview({ artifactId, conversationId, active = true }
 }
 
 export function useWorkspaceFilePreview({
-  conversationId, path, startLine, endLine, active, onWindowModeChange,
+  conversationId, path, startLine, endLine, active,
 }: {
-  conversationId: number; path: string; startLine?: number; endLine?: number; active?: boolean; onWindowModeChange?: (mode: ModalWindowMode) => void
+  conversationId: number; path: string; startLine?: number; endLine?: number; active?: boolean
 }) {
   const { openFilePreview } = useStoreActions()
   const isActive = active !== false
@@ -524,11 +523,9 @@ export function useWorkspaceFilePreview({
     conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
   )
   const keepAliveBoundary = useKeepAliveBoundary()
-  const windowMode = useRef<ModalWindowMode>('modal')
   const previousVisibility = useRef({ active: isActive, key: resetKey })
   const lastFocusAttempt = useRef(0)
   const previousSummary = useRef<WorkspaceConversationWatchSnapshot>({})
-  const [minimized, setMinimized] = useState(false)
   const [watchError, setWatchError] = useState<string | null>(null)
   const [watchAttempt, setWatchAttempt] = useState(0)
   // A workspace change or manual retry starts a new subscription even for the same relative path.
@@ -536,10 +533,10 @@ export function useWorkspaceFilePreview({
     setWatchError(null)
     subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError)
   }, [conversationId, path, workspace, watchAttempt, revalidate])
-  useVisibleSubscription({ active: isActive && !minimized && state.phase !== 'loading', subscribe })
+  useVisibleSubscription({ active: isActive && state.phase !== 'loading', subscribe })
 
   const refreshVisible = useStableCallback((afterFocus = false): void => {
-    if (!isActive || windowMode.current === 'minimized' || document.hidden) return
+    if (!isActive || document.hidden) return
     if (afterFocus) lastFocusAttempt.current = Date.now()
     void revalidate()
   })
@@ -578,14 +575,6 @@ export function useWorkspaceFilePreview({
     }
   }, [refreshVisible])
 
-  const handleWindowModeChange = useStableCallback((mode: ModalWindowMode): void => {
-    const restored = windowMode.current === 'minimized' && mode !== 'minimized'
-    setMinimized(mode === 'minimized')
-    windowMode.current = mode
-    onWindowModeChange?.(mode)
-    if (restored) refreshVisible(true)
-  })
-
   const retry = useStableCallback(() => {
     if (watchError) setWatchAttempt((attempt) => attempt + 1)
     return revalidate()
@@ -610,7 +599,7 @@ export function useWorkspaceFilePreview({
   return {
     document: documentTarget, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     ...content, name: fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
-    handleWindowModeChange, retry, download,
+    retry, download,
   }
 }
 

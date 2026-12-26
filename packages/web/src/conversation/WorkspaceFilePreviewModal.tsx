@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { PreviewModalChromeOptions } from './PreviewShell.js'
 import { WorkspaceFilePreview } from './WorkspaceFileSurface.js'
 
@@ -10,7 +10,10 @@ export interface WorkspaceFilePreviewModalProps extends PreviewModalChromeOption
 }
 
 export function WorkspaceFilePreviewModal({
-  conversationId, path, startLine, endLine, windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline,
+  conversationId, path, startLine, endLine, ...modal
 }: WorkspaceFilePreviewModalProps): ReactNode {
-  return <WorkspaceFilePreview conversationId={conversationId} path={path} startLine={startLine} endLine={endLine} modal={{ windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline }} />
+  const [suspended, setSuspended] = useState(false)
+  const chrome = { suspended, onSuspendedChange: setSuspended, ...modal }
+  return <WorkspaceFilePreview conversationId={conversationId} path={path} startLine={startLine} endLine={endLine}
+    active={!chrome.suspended} modal={chrome} />
 }

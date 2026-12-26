@@ -3,7 +3,7 @@ import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, ty
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton, ModalDialog,
-  isImeComposingEvent, PaneToolbar, useHorizontalOverflow, type ModalWindowRestoreMode,
+  isImeComposingEvent, PaneToolbar, useHorizontalOverflow,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -116,8 +116,7 @@ export function TurnTouchedFilesBar({
   const viewerReturnRef = useRef<HTMLElement | null>(null)
   const listReturnKeyRef = useRef<string | null>(null)
   const listReturnRowRef = useRef<HTMLButtonElement>(null)
-  const modeRef = useRef<ModalWindowRestoreMode>('modal')
-  const [resumeMode, setResumeMode] = useState<ModalWindowRestoreMode>('modal')
+  const [fullscreen, setFullscreen] = useState(false)
   const fileHandoffRef = useRef<{ top: number; left: number } | null>(null)
   const suspendedRef = useRef(false)
   const handoffFocusRef = useRef(false)
@@ -135,9 +134,6 @@ export function TurnTouchedFilesBar({
   // Unmount the local focus scope while the host displays the full file. Keep the selected Diff and reading position for the return.
   const suspended = viewer !== null && (activeModal?.kind === 'workspace-file' || activeModal?.kind === 'artifact-preview')
   suspendedRef.current = suspended
-  useIsomorphicLayoutEffect(() => {
-    if (suspended) setResumeMode(modeRef.current)
-  }, [suspended])
   useIsomorphicLayoutEffect(() => {
     const body = viewerBodyRef.current
     if (body === null || suspended || fileHandoffRef.current !== null) return
@@ -180,8 +176,7 @@ export function TurnTouchedFilesBar({
     viewerReturnRef.current = trigger
     handoffFocusRef.current = false
     listReturnKeyRef.current = null
-    modeRef.current = 'modal'
-    setResumeMode('modal')
+    setFullscreen(false)
     setViewer({ fileKey, fromList: fileKey === null, variant: isMobile || isCompactTimelineContainer(wrapRef.current) ? 'sheet' : 'modal' })
   }
   const stepViewerFile = (direction: -1 | 1) => {
@@ -446,10 +441,8 @@ export function TurnTouchedFilesBar({
           open
           onClose={() => closeViewer(false)}
           {...viewerEvents}
-          defaultWindowMode={resumeMode}
-          onWindowModeChange={(mode) => { if (mode === 'modal' || mode === 'fullscreen') modeRef.current = mode }}
+          allowFullscreen fullscreen={fullscreen} onFullscreenChange={setFullscreen}
           size="lg"
-          dockable allowDock={false} allowMinimize={false}
           flushBody
           icon="file-diff"
           sheet={compact}

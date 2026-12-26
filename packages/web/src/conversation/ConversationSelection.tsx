@@ -24,7 +24,7 @@ type SelectionProps = { source: Source; bar?: Bar; draftGroups?: readonly DraftS
 type Snapshot = { id: number; actionId: string; source: Source; groups: readonly DraftScope[] }
 
 function SelectionHost({ source, bar, draftGroups }: SelectionProps) {
-  // Keep the selected plugin instance alive when its dialog is docked or minimized.
+  // Keep the selected plugin instance alive while its preview is suspended.
   const [{ next, open }, setSessions] = useState<{ next: number; open: Snapshot[] }>({ next: 0, open: [] })
   const dismiss = (id: number) => setSessions(state => ({ ...state, open: state.open.filter(item => item.id !== id) }))
   const freeze = (actionId: string, groups: readonly DraftScope[]) => setSessions(state => ({

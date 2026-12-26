@@ -23,7 +23,7 @@ const qa = <T extends Element = HTMLElement>(sel: string, root: ParentNode = doc
 describe('conversation-right-stage-desktop', () => {
   afterEach(() => { reset(); window.matchMedia = originalMatchMedia })
 
-  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc 与单新话题入口', async () => {
+  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc、弹窗原位全屏与单新话题入口', async () => {
     mockViewportWidth(true)
     await mountReal('#/c/1?right=wb/artifacts', { list: conversations, ui: [WIDE_PANEL] })
     await waitForCondition(() => q('.helmx-panes.has-right .helmx-right-pane .right-stage-shell.is-inline', host!) !== null && q('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]', host!) !== null)
@@ -55,6 +55,13 @@ describe('conversation-right-stage-desktop', () => {
     await navHash('#/c/1'); await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) === null)
     assert.ok(!q('.helmx-panes.has-right', host!) && q('.helmx-right-pane[hidden]', host!) !== null)
     await navHash('#/c/1?right=wb/artifacts'); await waitForCondition(() => splitRatio() === '0.62')
+
+    await navHash('#/c/1?right=wb/artifacts&modal=skill&conv=1&id=example')
+    await waitForCondition(() => !!q('.skill-preview-modal [aria-label="Fullscreen"]'))
+    await actClick(q('.skill-preview-modal [aria-label="Fullscreen"]'))
+    await waitForCondition(() => !!q('.skill-preview-modal.helmx-modal-fullscreen'))
+    await actClick(q('.skill-preview-modal [aria-label="Exit fullscreen"]'))
+    assert.ok(q('.helmx-right-pane:not([hidden])', host!) === rightPane && splitRatio() === '0.62')
 
     await navHash('#/c/999?right=c/111')
     await waitForCondition(() => q('.helmx-right-pane .right-stage-conv-frame .pane-topbar', host!) !== null)
