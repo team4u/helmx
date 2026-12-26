@@ -22,7 +22,7 @@ export interface ActivityItem {
   progressKey?: string
 }
 
-type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready'> & { seen: ReadonlySet<string> }
+type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready' | 'global'> & { seen: ReadonlySet<string> }
 
 export function collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }: ActivityInput) {
   const items: ActivityItem[] = []

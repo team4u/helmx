@@ -1,5 +1,5 @@
 import { isPlainObject, isValidCoreOwnerId, type AskSpec, type ConversationSummary, type ConversationTrackingDoc } from '@helmx/protocol/browser'
-import { canUseAssistant } from '../assistant/personal.js'
+import { assistantConversationId } from '../assistant/personal.js'
 import { askDraftKey } from '../conversation/ask-dock/ask-drafts.js'
 import type { HelmxExternalStore, HelmxZustandState } from '../lib/helmx-store.js'
 import type { AttentionTreeAggregate } from '../shell/attention-model.js'
@@ -46,7 +46,7 @@ interface WorkInputs {
 }
 
 export function globalWork(state: HelmxZustandState, conversationId?: number) {
-  return conversationId === undefined || state.prefs.uiPreferences.assistantConversationId === conversationId && canUseAssistant(state, conversationId)
+  return conversationId === undefined || assistantConversationId(state) === conversationId
 }
 
 /** Only the provider can bind work to a request or transfer its recipient. Never guess from a waiting worker. */

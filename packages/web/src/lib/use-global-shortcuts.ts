@@ -25,7 +25,7 @@ import { commandActionPluginId } from './commands-model.js'
 import { hasVisibleOverlayElement, isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
-import { activeTargetForPanel, resolveComposerShortcutPanel, resolveFocusedPanel, resolveFocusInputShortcutPlan } from './panel-focus.js'
+import { activeTargetForPanel, isComposerKind, resolveComposerShortcutPanel, resolveFocusedPanel, resolveFocusInputShortcutPlan } from './panel-focus.js'
 import { activeRightStageFrame, rightStageFrameKey } from './right-stage-model.js'
 import { isInlineRightStageViewport, matchesUiScope, resolveTargetString, type FocusedPanel } from './types.js'
 
@@ -226,6 +226,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         if (claimScreenShortcut('toggle-profile-picker')) { consume(); return }
         const focus = resolveCommandFocus(store)
         const { frame } = focus
+        if (frame.kind === 'assistant' && dispatch({ panel: focus.panel, action: 'toggle-profile-picker' }, true).defaultPrevented) { consume(); return }
         if (overlayRightOpen ? frame.kind === 'screen' : frame.kind !== 'agent' && hasDialogOpen()) return
         consume()
         const profiles = store.getProfilesSlice().profiles
@@ -302,7 +303,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       const frame = panel === 'split' ? activeRight : primaryTarget
-      const panelHasComposer = frame?.kind === 'conversation' || frame?.kind === 'agent'
+      const panelHasComposer = isComposerKind(frame?.kind)
 
       for (const cmd of store.getGroupedUi().commands) {
         const raw = cmd.spec.shortcut

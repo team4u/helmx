@@ -33,7 +33,7 @@ import {
   parseWorkspaceTabKeyToTarget,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
-  rekeyPreCatalogScreenTabs,
+  reconcileWorkspaceTabKeys,
   reopenClosedWorkspaceTab,
   reorderWorkspaceTab,
   resolveBackgroundTabsStatusLight,
@@ -1410,7 +1410,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
     const preCatalog: WorkspaceTabsCatalog = { ...catalog, pluginsLoaded: false, groupedUi: { screens: [], sidebarItems: [] } }
     let state = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), docTarget, preCatalog, { mode: 'pinned' })
-    const rekeyed = rekeyPreCatalogScreenTabs(state, screens)
+    const rekeyed = reconcileWorkspaceTabKeys(state, screens)
     assert.deepEqual([rekeyed.rekeyed.get('screen:builtin:notes/library'), rekeyed.state.strip.activeKey], [docKey, docKey])
     state = reconcileWorkspaceTabsCatalog(rekeyed.state, catalog)
     assert.deepEqual([tabKeys(state), state.strip.activeKey], [[docKey], docKey])

@@ -30,14 +30,18 @@ import {
   useWindowHeader,
   type OverlayLayer,
 } from '@helmx/ui'
+import { assistantConversationId } from '../assistant/personal.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
+  useConversationSummary,
   useFocusMode,
   useGroupedUi,
   useHelmxExternalStore,
+  useHelmxSelector,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
@@ -75,7 +79,7 @@ import {
   parsePersistedSidebarWidth,
   resolveSidebarResizeActive,
 } from './sidebar-width-model.js'
-import { useDirectoryViews, useGlobalAttention, useScreenEntriesAttention, useSidebarViews } from './use-attention-indicator.js'
+import { useAttentionTrees, useDirectoryViews, useGlobalAttention, useScreenEntriesAttention, useSidebarViews } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
@@ -442,6 +446,11 @@ export function Sidebar({
   const isQuickEntrySpace = !groupScreen && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
+  const assistantId = useHelmxSelector(assistantConversationId)
+  const assistant = useConversationSummary(assistantId)
+  const assistantActive = primaryTarget.kind === 'assistant' || primaryTarget.kind === 'conversation' && primaryTarget.conversationId === assistantId
+  const trees = useAttentionTrees()
+  const assistantTree = useMemo(() => assistantId === undefined ? undefined : trees.find(tree => tree.root.id === assistantId), [trees, assistantId])
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
 
@@ -606,8 +615,13 @@ export function Sidebar({
           </div>
         </div>
         {contextSpace === 'conversations' && <div className="assistant-nav">
-          <Button size="sm" variant="ghost" icon="orbit" aria-current={primaryTarget.kind === 'assistant' ? 'page' : undefined}
-            onClick={() => { openSidebarTarget({ kind: 'assistant' }); handleNavigate?.() }}>{t('shell.assistant.title')}</Button>
+          <Button size="sm" variant="ghost" icon="orbit" aria-current={assistantActive ? 'page' : undefined} title={assistant ? `${assistant.title} · #${assistant.id}` : undefined}
+            onClick={() => { openTarget({ kind: 'assistant' }, { tabMode: 'pinned' }); handleNavigate?.() }}>
+            {t('shell.assistant.title')}
+            {assistant && <ConversationStatusLight conv={assistant} showDone={assistant.unread && !viewedConversationIds.has(assistant.id)}
+              aggregate={assistantTree && { activeCount: assistantTree.activeDescendantCount, errorCount: Number(assistantTree.hasError), waitingCount: Number(assistantTree.hasWaiting) }}
+              background={assistantTree && { active: assistantTree.backgroundActive, summary: assistantTree.backgroundSummary }} />}
+          </Button>
           <IconButton size="sm" icon="activity" label={t('shell.assistant.activity')}
             onClick={() => openOverlay(() => setActiveModal({ kind: 'command-palette', initialScope: 'activity' }))} />
           {compactRail && <IconButton size="sm" icon="search" label={t('shell.globalSearch')}

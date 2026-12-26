@@ -1,5 +1,5 @@
 /** Agent standby pane: first send persists the conversation. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
@@ -62,6 +62,7 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
+  header?: ReactNode
   purpose?: { key: string; action?: ConversationDraftAction; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
@@ -78,7 +79,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
   )
 }
 
-function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
+function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, header, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
   const displayModel = useModelDisplay()
@@ -216,7 +217,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
 
   return (
     <div ref={paneRef} inert={restoringTemplate} className={embedded ? 'agent-standby-embedded' : 'helmx-pane agent-standby-pane'} data-agent={profileId}>
-      {!embedded && (
+      {header ?? (!embedded && (
         <header ref={headerRef} className="pane-topbar conversation-topbar">
           <div className="pane-title-group">
             {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
@@ -232,7 +233,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
             </div>
           ) : null}
         </header>
-      )}
+      ))}
       <div className="agent-standby-body">
         {otherEditor ? (
           <div className="timeline-empty-state">

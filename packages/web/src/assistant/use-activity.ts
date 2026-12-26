@@ -18,8 +18,10 @@ function rememberRuns(previous: string[], keys: string[]) {
 }
 
 export function useActivity(activity: ConversationActivity) {
-  const { scope, directoryIssue, trees, directories, pending, background, tracking, work, viewed } = activity
-  const conversationId = scope?.id
+  const { global, directoryIssue, trees, directories, pending, background, tracking, work, viewed } = activity
+  // Keep the actual reading target for receipts. Only the changes list spans all trees.
+  const conversationId = activity.scope?.id
+  const scope = global ? undefined : activity.scope
   const [keys, setKeys] = usePersistedState<string[]>('assistant-seen-runs', [], { tier: 'local', parse: parseSeen })
   const seen = useMemo(() => new Set(keys), [keys])
   const items = useMemo(() => scope && directoryIssue ? [] : collectChanges({ trees, directories, scope, pending, background, tracking, work, viewed, seen }),
@@ -31,7 +33,7 @@ export function useActivity(activity: ConversationActivity) {
     if (active.some(key => !seen.has(key))) setKeys(prev => rememberRuns(prev, active))
   }, [items, conversationId, viewed, seen, setKeys])
   const count = items.reduce((n, item) => item.seen ? n : n + 1, 0)
-  return { items, count, scope, directories, directoryIssue, setKeys }
+  return { items, count, scope, assistantId: global ? conversationId : undefined, directoryIssue, setKeys }
 }
 
 export type Activity = ReturnType<typeof useActivity>

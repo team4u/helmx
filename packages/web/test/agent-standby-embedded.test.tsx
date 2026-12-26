@@ -19,7 +19,7 @@ import {
 } from './helpers/standby-app-harness.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { AssistantHome } = await import('../src/assistant/AssistantHome.js')
+const { AssistantStandby } = await import('../src/assistant/AssistantStandby.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
@@ -79,7 +79,7 @@ test('personal retry checks server membership before reupload, retains the draft
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
     modelDefaults: { defaultModel: 'test/model' }, actionOverrides: { setAssistantConversation: id => { linked.push(id) } },
   })
-  mounted = await mountDomRoot(<HostStoreProviders value={store}><AssistantHome /></HostStoreProviders>)
+  mounted = await mountDomRoot(<HostStoreProviders value={store}><AssistantStandby /></HostStoreProviders>)
   const editor = await waitForComposerEditor(mounted.host)
   const personal = standbyDraftKey({ panel: 'primary', profileId: 'assistant', purpose: 'personal' })
   const file = new File(['private'], 'private.txt', { type: 'text/plain' })
@@ -106,11 +106,45 @@ test('personal retry checks server membership before reupload, retains the draft
   await actClick(q('.agent-standby-error button'))
   await waitForCondition(() => linked.length === 1)
   assert.deepEqual(linked, [9])
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
+  assert.equal(store.pendingHistoryMode, 'replace')
   assert.equal(state.createCalls.length, 1)
   assert.deepEqual(state.submitCalls, [{ id: 9, body: {
     text: 'private draft', attachments: ['art-2'], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } },
   } }])
   assert.equal(getStandbyDraft(personal).text, '')
+})
+
+test('assistant standby uses the full editor, keeps a private draft across panels and replaces only the split on first send', async () => {
+  installStandbyFetch()
+  const linked: number[] = []
+  const store = makeTestStore({ profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'assistant' },
+    models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
+    modelDefaults: { defaultModel: 'test/model' }, actionOverrides: { setAssistantConversation: id => { if (id) linked.push(id) } } })
+  const regular = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+  updateStandbyDraft(regular, { text: 'another topic' })
+  const view = (split: boolean) => <HostStoreProviders value={store}><AssistantStandby key={String(split)} isSplit={split} /></HostStoreProviders>
+  mounted = await mountDomRoot(view(false))
+  assert.ok(mounted.host.querySelector('.agent-standby-pane .agent-standby-hero'))
+  assert.ok(mounted.host.querySelector('.agent-standby-profile-trigger'))
+  assert.ok(mounted.host.querySelector('.agent-standby-env-bar'))
+  const editor = await waitForComposerEditor(mounted.host)
+  assert.equal(editor.value, '')
+  await actType(editor, 'my first task')
+  assert.equal(state.createCalls.length, 0)
+  act(() => {
+    store.actions.openTarget('conversation:1')
+    store.actions.moveWorkspaceTabToRightStage('assistant')
+  })
+  await mounted.rerender(view(true))
+  assert.equal((await waitForComposerEditor(mounted.host)).value, 'my first task')
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => linked.length === 1)
+  assert.deepEqual(linked, [9])
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 9 }])
+  assert.equal(getStandbyDraft(regular).text, 'another topic')
+  assert.equal(store.pendingHistoryMode, 'replace')
 })
 
 test('group host follows changed defaults only after the current draft is clear', async () => {

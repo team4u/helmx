@@ -40,8 +40,8 @@ export function useConversationActivity(conversationId?: number) {
       return items
     }
   }, [asks, attention])
-  return useMemo(() => ({ scope, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready: ready && !pendingBadgeDocs.size }),
-    [scope, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready, pendingBadgeDocs])
+  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready: ready && !pendingBadgeDocs.size }),
+    [scope, global, directories, directoryIssue, trees, pending, background, tracking, work, viewed, ready, pendingBadgeDocs])
 }
 
 export type ConversationActivity = ReturnType<typeof useConversationActivity>

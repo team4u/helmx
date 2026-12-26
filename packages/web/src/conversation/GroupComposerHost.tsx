@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
 import type { GroupComposerPurpose } from '@helmx/plugin-client'
 import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
@@ -28,18 +28,18 @@ export function GroupComposerHost({ draftScope, isSplit, purpose }: GroupEditorP
   if (!store || !group || group.archived) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
   const preferred = group.profileId ?? defaultTopicProfile(store)
   if (!preferred) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
-  return <EmbeddedDraft key={group.id} purpose={purpose} draftScope={draftScope} profileId={preferred} nodeId={group.nodeId} cwd={group.cwd} isSplit={isSplit} />
+  return <StandbyDraftPane key={group.id} purpose={purpose} draftScope={draftScope} profileId={preferred} nodeId={group.nodeId} cwd={group.cwd} isSplit={isSplit} />
 }
 
 // Empty editors follow updated defaults. An in-progress draft keeps its original destination.
-export function EmbeddedDraft({ isSplit, purpose, ...defaults }: {
-  isSplit: boolean; draftScope?: DraftScope; purpose?: GroupComposerPurpose; profileId: string; nodeId?: string; cwd?: string
+export function StandbyDraftPane({ isSplit, purpose, header, ...defaults }: {
+  isSplit: boolean; header?: ReactNode; draftScope?: DraftScope; purpose?: GroupComposerPurpose; profileId: string; nodeId?: string; cwd?: string
 }) {
   const { draftScope } = defaults
   // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
   const [saved, save, clear] = usePersistedState<Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> | null>('group-draft-target', null, {
-    scopeKey: !draftScope ? JSON.stringify([panel, purpose?.key]) : purpose ? JSON.stringify([draftScope.pluginId, draftScope.id, purpose.key]) : `${draftScope.pluginId}/${draftScope.id}`, tier: 'session',
+    scopeKey: !draftScope ? purpose?.key : purpose ? JSON.stringify([draftScope.pluginId, draftScope.id, purpose.key]) : `${draftScope.pluginId}/${draftScope.id}`, tier: 'session',
     parse: value => isPlainObject(value) && typeof value.profileId === 'string' && value.profileId
       && (value.cwd === undefined || typeof value.cwd === 'string') && (value.nodeId === undefined || typeof value.nodeId === 'string')
       ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd } : undefined,
@@ -59,7 +59,7 @@ export function EmbeddedDraft({ isSplit, purpose, ...defaults }: {
   }, [empty, target, key, saved, save, clear, selection])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
-  return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {
+  return <AgentStandbyPane {...target} isSplit={isSplit} embedded={!!draftScope} header={header} purpose={purpose && {
     key: purpose.key,
     select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
     onAccepted: id => { clear(); purpose.onAccepted(id) },

@@ -9,15 +9,15 @@ import {
   busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
 
-export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number; assistantHome?: boolean }
+export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number }
 
-const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, assistantHome }: { conversationId: number; visible: boolean; assistantHome?: boolean }) {
+const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible }: { conversationId: number; visible: boolean }) {
   return <EditorSlot name={`c:${conversationId}`} panel="primary" active visible={visible}>
-    <ConversationEditor panel="primary" conversationId={conversationId} visible={visible} assistantHome={assistantHome} />
+    <ConversationEditor panel="primary" conversationId={conversationId} visible={visible} />
   </EditorSlot>
 })
 
-export function ConversationWindowStage({ activeConversationId, assistantHome, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
+export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
   const conversations = useConversations()
   const [windows, setWindows] = useState<ReadonlyArray<ConversationWindowEntry>>([])
   const catalogLoadedRef = useRef(false)
@@ -46,7 +46,7 @@ export function ConversationWindowStage({ activeConversationId, assistantHome, l
     <div className={activeConversationId === null ? 'conversation-window-stage is-idle' : 'conversation-window-stage'} data-conversation-windows={windows.length}>
       {windows.map(({ conversationId }) => (
         <ConversationWindowFrame key={conversationId} conversationId={conversationId}
-          assistantHome={assistantHome && conversationId === activeConversationId} visible={conversationId === activeConversationId} />
+          visible={conversationId === activeConversationId} />
       ))}
     </div>
   )

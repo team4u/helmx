@@ -494,7 +494,7 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
 
 export function standbyDraftKey(c: StandbyCoordinate): string {
   // A scoped target owns a single editor even when moved between panels.
-  const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
+  const normalized: StandbyCoordinate = { panel: c.draftScope || c.purpose === PERSONAL_DRAFT_PURPOSE ? 'primary' : c.panel, profileId: c.profileId }
   if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
   if (c.purpose !== undefined) normalized.purpose = c.purpose
   if (c.nodeId) normalized.nodeId = c.nodeId

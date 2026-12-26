@@ -25,7 +25,7 @@ export function isDirectWorkspaceTabItem(item: OmniboxItem): boolean {
   const t = item.intent.target
   switch (t.kind) {
     case 'assistant': return true
-    case 'conversation': return item.kind === 'conversation'
+    case 'conversation': return item.kind === 'conversation' || item.kind === 'page' && t.entryId === undefined
     case 'overview':
     case 'screen': return t.params === undefined || Object.keys(t.params).length === 0
     case 'profiles': return t.profileId === undefined && t.tab === undefined && t.templateId === undefined

@@ -31,6 +31,7 @@ import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
+  PERSONAL_DRAFT_PURPOSE,
   admitStandbyFiles,
   clearStandbyDraft,
   clearStandbyFocusRequest,
@@ -305,9 +306,17 @@ export function useStandbySend(input: {
 
   const send = (): Promise<StandbySendResult> => {
     const origin = store?.getNavSlice()
+    const personal = purpose?.key === PERSONAL_DRAFT_PURPOSE && !target.draftScope
+    const source = personal ? { kind: 'assistant' } as const : target
     const started = generation.current
     const viewingPanel = () => {
       if (!store || !origin) return null
+      if (personal) {
+        const nav = store.getNavSlice()
+        if (nav.primaryTarget.kind === 'assistant') return 'primary'
+        if (nav.rightTarget?.kind === 'assistant') return 'split'
+        return null
+      }
       if (embedded) {
         const nav = store.getNavSlice()
         if (!active || generation.current !== started || !isSameResolvedTarget(origin.primaryTarget, nav.primaryTarget)) return null
@@ -342,7 +351,7 @@ export function useStandbySend(input: {
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
       navigateToConversation: purpose?.isDialogOpen ? purpose.onAccepted : (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
         tabMode: 'pinned', ...(viewingPanel() === 'split' && { split: true }),
-        ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: target }),
+        ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: source }),
       }),
       isStillViewing: purpose?.isDialogOpen ?? (() => viewingPanel() !== null),
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
