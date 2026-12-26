@@ -393,28 +393,26 @@ test('desktop project list, filters, push navigation, standby scope and director
 })
 
 test('mobile deep link opens a name-only create dialog and replaces its hash with the created project', async () => {
-  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
-  try {
-    const h = setup('zh-CN', noMain)
-    await h.withMount(<Page />, async ({ container }) => {
-      assert.ok(dialog().closest('.helmx-modal-backdrop-mobile-fullscreen'))
-      assert.equal(dialog().querySelectorAll('input, textarea, [role="combobox"]').length, 1)
-      const input = mustQuery<HTMLInputElement>(dialog(), 'input')
-      await actType(input, '  ')
-      assert.ok(buttonByText(dialog(), '创建').disabled)
-      await actType(input, '  新项目  ')
-      await click('创建', dialog())
-      assert.deepEqual(h.last('create'), { name: '新项目' })
-      assert.ok(h.logs.paramUpdates.at(-1)?.patch.projectId === 'alpha' && !h.logs.paramUpdates.at(-1)?.push)
-      assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('需处理'))
-      await click('共享资料')
-      assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
-      assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
-      await projectAction('项目设置', '项目操作')
-      assert.match(dialog().textContent!, /默认工作目录/)
-      await click('取消', dialog())
-    }, { dialog: 'create' })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
+  const h = setup('zh-CN', noMain)
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.ok(dialog().closest('.helmx-modal-backdrop-mobile-fullscreen'))
+    assert.equal(dialog().querySelectorAll('input, textarea, [role="combobox"]').length, 1)
+    const input = mustQuery<HTMLInputElement>(dialog(), 'input')
+    await actType(input, '  ')
+    assert.ok(buttonByText(dialog(), '创建').disabled)
+    await actType(input, '  新项目  ')
+    await click('创建', dialog())
+    assert.deepEqual(h.last('create'), { name: '新项目' })
+    assert.ok(h.logs.paramUpdates.at(-1)?.patch.projectId === 'alpha' && !h.logs.paramUpdates.at(-1)?.push)
+    assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('需处理'))
+    await click('共享资料')
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
+    assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
+    await projectAction('项目设置', '项目操作')
+    assert.match(dialog().textContent!, /默认工作目录/)
+    await click('取消', dialog())
+  }, { dialog: 'create' })
 })
 
 test('settings preserve edit revision during external changes, clear optional fields and surface conflicts', async () => {
@@ -983,34 +981,32 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
     </Dialog>
   }
   const h = setup()
-  const viewport = mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 })
-  try {
-    await h.withMount(<Sheet />, async ({ rerender }) => {
-      const closed = () => assert.ok(!document.querySelector('[role="dialog"]'))
-      await click('Project memory', dialog())
-      closed()
-      await rerender(<Sheet key="details" />)
-      await projectAction('Project conversation details')
-      closed()
-      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=alpha&tab=resources', `${projectHome}&dialog=conversation-1`])
-      assert.deepEqual(h.logs.splitScreens, [])
-      await rerender(<Sheet key="resources" />)
-      assert.ok(!dialog().querySelector('[data-conversation-id]'))
-      await click(/Guide/, dialog())
-      closed()
-      assert.equal(h.logs.screens.at(-1), 'screen:builtin:projects/projects?projectId=alpha&tab=resources&dialog=file-guide')
-      await rerender(<Sheet key="standby" />)
-      const open = h.ctx.openAgentStandby
-      h.ctx.openAgentStandby = () => { throw new Error('No selectable profile') }
-      await actClick(labeled('New topic'))
-      assert.equal(h.logs.notices.at(-1)?.message, 'No selectable profile')
-      assert.ok(dialog().querySelector('[aria-label="New topic"]'))
-      h.ctx.openAgentStandby = open
-      await actClick(labeled('New topic'))
-      closed()
-      assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
-    })
-  } finally { viewport.restore() }
+  onTestFinished(mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 }).restore)
+  await h.withMount(<Sheet />, async ({ rerender }) => {
+    const closed = () => assert.ok(!document.querySelector('[role="dialog"]'))
+    await click('Project memory', dialog())
+    closed()
+    await rerender(<Sheet key="details" />)
+    await projectAction('Project conversation details')
+    closed()
+    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=alpha&tab=resources', `${projectHome}&dialog=conversation-1`])
+    assert.deepEqual(h.logs.splitScreens, [])
+    await rerender(<Sheet key="resources" />)
+    assert.ok(!dialog().querySelector('[data-conversation-id]'))
+    await click(/Guide/, dialog())
+    closed()
+    assert.equal(h.logs.screens.at(-1), 'screen:builtin:projects/projects?projectId=alpha&tab=resources&dialog=file-guide')
+    await rerender(<Sheet key="standby" />)
+    const open = h.ctx.openAgentStandby
+    h.ctx.openAgentStandby = () => { throw new Error('No selectable profile') }
+    await actClick(labeled('New topic'))
+    assert.equal(h.logs.notices.at(-1)?.message, 'No selectable profile')
+    assert.ok(dialog().querySelector('[aria-label="New topic"]'))
+    h.ctx.openAgentStandby = open
+    await actClick(labeled('New topic'))
+    closed()
+    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+  })
 })
 
 test('pending preview shows the actual question, progress and report of attention items without promoting tool errors', async () => {
@@ -1149,16 +1145,21 @@ test('workbench membership events hide project resources even before a directory
 })
 
 
-test('a pending membership refresh removes stale project commands and a late response cannot reopen them', async () => {
-  const h = setup()
+function delayMembership(h: ReturnType<typeof setup>) {
   const gate = deferred<void>()
   const invoke = h.port.invokePluginAction
+  h.port.invokePluginAction = async (...args) => {
+    if (args[1] === 'current') await gate.promise
+    return invoke(...args)
+  }
+  return gate
+}
+
+test('a pending membership refresh removes stale project commands and a late response cannot reopen them', async () => {
+  const h = setup()
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.ok(labeled('New topic'))
-    h.port.invokePluginAction = async (...args) => {
-      if (args[1] === 'current') await gate.promise
-      return invoke(...args)
-    }
+    const gate = delayMembership(h)
     await h.revise({ byConversation: { 1: 'other' } })
     assert.ok(!container.querySelector('[aria-label="New topic"], [data-conversation-id]'))
     await act(async () => { gate.resolve(); await gate.promise })
@@ -1233,12 +1234,7 @@ test('an unrelated directory revision keeps the active workbench report mounted 
     await click('Recent results 1')
     await click(/Tests passed/, dialog())
     const previous = dialog()
-    const gate = deferred<void>()
-    const invoke = h.port.invokePluginAction
-    h.port.invokePluginAction = async (...args) => {
-      if (args[1] === 'current') await gate.promise
-      return invoke(...args)
-    }
+    const gate = delayMembership(h)
     await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other', 8: 'other' } })
     assert.ok(dialog() === previous)
     await act(async () => gate.resolve())

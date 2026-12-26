@@ -193,6 +193,14 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
   }
 
+  async function changeMembership(id: number, source: Project | undefined, next?: ProjectMembership) {
+    assertMovable([id])
+    if (next) memberships.set(id, next)
+    else memberships.delete(id)
+    if (source) clearMain(source, id)
+    await flushMemberships()
+  }
+
   async function join(projectId: string, id: number, fromProjectId?: string): Promise<ProjectMembership> {
     assertJoinable(requireProject(projectId))
     topLevel(id)
@@ -202,21 +210,15 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
       throw new HelmxError('project_membership_conflict', `fromProjectId must match the current project of conversation #${id}`, 409, { projectId: previous?.projectId ?? null })
     }
     const source = previous && requireProject(previous.projectId)
-    assertMovable([id])
     const record = { projectId, joinedAt: Date.now() }
-    memberships.set(id, record)
-    if (source) clearMain(source, id)
-    await flushMemberships()
+    await changeMembership(id, source, record)
     return record
   }
 
   async function detach(projectId: string, id: number): Promise<void> {
     const project = requireProject(projectId)
     requireMember(projectId, id)
-    assertMovable([id])
-    memberships.delete(id)
-    clearMain(project, id)
-    await flushMemberships()
+    await changeMembership(id, project)
   }
 
   // A crash between dropping the project and notifying subscribers must leave a retryable deletion.

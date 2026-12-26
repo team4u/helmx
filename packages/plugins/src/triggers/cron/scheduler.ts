@@ -4,7 +4,7 @@
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { reportPluginError } from '../../shared-helpers.js'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../../durable-scheduler.js'
-import { buildTriggerDeliveryTarget, type TriggerDeliveryTarget } from '../delivery.js'
+import { buildTriggerDeliveryTarget, runOnce, type TriggerDeliveryTarget } from '../delivery.js'
 import { registerCronActions } from './actions.js'
 import type { CronClock, CronDeps, CronJob, CronRuntime } from './contracts.js'
 import { createCronStore } from './store.js'
@@ -14,7 +14,6 @@ export const registerCron = (ctx: HelmxPluginContext, deps: CronDeps): CronRunti
   createCronScheduler(ctx, deps, defaultSchedulerClock())
 
 export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clock: CronClock): CronRuntime {
-  const store = createCronStore(ctx, clock)
   let stopping = false
   const inflight = new Map<string, Promise<void>>()
   const timers = new Map<string, TimerHandle>()
@@ -64,17 +63,12 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
     )
   }
 
+  const store = createCronStore(ctx, clock, { clearJobTimer, scheduleJob })
   const runJobTick = createJobTick({ ctx, store, deps, clock, isStopping: () => stopping, targetForJob, scheduleJob, emitError, log })
 
-  const tickJob = (id: string): Promise<void> => {
-    const existing = inflight.get(id)
-    if (existing) return existing
-    const task = runJobTick(id).finally(() => inflight.delete(id))
-    inflight.set(id, task)
-    return task
-  }
+  const tickJob = (id: string) => runOnce(inflight, id, () => runJobTick(id))
 
-  registerCronActions(ctx, { store, deps, clock, targetForJob, scheduleJob, clearJobTimer })
+  registerCronActions(ctx, { store, deps, clock, targetForJob, scheduleJob })
 
   ctx.service({
     id: 'cron-scheduler',

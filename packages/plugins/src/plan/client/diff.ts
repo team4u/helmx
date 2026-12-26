@@ -18,7 +18,7 @@ export type PlanDraftDiffResult =
     }
   | { kind: 'too_large'; prevLineCount: number; nextLineCount: number }
 
-const splitNormalizedLines = (markdown: string): string[] => markdown.replaceAll('\r\n', '\n').split('\n')
+const splitNormalizedLines = (markdown: string) => markdown.split(/\r?\n/)
 
 export function computePlanDraftDiff(
   prev: Pick<PlanDraftSummary, 'title' | 'markdown'>,
@@ -36,84 +36,62 @@ export function computePlanDraftDiff(
     suffixLen += 1
   }
 
-  const midPrev = prevLines.slice(prefixLen, prevLines.length - suffixLen)
-  const midNext = nextLines.slice(prefixLen, nextLines.length - suffixLen)
-  const m = midPrev.length
-  const n = midNext.length
+  const m = prevLines.length - prefixLen - suffixLen
+  const n = nextLines.length - prefixLen - suffixLen
 
   if (m + n > MAX_PLAN_DIFF_LINES || m * n > MAX_PLAN_DIFF_DP_CELLS) {
     return { kind: 'too_large', prevLineCount: prevLines.length, nextLineCount: nextLines.length }
   }
-  if (m === 0 && n === 0) {
-    return {
-      kind: 'diff', titleChanged, prevTitle: prev.title, nextTitle: next.title,
-      addedLines: 0, removedLines: 0, hasChanges: titleChanged, hunks: [], trailingSkipped: 0,
-    }
-  }
-
   const cols = n + 1
   const dp = new Int32Array((m + 1) * cols)
-  for (let i = m - 1; i >= 0; i -= 1) {
+  for (let i = m - 1; i >= 0; i--) {
     const row = i * cols
-    const prevLine = midPrev[i]!
-    for (let j = n - 1; j >= 0; j -= 1) {
-      dp[row + j] = prevLine === midNext[j] ? dp[row + cols + j + 1]! + 1 : Math.max(dp[row + cols + j]!, dp[row + j + 1]!)
+    for (let j = n - 1; j >= 0; j--) {
+      dp[row + j] = prevLines[prefixLen + i] === nextLines[prefixLen + j]
+        ? dp[row + cols + j + 1]! + 1 : Math.max(dp[row + cols + j]!, dp[row + j + 1]!)
     }
   }
 
-  const allRows: PlanDiffRow[] = []
-  for (let k = 0; k < prefixLen; k += 1) allRows.push({ kind: 'context', oldLine: k + 1, newLine: k + 1, text: prevLines[k]! })
-
-  let addedLines = 0
-  let removedLines = 0
-  let i = 0
-  let j = 0
-  while (i < m || j < n) {
-    if (i < m && j < n && midPrev[i] === midNext[j]) {
-      allRows.push({ kind: 'context', oldLine: prefixLen + i + 1, newLine: prefixLen + j + 1, text: midPrev[i]! })
-      i += 1
-      j += 1
-    } else if (i < m && (j === n || dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!)) {
-      allRows.push({ kind: 'remove', oldLine: prefixLen + i + 1, text: midPrev[i++]! })
-      removedLines += 1
-    } else {
-      allRows.push({ kind: 'add', newLine: prefixLen + j + 1, text: midNext[j++]! })
-      addedLines += 1
-    }
-  }
-
-  const prevSuffixStart = prevLines.length - suffixLen
-  const nextSuffixStart = nextLines.length - suffixLen
-  for (let k = 0; k < suffixLen; k += 1) {
-    allRows.push({ kind: 'context', oldLine: prevSuffixStart + k + 1, newLine: nextSuffixStart + k + 1, text: prevLines[prevSuffixStart + k]! })
-  }
-
+  // Number the changed rows directly. Emit at most three unchanged lines on either side
+  // of a gap, even when a draft has thousands of unchanged leading or trailing lines.
   const hunks: PlanDiffHunk[] = []
-  let activeStart = -1
-  let activeEnd = -1
-  let prevHunkEnd = -1
-  const flushHunk = (): void => {
-    hunks.push({ skippedBefore: activeStart - (prevHunkEnd + 1), rows: allRows.slice(activeStart, activeEnd + 1) })
-    prevHunkEnd = activeEnd
-  }
-
-  for (let idx = 0; idx < allRows.length; idx += 1) {
-    if (allRows[idx]!.kind === 'context') continue
-    const rangeStart = Math.max(0, idx - PLAN_DIFF_CONTEXT_LINES)
-    const rangeEnd = Math.min(allRows.length - 1, idx + PLAN_DIFF_CONTEXT_LINES)
-    if (activeStart === -1 || rangeStart > activeEnd + 1) {
-      if (activeStart !== -1) flushHunk()
-      activeStart = rangeStart
-      activeEnd = rangeEnd
-    } else {
-      activeEnd = Math.max(activeEnd, rangeEnd)
+  const context = PLAN_DIFF_CONTEXT_LINES
+  let old = 0, nextLine = 0
+  function appendContext(rows: PlanDiffRow[], count: number) {
+    for (let k = 0; k < count; k++) {
+      const text = prevLines[old]!
+      rows.push({ kind: 'context', oldLine: ++old, newLine: ++nextLine, text })
     }
   }
-  if (activeStart !== -1) flushHunk()
-
+  let i = 0, j = 0
+  while (i < m || j < n) {
+    if (i < m && j < n && prevLines[prefixLen + i] === nextLines[prefixLen + j]) {
+      i++
+      j++
+      continue
+    }
+    let hunk = hunks.at(-1)
+    const gap = prefixLen + i - old
+    if (!hunk || gap > 2 * context) {
+      if (hunk) appendContext(hunk.rows, context)
+      const skippedBefore = Math.max(0, prefixLen + i - old - context)
+      old += skippedBefore
+      nextLine += skippedBefore
+      hunk = { skippedBefore, rows: [] }
+      hunks.push(hunk)
+    }
+    appendContext(hunk.rows, prefixLen + i - old)
+    if (i < m && (j === n || dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!)) {
+      hunk.rows.push({ kind: 'remove', oldLine: ++old, text: prevLines[prefixLen + i++]! })
+    } else {
+      hunk.rows.push({ kind: 'add', newLine: ++nextLine, text: nextLines[prefixLen + j++]! })
+    }
+  }
+  const last = hunks.at(-1)
+  if (last) appendContext(last.rows, Math.min(context, prevLines.length - old))
   return {
-    kind: 'diff', titleChanged, prevTitle: prev.title, nextTitle: next.title, addedLines, removedLines,
-    hasChanges: titleChanged || addedLines > 0 || removedLines > 0, hunks,
-    trailingSkipped: hunks.length === 0 ? 0 : allRows.length - 1 - prevHunkEnd,
+    kind: 'diff', titleChanged, prevTitle: prev.title, nextTitle: next.title,
+    addedLines: n - dp[0]!, removedLines: m - dp[0]!, hasChanges: titleChanged || !!last,
+    hunks, trailingSkipped: last ? prevLines.length - old : 0,
   }
 }

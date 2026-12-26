@@ -340,7 +340,6 @@ async function raceModelWithAbort(promise: Promise<string>, signal: AbortSignal)
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
   })
-  aborted.catch(() => undefined)
   try { return await Promise.race([promise, aborted]) } finally { if (onAbort) signal.removeEventListener('abort', onAbort) }
 }
 
@@ -394,7 +393,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     promise: Promise<DreamRunSummary>
     followUp?: DreamTriggerSource
   }>()
-  const collecting = new Map<number, Set<Promise<void>>>()
+  const collecting = new Map<Promise<void>, number>()
   const projects = ports.projects
   const scopeQueue = createKeyedQueue<string>()
   const lastAutoFailureAt = new Map<string, number>()
@@ -402,7 +401,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   // Every queued write is awaited by its run, collection or scheduler sweep.
   const pendingWork = () => [
     ...Array.from(inflight.values(), run => run.promise),
-    ...[...collecting.values()].flatMap(set => [...set]),
+    ...collecting.keys(),
   ]
 
   const candidateDir = async (key: string): Promise<string> => {
@@ -584,9 +583,9 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
 
     const finish = async (reason: string, opts: { ran?: boolean; candidateCount?: number; beforeChars?: number } = {}): Promise<DreamRunSummary> => {
       const ran = opts.ran ?? false
-      const extra = { ...(ran ? { applied: false } : {}), ...(opts.candidateCount !== undefined ? { candidateCount: opts.candidateCount } : {}), ...(opts.beforeChars !== undefined ? { beforeChars: opts.beforeChars } : {}) }
-      await recordRun(key, { lastRunAt: now, ran, reason, trigger, ...extra })
-      return { profileId: key, ran, reason, candidateCount: opts.candidateCount ?? 0, trigger, ...extra }
+      const result = { ran, reason, trigger, ...(ran && { applied: false }), ...opts }
+      await recordRun(key, { lastRunAt: now, ...result })
+      return { profileId: key, candidateCount: 0, ...result }
     }
 
     const projectId = projectIdOf(key)
@@ -707,9 +706,10 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
 
     if (committed.guarded) return finish(signal.aborted || scheduler.isStopping() ? 'aborted' : blockedReason(), { ran: true, ...baseOpts })
     if (!committed.applied) {
-      await recordRun(key, { lastRunAt: now, ran: true, applied: false, conflict: true, ...baseOpts, trigger, error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept' })
+      const result = { ran: true, applied: false, conflict: true, ...baseOpts, trigger }
+      await recordRun(key, { lastRunAt: now, ...result, error: 'memory_changed_during_dream: MEMORY.md or topics were edited while the dream ran; write-back abandoned, candidates kept' })
       ports.emitWarning(`memory dream of scope '${key}' hit a write-back conflict (memory changed during the dream; candidates kept)`, 'write-back abandoned by CAS, no data lost')
-      return { profileId: key, ran: true, applied: false, conflict: true, ...baseOpts, trigger }
+      return { profileId: key, ...result }
     }
 
     const bestEffort = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
@@ -784,13 +784,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       }
     })()
 
-    let convTasks = collecting.get(conv.id)
-    if (!convTasks) { convTasks = new Set(); collecting.set(conv.id, convTasks) }
-    convTasks.add(task)
-    try { await task } finally {
-      convTasks.delete(task)
-      if (convTasks.size === 0 && collecting.get(conv.id) === convTasks) collecting.delete(conv.id)
-    }
+    collecting.set(task, conv.id)
+    try { await task } finally { collecting.delete(task) }
   }
 
   const counts = async (key: string, lastRun?: DreamProfileRunRecord): Promise<DreamCounts> => {
@@ -870,7 +865,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     },
     liveTasks: () => [
       ...[...inflight.keys()].map((id) => `memory-dream:${id}`),
-      ...[...collecting.keys()].map((id) => `memory-dream-collect:${id}`),
+      ...Array.from(new Set(collecting.values()), id => `memory-dream-collect:${id}`),
       ...(scheduler.isRunning() ? ['memory-dream:sweep'] : []),
     ],
     async settle() {

@@ -44,13 +44,10 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
       {!model.dialogVisible && actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
 
       <TriggerRoster
-        kind={model.activeTab} loading={isCron ? model.cronsLoading : model.webhooksLoading}
-        hasItems={(isCron ? model.jobs : model.hooks).length > 0}
-        rows={isCron
-          ? model.filteredJobs.map((job) => ({ kind: 'cron', job }))
-          : model.filteredHooks.map((hook) => ({ kind: 'webhook', hook }))}
-        runs={model.runs} selectedId={isCron ? model.selectedCron?.id : model.selectedWebhook?.id}
-        busy={actions.pending} pendingKey={actions.pendingKey}
+        {...(isCron
+          ? { kind: 'cron', rows: model.filteredJobs, loading: model.cronsLoading, hasItems: !!model.jobs.length, selectedId: model.selectedCron?.id }
+          : { kind: 'webhook', rows: model.filteredHooks, loading: model.webhooksLoading, hasItems: !!model.hooks.length, selectedId: model.selectedWebhook?.id })}
+        runs={model.runs} busy={actions.pending} pendingKey={actions.pendingKey}
         onTrigger={model.triggerNow} onRequestDelete={model.requestDelete}
         onOpen={model.openTrigger} onResetQuery={() => model.setQuery('')}
       />

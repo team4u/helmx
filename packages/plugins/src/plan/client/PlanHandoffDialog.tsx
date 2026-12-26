@@ -11,6 +11,7 @@ import {
 } from '@helmx/ui'
 import { PLAN_COPY, planHandoffSourceLabel } from './copy.ts'
 import { PLAN_HANDOFF_TITLE_MAX_CHARS } from './types.ts'
+import { needsConfirmation } from './models.ts'
 import type { PlanHandoffController, PlanHandoffSession } from './use-plan-handoff.ts'
 
 export interface PlanHandoffDialogProps {
@@ -25,12 +26,11 @@ export function PlanHandoffDialog({ open, session, controller, locale }: PlanHan
   const titleFieldId = useId()
   const markdownFieldId = useId()
   const titleInputRef = useRef<HTMLInputElement | null>(null)
-  const wasReadyRef = useRef(false)
 
   const draft = session?.draft
   const submitting = session?.status === 'submitting'
   // 目标驱动（含已有计划 + 新目标）必须经可编辑确认；无目标的计划 / 上下文交接直通，只展示进度。
-  const goalDriven = draft !== undefined && (draft.kind === 'goal' || draft.goal !== '')
+  const goalDriven = draft !== undefined && needsConfirmation(draft)
   const showForm = goalDriven && session !== null && session.status !== 'loading'
   const submittingDirect = submitting && draft !== undefined && !goalDriven
   // 目标环境已变化：只允许重新生成（拿到新锚点后再人工确认），不提供会重发旧锚点的确认按钮。
@@ -39,10 +39,7 @@ export function PlanHandoffDialog({ open, session, controller, locale }: PlanHan
   const inputError = session?.inputIssue === 'title' ? t(PLAN_COPY.handoffTitleInvalid) : session?.inputIssue === 'draft' ? t(PLAN_COPY.handoffDraftInvalid) : undefined
 
   useEffect(() => {
-    const ready = session?.status === 'ready' && showForm
-    const justReady = ready && !wasReadyRef.current
-    wasReadyRef.current = ready
-    if (justReady) titleInputRef.current?.focus({ preventScroll: true })
+    if (session?.status === 'ready' && showForm) titleInputRef.current?.focus({ preventScroll: true })
   }, [session?.status, showForm])
 
   // 编辑器内部先处理的快捷键（已 preventDefault）优先，不在外层重复动作。

@@ -82,6 +82,10 @@ function makeCtx(router: ActionRouter, overrides: SpyHostOverrides = {}) {
 
 const dialogEl = (): HTMLElement | null => document.body.querySelector('.plan-handoff-dialog')
 
+const handoffDialog = () => mustQuery(document.body, '.plan-handoff-dialog')
+const titleField = (root: ParentNode) => mustQuery<HTMLInputElement>(root, '.plan-handoff-body input')
+const waitClosed = () => waitForCondition(() => dialogEl() === null)
+
 async function withPlanToolbar<T>(
   ctx: PluginClientContextType,
   registry: ReturnType<typeof createComposerCommandRegistry>,
@@ -145,12 +149,13 @@ describe('plan-handoff-client', () => {
     const planDraft = parseHandoffDraft({ ...PLAN_DIRECT, profileName: undefined, sources: [{ entryId: 0, role: 'user' }, { entryId: 7, role: 'tool' }, 'junk'] })
     assert.deepEqual([planDraft?.kind, planDraft?.draft, planDraft?.sources, Object.hasOwn(planDraft ?? {}, 'profileName')], ['plan', '', [{ entryId: 7, role: 'tool' }], false])
 
-    assert.deepEqual(
-      [validateHandoffDraftInput('  ', 'body'), validateHandoffDraftInput('x'.repeat(121), 'body'), validateHandoffDraftInput('Title', '   '), validateHandoffDraftInput('Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES)), validateHandoffDraftInput('Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES + 1))],
-      ['title', 'title', 'draft', undefined, 'draft'],
-    )
     assert.equal(utf8ByteLength('计划'), 6)
-    assert.equal(validateHandoffDraftInput('标题', '好'.repeat(Math.ceil(PLAN_HANDOFF_DRAFT_MAX_BYTES / 3) + 1)), 'draft')
+    for (const [title, body, expected] of [
+      ['  ', 'body', 'title'], ['x'.repeat(121), 'body', 'title'], ['Title', '   ', 'draft'],
+      ['Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES), undefined],
+      ['Title', 'x'.repeat(PLAN_HANDOFF_DRAFT_MAX_BYTES + 1), 'draft'],
+      ['标题', '好'.repeat(Math.ceil(PLAN_HANDOFF_DRAFT_MAX_BYTES / 3) + 1), 'draft'],
+    ] as const) assert.equal(validateHandoffDraftInput(title, body), expected)
     assert.deepEqual([errorMessage(new Error('boom')), errorMessage('plain')], ['boom', 'plain'])
 
     assert.deepEqual(
@@ -184,7 +189,7 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(calls[0], { actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { conversationId: 10, args: '@reviewer fix the login bug' }, options: undefined })
       await run
       // 生成中：弹窗显示目标角色与进度，可取消；宿主不弹结果通知。
-      let dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      let dialog = handoffDialog()
       assert.match(dialog.getAttribute('role') ?? '', /dialog/)
       assert.match(dialog.querySelector('.helmx-modal-title')?.textContent ?? '', /Confirm handoff draft/)
       assert.match(dialog.textContent ?? '', /Generating handoff draft/)
@@ -192,12 +197,12 @@ describe('plan-handoff-client', () => {
       assert.equal([...dialog.querySelectorAll('button')].some((b) => /Confirm handoff/.test(b.textContent ?? '')), false)
 
       await act(async () => draftReq.resolve(GOAL_DRAFT))
-      dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      dialog = handoffDialog()
       const text = dialog.textContent ?? ''
       for (const re of [/@reviewer/, /Reviewer/, /fix the login bug/, /Source: conversation #10 · 2 source entries/, /Opening message/, /New conversation title/, /Working directory/]) assert.match(text, re)
       assert.equal(mustQuery(dialog, '.plan-handoff-cwd').textContent, '/repo', 'the bound working directory is visible before confirming')
       assert.equal(EMOJI_RE.test(text), false)
-      const titleInput = mustQuery<HTMLInputElement>(dialog, '.plan-handoff-body input')
+      const titleInput = titleField(dialog)
       assert.equal(titleInput.value, 'Handoff: fix the login bug')
       assert.ok(document.activeElement === titleInput, 'form readiness moves focus to the first field')
       await waitForCondition(() => (dialog.querySelector('.plan-handoff-editor .helmx-md-prosemirror')?.textContent ?? '').includes('login redirect'))
@@ -212,7 +217,7 @@ describe('plan-handoff-client', () => {
         options: undefined,
       })
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       // 源会话计划草稿零污染：除 draft/handoff 外没有任何写动作，也没有通知。
       assert.deepEqual(calls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF])
       assert.deepEqual(spy.notifyCalls, [])
@@ -237,16 +242,16 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(calls[0], { actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { conversationId: 10, args: '@reviewer' }, options: undefined })
       assert.deepEqual(calls[1], { actionId: PLAN_ACTION_HANDOFF, input: PINNED_INPUT, options: undefined })
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.notifyCalls, [])
 
       // 解析阶段可取消：迟到结果被丢弃，不会提交也不会跳转
       calls.length = 0
       await runSlash(registry, '/handoff @reviewer')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       assert.match(dialog.textContent ?? '', /Generating handoff draft/)
       await actClick(buttonByText(dialog, 'Cancel'))
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       await act(async () => draftReq.resolve(PLAN_DIRECT))
       assert.deepEqual(calls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT])
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
@@ -270,12 +275,12 @@ describe('plan-handoff-client', () => {
       await runSlash(registry, '/handoff @reviewer ship the plan')
       await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog .plan-handoff-body') !== null)
       assert.equal(spy.actionCalls.length, 1, 'nothing is created before confirmation')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       assert.match(dialog.textContent ?? '', /ship the plan/)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => spy.actionCalls.length === 2)
       assert.deepEqual(spy.actionCalls[1]?.input, { ...PINNED_INPUT, draft: '# Plan filtered by goal\n\nLater correction: drop step 2.', title: GOAL_DRAFT.title })
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
     })
   })
@@ -285,12 +290,12 @@ describe('plan-handoff-client', () => {
     const registry = createComposerCommandRegistry()
     await withPlanToolbar(spy, registry, async () => {
       await runSlash(registry, '/handoff fix login')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       assert.match(dialog.querySelector('.helmx-modal-title-row')?.textContent ?? '', /@assistant/)
       assert.doesNotMatch(dialog.textContent ?? '', /Reviewer|reviewer/)
       assert.equal(spy.openScreenCalls.length, 0)
       await actClick(buttonByText(dialog, 'Cancel'))
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.actionCalls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT])
     })
   })
@@ -305,7 +310,7 @@ describe('plan-handoff-client', () => {
       await waitForCondition(() => spy.actionCalls.length === 1)
       assert.ok(dialogEl() !== null)
       await rerender(conv(11))
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       await act(async () => first.resolve(GOAL_DRAFT))
       await run
       assert.equal(dialogEl(), null, 'stale draft for conversation #10 must not surface on #11')
@@ -315,9 +320,9 @@ describe('plan-handoff-client', () => {
       await waitForCondition(() => spy.actionCalls.length === 2)
       assert.deepEqual(spy.actionCalls[1]?.input, { conversationId: 11, args: '@reviewer second goal' })
       await run2
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       await actClick(buttonByText(dialog, 'Cancel'))
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       await act(async () => second.resolve({ ...GOAL_DRAFT, sourceConversationId: 11 }))
       assert.equal(dialogEl(), null)
       assert.deepEqual(spy.openScreenCalls, [])
@@ -351,20 +356,20 @@ describe('plan-handoff-client', () => {
     const registry = createComposerCommandRegistry()
     await withPlanToolbar(spy, registry, async () => {
       await runSlash(registry, '/handoff @reviewer fix login')
-      let dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      let dialog = handoffDialog()
       for (const re of [/Handoff failed/, /gateway down/, /Retry/]) assert.match(dialog.textContent ?? '', re)
       assert.equal(dialog.querySelector('.plan-handoff-body') === null, true)
       assert.equal(spy.notifyCalls.length, 0, 'errors render inline inside the dialog')
 
       await actClick(buttonByText(dialog, 'Retry'))
       await waitForCondition(() => draftAttempts === 2)
-      dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      dialog = handoffDialog()
       assert.doesNotMatch(dialog.textContent ?? '', /Handoff failed/)
       await act(async () => draftReq.resolve(GOAL_DRAFT))
       await waitForCondition(() => dialog.querySelector('.plan-handoff-body') !== null)
-      await actType(mustQuery<HTMLInputElement>(dialog, '.plan-handoff-body input'), 'Edited title')
+      await actType(titleField(dialog), 'Edited title')
 
-      const confirm = () => buttonByText(mustQuery(document.body, '.plan-handoff-dialog'), /Confirm handoff/)
+      const confirm = () => buttonByText(handoffDialog(), /Confirm handoff/)
       await actClick(confirm())
       await waitForCondition(() => submitAttempts === 1)
       // 提交中：确认按钮 pending/禁用、关闭按钮禁用；重复点击与再次触发命令都不会再发请求
@@ -377,15 +382,15 @@ describe('plan-handoff-client', () => {
 
       await act(async () => submitReqs[0]!.reject(NODE_OFFLINE_ERROR))
       await waitForCondition(() => /is offline; cannot hand off/.test(dialogEl()?.textContent ?? ''))
-      dialog = mustQuery(document.body, '.plan-handoff-dialog')
-      assert.equal(mustQuery<HTMLInputElement>(dialog, '.plan-handoff-body input').value, 'Edited title', 'edits survive a failed submit')
+      dialog = handoffDialog()
+      assert.equal(titleField(dialog).value, 'Edited title', 'edits survive a failed submit')
       assert.equal(confirm().disabled, false, 'an ordinary send failure keeps the confirmed content retryable')
       assert.doesNotMatch(dialog.textContent ?? '', /Regenerate draft/)
 
       await actClick(confirm())
       await waitForCondition(() => submitAttempts === 2)
       await act(async () => submitReqs[1]!.resolve(HANDOFF_RESULT))
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
       assert.deepEqual(spy.actionCalls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF])
     })
@@ -403,7 +408,7 @@ describe('plan-handoff-client', () => {
     const registry = createComposerCommandRegistry()
     await withPlanToolbar(spy, registry, async () => {
       await runSlash(registry, '/handoff @reviewer fix login')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       await waitForCondition(() => dialog.querySelector('.plan-handoff-body') !== null)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => /Handoff target for profile 'reviewer' changed/.test(dialogEl()?.textContent ?? ''))
@@ -411,7 +416,7 @@ describe('plan-handoff-client', () => {
       // 旧锚点不可重发：确认按钮消失、表单锁定、Mod+Enter 无效
       assert.equal([...dialog.querySelectorAll('button')].some((b) => /Confirm handoff/.test(b.textContent ?? '')), false)
       for (const re of [/Regenerate draft/, /Regenerate the draft, review it, then confirm again\./, /expected local:\/repo, now remote:\/other/]) assert.match(dialog.textContent ?? '', re)
-      assert.equal(mustQuery<HTMLInputElement>(dialog, '.plan-handoff-body input').disabled, true)
+      assert.equal(titleField(dialog).disabled, true)
       const editor = mustQuery<HTMLElement>(dialog, '.plan-handoff-editor .helmx-md-prosemirror')
       assert.equal(editor.getAttribute('contenteditable'), 'false', 'the locked draft cannot be edited')
       await act(async () => { editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })) })
@@ -421,11 +426,11 @@ describe('plan-handoff-client', () => {
       await actClick(buttonByText(dialog, /Regenerate draft/))
       await waitForCondition(() => draftCalls === 2)
       await waitForCondition(() => document.body.querySelector('.plan-handoff-cwd')?.textContent === '/other-workspace')
-      const regenerated = mustQuery(document.body, '.plan-handoff-dialog')
+      const regenerated = handoffDialog()
       assert.match(regenerated.textContent ?? '', /remote/)
       assert.doesNotMatch(regenerated.textContent ?? '', /Handoff target for profile/)
-      assert.equal(mustQuery<HTMLInputElement>(regenerated, '.plan-handoff-body input').value, 'Handoff: moved target')
-      assert.equal(mustQuery<HTMLInputElement>(regenerated, '.plan-handoff-body input').disabled, false)
+      assert.equal(titleField(regenerated).value, 'Handoff: moved target')
+      assert.equal(titleField(regenerated).disabled, false)
       await waitForCondition(() => (regenerated.querySelector('.plan-handoff-editor .helmx-md-prosemirror')?.textContent ?? '').includes('Regenerated briefing'))
 
       await actClick(buttonByText(regenerated, /Confirm handoff/))
@@ -434,24 +439,29 @@ describe('plan-handoff-client', () => {
         conversationId: 10, profileId: 'reviewer', expectedNodeId: 'remote', expectedCwd: '/other-workspace',
         draft: '# Regenerated briefing\n\nRe-based on the moved target.', title: 'Handoff: moved target',
       })
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
     })
   })
 
   test('true unmount during the draft request discards a late direct handoff; KeepAlive hide still completes it without navigating', async () => {
-    const orphan = deferred<unknown>()
-    const orphanSpy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? orphan.promise : HANDOFF_RESULT))
-    const orphanReg = createComposerCommandRegistry()
-    await withPlanToolbar(orphanSpy, orphanReg, async () => {
-      await runSlash(orphanReg, '/handoff @reviewer')
-      await waitForCondition(() => orphanSpy.actionCalls.length === 1)
-      assert.ok(dialogEl() !== null)
-    })
-    await act(async () => orphan.resolve({ ...GOAL_DRAFT, kind: 'context', goal: '', draft: '<upstream_context>recent</upstream_context>', sources: [] }))
-    assert.deepEqual(orphanSpy.actionCalls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT], 'an unmounted composer must not let a late direct handoff create a conversation')
-    assert.deepEqual(orphanSpy.openScreenCalls, [])
-    assert.equal(dialogEl(), null)
+    // 隐藏期间被真正卸载（如关闭该会话窗口）和直接卸载都要丢弃迟到的直通结果。
+    for (const hideFirst of [false, true]) {
+      const request = deferred<unknown>()
+      const spy = makeCtx(async actionId => actionId === PLAN_ACTION_HANDOFF_DRAFT ? request.promise : HANDOFF_RESULT)
+      const commands = createComposerCommandRegistry()
+      const start = async () => {
+        await runSlash(commands, '/handoff @reviewer')
+        await waitForCondition(() => spy.actionCalls.length === 1)
+        assert.ok(dialogEl() !== null)
+      }
+      if (hideFirst) await withKeptToolbar(spy, commands, async hide => { await start(); await hide(false) })
+      else await withPlanToolbar(spy, commands, start)
+      await act(async () => request.resolve({ ...GOAL_DRAFT, kind: 'context', goal: '', draft: '<upstream_context>recent</upstream_context>', sources: [] }))
+      assert.deepEqual(spy.actionCalls.map(c => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT], 'an unmounted composer must not let a late direct handoff create a conversation')
+      assert.deepEqual(spy.openScreenCalls, [])
+      assert.equal(dialogEl(), null)
+    }
 
     const hiddenReq = deferred<unknown>()
     const hiddenSpy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? hiddenReq.promise : HANDOFF_RESULT))
@@ -466,22 +476,10 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(hiddenSpy.actionCalls[1]?.input, PINNED_INPUT)
       assert.deepEqual(hiddenSpy.openScreenCalls, [])
       await setActive(true)
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(hiddenSpy.openScreenCalls, [])
     })
 
-    // 隐藏期间被真正卸载（如关闭该会话窗口）：边界卸载时执行清理，迟到的直通结果同样不得创建会话
-    const sweptReq = deferred<unknown>()
-    const sweptSpy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? sweptReq.promise : HANDOFF_RESULT))
-    const sweptReg = createComposerCommandRegistry()
-    await withKeptToolbar(sweptSpy, sweptReg, async (setActive) => {
-      await runSlash(sweptReg, '/handoff @reviewer')
-      await waitForCondition(() => sweptSpy.actionCalls.length === 1)
-      await setActive(false)
-    })
-    await act(async () => sweptReq.resolve({ ...GOAL_DRAFT, kind: 'context', goal: '', draft: '<upstream_context>recent</upstream_context>', sources: [] }))
-    assert.deepEqual(sweptSpy.actionCalls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT])
-    assert.deepEqual(sweptSpy.openScreenCalls, [])
   })
 
   test('StrictMode (dev entry in main.tsx): simulated setup → cleanup → setup must not strand drafts in loading; both goal and direct flows complete', async () => {
@@ -492,11 +490,11 @@ describe('plan-handoff-client', () => {
     await withPlanToolbar(spy, registry, async () => {
       await runSlash(registry, '/handoff @reviewer fix login')
       await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog .plan-handoff-body') !== null)
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       assert.match(dialog.textContent ?? '', /Reviewer/)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => spy.actionCalls.length === 2)
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:99'])
 
       await runSlash(registry, '/handoff @reviewer')
@@ -511,9 +509,9 @@ describe('plan-handoff-client', () => {
     const registry = createComposerCommandRegistry()
     await withPlanToolbar(spy, registry, async () => {
       await runSlash(registry, '/handoff @reviewer fix login')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       const confirm = buttonByText(dialog, /Confirm handoff/)
-      const titleInput = mustQuery<HTMLInputElement>(dialog, '.plan-handoff-body input')
+      const titleInput = titleField(dialog)
 
       await actType(titleInput, '   ')
       await actClick(confirm)
@@ -542,7 +540,7 @@ describe('plan-handoff-client', () => {
     const registry = createComposerCommandRegistry()
     await withKeptToolbar(spy, registry, async (setActive) => {
       await runSlash(registry, '/handoff @reviewer fix login')
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       await waitForCondition(() => dialog.querySelector('.plan-handoff-body') !== null)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => spy.actionCalls.length === 2)
@@ -554,7 +552,7 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(spy.openScreenCalls, [], 'no navigation while the owning conversation is hidden')
       // 隐藏期间 Radix Presence 不卸载浮层；唤醒后按已关闭状态收尾，不会复活弹窗。
       await setActive(true)
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.deepEqual(spy.openScreenCalls, [])
     })
   })
@@ -617,7 +615,7 @@ describe('plan-handoff-client', () => {
         [PLAN_ACTION_HANDOFF, PINNED_INPUT, 10],
       ])
       assert.equal(opened[0], 'conversation:99')
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       calls.length = 0
       opened.length = 0
       // 角色 + 目标：先生成草稿并弹确认窗
@@ -626,13 +624,13 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(calls, [{ pluginId: PLAN_PLUGIN_ID, actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { conversationId: 10, args: '@reviewer fix the login bug' }, conversationId: 10 }])
       assert.equal(readComposerText(ta), '', 'the slash command is consumed from the draft, not sent as a message')
       assert.equal(opened.length, 0)
-      const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+      const dialog = handoffDialog()
       assert.match(dialog.textContent ?? '', /Reviewer/)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => opened.length === 1)
       assert.deepEqual(opened, ['conversation:99'])
       assert.deepEqual(calls[1], { pluginId: PLAN_PLUGIN_ID, actionId: PLAN_ACTION_HANDOFF, input: { ...PINNED_INPUT, draft: GOAL_DRAFT.draft, title: GOAL_DRAFT.title }, conversationId: 10 })
-      await waitForCondition(() => dialogEl() === null)
+      await waitClosed()
       assert.equal(host.querySelector('.composer-command-banner') === null, true, 'the local handler resolves once the dialog is open, so no running-command banner lingers')
     })
   })
@@ -680,7 +678,7 @@ describe('plan-handoff-client', () => {
       const registry = createComposerCommandRegistry()
       await withPlanToolbar(spy, registry, async ({ rerender, conv }) => {
         await runSlash(registry, '/handoff @reviewer fix login')
-        const dialog = mustQuery(document.body, '.plan-handoff-dialog')
+        const dialog = handoffDialog()
         await waitForCondition(() => dialog.querySelector('.plan-handoff-body') !== null)
         const text = dialog.textContent ?? ''
         for (const re of [/确认交接草稿/, /目标角色/, /Reviewer/, /目标/, /新会话标题/, /开场消息/, /来源：会话 #10 · 材料 2 条/, /确认交接/, /取消/]) assert.match(text, re)
@@ -688,7 +686,7 @@ describe('plan-handoff-client', () => {
         assert.equal(buttonByText(dialog, '确认交接').disabled, false)
         assert.ok(dialog.querySelector('.plan-handoff-editor .helmx-md-source-textarea, .plan-handoff-editor .helmx-md-prosemirror') !== null)
         await actClick(buttonByText(dialog, '取消'))
-        await waitForCondition(() => dialogEl() === null)
+        await waitClosed()
 
         await rerender(e(PlanToolbarButton, { conversation: makeConv(13, { parentConversationId: 10, ownedBy: 'helmx' }) }))
         assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), false, 'child conversations expose no handoff')

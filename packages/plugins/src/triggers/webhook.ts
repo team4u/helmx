@@ -16,7 +16,7 @@ import {
   webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
-import { assertTriggerProfileExists, buildTriggerDeliveryTarget, type DispatchTriggerHelper } from './delivery.js'
+import { assertTriggerProfileExists, buildTriggerDeliveryTarget, runOnce, type DispatchTriggerHelper } from './delivery.js'
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 export const STOP_REQUEST_WAIT_MS = 10_000
@@ -55,71 +55,66 @@ export interface RegisterWebhookResult extends Pick<ReturnType<typeof createWebh
 
 class WebhookDeliveryDedupCache {
   private readonly seen = new Map<string, number>()
-  private readonly inflight = new Map<string, Promise<boolean>>()
+  private readonly inflight = new Map<string, Promise<void>>()
 
-  constructor(
-    private readonly ttlMs: number = WEBHOOK_DEDUP_TTL_MS,
-    private readonly maxEntries: number = WEBHOOK_DEDUP_MAX_ENTRIES,
-    private readonly kv?: PluginKvHandle<number>,
-  ) {}
+  constructor(private readonly kv: PluginKvHandle<number>) {}
 
   private deleteKey(key: string): void {
     this.seen.delete(key)
-    this.kv?.delete(key)
+    this.kv.delete(key)
   }
 
   hydrate(now: number): void {
     this.seen.clear()
-    if (!this.kv) return
-    const valid: Array<{ key: string; expiresAt: number }> = []
-    for (const entry of listAllKvEntries(this.kv)) {
-      if (typeof entry.value !== 'number' || !Number.isFinite(entry.value) || entry.value <= now) this.kv.delete(entry.key)
-      else valid.push({ key: entry.key, expiresAt: entry.value })
+    const entries = listAllKvEntries(this.kv).filter(({ key, value }) => {
+      if (Number.isFinite(value) && value > now) return true
+      this.kv.delete(key)
+      return false
+    }).sort((a, b) => a.value - b.value)
+    for (const [index, { key, value }] of entries.entries()) {
+      if (index < entries.length - WEBHOOK_DEDUP_MAX_ENTRIES) this.kv.delete(key)
+      else this.seen.set(key, value)
     }
-    valid.sort((a, b) => a.expiresAt - b.expiresAt)
-    const overflow = Math.max(0, valid.length - this.maxEntries)
-    for (let i = 0; i < overflow; i++) this.kv.delete(valid[i]!.key)
-    for (let i = overflow; i < valid.length; i++) this.seen.set(valid[i]!.key, valid[i]!.expiresAt)
   }
 
-  has(key: string, now: number): boolean {
-    let expiresAt = this.seen.get(key)
-    if (expiresAt === undefined && this.kv) {
-      const persisted = this.kv.get(key)
-      if (typeof persisted === 'number' && Number.isFinite(persisted) && persisted > now) {
-        this.seen.set(key, persisted)
-        expiresAt = persisted
-      } else if (persisted !== undefined) {
-        this.kv.delete(key)
-      }
+  private has(key: string, now: number): boolean {
+    const expiry = this.seen.get(key) ?? this.kv.get(key)
+    if (expiry === undefined) return false
+    if (Number.isFinite(expiry) && expiry > now) {
+      this.seen.set(key, expiry)
+      return true
     }
-    if (expiresAt === undefined) return false
-    if (expiresAt <= now) { this.deleteKey(key); return false }
-    return true
+    this.deleteKey(key)
+    return false
   }
 
   record(key: string, now: number): void {
+    const expiresAt = now + WEBHOOK_DEDUP_TTL_MS
     this.seen.delete(key)
-    if (this.seen.size >= this.maxEntries) {
+    if (this.seen.size >= WEBHOOK_DEDUP_MAX_ENTRIES) {
       for (const [k, exp] of this.seen) if (exp <= now) this.deleteKey(k)
-      while (this.seen.size >= this.maxEntries) {
-        const oldest = this.seen.keys().next().value
-        if (oldest === undefined) break
-        this.deleteKey(oldest)
-      }
+      while (this.seen.size >= WEBHOOK_DEDUP_MAX_ENTRIES) this.deleteKey(this.seen.keys().next().value!)
     }
-    const expiresAt = now + this.ttlMs
     this.seen.set(key, expiresAt)
-    this.kv?.set(key, expiresAt)
+    this.kv.set(key, expiresAt)
   }
 
-  getInflight = (key: string): Promise<boolean> | undefined => this.inflight.get(key)
-  setInflight = (key: string, promise: Promise<boolean>): void => { this.inflight.set(key, promise) }
-  clearInflight = (key: string, promise: Promise<boolean>): void => { if (this.inflight.get(key) === promise) this.inflight.delete(key) }
+  // Waiters may retry a failed delivery. A successful owner records the TTL before releasing them.
+  async deliver(key: string, active: () => boolean, send: () => Promise<void>): Promise<boolean> {
+    for (;;) {
+      if (this.has(key, Date.now())) return true
+      const pending = this.inflight.get(key)
+      if (!pending) break
+      const delivered = await pending.then(() => true, () => false)
+      if (!active()) return false
+      if (delivered) return true
+    }
+    await runOnce(this.inflight, key, send)
+    return true
+  }
 
   deletePrefix(prefix: string): void {
     for (const key of this.seen.keys()) if (key.startsWith(prefix)) this.seen.delete(key)
-    if (!this.kv) return
     const keys: string[] = []
     const seenCursors = new Set<string>()
     let cursor: string | undefined
@@ -135,7 +130,7 @@ class WebhookDeliveryDedupCache {
   }
 
   clearMemory(): void { this.seen.clear(); this.inflight.clear() }
-  flush(): Promise<void> { return this.kv ? this.kv.flush() : Promise.resolve() }
+  flush(): Promise<void> { return this.kv.flush() }
 }
 
 const jsonResp = (status: number, body: unknown): Response =>
@@ -187,43 +182,31 @@ export interface WebhookRequestTracker {
 export function createWebhookRequestTracker(isActive: () => boolean): WebhookRequestTracker {
   let activeRequestCount = 0
   const idleWaiters = new Set<() => void>()
-  const notifyIfIdle = (): void => {
-    if (!isActive() && activeRequestCount === 0) {
-      for (const notify of [...idleWaiters]) { idleWaiters.delete(notify); notify() }
-    }
-  }
-
   return {
-    track<T>(run: () => Promise<T>): Promise<T> {
-      activeRequestCount += 1
-      let released = false
-      const release = (): void => {
-        if (released) return
-        released = true
-        activeRequestCount -= 1
-        notifyIfIdle()
-      }
-      try {
-        return Promise.resolve(run()).finally(release)
-      } catch (err) {
-        release()
-        return Promise.reject(err)
+    async track<T>(run: () => Promise<T>): Promise<T> {
+      activeRequestCount++
+      try { return await run() } finally {
+        activeRequestCount--
+        if (!isActive() && !activeRequestCount) {
+          for (const notify of idleWaiters) notify()
+          idleWaiters.clear()
+        }
       }
     },
     activeCount: () => activeRequestCount,
     liveTasks: () => (isActive() && activeRequestCount > 0 ? [`webhook:inflight:${activeRequestCount}`] : []),
     async waitForIdle(timeoutMs: number = STOP_REQUEST_WAIT_MS) {
       if (activeRequestCount === 0) return { drained: true, remaining: 0 }
-      let timer: NodeJS.Timeout | undefined
-      let onIdle: (() => void) | undefined
-      const idle = new Promise<void>((resolve) => { onIdle = resolve; idleWaiters.add(resolve) })
-      const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); timer.unref?.() })
-      try {
-        await Promise.race([idle, deadline])
-      } finally {
-        if (timer !== undefined) clearTimeout(timer)
-        if (onIdle !== undefined) idleWaiters.delete(onIdle)
-      }
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer)
+          idleWaiters.delete(done)
+          resolve()
+        }
+        const timer = setTimeout(done, timeoutMs)
+        timer.unref?.()
+        idleWaiters.add(done)
+      })
       return { drained: activeRequestCount === 0, remaining: activeRequestCount }
     },
   }
@@ -240,8 +223,14 @@ function createWebhookStore(ctx: HelmxPluginContext) {
     try { await doc.flush() } catch (err) { writeDoc(prev); throw err }
   }
 
+  const getWebhook = (id: string, current = readDoc()) => current.webhooks.find(w => w.id === id)
+  const requireWebhook = (id: string, current = readDoc()) => {
+    const webhook = getWebhook(id, current)
+    if (!webhook) throw new HelmxError('not_found', `webhook '${id}' does not exist`, 404, { id })
+    return webhook
+  }
   const secretRedactions = new Map<string, () => void>()
-  const dedup = new WebhookDeliveryDedupCache(WEBHOOK_DEDUP_TTL_MS, WEBHOOK_DEDUP_MAX_ENTRIES, ctx.kv<number>('webhook-dedup'))
+  const dedup = new WebhookDeliveryDedupCache(ctx.kv<number>('webhook-dedup'))
   let active = false
   const requestTracker = createWebhookRequestTracker(() => active)
 
@@ -260,8 +249,8 @@ function createWebhookStore(ctx: HelmxPluginContext) {
     assertActive,
     readDoc,
     dedup,
-    trackRequest: <T>(run: () => Promise<T>) => requestTracker.track(run),
-    liveTasks: () => requestTracker.liveTasks(),
+    trackRequest: requestTracker.track,
+    liveTasks: requestTracker.liveTasks,
 
     async start(): Promise<void> {
       for (const meta of readDoc().webhooks) {
@@ -288,12 +277,9 @@ function createWebhookStore(ctx: HelmxPluginContext) {
     async persistDedicatedConversationId(id: string, rev: string, conversationId: number): Promise<void> {
       await mutationQueue.enqueue(async () => {
         const current = readDoc()
-        const idx = current.webhooks.findIndex((w) => w.id === id && w.rev === rev && w.mode === 'dedicated')
-        const prev = idx >= 0 ? current.webhooks[idx] : undefined
-        if (!prev || prev.dedicatedConversationId === conversationId) return
-        const webhooks = [...current.webhooks]
-        webhooks[idx] = { ...prev, dedicatedConversationId: conversationId }
-        writeDoc({ webhooks })
+        const prev = getWebhook(id, current)
+        if (prev?.rev !== rev || prev.mode !== 'dedicated' || prev.dedicatedConversationId === conversationId) return
+        writeDoc({ webhooks: current.webhooks.map(w => w === prev ? { ...w, dedicatedConversationId: conversationId } : w) })
         await doc.flush()
       })
     },
@@ -320,7 +306,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
         createdAt: Date.now(),
       }
       return mutationQueue.enqueue(async () => {
-        if (readDoc().webhooks.some((w) => w.id === id)) throw new HelmxError('webhook_exists', `webhook '${id}' already exists`, 409, { id })
+        if (getWebhook(id)) throw new HelmxError('webhook_exists', `webhook '${id}' already exists`, 409, { id })
         try {
           writeDoc({ webhooks: [...readDoc().webhooks, meta] })
           await doc.flush()
@@ -347,33 +333,26 @@ function createWebhookStore(ctx: HelmxPluginContext) {
     async updateWebhook(input: UpdateWebhookInput): Promise<{ webhook: WebhookMeta }> {
       assertActive()
       const id = assertTriggerId('webhook', input.id)
-      const targetPatch = {
-        targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
-      }
-      if (input.description === undefined && !hasTargetPatch(targetPatch)) {
+      if (input.description === undefined && !hasTargetPatch(input)) {
         throw new HelmxError('validation_error', 'webhook_update requires at least one updatable field besides id', 400, { field: 'id' })
       }
       const rawDesc = input.description === undefined ? undefined : assertDescription(input.description)
       const description = rawDesc === undefined ? undefined : rawDesc === '' ? '' : assertDescription(host.redact(rawDesc))
-      assertTriggerTargetPatchSyntax(targetPatch)
-      if (!readDoc().webhooks.some((w) => w.id === id)) throw new HelmxError('not_found', `webhook '${id}' does not exist`, 404, { id })
+      assertTriggerTargetPatchSyntax(input)
+      requireWebhook(id)
       await assertTriggerProfileExists(host.profiles, input.profileId, 'refusing to point at the wrong role')
       return mutationQueue.enqueue(async () => {
         assertActive()
         const current = readDoc()
-        const index = current.webhooks.findIndex((w) => w.id === id)
-        const prev = index >= 0 ? current.webhooks[index] : undefined
-        if (!prev) throw new HelmxError('not_found', `webhook '${id}' does not exist`, 404, { id })
+        const prev = requireWebhook(id, current)
         const nextDesc = description === undefined ? prev.description : description === '' ? undefined : description
         const updated: WebhookMeta = {
           id: prev.id, rev: randomUUID(), hasSecret: prev.hasSecret,
           ...(nextDesc !== undefined ? { description: nextDesc } : {}),
-          ...pickTriggerTarget(mergeTriggerTargetPatch(prev, targetPatch)),
+          ...pickTriggerTarget(mergeTriggerTargetPatch(prev, input)),
           createdAt: prev.createdAt,
         }
-        const webhooks = [...current.webhooks]
-        webhooks[index] = updated
-        await commitDoc(current, { webhooks })
+        await commitDoc(current, { webhooks: current.webhooks.map(w => w === prev ? updated : w) })
         return { webhook: webhookPublicMeta(updated) }
       })
     },
@@ -384,7 +363,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       const id = assertTriggerId('webhook', input.id)
       return mutationQueue.enqueue(async () => {
         const current = readDoc()
-        if (!current.webhooks.some((w) => w.id === id)) throw new HelmxError('not_found', `webhook '${id}' does not exist`, 404, { id })
+        requireWebhook(id, current)
         await commitDoc(current, { webhooks: current.webhooks.filter((w) => w.id !== id) })
         try {
           await host.secrets.delete(webhookSecretKey(id))
@@ -404,7 +383,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       })
     },
 
-    getWebhook: (id: string) => readDoc().webhooks.find((w) => w.id === id),
+    getWebhook: (id: string) => getWebhook(id),
   }
 }
 
@@ -431,7 +410,7 @@ function createWebhookRequestHandler(
     // Validate all required auth headers BEFORE inspecting webhook metadata or reading secrets.
     const auth = parseAuthHeaders(request.headers, Date.now())
     if (!auth || !TRIGGER_ID_RE.test(id)) return unauthorizedWebhookResponse()
-    const meta = store.readDoc().webhooks.find((w) => w.id === id)
+    const meta = store.getWebhook(id)
     if (!meta) return unauthorizedWebhookResponse()
 
     const secret = await host.secrets.get(webhookSecretKey(id))
@@ -459,57 +438,42 @@ function createWebhookRequestHandler(
 
     const secretAtDispatch = await host.secrets.get(webhookSecretKey(id))
     if (!store.isActive()) return disabledResp()
-    const metaAtDispatch = store.readDoc().webhooks.find((w) => w.id === id)
+    const metaAtDispatch = store.getWebhook(id)
     if (!metaAtDispatch) return webhookError(404, 'not_found', `webhook does not exist: ${id}`)
     if (secretAtDispatch !== secret || metaAtDispatch.rev !== meta.rev || metaAtDispatch.createdAt !== meta.createdAt) {
       return webhookError(409, 'webhook_changed', 'the webhook configuration changed; please resend with the current secret')
     }
 
     const dedupKey = `${id}:${metaAtDispatch.rev}:${auth.deliveryId}`
-    for (;;) {
-      if (store.dedup.has(dedupKey, Date.now())) return acceptedResponse()
-      const pending = store.dedup.getInflight(dedupKey)
-      if (!pending) break
-      const settledOk = await pending
-      if (!store.isActive()) return disabledResp()
-      if (settledOk) return acceptedResponse()
-    }
-
-    let resolveInflight!: (ok: boolean) => void
-    const inflightPromise = new Promise<boolean>((resolve) => { resolveInflight = resolve })
-    store.dedup.setInflight(dedupKey, inflightPromise)
-    let dispatched = false
     try {
-      await dispatch(
-        {
-          id: `webhook:${id}:${auth.deliveryId}`,
-          requestId: `trigger:webhook:${id}:${metaAtDispatch.rev}:${auth.timestamp}:${auth.deliveryId}`,
-          source: `webhook:${id}`,
-          text: host.redact(text),
-          whenBusy: 'followUp',
-          ...(metaAtDispatch.targetConversationId !== undefined ? { targetConversationId: metaAtDispatch.targetConversationId } : {}),
-          createdAt: Date.now(),
-        },
-        buildTriggerDeliveryTarget({
-          triggerKind: 'webhook',
-          ...metaAtDispatch,
-          onDedicatedConversationId: (conversationId) =>
-            store.persistDedicatedConversationId(metaAtDispatch.id, metaAtDispatch.rev, conversationId),
-        }),
-      )
-      store.dedup.record(dedupKey, Date.now())
-      try { await store.dedup.flush() } catch (err) { console.error(`[triggers] webhook dedup KV flush failed: ${safeRedactError(host, err)}`) }
-      dispatched = true
+      const accepted = await store.dedup.deliver(dedupKey, store.isActive, async () => {
+        await dispatch(
+          {
+            id: `webhook:${id}:${auth.deliveryId}`,
+            requestId: `trigger:webhook:${id}:${metaAtDispatch.rev}:${auth.timestamp}:${auth.deliveryId}`,
+            source: `webhook:${id}`,
+            text: host.redact(text),
+            whenBusy: 'followUp',
+            ...(metaAtDispatch.targetConversationId !== undefined ? { targetConversationId: metaAtDispatch.targetConversationId } : {}),
+            createdAt: Date.now(),
+          },
+          buildTriggerDeliveryTarget({
+            triggerKind: 'webhook',
+            ...metaAtDispatch,
+            onDedicatedConversationId: (conversationId) =>
+              store.persistDedicatedConversationId(metaAtDispatch.id, metaAtDispatch.rev, conversationId),
+          }),
+        )
+        store.dedup.record(dedupKey, Date.now())
+        try { await store.dedup.flush() } catch (err) { console.error(`[triggers] webhook dedup KV flush failed: ${safeRedactError(host, err)}`) }
+      })
+      return accepted ? acceptedResponse() : disabledResp()
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'runtime_closing' || err.code === 'not_found')) {
         return webhookError(err.status, err.code, err.message)
       }
       return webhookError(500, 'webhook_dispatch_failed', `trigger delivery failed: ${safeRedactError(host, err)}`)
-    } finally {
-      store.dedup.clearInflight(dedupKey, inflightPromise)
-      resolveInflight(dispatched)
     }
-    return acceptedResponse()
   }
 }
 

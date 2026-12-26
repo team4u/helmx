@@ -87,11 +87,10 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
 
   let stopping = false
   let badgeSequence = 0
-  let badgesHydrated = false
   const { enqueue: enqueueConversation } = createKeyedQueue<number>()
   const inFlightAsks = new Map<string, { conversationId: number; promise: Promise<unknown> }>()
   const expectedHandoffResets = new Map<number, number>()
-  const badges = new Map<string, { entry: PlanBadgeEntry; json: string; recency: number }>()
+  const recency = new Map<string, number>()
 
   const getRecord = (conversationId: number): PlanConversationRecord | undefined =>
     ignoreConversationNotFound(() => recordDoc.get(conversationId)) ?? undefined
@@ -103,30 +102,35 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     else deleteRecord(conversationId)
   }
   const listAllRecords = (): PlanConversationRecord[] => recordDoc.listConversationIds().map(getRecord).filter(r => !!r)
-  const publishBadgesDoc = () => badgesDoc.set({
-    byConversation: Object.fromEntries(Array.from(badges, ([key, value]) => [key, value.entry])),
-  })
-
-  const pruneBadges = (): boolean => {
-    if (badges.size <= MAX_PLAN_BADGE_ENTRIES) return false
-    const toRemove = [...badges.entries()]
-      .filter(([, v]) => v.entry.tone === 'neutral')
-      .sort((a, b) => a[1].recency - b[1].recency)
-      .slice(0, badges.size - MAX_PLAN_BADGE_ENTRIES)
-    for (const [key] of toRemove) badges.delete(key)
-    return toRemove.length > 0
+  // Only retain ordering metadata outside the public projection. Never evict an active plan.
+  const updateBadge = (doc: PlanBadgesDoc, id: number, record?: PlanConversationRecord) => {
+    const key = String(id)
+    const previous = doc.byConversation[key]
+    const entry = toPlanBadgeEntry(record)
+    if (entry) {
+      doc.byConversation[key] = entry
+      badgeSequence++
+      recency.set(key, planBadgeRecencyMs(record) || badgeSequence)
+    } else {
+      delete doc.byConversation[key]
+      recency.delete(key)
+    }
+    return previous?.tone !== entry?.tone || previous?.count !== entry?.count ||
+      previous?.footerText?.en !== entry?.footerText?.en || previous?.footerText?.['zh-CN'] !== entry?.footerText?.['zh-CN']
   }
 
-  const updateBadge = (conversationId: number, record?: PlanConversationRecord): boolean => {
-    const key = String(conversationId)
-    const entry = toPlanBadgeEntry(record)
-    if (!entry) return badges.delete(key)
-    const previous = badges.get(key)
-    const json = JSON.stringify(entry)
-    const timestamp = planBadgeRecencyMs(record)
-    badgeSequence += 1
-    badges.set(key, { entry, json, recency: timestamp > 0 ? timestamp : badgeSequence })
-    return previous?.json !== json
+  const publishBadges = (doc: PlanBadgesDoc, changed = true) => {
+    const overflow = recency.size - MAX_PLAN_BADGE_ENTRIES
+    if (overflow > 0) {
+      const oldest = [...recency].filter(([key]) => doc.byConversation[key]?.tone === 'neutral')
+        .sort((a, b) => a[1] - b[1]).slice(0, overflow)
+      for (const [key] of oldest) {
+        delete doc.byConversation[key]
+        recency.delete(key)
+      }
+      changed ||= oldest.length > 0
+    }
+    if (changed) badgesDoc.set(doc)
   }
 
   const readLiveRecords = (): PlanConversationRecord[] => {
@@ -141,28 +145,22 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
   }
 
   const hydrateProjections = (): void => {
-    badges.clear()
+    recency.clear()
+    const doc: PlanBadgesDoc = { byConversation: {} }
     for (const record of readLiveRecords()) {
-      updateBadge(record.conversationId, record)
+      updateBadge(doc, record.conversationId, record)
       ignoreConversationNotFound(() => planDoc.set(record.conversationId, toPlanSessionView(record)))
     }
-    pruneBadges()
-    badgesHydrated = true
-    publishBadgesDoc()
+    publishBadges(doc)
   }
 
   const syncProjections = (conversationId: number, record: PlanConversationRecord | undefined): void => {
-    if (!badgesHydrated) {
-      for (const [k, entry] of Object.entries(badgesDoc.get().byConversation)) {
-        badges.set(k, { entry, json: JSON.stringify(entry), recency: 0 })
-      }
-      badgesHydrated = true
-    }
     ignoreConversationNotFound(() => {
       if (record) planDoc.set(conversationId, toPlanSessionView(record))
       else planDoc.delete(conversationId)
     })
-    if (updateBadge(conversationId, record) || pruneBadges()) publishBadgesDoc()
+    const doc = badgesDoc.get()
+    publishBadges(doc, updateBadge(doc, conversationId, record))
   }
 
   const commitRecord = async (

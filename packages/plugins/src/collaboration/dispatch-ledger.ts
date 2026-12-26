@@ -37,6 +37,12 @@ export function createLedger(ctx: HelmxPluginContext) {
   const records = new Map<string, Dispatch>()
   const byTarget = new Map<number, Set<Dispatch>>()
   const outbox = new Set<Dispatch>()
+  const queued = new Set<Dispatch>()
+  const asking = new Set<Dispatch>()
+  function unwatch(task: Dispatch) {
+    queued.delete(task)
+    asking.delete(task)
+  }
   function index(task: Dispatch) {
     records.set(task.dispatchId, task)
     let peers = byTarget.get(task.targetConversationId)
@@ -78,6 +84,8 @@ export function createLedger(ctx: HelmxPluginContext) {
     records.clear()
     byTarget.clear()
     outbox.clear()
+    queued.clear()
+    asking.clear()
     for (const { value } of listAllKvEntries(tasks)) {
       if ('tag' in value) recoverCreation(value)
       else index({ ...value, reports: [] })
@@ -112,6 +120,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       removed.push(task.dispatchId)
       records.delete(task.dispatchId)
       outbox.delete(task)
+      unwatch(task)
       const peers = byTarget.get(task.targetConversationId)
       peers?.delete(task)
       if (!peers?.size) byTarget.delete(task.targetConversationId)
@@ -119,5 +128,5 @@ export function createLedger(ctx: HelmxPluginContext) {
     await Promise.all([tasks.flush(), reports.flush()])
     return removed
   }
-  return { prepare, records, outbox, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
+  return { prepare, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
 }

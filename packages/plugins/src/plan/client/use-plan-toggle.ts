@@ -2,7 +2,7 @@
  * Shared client-side hooks for builtin:plan sessionDoc subscription, optimistic action overrides,
  * and toggle action handling across PlanWorkbenchPanel, PlanActiveTray, PlanToolbarButton, and PlanMenuItem.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { resolveLocalizedText, type LocalizedText } from '@helmx/ui'
 import { usePluginAction, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import { PLAN_COPY, planActionFailedNotice } from './copy.ts'
@@ -18,18 +18,15 @@ export function usePlanSessionView(conversationId: number) {
   const rawDocRef = useRef<unknown>(docState.data)
   rawDocRef.current = docState.data
 
-  const [pendingView, setPendingView] = useState<{ conversationId: number; baseDoc: unknown; view: PlanSessionView } | null>(null)
-  useEffect(() => {
-    setPendingView((prev) => (prev && prev.conversationId === conversationId && prev.baseDoc === docState.data ? prev : null))
-  }, [conversationId, docState.data])
-
+  const [pendingView, setPendingView] = useState<{ baseDoc: unknown; view: PlanSessionView } | null>(null)
   const docView = parsePlanSessionView(docState.data)
-  const hasActionOverride = pendingView !== null && pendingView.conversationId === conversationId && pendingView.baseDoc === docState.data
+  const hasActionOverride = pendingView !== null && pendingView.baseDoc === docState.data
+  if (pendingView && !hasActionOverride) setPendingView(null)
   const effectiveView = hasActionOverride ? pendingView.view : (docView ?? DEFAULT_NORMAL_VIEW)
 
   const applyViewOverride = (baseDoc: unknown, raw: unknown): void => {
     const parsed = parsePlanSessionView(raw)
-    if (parsed && rawDocRef.current === baseDoc) setPendingView({ conversationId, baseDoc, view: parsed })
+    if (parsed && rawDocRef.current === baseDoc) setPendingView({ baseDoc, view: parsed })
   }
 
   const formatActionError = (label: LocalizedText) => (err: unknown) =>

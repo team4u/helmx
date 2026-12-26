@@ -38,7 +38,7 @@ function PlanMenuItemConversation({ id, ...menu }: Pick<ComposerMenuSlotProps, '
 
 export function PlanMenuItem({ conversation, profileId, setDraftMeta, draftMeta, disabled, onCloseMenu }: ComposerMenuSlotProps): ReactNode {
   if (conversation) return isPlanEligibleConversation(conversation)
-    ? <PlanMenuItemConversation id={conversation.id} disabled={disabled} onCloseMenu={onCloseMenu} /> : null
+    ? <PlanMenuItemConversation key={conversation.id} id={conversation.id} disabled={disabled} onCloseMenu={onCloseMenu} /> : null
   if (profileId === undefined || !setDraftMeta) return null
   const armed = isStandbyPlanArmed(draftMeta)
   const effectiveView: PlanSessionView = { mode: armed ? 'planning' : 'normal', awaitingApproval: false }

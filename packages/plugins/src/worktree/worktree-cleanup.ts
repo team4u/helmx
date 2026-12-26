@@ -249,27 +249,24 @@ async function forceClearMissingRegistration(
       { worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId },
     )
   }
-  let branchDeleted = record.branchDeleted === true
-  let alreadyRemoved = false
-  let prune: CleanupResult['prune'] | undefined
   const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
-  await withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
+  return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
     const fresh = store.requireById(record.id)
-    if (fresh.status === 'removed') { alreadyRemoved = true; branchDeleted = fresh.branchDeleted === true; return }
+    if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
+    assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
     const pruned = await pruneWorktreeRegistrations(deps, fresh.nodeId, authority.mainPath, input.signal)
-    prune = { ran: true, ok: pruned.ok, ...(pruned.output !== '' ? { output: redact(pruned.output) } : {}) }
-    let branchDeleteError: string | undefined
-    if (input.deleteBranch === true && !branchDeleted) {
-      const del = await deleteBranchAgainstAuthority(deps, fresh, authority.mainPath, authority.entries[0]!.head, input)
-      branchDeleted = del.deleted
-      if (!del.deleted) branchDeleteError = del.failureOutput ?? ''
-    }
-    markRecordRemoved(store, fresh.id, { removedReason: 'directory_missing_forced', deleteBranch: input.deleteBranch === true, branchDeleted, branchDeleteError })
-  })
-  return cleanupResult(record, {
-    removed: !alreadyRemoved, branchDeleted,
-    ...(alreadyRemoved ? {} : { removedReason: 'directory_missing_forced' as const }),
-    ...(prune !== undefined ? { prune } : {}),
+    const branch = input.deleteBranch && !fresh.branchDeleted
+      ? await deleteBranchAgainstAuthority(deps, fresh, authority.mainPath, authority.entries[0]!.head, input)
+      : { deleted: fresh.branchDeleted === true }
+    const removedReason = 'directory_missing_forced'
+    markRecordRemoved(store, fresh.id, {
+      removedReason, deleteBranch: input.deleteBranch, branchDeleted: branch.deleted,
+      branchDeleteError: branch.deleted ? undefined : branch.failureOutput ?? '',
+    })
+    return cleanupResult(record, {
+      removed: true, branchDeleted: branch.deleted, removedReason,
+      prune: { ran: true, ok: pruned.ok, ...(pruned.output !== '' ? { output: redact(pruned.output) } : {}) },
+    })
   })
 }
 
@@ -294,24 +291,19 @@ export async function cleanupWorktree(
   return store.withWorktreeLock(initial.id, async () => {
     const record = store.requireById(initial.id)
     if (record.status === 'removed') {
-      let branchDeleted = record.branchDeleted === true
-      if (input.deleteBranch === true && !branchDeleted) {
-        const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
-        await withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
-          const del = await deleteBranchAgainstAuthority(deps, record, authority.mainPath, authority.entries[0]!.head, input)
-          branchDeleted = del.deleted
-          if (del.deleted) {
-            store.updateRecord(record.id, ({ branchDeleteError: _ignored, ...clean }) => ({ ...clean, branchDeleted: true }))
-            return
-          }
-          const failure = del.failureOutput ?? ''
-          store.updateRecord(record.id, (r) => ({ ...r, branchDeleted: false, branchDeleteError: failure.slice(0, 2000) }))
-          throw new HelmxError('branch_delete_failed', `重试删除分支 ${record.branch} 失败（登记保持 removed，可再次重试）：\n${failure.trim()}`, 502, {
-            worktreeId: record.id, branch: record.branch, output: failure.slice(0, 2000),
-          })
+      if (!input.deleteBranch || record.branchDeleted) return cleanupResult(record, { removed: false, branchDeleted: record.branchDeleted === true })
+      const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
+      return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
+        const del = await deleteBranchAgainstAuthority(deps, record, authority.mainPath, authority.entries[0]!.head, input)
+        const failure = del.failureOutput ?? ''
+        store.updateRecord(record.id, ({ branchDeleteError: _ignored, ...clean }) => ({
+          ...clean, branchDeleted: del.deleted, ...(!del.deleted && { branchDeleteError: failure.slice(0, 2000) }),
+        }))
+        if (!del.deleted) throw new HelmxError('branch_delete_failed', `重试删除分支 ${record.branch} 失败（登记保持 removed，可再次重试）：\n${failure.trim()}`, 502, {
+          worktreeId: record.id, branch: record.branch, output: failure.slice(0, 2000),
         })
-      }
-      return cleanupResult(record, { removed: false, branchDeleted })
+        return cleanupResult(record, { removed: false, branchDeleted: true })
+      })
     }
 
     assertWorktreeUnoccupied(deps, store, redact, record, input.callerPluginId)
@@ -329,11 +321,9 @@ export async function cleanupWorktree(
     }
 
     const { commonDir, canonicalCommonDir } = await resolveRepoCommonDir(deps, record.nodeId, record.repoRoot, input.signal)
-    let outcome: { removed: boolean; branchDeleted: boolean; processUsage?: 'verified' | 'unverified'; processUsageNote?: string } | undefined
-
-    await withRepoLock(record.nodeId, canonicalCommonDir, async () => {
+    return withRepoLock(record.nodeId, canonicalCommonDir, async () => {
       const fresh = store.requireById(record.id)
-      if (fresh.status === 'removed') { outcome = { removed: false, branchDeleted: fresh.branchDeleted === true }; return }
+      if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
       assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
 
       const { locked, mainEntry } = await verifyAuthorityOwnership(deps, redact, fresh, commonDir, input.signal)
@@ -371,29 +361,26 @@ export async function cleanupWorktree(
         })
       }
 
-      let branchDeleted = false
-      if (input.deleteBranch === true) {
-        const del = await deleteManagedBranch(deps, fresh.nodeId, locked.mainPath, fresh.branch, input.force === true || unmergedCommits === 0, input.signal)
-        branchDeleted = del.deleted
-        if (!del.deleted) {
-          const failure = del.failureOutput ?? ''
-          markRecordRemoved(store, fresh.id, { unverifiedUsage: usageCheck.processUsage === 'unverified', deleteBranch: true, branchDeleted: false, branchDeleteError: failure })
-          throw new HelmxError(
-            'branch_delete_failed',
-            `worktree '${fresh.path}' 已移除，但删除分支 ${fresh.branch} 失败（登记已置 removed，可重试 cleanup 传 deleteBranch:true）：\n${failure.trim()}`,
-            502,
-            { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: failure.slice(0, 2000) },
-          )
-        }
+      const branch = input.deleteBranch === true
+        ? await deleteManagedBranch(deps, fresh.nodeId, locked.mainPath, fresh.branch, input.force === true || unmergedCommits === 0, input.signal)
+        : undefined
+      const failure = branch && !branch.deleted ? branch.failureOutput ?? '' : undefined
+      markRecordRemoved(store, fresh.id, {
+        unverifiedUsage: usageCheck.processUsage === 'unverified', deleteBranch: input.deleteBranch,
+        branchDeleted: branch?.deleted, branchDeleteError: failure,
+      })
+      if (failure !== undefined) {
+        throw new HelmxError(
+          'branch_delete_failed',
+          `worktree '${fresh.path}' 已移除，但删除分支 ${fresh.branch} 失败（登记已置 removed，可重试 cleanup 传 deleteBranch:true）：\n${failure.trim()}`,
+          502,
+          { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: failure.slice(0, 2000) },
+        )
       }
-      markRecordRemoved(store, fresh.id, { unverifiedUsage: usageCheck.processUsage === 'unverified', deleteBranch: input.deleteBranch === true, branchDeleted: true })
-      outcome = {
-        removed: true, branchDeleted, processUsage: usageCheck.processUsage,
+      return cleanupResult(record, {
+        removed: true, branchDeleted: branch?.deleted ?? false, processUsage: usageCheck.processUsage,
         ...(usageCheck.processUsage === 'unverified' ? { processUsageNote: usageCheck.note } : {}),
-      }
+      })
     })
-
-    if (outcome === undefined) throw new HelmxError('worktree_check_failed', '清理未产生结果（内部状态不一致）', 500, { worktreeId: record.id })
-    return cleanupResult(record, outcome)
   })
 }

@@ -2,7 +2,7 @@
  * cron per-tick decision (`decideTick`), envelope construction, and single-job tick execution
  * (claim-flush-before-dispatch, single catch-up, overlap skipping, and decision-failure backoff).
  */
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type ExternalTriggerEnvelope, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf } from '../../shared-helpers.js'
 import type { TriggerDeliveryTarget } from '../delivery.js'
 import { DECISION_RETRY_FLOOR_MS, type CronClock, type CronDeps, type CronJob } from './contracts.js'
@@ -58,116 +58,76 @@ export interface CronTickRuntime {
   log: (message: string) => void
 }
 
-interface TickContext {
-  rt: CronTickRuntime
-  id: string
-  tickRev: string | undefined
-  rescheduledByBackoff: boolean
-}
-
-export function createJobTick(rt: CronTickRuntime): (id: string) => Promise<void> {
+export function createJobTick(rt: CronTickRuntime) {
+  const { store, clock, deps, scheduleJob, emitError } = rt
   return async function runJobTick(id: string): Promise<void> {
     if (rt.isStopping()) return
-    const tick: TickContext = { rt, id, tickRev: undefined, rescheduledByBackoff: false }
+    let rev: string | undefined
+    let failure: string | undefined = 'scheduling decision failed'
+    let retryAt: number | null | undefined
     try {
-      const plan = loadTickPlan(tick)
-      if (!plan || plan.decision.action === 'noop') return
-      if (plan.decision.action === 'skip-to-future') {
-        try { await rt.store.tryUpdateJob(id, plan.job.rev, (j) => ({ ...j, nextRunAt: plan.decision.action === 'skip-to-future' ? plan.decision.to : j.nextRunAt })) }
-        catch (err) { backoffOnFailure(tick, `cron job ${id} skip-to-future persistence failed`, err) }
+      const job = store.findJob(id)
+      if (!job) return
+      rev = job.rev
+      const decision = decideTick(job, clock.now())
+      if (decision.action === 'noop') return
+      if (decision.action === 'skip-to-future') {
+        failure = 'skip-to-future persistence failed'
+        await store.tryUpdateJob(id, rev, current => ({ ...current, nextRunAt: decision.to }))
         return
       }
-      const fireAt = plan.decision.at
-      if (await skipIfOverlapping(tick, plan.job, fireAt)) return
-      const claimed = await claimForFire(tick, plan.job, fireAt)
-      if (!claimed) return
-      await dispatchClaimed(tick, plan.job, claimed, fireAt)
+
+      failure = 'active-run check failed'
+      const active = job.targetConversationId === undefined ? deps.findActiveRun?.(id) : undefined
+      const fireAt = decision.at
+      failure = active ? 'overlap skip persistence failed' : 'claim persistence failed; not delivering this time'
+      const written = await store.tryUpdateJob(id, rev, current => {
+        const nextRunAt = advanceAfterFire(current.schedule, current.timezone, fireAt, clock.now())
+        if (!active) return clearRunDiagnostics({ ...current, lastRunAt: fireAt, nextRunAt })
+        return {
+          ...current, nextRunAt, lastSkippedAt: fireAt,
+          lastSkipReason: `previous run #${active.id} is still ${active.status}`,
+        }
+      })
+      if (!written || active || rt.isStopping()) return
+      // A writer queued during flush may have disabled, deleted or replaced this generation.
+      failure = undefined
+      const current = store.findJob(id)
+      if (current?.enabled && current.rev === rev) await dispatchClaimed(rt, current, fireAt)
+    } catch (error) {
+      if (!failure) throw error
+      emitError(`cron job ${id} ${failure}`, error)
+      if (rev !== undefined) {
+        try {
+          const latest = store.findJob(id)
+          if (latest && latest.rev !== rev) {
+            retryAt = null // The new generation already owns its timer.
+            return
+          }
+        } catch { /* corrupt doc falls through to scheduleJob error reporting */ }
+      }
+      retryAt = clock.now() + DECISION_RETRY_FLOOR_MS
     } finally {
-      if (!tick.rescheduledByBackoff) rt.scheduleJob(id)
+      if (retryAt !== null) scheduleJob(id, retryAt)
     }
   }
 }
 
-function loadTickPlan(tick: TickContext): { job: CronJob; decision: TickDecision } | undefined {
+async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number): Promise<void> {
+  const { ctx, deps, store, targetForJob, emitError, log } = rt
   try {
-    const job = tick.rt.store.findJob(tick.id)
-    if (!job) return undefined
-    tick.tickRev = job.rev
-    return { job, decision: decideTick(job, tick.rt.clock.now()) }
-  } catch (err) {
-    backoffOnFailure(tick, `cron job ${tick.id} scheduling decision failed`, err)
-    return undefined
-  }
-}
-
-async function skipIfOverlapping(tick: TickContext, job: CronJob, fireAt: number): Promise<boolean> {
-  const { deps, store, clock } = tick.rt
-  if (job.targetConversationId !== undefined || deps.findActiveRun === undefined) return false
-  let activeRun: ConversationSummary | undefined
-  try {
-    activeRun = deps.findActiveRun(job.id)
-  } catch (err) {
-    backoffOnFailure(tick, `cron job ${tick.id} active-run check failed`, err)
-    return true
-  }
-  if (!activeRun) return false
-  const reason = `previous run #${activeRun.id} is still ${activeRun.status}`
-  try {
-    await store.tryUpdateJob(tick.id, job.rev, (j) => ({
-      ...j,
-      nextRunAt: advanceAfterFire(j.schedule, j.timezone, fireAt, clock.now()),
-      lastSkippedAt: fireAt,
-      lastSkipReason: reason,
-    }))
-  } catch (err) {
-    backoffOnFailure(tick, `cron job ${tick.id} overlap skip persistence failed`, err)
-  }
-  return true
-}
-
-async function claimForFire(tick: TickContext, job: CronJob, fireAt: number): Promise<CronJob | undefined> {
-  const { store, clock, isStopping } = tick.rt
-  let claimed: boolean
-  try {
-    claimed = await store.tryUpdateJob(tick.id, job.rev, (j) =>
-      clearRunDiagnostics({ ...j, lastRunAt: fireAt, nextRunAt: advanceAfterFire(j.schedule, j.timezone, fireAt, clock.now()) }),
-    )
-  } catch (err) {
-    backoffOnFailure(tick, `cron job ${tick.id} claim persistence failed; not delivering this time`, err)
-    return undefined
-  }
-  if (!claimed || isStopping()) return undefined
-  return store.readDoc().jobs.find((current) => current.id === tick.id && current.rev === job.rev && current.enabled)
-}
-
-async function dispatchClaimed(tick: TickContext, job: CronJob, currentJob: CronJob, fireAt: number): Promise<void> {
-  const { ctx, deps, store, targetForJob, emitError, log } = tick.rt
-  try {
-    await deps.dispatchTrigger(buildCronEnvelope(currentJob, fireAt), targetForJob(currentJob))
+    await deps.dispatchTrigger(buildCronEnvelope(job, fireAt), targetForJob(job))
   } catch (err) {
     const safeMessage = ctx.host.redact(errorMessageOf(err))
     try {
-      const written = await store.tryUpdateJob(tick.id, job.rev, (j) => ({
+      const written = await store.tryUpdateJob(job.id, job.rev, (j) => ({
         ...j,
         lastError: `delivery failed @${new Date(fireAt).toISOString()}: ${safeMessage}`,
       }))
-      if (!written) log(`cron job ${tick.id} delivery failed, but generation changed; lastError not written back`)
+      if (!written) log(`cron job ${job.id} delivery failed, but generation changed; lastError not written back`)
     } catch (writeErr) {
-      log(`cron job ${tick.id} lastError flush also failed: ${errorMessageOf(writeErr)}`)
+      log(`cron job ${job.id} lastError flush also failed: ${errorMessageOf(writeErr)}`)
     }
-    emitError(`cron job ${tick.id} delivery failed`, err)
+    emitError(`cron job ${job.id} delivery failed`, err)
   }
-}
-
-function backoffOnFailure(tick: TickContext, title: string, err: unknown): void {
-  const { clock, emitError, scheduleJob, store } = tick.rt
-  emitError(title, err)
-  tick.rescheduledByBackoff = true
-  if (tick.tickRev !== undefined) {
-    try {
-      const latest = store.findJob(tick.id)
-      if (latest !== undefined && latest.rev !== tick.tickRev) return
-    } catch { /* corrupt doc falls through to scheduleJob error reporting */ }
-  }
-  scheduleJob(tick.id, clock.now() + DECISION_RETRY_FLOOR_MS)
 }

@@ -129,24 +129,18 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接、租�
     const working = new Set<number>([77])
     const { isolation, kvStore } = makeExternalIsolation({ repoDir, activeExecutions: () => activeExecs, isClosing: () => closing, workingConversations: working })
 
-    await assertHelmxReject(
-      () => isolation.aroundSpawn({ parentConversationId: 1, prompt: '门禁', agentType: 'ext:runner', isolation: 'worktree' }, async (f) => {
-        f.onResolved?.({ executionId: 'ext_gate_fail', nodeId: 'local', effectiveCwd: f.cwd })
-        throw new HelmxError('gate_failed', 'tests failed', 502)
-      }),
-      'gate_failed',
-    )
+    async function failSpawn(prompt: string, executionId: string, error: HelmxError) {
+      await assertHelmxReject(() => isolation.aroundSpawn({ parentConversationId: 1, prompt, agentType: 'ext:runner', isolation: 'worktree' }, async f => {
+        f.onResolved?.({ executionId, nodeId: 'local', effectiveCwd: f.cwd })
+        throw error
+      }), error.code)
+    }
+    await failSpawn('门禁', 'ext_gate_fail', new HelmxError('gate_failed', 'tests failed', 502))
     assert.equal(leaseCount(kvStore), 0)
     await cleanupRemoved(isolation, isolation.getForExecution('ext_gate_fail')!.id)
 
     closing = true
-    await assertHelmxReject(
-      () => isolation.aroundSpawn({ parentConversationId: 1, prompt: '关停', agentType: 'ext:runner', isolation: 'worktree' }, async (f) => {
-        f.onResolved?.({ executionId: 'ext_shutdown_1', nodeId: 'local', effectiveCwd: f.cwd })
-        throw new HelmxError('aborted', 'hub closing', 409)
-      }),
-      'aborted',
-    )
+    await failSpawn('关停', 'ext_shutdown_1', new HelmxError('aborted', 'hub closing', 409))
     closing = false
     const shutdownRec = isolation.getForExecution('ext_shutdown_1')!
     assert.equal(leaseCount(kvStore), 1)
@@ -171,6 +165,22 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接、租�
     await liveStore.settleLease(liveTok, true, false)
   })
 
+  it('复用遗留租约时落盘失败，保留原登记且不泄漏当前进程占用', async () => {
+    const kv = createMemoryWorktreeKv()
+    const store = new WorktreeStore({ kv, redact: text => text })
+    const target = { nodeId: 'local', worktreeId: 'local:/repo', path: '/repo' }
+    const info = { conversationId: 17, executionId: 'ext_prior' }
+    const original = { ...target, phase: 'pending', createdAt: 5, info } as const
+    kv.leases.set('prior', original)
+    const flush = kv.leases.flush.bind(kv.leases)
+    kv.leases.flush = async () => { throw new Error('disk full') }
+    await assert.rejects(store.acquireReattachLease(target, { ...info, effectiveCwd: target.path }), /disk full/)
+    assert.deepEqual(kv.leases.get('prior'), original)
+    kv.leases.flush = flush
+    assert.equal(await store.reconcileStoppedNativeLeases(), 1)
+    assert.equal(kv.leases.get('prior'), undefined)
+  })
+
   it('无 conversationId acquire_worktree、父会话裁剪与 HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID', async () => {
     const dir = join(rootDir, 'ext-acq-ctx')
     const repoDir = gitTemplate.cloneTo(join(dir, 'repo'))
@@ -182,9 +192,13 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接、租�
       const cap = host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID).find((p) => p.pluginId === WORKTREE_PLUGIN_ID)!.impl
       assert.deepEqual(await cap.buildContext({ conversation: makeConversationSummary({ id: 1, cwd: repoDir, nodeId: 'local' }), nodeId: 'local', cwd: repoDir, isTopLevel: true, readOnly: false, mcp }), [])
 
-      const acqExec = (await host.invokeAction('builtin:worktree', 'acquire_worktree', { parentConversationId: 1, executionId: 'ext_swarm_worker_1', hold: { holdId: 'g:w1', label: 'ext w1' } }, {}, caller)) as { worktreeId: string; path: string; branch: string; nodeId: string }
-      const acqHold = (await host.invokeAction('builtin:worktree', 'acquire_worktree', { parentConversationId: 1, hold: { holdId: 'g:w2', label: 'ext w2' } }, {}, caller)) as { worktreeId: string; path: string; branch: string; nodeId: string }
-      const acqConv = (await host.invokeAction('builtin:worktree', 'acquire_worktree', { parentConversationId: 1, conversationId: 88, hold: { holdId: 'g:w3', label: 'ext w3' } }, {}, caller)) as { worktreeId: string; path: string; branch: string; nodeId: string }
+      const acquire = (worker: string, binding: { executionId?: string; conversationId?: number } = {}) =>
+        host.invokeAction('builtin:worktree', 'acquire_worktree', {
+          parentConversationId: 1, ...binding, hold: { holdId: `g:${worker}`, label: `ext ${worker}` },
+        }, {}, caller) as Promise<{ worktreeId: string; path: string; branch: string; nodeId: string }>
+      const acqExec = await acquire('w1', { executionId: 'ext_swarm_worker_1' })
+      const acqHold = await acquire('w2')
+      const acqConv = await acquire('w3', { conversationId: 88 })
       assert.ok(rawRecords(kvStore).find((r) => r.id === acqExec.worktreeId)!.conversationId === undefined && existsSync(acqExec.path))
       assert.equal(rawRecords(kvStore).find((r) => r.id === acqHold.worktreeId)!.conversationId, undefined)
       await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acqExec.worktreeId, force: true }), 'worktree_in_use')

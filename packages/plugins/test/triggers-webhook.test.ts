@@ -23,7 +23,7 @@ const assertCredentialsMode0600 = async (dataDir: string) => {
 
 const makeConv = (id: number, over: Partial<ConversationSummary> = {}) => makeConversationSummary({ id, ...over })
 
-async function makeHarness(t: TestContext, over: { closing?: boolean } = {}) {
+async function makeHarness(t: TestContext) {
   const dataDir = createTempDir(t, 'helmx-triggers-test-')
   const docs = new MemoryDocStore()
   const kv = new MemoryKvStore()
@@ -36,14 +36,13 @@ async function makeHarness(t: TestContext, over: { closing?: boolean } = {}) {
   ])
   const events: Array<{ type: string; payload: unknown }> = []
   const dispatched: ExternalTriggerEnvelope[] = []
-  const secretsStore = new Map<string, string>()
   const profileIds = new Set(['assistant', 'worker', 'watchdog'])
   const ensuredSkills: Array<{ id: string; skillMd: string; references: Record<string, string> }> = []
   let nextId = 100
 
   const backend = {
     ...hostBackendStub(),
-    conversations, events, dispatched, closing: over.closing ?? false, secretsStore, profileIds,
+    conversations, events, dispatched, closing: false,
     dispatchGate: null as Promise<void> | null,
     ensuredSkills,
     dispatchTrigger(event: ExternalTriggerEnvelope) {
@@ -83,9 +82,9 @@ async function makeHarness(t: TestContext, over: { closing?: boolean } = {}) {
     skills: { list: async () => [], readFile: async () => { throw new HelmxError('unsupported', 'no skill', 501) }, ensureSkill: async (a: { id: string; skillMd: string; references: Record<string, string> }) => { ensuredSkills.push(a) } },
     secrets: {
       get: (p: string, k: string) => credentials.getPluginSecret(p, k),
-      set: async (p: string, k: string, v: string) => { await credentials.setPluginSecret(p, k, v); secretsStore.set(`${p}:${k}`, v) },
-      delete: async (p: string, k: string) => { await credentials.deletePluginSecret(p, k); secretsStore.delete(`${p}:${k}`) },
-      addRedaction: (v: string) => { const rel = stash.addRedaction(v); return () => rel() },
+      set: (p: string, k: string, v: string) => credentials.setPluginSecret(p, k, v),
+      delete: (p: string, k: string) => credentials.deletePluginSecret(p, k),
+      addRedaction: (v: string) => stash.addRedaction(v),
     },
     profiles: {
       list: async () => [...profileIds].map((id) => ({ id })),
@@ -148,16 +147,6 @@ function callWebhook(
       duplex: 'half',
     } as RequestInit),
   ) as Promise<Response>
-}
-
-async function waitUntilDisableBlocked(h: Harness): Promise<boolean> {
-  for (let i = 0; i < 100; i++) {
-    try { await h.host.disable(TRIGGERS_PLUGIN_ID); return false } catch (err) {
-      if (err instanceof HelmxError && err.code === 'plugin_has_live_tasks') return true
-      throw err
-    }
-  }
-  return false
 }
 
 function makePausedStream(bytes: Uint8Array, splitAt: number) {
@@ -351,22 +340,24 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
   // 1. doc 损坏与缺失 secret
   const h = await makeHarness(t)
   const key = 'builtin:triggers:webhooks'
-  const badEntries: unknown[][] = [
-    [{ id: 'hook', rev: 'rev-1', secret: 'leak', hasSecret: true, mode: 'isolated', createdAt: 1 }],
-    [{ id: 'old-rev', hasSecret: true, mode: 'isolated', createdAt: 1 }],
-    [{ id: 'old', rev: 'rev-1', createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: false, mode: 'isolated', createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: true, targetConversationId: 1, targetProfileId: 'worker', createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: true, targetConversationId: 1, mode: 'isolated', createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: true, createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: true, mode: 'isolated', description: 'd'.repeat(501), createdAt: 1 }],
-    [{ id: 'x', rev: 'rev-1', hasSecret: true, mode: 'isolated', profileId: '', createdAt: 1 }],
+  const base = { id: 'x', rev: 'rev-1', hasSecret: true, createdAt: 1 }
+  const isolated = { ...base, mode: 'isolated' }
+  const badEntries = [
+    { ...isolated, id: 'hook', secret: 'leak' },
+    { id: 'old-rev', hasSecret: true, mode: 'isolated', createdAt: 1 },
+    { id: 'old', rev: 'rev-1', createdAt: 1 },
+    { ...isolated, hasSecret: false },
+    { ...base, targetConversationId: 1, targetProfileId: 'worker' },
+    { ...isolated, targetConversationId: 1 },
+    base,
+    { ...isolated, description: 'd'.repeat(501) },
+    { ...isolated, profileId: '' },
   ]
   await wh(h, 'webhook_create', { id: 'hook', secret: 'topsecret' })
-  h.docs.store.set(key, { webhooks: badEntries[0] })
+  h.docs.store.set(key, { webhooks: [badEntries[0]] })
   assert.equal((await callWebhook(h.host, 'hook', 'p', 'topsecret')).status, 500)
-  for (const webhooks of badEntries) {
-    h.docs.store.set(key, { webhooks })
+  for (const entry of badEntries) {
+    h.docs.store.set(key, { webhooks: [entry] })
     await rejectsCode(wh(h, 'webhook_list'), 'triggers_doc_corrupt', 500)
   }
   h.docs.store.set(key, { webhooks: [{ id: 'ok', rev: 'rev-1', hasSecret: true, mode: 'isolated', createdAt: 1 }] })
@@ -392,20 +383,20 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
   const wrongSig = `sha256=${'0'.repeat(64)}`
   const base401 = await sendRaw('known')
   assert.deepEqual({ st: base401.status, code: base401.body.error.code }, { st: 401, code: 'unauthorized' })
-  for (const sig of ['', 'sha256=deadbeef', `md5=${'a'.repeat(64)}`, `sha256=${'g'.repeat(64)}`]) {
-    assert.deepEqual(await sendRaw('known', { 'x-helmx-signature': sig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd1' }), base401)
+  const probe = (id: string, delivery: string) => sendRaw(id, { ...headers, 'x-helmx-delivery-id': delivery })
+  const headers = { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd1' }
+  for (const [field, invalid] of [
+    ['x-helmx-signature', ['', 'sha256=deadbeef', `md5=${'a'.repeat(64)}`, `sha256=${'g'.repeat(64)}`]],
+    ['x-helmx-timestamp', [undefined, '', 'not-a-num', '-1', '01234', String(Number(nowTs) - 301), String(Number(nowTs) + 301)]],
+    ['x-helmx-delivery-id', [undefined, '', 'has space', 'bad/slash', 'x'.repeat(129)]],
+  ] as const) {
+    for (const value of invalid) assert.deepEqual(await sendRaw('known', { ...headers, [field]: value }), base401, `${field}=${value}`)
   }
-  for (const ts of [undefined, '', 'not-a-num', '-1', '01234', String(Number(nowTs) - 301), String(Number(nowTs) + 301)]) {
-    assert.deepEqual(await sendRaw('known', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': ts, 'x-helmx-delivery-id': 'd1' }), base401)
-  }
-  for (const deliv of [undefined, '', 'has space', 'bad/slash', 'x'.repeat(129)]) {
-    assert.deepEqual(await sendRaw('known', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': deliv }), base401)
-  }
-  assert.deepEqual(await sendRaw('ghost-endpoint', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd-g' }), base401)
-  assert.deepEqual(await sendRaw('bad.id!', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd-i' }), base401)
-  const badEnc = await sendRaw('%E0%A4%A', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd-e' })
+  assert.deepEqual(await probe('ghost-endpoint', 'd-g'), base401)
+  assert.deepEqual(await probe('bad.id!', 'd-i'), base401)
+  const badEnc = await probe('%E0%A4%A', 'd-e')
   assert.deepEqual({ st: badEnc.status, code: badEnc.body.error.code, gets: secretGets }, { st: 400, code: 'invalid_path_encoding', gets: 0 })
-  assert.deepEqual(await sendRaw('known', { 'x-helmx-signature': wrongSig, 'x-helmx-timestamp': nowTs, 'x-helmx-delivery-id': 'd-w' }), base401)
+  assert.deepEqual(await probe('known', 'd-w'), base401)
   assert.equal(secretGets, 1)
 
   // 3. 重放窗口 ±300s、TTL 幂等、失败不污染、A6 脱敏与重启 KV 去重
@@ -421,6 +412,11 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
     assert.equal(JSON.stringify(h2.host.getPublicDoc(TRIGGERS_PLUGIN_ID, 'webhooks').value).includes(leaked), false)
     assert.equal((await wh<{ webhook: { description?: string } }>(h2, 'webhook_update', { id: 'hook-a', description: `upd ${leaked} ok` })).webhook.description, 'upd [REDACTED] ok')
 
+    async function deliver(host: PluginHost, id: string, body: string, timestamp: string, expectedCount: number, deliveryId = 'evt_123:abc', status = 202) {
+      const res = await callWebhook(host, id, body, secret, { timestamp, deliveryId })
+      assert.equal(res.status, status, body)
+      assert.equal(h2.backend.dispatched.length, expectedCount, body)
+    }
     const nowSec = Math.floor(Date.now() / 1000)
     const legacySig = `sha256=${createHmac('sha256', secret).update(new TextEncoder().encode('hello')).digest('hex')}`
     assert.equal((await (getWebhookRoute(h2.host).handler(new Request(`http://hub${WEBHOOK_URL('hook-a')}`, { method: 'POST', headers: { 'x-helmx-signature': legacySig }, body: 'hello' })) as Promise<Response>)).status, 401)
@@ -431,41 +427,34 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
     }
     assert.equal(h2.backend.dispatched.length, 2)
 
-    assert.equal((await callWebhook(h2.host, 'hook-a', `payload ${leaked} end`, secret, { timestamp: String(nowSec), deliveryId: 'evt_123:abc' })).status, 202)
+    await deliver(h2.host, 'hook-a', `payload ${leaked} end`, String(nowSec), 3)
     assert.equal(h2.backend.dispatched.at(-1)!.text, 'payload [REDACTED] end')
     assert.match(h2.backend.dispatched.at(-1)!.requestId ?? '', new RegExp(`^trigger:webhook:hook-a:[^:]+:${nowSec}:evt_123:abc$`))
-    assert.equal((await callWebhook(h2.host, 'hook-a', 'retry', secret, { timestamp: String(nowSec + 10), deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 3)
-    assert.equal((await callWebhook(h2.host, 'hook-b', 'other', secret, { timestamp: String(nowSec), deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 4)
+    await deliver(h2.host, 'hook-a', 'retry', String(nowSec + 10), 3)
+    await deliver(h2.host, 'hook-b', 'other', String(nowSec), 4)
 
     // disable/enable + 新宿主重启仍拦截重放
     await h2.host.disable(TRIGGERS_PLUGIN_ID, { force: true })
     await h2.host.enable(TRIGGERS_PLUGIN_ID)
-    assert.equal((await callWebhook(h2.host, 'hook-a', 'after-toggle', secret, { timestamp: String(nowSec + 5), deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 4)
+    await deliver(h2.host, 'hook-a', 'after-toggle', String(nowSec + 5), 4)
 
     await h2.host.dispose()
     host2 = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: h2.dataDir, host: h2.backend as unknown as PluginHostBackend, docs: h2.docs, kv: h2.kv })
     await host2.register(createTriggersPlugin())
-    assert.equal((await callWebhook(host2, 'hook-a', 'after-restart', secret, { timestamp: String(nowSec + 15), deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 4)
+    await deliver(host2, 'hook-a', 'after-restart', String(nowSec + 15), 4)
 
     // 过期释放 + 失败不污染 + 删建释放
     vi.advanceTimersByTime(WEBHOOK_DEDUP_TTL_MS + 1)
     const ts2 = String(Math.floor(Date.now() / 1000))
-    assert.equal((await callWebhook(host2, 'hook-a', 'after-ttl', secret, { timestamp: ts2, deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 5)
+    await deliver(host2, 'hook-a', 'after-ttl', ts2, 5)
     h2.backend.closing = true
-    assert.equal((await callWebhook(host2, 'hook-a', 'err', secret, { timestamp: ts2, deliveryId: 'evt_err' })).status, 409)
+    await deliver(host2, 'hook-a', 'err', ts2, 5, 'evt_err', 409)
     h2.backend.closing = false
-    assert.equal((await callWebhook(host2, 'hook-a', 'err', secret, { timestamp: ts2, deliveryId: 'evt_err' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 6)
+    await deliver(host2, 'hook-a', 'err', ts2, 6, 'evt_err')
 
     await host2.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_delete', { id: 'hook-a' })
     await host2.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook-a', secret, mode: 'dedicated', description: 'recreated' })
-    assert.equal((await callWebhook(host2, 'hook-a', 'recreated', secret, { timestamp: ts2, deliveryId: 'evt_123:abc' })).status, 202)
-    assert.equal(h2.backend.dispatched.length, 7)
+    await deliver(host2, 'hook-a', 'recreated', ts2, 7)
   } finally {
     vi.useRealTimers()
     relRed()
@@ -543,7 +532,7 @@ test('停用门禁、在途并发（删除/重建/更新 rev/body 读取/stop �
     body: new ReadableStream<Uint8Array>({ async start(c) { c.enqueue(new TextEncoder().encode('partial')); await releaseBody.promise; c.enqueue(new TextEncoder().encode('-tail')); c.close() } }),
     duplex: 'half',
   } as RequestInit)) as Promise<Response>
-  assert.equal(await waitUntilDisableBlocked(hBody), true)
+  await rejectsCode(hBody.host.disable(TRIGGERS_PLUGIN_ID), 'plugin_has_live_tasks', 409)
   releaseBody.resolve()
   assert.equal((await inflight).status, 401)
   await hBody.host.disable(TRIGGERS_PLUGIN_ID, { force: true })
@@ -556,7 +545,7 @@ test('停用门禁、在途并发（删除/重建/更新 rev/body 读取/stop �
     body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode('partial')) } }),
     duplex: 'half',
   } as RequestInit)) as Promise<Response>)
-  assert.equal(await waitUntilDisableBlocked(hSlow), true)
+  await rejectsCode(hSlow.host.disable(TRIGGERS_PLUGIN_ID), 'plugin_has_live_tasks', 409)
   const errors: string[] = []
   const origErr = console.error
   console.error = (...args: unknown[]) => { errors.push(args.map(String).join(' ')) }
@@ -609,6 +598,33 @@ test('停用门禁、在途并发（删除/重建/更新 rev/body 读取/stop �
   assert.equal((await upd({ mode: 'isolated' })).keepLast, 10)
   assert.equal((await upd({ targetConversationId: 7 })).mode, undefined)
   assert.equal((await upd({ profileId: 'worker' })).mode, 'isolated')
+})
+
+for (const firstFails of [false, true]) test(`同一代次并发重投仅在首次失败后重试 (firstFails=${firstFails})`, async t => {
+  const h = await makeHarness(t)
+  await wh(h, 'webhook_create', { id: 'replay', secret: 'replay-secret', targetConversationId: 7 })
+  const gate = deferred<void>()
+  h.backend.dispatchGate = gate.promise
+  const send = () => callWebhook(h.host, 'replay', 'same', 'replay-secret', { deliveryId: 'same-id' })
+  const first = send()
+  await waitFor(() => h.backend.dispatched.length === 1)
+  const readSecret = h.backend.secrets.get
+  let reads = 0
+  h.backend.secrets.get = async (plugin, key) => {
+    const value = await readSecret(plugin, key)
+    reads++
+    return value
+  }
+  const pending = [send(), send()]
+  // Both duplicates must reach the pre-dispatch secret recheck before the owner settles.
+  await waitFor(() => reads === 4)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(h.backend.dispatched.length, 1)
+  h.backend.dispatchGate = null
+  if (firstFails) gate.reject(new Error('delivery interrupted'))
+  else gate.resolve()
+  assert.deepEqual((await Promise.all([first, ...pending])).map(r => r.status), [firstFails ? 500 : 202, 202, 202])
+  assert.equal(h.backend.dispatched.length, firstFails ? 2 : 1)
 })
 
 test('createWebhookRequestTracker：同步/异步抛错不泄漏 activeCount/liveTasks 且正确唤醒 waitForIdle', async () => {

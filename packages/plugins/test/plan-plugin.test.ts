@@ -95,15 +95,16 @@ async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {})
     await waitFor(() => h.createdAsks.length === expectedCount)
     return { ask: h.createdAsks[expectedCount - 1]!, result }
   }
+  const act = <T = PlanSessionView>(action: string, input: Record<string, unknown> = {}, ctx?: { conversationId?: number; signal?: AbortSignal }) =>
+    h.host.invokeAction(PLAN_PLUGIN_ID, action, input, ctx) as Promise<T>
   return {
-    ...h,
-    completeTextCalls,
-    draft: (input: Record<string, unknown>, ctx?: { conversationId?: number }) =>
-      h.host.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT, input, ctx) as Promise<PlanHandoffDraft>,
+    ...h, act, completeTextCalls,
+    mode: (mode: PlanSessionView['mode'], conversationId = 1) => act('set_mode', { conversationId, mode }),
+    handoff: (input: Record<string, unknown>, ctx?: { conversationId?: number }) => act<PlanHandoffResult>(PLAN_ACTION_HANDOFF, input, ctx),
+    draft: (input: Record<string, unknown>, ctx?: { conversationId?: number; signal?: AbortSignal }) =>
+      act<PlanHandoffDraft>(PLAN_ACTION_HANDOFF_DRAFT, input, ctx),
     readBadgesDoc: () => h.host.getPublicDoc(PLAN_PLUGIN_ID, PLAN_BADGES_DOC).value as PlanBadgesDoc,
     readSessionDoc: (cid: number) => h.host.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid).value as PlanSessionView,
-    act: <T = PlanSessionView>(action: string, input: Record<string, unknown> = {}, ctx?: { conversationId?: number }) =>
-      h.host.invokeAction(PLAN_PLUGIN_ID, action, input, ctx) as Promise<T>,
     save: (title: string, markdown: string, conversationId = 1) =>
       h.host.executeTool(PLAN_TOOL_SAVE, { title, markdown }, { conversationId }) as Promise<PluginToolResultEnvelope>,
     propose, pendingProposal,
@@ -276,8 +277,8 @@ test('actions: toggle, set_mode, get enforce scope guard, flush sessionDoc, upda
     ['set_mode', { conversationId: 2, mode: 'planning' }, undefined, 'plan_unsupported_conversation'],
   ] as const) await assertRejectsCode(() => h.act(action, input as Record<string, unknown>, ctx), code)
 
-  assert.deepEqual(await h.act('set_mode', { conversationId: 3, mode: 'planning' }), { mode: 'planning', awaitingApproval: false })
-  assert.deepEqual(await h.act('set_mode', { conversationId: 3, mode: 'normal' }), { mode: 'normal', awaitingApproval: false })
+  assert.deepEqual(await h.mode('planning', 3), { mode: 'planning', awaitingApproval: false })
+  assert.deepEqual(await h.mode('normal', 3), { mode: 'normal', awaitingApproval: false })
   assert.deepEqual(await h.act('get', { conversationId: 2 }), { mode: 'normal', awaitingApproval: false })
   assert.deepEqual(await h.act('get', {}, { conversationId: 1 }), { mode: 'normal', awaitingApproval: false })
 
@@ -299,10 +300,10 @@ test('actions: toggle, set_mode, get enforce scope guard, flush sessionDoc, upda
   assert.equal(((await inFlight).presentationMeta as { outcome?: string }).outcome, 'cancelled')
   assert.equal((await h.act('get', { conversationId: 1 })).mode, 'normal')
 
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   const rec = h.sessionDocs.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)!
   h.sessionDocs.setParsed(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1, { ...rec, pendingAskId: 'already-gone-ask' })
-  const settledNormal = await h.act('set_mode', { conversationId: 1, mode: 'normal' })
+  const settledNormal = await h.mode('normal')
   assert.deepEqual({ mode: settledNormal.mode, awaitingApproval: settledNormal.awaitingApproval }, { mode: 'normal', awaitingApproval: false })
 })
 
@@ -330,7 +331,7 @@ test('hooks: onInput (/plan, input.meta, pending supersede) and onBeforeTurn (to
   assert.equal(helmxSlash.action, 'transform')
   if (helmxSlash.action === 'transform') assert.equal(helmxSlash.value.input.text, 'task')
   assert.equal(h.readSessionDoc(3).mode, 'planning')
-  await h.act('set_mode', { conversationId: 3, mode: 'normal' })
+  await h.mode('normal', 3)
 
   const flushesBefore = h.sessionDocs.flushCount
   const bareRes = await h.host.runHook('input', { conversationId: 1, input: { id: 'i5', text: '  /plan  ', origin: 'human', createdAt: 5 } })
@@ -339,7 +340,7 @@ test('hooks: onInput (/plan, input.meta, pending supersede) and onBeforeTurn (to
   assert.equal(h.readSessionDoc(1).mode, 'planning')
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'accent')
 
-  await h.act('set_mode', { conversationId: 1, mode: 'normal' })
+  await h.mode('normal')
   const withTaskRes = await h.host.runHook('input', {
     conversationId: 1, input: { id: 'i6', text: '/plan   inspect auth\nand write plan  ', origin: 'human', whenBusy: 'steer', createdAt: 6 },
   })
@@ -372,7 +373,7 @@ test('hooks: onInput (/plan, input.meta, pending supersede) and onBeforeTurn (to
   assert.deepEqual({ mode: h.readSessionDoc(1).mode, awaitingApproval: h.readSessionDoc(1).awaitingApproval }, { mode: 'planning', awaitingApproval: false })
 
   // input.meta planning intent
-  await h.act('set_mode', { conversationId: 1, mode: 'normal' })
+  await h.mode('normal')
   const planMeta = { [PLAN_INPUT_META_KEY]: { mode: 'planning' } }
   for (const [convId, text, expectedMode] of [[2, 'subagent task', 'normal'], [3, 'auto task', 'planning'], [1, 'Audit auth\nand draft plan', 'planning']] as const) {
     const out = await h.host.runHook('input', { conversationId: convId, input: { id: `meta-${convId}`, text, origin: 'human', createdAt: convId, meta: planMeta } })
@@ -382,7 +383,7 @@ test('hooks: onInput (/plan, input.meta, pending supersede) and onBeforeTurn (to
   }
 
   // before_turn tool filtering & plan.mode section
-  await h.act('set_mode', { conversationId: 1, mode: 'normal' })
+  await h.mode('normal')
   const allTools = [
     'read', 'read_artifact', 'bash', 'load_skill', 'ask_user', 'update_steps', 'write', 'edit',
     'register_artifact', 'run_action', 'subagent', 'SubagentWorkflow', 'cleanup_worktree',
@@ -409,7 +410,7 @@ test('hooks: onInput (/plan, input.meta, pending supersede) and onBeforeTurn (to
     assert.deepEqual(noopNormal.value.sections, noopPayload.sections)
   }
 
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   const planningOut = await h.host.runHook('before_turn', basePayload(h.conversations.get(1)!))
   assert.equal(planningOut.action, 'transform')
   if (planningOut.action === 'transform') {
@@ -443,7 +444,7 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
   assert.equal((await h.save('Plan', '# Body', 2)).isError, true)
   await assertRejectsCode(() => h.act('update_draft', { conversationId: 2, title: 'X', markdown: '# Y' }), 'plan_unsupported_conversation')
 
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   assert.equal((await h.save('   ', '# Body')).isError, true)
   await assertRejectsCode(() => h.save('x'.repeat(PLAN_TITLE_MAX_CHARS + 1), '# Body'), 'validation_error')
   assert.equal((await h.save('Valid', 'a'.repeat(PLAN_MARKDOWN_MAX_BYTES + 1))).isError, true)
@@ -506,7 +507,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
     initialConfig: { executionModel: 'tier/strong' },
     seedConversations: [makeConversationSummary({ id: 1, model: 'faux/fast', stateChangeSeq: 11 })],
   })
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   await h.save('Refactor Auth', '# Plan\nImplement with SECRET_TOKEN')
 
   assert.equal((await h.propose('Summary ```ts\nconst x = 1\n```')).isError, true)
@@ -602,14 +603,14 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   // Plain approve (blank model, with model + blank thinkingLevel omitted, huge feedback <= 128 KiB)
   h.hooks.runtimeModel = undefined
   h.hooks.createArtifact = undefined
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   await h.save('Feature Y', 'a'.repeat(PLAN_MARKDOWN_MAX_BYTES))
   for (const [answers, expOutcome, expModel, checkHandoff] of [
     [{ decision: 'approve', executionModel: '' }, 'approved', undefined, false],
     [{ decision: 'approve', executionModel: 'tier/balanced', executionThinkingLevel: '' }, 'approved', 'tier/balanced', false],
     [{ decision: 'approve_handoff', feedback: 'f'.repeat(60_000) }, 'approved_handoff', undefined, true],
   ] as const) {
-    if (h.readSessionDoc(1).mode !== 'planning') await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+    if (h.readSessionDoc(1).mode !== 'planning') await h.mode('planning')
     const idx = h.createdAsks.length
     const { decision, ...parameters } = answers
     const res = await h.decide(idx + 1, `Propose ${idx}`, { decision, answers: parameters })
@@ -661,7 +662,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   assert.equal(h.readBadgesDoc().byConversation['1'], undefined)
 
   // pi.reset handoff exemption, manual pi.reset, helmx.rewind, and stop
-  await h.act('set_mode', { conversationId: 2, mode: 'planning' })
+  await h.mode('planning', 2)
   await h.save('Reset Plan', '# Step 1', 2)
   await h.decide(2, 'Handoff', { decision: 'approve_handoff', answers: {} }, 2)
 
@@ -672,7 +673,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   assert.equal(preseeded.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 2), undefined)
   assert.equal(h.readBadgesDoc().byConversation['2'], undefined)
 
-  await h.act('set_mode', { conversationId: 2, mode: 'planning' })
+  await h.mode('planning', 2)
   await h.save('Rewind Plan', '# Keep Me', 2)
   const { result: pRewind } = await h.pendingProposal(3, 'Will rewind', 2)
   await emitEntry('helmx.rewind')
@@ -746,7 +747,7 @@ test('capabilities: read-only action guard and external agent context turn_const
     extCap.buildContext({ conversation: h.conversations.get(cid)!, nodeId: 'local', cwd: '/repo', isTopLevel, readOnly, mcp })
   assert.deepEqual(await buildExt(1, true, false), [])
 
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   for (const [req, blocked] of [
     [cronWrite, true], [{ ...cronWrite, surface: 'plugin' as const }, true],
     [{ conversationId: 1, pluginId: PLAN_PLUGIN_ID, actionId: 'get', idempotent: true, surface: 'plugin' as const }, false],
@@ -818,12 +819,12 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
     [{ conversationId: 2, profileId: 'reviewer', expectedCwd: '/repo/review' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
-  ] as const) await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', input as Record<string, unknown>), code, status)
+  ] as const) await assertRejectsCode(() => h.handoff(input as Record<string, unknown>), code, status)
   assert.equal(h.createdConversations.length, 0)
   assert.equal(h.completeTextCalls.length, 0)
 
   // Cross-profile approve_handoff: active profile filtering + failure guards
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   await h.save('Cross-Profile Feature', '## Goal\nShip cleanly with SECRET_TOKEN redacted.')
 
   const { result: p1, ask } = await h.pendingProposal(1, 'Review cross-profile plan')
@@ -869,15 +870,15 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.equal(resOk.presentationMeta?.['handoffConversationId'], convB.id)
 
   // Same-profile approve_handoff keeps in-place reset
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   const resSame = await h.decide(6, 'Same-profile handoff', { decision: 'approve_handoff', answers: { executionProfileId: 'assistant' } })
   assert.ok(typeof resSame.control?.handoff === 'string')
   assert.equal(h.createdConversations.length, 1)
 
   // Standalone handoff: active draft handed off verbatim (goal-less), neutral <upstream_context>, and rollback on send failure
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   await h.save('Refactor Auth', '## Goal\nMove token parsing to middleware.')
-  const resPlan = await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', model: 'tier/strong', thinkingLevel: 'medium' })
+  const resPlan = await h.handoff({ conversationId: 1, profileId: 'reviewer', model: 'tier/strong', thinkingLevel: 'medium' })
   assert.deepEqual({ profileId: resPlan.profileId, nodeId: resPlan.nodeId, cwd: resPlan.cwd, src: resPlan.sourceConversationId }, {
     profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1,
   })
@@ -886,10 +887,10 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.equal(h.completeTextCalls.length, 0)
   // Goal-less direct handoff keeps the suggested title of the same build (plan title / source title), explicit title still wins
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Refactor Auth')
-  assert.equal((await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', title: 'Custom' })).conversationId > 0, true)
+  assert.equal((await h.handoff({ conversationId: 1, profileId: 'reviewer', title: 'Custom' })).conversationId > 0, true)
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Custom')
 
-  const resTurns = await h.act<PlanHandoffResult>('handoff', { args: '@reviewer' }, { conversationId: 2 })
+  const resTurns = await h.handoff({ args: '@reviewer' }, { conversationId: 2 })
   assert.equal(resTurns.sourceConversationId, 2)
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Debugging Thread')
   const sent2 = h.sentInputs[3]!
@@ -899,12 +900,12 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.ok(!sent2.text.includes('SECRET_TOKEN'))
 
   // Default target profile: no `@profile` / `--profile-id` hands off to the source conversation's own profile.
-  const resSelf = await h.act<PlanHandoffResult>('handoff', { conversationId: 2 })
+  const resSelf = await h.handoff({ conversationId: 2 })
   assert.equal(resSelf.profileId, 'assistant')
   assert.equal(h.resolveSpawnTargetCalls.at(-1)?.profileId, 'assistant')
 
   h.hooks.send = async () => { throw new HelmxError('runtime_closed', 'simulated send failure', 503) }
-  await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 2, profileId: 'reviewer' }), 'runtime_closed', 503)
+  await assertRejectsCode(() => h.handoff({ conversationId: 2, profileId: 'reviewer' }), 'runtime_closed', 503)
   assert.equal(h.deletedConversations.length, 1)
 })
 
@@ -992,7 +993,7 @@ test('handoff_draft: no goal keeps the deterministic paths (plan verbatim / neut
   assert.ok(planRes.draft.includes('<upstream_context') && planRes.draft.includes('Suspect race in cache') === false)
 
   // Goal + existing plan A that was later rejected: the model sees a bounded plan excerpt AND the later turns; the plan is never pasted whole.
-  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.mode('planning')
   await h.save('Cache Plan A', `## Goal\nShip the TTL cache.\n\n## Proposed Changes\n${'step detail line\n'.repeat(900)}`)
   const withPlan = await h.draft({ conversationId: 1, args: '@reviewer Continue the cache work under the new goal' })
   assert.equal(withPlan.kind, 'goal')
@@ -1029,17 +1030,15 @@ test('handoff_draft: model failures are explicit and leave no residue; citations
     ['## Goal\nSee [conversation:9#1]', 'not part of the handoff evidence: conversation:9#1'],
     ['## Goal\n' + 'x'.repeat(20_000) + ' [conversation:1#1]', 'exceeds 16384 bytes'],
   ] as const) {
-    let impl = reply
-    const h2 = await openGoalHarness(t, { completeText: async () => impl })
+    const h2 = await openGoalHarness(t, { completeText: async () => reply })
     await assertRejectsCode(() => h2.draft({ conversationId: 1, args: '@reviewer Verify' }), 'handoff_distill_failed', 502, message)
     assert.equal(h2.createdConversations.length, 0)
-    impl = ''
   }
   // Empty conversation cannot be distilled; an aborted request passes the signal through to completeText
   const h3 = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#1]') })
   await assertRejectsCode(() => h3.draft({ conversationId: 3, args: '@reviewer Verify' }), 'validation_error', 400)
   const ac = new AbortController()
-  const pending = h3.draft({ conversationId: 1, args: '@reviewer Verify' }, { signal: ac.signal } as never)
+  const pending = h3.draft({ conversationId: 1, args: '@reviewer Verify' }, { signal: ac.signal })
   ac.abort()
   await pending.catch(() => {})
   assert.equal(h3.completeTextCalls.at(-1)?.signal, ac.signal)
@@ -1058,7 +1057,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
   })
   const remoteDraft = await remote.draft({ conversationId: 1, args: '@remote-on Verify the cache fix' })
   assert.deepEqual({ profileId: remoteDraft.profileId, nodeId: remoteDraft.nodeId, cwd: remoteDraft.cwd }, { profileId: 'remote-on', nodeId: 'node-on', cwd: '/remote/work' })
-  const remoteRes = await remote.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
+  const remoteRes = await remote.handoff({ conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
   assert.deepEqual({ nodeId: remoteRes.nodeId, cwd: remoteRes.cwd, init: remote.createdConversations[0]!.init.nodeId, sent: remote.sentInputs[0]!.text === remoteDraft.draft }, {
     nodeId: 'node-on', cwd: '/remote/work', init: 'node-on', sent: true,
   })
@@ -1066,7 +1065,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
 
   // Confirmed draft: verbatim (edited) text, prepared title, no second model call, model/thinkingLevel applied to the new conversation
   const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.\n\n    indented code stays indented`
-  const res = await h.act<PlanHandoffResult>('handoff', {
+  const res = await h.handoff({
     conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
     model: 'tier/strong', thinkingLevel: 'high',
   })
@@ -1082,12 +1081,12 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
     [{ draft: '   ' }, 'validation_error'],
     [{ draft: 'x'.repeat(PLAN_HANDOFF_MAX_BYTES + 1) }, 'validation_error'],
   ] as const) {
-    await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/review', ...input }), code, 400)
+    await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/review', ...input }), code, 400)
   }
   assert.equal(h.createdConversations.length, 1)
 
   // Direct goal handoff (CLI / Agent / Workflow parity): distill first, then create and send the same composed draft
-  const direct = await h.act<PlanHandoffResult>('handoff', { conversationId: 1, args: '@reviewer Verify the cache fix' })
+  const direct = await h.handoff({ conversationId: 1, args: '@reviewer Verify the cache fix' })
   assert.equal(h.completeTextCalls.length, 2)
   assert.equal(h.sentInputs.at(-1)!.text, prepared.draft)
   assert.equal(h.createdConversations.at(-1)!.conversation.id, direct.conversationId)
@@ -1095,7 +1094,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
 
   // Send failure after a successful distillation rolls the new conversation back
   h.hooks.send = async () => { throw new HelmxError('runtime_closed', 'simulated send failure', 503) }
-  await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 1, args: '@reviewer Verify again' }), 'runtime_closed', 503)
+  await assertRejectsCode(() => h.handoff({ conversationId: 1, args: '@reviewer Verify again' }), 'runtime_closed', 503)
   assert.deepEqual(h.deletedConversations, [direct.conversationId + 1])
 })
 

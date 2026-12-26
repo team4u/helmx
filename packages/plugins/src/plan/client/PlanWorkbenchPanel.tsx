@@ -112,24 +112,14 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
 
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
-  const wasEditingRef = useRef(false)
-  const prevConversationIdRef = useRef(conversationId)
   const [viewMode, setViewMode, clearViewMode] = usePersistedState<PlanViewMode>('view-mode', 'preview', {
     scopeKey: `conv:${conversationId}`, tier: 'local', parse: parsePersistedPlanViewMode,
   })
 
-  useEffect(() => {
-    if (prevConversationIdRef.current === conversationId) return
-    prevConversationIdRef.current = conversationId
-    setEditing(null)
-  }, [conversationId])
-
   const isEditing = editing !== null
   useEffect(() => { onDirtyChange?.(isEditing) }, [onDirtyChange, isEditing])
   useEffect(() => {
-    const justEnteredEdit = isEditing && !wasEditingRef.current
-    wasEditingRef.current = isEditing
-    if (justEnteredEdit) titleInputRef.current?.focus({ preventScroll: true })
+    if (isEditing) titleInputRef.current?.focus({ preventScroll: true })
   }, [isEditing])
 
   const saveDraftAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionUpdateDraft) })
@@ -281,5 +271,5 @@ export function PlanWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactN
   if (props?.conversation && !isPlanEligibleConversation(props.conversation)) {
     return <div className="plan-workbench"><EmptyState compact icon="list-tree" title={resolveLocalizedText(PLAN_COPY.ineligibleConversation, locale)} /></div>
   }
-  return <PlanWorkbenchPanelInner conversationId={conversationId} onDirtyChange={props?.onDirtyChange} />
+  return <PlanWorkbenchPanelInner key={conversationId} conversationId={conversationId} onDirtyChange={props?.onDirtyChange} />
 }

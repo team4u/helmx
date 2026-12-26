@@ -27,21 +27,23 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   const exists = (id: number) => !!getConversationOrUndefined(host, id)
   const pending = (task: Dispatch) => ledger.outbox.has(task) || active(task) || task.state === 'sending'
   // A scoped conversation can move or its group can disappear while the ledger is offline.
-  function leftScope(task: Dispatch) {
-    if (!task.scope) return false
+  function placement(task: Dispatch) {
+    if (!task.scope) return {}
     const { pluginId, id } = task.scope
     const owner = scopeProvider(ctx, pluginId)?.impl
-    if (!owner) return false
-    const moved = (conversationId: number) => exists(conversationId) && owner.resolve(conversationId)?.id !== id
-    return !owner.get(id) || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))
+    // An unavailable owner pauses delivery. Only its active directory can prove a move.
+    if (!owner) return {}
+    const group = owner.get(id)
+    const moved = (cid: number) => exists(cid) && owner.resolve(cid)?.id !== id
+    if (!group || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))) return { moved: true }
+    return { owner, group }
   }
   function recipient(task: Dispatch) {
-    if (task.scope && (!scopeProvider(ctx, task.scope.pluginId) || leftScope(task))) return
+    const { owner, group } = placement(task)
+    if (task.scope && !owner) return
     if (task.route === 'source') return task.sourceConversationId
-    if (!task.scope) return
-    const provider = scopeProvider(ctx, task.scope.pluginId)?.impl
-    const id = provider?.get(task.scope.id)?.mainConversationId
-    if (id !== undefined && provider?.resolve(id)?.id === task.scope.id) return id
+    const main = group?.mainConversationId
+    if (main !== undefined && owner?.resolve(main)?.id === task.scope?.id) return main
   }
 
   // Keep a single ledger writer even when the scope owner is disabled or reloaded.
@@ -62,8 +64,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }
   }
 
-  const queued = new Set<Dispatch>()
-  const asking = new Set<Dispatch>()
+  const { queued, asking } = ledger
+  const submissionFor = (task: Dispatch) => host.getConversationSubmission(task.targetConversationId, submissionKey(task))
   function visibleStatus(task: Dispatch) {
     const last = task.reports.at(-1)
     return active(task) && last?.askKey && !currentBlocker(task, last) ? 'pending' : status(task)
@@ -94,13 +96,12 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   async function closeTask(task: Dispatch) {
     if (task.state === 'closed') return
-    const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    const sub = await submissionFor(task)
     if (sub?.status === 'queued') {
       await host.invokeAction('core:conversations', 'withdraw', { conversationId: task.targetConversationId, submissionId: sub.id })
     }
-    asking.delete(task)
+    ledger.unwatch(task)
     task.state = 'closed'
-    queued.delete(task)
     await ledger.save(task)
     await track(task)
     await drain(task)
@@ -108,7 +109,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   }
 
   async function confirm(task: Dispatch) {
-    const submission = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    const submission = await submissionFor(task)
     if (!submission) return false
     if (submission.unplaced) { await closeTask(task); return true }
     if (submission.status === 'queued') queued.add(task)
@@ -242,7 +243,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       } else if (report.kind === 'blocked' && (!exists(task.targetConversationId) || !active(task) || task.reports.at(-1) !== report || !currentBlocker(task, report))) {
         report.delivery = 'stored'
       } else if (id === undefined || !exists(id)) {
-        if (leftScope(task) || (task.route === 'source' && !exists(task.sourceConversationId))) report.delivery = 'stored'
+        if (placement(task).moved || (task.route === 'source' && !exists(task.sourceConversationId))) report.delivery = 'stored'
         else report.error = 'No verified recipient available in the original scope'
       } else if (id === task.targetConversationId) {
         report.delivery = 'stored'
@@ -299,7 +300,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (report.kind !== input.kind || report.entryId !== input.entryId || report.summary !== summary) throw conflict()
     } else {
       if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
-      if (leftScope(task)) throw scopeChanged()
+      if (placement(task).moved) throw scopeChanged()
       const last = task.reports.at(-1)
       report = {
         ...dispatchRoute(task), reportId, kind: input.kind, summary,
@@ -335,7 +336,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (task.state === 'sending') await confirm(task)
       const requestId = keyOf('report', input.requestId ?? context.callId ?? keyOf(input.kind, input.summary, input.entryId))
       if (active(task) && !task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) {
-        const submission = await host.getConversationSubmission(id, submissionKey(task))
+        const submission = await submissionFor(task)
         if (submission?.unplaced) await closeTask(task)
         if (!submission || submission.unplaced || submission.status === 'queued') {
           throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
@@ -421,7 +422,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (!active(task)) return
     const target = getConversationOrUndefined(host, task.targetConversationId)
     if (!target) return
-    const submission = await host.getConversationSubmission(target.id, submissionKey(task))
+    const submission = await submissionFor(task)
     if (submission?.unplaced) { await closeTask(task); return }
     if (submission?.status === 'done') await markTurnEnded(task)
     if (submission?.status === 'queued') queued.add(task)
@@ -445,7 +446,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (!exists(task.targetConversationId)) return
     if (task.state === 'sending') await confirm(task)
     if (active(task)) {
-      const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+      const sub = await submissionFor(task)
       if (sub?.status === 'queued' || sub?.unplaced) return closeTask(task)
     }
     if (ledger.outbox.has(task)) await drain(task)
@@ -565,8 +566,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (exists(id)) return
     for (const task of tasks()) {
       if (task.targetConversationId === id) {
-        queued.delete(task)
-        asking.delete(task)
+        ledger.unwatch(task)
         if (ledger.outbox.has(task)) await drain(task)
       }
       if (task.route === 'source' && task.sourceConversationId === id) await handleMissingSource(task)
@@ -599,7 +599,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         if (!failed) changed(task.dispatchId)
         continue
       }
-      if (active(task) && leftScope(task)) {
+      if (active(task) && placement(task).moved) {
         await closeTask(task)
         continue
       }

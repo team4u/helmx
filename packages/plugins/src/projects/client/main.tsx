@@ -4,11 +4,11 @@ import {
   usePluginContext, usePluginDocState,
 } from '@helmx/plugin-client'
 import {
-  Button, Callout, EmptyState, HelmxIcon, List, ListRow, SearchBox, Stack,
+  Button, Callout, HelmxIcon, SearchBox, Stack,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
 import { projectTarget, useText } from './project-model.ts'
-import { ProjectPickerDialog } from './shared.tsx'
+import { ConversationChoices, ProjectPickerDialog } from './shared.tsx'
 import './main.css'
 
 interface SetupProps {
@@ -39,7 +39,6 @@ function MainPicker({ groupId, mobile, onNavigate, close }: SetupProps & { close
   const available = doc.status === 'ready' && group && !group.archived && !group.mainConversationId
   const conversations = useConversations()
   const [query, setQuery] = useState('')
-  const [limit, setLimit] = useState(50)
   const picker = useRef<HTMLDivElement>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
@@ -75,11 +74,9 @@ function MainPicker({ groupId, mobile, onNavigate, close }: SetupProps & { close
     {!available ? doc.status !== 'ready' ? <PluginQueryState query={doc} /> : <Callout tone="warn">{t('The project changed. Reopen it to continue.', '项目已变更，请重新打开。')}</Callout> : <>
       <Button size="sm" icon="plus" disabled={pending} onClick={create}>{t('New main conversation', '新建主会话')}</Button>
       {members.length > 0 && <Stack gap="sm">
-        <SearchBox size="sm" value={query} onChange={value => { setQuery(value); setLimit(50) }} ariaLabel={search} placeholder={search} />
-        {!matches.length ? <EmptyState compact title={t('No matching conversations', '没有匹配的会话')} /> :
-          <List density="compact" label={search}>{matches.slice(0, limit).map(c => <ListRow key={c.id} title={c.title || `#${c.id}`} meta={`#${c.id} · ${c.profileId}`}
-            disabled={pending} onSelect={() => void choose(c.id)} />)}</List>}
-        {matches.length > limit && <Button size="sm" onClick={() => setLimit(limit + 50)}>{t('Show more', '显示更多')}</Button>}
+        <SearchBox size="sm" value={query} onChange={setQuery} ariaLabel={search} placeholder={search} />
+        <ConversationChoices key={query} rows={matches} label={search} empty={t('No matching conversations', '没有匹配的会话')}
+          disabled={pending} select={c => void choose(c.id)} />
       </Stack>}
     </>}
   </Stack>

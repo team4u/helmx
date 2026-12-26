@@ -46,7 +46,7 @@ function assertOptionalBoolean(value: unknown, field: string): void {
 
 export class WorktreeIsolation {
   readonly allocator: WorktreeAllocator
-  private readonly store: WorktreeStore
+  readonly store: WorktreeStore
   private readonly conversationQueue = createKeyedQueue<number>()
 
   constructor(private readonly deps: WorktreeIsolationDeps) {
@@ -59,16 +59,8 @@ export class WorktreeIsolation {
       nodeCanonicalPath: (nodeId, path) => this.probeFs(nodeId, path, 'canonicalPath') as Promise<Result<string, FileError>>,
       executionEnv: (nodeId, path) => deps.host.executionEnv(nodeId, path),
       inspectPathUsage: (nodeId, path, signal) => deps.host.inspectNodePathUsage({ nodeId, path, signal }),
-      ...(deps.host.releaseIdleHolders
-        ? {
-            releaseIdleHolders: (nodeId, path, conversationId, signal) =>
-              deps.host.releaseIdleHolders!({
-                nodeId, path,
-                ...(conversationId !== undefined ? { conversationId } : {}),
-                ...(signal !== undefined ? { signal } : {}),
-              }),
-          }
-        : {}),
+      releaseIdleHolders: deps.host.releaseIdleHolders && ((nodeId, path, conversationId, signal) =>
+        deps.host.releaseIdleHolders!({ nodeId, path, ...pickDefinedFields({ conversationId, signal }, 'conversationId', 'signal') })),
       redact,
     })
   }
@@ -77,10 +69,9 @@ export class WorktreeIsolation {
   invalidateCache(): void { this.store.invalidateCache() }
   reconcileStoppedNativeLeases(): Promise<number> { return this.store.reconcileStoppedNativeLeases() }
   reconcileDeletedConversations(isConversationAlive: (id: number) => boolean): Promise<number> { return this.store.reconcileDeletedConversations(isConversationAlive) }
-  assertNoUnknownExecution(nodeId: string, path: string): void { this.store.assertNoUnknownExecution(nodeId, path) }
   isPathInUse(nodeId: string, path: string): boolean { return this.store.isPathInUse(nodeId, path) }
-  getForConversation(conversationId: number): ManagedWorktreeRecord | undefined { return this.allocator.getForConversation(conversationId) }
-  getForExecution(executionId: string): ManagedWorktreeRecord | undefined { return this.allocator.getForExecution(executionId) }
+  getForConversation(conversationId: number): ManagedWorktreeRecord | undefined { return this.store.getForConversation(conversationId) }
+  getForExecution(executionId: string): ManagedWorktreeRecord | undefined { return this.store.getForExecution(executionId) }
   pruneConversation(conversationId: number): void { this.store.pruneConversation(conversationId) }
 
   private spawnCtx(): IsolationSpawnContext { return { deps: this.deps, allocator: this.allocator, store: this.store } }
@@ -115,17 +106,17 @@ export class WorktreeIsolation {
     if (request.reattach !== undefined) {
       const childId = request.reattach.conversationId
       if (childId === undefined) return next(request)
-      const existing = this.allocator.getForConversation(childId)
+      const existing = this.store.getForConversation(childId)
       return existing === undefined ? next({ ...request, isolation: undefined })
         : continueWithWorktree(this.spawnCtx(), request, { kind: 'reattach', childId }, existing, next)
     }
     if (request.resume !== undefined) {
       const resumeChildId = this.store.resolveResumeChildId(request)
       if (resumeChildId !== undefined) {
-        const existing = this.allocator.getForConversation(resumeChildId)
+        const existing = this.store.getForConversation(resumeChildId)
         if (existing !== undefined) return continueWithWorktree(this.spawnCtx(), request, { kind: 'conversation', childId: resumeChildId }, existing, next)
       }
-      const existingByExecution = this.allocator.getForExecution(request.resume)
+      const existingByExecution = this.store.getForExecution(request.resume)
       if (existingByExecution !== undefined) {
         return continueWithWorktree(this.spawnCtx(), request, { kind: 'execution', executionId: request.resume }, existingByExecution, next)
       }
@@ -148,25 +139,20 @@ export class WorktreeIsolation {
     return this.allocator.cleanup({ ...input, signal })
   }
 
-  private async allocateWithPendingLease(
-    allocateInput: Omit<Parameters<WorktreeAllocator['allocate']>[0], 'beforeCreate'>,
-    afterAllocate: (record: ManagedWorktreeRecord) => boolean | void,
+  private async allocateBound(
+    input: Parameters<WorktreeAllocator['allocatePending']>[0],
+    bind: (record: ManagedWorktreeRecord) => void,
   ): Promise<ManagedWorktreeRecord> {
-    let leaseToken = ''
-    let skipRollback = false
+    const { record, leaseToken } = await this.allocator.allocatePending(input)
     try {
-      const record = await this.allocator.allocate({
-        ...allocateInput,
-        beforeCreate: async (pending) => { leaseToken = await this.store.openPendingLease({ nodeId: pending.nodeId, path: pending.path }) },
-      })
-      skipRollback = afterAllocate(record) === true
-      if (leaseToken !== '') await this.store.settleLease(leaseToken, false, true)
-      await this.store.flush()
-      return record
+      bind(record)
     } catch (error) {
-      if (leaseToken !== '' && !skipRollback) await this.store.settleLease(leaseToken, false, true).catch(() => {})
+      await this.store.settleLease(leaseToken, false, true).catch(() => {})
       throw error
     }
+    await this.store.settleLease(leaseToken, false, true)
+    await this.store.flush()
+    return record
   }
 
   async acquireWorktree(input: AcquireWorktreeInput, signal?: AbortSignal): Promise<AcquireWorktreeResult> {
@@ -180,24 +166,19 @@ export class WorktreeIsolation {
     assertOptionalNonBlank(input.requestCwd, 'requestCwd')
     assertOptionalBoolean(input.fork, 'fork')
 
-    const holdIdentity = {
-      parentConversationId: input.parentConversationId,
-      ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-      ...(input.executionId !== undefined ? { executionId: input.executionId } : {}),
-    }
-    this.allocator.prepareHold(input.hold, holdIdentity)
+    const holdIdentity = pickDefinedFields(input, 'parentConversationId', 'conversationId', 'executionId')
+    this.store.prepareHold(input.hold, holdIdentity)
     const target = await this.deps.host.resolveSpawnTarget({
       parentConversationId: input.parentConversationId,
       ...pickDefinedFields(input, 'profileId', 'requestNodeId', 'requestCwd', 'fork'),
     })
 
-    const record = await this.allocateWithPendingLease(
+    const record = await this.allocateBound(
       { nodeId: target.nodeId, sourceCwd: target.sourceCwd, parentConversationId: input.parentConversationId, signal },
       (allocated) => {
         if (input.conversationId !== undefined) this.allocator.bindConversation(allocated.path, allocated.nodeId, input.conversationId)
         if (input.executionId !== undefined) this.allocator.bindExecution(allocated.path, allocated.nodeId, input.executionId, input.parentConversationId)
         this.allocator.setHold(allocated.id, input.hold, holdIdentity)
-        return true
       },
     )
     return toWorktreeCoords(record)
@@ -231,7 +212,7 @@ export class WorktreeIsolation {
         )
       }
 
-      const existing = this.allocator.findAttachable(conversationId)
+      const existing = this.store.findAttachable(conversationId)
       if (existing !== undefined) {
         const { onWorktree } = await this.allocator.verifyForAttach(existing, previous, signal)
         const current = this.deps.host.getConversation(conversationId)
@@ -244,7 +225,7 @@ export class WorktreeIsolation {
         return { ...toWorktreeCoords(existing), reused: true, switched: !onWorktree, previous }
       }
 
-      const record = await this.allocateWithPendingLease(
+      const record = await this.allocateBound(
         { nodeId: previous.nodeId, sourceCwd: conv.cwd, parentConversationId: conversationId, rejectDirtySource: true, attachOrigin: previous, signal },
         (allocated) => { this.allocator.bindConversation(allocated.path, allocated.nodeId, conversationId) },
       )
@@ -274,7 +255,7 @@ export class WorktreeIsolation {
   async detachCurrent(conversationId: number, input: DetachCurrentInput = {}, signal?: AbortSignal): Promise<DetachCurrentResult> {
     assertPositiveInt(conversationId, 'conversationId')
     return this.conversationQueue.enqueue(conversationId, async () => {
-      const record = this.allocator.getForConversation(conversationId)
+      const record = this.store.getForConversation(conversationId)
       if (record === undefined) throw new HelmxError('not_found', `会话 ${conversationId} 未绑定受管工作树，没有可 detach 的工作树`, 404, { conversationId })
       if (record.attachOrigin === undefined) {
         throw new HelmxError(

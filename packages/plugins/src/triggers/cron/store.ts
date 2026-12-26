@@ -7,7 +7,10 @@ import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob 
 import { buildUpdatedCronJob, sanitizeCronDescription, sanitizeCronText, type CronUpdateInput } from './inputs.js'
 import { assertValidSchedule, nextFireTime, parseCronDoc } from './parse.js'
 
-export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
+export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timers: {
+  clearJobTimer(id: string): void
+  scheduleJob(id: string): void
+}) {
   const doc = ctx.doc<CronDoc>(CRON_DOC_NAME, { version: 1, jobs: [] }, { public: true })
   const readDoc = (): CronDoc => parseCronDoc(doc.get())
 
@@ -41,21 +44,42 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
     }
   }
 
-  const tryUpdateJob = (id: string, rev: string, mutate: (job: CronJob) => CronJob): Promise<boolean> =>
+  const findJob = (id: string, current = readDoc()) => current.jobs.find(job => job.id === id)
+  const requireJob = (id: string, current = readDoc()) => {
+    const job = findJob(id, current)
+    if (!job) throw new HelmxError('not_found', `cron job does not exist: ${id}`, 404, { id })
+    return job
+  }
+  const tryUpdateJob = (id: string, rev: string, mutate: (job: CronJob) => CronJob) =>
     withWriteLock(async () => {
       const current = readDoc()
-      const index = current.jobs.findIndex((j) => j.id === id)
-      const prevJob = index >= 0 ? current.jobs[index] : undefined
-      if (prevJob === undefined || prevJob.rev !== rev) return false
-      const jobs = [...current.jobs]
-      jobs[index] = mutate(prevJob)
-      await commitJobs(current, jobs)
+      const job = findJob(id, current)
+      if (!job || job.rev !== rev) return false
+      await commitJobs(current, current.jobs.map(j => j === job ? mutate(j) : j))
       return true
+    })
+
+  // Editing or deleting a schedule withdraws its timer before flush. Restore it only
+  // after restoring the document, while later writers are still excluded.
+  const editJob = <T extends CronJob | undefined>(id: string, edit: (job: CronJob) => T) =>
+    withWriteLock(async () => {
+      const current = readDoc()
+      const job = requireJob(id, current)
+      const next = edit(job)
+      timers.clearJobTimer(id)
+      const jobs = next ? current.jobs.map(j => j === job ? next : j) : current.jobs.filter(j => j.id !== id)
+      try {
+        await commitJobs(next ? current : { version: 1, jobs: [...jobs, job] }, jobs)
+      } catch (error) {
+        if (job.enabled) timers.scheduleJob(id)
+        throw error
+      }
+      return next
     })
 
   return {
     readDoc,
-    findJob: (id: string) => readDoc().jobs.find((j) => j.id === id),
+    findJob, requireJob,
     inUseItems: () =>
       readDoc().jobs
         .filter((j) => j.enabled)
@@ -92,41 +116,9 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
       })
     },
 
-    updateJob(input: CronUpdateInput, onBeforeFlush: () => void, onRollback: (prev: CronJob) => void): Promise<CronJob> {
-      return withWriteLock(async () => {
-        const current = readDoc()
-        const index = current.jobs.findIndex((j) => j.id === input.id)
-        const prevJob = index >= 0 ? current.jobs[index] : undefined
-        if (prevJob === undefined) throw new HelmxError('not_found', `cron job does not exist: ${input.id}`, 404, { id: input.id })
-        const updated = buildUpdatedCronJob(prevJob, input, clock.now(), (text) => ctx.host.redact(text))
-        onBeforeFlush()
-        const jobs = [...current.jobs]
-        jobs[index] = updated
-        try {
-          await commitJobs(current, jobs)
-        } catch (err) {
-          onRollback(prevJob)
-          throw err
-        }
-        return updated
-      })
-    },
-
-    deleteJob(id: string, onBeforeFlush: () => void, onRollback: (deleted: CronJob) => void): Promise<void> {
-      return withWriteLock(async () => {
-        const current = readDoc()
-        const deletedJob = current.jobs.find((j) => j.id === id)
-        if (!deletedJob) throw new HelmxError('not_found', `cron job does not exist: ${id}`, 404, { id })
-        onBeforeFlush()
-        const remaining = current.jobs.filter((job) => job.id !== id)
-        try {
-          await commitJobs({ version: 1, jobs: [...remaining, deletedJob] }, remaining)
-        } catch (err) {
-          onRollback(deletedJob)
-          throw err
-        }
-      })
-    },
+    updateJob: (input: CronUpdateInput) => editJob(input.id, job =>
+      buildUpdatedCronJob(job, input, clock.now(), text => ctx.host.redact(text))),
+    deleteJob: (id: string) => editJob(id, () => undefined),
 
     async reconcileOnStart(): Promise<void> {
       const current = readDoc()

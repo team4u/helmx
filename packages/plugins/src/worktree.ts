@@ -8,7 +8,7 @@ import {
   type ForkCwdResolverCapability,
   type PluginDefinition,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset } from './asset-paths.js'
+import { ensureCompanionSkill } from './companion-skill.js'
 import { IDLE_PATH_RELEASE_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID, type IdlePathReleaseCapability } from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
@@ -45,10 +45,7 @@ export function createWorktreePlugin(): PluginDefinition {
           inspectNodePathUsage: (input) => ctx.host.inspectNodePathUsage(input),
           listActiveSpawnExecutions: () => ctx.host.listActiveSpawnExecutions(),
           redact: (text) => ctx.host.redact(text),
-          getConversation: (id) => {
-            const { cwd, nodeId, status, profileId } = ctx.host.getConversation(id)
-            return { cwd, nodeId, status, profileId }
-          },
+          getConversation: id => ctx.host.getConversation(id),
           isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
           getProfile: (profileId) => ctx.host.profiles.get(profileId),
           updateConversation: (id, patch) => ctx.host.updateConversation(id, patch),
@@ -68,7 +65,7 @@ export function createWorktreePlugin(): PluginDefinition {
       })
 
       const activeFor = (conversationId: number, nodeId: string, cwd: string) =>
-        isolation.allocator.findActive({ conversationId }) ?? isolation.allocator.findActiveByLocation(nodeId, cwd)
+        isolation.store.findActive({ conversationId }) ?? isolation.store.findByLocation(nodeId, cwd, { activeOnly: true })
 
       ctx.hook.onAgentSpawn(async (request, next) => { await isolation.aroundSpawn(request, next) }, { priority: 200 })
       ctx.hook.onBeforeTurn((turn) => {
@@ -86,9 +83,7 @@ export function createWorktreePlugin(): PluginDefinition {
       ctx.service({
         id: 'worktree',
         reconcileAfter: [WORKFLOW_PLUGIN_ID],
-        async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({ pluginId: WORKTREE_PLUGIN_ID, skillId: WORKTREE_SKILL_ID, relativeDir: 'worktree/skill', missingErrorCode: 'worktree_skill_missing' }))
-        },
+        start: () => ensureCompanionSkill(ctx, WORKTREE_SKILL_ID),
         async reconcile() {
           await isolation.reconcileStoppedNativeLeases()
           await isolation.reconcileDeletedConversations((id) => getConversationOrUndefined(ctx.host, id) !== undefined)
@@ -102,7 +97,7 @@ export function createWorktreePlugin(): PluginDefinition {
       })
 
       ctx.provide<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID, {
-        resolveForkCwd: ({ nodeId, cwd }) => isolation.allocator.findByLocation(nodeId, cwd)?.repoRoot?.trim() || undefined,
+        resolveForkCwd: ({ nodeId, cwd }) => isolation.store.findByLocation(nodeId, cwd)?.repoRoot?.trim() || undefined,
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext: (input) => {

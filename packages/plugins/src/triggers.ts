@@ -6,7 +6,8 @@ import {
   HELMX_SEARCH_CAPABILITY_ID, PROFILE_DETAIL_SECTION_SLOT,
   type PluginDefinition, type PluginSearchItem, type PluginSearchProvider,
 } from '@helmx/protocol'
-import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCompanionSkill } from './companion-skill.js'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
 import {
   DEFAULT_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGERS_SKILL_ID, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
@@ -58,18 +59,7 @@ export function createTriggersPlugin(): PluginDefinition {
         if (keepLast !== undefined) await pruneIsolatedRuns(ctx.host, parsed.kind, parsed.id, keepLast)
       })
 
-      ctx.service({
-        id: 'triggers-skill',
-        async start() {
-          await ctx.host.skills.ensureSkill(
-            loadManagedSkillAsset({
-              pluginId: TRIGGERS_PLUGIN_ID, skillId: TRIGGERS_SKILL_ID,
-              relativeDir: 'triggers/skill', missingErrorCode: 'triggers_skill_missing',
-            }),
-          )
-        },
-        async stop() {},
-      })
+      registerCompanionSkill(ctx, TRIGGERS_SKILL_ID)
 
       type Candidate =
         | { kind: 'cron'; job: CronJob; description?: string; text?: string }
@@ -96,26 +86,27 @@ export function createTriggersPlugin(): PluginDefinition {
         e.kind === 'webhook' ? 3 : hasCronError(e.job) ? (e.job.enabled ? 0 : 1) : e.job.enabled ? 2 : 4
 
       const toSearchItem = (entry: Candidate, score: number): PluginSearchItem => {
+        const id = keyOf(entry)
+        const base = {
+          id, score, kind: 'resource' as const,
+          target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=${entry.kind}&trigger=${encodeURIComponent(id)}`,
+        }
         if (entry.kind === 'cron') {
           const { job, description, text } = entry
           const summary = description ?? text
           const subtitle = summary !== undefined ? compactOneLine(`${job.schedule} · ${summary}`) : job.schedule
           const badge = hasCronError(job) ? { en: 'Error', 'zh-CN': '异常' } : job.enabled ? { en: 'Enabled', 'zh-CN': '启用' } : { en: 'Disabled', 'zh-CN': '停用' }
           return {
-            id: `cron:${job.id}`, kind: 'resource', title: job.id, ...(subtitle !== undefined ? { subtitle } : {}),
+            ...base, title: job.id, ...(subtitle !== undefined ? { subtitle } : {}),
             breadcrumb: [MANAGER_LABEL, { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' }], icon: 'clock', badge,
-            target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=cron&trigger=${encodeURIComponent(`cron:${job.id}`)}`,
-            score,
           }
         }
         const { hook, description, endpointPath } = entry
         const subtitle = description !== undefined ? compactOneLine(`${description} · ${endpointPath}`) : `POST ${endpointPath}`
         return {
-          id: `webhook:${hook.id}`, kind: 'resource', title: hook.id, ...(subtitle !== undefined ? { subtitle } : {}),
+          ...base, title: hook.id, ...(subtitle !== undefined ? { subtitle } : {}),
           breadcrumb: [MANAGER_LABEL, { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' }], icon: 'webhook',
           badge: { en: 'Webhook', 'zh-CN': 'Webhook' },
-          target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=webhook&trigger=${encodeURIComponent(`webhook:${hook.id}`)}`,
-          score,
         }
       }
 

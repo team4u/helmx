@@ -123,6 +123,8 @@ function parseHandoffSources(raw: unknown): PlanHandoffSource[] {
   return out
 }
 
+export const needsConfirmation = ({ kind, goal }: Pick<PlanHandoffDraft, 'kind' | 'goal'>) => kind === 'goal' || goal !== ''
+
 /** Tolerantly decode a `handoff_draft` response; `draft` is only required when the user must confirm (goal-driven). */
 export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
   if (!isPlainObject(raw)) return undefined
@@ -136,7 +138,7 @@ export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
   if (sourceConversationId === undefined || !profileId || !nodeId || kind === undefined || goal === undefined || !title || typeof raw['cwd'] !== 'string') {
     return undefined
   }
-  if ((kind === 'goal' || goal !== '') && draft.trim() === '') return undefined
+  if (needsConfirmation({ kind, goal }) && draft.trim() === '') return undefined
   const profileName = nonEmpty(raw['profileName'])
   return {
     sourceConversationId, profileId, ...(profileName ? { profileName } : {}), nodeId, cwd: raw['cwd'], kind, goal, title, draft,

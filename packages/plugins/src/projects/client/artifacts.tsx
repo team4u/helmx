@@ -27,9 +27,7 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
   const revision = useMemo(() => {
     const byId = new Map(conversations.map(c => [c.id, c]))
     const changes = conversations.filter(c => {
-      const start = byId.get(c.id)
-      if (!start) return false
-      const { current, missing } = projectAncestor(byId, start)
+      const { current, missing } = projectAncestor(byId, c)
       return missing === undefined && directory?.byConversation[current.id] === projectId
     }).sort((a, b) => a.id - b.id).map(c => [c.id, c.completionSeq, c.title])
     return JSON.stringify([directory?.revision, changes])
