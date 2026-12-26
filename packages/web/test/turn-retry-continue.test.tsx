@@ -163,6 +163,7 @@ test('the active failure becomes an expandable history row at the same point dur
       assert.ok(order.every((value, index) => value >= 0 && (index === 0 || value > order[index - 1]!)), text)
       const turns = buildTimelineItems(failed).filter((item): item is AssistantTurn => item.kind === 'assistant')
       assert.deepEqual(turns.flatMap((turn) => collectTurn(turn).toolNames), ['read'])
+      await actClick(host.querySelector('[data-process-toggle]'))
       await actClick(getErrorRows()[0]!.querySelector('button')!)
       const detail = document.querySelector('.helmx-timeline-detail [role="region"][aria-label="Failure details"]')
       assert.deepEqual([...detail!.querySelectorAll('pre')].map((node) => node.textContent), ['GPT 502: empty reply', 'GPT 502: empty reply'])

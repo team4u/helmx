@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
-import { activityExcerpt, activityModel, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
+import { activityExcerpt, activityModel, activityTarget, commandProgress, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
+import { redactDisplayText } from '../src/conversation/credential-patterns.js'
 import { buildTimelineItems, isFoldableStep, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   appliedDiffTotals, presentAssistantTurn, toolLinePresentation,
@@ -47,8 +48,10 @@ test('foldable summaries prefer a settled choice and never expose input prose or
   const fold = (value: ToolTrace) => isFoldableStep({ kind: 'tool', tool: value })
   assert.equal(fold(tool), false)
   assert.equal(toolLinePresentation(tool, 'zh-CN').title, '已批准')
-  const sensitive = toolLinePresentation({ ...tool, presentationMeta: { ...tool.presentationMeta, summary: 'Token refresh' } }, 'en')
-  assert.deepEqual([sensitive.title, sensitive.summary], ['Accepted', '[REDACTED]'])
+  for (const [summary, expected] of [['Token refresh', 'Token refresh'], ['token=private', 'token=[REDACTED]']]) {
+    const line = toolLinePresentation({ ...tool, presentationMeta: { ...tool.presentationMeta, summary } }, 'en')
+    assert.deepEqual([line.title, line.summary], ['Accepted', expected])
+  }
   for (const partial of [{ status: 'running' }, { isError: true }, { status: 'unknown' }] as const) {
     assert.equal(fold({ ...tool, ...partial }), true)
     assert.equal(toolLinePresentation({ ...tool, ...partial }, 'en').summary, 'Review')
@@ -102,7 +105,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
 })
 
 const cardView = (name: string, placement: 'answer' | 'after-answer'): QualifiedToolView => ({
-  pluginId: 'example', spec: { id: name, toolNames: [name], placement, replaceRow: true, client: { module: 'index.tsx', export: 'Card' } },
+  pluginId: 'demo', spec: { id: name, toolNames: [name], placement, replaceRow: true, client: { module: 'index.tsx', export: 'Card' } },
 })
 const chart = cardView('chart', 'answer')
 const offer = cardView('offer', 'after-answer')
@@ -112,7 +115,7 @@ const card = (key: string, view = chart, overrides: Partial<ToolTrace> = {}): As
 const reply: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [] }
 
 test('动态窗口按调用键滚动，步骤标题、并发和命令输出不能遮住当前命令', () => {
-  const plugin = { pluginId: 'example', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
+  const plugin = { pluginId: 'demo', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'why', text: 'private reasoning' } },
     { kind: 'tool', tool: trace({ key: 'phase', toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
@@ -156,15 +159,60 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   assert.ok(!preview().rows.some(row => row.kind === 'output'))
   steps.push({ kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
   assert.equal(preview().phase, '')
-  assert.equal(activityExcerpt('Heading\n--authHeader private'), '[REDACTED]')
-  assert.equal(activityExcerpt('Heading\n--apiKey private'), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { code: 'hidden', token: 'sensitive' } }), true), '')
-  assert.equal(activityTarget(trace({ input: { command: `echo AKIA${'A'.repeat(16)}` } }), true), '[REDACTED]')
-  assert.equal(activityTarget(trace({ input: { command: 'curl -u alice:example' } }), true), '[REDACTED]')
-  assert.equal(activityTarget(trace({ input: { command: 'SESSION_ID=private pnpm build' } }), true), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
   assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
-  assert.equal(activityTarget(trace({ input: { command: 'curl -H "Authorization: Bearer private"' } }), true), '[REDACTED]')
+})
+
+test('字段检索与变量引用可读，跨会话预览独立限制命令和输出', () => {
+  const running = (command: string, resultText = 'Tests 42 passed') => trace({ toolName: 'custom', input: { command }, status: 'running', resultText })
+  for (const command of [
+    "rg -n 'cookie|TOKEN|authToken' src", "rg -n 'cookie|TOKEN|authToken'", String.raw`rg -n '\.token' src`,
+    "rg 'tokenCount' src", "rg 'bearer' src", "rg 'token=' src", 'inspect authToken cookie.ts', 'echo $TOKEN && pnpm test', 'echo ${TOKEN}', "request -H 'Authorization: Bearer $TOKEN'",
+  ]) {
+    const tool = running(command)
+    assert.equal(activityTarget(tool, true), command)
+    assert.equal(toolLinePresentation(tool, 'en').summary, command)
+    assert.deepEqual(commandProgress(tool, 2), [])
+  }
+  assert.doesNotMatch(activityExcerpt('Heading\nTOKEN="first\nsecond"'), /first|second/)
+  assert.equal(activityExcerpt('Heading\nCheck cookie and authToken fields'), 'Check cookie and authToken fields')
+  assert.equal(activityTarget(trace({ input: { query: 'authToken' } }), false), 'authToken')
+  assert.equal(commandProgress(running('build', 'Tests 42 passed\nerror token: private\nLoading [REDACTED]'), 2)[0]?.text, 'Tests 42 passed')
+  assert.deepEqual(commandProgress(running('build\necho $TOKEN'), 2), [])
+  assert.deepEqual(commandProgress(running('build ' + 'x'.repeat(1100) + ' --token example'), 2), [])
+  assert.deepEqual(commandProgress(running('build [REDACTED]'), 2), [])
+  assert.equal(commandProgress({ ...running('build --token example'), quietSince: 1 }, 2, 16001)[0]?.quietMs, 16000)
+})
+
+test('在裁剪前遮蔽值并保留上下文，边界不确定时隐藏整条', () => {
+  for (const [source, expected] of [
+    ['--authHeader private', '--authHeader [REDACTED]'], ['--apiKey private', '--apiKey [REDACTED]'],
+    [`echo AKIA${'A'.repeat(16)}`, 'echo [REDACTED]'], ['curl -u alice:example', 'curl -u [REDACTED]'],
+    ["curl -u ':example' https://host", "curl -u '[REDACTED]' https://host"],
+    ['config set users.dev.token example', 'config set users.dev.token [REDACTED]'],
+    ['config set //registry.example.org/:_authToken example', 'config set //registry.example.org/:_authToken [REDACTED]'],
+    ['token: Bearer example', 'token: Bearer [REDACTED]'],
+    ['SESSION_ID=private pnpm build', 'SESSION_ID=[REDACTED] pnpm build'],
+    ['curl -H "Authorization: Bearer private" https://example.org', 'curl -H "Authorization: Bearer [REDACTED]" https://example.org'],
+    ['curl https://alice:' + 'example@host/path', 'curl https://[REDACTED]@host/path'],
+    ["TOKEN='first value' run --token example --api-key=other", "TOKEN='[REDACTED]' run --token [REDACTED] --api-key=[REDACTED]"],
+    ['run --token ' + 'x'.repeat(1200), 'run --token [REDACTED]'],
+    ['run --token ' + 'ghp_' + 'a'.repeat(24), 'run --token [REDACTED]'],
+    ['send --cookie "id=abc; name=def"', 'send --cookie "[REDACTED]"'],
+  ] as const) {
+    const tool = trace({ input: { command: source }, status: 'running', resultText: 'Tests 42 passed' })
+    assert.equal(activityTarget(tool, false), expected, source)
+    assert.equal(toolLinePresentation(tool, 'en').summary, expected)
+    assert.equal(activityExcerpt(`Heading\n${source}`), expected)
+    assert.deepEqual(commandProgress(tool, 2), [])
+  }
+  for (const source of ['--token "unterminated', 'TOKEN="abc"suffix', String.raw`token="abc\" rest"`,
+    'PASSWORD=${PW:-one two} ./check', '-----BEGIN PRIVATE KEY-----', 'Cookie' + ': id=abc; name=def', 'curl -H X-Custom:private']) {
+    assert.deepEqual(redactDisplayText(source), { text: '[REDACTED]', status: 'uncertain', mentionsCredential: true })
+  }
+  const summary = toolLinePresentation(trace({ input: { options: { token: 'private' }, label: 'password=example' } }), 'en').summary
+  assert.doesNotMatch(summary, /private|example/)
 })
 
 test('合并文件以节点和真实路径计数，正在执行、失败、不同操作和命令分开显示', () => {
