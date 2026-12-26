@@ -1040,6 +1040,7 @@
       "cliCommand": "preferences ui",
       "cliPositionals": [],
       "inputFields": [
+        "assistantConversationId",
         "sidebarViews"
       ]
     },
@@ -1396,6 +1397,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedScope",
         "keepOpen",
         "model",
         "profileId",
@@ -1489,6 +1491,21 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:bring_back",
+      "visibility": "public",
+      "inputFields": [
+        "artifact",
+        "conversationId",
+        "entryId",
+        "expectedCreatedAt",
+        "remember",
+        "requestId",
+        "scope",
+        "sourceConversationId",
+        "text"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:close_dispatch",
       "visibility": "public",
       "inputFields": [
@@ -1499,10 +1516,13 @@
       "qualifiedId": "builtin:collaboration:dispatch",
       "visibility": "public",
       "inputFields": [
+        "expectedScope",
         "isolation",
+        "placement",
         "profileId",
         "requestId",
         "sourceConversationId",
+        "sourceEntryId",
         "targetConversationId",
         "text",
         "title",
@@ -1551,7 +1571,17 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedScope",
+        "sourceCallId",
+        "sourceEntryId",
         "suggestions"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:topics",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
       ]
     },
     {
@@ -3610,6 +3640,7 @@
       "qualifiedId": "core:preferences:ui_update",
       "visibility": "public",
       "inputFields": [
+        "assistantConversationId",
         "sidebarViews"
       ]
     },
@@ -3817,6 +3848,7 @@
     "builtin:acp:sidebar.item:acp-agents",
     "builtin:btw:commandPalette:btw",
     "builtin:btw:plugin.slot:btw-dock",
+    "builtin:btw:plugin.slot:btw-selection",
     "builtin:btw:timeline.renderer:btw-join-report",
     "builtin:changes:plugin.slot:preview-file-diff",
     "builtin:changes:plugin.slot:report-changes",
@@ -3829,6 +3861,8 @@
     "builtin:collaboration:plugin.slot:follow-up-menu",
     "builtin:collaboration:plugin.slot:requests",
     "builtin:collaboration:plugin.slot:results",
+    "builtin:collaboration:plugin.slot:selection",
+    "builtin:collaboration:plugin.slot:threads",
     "builtin:collaboration:plugin.slot:tracking",
     "builtin:collaboration:timeline.renderer:dispatch",
     "builtin:collaboration:timeline.renderer:report",
