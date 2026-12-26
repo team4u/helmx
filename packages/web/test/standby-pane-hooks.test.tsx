@@ -120,22 +120,26 @@ test('useStandbyPluginCommands：runPluginCommand 身份稳定、乐观清理、
   assert.deepEqual(actions, ['ping'])
 })
 
-test.each([false, true])('插件命令失败保留新增附件，仅在正文未重新编辑时恢复参数（重新编辑 %s）', async edited => {
+test.each(['附件', '重新编辑', '恢复默认环境'])('插件命令失败保留新增附件，仅在正文未重新编辑时恢复参数（%s）', async change => {
   const gate = deferred<never>()
   vi.spyOn(pluginsApi, 'invokeAction').mockReturnValue(gate.promise)
   const h = await mountHarness()
   const key = keyOf(), text = '/ping 详细要求'
-  updateStandbyDraft(key, { text })
+  updateStandbyDraft(key, { text, envCustomized: true, envCwd: '/app' })
   act(() => h.api().commands.executeStandbyPluginCommand(pingCommand, 'clear', { source: 'slash', args: '详细要求' }))
   assert.equal(getStandbyDraft(key).text, '')
   act(() => h.api().draftActions.addFiles([new File(['abc'], 'note.txt', { type: 'text/plain' })]))
-  if (edited) {
+  if (change === '恢复默认环境') {
+    act(() => h.api().navigation.resetEnvToDefault())
+    assert.equal(getStandbyDraft(key).envCustomized, false)
+  }
+  if (change === '重新编辑') {
     updateStandbyDraft(key, { text: '新输入' })
     updateStandbyDraft(key, { text: '' })
   }
   await act(async () => gate.reject(new Error('command failed')))
   assert.equal(h.api().commands.runningCommand, null)
-  assert.equal(getStandbyDraft(key).text, edited ? '' : text)
+  assert.equal(getStandbyDraft(key).text, change === '重新编辑' ? '' : text)
   assert.deepEqual(getStandbyDraft(key).localFiles.map(file => file.name), ['note.txt'])
 })
 

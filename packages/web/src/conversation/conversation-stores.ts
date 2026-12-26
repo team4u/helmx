@@ -41,7 +41,7 @@ import { isTextInputElement } from '../shell/version-watch-model.js'
 import { HELMX_MAX_ATTACHMENT_BYTES, normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { composerInput, patchComposerContent, textRevision, uploadedAttachment, type ComposerContent, envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
-import { mergeContextReferences, normalizeContextReference, removeContextReference } from './context-references.js'
+import { contextReferenceKey, mergeContextReferences, normalizeContextReference, removeContextReference } from './context-references.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
 
@@ -568,6 +568,11 @@ export const isAnchoredConversationProgressed = (
 
 export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraftsWhere((_, candidate) => candidate === key)
 
+// Uploaded IDs belong to the anchored conversation, even if a drop finished during submission.
+function unanchored(draft: StandbyDraftState): StandbyDraftState {
+  return patchComposerContent(draft, { conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+}
+
 function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean): boolean {
   const current = standbyStore.getState().drafts
   let drafts: Map<string, StandbyDraftState> | undefined
@@ -575,7 +580,7 @@ function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boo
     if (draft.sending || draft.conversationId === undefined || !shouldDetach(draft.conversationId, key)) continue
     drafts ??= new Map(current)
     if (!hasStandbyUserContent(draft)) drafts.delete(key)
-    else drafts.set(key, { ...draft, conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+    else drafts.set(key, unanchored(draft))
   }
   if (drafts) setStandbyDrafts(drafts)
   return !!drafts
@@ -612,7 +617,7 @@ export function resetEnvStandbyDraft(from: string, to: string): boolean {
   if (from !== to && state.drafts.has(to)) return false
   if (record === undefined) return true
   const drafts = new Map(state.drafts)
-  drafts.set(to, { ...record, envCustomized: false, envNodeId: undefined, envCwd: undefined })
+  drafts.set(to, patchComposerContent(record, { envCustomized: false, envNodeId: undefined, envCwd: undefined }))
   if (from !== to) drafts.delete(from)
   setStandbyDrafts(drafts)
   return true
@@ -950,12 +955,14 @@ export async function executeStandbySend(
     })
     if (stale()) return 'stale'
     const after = getStandbyDraft(key)
-    const unchanged = textRevision(after) === submitted && after.references === latest.references &&
-      after.localFiles.length === 0 && after.uploaded === latest.uploaded
+    const textUnchanged = textRevision(after) === submitted
+    const sentRefs = new Set(references.map(contextReferenceKey))
+    const remaining = after.references.filter(ref => !sentRefs.has(contextReferenceKey(ref)))
+    const unchanged = textUnchanged && !remaining.length && !after.localFiles.length
     if (unchanged) clearStandbyDraft(key)
     else updateStandbyDraft(key, {
-      conversationId: undefined, thinkingLevelSynced: undefined,
-      uploaded: after.uploaded.filter(item => !latest.uploaded.includes(item)),
+      ...unanchored(after), references: remaining,
+      ...(textUnchanged && { text: '', templateSession: undefined, templateModelRollback: undefined }),
     })
     deps.onSubmitted?.({ conversationId, text: payload, references })
     if (unchanged && deps.isStillViewing()) deps.navigateToConversation(conversationId)

@@ -116,6 +116,36 @@ describe('standby-model', () => {
     assert.deepEqual(s.navigateToConversation.mock.calls, [[9]])
   })
 
+  test.each([false, true])('重试提交后，迟到的产物不会随草稿转给另一会话（另有本地附件 %s）', async added => {
+    const s = scenario()
+    s.submit.mockRejectedValueOnce(new Error('offline'))
+    const sent = { provider: 'plugin:workflow', id: 'sent', label: 'Old' }
+    const fresh = { ...sent, id: 'fresh', label: 'New' }
+    updateStandbyDraft(key, { text: 'sent once', references: [sent] })
+    await s.send('failed')
+    const validated = deferred<void>(), submitted = deferred<void>()
+    const drop = validated.promise.then(() => {
+      assert.equal(s.draft().conversationId, 9)
+      updateStandbyDraft(key, { uploaded: [{ artifactId: 'only-9', name: 'old.txt', size: 1, mimeType: 'text/plain' }] })
+    })
+    s.submit.mockReturnValueOnce(submitted.promise)
+    const retry = s.send('sent')
+    assert.deepEqual(s.submits[1], [9, { text: 'sent once', references: [sent] }])
+    validated.resolve()
+    await drop
+    if (added) updateStandbyDraft(key, { localFiles: files('new.txt').localFiles, references: [sent, fresh] })
+    submitted.resolve()
+    await retry
+    assert.deepEqual([s.draft().text, s.draft().uploaded, s.draft().conversationId], ['', [], undefined])
+    if (added) {
+      await s.send('sent')
+      assert.deepEqual(s.submits[2], [10, { text: '', attachments: ['art-1'], references: [fresh] }])
+    } else {
+      await s.send('invalid')
+      assert.deepEqual(s.navigateToConversation.mock.calls, [[9]])
+    }
+  })
+
   test('首发去重，按创建、思考档位、上传、提交顺序完成并清空', async () => {
     const s = scenario()
     const gate = deferred<void>()
