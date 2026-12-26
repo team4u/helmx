@@ -32,7 +32,7 @@ import {
   type PluginManifestProjection,
   type HelmxPluginContext,
 } from '@helmx/protocol'
-import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
+import { startHub, createHubHandler, DEFAULT_MAX_PENDING_BYTES, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
@@ -998,22 +998,25 @@ test('POST /api/env/exec stream=true: isolates stdout/stderr redactors & preserv
   assert.equal(f2.at(-1)?.type, 'exit')
 })
 
-test('POST /api/env/exec stops a producer whose output fills the unread queue', async () => {
+test.each([4096, undefined])('POST /api/env/exec stops a producer at the unread limit with maxPendingBytes=%s', async (maxPendingBytes) => {
+  const limit = maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES
+  const chunk = 'x'.repeat(limit / 4)
   let produced = 0
   let aborted = false
   const handler = createHubHandler({
     kernel: makeKernel({ nodes: { async execEnv(_req, output, signal) {
       assert.ok(signal && output)
-      for (; produced < 32 && !signal.aborted; produced++) output({ stream: 'stdout', text: 'x'.repeat(1024) })
+      for (; produced < 32 && !signal.aborted; produced++) output({ stream: 'stdout', text: chunk })
       aborted = signal.aborted
       return { ok: false, exitCode: null, timedOut: false, output: '' }
     } } }),
-    sse: { maxPendingBytes: 4096 },
+    sse: { maxPendingBytes },
   })
   const res = await handler(hubRequest('POST', '/api/env/exec', { baseUrl: 'http://localhost', token, body: { command: 'test', stream: true } }))
   const body = await res.text()
-  assert.ok(aborted && produced < 32)
-  assert.ok(Buffer.byteLength(body) <= 4096)
+  assert.equal(produced, 4)
+  assert.ok(aborted)
+  assert.ok(Buffer.byteLength(body) <= limit)
   assert.deepEqual(JSON.parse(body.trim().split('\n').at(-1)!).error.code, 'stream_backpressure')
 })
 

@@ -84,6 +84,50 @@ test('live task labels block disable, forced disable and removal until their own
   await host.disable('p:hooky')
 })
 
+test('the registration queue and the plugin state use the same id', async t => {
+  const { host } = await openTestPluginHost(t)
+  const plugin = makeTestPlugin('p:queued')
+  const registering = host.register(plugin)
+  plugin.id = 'p:changed'
+  await registering
+  assert.equal(host.get('p:queued')?.id, 'p:queued')
+  assert.equal(host.get('p:changed'), undefined)
+})
+
+test('registration pins the plugin id through live actions, teardown and reactivation', async t => {
+  const { host } = await openTestPluginHost(t)
+  const gate = createBarrier(t)
+  class Plugin implements PluginDefinition {
+    id = 'p:a'
+    #activations = 0
+    definePlugin(ctx: Parameters<PluginDefinition['definePlugin']>[0]) {
+      const activation = ++this.#activations
+      ctx.action({
+        id: 'slow', description: 'slow', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+        handler: async () => { await gate.wait(); return { activation } },
+      })
+    }
+  }
+  const plugin = new Plugin()
+  await host.register(plugin)
+  await host.register(makeTestPlugin('p:b', ctx => {
+    ctx.action({ id: 'ping', description: 'ping', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
+  }))
+  const running = host.invokeAction('p:a', 'slow', {})
+  await gate.entered
+  plugin.id = 'p:b'
+  try {
+    const err = await rejectsCode(host.disable('p:a', { force: true }), 'plugin_has_live_tasks', 409)
+    assert.deepEqual(err.details, { pluginId: 'p:a', activeTasks: ['action:p:a.slow'] })
+    assert.equal(host.get('p:a')?.id, 'p:a')
+  } finally { gate.release() }
+  assert.deepEqual(await running, { activation: 1 })
+  await host.disable('p:a', { force: true })
+  assert.deepEqual(await host.invokeAction('p:b', 'ping', {}), { ok: true })
+  await host.enable('p:a')
+  assert.deepEqual(await host.invokeAction('p:a', 'slow', {}), { activation: 2 })
+})
+
 test('service start rollback, reverse stop order, dispose idempotency, and registration/lookup errors', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugins-test-' })
   const log: string[] = []

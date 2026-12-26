@@ -74,7 +74,7 @@ import {
   postNodeForward,
   type SessionDocRoutesTarget,
 } from './special-routes.js'
-import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, eventStreamResponse, type SseTransportOptions } from './sse.js'
+import { DEFAULT_KEEPALIVE_MS, eventStreamResponse, resolveMaxPendingBytes, type SseTransportOptions } from './sse.js'
 
 export type HttpEventHub = Pick<EventHub, 'openStream'>
 export type VerifiedTokenAuth = { readonly kind: 'user'; readonly scope?: undefined } | { readonly kind: 'process'; readonly scope?: ProcessTokenScope }
@@ -274,7 +274,8 @@ export async function handleApi(request: Request, kernel: CoreRoutesTarget, reda
 
 export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedactor, options?: Partial<SseTransportOptions>) {
   const core = dispatchCoreOperations(kernel)
-  const sse = { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS, ...options }
+  const { maxPendingBytes, keepaliveMs = DEFAULT_KEEPALIVE_MS, ...rest } = options ?? {}
+  const sse = { ...rest, maxPendingBytes: resolveMaxPendingBytes(maxPendingBytes), keepaliveMs }
   return async (
     request: Request, url: URL, segments: string[],
     { authKind = 'user', processScope }: Pick<HandleApiOptions, 'authKind' | 'processScope'> = {},

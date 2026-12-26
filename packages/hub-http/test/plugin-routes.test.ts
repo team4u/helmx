@@ -8,7 +8,7 @@ import { test } from 'vitest'
 import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import { PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
 import { SecretStash } from '@helmx/kernel'
-import { deferred } from '@helmx/test-kit'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { createPluginHostHarness, isHelmxErr } from './helpers/mock-kernel.js'
 
 const enc = new TextEncoder()
@@ -132,6 +132,36 @@ test('ctx.route: PATCH/HEAD, decoded :param, static-before-param precedence, 1-a
   })
   await env.host.register({ id: 'p:ok-b', definePlugin(ctx) { ctx.route({ method: 'GET', path: '/items/:id', handler: () => new Response('other') }) } })
   assert.equal(env.host.listRoutes().length, 9) // 5 from ext:items + 4 from p:ok-a/b
+})
+
+test.for(['close', 'error'])('binary routes release on source %s and preserve buffered chunks', async (end, t) => {
+  const id = 'ext:binary'
+  const chunk = Uint8Array.of(0, 255)
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  const env = await createPluginHostHarness(t, [{
+    id,
+    definePlugin(ctx) {
+      ctx.route({ method: 'GET', path: '/stream', handler: () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { source = controller; controller.enqueue(chunk) },
+      }), { headers: { 'content-type': 'application/octet-stream' } }) })
+    },
+  }])
+  const response = await env.req(`${routePrefix(id)}/stream`)
+  assert.equal(env.host.activeTaskCount(id), 1)
+  const failure = new Error('binary source failed')
+  if (end === 'error') source.error(failure)
+  else {
+    source.enqueue(Uint8Array.of(42))
+    source.close()
+  }
+  await waitFor(() => env.host.activeTaskCount(id) === 0)
+  const reader = response.body!.getReader()
+  assert.deepEqual(await reader.read(), { done: false, value: chunk })
+  if (end === 'error') await assert.rejects(reader.read(), error => error === failure)
+  else {
+    assert.deepEqual(await reader.read(), { done: false, value: Uint8Array.of(42) })
+    assert.equal((await reader.read()).done, true)
+  }
 })
 
 test('ctx.route: redacts text/*, +json, SSE across chunks while passing binary unbuffered; liveTasks tracks open SSE', async (t) => {

@@ -1,4 +1,4 @@
-import { DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
+import { DEFAULT_STREAM_STALL_MS, resolveMaxPendingBytes, type SseTransportOptions } from './sse.js'
 import { frameCost, StreamOutput } from './stream-output.js'
 
 const encoder = new TextEncoder()
@@ -10,6 +10,7 @@ type NdjsonProducer = (write: NdjsonWriter, signal: AbortSignal, finish: () => v
 
 /** Close the producer and the response separately: queued output still holds its admission until drained. */
 export function ndjsonStreamResponse(request: Request, options: SseTransportOptions, produce: NdjsonProducer): Response {
+  const budget = resolveMaxPendingBytes(options.maxPendingBytes)
   const release = options.admit?.()
   const producer = new AbortController()
   let dispose: (() => void) | undefined
@@ -21,7 +22,7 @@ export function ndjsonStreamResponse(request: Request, options: SseTransportOpti
     dispose = undefined
     cleanup?.()
   }
-  const output = new StreamOutput(request.signal, options.maxPendingBytes, (reason) => {
+  const output = new StreamOutput(request.signal, budget, (reason) => {
     clearTimeout(timer)
     try { stopProducer(reason) } finally { release?.() }
   }, 'error')
