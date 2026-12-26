@@ -2,32 +2,28 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
-import type { Profile, SkillSummary } from '@helmx/protocol/browser'
 import {
   actClick, actKey, actType, ensureHappyDom, flushMacrotask, flushMicrotasks,
   resetHappyDom, waitForCondition,
 } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makePlugin, makeSkill as makeBaseSkill } from './helpers/fixtures.js'
+import { deferred, makePlugin, makeSkill as makeBaseSkill } from './helpers/fixtures.js'
 import type { MountedCenterHandle } from './helpers/center-harness.js'
 import { type TestStoreOverrides } from './helpers/store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
-import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import {
   SKILL_FILE_PICKER_FLAT_MAX_FILES, buildSkillFileGroups, buildSkillFileList,
   filterSkillFileEntries, shouldUseGroupedSkillFilePicker, skillFileGroupItemMeta, summarizeSkillReferences,
 } from '../src/skills/skill-reader-model.js'
-import {
-  buildSkillKitSyncDraft, getSkillKitBadge, indexSkillKitsBySkillId,
-  isSkillKitPendingSync, resolveSkillKitSyncTarget,
-} from '../src/skills/skill-center-model.js'
-import { fetchSkillKits, parseSkillKitsResponse, type SkillKitStatusSummary, type SkillKitsTransport } from '../src/skills/skill-kits-api.js'
+import { SKILL_BADGE_SLOT, SKILL_CATALOG_SLOT, SKILL_DETAIL_SECTION_SLOT, type PluginUiContribution, type Profile, type SkillSummary } from '@helmx/protocol/browser'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 
 const { mountWithTestStore, EMOJI_RE } = await import('./helpers/center-harness.js')
-const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
 const { SkillDetailDialog } = await import('../src/skills/SkillDetailDialog.js')
 const { SkillPreviewModal } = await import('../src/skills/SkillPreviewModal.js')
@@ -35,7 +31,6 @@ const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.
 
 const e = React.createElement
 const enT = createWebTranslator('en')
-const zhT = createWebTranslator('zh-CN')
 const mountedRoots: MountedCenterHandle[] = []
 
 const makeSkill = (partial: Partial<SkillSummary> & { id: string }): SkillSummary =>
@@ -57,11 +52,17 @@ const LARGE_KIT_REFS: readonly string[] = [
 const makeLargeKitSkill = (id = 'review-suite') =>
   makeSkill({ id, name: 'PR Review Suite', description: 'Companion kit with reviewer profiles, workflows, and review-panel plugin', references: [...LARGE_KIT_REFS], source: 'agents' })
 
-const skillKitsPlugin = (enabled = true) =>
-  makePlugin({ id: 'builtin:skill-kits', name: 'Skill Kits', version: '0.1.0', enabled, status: enabled ? 'active' : 'disabled' })
+const pluginId = 'builtin:skill-kits'
+const client = await importBuiltinClientModule(pluginId, 'client.tsx')
+const kitPlugin = () => makePlugin({ id: pluginId, clientHashes: { 'client.tsx': 'seeded' } })
+const uiContributions: PluginUiContribution[] = [
+  { pluginId, surface: 'plugin.slot', spec: { id: 'status', target: SKILL_CATALOG_SLOT, client: { module: 'client.tsx', export: 'SkillKitsCatalog' } } },
+  { pluginId, surface: 'plugin.slot', spec: { id: 'badge', target: SKILL_BADGE_SLOT, client: { module: 'client.tsx', export: 'SkillKitBadge' } } },
+  { pluginId, surface: 'plugin.slot', spec: { id: 'details', target: SKILL_DETAIL_SECTION_SLOT, client: { module: 'client.tsx', export: 'SkillKitDetails' } } },
+]
 
 async function mountWithStore(element: React.ReactElement, overrides: TestStoreOverrides = {}) {
-  const mounted = await mountWithTestStore(element, { locale: 'en', assetsLoaded: true, sseConnected: true, profiles: [makeAssistantProfile()], plugins: [skillKitsPlugin()], ...overrides })
+  const mounted = await mountWithTestStore(element, { locale: 'en', assetsLoaded: true, sseConnected: true, profiles: [makeAssistantProfile()], ...overrides })
   mountedRoots.push(mounted)
   await flushMicrotasks()
   return mounted
@@ -69,13 +70,14 @@ async function mountWithStore(element: React.ReactElement, overrides: TestStoreO
 
 const cleanupMounts = async () => {
   for (const root of mountedRoots.splice(0)) await root.unmount()
+  resetPluginClientCache()
   resetStandbyDrafts()
   resetHappyDom()
 }
 
 // 1. Pure model & API tests
 
-describe('skill-reader-model, skill-kits-api & skill-center-model', () => {
+describe('skill-reader-model', () => {
   it('decides flat vs grouped picker, groups/filters multi-directory files, and summarizes reference counts', () => {
     const flatMax = buildSkillFileList(Array.from({ length: SKILL_FILE_PICKER_FLAT_MAX_FILES - 1 }, (_, i) => `references/doc-${i}.md`), enT)
     const overMax = buildSkillFileList(Array.from({ length: SKILL_FILE_PICKER_FLAT_MAX_FILES }, (_, i) => `references/doc-${i}.md`), enT)
@@ -95,73 +97,23 @@ describe('skill-reader-model, skill-kits-api & skill-center-model', () => {
     const grouped = buildSkillFileGroups(files, '')
     assert.equal(grouped.flatItems.length, 24)
     assert.deepEqual(grouped.groups.map((g) => g.key), [
-      'SKILL.md', './', 'references/', 'workflows/', 'helmx/', 'helmx/profiles/',
-      'helmx/templates/', 'helmx/plugins/metrics-card/', 'helmx/plugins/review-panel/', 'scripts/',
+      'SKILL.md', './', 'references/', 'workflows/', 'helmx/', 'scripts/',
     ])
     assert.equal(skillFileGroupItemMeta(files.find((f) => f.path === 'helmx/profiles/code-reviewer/profile.json')!, 'helmx/profiles/'), 'code-reviewer/')
     assert.equal(skillFileGroupItemMeta(files.find((f) => f.path === 'helmx/kit.json')!, 'helmx/'), '')
     assert.equal(skillFileGroupItemMeta(files.find((f) => f.path === 'helmx/plugins/review-panel/client/components/DiffBadge.tsx')!, 'helmx/plugins/review-panel/'), 'client/components/')
 
     const tsMatches = buildSkillFileGroups(files, 'review-panel .ts')
-    assert.deepEqual(tsMatches.groups.map((g) => g.key), ['helmx/plugins/review-panel/'])
+    assert.deepEqual(tsMatches.groups.map((g) => g.key), ['helmx/'])
     assert.deepEqual(tsMatches.flatItems.map((f) => f.path), [
       'helmx/plugins/review-panel/src/index.ts', 'helmx/plugins/review-panel/src/rules.ts',
       'helmx/plugins/review-panel/client/App.tsx', 'helmx/plugins/review-panel/client/components/DiffBadge.tsx',
     ])
     assert.equal(filterSkillFileEntries(files, 'nonexistent-xyz').length, 0)
 
-    assert.deepEqual(summarizeSkillReferences(LARGE_KIT_REFS), { totalCount: 23, referenceCount: 4, workflowCount: 2, kitFileCount: 17, hasKit: true })
-    assert.deepEqual(summarizeSkillReferences(['helmx/notes.md', 'workflows/run.js']), { totalCount: 2, referenceCount: 1, workflowCount: 1, kitFileCount: 0, hasKit: false })
-    assert.deepEqual(summarizeSkillReferences([]), { totalCount: 0, referenceCount: 0, workflowCount: 0, kitFileCount: 0, hasKit: false })
-  })
-
-  it('validates kits API payloads, forwards scopes, and derives kit badges & sync draft prompts', async () => {
-    const parsed = parseSkillKitsResponse({
-      kits: [
-        {
-          skillId: 'review-suite', source: 'agents', version: '1.2.0', status: 'outdated',
-          profiles: [{ id: 'code-reviewer', status: 'conflict', base: {}, local: {}, upstream: {} }],
-          templates: [{ id: 'pr-checklist', status: 'clean_update' }],
-          plugins: [{ id: 'review-panel', status: 'missing', resolvedSource: '/abs/path' }],
-          extraFieldFromBackend: true,
-        },
-        { skillId: 'broken-kit', status: 'invalid_manifest', error: 'duplicate profile id', profiles: [], templates: [], plugins: [] },
-      ],
-    }, enT)
-    assert.equal(parsed.kits.length, 2)
-    assert.deepEqual(parsed.kits[0]!.profiles, [{ id: 'code-reviewer', status: 'conflict' }])
-    assert.deepEqual([parsed.kits[1]!.status, parsed.kits[1]!.error], ['invalid_manifest', 'duplicate profile id'])
-
-    const byId = indexSkillKitsBySkillId(parsed.kits)
-    assert.deepEqual([byId.get('review-suite')?.version, isSkillKitPendingSync(byId.get('review-suite')), isSkillKitPendingSync(byId.get('broken-kit'))], ['1.2.0', true, false])
-
-    const emptyKit = { skillId: 'x', status: 'outdated', profiles: [], templates: [], plugins: [] }
-    for (const [payload, re] of [
-      [null, /core:skills\.kits_status/], [[], /core:skills\.kits_status/], [{}, /kits must be an array/],
-      [{ kits: [{ ...emptyKit, skillId: '' }] }, /skillId/], [{ kits: [{ ...emptyKit, status: 'unknown' }] }, /status/],
-      [{ kits: [{ ...emptyKit, source: 'weird' }] }, /source/], [{ kits: [{ ...emptyKit, profiles: 'bad' }] }, /profiles/],
-      [{ kits: [{ ...emptyKit, profiles: [{ id: '', status: 'ok' }] }] }, /profiles\[0\]/],
-    ] as const) assert.throws(() => parseSkillKitsResponse(payload, enT), re)
-    assert.throws(() => parseSkillKitsResponse({}, zhT), /core:skills\.kits_status 输出不合法/)
-
-    const calls: Array<Parameters<SkillKitsTransport['listKits']>[0]> = []
-    const transport: SkillKitsTransport = { listKits: async (scope) => { calls.push(scope); return { kits: [] } } }
-    await fetchSkillKits(undefined, enT, transport)
-    await fetchSkillKits({ nodeId: 'gpu-1', cwd: '/srv/app' }, enT, transport)
-    await fetchSkillKits({ conversationId: 12 }, enT, transport)
-    assert.deepEqual(calls, [undefined, { nodeId: 'gpu-1', cwd: '/srv/app' }, { conversationId: 12 }])
-
-    assert.equal(getSkillKitBadge(false, undefined, zhT), null)
-    assert.deepEqual([getSkillKitBadge(true, undefined, zhT)?.label, getSkillKitBadge(true, undefined, zhT)?.tone], ['套件', 'neutral'])
-    const outdated: SkillKitStatusSummary = { skillId: 'review-suite', status: 'outdated', profiles: [{ id: 'reviewer', status: 'clean_update' }], templates: [], plugins: [{ id: 'review-panel', status: 'missing' }] }
-    const pendingZh = getSkillKitBadge(true, outdated, zhT)
-    assert.deepEqual([pendingZh?.label, pendingZh?.tone, pendingZh?.needsSync], ['套件 · 待同步', 'accent', true])
-    const invalidZh = getSkillKitBadge(true, { skillId: 'bad-kit', status: 'invalid_manifest', error: 'bad json', profiles: [], templates: [], plugins: [] }, zhT)
-    assert.deepEqual([invalidZh?.label, invalidZh?.tone, invalidZh?.icon, invalidZh?.needsSync], ['套件 · 清单异常', 'warn', 'alert-triangle', false])
-
-    assert.equal(buildSkillKitSyncDraft('review-suite', zhT, { nodeId: 'code2' }), '请检查并同步 review-suite 的伴生套件。调用 core:skills.read、core:skills.kits_status 和 core:skills.kits_record 时使用作用域 {"nodeId":"code2"}。')
-    assert.ok(buildSkillKitSyncDraft('review-suite', enT, { conversationId: 4 }).includes('{"conversationId":4}'))
-    assert.deepEqual(resolveSkillKitSyncTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(summarizeSkillReferences(LARGE_KIT_REFS), { totalCount: 23, referenceCount: 21, workflowCount: 2 })
+    assert.deepEqual(summarizeSkillReferences(['helmx/notes.md', 'workflows/run.js']), { totalCount: 2, referenceCount: 1, workflowCount: 1 })
+    assert.deepEqual(summarizeSkillReferences([]), { totalCount: 0, referenceCount: 0, workflowCount: 0 })
   })
 })
 
@@ -195,7 +147,7 @@ describe('SkillReaderView grouped searchable file picker', () => {
 
     const popover = host.querySelector<HTMLElement>('.skill-file-picker-popover')!
     const headers = [...popover.querySelectorAll('.skill-file-picker-group-label')].map((el) => el.textContent)
-    for (const g of ['SKILL.md', 'references/', 'workflows/', 'helmx/profiles/', 'helmx/templates/', 'helmx/plugins/review-panel/', 'helmx/plugins/metrics-card/']) {
+    for (const g of ['SKILL.md', 'references/', 'workflows/', 'helmx/']) {
       assert.ok(headers.includes(g), g)
     }
 
@@ -214,13 +166,19 @@ describe('SkillReaderView grouped searchable file picker', () => {
     assert.deepEqual(readCalls.at(-1), { id: 'review-suite', path: 'helmx/plugins/review-panel/src/rules.ts' })
     assert.ok(host.querySelector('.skill-file-picker-popover') === null && host.querySelector('.skill-file-picker-trigger')?.textContent?.includes('rules.ts'))
 
-    // SkillPreviewModal
+    const previewCalls: string[] = []
+    seedPluginClientModule(pluginId, 'client.tsx', client)
     const preview = await mountWithStore(e(SkillPreviewModal, {
       skillId: 'review-suite', inline: true, onClose: () => {},
       readTransport: { readFile: async (_id, path) => ({ text: path === 'helmx/plugins/review-panel/client/App.tsx' ? filesContent[path]! : '# Preview Root' }) },
-    }), { skills: [makeLargeKitSkill()] })
+    }), {
+      skills: [makeLargeKitSkill()], plugins: [kitPlugin()], uiContributions,
+      actionOverrides: { invokePluginAction: async (_, action) => { previewCalls.push(action) } },
+    })
     await waitForCondition(() => Boolean(preview.host.querySelector('.skill-reader-doc')?.textContent?.includes('Preview Root')))
     await actClick(preview.host.querySelector<HTMLButtonElement>('.skill-file-picker-trigger')!)
+    assert.ok(preview.host.querySelector('[data-group-key="helmx/plugins/review-panel/"]'))
+    assert.deepEqual(previewCalls, [])
     await actType(preview.host.querySelector<HTMLInputElement>('.skill-file-picker-popover input')!, 'App.tsx')
     await actClick(preview.host.querySelector<HTMLButtonElement>('[role="option"][data-file-path="helmx/plugins/review-panel/client/App.tsx"]')!)
     await waitForCondition(() => Boolean(preview.host.querySelector('.skill-reader-code')?.textContent?.includes('ReviewPanelApp')))
@@ -228,12 +186,28 @@ describe('SkillReaderView grouped searchable file picker', () => {
   })
 })
 
-// 3. SkillCenter companion kits, degradation, nodeId scope, disabled plugin & English card
+async function mountCenter(skills: SkillSummary[], status: (input: unknown) => Promise<unknown>, overrides: TestStoreOverrides = {}) {
+  const calls: unknown[] = []
+  seedPluginClientModule(pluginId, 'client.tsx', client)
+  const mounted = await mountWithStore(e(SkillCenter, { inlineDialog: true }), {
+    skills, primaryTarget: { kind: 'skills' },
+    plugins: [kitPlugin()], uiContributions,
+    actionOverrides: {
+      invokePluginAction: async (plugin, action, input, conversationId) => {
+        calls.push([plugin, action, input, conversationId])
+        return status(input)
+      },
+      refreshAssets: async () => {},
+    },
+    ...overrides,
+  })
+  return { ...mounted, calls }
+}
 
 describe('SkillCenter companion kits & assistant standby sync handoff', () => {
   afterEach(cleanupMounts)
 
-  it('fetches kits, renders badges/counts, prefills assistant standby draft without auto-sending, and renders English card', async () => {
+  it('fetches kits, renders badges/counts, prefills assistant standby draft without auto-sending', async () => {
     const skills = [
       makeLargeKitSkill('review-suite'),
       makeSkill({ id: 'release-kit', name: '发布套件', description: '全新伴生套件', references: ['helmx/kit.json', 'helmx/profiles/release-bot/profile.json', 'helmx/profiles/release-bot/SYSTEM.md'], source: 'agents' }),
@@ -249,24 +223,21 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         const method = String(init?.method ?? 'GET').toUpperCase()
         fetchLog.push({ method, url })
         const parsed = new URL(url, 'http://localhost')
-        if (method === 'GET' && parsed.pathname === '/api/skills/kits') {
-          return jsonOk({
-            kits: [
-              { skillId: 'review-suite', source: 'agents', version: '1.1.0', status: 'outdated', profiles: [{ id: 'code-reviewer', status: 'clean_update' }], templates: [{ id: 'pr-checklist', status: 'up_to_date' }], plugins: [{ id: 'review-panel', status: 'missing' }] },
-              { skillId: 'release-kit', source: 'agents', status: 'uninstalled', profiles: [{ id: 'release-bot', status: 'uninstalled' }], templates: [], plugins: [] },
-              { skillId: 'synced-kit', status: 'up_to_date', profiles: [], templates: [{ id: 't1', status: 'up_to_date' }], plugins: [] },
-              { skillId: 'broken-kit', status: 'invalid_manifest', error: 'kit_manifest_invalid: bad schemaVersion', profiles: [], templates: [], plugins: [] },
-            ],
-          })
-        }
         if (method === 'GET' && parsed.pathname.startsWith('/api/skills/')) return jsonOk({ text: '# Review Suite\n\nBody.' })
         return jsonOk({ error: { code: 'not_found', message: `unexpected ${method} ${url}` } }, 404)
       },
       async () => {
-        const { store, host } = await mountWithStore(e(SkillCenter, { inlineDialog: true }), { locale: 'zh-CN', skills, primaryTarget: { kind: 'skills' } })
+        const { store, host, calls } = await mountCenter(skills, async () => ({
+          kits: [
+            { skillId: 'review-suite', source: 'agents', version: '1.1.0', status: 'outdated', profiles: [{ id: 'code-reviewer', status: 'clean_update' }], templates: [{ id: 'pr-checklist', status: 'up_to_date' }], plugins: [{ id: 'review-panel', status: 'missing' }] },
+            { skillId: 'release-kit', source: 'agents', status: 'uninstalled', profiles: [{ id: 'release-bot', status: 'uninstalled' }], templates: [], plugins: [] },
+            { skillId: 'synced-kit', status: 'up_to_date', profiles: [], templates: [{ id: 't1', status: 'up_to_date' }], plugins: [] },
+            { skillId: 'broken-kit', status: 'invalid_manifest', error: 'kit_manifest_invalid: bad schemaVersion', profiles: [], templates: [], plugins: [] },
+          ],
+        }), { locale: 'zh-CN' })
         await waitForCondition(() => Boolean(host.querySelector('[data-skill-id="review-suite"] [data-kit-status="outdated"]')))
 
-        assert.ok(fetchLog.some((x) => x.method === 'GET' && x.url === '/api/skills/kits'))
+        assert.deepEqual(calls, [[pluginId, 'status', {}, undefined]])
         assert.ok(host.querySelector('.skill-kits-diagnostics') === null)
         assert.doesNotMatch(host.textContent ?? '', EMOJI_RE)
 
@@ -288,6 +259,11 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         assert.ok(host.querySelector('.skill-dialog-kit-sync-btn') === null)
 
         await actClick(reviewCard); await flushMacrotask()
+        assert.equal(host.querySelector('.skill-detail-dialog [data-kit-status]')?.textContent, '套件 · 待同步')
+        assert.match(host.querySelector('.skill-dialog-kit-bar')!.textContent!, /1 个角色 · 1 个模板 · 1 个插件/)
+        await actClick(host.querySelector('.skill-file-picker-trigger'))
+        assert.ok(host.querySelector('[data-group-key="helmx/plugins/review-panel/"]'))
+        await actKey(host.querySelector('.skill-file-picker-popover')!, 'Escape')
         const syncBtn = host.querySelector<HTMLButtonElement>('.skill-dialog-kit-sync-btn')!
         assert.ok(syncBtn.textContent?.includes('交由助手同步') && !syncBtn.classList.contains('btn-primary'))
         await actClick(syncBtn)
@@ -297,7 +273,8 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         assert.equal(formatLocationHash({ primaryTarget: nextTarget, rightFrame: null, activeModal: null }), '#/a/assistant')
 
         const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
-        assert.deepEqual([draft.text, draft.sending, draft.conversationId], [buildSkillKitSyncDraft('review-suite', zhT, { nodeId: 'local' }), false, undefined])
+        assert.deepEqual([draft.text, draft.sending, draft.conversationId], ['请检查并同步 review-suite 的伴生套件。调用 core:skills.read、builtin:skill-kits.status 和 builtin:skill-kits.record 时使用作用域 {"nodeId":"local"}。', false, undefined])
+        assert.equal(calls.length, 1)
         assert.equal(fetchLog.filter((x) => x.method !== 'GET').length, 0)
 
         const standby = await mountWithStore(e(AgentStandbyPane, { profileId: 'assistant' }), { locale: 'zh-CN', primaryTarget: { kind: 'agent', profileId: 'assistant' }, profiles: [makeAssistantProfile()] })
@@ -305,73 +282,99 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         assert.equal(standby.host.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')?.textContent, draft.text)
       },
     )
-
-    const enCard = await mountWithStore(e(SkillCard, { skill: makeLargeKitSkill('review-suite'), selected: false, onSelect: () => {} }), { locale: 'en' })
-    assert.ok(enCard.host.textContent?.includes('Kit') && enCard.host.textContent?.includes('2 workflows') && enCard.host.querySelector('[aria-label="4 reference files"]') !== null)
-    assert.doesNotMatch(enCard.host.textContent ?? '', EMOJI_RE)
   })
 
-  it('degrades non-blockingly with Retry, forwards nodeId scope, and stays silent when builtin:skill-kits is disabled', async () => {
-    let shouldFail = true
-    const transport: SkillKitsTransport = {
-      listKits: async () => {
-        if (shouldFail) throw new Error('HTTP 503 kits temporarily unavailable')
-        return { kits: [{ skillId: 'review-suite', status: 'uninstalled', profiles: [{ id: 'code-reviewer', status: 'uninstalled' }], templates: [], plugins: [] }] }
-      },
-    }
-    const { host } = await mountWithStore(e(SkillCenter, { inlineDialog: true, kitsTransport: transport }), { locale: 'en', skills: [makeLargeKitSkill('review-suite')], primaryTarget: { kind: 'skills' } })
-    await waitForCondition(() => host.querySelector('.skill-kits-diagnostics') !== null)
+  it('shares one query across filtering, retries errors and invalid responses, and refreshes once', async () => {
+    let step = 0
+    const { calls, host } = await mountCenter([makeLargeKitSkill()], async () => {
+      if (++step === 1) throw new Error('HTTP 503 temporarily unavailable')
+      if (step === 2) return { kits: [{}] }
+      return { kits: [{ skillId: 'review-suite', status: step === 3 ? 'uninstalled' : 'up_to_date', profiles: [], templates: [], plugins: [] }] }
+    })
     const card = host.querySelector<HTMLElement>('[data-skill-id="review-suite"]')!
     assert.equal(card.querySelector('[data-kit-status="manifest"]')?.textContent, 'Kit')
-    assert.ok(host.querySelector('.skill-kits-diagnostics')?.textContent?.includes('HTTP 503 kits temporarily unavailable'))
-    shouldFail = false
-    await actClick(host.querySelector<HTMLButtonElement>('.skill-kits-diagnostics button')!)
-    await waitForCondition(() => host.querySelector('.skill-kits-diagnostics') === null)
-    assert.ok(card.querySelector('[data-kit-status="uninstalled"]')?.textContent?.includes('Kit · Sync pending'))
+    assert.ok(card.textContent?.includes('2 workflows') && card.querySelector('[aria-label="4 reference files"]'))
+    assert.match(host.textContent!, /HTTP 503 temporarily unavailable/)
+    await actClick(host.querySelector('.skill-kits-diagnostics button'))
+    assert.match(host.textContent!, /builtin:skill-kits.status invalid output/)
+    await actClick(host.querySelector('.skill-kits-diagnostics button'))
+    assert.ok(!host.querySelector('.skill-kits-diagnostics'))
+    assert.equal(card.querySelector('[data-kit-status]')?.textContent, 'Kit · Sync pending')
+    const search = host.querySelector<HTMLInputElement>('.search-box-toolbar input')!
+    await actType(search, 'no matches')
+    await actType(search, '')
+    assert.ok(host.querySelector('[data-kit-status="uninstalled"]'))
+    assert.equal(calls.length, 3)
+    await actClick(host.querySelector('button[title="Refresh skill list"]'))
+    assert.ok(host.querySelector('[data-kit-status="up_to_date"]'))
+    assert.equal(calls.length, 4)
+  })
 
-    // nodeId scope forwarding
-    const nodeSkill = makeSkill({ id: 'remote-kit', name: 'Remote Kit', source: 'node', references: ['helmx/kit.json', 'helmx/profiles/remote-reviewer/SYSTEM.md'] })
-    const seenKitUrls: string[] = []
-    await withFetchStub(
-      async (input) => {
-        const parsed = new URL(String(input), 'http://localhost')
-        if (parsed.pathname === '/api/skills/remote-kit') return jsonOk({ text: '# Remote Kit' })
-        if (parsed.pathname === '/api/skills/scoped/catalog') return jsonOk({ nodeId: 'code2', skills: [nodeSkill], shadowedNodeSkillIds: [] })
-        if (parsed.pathname === '/api/skills/kits') {
-          seenKitUrls.push(`${parsed.pathname}${parsed.search}`)
-          return jsonOk({ kits: [{ skillId: 'remote-kit', source: 'node', status: 'uninstalled', profiles: [{ id: 'remote-reviewer', status: 'uninstalled' }], templates: [], plugins: [] }] })
-        }
-        return jsonOk({ error: { code: 'not_found', message: `unexpected ${parsed.pathname}` } }, 404)
-      },
-      async () => {
-        const remote = await mountWithStore(e(SkillCenter, { inlineDialog: true }), {
-          locale: 'en', primaryTarget: { kind: 'skills', nodeId: 'code2' },
-          nodes: [{ id: 'local', kind: 'local', online: true, hostname: 'hub', platform: 'linux' }, { id: 'code2', kind: 'byom', online: true, hostname: 'code2', platform: 'linux' }],
-        })
-        await waitForCondition(() => Boolean(remote.host.querySelector('[data-skill-id="remote-kit"] [data-kit-status="uninstalled"]')))
-        assert.deepEqual(seenKitUrls, ['/api/skills/kits?nodeId=code2'])
-        assert.ok(remote.host.querySelector('[data-skill-id="remote-kit"]')?.textContent?.includes('Kit · Sync pending'))
-        await actClick(remote.host.querySelector('[data-skill-id="remote-kit"]'))
-        await actClick(remote.host.querySelector('.skill-dialog-kit-sync-btn'))
-        const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
-        assert.match(draft.text, /"nodeId":"code2"/)
-      },
-    )
+  it('isolates node scopes from late hub results and sends only the scoped draft to standby', async () => {
+    const skill = makeLargeKitSkill()
+    const pending = deferred<unknown>()
+    await withFetchStub(async input => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      return path.endsWith('/catalog') ? jsonOk({ nodeId: 'code2', skills: [skill] }) : jsonOk({ text: '# Remote' })
+    }, async () => {
+      const { calls, store, host } = await mountCenter([skill], async input => Object.keys(input as object).length ? {
+        kits: [{ skillId: skill.id, status: 'uninstalled', profiles: [], templates: [], plugins: [] }],
+      } : pending.promise)
+      await React.act(async () => store.actions.openTarget({ kind: 'skills', nodeId: 'code2', skillId: skill.id }))
+      await waitForCondition(() => !!host.querySelector('.skill-dialog-kit-sync-btn'))
+      await React.act(async () => pending.resolve({ kits: [] }))
+      assert.deepEqual(calls, [[pluginId, 'status', {}, undefined], [pluginId, 'status', { nodeId: 'code2' }, undefined]])
+      await actClick(host.querySelector('.skill-dialog-kit-sync-btn'))
+      const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
+      assert.match(draft.text, /"nodeId":"code2"/)
+      assert.equal(draft.sending, false)
+    })
+  })
 
-    // Disabled plugin: zero calls, no diagnostics, neutral manifest badge
-    const calls: string[] = []
-    await withFetchStub(
-      async (input) => { calls.push(String(input)); return jsonOk({ error: { code: 'not_found', message: 'unexpected' } }, 404) },
-      async () => {
-        const disabled = await mountWithStore(
-          e(SkillCenter, { inlineDialog: true, kitsTransport: { listKits: async () => { calls.push('injected-transport'); return { kits: [] } } } }),
-          { locale: 'en', skills: [makeLargeKitSkill('review-suite')], primaryTarget: { kind: 'skills' }, plugins: [skillKitsPlugin(false)] },
-        )
-        await flushMicrotasks(); await flushMacrotask(20)
-        assert.deepEqual(calls, [])
-        assert.ok(disabled.host.querySelector('.skill-kits-diagnostics') === null)
-        assert.equal(disabled.host.querySelector('[data-skill-id="review-suite"] [data-kit-status="manifest"]')?.textContent, 'Kit')
-      },
-    )
+  it('keeps identical skill IDs isolated between the hub and a split node catalog', async () => {
+    const skill = makeLargeKitSkill()
+    const calls: unknown[] = []
+    seedPluginClientModule(pluginId, 'client.tsx', client)
+    await withFetchStub(async () => jsonOk({ nodeId: 'worker', skills: [skill] }), async () => {
+      const { host } = await mountWithStore(<><SkillCenter inlineDialog /><SkillCenter inlineDialog isSplit /></>, {
+        primaryTarget: { kind: 'skills' }, rightTarget: { kind: 'skills', nodeId: 'worker' },
+        skills: [skill], plugins: [kitPlugin()], uiContributions,
+        actionOverrides: {
+          invokePluginAction: async (_, action, input) => {
+            calls.push([action, input])
+            const status = (input as { nodeId?: string }).nodeId ? 'outdated' : 'up_to_date'
+            return { kits: [{ skillId: skill.id, status, profiles: [], templates: [], plugins: [] }] }
+          },
+        },
+      })
+      await waitForCondition(() => !!host.querySelector('.skill-center.is-split [data-kit-status="outdated"]'))
+      assert.ok(host.querySelector('.skill-center:not(.is-split) [data-kit-status="up_to_date"]'))
+      assert.deepEqual(calls, [['status', {}], ['status', { nodeId: 'worker' }]])
+    })
+  })
+
+  it('preserves existing assistant drafts and removes contributions on disable even with details open', async () => {
+    const skill = makeLargeKitSkill()
+    await withFetchStub(async () => jsonOk({ text: '# Body' }), async () => {
+      const { store, host, calls } = await mountCenter([skill], async () => ({
+        kits: [{ skillId: skill.id, status: 'outdated', profiles: [], templates: [], plugins: [] }],
+      }))
+      await actClick(host.querySelector('.skill-card'))
+      assert.ok(host.querySelector('.skill-dialog-kit-sync-btn'))
+      const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+      updateStandbyDraft(key, { text: 'Unsent question' })
+      await actClick(host.querySelector('.skill-dialog-kit-sync-btn'))
+      assert.equal(getStandbyDraft(key).text, 'Unsent question')
+      assert.equal(store.getPrimaryTarget().kind, 'skills')
+      await React.act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
+      assert.ok(host.querySelector('.skill-reader-doc') && host.querySelector('[aria-label="21 reference files"]'))
+      assert.ok(!host.querySelector('[data-kit-status], .skill-dialog-kit-sync-btn, .skill-kits-diagnostics'))
+      await actClick(host.querySelector('button[title="Refresh skill list"]'))
+      assert.equal(calls.length, 1)
+      seedPluginClientModule(pluginId, 'client.tsx', client)
+      await React.act(async () => store.updateLive(s => ({ ...s, plugins: [kitPlugin()], uiContributions })))
+      assert.ok(host.querySelector('.skill-dialog-kit-sync-btn') && host.querySelector('[aria-label="4 reference files"]'))
+      assert.equal(calls.length, 2)
+    })
   })
 })

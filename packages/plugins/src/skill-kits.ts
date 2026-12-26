@@ -3,6 +3,7 @@
  * `kits-state.json` ledger, and sanitized three-mode export with two-tier secret gate.
  */
 import {
+  SKILL_BADGE_SLOT, SKILL_CATALOG_SLOT, SKILL_DETAIL_SECTION_SLOT,
   SKILL_KITS_EXPORT_OPERATION,
   SKILL_KITS_PLUGIN_ID,
   SKILL_KITS_RECORD_OPERATION,
@@ -12,6 +13,7 @@ import {
   type PluginDefinition,
   type SKILL_CORE_OPERATIONS,
 } from '@helmx/protocol'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerCompanionSkill } from './companion-skill.js'
 import { KitSyncEngine } from './skill-kits/engine.js'
 
@@ -30,7 +32,12 @@ export function createSkillKitsPlugin(): PluginDefinition {
     },
     icon: 'boxes',
     version: '0.1.0',
+    ...resolvePluginClientAssets(SKILL_KITS_PLUGIN_ID, 'skill-kits', 'skill_kits_plugin_client_missing'),
     definePlugin(ctx) {
+      ctx.ui.slot({ id: 'status', target: SKILL_CATALOG_SLOT, client: { module: 'client.tsx', export: 'SkillKitsCatalog' } })
+      ctx.ui.slot({ id: 'badge', target: SKILL_BADGE_SLOT, client: { module: 'client.tsx', export: 'SkillKitBadge' } })
+      ctx.ui.slot({ id: 'details', target: SKILL_DETAIL_SECTION_SLOT, client: { module: 'client.tsx', export: 'SkillKitDetails' } })
+
       const engine = new KitSyncEngine(ctx.host)
       registerCompanionSkill(ctx, SKILL_KITS_SKILL_ID)
 

@@ -249,7 +249,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
       { id: 'core-skill', name: 'Core Skill', description: 'Core tool', managedByPlugin: 'core:conversation', references: [] },
     ]
     const skillStore = makeAppStore({ skills, primaryTarget: { kind: 'skills' }, rightTarget: { kind: 'skills' } })
-    await assertCenterPersistence({ render: (ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDialog: true, kitsTransport: { listKits: async () => ({ kits: [] }) } })), pill: 'Built-in', query: 'helper' })
+    await assertCenterPersistence({ render: (ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDialog: true })), pill: 'Built-in', query: 'helper' })
 
     const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: false }]
     const nodeStore = makeAppStore({ nodes, primaryTarget: { kind: 'nodes' }, rightTarget: { kind: 'nodes' } })

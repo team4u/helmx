@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import { actClick, buttonByText, ensureHappyDom, flushMacrotask, queryByText, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { getByRole, openListboxAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch, withFetchStub } from './helpers/fetch-stub.js'
-import { deferred, makeConversation, makePlugin, makeSkill as baseMakeSkill, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { deferred, makeConversation, makeSkill as baseMakeSkill, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
@@ -380,7 +380,6 @@ async function withSkillActions(overrides: Partial<Pick<ScopeFetchStub, 'catalog
       stub.calls.push({ kind: 'catalog', input: actionInput })
       return jsonOk(stub.catalogResponse(actionInput))
     }
-    if (parsed.pathname === '/api/skills/kits') return jsonOk({ kits: [] })
     const m = /^\/api\/skills\/([^/]+)$/.exec(parsed.pathname)
     if (m !== null) {
       const actionInput: Record<string, unknown> = {
@@ -402,7 +401,6 @@ const scopedHubSkill = makeSkill({ id: 'helmx-cli', name: 'Helmx CLI', descripti
 
 const makeScopedStore = (nodeId?: string): HelmxExternalStore => makeTestStore({
   skills: [mockSkills[0]!],
-  plugins: [makePlugin({ id: 'builtin:skill-kits', name: 'Skill Kits', version: '0.1.0' })],
   primaryTarget: { kind: 'skills', ...(nodeId !== undefined ? { nodeId } : {}) },
   nodes: [nodeEntry('local', true, { hostname: 'hub' }), nodeEntry('code2', true, { hostname: 'code2' }), nodeEntry('lx', true, { hostname: 'fjayblue', platform: 'win32' }), nodeEntry('offline-box', false, { hostname: 'offline-box' })],
   conversations: [makeConversation(2, { title: '不要出现在节点下拉里的会话标题', profileId: 'assistant', cwd: '/should/not/appear/in/dropdown', model: 'faux/model', createdAt: 1, updatedAt: 30 })],

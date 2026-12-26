@@ -363,8 +363,6 @@ export const assetsApi = {
     if (!res || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') throw new Error('Invalid model filter response')
     return { ok: res.ok, catalog: normalizeModelCatalogInfo(res.catalog) }
   },
-  listSkillKits: (scope?: SkillScopeTarget, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('skills.kits_status', scope ?? {}, opts) as Promise<unknown>,
   getScopedSkillCatalog: (scope: SkillScopeTarget, opts?: { signal?: AbortSignal }) => coreRpc.call('skills.catalog', scope, opts),
   readSkill: (id: string, path?: string, opts?: SkillScopeTarget & { signal?: AbortSignal }) =>
     coreRpc.call('skills.read', { id, ...omitUndefined({ path: nonEmptyStr(path), nodeId: nonEmptyStr(opts?.nodeId), cwd: nonEmptyStr(opts?.cwd), conversationId: opts?.conversationId }) }, sigOpt(opts?.signal)),
