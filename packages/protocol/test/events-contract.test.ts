@@ -176,6 +176,25 @@ test('live-delta: diffTextPrefix / applyTextPrefix handle append, redaction rewi
   }
 })
 
+test('live tool observations survive timing-only deltas and use the same strict snapshot and delta boundaries', () => {
+  const tool = { callId: 'c', toolName: 'stream', status: 'running' as const, result: 'same', startedAt: 0, lastOutputAt: 100 }
+  const base: ConversationLive = { conversationId: 1, text: '', tools: [tool], updatedAt: 100, rev: 1 }
+  const next = { ...base, tools: [{ ...tool, lastOutputAt: 125 }], updatedAt: 200, rev: 2 }
+  assert.ok(checkSchema(EVENT_PAYLOAD_SCHEMAS.conversationLive, base))
+  assert.equal(sameConversationLiveContent(base, next), false)
+  const delta = diffConversationLive(base, next, 1, 2)
+  assert.deepEqual(applyConversationLiveDelta(base, delta), next)
+  for (const bad of [
+    null, {}, { ...tool, status: 'unknown' }, { ...tool, extra: true },
+    ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, '1', null].flatMap((value) => [
+      { ...tool, startedAt: value }, { ...tool, lastOutputAt: value },
+    ]),
+  ]) {
+    assert.equal(checkSchema(EVENT_PAYLOAD_SCHEMAS.conversationLive, { ...next, tools: [bad] }), false)
+    assert.throws(() => applyConversationLiveDelta(base, { ...delta, tools: [bad] }), /tools/)
+  }
+})
+
 test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip multi-block generation, meta, and model identity', () => {
   const queued = [{ id: 'q1', submissionId: 1, text: 'next', mode: 'followUp' as const, origin: 'human' as const, createdAt: 100 }]
   const base: ConversationLive = {

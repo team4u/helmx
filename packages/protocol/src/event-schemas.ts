@@ -54,7 +54,11 @@ const specialPayloads = {
   conversationLive: TB.obj({
     conversationId: TB.safePosInt,
     text: TB.str,
-    tools: TB.arr(TB.unk),
+    tools: TB.arr(TB.strictObj({
+      callId: TB.str, toolName: TB.str, status: TB.en(['running', 'done', 'error'] as const),
+      input: TB.opt(TB.unk), result: TB.opt(TB.unk),
+      startedAt: TB.optNonNegInt, lastOutputAt: TB.optNonNegInt,
+    })),
     updatedAt: TB.num,
     thinking: TB.optStr,
     queuedInputs: TB.opt(TB.arr(TB.unk)),

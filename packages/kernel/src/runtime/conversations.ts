@@ -23,12 +23,12 @@ import {
   loadTurnInputsSince, readLatestAssistantText, readToolRoundAssistant, statusNow, summaryKeyOf,
 } from './conversation-tracker-helpers.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from './diagnostics.js'
-import { assistantTextOfEntry, toConversationEntry, withLiveToolArguments, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
+import { assistantTextOfEntry, toConversationEntry, observeLiveTools, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
 import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import { summaryOf, type ConvMeta, type HelmxStore } from './store.js'
 import { persistTurnFailureEntry, representsTurnFailure } from './turn-failure-entry.js'
 import {
-  clearLiveTimer, emitLiveThrottled, flushLiveFinal, listLiveViews, noteCompactionFailure,
+  clearLiveTimer, emitLiveThrottled, flushLiveNow, listLiveViews, noteCompactionFailure,
   notifyGenerationModelStarted, notifySteerAvailable, onSteerAvailable, peekQueuedSteers,
   reconcileFinishedCompactions, type TrackerLiveHost,
 } from './tracker-live.js'
@@ -160,14 +160,14 @@ export class ConversationTracker {
 
   private async attach(id: number, mirror: ConversationMirror, generation: symbol): Promise<void> {
     // SDK advances can precede the attachment promise or arrive during initial run recovery.
-    let pending: Array<{ view: ConversationView; appended: readonly EntryRecord[] }> | undefined = []
+    let pending: Array<{ view: ConversationView; appended: readonly EntryRecord[]; observedAt: number }> | undefined = []
     let ended = false
     const isCurrent = () => this.mirrors.get(id) === mirror && mirror.observeGeneration === generation
     const observer: Observer<ConversationView> = {
       advance: (call) => {
         if (call.kind !== 'value' || !isCurrent()) return
         const appended = appendedSdkEntries(call.ops)
-        if (pending !== undefined) pending.push({ view: call.value, appended })
+        if (pending !== undefined) pending.push({ view: call.value, appended, observedAt: Date.now() })
         else this.adopt(id, call.value, appended)
       },
       end: () => {
@@ -184,11 +184,15 @@ export class ConversationTracker {
       release = detach
       if (!isCurrent()) { detach(); return }
       if (!ended) mirror.detach = detach
-      await this.adoptInitial(id, value, generation)
-      for (const { view, appended } of pending) {
+      const attachedAt = Date.now()
+      await this.adoptInitial(id, value, generation, attachedAt)
+      for (const { view, appended, observedAt } of pending) {
         if (!isCurrent()) break
-        this.adopt(id, view, appended)
+        this.adopt(id, view, appended, Math.max(attachedAt, observedAt))
       }
+      pending = undefined
+      // Resume uses the last published frame, even if a recovered tool stays silent indefinitely.
+      if (!ended && isCurrent() && (mirror.live?.tools?.length || mirror.live?.nestedTools?.length)) flushLiveNow(this.liveHost, id)
     } catch (error) {
       release?.()
       if (isCurrent()) {
@@ -224,17 +228,16 @@ export class ConversationTracker {
     this.notifiedCompactionFailures.delete(id)
   }
 
-  private async adoptInitial(id: number, view: ConversationView, generation: symbol): Promise<void> {
+  private async adoptInitial(id: number, view: ConversationView, generation: symbol, observedAt: number): Promise<void> {
     const mirror = this.mirrorOf(id)
     const live = view.docs['pi.live'] as LiveStateShape | undefined
-    let liveWithInputs = live
+    let assistant: EntryRecordLike | undefined
     if (live?.tools?.length) {
-      const assistant = view.entries.findLast((entry) => entry.kind === 'pi.assistant')
+      assistant = view.entries.findLast((entry) => entry.kind === 'pi.assistant')
         ?? (view.before !== undefined ? await readToolRoundAssistant(this.o.harness, id, view.before, live.run?.first) : undefined)
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
-      liveWithInputs = withLiveToolArguments(live, assistant)
     }
-    mirror.live = liveWithInputs ?? {}
+    mirror.live = observeLiveTools(live, assistant, undefined, observedAt) ?? {}
     if (!live?.run) {
       const meta = this.o.store.getConv(id)
       if (meta?.runStartedAt !== undefined) this.o.store.upsertConv({ ...meta, runStartedAt: undefined })
@@ -314,11 +317,11 @@ export class ConversationTracker {
     }
   }
 
-  private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[]): void {
+  private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[], observedAt?: number): void {
     const mirror = this.mirrorOf(id)
     const prev = mirror.live
     const next = view.docs['pi.live'] as LiveStateShape | undefined
-    const live = withLiveToolArguments(next, appended.findLast((entry) => entry.kind === 'pi.assistant'), prev)
+    const live = observeLiveTools(next, appended.findLast((entry) => entry.kind === 'pi.assistant'), prev, observedAt)
     mirror.live = live ?? {}
     noteCompactionFailure(this.liveHost, this.notifiedCompactionFailures, id, live)
     this.usage.noteBoundary(id, { ...view, entries: appended }, prev, live)
@@ -566,7 +569,7 @@ export class ConversationTracker {
     this.syncAndNotifyActivity(m)
     let completion: Promise<void> | void
     try {
-      flushLiveFinal(this.liveHost, conversationId)
+      flushLiveNow(this.liveHost, conversationId)
       const settledAt = Date.now()
       const meta = this.o.store.getConv(conversationId)
       if (meta) {

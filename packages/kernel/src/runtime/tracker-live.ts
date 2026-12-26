@@ -147,7 +147,7 @@ export function notifyGenerationModelStarted(host: TrackerLiveHost, id: number):
   sendLiveNow(host, id, snapshot)
 }
 
-export function flushLiveFinal(host: TrackerLiveHost, id: number): void {
+export function flushLiveNow(host: TrackerLiveHost, id: number): void {
   clearLiveTimer(host, id)
   const mirror = host.mirrors.get(id)
   if (mirror) mirror.pendingLive = undefined

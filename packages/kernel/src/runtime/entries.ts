@@ -3,6 +3,7 @@ import { boundOutput } from '@earendil-works/chord/output'
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import {
   omitUndefined,
+  pickDefinedFields,
   HelmxError,
   isPlainObject,
   type ConversationEntry,
@@ -12,7 +13,7 @@ import {
   type ConversationLiveModelIdentity,
   type QueuedConversationInput,
 } from '@helmx/protocol'
-import { normalizeContextReferences, normalizeInputChannel, type LiveStateShape } from './conversation-mirror.js'
+import { normalizeContextReferences, normalizeInputChannel, type LiveStateShape, type LiveToolShape } from './conversation-mirror.js'
 
 export interface EntryRecordLike {
   readonly id: number
@@ -159,13 +160,17 @@ export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | un
   return out.sort((a, b) => (a.mode === 'steer' ? 0 : 1) - (b.mode === 'steer' ? 0 : 1))
 }
 
-/** pi.live carries model-issued tool IDs and status. Their arguments are committed with the assistant reply. */
-export function withLiveToolArguments(
+/** Enrich the mirror at observation time, before live frames are coalesced or sampled for reconnect. */
+export function observeLiveTools(
   live: LiveStateShape | undefined,
   assistant: EntryRecordLike | undefined,
   previous?: LiveStateShape,
+  observedAt?: number,
 ): LiveStateShape | undefined {
-  if (!live?.tools?.length) return live
+  if (!live?.tools?.length && !live?.nestedTools?.length) return live
+  const now = observedAt ?? Date.now()
+  const sameRound = previous?.run?.taskId === live.run?.taskId && previous?.run?.turns === live.run?.turns
+  // pi commits model-issued arguments with the assistant reply.
   const inputs = new Map<string, { name: string; arguments?: unknown }>()
   if (assistant !== undefined) {
     for (const message of assistant.model ?? []) {
@@ -175,21 +180,36 @@ export function withLiveToolArguments(
         inputs.set(block['id'], { name: block['name'], arguments: block['arguments'] })
       }
     }
-  } else if (previous?.run?.taskId === live.run?.taskId && previous?.run?.turns === live.run?.turns) {
+  } else if (sameRound) {
     for (const slot of previous?.tools ?? []) inputs.set(slot.callId, slot)
   }
-  if (inputs.size === 0) return live
-  let changed = false
-  const tools = live.tools.map((slot) => {
+  // pi task IDs distinguish parallel and nested executions even if the model reuses a call ID.
+  const running = new Map<number, LiveToolShape>()
+  if (sameRound) {
+    for (const slot of [...(previous?.tools ?? []), ...(previous?.nestedTools ?? [])]) {
+      if (slot.status === 'running' && slot.taskId !== undefined) running.set(slot.taskId, slot)
+    }
+  }
+  function observe(slot: LiveToolShape): LiveToolShape {
+    if (slot.status !== 'running' || slot.taskId === undefined) return slot
+    const prior = running.get(slot.taskId)
+    // A replay can clear progress while keeping the same running task.
+    const cleared = prior?.lastOutputAt !== undefined && !slot.output && !slot.droppedBytes && !slot.droppedLines
+    const prev = !cleared && prior?.callId === slot.callId && prior.name === slot.name ? prior : undefined
+    // A sliding pi window can receive identical text even after the preview stops changing.
+    const outputChanged = (slot.output && slot.output !== prev?.output) ||
+      (slot.droppedBytes ?? 0) > (prev?.droppedBytes ?? 0) || (slot.droppedLines ?? 0) > (prev?.droppedLines ?? 0)
+    return { ...slot, startedAt: prev?.startedAt ?? now, lastOutputAt: outputChanged ? now : prev?.lastOutputAt }
+  }
+  const tools = live.tools?.map((slot) => {
     const input = inputs.get(slot.callId)
-    if (slot.arguments !== undefined || input?.name !== slot.name || input.arguments === undefined) return slot
-    changed = true
-    return { ...slot, arguments: input.arguments }
+    return observe(slot.arguments === undefined && input?.name === slot.name && input.arguments !== undefined
+      ? { ...slot, arguments: input.arguments } : slot)
   })
-  return changed ? { ...live, tools } : live
+  return { ...live, tools, nestedTools: live.nestedTools?.map(observe) }
 }
 
-type LiveToolSlot = NonNullable<LiveStateShape['tools']>[number] & { input?: unknown }
+type LiveToolSlot = LiveToolShape & { input?: unknown }
 
 // Live deltas replace the entire tools array, so parallel calls share a preview budget.
 const LIVE_OUTPUT_BYTES = 32 * 1024
@@ -224,6 +244,7 @@ export function deriveConversationLive(
     tools.push({
       callId: slot.callId, toolName: slot.name, status: slot.status === 'done' ? 'done' : 'running',
       ...(input !== undefined ? { input } : {}), ...(result ? { result } : {}),
+      ...(slot.status === 'running' ? pickDefinedFields(slot, 'startedAt', 'lastOutputAt') : {}),
     })
   }
   const thinking = concatStreamedBlocks(src.generation?.message, 'thinking')

@@ -1,4 +1,4 @@
-import type { ConversationLive, QueuedConversationInput } from '@helmx/protocol'
+import { pickDefinedFields, type ConversationLive, type QueuedConversationInput } from '@helmx/protocol'
 
 const MAX_QUEUE_PREVIEW_ITEMS = 32
 const QUEUE_ITEM_BYTES = 8 * 1024
@@ -74,7 +74,10 @@ export function boundLiveView(live: ConversationLive, redact: (text: string) => 
   return {
     conversationId, updatedAt, ...(rev !== undefined ? { rev } : {}), text: clip(text, 16 * 1024, redact),
     ...(thinking !== undefined ? { thinking: clip(thinking, 16 * 1024, redact) } : {}),
-    tools: tools.slice(-128).map(({ callId, toolName, status }) => ({ callId: clip(callId, 128, redact), toolName: clip(toolName, 128, redact), status })),
+    tools: tools.slice(-128).map((tool) => ({
+      callId: clip(tool.callId, 128, redact), toolName: clip(tool.toolName, 128, redact), status: tool.status,
+      ...pickDefinedFields(tool, 'startedAt', 'lastOutputAt'),
+    })),
     ...(generation !== undefined ? { generation: { taskId: generation.taskId, attempt: generation.attempt, ...(generation.model && fitsJson(generation.model, 1024) ? { model: generation.model } : {}) } } : {}),
     ...(queue !== undefined ? { queuedInputs: queue } : {}),
   }
