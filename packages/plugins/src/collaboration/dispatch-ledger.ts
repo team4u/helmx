@@ -153,8 +153,11 @@ export function createLedger(ctx: HelmxPluginContext) {
   function findReport(task: Dispatch, id: string) {
     return task.reports.find(r => r.reportId === id) ?? reports.get(`${task.dispatchId}:${id}`)
   }
+  // An older revision can arrive in the same millisecond as the current one, then leave the working set.
+  const lastReportAt = new WeakMap<Dispatch, number>()
   // Only the delivery backlog and the newest report belong in the working set.
   function rememberReport(task: Dispatch, report: Report) {
+    lastReportAt.set(task, Math.max(lastReportAt.get(task) ?? 0, report.createdAt))
     if (!task.reports.includes(report)) task.reports.push(report)
     task.reports.sort((a, b) => a.createdAt - b.createdAt)
     const last = latestReport(task)
@@ -204,5 +207,6 @@ export function createLedger(ctx: HelmxPluginContext) {
     await Promise.all([tasks.flush(), reports.flush(), commands.flush()])
     return removed
   }
-  return { prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
+  const nextReportAt = (task: Dispatch) => Math.max(Date.now(), (lastReportAt.get(task) ?? 0) + 1)
+  return { nextReportAt, prepare, open, wakes, history, changes, command: (key: string) => commands.get(key), findReport, records, outbox, queued, asking, unwatch, byTarget, blockedScopes, save, saveReport, removeIf, createPeer }
 }

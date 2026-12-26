@@ -1050,7 +1050,9 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.equal(f.sent.length, 4)
 })
 
-dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证据与当前版验收，回放不会重复执行', async ({ f, h }) => {
+dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证据与当前版验收，回放不会重复执行', async ({ f, h, onTestFinished }) => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(123456)
+  onTestFinished(() => { clock.mockRestore() })
   const create = { title:'安装步骤', text:'核对本机安装', requestId:'local' }
   const item = await h.work('create',create,2)
   assert.deepEqual(await h.work('create',create,2),item)
@@ -1085,6 +1087,7 @@ dispatchTest('本地工作不派工，持久保留原要求、修订、旧版证
   assert.equal(detail.changes?.[0]?.text,amend.text)
   assert.equal(detail.decision?.reportId,report.reportId)
   assert.deepEqual(detail.reports.map(r => r.revision),[1,2])
+  assert.ok(detail.reports[1]!.createdAt > detail.reports[0]!.createdAt)
   assert.equal(f.sent.length,1)
 })
 
