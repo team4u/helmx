@@ -37,6 +37,27 @@ function WorkingConversationActivityLine({ conversationId, className, maxLines =
   return <ConversationActivityFeed rows={activity.rows} className={className} diagnostic={diagnostic} />
 }
 
+// When a focused row leaves the window, return focus to its stable disclosure before React removes it.
+function keepFeedFocus(row: HTMLElement | null) {
+  if (!row) return
+  return () => {
+    if (row.contains(row.ownerDocument.activeElement)) {
+      row.closest('.msg-ai-process')?.querySelector<HTMLButtonElement>('[data-process-toggle]')?.focus({ preventScroll: true })
+    }
+  }
+}
+
+export function ActivityItem({ row, index, children, interactive = false }: {
+  row: ActivityRow; index?: number; children: ReactNode; interactive?: boolean
+}) {
+  const Box = interactive ? 'div' : 'span'
+  const running = row.kind === 'tool' ? row.tool.status === 'running' : row.kind === 'thinking' && row.active
+  return <Box ref={interactive ? keepFeedFocus : undefined} className="conv-activity-item" data-activity={row.kind}
+    data-running={running ? '' : undefined} style={index !== undefined ? { transform: `translateY(${index * 100}%)` } : undefined}>
+    {children}
+  </Box>
+}
+
 export function ConversationActivityFeed({ rows, reserved = 0, className, diagnostic, renderRow }: {
   rows: readonly ActivityRow[]; reserved?: number; className?: string; diagnostic?: string
   renderRow?: (row: ActivityRow) => ReactNode
@@ -46,11 +67,9 @@ export function ConversationActivityFeed({ rows, reserved = 0, className, diagno
   return (
     <Box className={className ? `conv-activity-feed ${className}` : 'conv-activity-feed'} style={{ blockSize: `${Math.max(reserved, rows.length)}lh` }} title={diagnostic}>
       {rows.map((row, i) => (
-        <Box key={row.key} className="conv-activity-item" data-activity={row.kind}
-          data-running={(row.kind === 'tool' && row.tool.status === 'running') || (row.kind === 'thinking' && row.active) ? '' : undefined}
-          style={{ transform: `translateY(${i * 100}%)` }}>
+        <ActivityItem key={row.key} index={i} row={row} interactive={!!renderRow}>
           {renderRow ? renderRow(row) : <ConversationActivityLineView activity={row} detailed />}
-        </Box>
+        </ActivityItem>
       ))}
     </Box>
   )

@@ -164,6 +164,28 @@ describe('timeline-scroll', () => {
     })
   })
 
+  test('展开记录轻触上滑后保持原位，内容增高可回到最新并继续跟随', async () => {
+    await renderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [hEntry(1, '执行')], live: {
+      conversationId: 10, text: '', updatedAt: 1, tools: [{ callId: 'one', toolName: 'shell', input: { command: 'pnpm build' }, status: 'running' }],
+    } })
+    await actClick(timeline.host.querySelector('[data-process-toggle]'))
+    const viewport = timeline.host.querySelector<HTMLElement>('.trace-process-limited')!
+    const scroll = setupClampedScroll(viewport, { scrollHeight: 576, clientHeight: 276 })
+    const observer = innerRO('.trace-process-limited')
+    observer.trigger()
+    assert.equal(scroll.top(), 300)
+    const touch = (type: string, clientY: number) => viewport.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientY }] }))
+    act(() => { touch('touchstart', 100); touch('touchmove', 106); scroll.setTopSilent(294); scroll.notifyScroll() })
+    scroll.setHeight(608)
+    observer.trigger()
+    assert.equal(scroll.top(), 294)
+    await actClick(timeline.host.querySelector('.trace-process-latest button'))
+    assert.equal(scroll.top(), 332)
+    scroll.setHeight(640)
+    observer.trigger()
+    assert.equal(scroll.top(), 364)
+  })
+
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {
     const raf = installManualRaf(), base = [hEntry(1, '问'), aEntry(2, '答')], workConv = makeConv(10, { status: 'working' })
 

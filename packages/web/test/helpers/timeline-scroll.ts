@@ -122,10 +122,10 @@ export function timelineScrollHarness() {
     }
   })
   afterEach(() => { resetMount(); resetHappyDom() })
-  const innerRO = () => {
-    const inner = mounted!.host.querySelector('.timeline-inner')!
+  const innerRO = (selector = '.timeline-inner') => {
+    const inner = mounted!.host.querySelector(selector)!
     const observer = [...observers].find((ro) => ro.targets.has(inner))
-    assert.ok(observer, 'timeline-inner must be observed')
+    assert.ok(observer, `${selector} must be observed`)
     return observer
   }
   return { mount, resetMount, renderTimeline, rerenderTimeline, innerRO, get host() { return mounted!.host } }

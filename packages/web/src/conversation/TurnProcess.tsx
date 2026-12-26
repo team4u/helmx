@@ -8,7 +8,7 @@ import { useSseConnected } from '../lib/store-context.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { summarizeToolCollection, type TurnProcessState, type TurnRenderBlock } from './tool-execution-model.js'
 import { commandProgress, isCommand, keepSettledOutput, recentConversationActivity, stepActivity, type ActivityOutput, type ActivityRow } from './conversation-activity-model.js'
-import { ConversationActivityFeed } from './ConversationActivityLine.js'
+import { ActivityItem, ConversationActivityFeed } from './ConversationActivityLine.js'
 import { TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
 import type { FoldableStep } from './timeline-model.js'
@@ -110,12 +110,7 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
     }
     return null
   }
-  const item = (row: ActivityRow) => (
-    <div key={row.key} className="conv-activity-item" data-activity={row.kind}
-      data-running={(row.kind === 'tool' && row.tool.status === 'running') || (row.kind === 'thinking' && row.active) ? '' : undefined}>
-      {renderRow(row)}
-    </div>
-  )
+  const item = (row: ActivityRow) => <ActivityItem key={row.key} row={row} interactive>{renderRow(row)}</ActivityItem>
   return (
     <div className="msg-ai-process trace-process-group">
       <TimelineRow data-process-toggle="shell" title={title} tooltip={timing}
@@ -136,7 +131,7 @@ export function TurnProcess({ records, state, conversationId, elapsed, showShort
       <div id={bodyId} className={open && !full ? 'msg-ai-process-body trace-process-body trace-process-limited' : 'msg-ai-process-body trace-process-body'}
         hidden={!open} ref={scroll.viewportRef} role={open && !full ? 'region' : undefined}
         aria-label={open && !full ? title : undefined} tabIndex={open && !full ? 0 : undefined}
-        onScroll={scroll.onScroll} onWheel={scroll.onWheel}>
+        onScroll={scroll.onScroll} onWheel={scroll.onWheel} onTouchStart={scroll.onTouchStart} onTouchMove={scroll.onTouchMove}>
         <div className="trace-group-steps" ref={scroll.contentRef}>
           {records.map(block => block.kind === 'step-group'
             ? open && block.steps.map(step => <Fragment key={step.kind === 'tool' ? step.tool.key : step.thinking.key}>

@@ -42,7 +42,15 @@ export function isCommand(tool: ToolTrace) {
 
 function filePath(tool: ToolTrace) {
   const input = isStringRecord(tool.input) ? tool.input : undefined
-  return publicLine(input?.path ?? input?.file_path ?? tool.presentationMeta?.path)
+  return input?.path ?? input?.file_path ?? tool.presentationMeta?.path
+}
+
+function fileIdentity(tool: ToolTrace) {
+  if (tool.status !== 'done' || tool.isError || tool.toolView || isCommand(tool)) return
+  const path = tool.presentationMeta?.path ?? filePath(tool)
+  const node = tool.presentationMeta?.nodeId ?? (isStringRecord(tool.input) ? tool.input.nodeId : undefined)
+  if (typeof path !== 'string' || !path || (node !== undefined && typeof node !== 'string')) return
+  return JSON.stringify([node, path])
 }
 
 export function activityTarget(tool: ToolTrace, compact: boolean): string {
@@ -51,9 +59,9 @@ export function activityTarget(tool: ToolTrace, compact: boolean): string {
   if (command) {
     // Repository commands commonly start with the same long working directory.
     return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
-      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=)).*$/, '$1…')
+      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=))(?![\w./-]+\.[\w-]+$).*$/, '$1…')
   }
-  const path = filePath(tool)
+  const path = publicLine(filePath(tool))
   if (path) return compact ? formatCompactFilePath(path) : path
   return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name ?? input?.endpoint)
 }
@@ -95,6 +103,7 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
   const recent: ActivityRow[] = []
   const running: ToolTrace[] = []
   let phase = '', count = 0
+  let lastThought: ActivityRow | undefined
   let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
   const add = (row: ActivityRow) => {
     if (recent.length === maxLines) recent.shift()
@@ -112,15 +121,15 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
       return
     }
     if (tool.status === 'running') { running.push(tool); return }
-    const path = maxLines > 1 && tool.status === 'done' && !tool.isError && !tool.toolView && !isCommand(tool) && filePath(tool)
-    if (path && previous?.row.tool.toolName === tool.toolName) {
+    const file = maxLines > 1 ? fileIdentity(tool) : undefined
+    if (file && previous?.row.tool.toolName === tool.toolName) {
       files = previous
-      files.paths.add(path)
+      files.paths.add(file)
       files.row.fileCount = files.paths.size
       return
     }
     const row: ActivityRow = { kind: 'tool', tool, key: tool.key }
-    if (path) files = { row, paths: new Set([path]) }
+    if (file) files = { row, paths: new Set([file]) }
     add(row)
   }
   for (const block of blocks) {
@@ -135,6 +144,7 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
         if (step.kind === 'tool') inspect(step.tool)
         else {
           files = undefined
+          lastThought = stepActivity(step)
           if (step.thinking.active) thinking = { kind: 'thinking', key: step.thinking.key, text: step.thinking.text, active: true }
         }
       }
@@ -154,6 +164,7 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
     }
   }
   if (!running.length && thinking) add({ ...thinking, text: '' })
+  else if (!recent.length && lastThought) add(lastThought)
   const latest = recent.at(-1)
   const active: ConversationActivity | undefined = running.length ? { kind: 'tool', tool: running.at(-1)! } : thinking
   return { rows: recent, phase, count, active, latest }

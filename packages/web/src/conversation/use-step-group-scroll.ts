@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type UIEvent, type WheelEvent } from 'react'
+import { useCallback, useRef, useState, type TouchEvent, type UIEvent, type WheelEvent } from 'react'
 import { DISCLOSURE_SCROLLING_ATTR, useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { FoldableStep } from './timeline-model.js'
 
@@ -15,6 +15,7 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
   const contentRef = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const lastTop = useRef(0)
+  const touchY = useRef<number | undefined>(undefined)
   const previousSteps = useRef(steps)
   const wasEnabled = useRef(false)
   const [showLatest, setShowLatest] = useState(false)
@@ -38,6 +39,14 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
   const onWheel = (event: WheelEvent<HTMLDivElement>) => {
     if (enabled && event.deltaY < 0 && event.currentTarget.scrollTop > 0) following.current = false
   }
+  const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    touchY.current = event.touches[0]?.clientY
+  }
+  const onTouchMove = (event: TouchEvent<HTMLDivElement>) => {
+    const y = event.touches[0]?.clientY
+    if (enabled && event.currentTarget.scrollTop > 0 && y !== undefined && touchY.current !== undefined && y > touchY.current) following.current = false
+    touchY.current = y
+  }
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     if (!enabled) return
     const element = event.currentTarget
@@ -45,11 +54,10 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     const moved = top - lastTop.current
     const programmatic = element.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
     lastTop.current = top
+    if (moved < 0 && !programmatic && distanceFromBottom(element) > 0) inspect()
     if (distanceFromBottom(element) <= BOTTOM_TOLERANCE) {
       if (moved > 0 && !programmatic) following.current = true
       setShowLatest(false)
-    } else if (moved < 0 && !programmatic) {
-      inspect()
     }
   }
 
@@ -82,14 +90,13 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     if (!enabled || !viewport || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (live && following.current) scrollToEnd()
-      if (distanceFromBottom(viewport) <= BOTTOM_TOLERANCE) {
-        setShowLatest(false)
-      }
+      // Changes to prose, plugin rows and silence indicators can grow the list without a new tool event.
+      setShowLatest(!following.current && distanceFromBottom(viewport) > BOTTOM_TOLERANCE)
     })
     observer.observe(viewport)
     observer.observe(content)
     return () => observer.disconnect()
   }, [enabled, live, scrollToEnd])
 
-  return { viewportRef, contentRef, onScroll, onWheel, inspect, followLatest, showLatest }
+  return { viewportRef, contentRef, onScroll, onWheel, onTouchStart, onTouchMove, inspect, followLatest, showLatest }
 }

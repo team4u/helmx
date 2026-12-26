@@ -170,8 +170,20 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   assert.equal(activityTarget(trace({ input: { command: `echo AKIA${'A'.repeat(16)}` } }), true), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { command: 'curl -u alice:example' } }), true), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { command: 'SESSION_ID=private pnpm build' } }), true), '[REDACTED]')
+  assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
   assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
   assert.equal(activityTarget(trace({ input: { command: 'curl -H "Authorization: Bearer private"' } }), true), '[REDACTED]')
+})
+
+test('合并文件以节点和真实路径计数，正在执行、失败、不同操作和命令分开显示', () => {
+  const path = '/src/input.ts'
+  const files = ['a', 'b', 'b'].map((nodeId, i) => trace({ key: `f${i}`, input: { path }, presentationMeta: { nodeId, path } }))
+  const operations = [...files, trace({ key: 'failed', status: 'error', isError: true, input: { path } }),
+    trace({ key: 'edit', toolName: 'edit', input: { path } }), trace({ key: 'active', input: { path }, status: 'running' })]
+  const { rows } = recentConversationActivity(operations.map(tool => ({ kind: 'tool', key: tool.key, tool })), 4)
+  assert.deepEqual(rows.map(row => row.kind === 'tool' && [row.key, row.fileCount]), [
+    ['f0', 2], ['failed', undefined], ['edit', undefined], ['active', undefined],
+  ])
 })
 
 test('图文按生成顺序混排，后续操作稳定置尾，复制取最后一段正文', () => {

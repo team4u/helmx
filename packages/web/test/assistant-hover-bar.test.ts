@@ -216,6 +216,37 @@ test('默认列表直接查阅进度与分组文件，静默时长只取本次�
   })
 })
 
+test('实时思考落库后原详情保持打开，聚焦的动态行滚出时回到标题', async () => {
+  const conv = makeConv({ status: 'working' })
+  const user = makeUserEntry('检查', { id: 1 })
+  const thinking = '检查输入文件'
+  const live = { conversationId: 1, updatedAt: 1, thinking, text: '', tools: [] }
+  await withMountedRoot(renderTimelineTree(conv, [user], { live }), async ({ host, rerender }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('[data-process-toggle]')!
+    const trigger = host.querySelector<HTMLButtonElement>('.conv-activity-feed button')!
+    await actClick(trigger)
+    const detail = findDetail()!
+    const committed: ConversationEntry = { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [
+      { type: 'thinking', thinking }, { type: 'text', text: '完成' },
+    ] }] }
+    await rerender(renderTimelineTree({ ...conv, status: 'idle' }, [user, committed]))
+    assert.ok(detail.isConnected && detail.textContent?.includes(thinking))
+    assert.ok(trigger.isConnected && !trigger.querySelector('.spin-slow'))
+    await closeDetail()
+    const commands = (count: number) => renderTimelineTree(conv, [user], { live: {
+      ...live, thinking: '', tools: Array.from({ length: count }, (_, i) => ({
+        callId: `cmd-${i}`, toolName: 'shell', input: { command: `command ${i}` }, status: 'running' as const,
+      })),
+    } })
+    await rerender(commands(4))
+    const first = host.querySelector<HTMLButtonElement>('.conv-activity-feed button')!
+    first.focus()
+    assert.ok(document.activeElement === first)
+    await rerender(commands(5))
+    assert.ok(!first.isConnected && document.activeElement === toggle)
+  })
+})
+
 test('等待处理只影响尾回合，历史回复保留正文和折叠状态', async () => {
   const entries = [
     makeUserEntry('第一问', { id: 1 }), makeAssistantEntry('历史结论', { id: 2 }),
