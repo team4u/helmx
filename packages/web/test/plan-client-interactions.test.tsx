@@ -3,14 +3,13 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
   ComposerMenuSlotProps, ComposerScopeProps, ComposerToolbarSlotProps,
   PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps, WorkbenchPanelProps,
 } from '@helmx/protocol'
-import type { CodeBlockViewProps, MarkdownViewProps, PluginSessionDocState } from '@helmx/plugin-client'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
   PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
@@ -26,16 +25,13 @@ import {
   extractHandoffConversationId, extractPlanProposeSummary, extractPlanSaveMarkdown, isPlanEligibleConversation, parsePlanSessionView,
   parsePlanToolPresentationMeta,
 } from '../../plugins/src/plan/client/models.ts'
-import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { makeConv, makeSpyCtx, planHost } from './helpers/plan-fixture.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 
 ensureHappyDom()
 const { DropdownMenuContent, DropdownMenuRoot } = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const { ComposerCommandContext, MarkdownText, PluginClientContext, PluginClientHostContext, createComposerCommandRegistry } = HelmxPluginClient
-const { mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
+const { createComposerCommandRegistry } = await import('@helmx/plugin-client')
 
 const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
@@ -49,18 +45,8 @@ interface PlanComponents {
   PlanToolDetail: (p: ToolDetailProps) => React.ReactElement
 }
 
-let rawModule: Record<string, unknown>
-let C: PlanComponents
-
-const makeSpyCtx = (overrides: SpyHostOverrides = {}) =>
-  makeSpyHost({ pluginId: PLAN_PLUGIN_ID, conversationId: 10, theme: 'dark', locale: 'en', ...overrides })
-
-const makeConv = (id: number, overrides?: Parameters<typeof makeConversation>[1]) =>
-  makeConversation(id, { title: `Conversation #${id}`, profileId: 'assistant', cwd: '/repo', model: 'openai/gpt-5', ...overrides })
-
-const planDocEntry = (convId: number, value: unknown): Record<string, PluginSessionDocState> => ({
-  [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/${convId}`]: { hasValue: true, deleted: false, connected: true, value },
-})
+const rawModule = await importBuiltinClientModule(PLAN_PLUGIN_ID)
+const C = rawModule as unknown as PlanComponents
 
 const makeDraft = (title: string, markdown: string, version: number, updatedAt = 1_700_000_000_000) =>
   ({ title, markdown, version, updatedAt })
@@ -68,41 +54,17 @@ const makeDraft = (title: string, markdown: string, version: number, updatedAt =
 const inDropdown = (child: React.ReactElement) =>
   e(DropdownMenuRoot, { open: true }, e(DropdownMenuContent, { inline: true }, child))
 
-function createSessionDocHarness(initial: Record<string, PluginSessionDocState> = {}) {
-  const harness = createSessionDocHost(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, initial)
-  harness.hostPort.getAuthenticated = () => false
-  harness.hostPort.markdown = {
-    view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
-      e('div', {
-        className: className ? `msg-ai-body ${className}` : 'msg-ai-body',
-        'data-md-conv-id': conversationId?.toString(),
-      }, e(MarkdownText, { text, onLinkClick })),
-    codeBlock: ({ code }: CodeBlockViewProps) => e('pre', null, code),
-  }
-  return harness
-}
-
 async function withSessionHost<T>(
   ctx: PluginClientContextType,
   element: React.ReactElement,
-  fn: (m: { host: HTMLElement; harness: ReturnType<typeof createSessionDocHarness>; rerender: (next: React.ReactElement) => Promise<void> }) => T | Promise<T>,
-  opts: { harness?: ReturnType<typeof createSessionDocHarness>; registry?: ReturnType<typeof createComposerCommandRegistry> } = {},
+  fn: (m: { host: HTMLElement; harness: ReturnType<typeof planHost>; rerender: (next: React.ReactElement) => Promise<void> }) => T | Promise<T>,
+  opts: { harness?: ReturnType<typeof planHost>; registry?: ReturnType<typeof createComposerCommandRegistry> } = {},
 ): Promise<T> {
-  const harness = opts.harness ?? createSessionDocHarness()
-  const wrap = (el: React.ReactElement) => {
-    const inner = e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: ctx }, el))
-    return opts.registry ? e(ComposerCommandContext.Provider, { value: opts.registry }, inner) : inner
-  }
-  return withMountedRoot(wrap(element), ({ host, rerender }) => fn({ host, harness, rerender: (next) => rerender(wrap(next)) }))
+  const harness = opts.harness ?? planHost()
+  return harness.withRoot(ctx, element, ({ host, rerender }) => fn({ host, harness, rerender }), opts.registry)
 }
 
 describe('plan-client-interactions', () => {
-  beforeAll(async () => {
-    mountPluginNamespaceGlobals({ ...HelmxPluginClient })
-    rawModule = await importBuiltinClientModule(PLAN_PLUGIN_ID)
-    C = rawModule as unknown as PlanComponents
-  })
-
   test('locked shared contract constants, Fast Refresh exports, CSS output, and pure parsers', () => {
     assert.deepEqual(
       [PLAN_PLUGIN_ID, PLAN_SESSION_DOC, PLAN_BADGES_DOC, PLAN_PANEL_ID, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE],
@@ -208,7 +170,7 @@ describe('plan-client-interactions', () => {
         assert.equal(harness.subscribedKeys.length, 1)
         assert.equal(host.querySelector<HTMLButtonElement>('button.plan-toolbar-btn')?.getAttribute('data-plan-mode'), 'planning')
       },
-      { harness: createSessionDocHarness(planDocEntry(12, { mode: 'planning', awaitingApproval: false })) },
+      { harness: planHost({ 12: { mode: 'planning', awaitingApproval: false } }) },
     )
 
     const liveReg = createComposerCommandRegistry()
@@ -238,7 +200,7 @@ describe('plan-client-interactions', () => {
         assert.match(btn.textContent ?? '', /Awaiting approval/)
         assert.equal(btn.querySelector('.helmx-status-light')?.getAttribute('data-tone'), 'blocked')
       },
-      { harness: createSessionDocHarness(planDocEntry(10, { mode: 'normal', awaitingApproval: false })), registry: liveReg },
+      { harness: planHost({ 10: { mode: 'normal', awaitingApproval: false } }), registry: liveReg },
     )
   })
 
@@ -320,9 +282,9 @@ describe('plan-client-interactions', () => {
       assert.ok(armed.classList.contains('plan-menu-item--active') && armed.querySelector('.helmx-dropdown-item-check') !== null)
     })
 
-    const liveHarness = createSessionDocHarness({
-      ...planDocEntry(10, { mode: 'planning', awaitingApproval: false }),
-      ...planDocEntry(12, { mode: 'normal', awaitingApproval: false }),
+    const liveHarness = planHost({
+      10: { mode: 'planning', awaitingApproval: false },
+      12: { mode: 'normal', awaitingApproval: false },
     })
     for (const [conv, expectActive] of [[makeConv(10), true], [makeConv(12, { ownedBy: 'helmx' }), false]] as const) {
       await withSessionHost(spy, inDropdown(e(C.PlanMenuItem, { conversation: conv })), async ({ host }) => {
@@ -394,13 +356,13 @@ describe('plan-client-interactions', () => {
         await act(async () => harness.setDocValue(20, { mode: 'normal', awaitingApproval: false }))
         assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
         assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
-      }, { harness: createSessionDocHarness(planDocEntry(20, { mode: 'normal', awaitingApproval: false })) })
+      }, { harness: planHost({ 20: { mode: 'normal', awaitingApproval: false } }) })
 
       setWidth(1280)
       const spyInit = makeSpyCtx({ conversationId: 21 })
       await withSessionHost(spyInit, e(C.PlanActiveTray, { conversation: makeConv(21) }), () => {
         assert.equal(spyInit.openWorkbenchCalls.length, 0)
-      }, { harness: createSessionDocHarness(planDocEntry(21, { mode: 'planning', awaitingApproval: true })) })
+      }, { harness: planHost({ 21: { mode: 'planning', awaitingApproval: true } }) })
     } finally {
       if (origWidth) Object.defineProperty(window, 'innerWidth', origWidth)
     }
@@ -497,7 +459,7 @@ describe('plan-client-interactions', () => {
         assert.doesNotMatch(host.textContent ?? '', /Same context/)
         assert.equal(mustQuery(host, '[data-testid="plan-approved-section"]').getAttribute('data-open'), 'true')
       },
-      { harness: createSessionDocHarness(planDocEntry(30, { mode: 'normal', awaitingApproval: false })) },
+      { harness: planHost({ 30: { mode: 'normal', awaitingApproval: false } }) },
     )
 
     await withSessionHost(makeSpyCtx({ conversationId: undefined }), e(C.PlanWorkbenchPanel, {}), ({ host }) => {
@@ -540,13 +502,13 @@ describe('plan-client-interactions', () => {
     trimmedNext[1000] = 'edited-1000'
     assert.equal(computePlanDraftDiff({ title: 'A', markdown: trimmedPrev.join('\n') }, { title: 'A', markdown: trimmedNext.join('\n') }).kind, 'diff')
 
-    const harness = createSessionDocHarness({
-      ...planDocEntry(50, { mode: 'planning', awaitingApproval: false, draft: makeDraft('Plan v1', '# First', 1) }),
-      ...planDocEntry(51, {
+    const harness = planHost({
+      50: { mode: 'planning', awaitingApproval: false, draft: makeDraft('Plan v1', '# First', 1) },
+      51: {
         mode: 'planning', awaitingApproval: false,
         draft: makeDraft('Conv 51 Plan', '# Conv 51 Preview', 2, 1_700_000_000_100),
         previousDraft: makeDraft('Conv 51 Plan Old', '# Conv 51 Old', 1),
-      }),
+      },
     })
 
     await withSessionHost(makeSpyCtx({ conversationId: 50 }), e(C.PlanWorkbenchPanel, { conversation: makeConv(50) }), async ({ host, rerender }) => {
@@ -681,7 +643,7 @@ describe('plan-client-interactions', () => {
     const sectionTitles = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section h3')].map((h) => h.textContent ?? '')
     const badges = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section-actions .badge')].map((b) => b.textContent ?? '')
     // A live draft that differs from the historical call: the detail must not borrow it to pose as history.
-    const harness = createSessionDocHarness(planDocEntry(40, { mode: 'planning', awaitingApproval: false, draft: makeDraft('LIVE_DRAFT_TITLE', 'LIVE_DRAFT_BODY', 9) }))
+    const harness = planHost({ 40: { mode: 'planning', awaitingApproval: false, draft: makeDraft('LIVE_DRAFT_TITLE', 'LIVE_DRAFT_BODY', 9) } })
     let closed = 0
     const onClose = () => { closed += 1 }
 
@@ -801,7 +763,7 @@ describe('plan-client-interactions', () => {
   })
 
   test('KeepAliveBoundary hide -> wake preserves PlanActiveTray expanded state and PlanWorkbenchPanel unsaved editing draft', async () => {
-    const harness = createSessionDocHarness(planDocEntry(55, { mode: 'planning', awaitingApproval: false, draft: makeDraft('Initial Plan Title', 'Initial body', 1) }))
+    const harness = planHost({ 55: { mode: 'planning', awaitingApproval: false, draft: makeDraft('Initial Plan Title', 'Initial body', 1) } })
     const tree = (active: boolean) => e(KeepAliveBoundary, {
       active,
       children: e(React.Fragment, null, e(C.PlanActiveTray, { conversation: makeConv(55) }), e(C.PlanWorkbenchPanel, { conversation: makeConv(55) })),
@@ -854,7 +816,7 @@ describe('plan-client-interactions', () => {
       assert.ok((host.textContent ?? '').includes('reviewer') && (host.textContent ?? '').includes('Open conversation #42'))
       await actClick(buttonByText(host, 'Open conversation #42'))
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:42'])
-    }, { harness: createSessionDocHarness(planDocEntry(10, parsedView)) })
+    }, { harness: planHost({ 10: parsedView }) })
 
     // 中文：面板头只留模式徽章（面板名由右侧舞台标签承载），已批准计划折叠摘要与展开详情均为中文且无 Emoji
     await withSessionHost(makeSpyCtx({ conversationId: 11, locale: 'zh-CN' }), e(C.PlanWorkbenchPanel, { conversation: makeConv(11) }), async ({ host }) => {
@@ -868,7 +830,7 @@ describe('plan-client-interactions', () => {
       for (const re of [/跨角色新会话/, /执行角色/, /reviewer/, /交接会话/, /打开会话 #42/]) assert.match(detailText, re)
       assert.doesNotMatch(detailText, /产物 ID|沿用当前上下文/)
       assert.equal(EMOJI_RE.test(detailText), false)
-    }, { harness: createSessionDocHarness(planDocEntry(11, { ...parsedView, mode: 'planning', awaitingApproval: true })) })
+    }, { harness: planHost({ 11: { ...parsedView, mode: 'planning', awaitingApproval: true } }) })
 
     const rowSpy = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
     await withSessionHost(rowSpy, e(C.PlanToolRow, {

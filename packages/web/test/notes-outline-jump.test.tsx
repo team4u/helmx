@@ -3,16 +3,19 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, beforeEach, describe, test } from 'vitest'
+import { beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, makeRect, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { loadBuiltinExports } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 const e = React.createElement
 interface HeadingItem { id: string; level: 2 | 3 | 4; text: string; line: number }
-let mods: { extractMarkdownHeadings: (md: string) => HeadingItem[]; NoteOutlinePopover: React.ComponentType<Record<string, unknown>> }
+const mods = await loadBuiltinExports<{
+  extractMarkdownHeadings: (md: string) => HeadingItem[]
+  NoteOutlinePopover: React.ComponentType<Record<string, unknown>>
+}>('builtin:notes', { extractMarkdownHeadings: 'toc.ts', NoteOutlinePopover: 'NoteOutlinePopover.tsx' })
 
 const mkHeadings = (texts: string[], step = 30): HeadingItem[] =>
   texts.map((text, i) => ({ id: text.toLowerCase().replace(/\s+/g, '-'), level: 2, text, line: i * step + 1 }))
@@ -53,11 +56,7 @@ function createReaderBox(opts: { headings: HeadingItem[]; offsets: number[]; scr
 }
 
 describe('notes-outline-jump', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [tocMod, outlineMod] = await Promise.all([importBuiltinClientModule('builtin:notes', 'toc.ts'), importBuiltinClientModule('builtin:notes', 'NoteOutlinePopover.tsx')])
-    mods = { extractMarkdownHeadings: tocMod['extractMarkdownHeadings'] as typeof mods.extractMarkdownHeadings, NoteOutlinePopover: outlineMod['NoteOutlinePopover'] as typeof mods.NoteOutlinePopover }
-  })
+
   beforeEach(() => resetHappyDom())
 
   test('matches rendered prose headings without DOM ids (inline formatting, entities, images) and ignores raw-record decoys & popover self-items', async () => {

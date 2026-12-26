@@ -319,9 +319,9 @@ describe('swarm-client-interactions', () => {
     })
     const conversations = [
       coordConv(),
-      ...members.map((m, idx) => convSummary(m['conversationId'] as number, m['name'] as string, {
+      ...members.map((m, idx) => convSummary(m.conversationId, m.name, {
         tags: ['swarm-worker'], status: idx === 4 ? 'blocked' : 'working', doing: `handling slice ${idx + 1}`,
-        runStartedAt: m['runStartedAt'] as number, ...(idx === 4 ? { pendingAskCount: 1, pendingAskSince: NOW - 15_000 } : {}),
+        runStartedAt: m.runStartedAt, ...(idx === 4 ? { pendingAskCount: 1, pendingAskSince: NOW - 15_000 } : {}),
       })),
     ]
     h.stubBoard(boardViewFixture({

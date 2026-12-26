@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, beforeEach, describe, test } from 'vitest'
+import { beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -12,7 +12,7 @@ import { DropdownMenuContent, DropdownMenuRoot, KeepAliveBoundary, ModalDockStag
 import { PluginClientContext } from '@helmx/plugin-client'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
-import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { loadBuiltinExports } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -21,7 +21,7 @@ const noop = () => {}
 interface HeadingItem { id: string; level: 2 | 3 | 4; text: string; line: number }
 type SelectionLineRangeResult = { kind: 'exact'; startLine: number; endLine: number } | { kind: 'excerpt'; excerpt: string }
 
-interface CompiledModules {
+const mods = await loadBuiltinExports<{
   extractMarkdownHeadings: (md: string) => HeadingItem[]
   locateSelectionLineRange: (raw: string, sel: string) => SelectionLineRangeResult
   formatSelectionQuote: (sel: string, label?: string) => string
@@ -31,28 +31,20 @@ interface CompiledModules {
   NoteHistoryDrawer: React.ComponentType<Record<string, unknown>>
   ComposerCaptureMenuItem: React.ComponentType<ComposerMenuSlotProps & { onCaptured?: (r: unknown) => void }>
   PreviewSaveToNotesButton: React.ComponentType<PreviewToolbarSlotProps & { onImported?: (r: unknown) => void }>
-}
-let mods: CompiledModules
+}>('builtin:notes', {
+  extractMarkdownHeadings: 'toc.ts',
+  locateSelectionLineRange: 'selection-quote.ts',
+  formatSelectionQuote: 'selection-quote.ts',
+  NoteOutlinePopover: 'NoteOutlinePopover.tsx',
+  NoteBacklinksSection: 'NoteBacklinksSection.tsx',
+  NoteLinkCompleter: 'NoteLinkCompleter.tsx',
+  NoteHistoryDrawer: 'NoteHistoryDrawer.tsx',
+  ComposerCaptureMenuItem: 'ComposerCaptureMenuItem.tsx',
+  PreviewSaveToNotesButton: 'PreviewSaveToNotesButton.tsx',
+})
 
 describe('notes-hub-widgets', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [toc, quote, outline, backlinks, completer, history, capture, previewSave] = await Promise.all([
-      'toc.ts', 'selection-quote.ts', 'NoteOutlinePopover.tsx', 'NoteBacklinksSection.tsx', 'NoteLinkCompleter.tsx',
-      'NoteHistoryDrawer.tsx', 'ComposerCaptureMenuItem.tsx', 'PreviewSaveToNotesButton.tsx',
-    ].map((f) => importBuiltinClientModule('builtin:notes', f)))
-    mods = {
-      extractMarkdownHeadings: toc!['extractMarkdownHeadings'] as CompiledModules['extractMarkdownHeadings'],
-      locateSelectionLineRange: quote!['locateSelectionLineRange'] as CompiledModules['locateSelectionLineRange'],
-      formatSelectionQuote: quote!['formatSelectionQuote'] as CompiledModules['formatSelectionQuote'],
-      NoteOutlinePopover: outline!['NoteOutlinePopover'] as CompiledModules['NoteOutlinePopover'],
-      NoteBacklinksSection: backlinks!['NoteBacklinksSection'] as CompiledModules['NoteBacklinksSection'],
-      NoteLinkCompleter: completer!['NoteLinkCompleter'] as CompiledModules['NoteLinkCompleter'],
-      NoteHistoryDrawer: history!['NoteHistoryDrawer'] as CompiledModules['NoteHistoryDrawer'],
-      ComposerCaptureMenuItem: capture!['ComposerCaptureMenuItem'] as CompiledModules['ComposerCaptureMenuItem'],
-      PreviewSaveToNotesButton: previewSave!['PreviewSaveToNotesButton'] as CompiledModules['PreviewSaveToNotesButton'],
-    }
-  })
+
   beforeEach(() => resetHappyDom())
 
   test('extractMarkdownHeadings uses renderer slugs for all heading levels and skips fenced code blocks', () => {

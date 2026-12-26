@@ -1,19 +1,20 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
-import { fileURLToPath } from 'node:url'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as ClientContext, ProfileDetailSlotProps } from '@helmx/protocol'
 import * as HelmxPluginClient from '@helmx/plugin-client'
-import { actClick, actType, buttonByText, ensureHappyDom, mountDomRoot, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makeSpyHost } from './helpers/fixtures.js'
-import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './helpers/plugin-namespace.js'
+import { loadBuiltinExports } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 const e = React.createElement
-let MemorySection: React.ComponentType<ProfileDetailSlotProps>
-let ProjectMemorySection: React.ComponentType<{ projectId: string }>
+const { ProfileMemorySection: MemorySection, ProjectMemorySection } = await loadBuiltinExports<{
+  ProfileMemorySection: React.ComponentType<ProfileDetailSlotProps>
+  ProjectMemorySection: React.ComponentType<{ projectId: string }>
+}>('builtin:memory', { ProfileMemorySection: 'index.tsx', ProjectMemorySection: 'index.tsx' })
 
 interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
 interface DreamStatus {
@@ -97,13 +98,6 @@ const projectStatus = (projectId: string, autoEnabled = true, change?: { before:
 const projectMemory = (projectId: string, content: string, enabled = true) => ({ projectId, content, enabled, initialized: true, topics: [] })
 
 describe('memory-client-interactions', () => {
-  beforeAll(async () => {
-    mountPluginNamespaceGlobals(HelmxPluginClient)
-    const compiled = await importCompiledPluginClient('builtin:memory', fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url)), 'index.tsx')
-    MemorySection = compiled.ProfileMemorySection as React.ComponentType<ProfileDetailSlotProps>
-    ProjectMemorySection = compiled.ProjectMemorySection as typeof ProjectMemorySection
-  })
-
   test('A 保存的 set 未完成时切 B：旧成功不会再 get A，也不会把 A 草稿写 B', async () => {
     const setA = deferred<unknown>()
     await withMemory(profileActions({
@@ -178,12 +172,13 @@ describe('memory-client-interactions', () => {
 
     const setA = deferred<unknown>()
     const calls: string[] = []
-    const saving = await mountDomRoot(e(HelmxPluginClient.PluginClientContext.Provider, {
-      value: makeCtx(async (name) => { calls.push(name); return name === 'dream_status' ? dreamStatus('a') : name === 'set' ? setA.promise : memory('a', 'A 原文') }),
-    }, e(MemorySection, { profileId: 'a', isNew: false, disabled: false })))
-    await typeText(saving.host, 'A 提交')
-    await save(saving.host)
-    saving.unmount()
+    await withMemory(async name => {
+      calls.push(name)
+      return name === 'dream_status' ? dreamStatus('a') : name === 'set' ? setA.promise : memory('a', 'A 原文')
+    }, async ({ host }) => {
+      await typeText(host, 'A 提交')
+      await save(host)
+    })
     await act(async () => setA.resolve({ updated: true }))
     assert.deepEqual(calls, ['get', 'dream_status', 'set'])
 
@@ -201,10 +196,9 @@ describe('memory-client-interactions', () => {
     })
 
     const pending = deferred<MemoryResult>()
-    const unmounted = await mountDomRoot(e(HelmxPluginClient.PluginClientContext.Provider, { value: makeCtx(async () => pending.promise) }, e(MemorySection, { profileId: 'a', isNew: false, disabled: false })))
-    unmounted.unmount()
+    const unmounted = await withMemory(async () => pending.promise, ({ host }) => host)
     await act(async () => pending.reject(new Error('卸载后的失败')))
-    assert.equal(document.body.contains(unmounted.host), false)
+    assert.equal(document.body.contains(unmounted), false)
   })
 
   test('保存期间续打保留 & 宿主 ctx 重建不重置草稿', async () => {

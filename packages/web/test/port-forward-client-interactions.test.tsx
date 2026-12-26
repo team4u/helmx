@@ -3,87 +3,39 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { beforeAll, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { NodeDetailSlotProps, NodeInfo, ScreenProps } from '@helmx/protocol/browser'
-import type { HelmxLocale } from '@helmx/ui'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
+import type { NodeDetailSlotProps, ScreenProps } from '@helmx/protocol/browser'
+import { loadBuiltinExports, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
-import { makeSpyHost } from './helpers/fixtures.js'
+import { SAMPLE_NODES, SAMPLE_RULES, SAMPLE_RUNTIME, portForwardSpy } from './helpers/port-forward-fixture.js'
 
 const e = React.createElement
 ensureHappyDom()
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-let C: {
+const C = await loadBuiltinExports<{
   PortForwardManagerScreen: (p: Partial<ScreenProps> & { inlineDialog?: boolean }) => React.ReactElement
   NodePortForwardsSection: (p: NodeDetailSlotProps) => React.ReactElement
-}
+}>('builtin:port-forward', {
+  PortForwardManagerScreen: 'manager.tsx', NodePortForwardsSection: 'node-slot.tsx',
+})
 
-const SAMPLE_NODES: NodeInfo[] = [
-  { id: 'local', kind: 'local', online: true, hostname: 'hub-host' },
-  { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box' },
-  { id: 'gpu-off', kind: 'byom', online: false, hostname: 'offline-box' },
-]
-const pfRule = (id: string, name: string, nodeId: string, listenPort: number, targetPort: number, enabled: boolean, ts: number) =>
-  ({ id, name, nodeId, listenHost: '127.0.0.1', listenPort, targetHost: '127.0.0.1', targetPort, enabled, createdAt: ts, updatedAt: ts })
-const SAMPLE_RULES = {
-  items: [
-    pfRule('r-working', 'vllm-api', 'gpu-1', 18000, 8000, true, 1000),
-    pfRule('r-listening', 'local-redis', 'local', 16379, 6379, true, 1001),
-    pfRule('r-waiting', 'offline-db', 'gpu-off', 15432, 5432, true, 1002),
-    pfRule('r-error', 'broken-port', 'local', 19000, 9000, true, 1003),
-    pfRule('r-stopped', 'paused-metrics', 'deleted-node', 19100, 9100, false, 1004),
-  ],
-}
-const SAMPLE_RUNTIME = {
-  byId: {
-    'r-working': { listenerState: 'listening', activeConnections: 2, totalConnections: 5 },
-    'r-listening': { listenerState: 'listening', activeConnections: 0, totalConnections: 1 },
-    'r-waiting': { listenerState: 'listening', activeConnections: 0, totalConnections: 0 },
-    'r-error': { listenerState: 'error', activeConnections: 0, totalConnections: 0, lastError: 'EADDRINUSE: already in use' },
-    'r-stopped': { listenerState: 'stopped', activeConnections: 0, totalConnections: 0 },
-  },
-}
-
-const makeSpyCtx = (locale: HelmxLocale = 'en') =>
-  makeSpyHost({
-    pluginId: 'builtin:port-forward', theme: 'dark', locale,
-    callAction: async (actionId, input) => {
-      if (actionId === 'create') return { item: { id: 'new-1', name: (input as { name?: string })?.name ?? 'created-rule' } }
-      if (actionId === 'pause_runtime') return { stoppedListeners: 3, closedConnections: 2 }
-      if (actionId === 'stop_all') return { stopped: 4 }
-      return {}
-    },
-  })
+const sample = { docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, nodes: SAMPLE_NODES, config: { allowPublicBind: false } }
 
 const screenEl = (extra: Partial<ScreenProps> & { inlineDialog?: boolean } = {}) =>
   e(C.PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: () => {}, inlineDialog: true, ...extra })
 
 describe('port-forward-client-interactions', () => {
-  beforeAll(async () => {
-    mountSharedPluginNamespaces()
-    const [managerMod, slotMod] = await Promise.all([
-      importBuiltinClientModule('builtin:port-forward', 'manager.tsx'),
-      importBuiltinClientModule('builtin:port-forward', 'node-slot.tsx'),
-    ])
-    C = {
-      PortForwardManagerScreen: managerMod['PortForwardManagerScreen'] as typeof C.PortForwardManagerScreen,
-      NodePortForwardsSection: slotMod['NodePortForwardsSection'] as typeof C.NodePortForwardsSection,
-    }
-  })
-
   test('manager screen: loading, single-CTA empty state, no subtitle, no stage kv-grid, zero Emoji', async () => {
-    const spy = makeSpyCtx()
-    setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-    await withCtx(spy, screenEl(), (host) => {
+    const spy = portForwardSpy('screen')
+    await withCtx({ docs: {}, nodes: SAMPLE_NODES }, spy, screenEl(), (host) => {
       assert.ok(/Loading port-forward rules/i.test(host.textContent ?? '') && !host.querySelector('.screen-subtitle') && !EMOJI_RE.test(host.textContent ?? ''))
     })
 
-    setBuiltinClientStub({ docs: { rules: { items: [] }, runtime: { byId: {} } }, hostNodes: SAMPLE_NODES })
-    await withCtx(spy, screenEl(), (host) => {
+    await withCtx({ docs: { rules: { items: [] }, runtime: { byId: {} } }, nodes: SAMPLE_NODES }, spy, screenEl(), (host) => {
       assert.ok(/No port-forward rules yet/i.test(host.textContent ?? '') && !host.querySelector('.screen-subtitle') && host.querySelectorAll('.kv-grid').length === 0)
       assert.equal([...host.querySelectorAll('button')].filter((b) => /New mapping/i.test(b.textContent ?? '')).length, 1)
       assert.ok(host.querySelector('.screen-header .stack-row button') && !host.querySelector('.screen-toolbar .btn-primary') && host.querySelectorAll('.empty-state button').length === 0 && !host.querySelector('button[aria-label="More actions"]') && !EMOJI_RE.test(host.textContent ?? ''))
@@ -91,10 +43,9 @@ describe('port-forward-client-interactions', () => {
   })
 
   test('manager screen: roster rows, StatusLight tones, tabs, search/reset, toggle, bulk menu & delete', async () => {
-    const spy = makeSpyCtx()
-    setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, config: { allowPublicBind: false } })
+    const spy = portForwardSpy('screen')
 
-    await withBuiltinScreen(spy, screenEl, async ({ host, patches: paramPatches }) => {
+    await withBuiltinScreen(sample, spy, screenEl, async ({ host, patches: paramPatches }) => {
       const text = host.textContent ?? ''
       assert.ok(!EMOJI_RE.test(text) && !host.querySelector('.screen-subtitle') && host.querySelectorAll('.kv-grid').length === 0)
       for (const re of [/vllm-api/, /EADDRINUSE: already in use/, /2 active/]) assert.match(text, re)
@@ -147,22 +98,20 @@ describe('port-forward-client-interactions', () => {
   })
 
   test('drawer form: runtime KvGrid, nodes loading, unknown node, non-loopback block, create & edit submit', async () => {
-    const spy = makeSpyCtx()
-    setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: undefined, config: { allowPublicBind: false } })
-    await withCtx(spy, screenEl({ params: { edit: 'r-error' } }), (host) => {
+    const spy = portForwardSpy('screen')
+    await withCtx({ ...sample, nodes: undefined }, spy, screenEl({ params: { edit: 'r-error' } }), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.ok(!drawer.querySelector('.helmx-modal-icon') && drawer.querySelector('.helmx-modal-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.helmx-modal-meta')?.textContent ?? ''))
       assert.ok(buttonByText(drawer, 'Save').disabled && drawer.querySelector('.kv-grid') && /EADDRINUSE: already in use/.test(drawer.textContent ?? '') && drawer.querySelector<HTMLButtonElement>('.helmx-select-trigger')?.disabled)
     })
 
-    setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, config: { allowPublicBind: false } })
-    await withCtx(spy, screenEl({ params: { edit: 'r-stopped' } }), (host) => {
+    await withCtx(sample, spy, screenEl({ params: { edit: 'r-stopped' } }), (host) => {
       const trigger = mustQuery<HTMLButtonElement>(host, '.helmx-select-trigger')
       assert.ok(!trigger.disabled && /deleted-node \(Unknown\)/.test(trigger.textContent ?? ''))
     })
 
     const paramPatches: Array<Record<string, string | undefined>> = []
-    await withCtx(spy, screenEl({ params: { node: 'gpu-1', create: '1' }, setParams: (p) => paramPatches.push(p) }), async (host) => {
+    await withCtx(sample, spy, screenEl({ params: { node: 'gpu-1', create: '1' }, setParams: (p) => paramPatches.push(p) }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.ok(!drawer.querySelector('.helmx-modal-icon') && !drawer.querySelector('.helmx-modal-meta') && !drawer.querySelector('.kv-grid'))
       const listenHost = mustQuery<HTMLInputElement>(drawer, 'input[placeholder="127.0.0.1"]')
@@ -181,8 +130,8 @@ describe('port-forward-client-interactions', () => {
       assert.deepEqual(paramPatches.at(-1), { create: undefined, edit: undefined })
     })
 
-    const editSpy = makeSpyCtx()
-    await withCtx(editSpy, screenEl({ params: { edit: 'r-error' } }), async (host) => {
+    const editSpy = portForwardSpy('screen')
+    await withCtx(sample, editSpy, screenEl({ params: { edit: 'r-error' } }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       const saveBtn = buttonByText(drawer, 'Save')
       const nameInput = mustQuery<HTMLInputElement>(drawer, 'input')
@@ -197,9 +146,8 @@ describe('port-forward-client-interactions', () => {
   })
 
   test('NodePortForwardsSection (single Nodes-center entry; no summary settings panel): filtering and deep-link navigation', async () => {
-    const spy = makeSpyCtx()
-    setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, config: { allowPublicBind: true } })
-    await withCtx(spy, e(C.NodePortForwardsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }), async (host) => {
+    const spy = portForwardSpy('screen')
+    await withCtx({ ...sample, config: { allowPublicBind: true } }, spy, e(C.NodePortForwardsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }), async (host) => {
       assert.ok(/vllm-api/.test(host.textContent ?? '') && !(host.textContent ?? '').includes('local-redis'))
       await actClick(buttonByText(host, 'New mapping'))
       await actClick(buttonByText(host, 'Manage all'))
