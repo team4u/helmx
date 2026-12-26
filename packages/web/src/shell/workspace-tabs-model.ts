@@ -314,6 +314,14 @@ export function isAutoReplaceableNavTarget(
   return wsSpec ? screenDocumentQuery(target, wsSpec) === undefined : !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems, sidebarViews)
 }
 
+/** Screens without a document key can still display distinct routes side by side. */
+export function screenEditorKey(target: Extract<ResolvedTarget, { kind: 'screen' }>, tabKey: string): string {
+  if (tabKey.includes('?') || !target.params) return tabKey
+  const query = new URLSearchParams(target.params)
+  query.sort()
+  return query.size ? `${tabKey}?${query}` : tabKey
+}
+
 export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenEntries): string {
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`

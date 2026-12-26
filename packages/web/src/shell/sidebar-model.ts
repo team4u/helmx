@@ -380,7 +380,7 @@ export const sidebarBadgeCountLabel = (count: number): string => (count > 99 ? '
 export const composeSidebarBadgeLabel = (label: string, badge: ResolvedSidebarBadge | null | undefined): string =>
   badge?.summary ? `${label} · ${badge.summary}` : label
 
-const PANE_TAG_KEYS = { Main: 'shell.paneTag.main', Split: 'shell.paneTag.split', 'Main·Split': 'shell.paneTag.both' } as const
+const PANE_TAG_KEYS = { Main: 'shell.paneTag.main', Split: 'common.workbench', 'Main·Split': 'shell.paneTag.both' } as const
 export const sidebarPaneTagLabel = (paneTag: NonNullable<SidebarTargetPresence['paneTag']>, t: WebMessageTranslator): string => t(PANE_TAG_KEYS[paneTag])
 
 export const presenceNavClassSuffix = (p: SidebarTargetPresence): string =>

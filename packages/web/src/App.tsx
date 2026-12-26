@@ -540,53 +540,54 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
           <WorkspaceHeader connectionDelayMs={connectionBannerDelayMs} />
           <WorkspaceEditors>
-          <div
-            ref={panesRef}
-            className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
-            style={showInlineRightStage && !rightMaximized ? ({ '--helmx-split-ratio': String(splitRatio) } as CSSProperties) : undefined}
-          >
             <div
-              ref={primaryPaneRef}
-              tabIndex={-1}
-              className="helmx-primary-pane"
-              data-helmx-region="primary"
-              data-helmx-panel="primary"
-              data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'primary' ? 'true' : undefined}
-              aria-hidden={(showInlineRightStage && rightMaximized) || undefined}
-              inert={(showInlineRightStage && rightMaximized) || undefined}
-              onPointerDownCapture={focusPrimary}
-              onFocusCapture={focusPrimary}
+              ref={panesRef}
+              className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
+              style={showInlineRightStage && !rightMaximized ? ({ '--helmx-split-ratio': String(splitRatio) } as CSSProperties) : undefined}
             >
-              <MobileWorkspaceTabControls
-                open={mobileTabSwitcherOpen}
-                onOpenChange={handleMobileTabSwitcherOpenChange}
-                hideTopbarTabCount={showMobileBottomNav}
-                portalContainer={shellEl}
-              >
-                <PrimaryStage />
-              </MobileWorkspaceTabControls>
-            </div>
-            {showInlineRightStage && !rightMaximized && (
-              <SplitResizeHandle ratio={splitRatio} containerRef={panesRef} onChange={setSplitRatio} onCommit={handleCommitSplitRatio} onDraggingChange={setResizingSplit} />
-            )}
-            {mountRightStage && (
               <div
-                ref={rightPaneRef}
+                ref={primaryPaneRef}
                 tabIndex={-1}
-                className={`helmx-right-pane${showInlineRightStage ? '' : ' is-collapsed'}`}
-                hidden={!showInlineRightStage}
-                aria-hidden={!showInlineRightStage || undefined}
-                inert={!showInlineRightStage || undefined}
-                data-helmx-region="split"
-                data-helmx-panel="split"
-                data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'split' ? 'true' : undefined}
-                onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
-                onFocusCapture={showInlineRightStage ? focusSplit : undefined}
+                className="helmx-primary-pane"
+                data-helmx-region="primary"
+                data-helmx-panel="primary"
+                data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'primary' ? 'true' : undefined}
+                aria-hidden={(showInlineRightStage && rightMaximized) || undefined}
+                inert={(showInlineRightStage && rightMaximized) || undefined}
+                onPointerDownCapture={focusPrimary}
+                onFocusCapture={focusPrimary}
               >
-                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} overlayRef={assignRightStageOverlay} />
+                <MobileWorkspaceTabControls
+                  open={mobileTabSwitcherOpen}
+                  onOpenChange={handleMobileTabSwitcherOpenChange}
+                  hideTopbarTabCount={showMobileBottomNav}
+                  portalContainer={shellEl}
+                >
+                  <PrimaryStage />
+                </MobileWorkspaceTabControls>
               </div>
-            )}
-          </div>
+              {showInlineRightStage && !rightMaximized && (
+                <SplitResizeHandle ratio={splitRatio} containerRef={panesRef} onChange={setSplitRatio} onCommit={handleCommitSplitRatio} onDraggingChange={setResizingSplit} />
+              )}
+              {mountRightStage && (
+                <div
+                  ref={rightPaneRef}
+                  tabIndex={-1}
+                  className={`helmx-right-pane${showInlineRightStage ? '' : ' is-collapsed'}`}
+                  hidden={!showInlineRightStage}
+                  aria-hidden={!showInlineRightStage || undefined}
+                  inert={!showInlineRightStage || undefined}
+                  data-helmx-region="split"
+                  data-helmx-panel="split"
+                  data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'split' ? 'true' : undefined}
+                  onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
+                  onFocusCapture={showInlineRightStage ? focusSplit : undefined}
+                >
+                  <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} overlayRef={assignRightStageOverlay} />
+                </div>
+              )}
+            </div>
+          </WorkspaceEditors>
           {!focusMode && <MobilePreviewBar />}
           {showMobileBottomNav && (
             <MobileBottomNav
@@ -597,7 +598,6 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               portalContainer={shellEl}
             />
           )}
-          </WorkspaceEditors>
         </main>
         <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
         {activeModal?.kind === 'command-palette' && (

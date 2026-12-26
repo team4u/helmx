@@ -9,6 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { clickAndWait } from './helpers/shell-interactions.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
@@ -21,7 +22,7 @@ import { actClick, actKey, actType, flushMacrotask, waitForCondition } from './h
 import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { resetPluginClientCache } from '../src/lib/plugin-client.js'
-import { useHelmxStore } from '../src/lib/store-context.js'
+import { useHelmxExternalStore, useHelmxStore } from '../src/lib/store-context.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import {
   doAndSettle, host, mockViewportWidth, mountDocumentApp, navHash, originalMatchMedia,
@@ -34,13 +35,14 @@ type StoreHandle = ReturnType<typeof useHelmxStore>
 const control = {
   /** Captured by the seeded screen, which renders inside the real App's store providers. */
   store: null as StoreHandle | null,
+  external: null as ReturnType<typeof useHelmxExternalStore>,
   guards: [] as string[],
   modes: {} as Record<string, GuardMode>,
   pendingResolvers: [] as Array<() => void>,
   writeParams: new Map<string, () => void>(),
 }
 const resetControl = (): void => {
-  control.store = null; control.guards = []; control.modes = {}; control.pendingResolvers = []; control.writeParams.clear()
+  control.store = null; control.external = null; control.guards = []; control.modes = {}; control.pendingResolvers = []; control.writeParams.clear()
 }
 const S = (): StoreHandle => { assert.ok(control.store !== null, "store not captured"); return control.store }
 const docHash = (path: string): string => formatLocationHash({
@@ -54,6 +56,7 @@ function DocsScreen(_props: Partial<ScreenProps>): React.ReactElement {
   const setParams = scope.setParams
   const { pinTab, closeTab } = useScreenTabHost()
   control.store = useHelmxStore()
+  control.external = useHelmxExternalStore()
   const path = params['path'] ?? ''
   const [dirty, setDirty] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
@@ -188,6 +191,31 @@ describe('right-stage-draft-guard', () => {
     assert.ok(!S().rightOpen && input.isConnected)
     await doAndSettle(() => S().closeWorkspaceTab('c/1'))
     assert.ok(S().rightOpen && input === draftInput('a.md') && input.value === 'local only')
+  })
+
+  test('moving a conversation preserves one live composer, selection and panel focus', async () => {
+    await mountDrafts('a.md')
+    await doAndSettle(() => S().openRightConversation(11))
+    const composer = await waitForComposerEditor(activeFrame())
+    await doAndSettle(() => { setComposerText(composer, 'discussion'); composer.setSelectionRange(2, 7) })
+    await doAndSettle(() => S().promoteRightTargetToPrimary())
+    assert.ok(q('.helmx-primary-pane')!.contains(composer))
+    assert.deepEqual([control.external!.getNavSlice().focusedPanel, composer.value, composer.selectionStart, composer.selectionEnd], ['primary', 'discussion', 2, 7])
+    assert.ok(document.activeElement === composer, `${control.external!.getNavSlice().focusedPanel}: ${document.activeElement?.tagName} ${document.activeElement?.className}`)
+    await doAndSettle(() => S().moveWorkspaceTabToRightStage())
+    assert.ok(activeFrame().contains(composer))
+    assert.deepEqual([control.external!.getNavSlice().focusedPanel, composer.value, composer.selectionStart, composer.selectionEnd], ['split', 'discussion', 2, 7])
+    assert.ok(document.activeElement === composer, `${control.external!.getNavSlice().focusedPanel}: ${document.activeElement?.tagName} ${document.activeElement?.className}`)
+  })
+
+  test('the same non-document screen can display different route parameters side by side', async () => {
+    await mountDrafts('a.md')
+    const page = { kind: 'screen' as const, pluginId: PLUGIN, screenId: 'docs' }
+    await doAndSettle(() => S().openTarget({ ...page, params: { folder: 'left' } }))
+    await doAndSettle(() => S().openTarget({ ...page, params: { folder: 'right' } }, { split: true }))
+    const primary = q('.helmx-primary-pane [data-testid="draft-input"]')
+    const right = q('[data-testid="draft-input"]', activeFrame())
+    assert.ok(primary && right && right !== primary)
   })
 
   test('unlock restores the current tab’s editor and leaves the locked workspace with its source', async () => {

@@ -33,7 +33,7 @@ export function ConversationViewActionsMenu({
   const prependItems: RowMenuPrependItem[] = [{
     key: 'open-split',
     icon: 'panel-right',
-    label: t('shell.sidebar.openInRightSplit'),
+    label: t('common.openInWorkbench'),
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>,
     onSelect: () => onOpenSplit(targetConversationId),
   }]

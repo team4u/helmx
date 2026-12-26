@@ -156,7 +156,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     const splitControl = rightOpen || rightStage.tabs.length > 0 ? null : (
       <SplitOpenMenu
         triggerIcon="panel-right"
-        triggerLabel={t('shell.split.openPicker')}
+        triggerLabel={t('common.openInWorkbench')}
         triggerTooltip={t('shell.split.openPickerWithShortcut', { shortcut: modJ })}
         triggerClassName="workspace-tab-split-picker-btn"
         testId="workspace-tab-split-picker-btn"

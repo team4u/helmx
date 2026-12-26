@@ -50,7 +50,7 @@ export function OmniboxHeader({
       <div className="palette-search-wrap">
         {splitMode && (
           <Badge tone="accent" className="omnibox-split-mode-badge" data-testid="omnibox-split-mode-badge">
-            {t('modals.palette.splitModeBadge')}
+            {t('common.workbench')}
           </Badge>
         )}
         {contextOnly && surfaceLabel !== '' && (

@@ -256,7 +256,7 @@ describe('conversation-right-stage-desktop', () => {
       assert.equal(q<HTMLElement>('.preview-modal-body')!.scrollTop, 184)
       await actClick(q<HTMLButtonElement>('button[aria-label="Go forward"]')!)
       await waitForCondition(() => q('.preview-modal .code-line[data-highlighted="true"]') !== null)
-      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
+      await actClick(q<HTMLButtonElement>('.preview-modal button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => q('.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]', host!) !== null)
       const tabStrip = q('.right-stage-tab-bar', host!)!
       assert.ok(q('main.helmx-main-stage > .workspace-header > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
@@ -270,7 +270,7 @@ describe('conversation-right-stage-desktop', () => {
 
       await actClick(secondChip)
       await waitForCondition(() => q('.preview-modal .artifact-markdown-preview') !== null)
-      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
+      await actClick(q<HTMLButtonElement>('.preview-modal button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => (q('.helmx-right-pane [data-preview-surface="file"] .artifact-markdown-preview', host!)?.textContent ?? '').includes('Second File v1'))
       assert.ok(qa('[role="tab"]', tabStrip).length === 2 && q('[data-tab-key="file:1:src/first.ts"]', tabStrip))
       const secondTab = q('[data-tab-key="file:1:src/second.ts"]', tabStrip)!
@@ -321,7 +321,7 @@ describe('conversation-right-stage-desktop', () => {
       await waitForCondition(() => document.activeElement === toolLink)
       await actClick(toolLink)
       await waitForCondition(() => q('.preview-modal .preview-modal-code') !== null)
-      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
+      await actClick(q<HTMLButtonElement>('.preview-modal button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => !q('.preview-modal') && q('.right-stage-overlay-dialog [data-preview-surface="file"]') !== null)
       assert.equal(q('.helmx-timeline-detail'), null)
       await actClick(q('.right-stage-overlay-dialog .right-stage-back-btn, .right-stage-overlay-dialog .right-stage-collapse-btn'))

@@ -44,7 +44,7 @@ export function PluginScreenActions({ screen, title, cardName }: {
         <DropdownMenuPortal>
           <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
             <DropdownMenuItem icon="panel-right" onSelect={() => actions.openTarget(target, { split: true })}>
-              {t('shell.sidebar.openInRightSplit')}
+              {t('common.openInWorkbench')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenuPortal>

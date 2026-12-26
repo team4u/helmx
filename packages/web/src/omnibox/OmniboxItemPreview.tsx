@@ -182,7 +182,7 @@ export function OmniboxItemPreview({
 
       <div className="omnibox-item-preview-actions">
         <Button type="button" variant="primary" size="sm" onClick={() => onExecute(item)}>{primaryLabel}</Button>
-        {canSplit && <Button type="button" variant="secondary" size="sm" onClick={() => onExecute(item, { forceSplit: true })}>{t('modals.omnibox.previewOpenSplit')}</Button>}
+        {canSplit && <Button type="button" variant="secondary" size="sm" onClick={() => onExecute(item, { forceSplit: true })}>{t('common.openInWorkbench')}</Button>}
         {dismissAction && onDismissIndicator && (
           <Button type="button" variant="secondary" size="sm" pending={dismissPending} data-testid="omnibox-preview-dismiss-btn" title={`${t(dismissAction.labelKey)} (${formatShortcutDisplay('Alt+M')})`} onClick={() => onDismissIndicator(item)}>
             {t(dismissAction.labelKey)}

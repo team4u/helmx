@@ -20,6 +20,7 @@ export const commonMessages = defineMessages({
   'common.resetFilters': ['Reset filters', '重置筛选条件'],
   'common.confirmDeletion': ['Confirm deletion', '确认删除'],
   'common.irreversibleAction': ['This action cannot be undone.', '此操作无法撤销。'],
+  'common.openInWorkbench': ['Open in workbench', '在工作台打开'],
   'common.workbench': ['Workbench', '工作台'],
   'common.model': ['Model', '模型'],
   'common.workingDirectory': ['Working directory', '工作目录'],

@@ -223,7 +223,7 @@ export function PreviewShell({
               </DropdownMenuItem>}
               {html && <>
                 {compactHtml && <>
-                  <DropdownMenuItem icon="panel-right" onSelect={reader.pin}>{t('conv.preview.pin')}</DropdownMenuItem>
+                  <DropdownMenuItem icon="panel-right" onSelect={reader.pin}>{t('common.openInWorkbench')}</DropdownMenuItem>
                   {history.back && <DropdownMenuItem icon="arrow-left" onSelect={history.back}>{t('conv.preview.back')}</DropdownMenuItem>}
                   {history.forward && <DropdownMenuItem icon="arrow-right" onSelect={history.forward}>{t('conv.preview.forward')}</DropdownMenuItem>}
                 </>}
@@ -366,7 +366,7 @@ export function PreviewShell({
               {sequence}
               {toggleToolbar}
               {showToolbar ? null : actionsNode}
-              <IconButton size="sm" icon="panel-right" label={t('conv.preview.pin')} title={t('conv.preview.pin')} onClick={reader.pin} />
+              <IconButton size="sm" icon="panel-right" label={t('common.openInWorkbench')} title={t('common.openInWorkbench')} onClick={reader.pin} />
             </>
           )}
           toolbar={showToolbar && !(htmlStage && hideToolbar) ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={modeNode} meta={headerBadges} actions={actionsNode} /> : undefined}

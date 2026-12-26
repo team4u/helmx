@@ -36,7 +36,7 @@ import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitContr
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
-import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
+import { screenEditorKey, targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import {
   busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
@@ -265,7 +265,7 @@ function RightStageAuxiliaryFrameHost({
   if (frame.kind === 'screen') {
     return <div className="right-stage-frame" data-right-frame-visible={isVisible} hidden={!isVisible} aria-hidden={!isVisible || undefined}>
       <div className="right-stage-target-frame">
-        <EditorSlot name={targetToWorkspaceTabKey(frame, screens)} panel="split" active={isActive} visible={isVisible}>
+        <EditorSlot name={screenEditorKey(frame, targetToWorkspaceTabKey(frame, screens))} panel="split" active={isActive} visible={isVisible}>
           {renderTargetPane(frame, { visible: isVisible, tabKey: frameKey, onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab })}
         </EditorSlot>
       </div>
@@ -422,7 +422,7 @@ export function RightStageShell({
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, dirtyTabKeySet), [rightStage, dirtyTabKeySet])
   const activeAriaLabel = useMemo(() => activeFrame !== undefined
     ? resolveRightStageAriaLabel({ activeFrame, conversations, activeConversationDetailTitle: activeConvDetail?.title, artifactNames, groupedUi, locale, t })
-    : t('conv.rightStage.stageAria'),
+    : t('common.workbench'),
   [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t])
 
   // Only the compact overlay dialog merges navigation into the frame topbar (back + `[N]`).
@@ -494,15 +494,7 @@ export function RightStageShell({
       ) : null}
       {/* Stable child positions: live non-conversation tabs always render from the same list, so
           collapsing, reopening or crossing the inline/overlay boundary never remounts a document. */}
-      <div className="right-stage-body" onScrollCapture={({ target, currentTarget }) => {
-        if (!(target instanceof HTMLElement) || !currentTarget.contains(target) ||
-          target.closest('[hidden], .right-stage-conv-frame, [data-activity-scroll="manual"]')) return
-        const positions = scrollPositions.current
-        for (const el of positions.keys()) if (!currentTarget.contains(el)) positions.delete(el)
-        const { scrollTop: top, scrollLeft: left } = target
-        if (top === 0 && left === 0) positions.delete(target)
-        else positions.set(target, { top, left })
-      }}>
+      <div className="right-stage-body">
         {inline
           ? convWindows.map((win) => {
               const key = `c:${win.conversationId}`
@@ -568,6 +560,27 @@ export function RightStageShell({
   // or crossing the inline/overlay breakpoint never remounts an editor.
   const overlayOpen = !inline && isVisibleStage
   const stagePointerDowns = useRef(new WeakSet<Event>())
+  // Editors are portals. Native capture follows the stage DOM even when React ancestry changes.
+  useIsomorphicLayoutEffect(() => {
+    const host = stageHostRef.current
+    if (!host) return
+    const trackPointer = (event: Event) => { stagePointerDowns.current.add(event) }
+    const remember = ({ target }: Event) => {
+      if (!(target instanceof HTMLElement) || !target.closest('.right-stage-body') ||
+          target.closest('[hidden], .right-stage-conv-frame, [data-activity-scroll="manual"]')) return
+      const positions = scrollPositions.current
+      for (const el of positions.keys()) if (!host.contains(el)) positions.delete(el)
+      const { scrollTop: top, scrollLeft: left } = target
+      if (top === 0 && left === 0) positions.delete(target)
+      else positions.set(target, { top, left })
+    }
+    host.addEventListener('scroll', remember, true)
+    host.addEventListener('pointerdown', trackPointer, true)
+    return () => {
+      host.removeEventListener('scroll', remember, true)
+      host.removeEventListener('pointerdown', trackPointer, true)
+    }
+  }, [])
   const inlineSlotRef = useRef<HTMLDivElement | null>(null)
   const overlaySlotRef = useRef<HTMLDivElement | null>(null)
   const placeStageHost = useCallback((preferred: HTMLElement | null): void => {
@@ -621,10 +634,7 @@ export function RightStageShell({
   // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.
   const stageContent = (
     <FloatingPortalContainerHost active={!inline}>
-      <div
-        className="right-stage-stage-content"
-        onPointerDownCapture={overlayOpen ? (event) => stagePointerDowns.current.add(event.nativeEvent) : undefined}
-      >
+      <div className="right-stage-stage-content">
         <FloatingLayerRegistryContext.Provider value={floatingLayerRegistry}>
           <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
         </FloatingLayerRegistryContext.Provider>

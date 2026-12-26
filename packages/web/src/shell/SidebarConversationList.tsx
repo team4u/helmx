@@ -900,7 +900,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(res.targetId)
   }
 
-  const splitLabel = t('shell.sidebar.openInRightSplit')
+  const splitLabel = t('common.openInWorkbench')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
     readConversationCache,
     titleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,

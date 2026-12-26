@@ -6,7 +6,7 @@ import {
   useAuthConnection, useGroupedUi, useHelmxExternalStore, usePlugins, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
-import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
+import { screenEditorKey, targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { ScreenHost } from './ScreenHost.js'
 import { useScreenTabBinding } from './use-screen-tab-binding.js'
 import {
@@ -150,7 +150,7 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
       data-screen-frame-visible={visible ? 'true' : 'false'}
       hidden={!visible}
     >
-      <EditorSlot name={entry.tabKey} panel="primary" active={visible} visible={visible}>
+      <EditorSlot name={screenEditorKey(entry.target, entry.tabKey)} panel="primary" active={visible} visible={visible}>
         <ScreenHost
           pluginId={entry.target.pluginId}
           screenId={entry.target.screenId}

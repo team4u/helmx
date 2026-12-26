@@ -176,7 +176,7 @@ function ViewNavGroup({
           <SidebarPaneTag paneTag={presence.paneTag} />
           {badge && !badge.dot && badge.count > 0 && <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">{sidebarBadgeCountLabel(badge.count)}</Badge>}
           {badge?.dot && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="sidebar-view-badge-dot" />}
-          <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />
+          <SidebarOpenMenu label={t('common.openInWorkbench')} onOpen={openSplit} />
         </span>
       </div>
     )
@@ -382,7 +382,7 @@ function SettingsNavGroup({
             </button>
             <span className="nav-item-meta">
               <SidebarPaneTag paneTag={presence.paneTag} />
-              <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />
+              <SidebarOpenMenu label={t('common.openInWorkbench')} onOpen={openSplit} />
             </span>
           </div>
         )

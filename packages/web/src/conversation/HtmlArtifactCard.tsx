@@ -60,7 +60,7 @@ function VisibleCard({ items, index, conversationId, move }: CardProps & { index
       actions={<>
         {items.length > 1 && <PreviewSequence index={index} count={items.length} move={move} />}
         {html && <HtmlPreviewControls html={html} source={false} inline />}
-        <IconButton size="sm" icon="panel-right" label={t('conv.preview.pin')} onClick={event => open(event, true)} />
+        <IconButton size="sm" icon="panel-right" label={t('common.openInWorkbench')} onClick={event => open(event, true)} />
         <IconButton size="sm" icon="maximize" label={t('conv.html.enlarge')} onClick={event => open(event)} />
       </>} />
     {error ? <Callout tone="err"><div className="preview-modal-error-row">
