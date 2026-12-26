@@ -65,7 +65,7 @@ function fixture(canCompare = false) {
   return { ...h, state, revise, remove, group }
 }
 
-test('dispatch detail closes before comparison and source navigation, independent of later work and delivery', async () => {
+test('dispatch details separate verified progress and delivery from the initial request and close before navigation', async () => {
   const h = fixture(true)
   const scope = { pluginId: 'test:groups', id: 'team' }
   await h.group(scope)
@@ -75,17 +75,19 @@ test('dispatch detail closes before comparison and source navigation, independen
   await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} onClose={close} />, async ({ container }) => {
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', doing: 'Running device tests' }))
     assert.match(container.textContent!, /Tablet.*Check release/)
-    assert.doesNotMatch(container.textContent!, /Running device tests|进行中|等待回报|查看原文/)
+    assert.match(container.textContent!, /进行中.*Running device tests/)
+    assert.doesNotMatch(container.textContent!, /查看原文/)
     await actClick(buttonByText(container, '打开会话 #2'))
-    const content = container.textContent
     h.state.task = { ...dispatch, scope, turnEnded: true }
     await h.revise()
-    assert.equal(container.textContent, content)
+    assert.match(container.textContent!, /本轮结束.*等待回报/)
+    assert.doesNotMatch(container.textContent!, /Running device tests/)
     for (const report of [blocker, result]) {
       h.state.task = { ...dispatch, scope, status: report.kind, reports: [{ ...report, scope, delivery: 'pending' }] }
       await h.revise()
       assert.match(container.textContent!, /Check release/)
-      assert.doesNotMatch(container.textContent!, /待投递|遇到阻塞|已收到回报/)
+      assert.match(container.textContent!, /待投递/)
+      assert.ok(container.textContent!.includes(report.summary))
       await actClick(buttonByText(container, '查看原文'))
     }
     assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:2?entry=17', 'conversation:2?entry=26'])
@@ -310,7 +312,7 @@ test('only the current verified dispatch offers question navigation and releases
     const [old, current] = container.children
     await h.updateConversation(working)
     assert.match(current!.textContent!, /Verify billing/)
-    assert.doesNotMatch(container.textContent!, /Checking invoices|进行中|等待回报/)
+    assert.match(current!.textContent!, /进行中.*Checking invoices/)
     assert.match(old!.textContent!, /Check release/)
     await h.updateConversation(blocked)
     assert.match(current!.textContent!, /Which plan\?/)
@@ -363,7 +365,8 @@ test('an answered automatic blocker remains a historical report and closing the 
     assert.match(row.textContent!, /Confirm release/)
     assert.ok(buttonByText(row, '前往回答'))
     await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Testing again' }))
-    assert.doesNotMatch(row.textContent!, /Testing again|进行中|前往回答|Confirm release/)
+    assert.match(row.textContent!, /进行中.*Testing again/)
+    assert.doesNotMatch(row.textContent!, /前往回答|Confirm release/)
     h.state.task = { ...h.state.task, status: 'pending' }
     await h.revise()
     assert.doesNotMatch(row.textContent!, /阻塞|Missing test device|等待答复/)

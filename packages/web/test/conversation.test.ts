@@ -249,7 +249,8 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
   ], { toolViews, live: { conversationId: 1, text: '', thinking: '汇总 worker 结果…', tools: [], updatedAt: 3 } })[0]!
   assert.ok(nextTurn.kind === 'assistant')
   const nGroups = nextTurn.segments.filter((s) => s.kind === 'step-group')
-  assert.ok(nGroups.length === 2 && nGroups[0]!.kind === 'step-group' && !nGroups[0]!.active && nGroups[1]!.kind === 'step-group' && nGroups[1]!.active && nGroups[1]!.steps.some((s) => s.kind === 'thinking' && s.thinking.active))
+  assert.ok(nGroups.length === 1 && nGroups[0]!.active)
+  assert.deepEqual(nGroups[0]!.steps.map(step => step.kind === 'thinking' ? step.thinking.active : step.tool.status), [false, 'done', true])
 
   // live generation 思考活动不变量
   type GenBlock = { type: 'thinking'; thinking: string } | { type: 'text'; text: string } | { type: 'toolCall'; name: string; arguments?: unknown }

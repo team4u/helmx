@@ -152,9 +152,10 @@ function VerifiedRecord(row: VerifiedProps & { members?: Record<string, string> 
   if (!row.incoming) {
     const latest = task.status === 'result' || task.status === 'blocked' ? task.reports.at(-1) : undefined
     // A direct request can cross projects. Only independent peers or verified members share questions.
-    const canAnswer = !report && members && (task.scope || task.independent) && !task.turnEnded && task.submissionId
+    const monitor = !report && members && (task.scope || task.independent) && !task.turnEnded && task.submissionId
       && (task.status === 'pending' || latest?.automaticAsk) && members[source] === task.scope?.id && members[target] === task.scope?.id
     const evidence = receipt ?? (latest && matches(task, latest) ? latest : undefined)
+    const response = !report && evidence && !evidence.automaticAsk ? evidence : undefined
     const title = receipt ? [destination, deliveryLabel(receipt, t)].filter(Boolean).join(' · ') : name
     return <>
       <ToolDetailSection title={title} actions={<>
@@ -163,7 +164,12 @@ function VerifiedRecord(row: VerifiedProps & { members?: Record<string, string> 
       </>}>
         <ToolDetailText text={text} />
       </ToolDetailSection>
-      {canAnswer && <PendingQuestion task={task} open={open} />}
+      {response && <ToolDetailSection title={[
+        response.kind === 'blocked' ? t('Blocked', '遇到阻塞') : t('Result', '工作结果'), deliveryLabel(response, t),
+      ].join(' · ')}><ToolDetailText text={reportSummary(response, t)} /></ToolDetailSection>}
+      {!report && task.status === 'closed' && <ToolDetailText text={t('Request closed', '委托已结束')} />}
+      {!report && task.status === 'pending' && task.turnEnded && <ToolDetailText text={t('Turn ended · Awaiting report', '本轮结束 · 等待回报')} />}
+      {monitor && <RequestProgress task={task} open={open} />}
     </>
   }
 
@@ -180,25 +186,29 @@ function VerifiedRecord(row: VerifiedProps & { members?: Record<string, string> 
     </>} />
 }
 
-function PendingQuestion({ task, open }: { task: Task; open: (target: string, askId: string) => void }) {
+function RequestProgress({ task, open }: { task: Task; open: (target: string, askId: string) => void }) {
   const host = usePluginClientHost()
   const locale = usePluginLocale()
   const t = useText()
   const target = task.targetConversationId
-  const subscribe = useCallback((notify: () => void) => {
-    const unsubscribeSummary = host.subscribeConversationSummary(target, notify)
-    const unsubscribeAsks = host.subscribeConversationPendingAsks(target, notify)
-    return () => { unsubscribeSummary(); unsubscribeAsks() }
-  }, [host, target])
+  const subscribe = useCallback((notify: () => void) => host.subscribeConversationSummary(target, notify), [host, target])
+  const subscribeAsks = useCallback((notify: () => void) => host.subscribeConversationPendingAsks(target, notify), [host, target])
+  const readWorker = () => host.getConversationSummary(target)
+  const worker = useSyncExternalStore(subscribe, readWorker, readWorker)
   const read = () => {
-    const worker = host.getConversationSummary(target)
     if (!worker?.pendingAskCount || worker.runSubmissionId !== task.submissionId || worker.runStartedAt === undefined) return
     const start = worker.runStartedAt
     return host.getConversationPendingAsks(target).find(a => a.conversationId === target && a.status === 'pending'
       && a.kind === 'question' && a.ownerPluginId === 'core:ask_user' && a.createdAt >= start)
   }
-  const ask = useSyncExternalStore(subscribe, read, read)
-  if (!ask) return null
+  const ask = useSyncExternalStore(subscribeAsks, read, read)
+  if (!worker || worker.runSubmissionId !== task.submissionId) return null
+  if (!ask) {
+    if (worker.pendingAskCount) return <ToolDetailText text={t('Waiting for input', '等待答复')} />
+    if (worker.status !== 'working') return null
+    const doing = worker.doing?.trim()
+    return <ToolDetailText text={[t('Working', '进行中'), doing && doing !== 'thinking...' && truncateText(doing, 100)].filter(Boolean).join(' · ')} />
+  }
   return <ToolDetailSection title={t('Question', '提问')} actions={
     <Button size="sm" onClick={() => open(`conversation:${target}`, ask.id)}>{t('Answer', '前往回答')}</Button>
   }>
