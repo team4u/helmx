@@ -146,6 +146,15 @@ describe('运行租约释放与对账', { concurrent: true }, () => {
 })
 
 describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注入', { concurrent: true }, () => {
+  it('当前会话的精确有效登记无需执行 Git，其他会话须核实磁盘事实', async () => {
+    const { kvStore, isolation, execCalls } = makeFakeIsolation({ gatedExistsPath: '/checkout' })
+    seedFakeRecord(kvStore, 'local:/checkout')
+    assert.equal((await isolation.resolveWorktree(42)).kind, 'managed')
+    assert.equal(execCalls.length, 0)
+    assert.equal((await isolation.resolveWorktree(43)).kind, 'unknown')
+    assert.equal(execCalls.length, 1)
+  })
+
   it('元数据/权限/参数校验 + 完整 hold 生命周期 + 独立注册与 isPathInUse', async () => {
     const dir = dirFor('t22-life')
     const repo = makeGitRepo(join(dir, 'repo'))
@@ -232,7 +241,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     const repo2 = makeGitRepo(join(dir2, 'repo'))
     const solo = await openWorkflowPluginHost({ repoDir: repo2, dataDir: join(dir2, 'data'), docs: new MemoryKvStore(), plugins: 'worktree-only' })
     try {
-      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'worktree_attach_current', 'worktree_detach_current'])
+      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'resolve_worktree', 'worktree_attach_current', 'worktree_detach_current'])
       for (const tn of ['cleanup_worktree', 'worktree_attach_current', 'worktree_detach_current']) assert.ok(solo.host.listTools().some((t) => t.name === tn))
     } finally { await solo.close(); rmSync(dir2, { recursive: true, force: true }) }
 

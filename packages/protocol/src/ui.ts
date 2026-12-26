@@ -232,6 +232,7 @@ export const SKILL_DETAIL_SECTION_SLOT = 'builtin:skill/detail-section' as const
 export const COMPOSER_STATUS_SLOT = 'builtin:composer/status' as const
 export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
+export const COMPOSER_ENV_SLOT = 'builtin:composer/environment' as const
 export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
 export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
@@ -242,7 +243,7 @@ export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
-  COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT,
+  COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
   COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
@@ -272,6 +273,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(COMPOSER_STATUS_SLOT, 'builtin:composer', 'status', 'ComposerStatusSlotProps', 'optional', 'Read-only telemetry row below composer (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_TOOLBAR_SLOT, 'builtin:composer', 'toolbar', 'ComposerToolbarSlotProps', 'optional', 'Compact interactive input controls inside composer toolbar (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_MENU_SLOT, 'builtin:composer', 'menu', 'ComposerMenuSlotProps', 'optional', 'Action and mode items inside the composer unified + dropdown menu (persisted conversation or standby draft)'),
+  hostSlot(COMPOSER_ENV_SLOT, 'builtin:composer', 'environment', 'ComposerEnvSlotProps', 'required', 'Read-only badges beside the locked working directory above the composer'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
   hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
   hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and threads view'),
@@ -600,6 +602,14 @@ export interface ComposerController {
 export interface ComposerScopeProps {
   conversation: ConversationSummary
   composer: ComposerController
+}
+
+/** Return null when there is no badge. A visible badge also reveals the working directory. */
+export interface ComposerEnvSlotProps {
+  conversationId: number
+  nodeId: string
+  cwd: string
+  offline: boolean
 }
 
 export interface ComposerStatusSlotProps {

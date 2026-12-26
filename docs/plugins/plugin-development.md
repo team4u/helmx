@@ -496,9 +496,9 @@ function PanelBody(): ReactNode {
 
 提供会话分组的 `sidebar.item` 可以用 `conversationGroups.membershipDoc` 指明存储成员关系的公开持久 `sessionDoc`。有归属时存入文档，解除归属时删除。宿主依据文档是否存在提供 `ConversationSummary.hasGroupMembership`，停用分组提供方期间也能核对。需要确保输入只进入独立会话时，在 `meta` 传入 `[CORE_CONVERSATION_GROUPS]: { scopeId: null }`。宿主在输入钩子前和提交前各检查一次。
 
-### 15 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+### 宿主保留插槽（`HOST_SLOT_CATALOG`）
 
-通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 15 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
+通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
 
 | 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
 | :--- | :--- | :--- | :--- |
@@ -511,6 +511,7 @@ function PanelBody(): ReactNode {
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；只读指标用纯文本。可点击指标用 `.helmx-toolbar-pill` 直接显示读数，详情放在 Popover。容量告警和异常使用对应的状态色或状态点 |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
+| `COMPOSER_ENV_SLOT` | `builtin:composer/environment` | `required` | `ComposerEnvSlotProps` 提供 `conversationId`、`nodeId`、`cwd` 和 `offline`。环境锁定后可返回只读 `<Badge>`，宿主同时显示目录。无内容时返回 `null`。 |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `required` | `ConversationHeaderSlotProps` 接收当前会话、`isSplit`、`mobile` 和 `menuOpen`。在菜单打开期间通过副作用调用 `registerMenuItems(items)`，将返回值用作清理函数。后续确认弹窗放在标题组件内，菜单关闭时仍可操作。 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `required` | `ConversationThreadsSlotProps` 在 `header` 模式用 `registerAnchors` 登记来源，在 `inline` 按条目或调用 ID 显示关联内容，`map` 显示脉络。注册效果返回注销函数。 |

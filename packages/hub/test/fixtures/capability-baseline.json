@@ -3266,6 +3266,11 @@
       ]
     },
     {
+      "qualifiedId": "builtin:worktree:resolve_worktree",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
       "qualifiedId": "builtin:worktree:worktree_attach_current",
       "visibility": "public",
       "inputFields": []
@@ -4099,6 +4104,7 @@
     "builtin:workflow:tool.view:subagent-card",
     "builtin:workflow:tool.view:switch-model-card",
     "builtin:workflow:tool.view:workflow-card",
-    "builtin:workflow:workbench.panel:tasks"
+    "builtin:workflow:workbench.panel:tasks",
+    "builtin:worktree:plugin.slot:worktree-badge"
   ]
 }
