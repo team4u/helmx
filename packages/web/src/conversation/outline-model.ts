@@ -15,6 +15,7 @@ import {
   type TimelineItem,
   type ToolTrace,
 } from './timeline-model.js'
+import { timelineAnchorId } from './timeline-containment-model.js'
 import { presentAssistantTurn } from './tool-execution-model.js'
 
 export interface OutlineHumanNode {
@@ -161,7 +162,7 @@ function makeAssistantNode(
 function appendAssistantNodes(
   turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator,
 ): void {
-  const anchorId = String(turn.entryIds[0] ?? turn.key)
+  const anchorId = timelineAnchorId(turn)
   const { processBlocks, visibleBlocks } = presentAssistantTurn(turn)
   // A batch has one outline anchor per tool, in rendered order.
   const segments = [...processBlocks, ...visibleBlocks].flatMap<AssistantSegment>(block => block.kind === 'tool-batch'

@@ -1,5 +1,5 @@
 export interface AnswerPosition {
-  index: number
+  key: string
   offset: number
   height: number
   width: number
@@ -38,10 +38,10 @@ function visibleEntry(scroller: HTMLElement) {
 
 function captureAnswer(element: HTMLElement | undefined, viewportTop: number) {
   if (!element) return
-  const index = Number(element.dataset.answerBlock)
-  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== element.dataset.answerBlock) return
+  const key = element.dataset.answerBlock
+  if (!key) return
   const { top, height, width } = element.getBoundingClientRect()
-  if (height > 0) return { element, position: { index, offset: top - viewportTop, height, width } }
+  if (height > 0) return { element, position: { key, offset: top - viewportTop, height, width } }
 }
 
 export function captureTimelineScrollAnchor(scroller: HTMLElement, mode: 'live' | 'reading' = 'live'): TimelineScrollAnchor | undefined {
@@ -65,9 +65,8 @@ export function captureTimelineScrollAnchor(scroller: HTMLElement, mode: 'live' 
 }
 
 export function resolveAnswerAnchor(row: HTMLElement, position: AnswerPosition, previous?: HTMLElement) {
-  const index = String(position.index)
-  const element = previous && previous.dataset.answerBlock === index && row.contains(previous)
-    ? previous : row.querySelector<HTMLElement>(`.msg-ai-block [data-answer-block="${index}"]`)
+  const element = previous && row.contains(previous) ? previous
+    : Array.from(row.querySelectorAll<HTMLElement>('.msg-ai-block > [data-answer-block]')).find(el => el.dataset.answerBlock === position.key)
   if (!element) return
   const rect = element.getBoundingClientRect()
   if (rect.height > 0) return { element, rect }
@@ -109,7 +108,7 @@ export function restoreTimelineScrollAnchor(scroller: HTMLElement, anchor: Timel
   const wasConnected = anchor.element.isConnected && scroller.contains(anchor.element)
   const target = wasConnected
     ? anchor.element
-    : findAnchor(scroller, '[data-turn-tail-id]', 'turnTailId', anchor.turnTailId) ??
+    : (anchor.entryId?.startsWith('turn:') ? undefined : findAnchor(scroller, '[data-turn-tail-id]', 'turnTailId', anchor.turnTailId)) ??
       findAnchor(scroller, '[data-entry-id]', 'entryId', anchor.entryId)
   if (target === undefined) return
   // A newly loaded turn head can renumber the answer blocks. Keep the existing tail compensation then.

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { DISCLOSURE_SCROLLING_ATTR, findOutlineReadingIndex, getOutlineReadingLine, listenForOutlineScrollInput, useReadingPosition } from '@helmx/ui'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../lib/types.js'
-import { captureTimelineReadingPosition, parseTimelineReadingPosition, resolveTimelineReadingTarget } from './timeline-reading-position.js'
+import { answerReadingOffset, captureTimelineReadingPosition, parseTimelineReadingPosition, resolveTimelineReadingTarget } from './timeline-reading-position.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { sameOutlineAnchor, type OutlineAnchor } from './outline-model.js'
 import { countNewTimelineMessages } from './timeline-unread-model.js'
@@ -16,15 +16,15 @@ import {
   resolveCharsPerLine,
 } from './timeline-containment-model.js'
 import type { TimelineItem } from './timeline-model.js'
-import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
+import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor, type AnswerPosition, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
 
 const TURN_HEADING_SELECTOR =
-  '.msg-ai-block > .msg-ai-body h1:not(.sr-only), .msg-ai-block > .msg-ai-body h2:not(.sr-only), .msg-ai-block > .msg-ai-body h3:not(.sr-only)'
+  ':is(.msg-ai-block, .msg-ai-process-body) > .msg-ai-body :is(h1, h2, h3):not(.sr-only)'
 const FOLLOW_BOTTOM_MARGIN_PX = 240
 const SCROLL_NAV_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 const PHYSICAL_CANCEL_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const
 
-type AnchorAlignment = 'start' | 'center' | number
+type AnchorAlignment = 'start' | 'center' | number | AnswerPosition
 type InitialBottomEndReason = 'settled' | 'user-input' | 'cancelled'
 
 const escapeAttrValue = (value: string): string => value.replace(/["\\]/g, (ch) => `\\${ch}`)
@@ -45,7 +45,8 @@ function calibrateScroll(scroller: HTMLElement, goal:
   const anchor = 'target' in goal
   const element = anchor ? goal.target : scroller
   // Saved pixel offsets expire when a width change hands positioning over to the reflow anchor.
-  const readingWidth = anchor && typeof goal.alignment === 'number' ? scroller.clientWidth : undefined
+  const readingWidth = anchor && typeof goal.alignment !== 'string' ? scroller.clientWidth : undefined
+  let awaitingHeight = false
   let lastTop = anchor ? scroller.scrollTop : Number.NaN
   let lastSample = Number.NaN
   let finished = false, frame = 0, corrections = 0, quietFrames = 0, frames = 0
@@ -65,7 +66,11 @@ function calibrateScroll(scroller: HTMLElement, goal:
   const sample = () => {
     if (!anchor) return scroller.scrollHeight
     const t = element.getBoundingClientRect(), s = scroller.getBoundingClientRect()
-    const offset = goal.alignment === 'center' ? (s.height - t.height) / 2 : goal.alignment === 'start' ? 0 : goal.alignment
+    const alignment = goal.alignment
+    // The initial DOM can still be the plugin loader. Keep the original reading offset until content arrives.
+    awaitingHeight = typeof alignment === 'object' && t.height <= -alignment.offset
+    const offset = typeof alignment === 'object' ? answerReadingOffset(alignment, t, scroller.clientHeight)
+      : alignment === 'center' ? (s.height - t.height) / 2 : alignment === 'start' ? 0 : alignment
     return t.top - s.top - offset
   }
   const tick = (): void => {
@@ -80,7 +85,8 @@ function calibrateScroll(scroller: HTMLElement, goal:
     lastSample = value
     if (quietFrames >= 3) {
       const adjust = anchor ? Math.abs(value) > 2 : value - top - scroller.clientHeight > 1
-      if (adjust) {
+      if (awaitingHeight) { quietFrames = 0 }
+      else if (adjust) {
         if (++corrections > (anchor ? 3 : 8)) return finish('settled')
         quietFrames = 0
         if (anchor) scroller.scrollTop += value
@@ -287,9 +293,10 @@ export function useTimelineScroll({
     const wrapper = wrappers[index]!
     const entryId = wrapper.dataset.entryId
     if (!entryId) return undefined
-    const headings = wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)
-    const headingIndex = findOutlineReadingIndex(headings.length, (i) => headings[i]!.getBoundingClientRect().top, line)
-    return headingIndex >= 0 ? { entryId, headingIndex } : { entryId }
+    const headings = Array.from(wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR))
+    const visible = headings.filter(heading => !heading.closest('[hidden]'))
+    const active = findOutlineReadingIndex(visible.length, (i) => visible[i]!.getBoundingClientRect().top, line)
+    return active >= 0 ? { entryId, headingIndex: headings.indexOf(visible[active]!) } : { entryId }
   }, [])
 
   const isReadingHistory = useCallback((): boolean => {
@@ -379,26 +386,22 @@ export function useTimelineScroll({
         el.scrollIntoView({ behavior: 'smooth', block: 'start' })
         armScrollCalibration(el, 'start')
       }
-      if (cardId !== undefined) {
-        if (typeof CustomEvent === 'function') {
-          wrapper.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId }, bubbles: true }))
-        }
-        const findCard = () => wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
-        const card = findCard()
-        if (card) reveal(card)
-        else {
-          if (deferredCardFrameRef.current !== 0) cancelAnimationFrame(deferredCardFrameRef.current)
-          deferredCardFrameRef.current = requestAnimationFrame(() => {
-            deferredCardFrameRef.current = 0
-            if (!mountedRef.current || !wrapper.isConnected) return
-            const revealed = findCard()
-            if (revealed) reveal(revealed)
-          })
-          wrapper.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }
-      } else {
-        const heading = headingIndex === undefined ? undefined : wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[headingIndex]
-        reveal(heading ?? wrapper)
+      const findTarget = () => cardId !== undefined
+        ? wrapper.querySelector<HTMLElement>(`[data-outline-card-id="${escapeAttrValue(cardId)}"]`)
+        : headingIndex !== undefined ? wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[headingIndex] : wrapper
+      const target = findTarget()
+      if (cardId !== undefined && typeof CustomEvent === 'function') {
+        // Bubble from the card to its owning group. Events sent to the turn never reach its children.
+        ;(target ?? wrapper).dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId }, bubbles: true }))
+      }
+      if (target && !target.closest('[hidden]')) reveal(target)
+      else {
+        if (target?.closest('.msg-ai-process-body[hidden]')) wrapper.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')?.click()
+        if (deferredCardFrameRef.current !== 0) cancelAnimationFrame(deferredCardFrameRef.current)
+        deferredCardFrameRef.current = requestAnimationFrame(() => {
+          deferredCardFrameRef.current = 0
+          if (mountedRef.current && wrapper.isConnected) reveal(findTarget() ?? wrapper)
+        })
       }
       wrapper.focus({ preventScroll: true })
       setLocalHighlightEntryId(entryId)
@@ -457,10 +460,10 @@ export function useTimelineScroll({
     },
     restore: (el, position) => {
       if (latestReset > position.savedAtEntryId) return false
-      const row = findEntryElement(innerRef.current, String(position.entryId))
+      const row = findEntryElement(innerRef.current, position.chunk ?? String(position.entryId))
       if (!row) return false
-      const { element, rect, offset } = resolveTimelineReadingTarget(row, position, el.clientHeight)
-      armScrollCalibration(element, offset)
+      const { element, rect, offset, answer } = resolveTimelineReadingTarget(row, position, el.clientHeight)
+      armScrollCalibration(element, answer ?? offset)
       const delta = rect.top - el.getBoundingClientRect().top - offset
       if (Math.abs(delta) > 1) el.scrollTop += delta
       lastScrollTopRef.current = el.scrollTop
@@ -487,7 +490,7 @@ export function useTimelineScroll({
     }
     if (latestReset > pending.savedAtEntryId) { fallbackToLatest(true); return }
     if (cachedAnchor) {
-      if (!findEntryElement(innerRef.current, String(pending.entryId)) && !revealReadingEntry(pending.entryId)) fallbackToLatest(true)
+      if (!findEntryElement(innerRef.current, pending.chunk ?? String(pending.entryId)) && !revealReadingEntry(pending.entryId)) fallbackToLatest(true)
       return
     }
     void fetchAroundEntry(conversationId, pending.entryId, { signal: abort.signal, savedAtEntryId: pending.savedAtEntryId, isCurrent: isPending })
@@ -585,7 +588,10 @@ export function useTimelineScroll({
       const disclosureScrolling = el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
       // A layout change can clamp scrollTop before the scroll event is delivered.
       if (top < lastScrollTopRef.current && distanceFromBottom > 1 && maxTop === lastScrollMaxRef.current) {
-        if (!disclosureScrolling) stopFollowingBottom()
+        if (!disclosureScrolling) {
+          inspectionPausedRef.current = false
+          stopFollowingBottom()
+        }
       } else if (!tailTrimmed && !inspectionPausedRef.current && !disclosureScrolling && distanceFromBottom <= 32 && top > lastScrollTopRef.current) {
         setFollowingBottom(true)
       }
@@ -599,7 +605,10 @@ export function useTimelineScroll({
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
-    const stopListening = listenForOutlineScrollInput(el, releaseOutlineJumpLock)
+    const stopListening = listenForOutlineScrollInput(el, () => {
+      inspectionPausedRef.current = false
+      releaseOutlineJumpLock()
+    })
     el.addEventListener('keydown', onKeyDown, { passive: true })
     return () => {
       el.removeEventListener('scroll', onScroll)

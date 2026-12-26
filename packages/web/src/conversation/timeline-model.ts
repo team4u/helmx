@@ -1442,7 +1442,11 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   if (settledSteered?.size) { for (const item of settledSteered.values()) tailItems.push(item); settledSteered.clear() }
 
   const isLive = options.working ?? options.live !== undefined
-  const extLive = options.externalTraces?.live
+  const generation = options.live?.generation
+  // The archive can arrive before its assistant entry, after the live trace was cleared.
+  const extLive = options.externalTraces?.live ?? (generation && isLive
+    ? settledTraces?.findLast(trace => trace.taskId === generation.taskId && trace.attempt === generation.attempt && !usedTraces?.has(trace))
+    : undefined)
   const liftedIds = new Set<number>()
   if (isLive && turn) pruneFailedAttemptSegments(turn)
   if (options.live !== undefined || (isLive && extLive != null)) {

@@ -25,6 +25,7 @@ export function TurnProcess({ records, running, interrupted, backgroundCount, el
   const [rows, setRows] = useState(0)
   const preview = useMemo(() => running || rows > 0 ? processPreview(records, backgroundCount, t) : [], [records, running, rows, backgroundCount, t])
   if (running && rows < preview.length) setRows(preview.length)
+  if (records.length === 0) return null
   const lines = preview.slice(0, rows)
   while (lines.length < rows) lines.push('')
   const title = interrupted ? t('conv.turn.stopped') : backgroundCount ? t('conv.turn.waitingForReport')

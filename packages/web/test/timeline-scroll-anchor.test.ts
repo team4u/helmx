@@ -109,12 +109,12 @@ test('保存读线下的回答块，跨宽度恢复长文进度，摘要和空�
   try {
     document.elementFromPoint = () => body.firstElementChild
     const saved = parseTimelineReadingPosition(JSON.parse(JSON.stringify(captureTimelineReadingPosition(scroller, 15))))!
-    assert.deepEqual(saved, { entryId: 8, savedAtEntryId: 15, offset: -1600, answer: { index: 0, offset: -1000, height: 2000, width: 600 } })
+    assert.deepEqual(saved, { entryId: 8, savedAtEntryId: 15, offset: -1600, answer: { key: '0', offset: -1000, height: 2000, width: 600 } })
     body.getBoundingClientRect = () => makeRect({ top: 120, height: 3000, width: 400 })
     assert.equal(resolveTimelineReadingTarget(row, saved, 400).offset, -1500)
     body.getBoundingClientRect = () => makeRect({ top: 120, height: 3000, width: 600 })
     assert.equal(resolveTimelineReadingTarget(row, saved, 400).offset, -1000)
-    for (const invalid of [{ index: -1 }, { index: '0' }, { offset: NaN }, { height: 0 }, { width: Infinity }]) {
+    for (const invalid of [{ key: -1 }, { key: '' }, { offset: NaN }, { height: 0 }, { width: Infinity }]) {
       assert.equal(parseTimelineReadingPosition({ ...saved, answer: { ...saved.answer, ...invalid } }), undefined)
     }
     body.remove()
@@ -144,16 +144,22 @@ test('同轮过程变高和卡片重挂仅补偿剩余位移，补齐回合头�
   try {
     document.elementFromPoint = () => card.firstElementChild
     const anchor = captureTimelineScrollAnchor(scroller)
+    const prose = document.createElement('div')
+    prose.dataset.answerBlock = 'text:later'
+    card.before(prose)
+    card.getBoundingClientRect = () => makeRect({ top: 156, height: 80 })
+    restoreTimelineScrollAnchor(scroller, anchor)
+    assert.deepEqual(writes, [640])
     const next = document.createElement('div')
     next.dataset.answerBlock = '1'
     card.replaceWith(next)
     next.getBoundingClientRect = () => makeRect({ top: 796 - scroller.scrollTop, height: 250 })
     restoreTimelineScrollAnchor(scroller, anchor)
     restoreTimelineScrollAnchor(scroller, anchor)
-    assert.deepEqual(writes, [680])
+    assert.deepEqual(writes, [640, 680])
     row.dataset.entryId = '3'
     row.getBoundingClientRect = () => makeRect({ top: -100, height: 720 })
     restoreTimelineScrollAnchor(scroller, anchor)
-    assert.deepEqual(writes, [680, 900])
+    assert.deepEqual(writes, [640, 680, 900])
   } finally { document.elementFromPoint = original; scroller.remove() }
 })

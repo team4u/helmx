@@ -630,7 +630,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 
 export const MarkdownView = memo(function MarkdownView({
   text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, answerBlock, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
-}: MarkdownViewProps & { answerBlock?: number }): ReactNode {
+}: MarkdownViewProps & { answerBlock?: string }): ReactNode {
   const mode = useContext(PreviewModeContext)
   const { openArtifactPreview, openFilePreview, pushNotice: globalNotice } = useStoreActions()
   const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice

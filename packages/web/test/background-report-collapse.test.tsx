@@ -8,6 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution, ToolViewProps } from '@helmx/protocol'
 import { useToolActivity } from '@helmx/plugin-client'
+import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation/timeline-model.js'
@@ -427,6 +428,50 @@ test('图文按生成顺序展示，建议置尾，实时结算、手动折叠�
   } finally { resetPluginClientCache() }
 })
 
+test('第三方插件的任务组按生成顺序常显，插话后大纲可定位第二段的折叠子项', async () => {
+  const pluginId = 'ext:gallery'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const view = { module: 'index.tsx', export: 'Item' }
+  const toolViews = [
+    { pluginId, spec: { id: 'chart', toolNames: ['plot'], placement: 'answer' as const, replaceRow: true, client: view } },
+    { pluginId, spec: { id: 'build', toolNames: ['build'], batch: { id: 'jobs', title: 'Preview jobs', icon: 'bot' }, replaceRow: true, client: view } },
+  ]
+  const entries: ConversationEntry[] = [jobs[0]!, { id: 2, kind: 'helmx.input', data: { origin: 'human', text: '再画一张', createdAt: 20 }, createdAt: 20 },
+    { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', responseId: 'demo', content: [
+      { type: 'text', text: '已启动' }, { type: 'text', text: '完成' },
+    ] }] }]
+  const items = buildTimelineItems(entries, { toolViews, externalTraces: { settled: [{
+    turnId: 'demo', steeredInputs: [{ entryId: 2, afterContentIndex: 1 }],
+    toolSteps: ['build', 'build', 'plot', 'build', 'build'].map((toolName, i) => ({
+      toolName, status: 'done' as const, callId: `job-${i}`, afterContentIndex: i < 2 ? 0 : 1,
+      startedAt: i < 2 ? 1 : 50,
+    })),
+  }] } })
+  const conv = makeConv({ status: 'idle' })
+  const store = makeTestStore({ plugins: [plugin], conversations: [conv] })
+  const nodes = buildConversationOutline(items, undefined, createWebTranslator('en'))
+  const job = nodes.find(n => n.kind === 'card' && n.cardId === 'tool:job-4')!
+  const timeline = (jump: boolean) => e(ConversationTimeline, { conversation: conv, detailEntries: entries, timelineItems: items, onRequestEdit: () => {},
+    outlineScrollRequest: jump ? { entryId: job.entryId, cardId: 'tool:job-4', tick: 1 } : undefined })
+  seedPluginClientModule(pluginId, 'index.tsx', { Item: ({ callId }: ToolViewProps) => e('span', null, callId) })
+  try {
+    await withStoreRoot(store, timeline(false), async ({ host, rerender }) => {
+      await flushAct()
+      const batches = host.querySelectorAll('.trace-tool-batch')
+      assert.equal(batches.length, 2)
+      assert.ok([...batches].every(batch => !batch.closest('.msg-ai-process') && batch.textContent?.includes('Preview jobs (2)')))
+      const first = mustQuery(host, '[data-outline-card-id="tool:job-0"]')
+      const last = mustQuery(host, '[data-outline-card-id="tool:job-4"]')
+      assert.ok(first.closest('[hidden]') && last.closest('[hidden]'))
+      assert.equal(last.closest('[data-entry-id]')?.getAttribute('data-entry-id'), job.entryId)
+      assert.notEqual(first.closest('[data-entry-id]')?.getAttribute('data-entry-id'), job.entryId)
+      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > [data-answer-block]')].map(el => el.getAttribute('data-answer-block')), ['batch:tool:job-0', 'tool:job-2', 'batch:tool:job-3', 'text:0'])
+      await rerender(timeline(true))
+      assert.ok(first.closest('[hidden]') && !last.closest('[hidden]'))
+    })
+  } finally { resetPluginClientCache() }
+})
+
 test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
   const conversation = makeConv({ status: 'idle' })
   const plugin = makePlugin({ id: 'ext:reports', name: 'Reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
@@ -442,6 +487,11 @@ test('等待回传的文字留在执行中，连续汇报后各回合独立收�
       const first = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
       assert.ok(first.hidden && first.textContent?.includes('浏览器复测已通过'))
       assert.match(host.textContent ?? '', /Waiting for reports/)
+      const toggleCurrent = () => act(() => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })
+      await toggleCurrent()
+      assert.ok(!first.hidden)
+      await toggleCurrent()
+      assert.ok(first.hidden)
       await rerender(timeline(9))
       await flushAct()
       const bodies = [...host.querySelectorAll<HTMLElement>('.msg-ai-process-body')]

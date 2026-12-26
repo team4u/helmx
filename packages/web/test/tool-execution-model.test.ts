@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
+import { processPreview } from '../src/conversation/turn-process.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
@@ -115,6 +116,24 @@ const card = (key: string, view = chart, overrides: Partial<ToolTrace> = {}): As
 })
 const reply: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [] }
 
+test('精简执行过程只读公开进度、阶段说明与调用事实，更新或清除后保留最多两行', () => {
+  const plugin = { pluginId: 'example', spec: { id: 'phase', foldable: true, progressField: 'stage', toolNames: ['sample'] } }
+  const steps: FoldableStep[] = [
+    { kind: 'thinking', thinking: { key: 'why', text: 'private reasoning' } },
+    { kind: 'tool', tool: trace({ toolName: 'cmd', input: { command: 'secret command' }, resultText: 'internal output' }) },
+    { kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: { stage: '核对结果', other: 'internal' } }) },
+  ]
+  const preview = () => processPreview([
+    { kind: 'text', key: 'progress', text: '## 最近进度\n其余内容', interim: true },
+    { kind: 'step-group', key: 'work', steps, stepCount: steps.length },
+  ], 0, createWebTranslator('zh-CN'))
+  assert.deepEqual(preview(), ['最近进度', '核对结果'])
+  steps.push({ kind: 'tool', tool: trace({ toolName: 'sample', toolView: plugin, presentationMeta: {} }) })
+  assert.deepEqual(preview(), ['最近进度', '最近调用 · cmd'])
+  steps.push({ kind: 'tool', tool: trace({ toolName: 'next', status: 'running', input: { code: '<svg/>' } }) })
+  assert.deepEqual(preview(), ['最近进度', '正在调用 · next'])
+})
+
 test('图文按生成顺序混排，后续操作稳定置尾，复制取最后一段正文', () => {
   const segments: AssistantSegment[] = [
     { kind: 'text', key: 'progress', text: '准备中', interim: true }, card('suggest1', offer),
@@ -151,6 +170,18 @@ test('成功图文后继续思考、步骤或失败重试不丢正文，后续�
   assert.deepEqual(result.visibleBlocks.map(b => b.key), ['first', 'one', 'caption', 'last', 'suggest'])
   assert.equal(result.copyText, '第二段')
   assert.equal(result.answerState, 'complete')
+})
+
+test('后续工具开始执行时保留此前图文，未确认的尾部文字仍留在过程', () => {
+  const segments: AssistantSegment[] = [
+    { kind: 'text', key: 'first', text: '前言' }, card('figure'), { kind: 'text', key: 'caption', text: '图注' },
+    { kind: 'step-group', key: 'work', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ status: 'running' }) }] },
+    { kind: 'text', key: 'last', text: '等待' },
+  ]
+  const result = presentAssistantTurn({ ...reply, live: true, segments })
+  assert.deepEqual(result.visibleBlocks.map(b => b.key), ['first', 'figure', 'caption'])
+  assert.deepEqual(result.processBlocks.map(b => b.key), ['work', 'last'])
+  assert.equal(result.copyText, '')
 })
 
 test('未成功卡片留在过程，等待和中止不把文字当作最终回答，成功卡片仍可访问', () => {

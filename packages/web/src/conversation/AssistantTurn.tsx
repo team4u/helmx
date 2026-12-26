@@ -182,33 +182,31 @@ function AssistantTurnContent({
     </>
   ) : null
 
-  const renderBlock = (block: TurnRenderBlock, open = false, answerIndex?: number): ReactNode => {
+  const renderBlock = (block: TurnRenderBlock, open = false, answerKey?: string): ReactNode => {
     if (block.kind === 'text') {
-      return <MarkdownView key={block.key} answerBlock={answerIndex} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
+      return <MarkdownView key={block.key} answerBlock={answerKey} text={block.text} conversationId={conversation.id} streaming={turn.live && block === lastTextSegment} interrupted={turn.interrupted === true && block === lastTextSegment} />
     }
     if (block.kind === 'step-group') {
       return <StepGroup key={block.key} steps={block.steps} active={block.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={open && block === liveGroup} onInspect={onInspectTool} />
     }
     if (block.kind === 'failure') {
-      return <div key={block.key} data-answer-block={answerIndex}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
+      return <div key={block.key} data-answer-block={answerKey}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
     }
     if (block.kind === 'tool-batch') {
-      return <ToolBatchGroup key={block.key} answerIndex={answerIndex} batch={block.batch} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
+      return <ToolBatchGroup key={block.key} answerKey={answerKey} batch={block.batch} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
     const row = <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
-    return answerIndex === undefined ? row : <div key={block.key} data-answer-block={answerIndex}>{row}</div>
+    return answerKey === undefined ? row : <div key={block.key} data-answer-block={answerKey}>{row}</div>
   }
 
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...triggerProps}>
-        {records.length > 0 && (
-          <TurnProcess records={records} running={processRunning} interrupted={!!turn.endedWithFailure && !visibleBlocks.some(block => block.kind === 'failure')}
-            backgroundCount={backgroundCount} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
-            {open => records.map(block => renderBlock(block, open))}
-          </TurnProcess>
-        )}
-        {visibleBlocks.map((block, index) => renderBlock(block, false, index))}
+        <TurnProcess records={records} running={processRunning} interrupted={!!turn.endedWithFailure && !visibleBlocks.some(block => block.kind === 'failure')}
+          backgroundCount={backgroundCount} elapsed={isBlocked ? undefined : processElapsed} shortcut={processShortcut} onInspect={onInspectTool}>
+          {open => records.map(block => renderBlock(block, open))}
+        </TurnProcess>
+        {visibleBlocks.map(block => renderBlock(block, false, block.key))}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">

@@ -884,7 +884,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
   const subtasks = (running: boolean) => e(AssistantTurnView, { turn: makeSubTurn(running), conversation: conv, onForkFromHere: async () => {} })
   try {
     await withStoreRoot(subStore, subtasks(true), async ({ host, rerender }) => {
-      const toggle = () => host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      const toggle = () => host.querySelector<HTMLButtonElement>('.trace-tool-batch button.helmx-timeline-row-body')!
       const batchBtn = toggle()
       assert.ok(!batchBtn.closest('[hidden], .msg-ai-process'))
       assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
@@ -910,7 +910,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       await actClick(settledAgainBtn)
       assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'false')
 
-      await act(async () => { host.querySelector('.trace-subtask-batch')!.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: 'tool:sub2' }, bubbles: true })) })
+      await act(async () => { host.querySelector('.trace-tool-batch')!.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: 'tool:sub2' }, bubbles: true })) })
       assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
 
       const touched = host.querySelector('.turn-touched-files-head')!
@@ -952,7 +952,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       ],
     }
     await withStoreRoot(subStore, e(AssistantTurnView, { turn: regTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
-      const batches = host.querySelectorAll('.trace-subtask-batch')
+      const batches = host.querySelectorAll('.trace-tool-batch')
       assert.equal(batches.length, 1)
       const bh = batches[0]!.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
       const bhBadge = bh.querySelector('.helmx-timeline-row-status .badge')
@@ -972,7 +972,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       await actClick(bh)
 
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
-      const errGroupBtn = host.querySelector<HTMLButtonElement>('.trace-group:not(.trace-subtask-batch) > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
+      const errGroupBtn = host.querySelector<HTMLButtonElement>('.trace-group:not(.trace-tool-batch) > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
       assert.equal(errGroupBtn.getAttribute('aria-expanded'), 'false')
       await actClick(errGroupBtn)
       const errChildBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!

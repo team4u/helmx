@@ -167,12 +167,16 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   // Without a card only the trailing run is a reply. Follow-up actions never change this boundary.
   const pending: AnswerBlock[] = []
   const flush = (trailing = false) => {
-    const target = trailing || pending.some(b => b.kind === 'tool') ? visibleBlocks : processBlocks
-    for (const block of pending) target.push(block)
+    // A later running call cannot revoke an earlier inline figure or its surrounding prose.
+    const confirmed = !trailing && pending.some(block => block.kind === 'tool')
+    for (const block of pending) {
+      if (block.kind === 'tool' || confirmed || (trailing && canPresentAnswer)) visibleBlocks.push(block)
+      else processBlocks.push(block)
+    }
     pending.length = 0
   }
   for (const block of blocks) {
-    if (block.kind === 'text' && !block.interim && canPresentAnswer) {
+    if (block.kind === 'text' && !block.interim) {
       pending.push(block)
       continue
     }
@@ -192,7 +196,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   }
   flush(true)
   for (const action of actions) visibleBlocks.push(action)
-  const copyText = visibleBlocks.findLast(block => block.kind === 'text')?.text ?? ''
+  const copyText = canPresentAnswer ? visibleBlocks.findLast(block => block.kind === 'text')?.text ?? '' : ''
   const hasAnswer = !!copyText || visibleBlocks.some(block => block.kind === 'tool' && toolAnswerPlacement(block.tool))
   const answerState: AssistantTurnAnswerState = turn.interrupted === true
     ? 'interrupted'

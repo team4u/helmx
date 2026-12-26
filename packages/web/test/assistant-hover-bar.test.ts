@@ -126,10 +126,10 @@ test('执行过程总开关可以收起和重新展开', async () => {
       assert.deepEqual(preview(), ['我先检查项目。', '最近调用 · bash'])
       if (inspect) await actClick(toggle)
       await rerender(renderTimelineTree(working, entries, { locale: 'zh-CN' }))
-      const answer = host.querySelector('[data-answer-block="0"]')
+      const answer = host.querySelector('[data-answer-block="text:1"]')
       assert.equal(answer?.textContent, '检查完成。')
       await rerender(renderTimelineTree(conv, entries, { locale: 'zh-CN' }))
-      assert.ok(host.querySelector('[data-answer-block="0"]') === answer && host.contains(toggle))
+      assert.ok(host.querySelector('[data-answer-block="text:1"]') === answer && host.contains(toggle))
       assert.equal(body.hidden, !inspect)
       assert.ok(toggle.textContent?.includes('执行过程'))
       if (inspect) {

@@ -548,7 +548,17 @@ ctx.ui.command({
 3. **代码分割**：重型图表、编辑器或解析库请用标准 ESM 动态导入 `const mod = await import('./heavy.ts')`（切勿手写 `globalThis.__helmx_import_chunk` 或拼接 `/api/plugins/:id/client.mjs` URL）。构建器自动生成带 `contentHash` 与 `.gz` 的独立 chunk 并经 Bearer 鉴权按需下发；可用 `helmx plugins client <id> --module index.tsx --chunk <name> --json` 查看产物体积。内置 Mermaid 的沙箱渲染入口通过 `PluginDefinition.clientEntries` 以 `{ module, export }` 声明，随同 UI 入口预编译和校验，由宿主代取模块资源。
 4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta` 或结构化 `props.input`（严禁 `JSON.parse(props.result)`）。设置插件内的 `actionId` 后，宿主按完整动作名匹配 `run_action`、`helmx_action` 和 `mcp__helmx__helmx_action` 的执行调用，并识别 `toolNames` 的 `mcp__helmx__` 前缀。查询和描述动作不会触发匹配。宿主保留原始入参，包装调用的动作参数在 `props.input.input` 中。需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。可选的 `detailClient: { module, export }` 注册详情正文组件。它接收 `ToolDetailProps`，用共享 UI 组件展示业务内容，跳转前调用 `onClose()`。移动端面板、连续切换、原始输入输出、错误和截断诊断由宿主提供。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
 
-   工具视图默认使用 `placement: 'process'`。需要用户在回答后继续操作的结果可声明 `placement: 'answer'`，同时提供 `client`、`replaceRow: true` 并省略 `foldable`。宿主将成功结果按调用顺序放在正文后、变更文件前，展开过程时也只展示一次。运行中和失败调用仍按过程展示。插件用 `props.detail` 保留查看原始数据的入口。
+   **时间线按内容用途选择展示方式**。宿主保留每次调用的身份，折叠过程、复制、打开详情和大纲定位共用同一份展示顺序。新插件按下表声明行为。
+
+   | 内容 | 声明 | 展示方式 |
+   | --- | --- | --- |
+   | 执行步骤 | `toolView`，`foldable: true` | 随执行记录收起。可用 `progressField` 指定 `presentationMeta` 中可公开展示的顶层字符串字段。成功更新时缺少该字段会清除上次步骤标题。 |
+   | 独立任务或会话入口 | `toolView`，提供 `client`，默认 `placement: 'process'`，省略 `foldable` | 按调用顺序常显。可声明 `batch: { id, title, icon }`，只合并相邻且插件和批次 ID 都相同的调用，保留各自详情与跳转。 |
+   | 回答图文 | `toolView`，`placement: 'answer'` | 成功后与回答段落按生成顺序排列。 |
+   | 后续操作 | `toolView`，`placement: 'after-answer'` | 成功后按调用顺序放在本段回答末尾、变更文件之前，例如讨论建议。 |
+   | 插话、排队消息和后台汇报 | `timelineRenderer`，用 `kinds` 和 `matchMeta` 匹配 | 保持独立消息身份和时间线位置。输入打断当前分组，回答和操作都不会越过插话。 |
+
+   两种回答位置都要求 `client`、`replaceRow: true` 并省略 `foldable` 或设为 `false`。运行中和失败的调用留在执行记录里。插件用 `props.detail` 保留查看原始数据的入口。只提供 `detailClient` 时，宿主仍按普通步骤展示工具行。
 
 ### 人类交互渠道插件（`ctx.humanChannel`：微信 / 飞书 / Telegram / Discord）
 

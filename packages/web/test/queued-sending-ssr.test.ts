@@ -96,7 +96,10 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
     { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }] }] },
     { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: '/tmp' }], isError: false }] },
   ]
-  assert.ok(waitingCount(renderTimeline('working', { sending: false, entries: toolEntries })) === 1 && waitingCount(renderTimeline('done', { sending: false, entries: toolEntries })) === 0)
+  const running = renderTimeline('working', { sending: false, entries: toolEntries })
+  assert.ok(waitingCount(running) === 0 && running.includes('Running process') && running.includes('bash'))
+  const settled = renderTimeline('done', { sending: false, entries: toolEntries })
+  assert.ok(waitingCount(settled) === 0 && settled.includes('Execution process'))
 
   const streamed = renderTimeline('working', { sending: true, live: { conversationId: 1, text: '已收到的完整流式正文', tools: [], updatedAt: 1 } })
   assert.ok(/已收到的完整流式正文/.test(streamed) && waitingCount(streamed) === 1 && /msg-live-indicator/.test(streamed) && /msg-live-dots/.test(streamed) && !/spin-slow|msg-live-waiting/.test(streamed))

@@ -287,14 +287,14 @@ function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
 
 export const ToolBatchGroup = memo(function ToolBatchGroup({
   batch,
-  answerIndex,
+  answerKey,
   tools,
   summary,
   conversationId,
   activeToolCallIds,
 }: {
   batch: ToolBatch
-  answerIndex?: number
+  answerKey?: string
   tools: ReadonlyArray<ToolTrace>
   summary: ToolCollectionSummary
   conversationId: number
@@ -331,7 +331,7 @@ export const ToolBatchGroup = memo(function ToolBatchGroup({
   const lightLabel = hasActive ? t('conv.exec.runningOnlyCount', { running: runningCount }) : t('status.completed')
 
   return (
-    <div ref={rootRef} className="trace-group trace-subtask-batch" data-answer-block={answerIndex}>
+    <div ref={rootRef} className="trace-group trace-tool-batch" data-answer-block={answerKey}>
       <TimelineRow
         title={title}
         icon={hasActive ? 'loader' : batch.icon}

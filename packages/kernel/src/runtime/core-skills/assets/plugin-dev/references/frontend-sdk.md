@@ -61,18 +61,17 @@ Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit opti
 `ctx.ui` exposes 10 single-track React contribution methods:
 `sidebarItem`, `screen`, `timelineRenderer`, `markdownCodeBlock`, `toolView`, `workbenchPanel`, `command`, `settingsPanel`, `slot`, and `composerCompleter`.
 
-- **Priority & multi-panel rules**: `timelineRenderer`, `markdownCodeBlock`, `toolView`, and `composerCompleter` adjudicate by descending `priority` (default `0`; ties keep registration order). A plugin may declare multiple `settingsPanel` blocks ordered by `order`. `markdownCodeBlock` claims Markdown fences by `languages` and falls back to plain code blocks when unmatched.
-- **`toolView` & `ToolViewProps`**: bounded UI replay metadata arrives on `props.presentationMeta` (`undefined` when absent; no `structuredOutput` or `siblingCalls`). Read `props.presentationMeta` directly and fall back to `ToolCallDetails` or plain error `props.result` instead of parsing model text as JSON. Set `actionId` to the local action ID to match `run_action` and Helmx MCP calls. Read structured arguments from `props.input` (direct) or `props.input.input` (wrapped). Subscribe via `useTimelineToolCalls(toolName)` (returns `TimelineToolCallSummary[]`) when sibling calls are needed for folding or deduplication.
-- **`toolView.placement`** defaults to `'process'`. Use `'answer'` for a chart or interactive card that belongs between paragraphs in generation order. Use `'after-answer'` for follow-up actions such as discussion suggestions. The host places these actions after all reply text and cards, preserving the order of the actions. Both placements require `client`, `replaceRow: true` and an omitted or false `foldable`. Only successful calls move out of the process. Keep pending and failed states inspectable via `props.detail`.
-- **Timeline headers** use `<TimelineRow>` from `@helmx/ui`. Keep the host header for inline `toolView` content. With `replaceRow: true`, render the shared row with `detail={props.detail}` to open the host dialog with step navigation, raw input and output, truncation, errors and artifacts. Declare `detailClient: { module, export }` to render business content using `ToolDetailProps` and `onClose()` for navigation. Use `ToolDetailSection` for headings and actions, `ToolDetailText` for plain text and `MarkdownView` for Markdown. Avoid private `.trace-row*` or `trace-group-summary` markup and custom chevron, icon or badge CSS.
-
-Minimal `toolView` registration and row (real `builtin:steps` shape):
+- `timelineRenderer`, `markdownCodeBlock`, `toolView` and `composerCompleter` use highest priority first (default 0, ties in registration order). `settingsPanel` uses `order`. Unclaimed Markdown `languages` render as code.
+- **ToolViewProps** supplies bounded `presentationMeta` when present. Use `ToolCallDetails` or plain `result` on errors. Never parse result text as JSON. Match `run_action` and MCP via local `actionId`. Arguments are `input` or wrapped `input.input`. Read siblings via `useTimelineToolCalls(toolName)`.
+- **`toolView.placement`** defaults to `'process'`. Client rows stay visible. `batch: {id, title, icon}` groups adjacent rows by plugin and ID. Use `foldable: true` for log steps instead. `progressField` names a public top-level `presentationMeta` string for the preview. A successful update without it clears the title. Use `timelineRenderer` for queued messages and reports.
+- Successful `'answer'` cards interleave with prose in generation order. `'after-answer'` actions follow all content. Both require `client`, `replaceRow: true` and no folding. Pending and failed calls stay in the log.
+- Keep inline headers. Replacement rows use `<TimelineRow detail={props.detail}>` for host navigation and raw diagnostics. `detailClient` receives `ToolDetailProps`. Call `onClose()` before navigation. Use `ToolDetailSection`, `ToolDetailText` and `MarkdownView`.
 
 ```ts
 ctx.ui.toolView({
   id: 'steps-tool-row',
   toolNames: ['update_steps'],
-  replaceRow: true,
+  replaceRow: true, foldable: true, progressField: 'inProgressTitle',
   client: { module: 'index.tsx', export: 'StepsToolRow' },
   detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
 })
@@ -81,26 +80,14 @@ ctx.ui.toolView({
 ```tsx
 import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { Badge, StatusLight, TimelineRow, formatDurationMs } from '@helmx/ui'
+import { TimelineRow } from '@helmx/ui'
 
 export function StepsToolRow(props: ToolViewProps): ReactNode {
   const running = props.status === 'running'
   const failed = props.status === 'error' || props.isError === true
-  const failedLabel = failed ? 'Failed' : undefined
-  return (
-    <TimelineRow
-      title="Update steps"
-      icon={running ? 'loader' : failed ? 'x' : 'check-square'}
-      spinning={running}
-      error={failed}
-      errorLabel={failedLabel}
-      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
-      detail={props.detail}
-      status={failed ? undefined : <Badge tone="accent" mono>2/3</Badge>}
-      statusLight={failed ? undefined : <StatusLight tone={running ? 'working' : 'done'} label={running ? 'Running' : 'Done'} />}
-      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
-    />
-  )
+  return <TimelineRow title="Update steps" detail={props.detail}
+    icon={running ? 'loader' : failed ? 'x' : 'check-square'} spinning={running}
+    error={failed} errorLabel={failed ? 'Failed' : undefined} />
 }
 ```
 

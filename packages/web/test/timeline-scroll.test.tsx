@@ -39,12 +39,12 @@ describe('timeline-scroll', () => {
     }
   }
 
-  test('a newly mounted timeline preserves a saved anchor already in its history window', async () => {
+  test.each([undefined, 'turn:human:id:steer'])('a newly mounted timeline restores the selected fragment of a saved entry (%s)', async chunk => {
     const raf = installManualRaf()
     const conv = makeConv(10)
     const entries = [hEntry(1, 'earlier'), aEntry(2, 'resume here')]
     const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } } })
-    store.uiState.set({ owner: 'host', key: 'reading-position', scopeKey: 'conv:10' }, { entryId: 2, offset: -16, savedAtEntryId: 2 })
+    store.uiState.set({ owner: 'host', key: 'reading-position', scopeKey: 'conv:10' }, { entryId: 2, offset: -16, savedAtEntryId: 2, chunk })
     let scroller: HTMLElement | null = null
     function CachedTimeline() {
       const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
@@ -58,7 +58,9 @@ describe('timeline-scroll', () => {
           setupClampedScroll(el, { scrollHeight: 2400, clientHeight: 400, scrollTop: 0 })
           el.getBoundingClientRect = () => makeRect({ top: 100, height: 400 })
         }
-      } }, e('div', { ref: scroll.innerRef, className: 'timeline-inner' }, e('div', { 'data-entry-id': '2', ref: (row: HTMLDivElement | null) => {
+      } }, e('div', { ref: scroll.innerRef, className: 'timeline-inner' },
+        chunk && e('div', { 'data-entry-id': 'turn:human:id:first', 'data-entry-ids': '2' }, 'before steer'),
+        e('div', { 'data-entry-id': chunk ?? '2', 'data-entry-ids': '2', ref: (row: HTMLDivElement | null) => {
         if (row) row.getBoundingClientRect = () => makeRect({ top: 760 - (scroller?.scrollTop ?? 0), height: 220 })
       } }, 'resume here')))
     }
@@ -105,10 +107,13 @@ describe('timeline-scroll', () => {
       timeline.resetMount()
     })
     processHeight = 30
+    cardHeight = 32
     const second = await open()
     await withElementFromPoint(second.querySelector('button'), async () => {
-      await act(() => { raf.flush(4); processHeight += 15; raf.flush(6) })
-      assert.deepEqual(geometry.writes, [1330, 1345])
+      await act(() => { raf.flush(60); cardHeight = 600; innerRO().trigger(); raf.flush(8) })
+      assert.equal(geometry.top(), 1330)
+      await act(() => { processHeight += 15; raf.flush(6) })
+      assert.deepEqual(geometry.writes, [1061, 1330, 1345])
       // The initial calibration must yield to a new width before it settles.
       await act(() => { width = 300; cardHeight = 1200; innerRO().trigger(); raf.flush(60) })
       assert.equal(geometry.top(), 1645)
@@ -121,7 +126,7 @@ describe('timeline-scroll', () => {
       // A pending frame must not replace the pre-resize anchor before ResizeObserver runs.
       await act(() => { geometry.notifyScroll(); processHeight += 80; raf.flush(1); innerRO().trigger(); raf.flush(2) })
       await act(() => { cardHeight += 400; innerRO().trigger(); raf.flush(2) })
-      assert.deepEqual(geometry.writes, [1330, 1345, 1645, 1180])
+      assert.deepEqual(geometry.writes, [1061, 1330, 1345, 1645, 1180])
       assert.equal(selection.toString(), 'card')
       selection.removeAllRanges()
       await act(() => { geometry.wheelTo(1250); innerRO().trigger(); raf.flush(2) })
@@ -177,6 +182,18 @@ describe('timeline-scroll', () => {
     mWork.wheelUp(); mWork.setTopSilent(960); mWork.setHeight(2500); roW.trigger(); assert.equal(mWork.top(), 960)
     mWork.notifyScroll(); assert.equal(mWork.top(), 960)
     act(() => { mWork.scroller.scrollTop = 1700 }); mWork.setHeight(2600); roW.trigger(); assert.equal(mWork.top(), 1800)
+
+    const inspecting = await renderTimeline({ conv: workConv, entries: [hEntry(1, '问'), {
+      id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'check' }, { type: 'text', text: '答' }] }],
+    }] })
+    exhaustInitial(raf)
+    const process = timeline.host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+    await actClick(process)
+    await actClick(process)
+    inspecting.wheelTo(800)
+    await act(() => { inspecting.scroller.scrollTop = 1200 })
+    inspecting.setHeight(2350); innerRO().trigger()
+    assert.equal(inspecting.top(), 1550)
 
     // 无用户输入收缩 clamp 维持贴底 + 视口 resize 跟随 + wheel 脱离后保护
     const m1 = await renderTimeline({ conv: workConv, entries: base })

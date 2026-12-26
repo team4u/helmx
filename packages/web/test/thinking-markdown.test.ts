@@ -47,10 +47,11 @@ test('HumanMessage 胶囊与思考详情渲染 Markdown，等待态显示生成�
   assert.match(waiting, /role="status"[^>]*>Generating<\//)
 })
 
-test('会话时间线思考生命周期（思考与输出阶段限高展开 -> 结算折叠）与 StepGroup 耗时契约', () => {
+test('会话时间线思考生命周期（执行时保持精简，结算后保留详情入口）与 StepGroup 耗时契约', () => {
   const working = mkConv({ thinkingLevel: 'medium', status: 'working' })
   const thinking = renderTimeline(working, [], { conversationId: 1, text: '', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 1 })
-  assert.match(thinking, /aria-expanded="true"/)
+  assert.match(thinking, /aria-expanded="false"/)
+  assert.match(thinking, /Running process/)
   assert.match(thinking, /aria-haspopup="dialog"/)
   assert.doesNotMatch(thinking, /thinking-expanded-body|Deep thinking/)
 

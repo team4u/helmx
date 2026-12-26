@@ -101,7 +101,6 @@ export function ConversationTimeline({
   const forkBoundaryRef = useRef<HTMLDivElement | null>(null)
   const pendingForkAnchorRef = useRef<{ conversationId: number; offsetTop: number } | null>(null)
   const processToggleSeqRef = useRef(0)
-  const latestProcessTurnKeyRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     setUncontrolledFork((p) => (p.conversationId === conversation.id ? p : { conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
@@ -143,7 +142,6 @@ export function ConversationTimeline({
     }
   }, [items, tailTrimmed])
   const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
-  latestProcessTurnKeyRef.current = latestProcessTurnKey
 
   const renderedTailFingerprint = useMemo(() => {
     const last = items.at(-1)
@@ -159,9 +157,10 @@ export function ConversationTimeline({
   useEffect(() => {
     if (!isForkFolded || forkPartition.anchorEntryId === undefined) return
     const hlHit = highlightedEntry?.conversationId === conversation.id && isEntryInInheritedForkContext(highlightedEntry.entryId, forkPartition.anchorEntryId)
-    const outHit = outlineScrollRequest != null && isEntryInInheritedForkContext(parsePositiveEntryId(outlineScrollRequest.entryId), forkPartition.anchorEntryId)
+    const outHit = outlineScrollRequest != null && (isEntryInInheritedForkContext(parsePositiveEntryId(outlineScrollRequest.entryId), forkPartition.anchorEntryId) ||
+      forkPartition.inheritedItems.some(item => timelineAnchorId(item) === outlineScrollRequest.entryId))
     if (hlHit || outHit) setForkCollapsed(false)
-  }, [isForkFolded, forkPartition.anchorEntryId, highlightedEntry, conversation.id, outlineScrollRequest, setForkCollapsed])
+  }, [isForkFolded, forkPartition, highlightedEntry, conversation.id, outlineScrollRequest, setForkCollapsed])
 
   const scroll = useTimelineScroll({
     conversationId: conversation.id,
@@ -198,14 +197,17 @@ export function ConversationTimeline({
       const root = rootRef.current
       if (!root || root.closest('.conversation-drawer') !== null) return
       if (!matchesVisiblePaneShortcut(root, detail, 'primary', paneId)) return
-      const targetTurnKey = latestProcessTurnKeyRef.current
+      // Which log exists can change independently of the timeline model (approval or plugin activity).
+      const shells = scroll.innerRef.current?.querySelectorAll<HTMLElement>('[data-process-toggle="shell"]')
+      if (!shells?.length) return
+      const shell = shells[shells.length - 1]!
+      const turn = shell.closest<HTMLElement>('[data-turn-key]')
+      const targetTurnKey = turn?.dataset.turnKey
       if (!targetTurnKey) return
-      const turn = scroll.innerRef.current?.querySelector('[data-latest-process-turn="true"]')
-      const shell = turn?.querySelector('[data-process-toggle="shell"]')
-      const groups = turn?.querySelectorAll('[data-process-toggle="root"]')
-      const anyOpen = shell?.getAttribute('aria-expanded') !== 'false' && (groups?.length
+      const groups = turn.querySelectorAll('[data-process-toggle="root"]')
+      const anyOpen = shell.getAttribute('aria-expanded') !== 'false' && (groups?.length
         ? Array.from(groups).some((group) => group.getAttribute('aria-expanded') === 'true')
-        : shell?.getAttribute('aria-expanded') === 'true')
+        : shell.getAttribute('aria-expanded') === 'true')
       if (!anyOpen) scroll.pauseFollowingForInspection()
       setProcessToggle({ turnKey: targetTurnKey, command: { open: !anyOpen, seq: ++processToggleSeqRef.current } })
     }
@@ -329,7 +331,8 @@ export function ConversationTimeline({
         className={joinCv(highlightClass(anchorId, item.entryIds))}
         ref={scroll.highlightScrollRef}
         data-entry-id={anchorId}
-        data-entry-ids={item.entryIds.length > 1 ? item.entryIds.join(',') : undefined}
+        data-entry-ids={item.turnKey || item.entryIds.length > 1 ? item.entryIds.join(',') : undefined}
+        data-turn-key={item.key}
         data-turn-tail-id={item.entryIds.at(-1)}
         data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
       >

@@ -50,8 +50,9 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
   return bucketByHeight((chars === 0 ? 0 : Math.ceil(chars / cpl)) * LINE_HEIGHT_PX + rows * TOOL_ROW_PX + TURN_CHROME_PX)
 }
 
+// Steered fragments share the same persisted entries. The preceding input gives each its own stable key.
 export const timelineAnchorId = (item: TimelineItem): string =>
-  String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
+  item.kind === 'assistant' && item.turnKey ? item.key : String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
 
 export interface ContainmentExclusions {
   releasedEntryIds: ReadonlySet<string>

@@ -160,6 +160,36 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     assert.deepEqual([prefix.items.length, toolIdsOf(tailA[0] as AssistantTurn), toolIdsOf(tailB[0] as AssistantTurn)], [3, ['c2'], ['c2', 'c3']])
   })
 
+  test('外部轨迹先归档再写入消息时，过程开关、步骤与正文跨事件保留', async () => {
+    const conv = makeSummary(7, { status: 'working' })
+    const entries = [makeHuman(1, 'check')]
+    const content = [{ type: 'text' as const, text: 'Result' }]
+    const generation = { taskId: 801, attempt: 2, message: { content } }
+    const live = { conversationId: 7, generation, text: 'Result', tools: [], updatedAt: T0 }
+    const trace: ExternalTurnTrace = { turnId: 'ext-801', taskId: 801, attempt: 2,
+      toolSteps: [{ callId: 'read-1', toolName: 'read', status: 'done', afterContentIndex: 0 }] }
+    const render = (stage: 'live' | 'archived' | 'settled') => {
+      const working = stage !== 'settled'
+      const detailEntries = working ? entries : [...entries, makeAsst(2, content, { responseId: trace.turnId, taskId: trace.taskId })]
+      const timelineItems = buildTimelineItems(detailEntries, { working, live: working ? live : undefined,
+        externalTraces: stage === 'live' ? { live: trace } : { settled: [trace], live: null } })
+      return e(ConversationTimeline, { conversation: working ? conv : { ...conv, status: 'idle' }, detailEntries, timelineItems, onRequestEdit: () => {} })
+    }
+    await withStoreRoot(makeTestStore({ conversations: [conv] }), render('live'), async ({ host, rerender }) => {
+      const shell = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+      const answer = host.querySelector('[data-answer-block]')!
+      await act(() => shell.click())
+      for (const stage of ['archived', 'settled'] as const) {
+        await rerender(render(stage))
+        assert.ok(host.contains(shell) && host.contains(answer))
+        assert.equal(shell.getAttribute('aria-expanded'), 'true')
+        assert.equal(host.querySelectorAll('.trace-group-steps button').length, 1)
+      }
+    })
+    const otherAttempt = buildTimelineItems(entries, { working: true, live, externalTraces: { settled: [{ ...trace, attempt: 1 }] } })
+    assert.deepEqual(toolIdsOf(otherAttempt[1] as AssistantTurn), [])
+  })
+
   test('defensive parsing (archive/live/steeredInputs) & turnTrace source discovery', () => {
     assert.deepEqual([parseExternalTurnArchiveDoc(null), parseExternalTurnArchiveDoc({ turns: 'no' }), parseExternalTurnLiveDoc(null), parseExternalTurnLiveDoc({ activeTurn: null }), parseExternalTurnLiveDoc({ activeTurn: { turnId: '', toolSteps: [] } })], [[], [], null, null, null])
     const arch = parseExternalTurnArchiveDoc({ turns: [null, { turnId: '', toolSteps: [] }, { turnId: 'bad', toolSteps: 'no' }, { turnId: 'ok-1', taskId: 12, toolSteps: [{ callId: '', toolName: 'bash', status: 'done' }, { callId: 'bad-st', toolName: 'bash', status: 'bogus' }, { callId: 'good-1', toolName: 'bash', status: 'done', durationMs: 120, afterContentIndex: 1 }] }] })
