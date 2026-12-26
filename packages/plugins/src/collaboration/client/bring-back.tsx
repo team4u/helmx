@@ -1,0 +1,190 @@
+import { useMemo, useState } from 'react'
+import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
+import { asRecord, isPosInt, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
+import { ActionCard, Button, Callout, Checkbox, ConfirmDialog, Dialog, DialogTitle, Field, MobileSheet, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
+import { useConversationLink, useText } from './model.ts'
+import { topicKey, type DiscussionTopic, type Inbound } from './topic-model.ts'
+
+type Props = {
+  conversation: ConversationSummary; inbound: Inbound[]; mobile: boolean; mode: 'map' | 'header' | 'inline'
+  group?: string; onBack: () => void; ready: boolean; refresh: () => void
+}
+type Answer = { entryId: number; text: string }
+type Draft = { text: string; entryId?: number; remember: boolean; expectedCreatedAt: number | null; requestId?: string }
+
+function parseDraft(raw: unknown): Draft | undefined {
+  const d = asRecord(raw)
+  if (d && typeof d.text === 'string' && typeof d.remember === 'boolean' && (d.entryId === undefined || isPosInt(d.entryId))
+    && (d.expectedCreatedAt === null || Number.isSafeInteger(d.expectedCreatedAt)) && (d.requestId === undefined || typeof d.requestId === 'string')) return d as Draft
+}
+
+function answers(entries: ConversationEntry[]): Answer[] {
+  const result: Answer[] = []
+  for (const entry of entries) {
+    if (entry.kind !== 'pi.assistant' || !isPosInt(entry.id)) continue
+    const text = entry.model?.flatMap(raw => {
+      const message = asRecord(raw)
+      if (message?.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') return []
+      if (typeof message.content === 'string') return [message.content]
+      if (!Array.isArray(message.content)) return []
+      return message.content.flatMap(value => {
+        const block = asRecord(value)
+        return block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []
+      })
+    }).join('\n').trim()
+    if (text) result.push({ entryId: entry.id, text })
+  }
+  return result.reverse()
+}
+
+export function BringBack(props: Props) {
+  const { mode, inbound, ready } = props
+  const t = useText()
+  const [selected, setSelected] = useState<string>()
+  const pending = inbound.find(b => !b.relation.conclusion)
+  const initial = pending ?? inbound[0]
+  const active = inbound.find(b => topicKey(b.relation) === selected)
+  if (!initial) return null
+  const label = pending ? t('Bring back', '带回') : t('Revise conclusion', '修订结论')
+  const launch = () => setSelected(topicKey(initial.relation))
+  return <>
+    {mode === 'header' ? <Button size="sm" variant="ghost" icon="corner-up-left" disabled={!ready} aria-haspopup="dialog" title={label} onClick={launch}>
+      {t('Bring back', '带回')}
+    </Button> : mode === 'inline' && pending ? <ActionCard className="collab-pending" icon="corner-up-left"
+      title={t(`Return a conclusion to ${pending.peer.title || `#${pending.peer.id}`}`, `待带回至「${pending.peer.title || `#${pending.peer.id}`}」`)}
+      actions={<Button size="xs" variant="inline" disabled={!ready} onClick={launch}>{label}</Button>} />
+      : mode === 'map' && <Button size="sm" icon="corner-up-left" disabled={!ready} onClick={launch}>{label}</Button>}
+    {active && <Editor key={selected} {...props} active={active} choose={setSelected} close={() => setSelected(undefined)} />}
+  </>
+}
+
+type EditorProps = Props & { active: Inbound; choose: (key: string) => void; close: () => void }
+function Editor({ active, conversation, inbound, mobile, mode, onBack, ready, refresh, group, choose, close }: EditorProps) {
+  const t = useText()
+  const jump = useConversationLink()
+  const { peer, relation: topic } = active
+  const { id } = conversation
+  const { conclusion, canRemember } = topic
+  const key = topicKey(topic)
+  const [draft, setDraft, clear] = usePersistedState<Draft | undefined>(`bring-back/${key}`, undefined,
+    { tier: 'session', scopeKey: `conv:${id}`, parse: parseDraft, debounceMs: 150 })
+  const [confirm, setConfirm] = useState<'close' | Answer>()
+  const [saved, setSaved] = useState<DiscussionTopic>()
+  const [invalid, setInvalid] = useState(false)
+  const { detail, loadError, reload } = useConversation(id, { includeLive: false })
+  const [tail, setTail] = useState<ConversationDetail>()
+  const latest = usePluginAction<ConversationDetail>({ onSuccess: data => { if (data.id === id) setTail(data) } })
+  const options = useMemo(() => {
+    const entries = new Map<number, ConversationEntry>()
+    for (const page of [detail, tail]) if (page?.id === id) for (const entry of page.entries) entries.set(entry.id, entry)
+    return answers([...entries.values()].filter(e => e.id > (detail?.latestResetEntryId ?? 0)).sort((a, b) => a.id - b.id))
+  }, [detail, tail, id])
+  const last = Math.max(detail?.entries.at(-1)?.id ?? 0, tail?.entries.at(-1)?.id ?? 0)
+  const latestMissing = (!tail && !!detail?.newerCursor) || (conversation.lastEntryId ?? 0) > last
+  const first = latestMissing ? undefined : options[0]
+  const version = conclusion?.createdAt ?? null
+  const value: Draft = draft ?? {
+    text: conclusion?.text ?? first?.text ?? '', entryId: conclusion ? conclusion.entryId : first?.entryId,
+    remember: !!conclusion?.remembered && canRemember, expectedCreatedAt: version,
+  }
+  const conflict = value.expectedCreatedAt !== version
+  const answer = options.find(a => a.entryId === value.entryId)
+  const action = usePluginAction<DiscussionTopic>({
+    onSuccess: result => {
+      if (topicKey(result) !== key || !result.conclusion) { setInvalid(true); return }
+      clear()
+      setSaved(result)
+      if (ready && version === value.expectedCreatedAt) refresh()
+    },
+    onError: () => { if (ready) refresh() },
+  })
+  const busy = action.pending
+  const update = (patch: Partial<Draft>) => {
+    action.clearError()
+    setInvalid(false)
+    setDraft({ ...value, ...patch, requestId: undefined })
+  }
+  const submit = () => {
+    if (!ready || busy || conflict || !value.text.trim() || saved) return
+    const requestId = value.requestId ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    setDraft({ ...value, requestId })
+    void action.run('bring_back', {
+      conversationId: id, sourceConversationId: peer.id, scope: topic.scope, text: value.text.trim(),
+      ...(value.entryId && { entryId: value.entryId }), remember: canRemember && value.remember,
+      expectedCreatedAt: value.expectedCreatedAt, requestId,
+    })
+  }
+  const dismiss = () => {
+    if (busy) return
+    if (!saved && draft) setConfirm('close')
+    else close()
+  }
+  const go = (conversationId: number, entry?: number) => {
+    close()
+    if (mode === 'map' && conversationId === id) onBack()
+    jump(`conversation:${conversationId}${entry ? `?entry=${entry}` : ''}`)
+  }
+  const title = saved ? t('Conclusion brought back', '已带回结论') : conclusion ? t('Revise conclusion', '修订结论') : t('Bring back a conclusion', '带回结论')
+  const destination = `${peer.title} #${peer.id}`
+  const footer = saved ? <>
+    <Button size="sm" variant="ghost" onClick={close}>{t('Close', '关闭')}</Button>
+    <Button size="sm" variant="primary" onClick={() => go(peer.id, topic.sourceEntryId)}>{t('Open original conversation', '打开原会话')}</Button>
+  </> : <>
+    <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{draft ? t('Keep draft', '保留草稿') : t('Cancel', '再想想')}</Button>
+    <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!ready || conflict || !value.text.trim()} onClick={submit}>
+      {conclusion ? t('Save revision', '保存修订') : t('Confirm', '确认带回')}
+    </Button>
+  </>
+  const body = saved ? <Stack gap="sm">
+    <span>{t(`Returned to ${destination}`, `已带回至「${destination}」`)}</span>
+    <ToolText text={saved.conclusion!.text} />
+  </Stack> : <Stack gap="md">
+    <div className="text-muted">{group && `${group} / `}{t(`From ${conversation.title} #${id}`, `来自「${conversation.title}」#${id}`)}</div>
+    <Field label={t('Return to', '带回至')}>
+      <Select value={key} disabled={busy || inbound.length < 2} options={inbound.map(b => ({ value: topicKey(b.relation), label: `${b.peer.title} #${b.peer.id}`,
+        meta: b.relation.conclusion ? t('Brought back', '已带回') : undefined }))} onChange={e => choose(e.target.value)} />
+    </Field>
+    <Stack direction="horizontal" wrap gap="sm">
+      <Button size="sm" variant="inline" disabled={busy} onClick={() => go(peer.id, topic.sourceEntryId)}>{t('Check original conversation', '核对原会话')}</Button>
+      {value.entryId && <Button size="sm" variant="inline" disabled={busy} onClick={() => go(id, value.entryId)}>{t('View original reply', '查看回答原文')}</Button>}
+    </Stack>
+    {loadError && <Callout tone="err">{loadError} <Button size="xs" onClick={reload}>{t('Retry', '重试')}</Button></Callout>}
+    {(latestMissing || !options.length) && <Button size="sm" disabled={busy} pending={latest.pending} onClick={() => void latest.run('get',
+      { conversationId: id, turns: 10, view: 'compact' }, { pluginId: 'core:conversations' })}>{t('Load recent replies', '加载最新回答')}</Button>}
+    {latest.error && <Callout tone="err">{latest.error}</Callout>}
+    {(options.length > 0 || value.entryId) && <Field label={t('Reply source', '回答来源')}>
+      <Select value={String(value.entryId ?? 'manual')} disabled={busy} options={[
+        { value: 'manual', label: t('Manual text', '自行填写') },
+        ...(value.entryId && !answer ? [{ value: String(value.entryId), label: `#${value.entryId}` }] : []),
+        ...options.map(a => ({ value: String(a.entryId), label: `${a === first ? t('Latest reply · ', '最新回答 · ') : ''}#${a.entryId} ${truncateText(a.text, 60)}` })),
+      ]} onChange={e => {
+        const next = options.find(a => String(a.entryId) === e.target.value)
+        if (!next) update({ entryId: undefined })
+        else if (value.text && (draft || conclusion)) setConfirm(next)
+        else update(next)
+      }} />
+    </Field>}
+    <Field label={t('Only this text will be returned. The full discussion stays here.', '只带回这一段，完整讨论留在原处')}>
+      <Textarea rows={6} value={value.text} disabled={busy} onChange={e => update({ text: e.target.value })} />
+    </Field>
+    {canRemember && <Checkbox label={t('Also save as a project decision', '同时记为项目约定')} checked={value.remember} disabled={busy} onChange={remember => update({ remember })} />}
+    {conflict && <Callout tone="warn">
+      {t('The conclusion changed. Review it before revising.', '结论已变更，请核对后再修订。')}
+      {conclusion && <ToolText text={conclusion.text} />}
+      <Button size="sm" disabled={busy} onClick={() => update({ expectedCreatedAt: version })}>{t('Revise with my draft', '用当前草稿修订')}</Button>
+    </Callout>}
+    {(action.error || invalid) && <Callout tone="err">{action.error || t('Could not verify the destination.', '无法核对带回目标。')}</Callout>}
+  </Stack>
+  return <>
+    {mobile ? <Dialog open onOpenChange={open => { if (!open) dismiss() }}>
+      <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}><Stack gap="md">{body}<Stack direction="horizontal" justify="end" wrap>{footer}</Stack></Stack></MobileSheet>
+    </Dialog> : <ModalDialog open title={title} initialFocus={saved ? 'container' : 'first-field'} closeDisabled={busy} onClose={dismiss} onSubmit={submit} footer={footer}>{body}</ModalDialog>}
+    {confirm && <ConfirmDialog open title={confirm === 'close' ? t('Close and keep this draft?', '保留草稿并关闭？') : t('Replace the text with this reply?', '用这条回答替换当前内容？')}
+      confirmText={confirm === 'close' ? t('Keep draft', '保留草稿') : t('Replace', '替换')} cancelText={t('Keep editing', '继续编辑')}
+      onOpenChange={open => { if (!open) setConfirm(undefined) }} onConfirm={() => { if (confirm === 'close') close(); else update(confirm) }} />}
+  </>
+}
+
+function ToolText({ text }: { text: string }) {
+  return <div className="collab-quote">{text}</div>
+}
