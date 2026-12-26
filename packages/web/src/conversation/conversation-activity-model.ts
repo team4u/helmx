@@ -1,16 +1,16 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
-import { isSensitiveToolInputKey, isStringRecord, type AssistantTurn, type ToolTrace } from './timeline-model.js'
+import { isSensitiveToolInputKey, isStringRecord, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import type { TurnRenderBlock } from './tool-execution-model.js'
 import { containsSensitiveCredentialPattern } from './credential-patterns.js'
 import { formatCompactFilePath } from './turn-touched-files.js'
 
 export type ConversationActivity =
-  | { kind: 'tool'; tool: ToolTrace }
-  | { kind: 'thinking'; text: string }
+  | { kind: 'tool'; tool: ToolTrace; fileCount?: number }
+  | { kind: 'thinking'; text: string; active?: boolean; durationMs?: number }
   | { kind: 'generating'; text?: string }
   | { kind: 'blocked'; text?: string }
   | { kind: 'note'; text: string }
-  | { kind: 'output'; toolKey: string; text: string }
+  | { kind: 'output'; toolKey: string; text: string; quietMs?: number }
 
 export type ActivityRow = { key: string } & ConversationActivity
 export type ActivityOutput = Extract<ActivityRow, { kind: 'output' }>
@@ -36,28 +36,51 @@ export function activityExcerpt(text: string | undefined): string {
   return publicLine(last).replace(/^(?:#{1,6}|[-*])\s+/, '').replace(/\s+/g, ' ')
 }
 
+export function isCommand(tool: ToolTrace) {
+  return isStringRecord(tool.input) && typeof tool.input.command === 'string' && !!tool.input.command.trim()
+}
+
+function filePath(tool: ToolTrace) {
+  const input = isStringRecord(tool.input) ? tool.input : undefined
+  return input?.path ?? input?.file_path ?? tool.presentationMeta?.path
+}
+
+function fileIdentity(tool: ToolTrace) {
+  if (tool.status !== 'done' || tool.isError || tool.toolView || isCommand(tool)) return
+  const path = tool.presentationMeta?.path ?? filePath(tool)
+  const node = tool.presentationMeta?.nodeId ?? (isStringRecord(tool.input) ? tool.input.nodeId : undefined)
+  if (typeof path !== 'string' || !path || (node !== undefined && typeof node !== 'string')) return
+  return JSON.stringify([node, path])
+}
+
 export function activityTarget(tool: ToolTrace, compact: boolean): string {
   const input = isStringRecord(tool.input) ? tool.input : undefined
   const command = publicLine(input?.command)
   if (command) {
     // Repository commands commonly start with the same long working directory.
     return command.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^;&|]+?)\s*&&\s*(?=\S)/, '')
-      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=)).*$/, '$1…')
+      .replace(/(\s(?:-e|-c|--eval|--execute)(?:\s+|=))(?![\w./-]+\.[\w-]+$).*$/, '$1…')
   }
-  const path = publicLine(tool.presentationMeta?.path ?? input?.path ?? input?.file_path)
+  const path = publicLine(filePath(tool))
   if (path) return compact ? formatCompactFilePath(path) : path
-  return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name)
+  return publicLine(input?.actionId ?? input?.pattern ?? input?.query ?? input?.skillId ?? input?.label ?? input?.name ?? input?.endpoint)
 }
 
 // A command may also print a file, a diff or an environment dump. Only preview short progress lines.
 const PROGRESS_LINE = /\d\s*(?:%|\/\s*\d|of\s+\d)|(?:^|[\s_-])\d+$|\b(?:pass(?:ed)?|fail(?:ed)?|skipped|running|checking|loading|building|completed|done|progress|success|error|warning)\b|进度|完成|通过|失败|正在|检查中/i
-function recentOutput(tool: ToolTrace, limit: number): ActivityOutput[] {
-  if (limit < 1 || !tool.resultText || !isStringRecord(tool.input) || typeof tool.input.command !== 'string') return []
-  if (publicLine(tool.input.command) === '[REDACTED]') return []
+const QUIET_AFTER_MS = 15_000
+
+export function commandProgress(tool: ToolTrace, limit: number, now?: number): ActivityOutput[] {
+  if (limit < 1 || tool.status !== 'running' || !isCommand(tool)) return []
+  const output: ActivityOutput[] = []
+  const last = tool.quietSince
+  if (now !== undefined && last !== undefined && last > 0 && now - last >= QUIET_AFTER_MS) {
+    output.push({ kind: 'output', key: `${tool.key}:quiet`, toolKey: tool.key, text: '', quietMs: now - last })
+  }
+  if (!tool.resultText || output.length === limit || activityTarget(tool, true) === '[REDACTED]') return output
   const lines = tool.resultText.slice(-4096).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]/)
   // An external trace can start with the clipped suffix of a sensitive value.
   if (tool.resultText.length > 4096) lines.shift()
-  const output: ActivityOutput[] = []
   for (let i = lines.length - 1; i >= 0 && output.length < limit; i--) {
     const line = lines[i]!.trim()
     if (!line || line.length > 200 || /[{};=`"'<>]|\w\(|\w{32}/.test(line) || !PROGRESS_LINE.test(line)) continue
@@ -69,27 +92,48 @@ function recentOutput(tool: ToolTrace, limit: number): ActivityOutput[] {
   return output
 }
 
+export function stepActivity(step: FoldableStep): ActivityRow {
+  if (step.kind === 'tool') return { kind: 'tool', tool: step.tool, key: step.tool.key }
+  const { key, active, responseDurationMs } = step.thinking
+  return { kind: 'thinking', key, text: '', active, durationMs: responseDurationMs }
+}
+
 /** Keep active operations on screen even when a newer parallel call has already finished. */
-export function recentConversationActivity(blocks: readonly TurnRenderBlock[], maxLines: number) {
+export function recentConversationActivity(blocks: readonly TurnRenderBlock[], maxLines: number, now?: number) {
   const recent: ActivityRow[] = []
   const running: ToolTrace[] = []
   let phase = '', count = 0
+  let lastThought: ActivityRow | undefined
   let thinking: Extract<ActivityRow, { kind: 'thinking' }> | undefined
   const add = (row: ActivityRow) => {
     if (recent.length === maxLines) recent.shift()
     recent.push(row)
   }
+  // Fold adjacent successful file calls only. The first call remains the detail navigation anchor.
+  let files: { row: Extract<ActivityRow, { kind: 'tool' }>; paths: Set<string> } | undefined
   const inspect = (tool: ToolTrace) => {
+    const previous = files
+    files = undefined
+    count++
     const field = tool.toolView?.spec.progressField
     if (field && tool.status === 'done' && !tool.isError) {
       phase = publicLine(tool.presentationMeta?.[field])
       return
     }
-    count++
-    if (tool.status === 'running') running.push(tool)
-    else add({ kind: 'tool', tool, key: tool.key })
+    if (tool.status === 'running') { running.push(tool); return }
+    const file = maxLines > 1 ? fileIdentity(tool) : undefined
+    if (file && previous?.row.tool.toolName === tool.toolName) {
+      files = previous
+      files.paths.add(file)
+      files.row.fileCount = files.paths.size
+      return
+    }
+    const row: ActivityRow = { kind: 'tool', tool, key: tool.key }
+    if (file) files = { row, paths: new Set([file]) }
+    add(row)
   }
   for (const block of blocks) {
+    if (block.kind !== 'tool') files = undefined
     if (block.kind === 'text') {
       const text = publicLine(block.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()
       if (text && text !== phase) add({ kind: 'note', key: block.key, text })
@@ -98,13 +142,17 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
     else if (block.kind === 'step-group') {
       for (const step of block.steps) {
         if (step.kind === 'tool') inspect(step.tool)
-        else if (step.thinking.active) thinking = { kind: 'thinking', key: step.thinking.key, text: step.thinking.text }
+        else {
+          files = undefined
+          lastThought = stepActivity(step)
+          if (step.thinking.active) thinking = { kind: 'thinking', key: step.thinking.key, text: step.thinking.text, active: true }
+        }
       }
     }
   }
   const visible = running.slice(-maxLines)
   const budget = Math.min(2, maxLines - visible.length)
-  const outputs = visible.map(tool => recentOutput(tool, budget))
+  const outputs = visible.map(tool => commandProgress(tool, budget, now))
   const sources = outputs.filter(lines => lines.length).length
   let remaining = budget
   for (const [i, tool] of visible.entries()) {
@@ -116,6 +164,7 @@ export function recentConversationActivity(blocks: readonly TurnRenderBlock[], m
     }
   }
   if (!running.length && thinking) add({ ...thinking, text: '' })
+  else if (!recent.length && lastThought) add(lastThought)
   const latest = recent.at(-1)
   const active: ConversationActivity | undefined = running.length ? { kind: 'tool', tool: running.at(-1)! } : thinking
   return { rows: recent, phase, count, active, latest }
@@ -134,8 +183,8 @@ export function keepSettledOutput(rows: readonly ActivityRow[], seen: readonly A
   return filled
 }
 
-export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1) {
-  const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines)
+export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined, maxLines = 1, now?: number) {
+  const { rows, active, latest } = recentConversationActivity(turn?.segments ?? [], maxLines, now)
   const content = live?.generation?.message?.content
   const last = content?.at(-1)
   const text = last?.type === 'text' ? last.text : !content ? live?.text : undefined

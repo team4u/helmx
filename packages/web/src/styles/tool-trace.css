@@ -9,7 +9,7 @@
 .trace-process-limited {
   /* Keep positioned descendants, including screen reader labels, inside the scrollport. */
   position: relative;
-  max-height: min(320px, 35dvh);
+  max-height: min(calc(12 * var(--activity-row-height)), 45dvh);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: auto;
@@ -20,10 +20,10 @@
 .trace-process-limited:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 .trace-process-latest { display: flex; justify-content: flex-end; padding-inline-end: 8px; }
 @container (max-width: 520px) {
-  .trace-process-limited { max-height: min(240px, 30dvh); }
+  .trace-process-limited { max-height: min(calc(8 * var(--activity-row-height)), 40dvh); }
 }
 @media (max-width: 680px) {
-  .trace-process-limited { max-height: min(240px, 30dvh); }
+  .trace-process-limited { max-height: min(calc(8 * var(--activity-row-height)), 40dvh); }
 }
 .trace-expanded-body { container-type: inline-size; margin: 3px 0 8px 13px; padding: 10px 12px; border-left: 2px solid var(--border-strong); background: color-mix(in srgb, var(--bg-subtle) 78%, transparent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-family: var(--font-mono); font-size: 11.5px; display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
 .trace-expanded-body.thinking-expanded-body { font-family: inherit; color: var(--fg-muted); width: auto; max-width: 100%; max-height: min(420px, 52vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: auto; box-sizing: border-box; }

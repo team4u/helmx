@@ -15,7 +15,7 @@ import { GenerationTask, defineExtension, hook } from '@earendil-works/pi-durabl
 import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxResumedFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import type { TrackerEvents } from '../src/runtime/conversations.js'
-import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
+import { deriveConversationLive, observeLiveTools, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
 import { emptySnapshot, RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 import { summaryOf } from '../src/runtime/store.js'
@@ -75,6 +75,37 @@ describe('toConversationEntry & deriveConversationLive', () => {
 
     const empty = deriveConversationLive(1, undefined, 1)
     assert.ok(empty.text === '' && empty.tools.length === 0)
+  })
+
+  it('times only continuous running slots, independently of parallel tools, preview redaction and frame time', () => {
+    const run = { taskId: 1, inputs: [], turns: 1 }
+    const a = { callId: 'shared', name: 'stream', taskId: 2, status: 'running' }
+    const b = { ...a, taskId: 3, output: 'secret-A' }
+    const project = (state: ReturnType<typeof observeLiveTools>) =>
+      deriveConversationLive(1, state, 999, undefined, undefined, undefined, (s) => s.replace(/secret-./g, '[REDACTED]')).tools
+    const times = (state: ReturnType<typeof observeLiveTools>) => project(state).map((t) => [t.startedAt, t.lastOutputAt])
+    const waiting = observeLiveTools({ run, tools: [{ ...a, status: 'pending' }] }, undefined, undefined, 10)
+    assert.deepEqual(times(waiting), [[undefined, undefined]])
+    const initial = observeLiveTools({ run, tools: [a], nestedTools: [b] }, undefined, waiting, 20)
+    assert.deepEqual(times(initial), [[20, undefined], [20, 20]])
+    const first = { ...a, output: 'first' }
+    const changed = observeLiveTools({ run, tools: [first], nestedTools: [b] }, undefined, initial, 30)
+    assert.deepEqual(times(changed), [[20, 30], [20, 20]])
+    const redacted = { ...b, output: 'secret-B' }
+    const samePreview = observeLiveTools({ run, tools: [first], nestedTools: [redacted] }, undefined, changed, 40)
+    assert.equal(project(samePreview)[1]?.result, '[REDACTED]')
+    assert.deepEqual(times(samePreview), [[20, 30], [20, 40]])
+    const sliding = { run, tools: [{ ...first, droppedBytes: 5 }], nestedTools: [redacted] }
+    const repeated = observeLiveTools(sliding, undefined, samePreview, 50)
+    assert.deepEqual(times(repeated), [[20, 50], [20, 40]])
+    assert.deepEqual(times(observeLiveTools(structuredClone(sliding), undefined, repeated, 60)), times(repeated))
+    assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, repeated, 65)), [[65, undefined]])
+    assert.deepEqual(times(observeLiveTools({ run, tools: [{ ...first, taskId: 4 }] }, undefined, repeated, 70)), [[70, 70]])
+    for (const status of ['waiting', 'sleeping', 'done']) {
+      const ended = observeLiveTools({ run, tools: [{ ...first, status }] }, undefined, repeated, 80)
+      assert.deepEqual(times(ended), [[undefined, undefined]])
+      assert.deepEqual(times(observeLiveTools({ run, tools: [a] }, undefined, ended, 90)), [[90, undefined]])
+    }
   })
 
   it('bounds running output across top-level and nested slots after redaction, without carrying it to other states', () => {
@@ -148,6 +179,14 @@ describe('EventHub core event types', () => {
     } finally {
       hub.close()
     }
+  })
+
+  it('keeps tool observations when the live preview exceeds the frame budget', () => {
+    const { hub } = makeHub()
+    const tool = { ...live.tools[0]!, startedAt: 10, lastOutputAt: 20 }
+    hub.publishTransientLive({ ...live, tools: [{ ...tool, input: 'x'.repeat(300_000) }] })
+    assert.deepEqual(hub.currentSnapshot().conversationLives?.[0]?.tools, [tool])
+    hub.close()
   })
 
   it('invalid payloads throw HelmxError without advancing seq; pre-publish redaction & snapshot ui/pluginDocs work', () => {
@@ -346,6 +385,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-live-tool-arguments-' })
     const release = deferred<void>()
     const next = deferred<void>()
+    const startOutput = deferred<void>()
     const secret = 'partial-credential'
     t.onTestFinished(kernel.stash.addRedaction(secret))
     await kernel.plugins.register({
@@ -355,6 +395,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
           name: 'hold_for_preview', description: 'Wait for the test to inspect the live frame',
           inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
           execute: async (_, call) => {
+            await startOutput.promise
             call.onUpdate?.({ output: 'starting\npartial-' })
             await next.promise
             call.onUpdate?.({ output: [{ type: 'text', text: 'credential' }, { type: 'text', text: '\n' }] })
@@ -374,30 +415,45 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     const findTool = (live: ConversationLive | undefined) => live?.tools.find((tool) => tool.toolName === 'hold_for_preview' && tool.status === 'running')
     try {
       await kernel.conversations.submitInput(1, 'Inspect configuration')
+      await waitFor(() => findTool(snapshots.at(-1))?.startedAt !== undefined)
+      const silent = findTool(snapshots.at(-1))!
+      assert.equal(silent.lastOutputAt, undefined)
+      startOutput.resolve()
       await waitFor(() => snapshots.some((live) => findTool(live)?.result === 'starting\n'))
+      const first = findTool(snapshots.at(-1))
+      assert.equal(first?.startedAt, silent.startedAt)
+      assert.ok(first?.startedAt && first.lastOutputAt && first.startedAt < first.lastOutputAt)
       next.resolve()
       const result = 'starting\n[REDACTED]\n'
       await waitFor(() => findTool(snapshots.at(-1))?.result === result)
       assert.ok(!JSON.stringify(snapshots).includes('partial-'))
-      assert.deepEqual(findTool(snapshots.at(-1))?.input, { path })
+      const latest = findTool(snapshots.at(-1))
+      assert.deepEqual(latest?.input, { path })
+      assert.equal(latest?.startedAt, first.startedAt)
+      assert.ok(latest?.lastOutputAt && latest.lastOutputAt > first.lastOutputAt)
       const sink = new RecordingEventSink()
       const stream = kernel.events.openStream(sink, { bootId: kernel.events.bootId, afterSeq: kernel.events.seq })
       assert.ok(startStream(stream, sink))
       stream.close()
       const resumed = sink.find('resumed')?.data as HelmxResumedFrame
-      assert.equal(findTool(resumed.conversationLives?.find((live) => live.conversationId === 1))?.result, result)
+      assert.deepEqual(findTool(resumed.conversationLives?.find((live) => live.conversationId === 1)), latest)
 
       const harness = harnessOf(kernel)
       const tracker = trackerOf(kernel)
       const conversation = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
       await conversation.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'Move the tool-calling entry outside the observer window' } } }, BACKGROUND_CONTEXT)
+      assert.deepEqual(findTool(tracker.listLiveViews().find((live) => live.conversationId === 1)), latest)
       tracker.stopObserving(1)
+      const reattachedAt = Date.now()
       await tracker.observe(1)
       const recovered = findTool(tracker.listLiveViews().find((live) => live.conversationId === 1))
       assert.deepEqual(recovered?.input, { path })
       assert.equal(recovered?.result, result)
+      assert.ok(recovered?.startedAt && recovered.startedAt >= reattachedAt)
+      assert.equal(recovered.lastOutputAt, recovered.startedAt)
       assert.deepEqual(findTool(kernel.events.currentSnapshot().conversationLives?.find((live) => live.conversationId === 1)), recovered)
     } finally {
+      startOutput.resolve()
       next.resolve()
       release.resolve()
     }

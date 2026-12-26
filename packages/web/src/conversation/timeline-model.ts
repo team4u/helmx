@@ -53,6 +53,8 @@ export interface ToolTrace {
   inputEntryId?: number
   inputTruncated?: true
   startedAt?: number
+  /** Only an observed tool start or output can establish silence. Message timestamps cannot. */
+  quietSince?: number
   endedAt?: number
   durationMs?: number
   artifactRef?: string
@@ -174,7 +176,6 @@ export interface BuildTimelineOptions {
 }
 export interface QueuedAgentTextCollapse { collapsed: boolean; preview: string }
 export interface AssistantTurnBusyOptions { isLatestTurn?: boolean; activeToolCallIds?: ReadonlySet<string> }
-export interface ProcessShortcutCommand { open: boolean; seq: number }
 export interface SettledTimelinePrefix {
   readonly items: TimelineItem[]
   readonly tailTurnEntries: ReadonlyArray<ConversationEntry>
@@ -618,6 +619,8 @@ export function isFoldableStep(step: FoldableStep): boolean {
 export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
   const out: AssistantSegment[] = []
   let textIndex = 0
+  // Live and committed blocks have different storage IDs but retain their position within the turn.
+  let thinkingIndex = 0
   let buffer: FoldableStep[] = []
   const flush = (trailing = false) => {
     if (!buffer.length) return
@@ -635,7 +638,7 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
   }
   for (const seg of raw) {
     if (seg.kind === 'thinking') {
-      const thinking: ThinkingTrace = { key: seg.key, text: seg.text ?? '' }
+      const thinking: ThinkingTrace = { key: `think:${thinkingIndex++}`, text: seg.text ?? '' }
       if (seg.live) thinking.live = seg.live
       if (seg.responseDurationMs !== undefined) thinking.responseDurationMs = seg.responseDurationMs
       buffer.push({ kind: 'thinking', thinking })
@@ -747,6 +750,8 @@ function appendTurnTool(
   opts: Pick<ToolTrace, 'callId' | 'input' | 'inputEntryId' | 'inputTruncated' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
 ): ToolTrace {
   const { callId, input, startedAt, status = 'unknown', isError = status === 'error' } = opts
+  const bucket = callId ? acc.toolsByCallId.get(callId) : undefined
+  if (bucket?.length) key = `repeated-tool:${bucket.length}:${callId}`
   const tool: ToolTrace = { key, toolName, status, isError }
   if (callId !== undefined) tool.callId = callId
   if (input !== undefined) tool.input = input
@@ -757,7 +762,6 @@ function appendTurnTool(
   if (view) tool.toolView = view
   acc.segments.push({ kind: 'tool', key, tool })
   if (callId) {
-    const bucket = acc.toolsByCallId.get(callId)
     if (bucket) bucket.push(tool)
     else acc.toolsByCallId.set(callId, [tool])
   }
@@ -1188,13 +1192,25 @@ function mergeLiveIntoTurn(
   }
   emitter.flushTrailing()
 
+  // A nested slot may share a call ID with a top-level call. Each frame slot owns a separate row.
+  const matched = new Set<ToolTrace>()
   for (const lt of live?.tools ?? []) {
     if (typeof lt?.callId !== 'string' || typeof lt.toolName !== 'string') continue
     const liveResultText = lt.result !== undefined ? (typeof lt.result === 'string' ? lt.result : contentTextOf(lt.result)) : ''
-    const existing = acc.toolsByCallId.get(lt.callId)?.[0]
+    const observedStart = readPositiveTs(lt.startedAt)
+    const quietSince = readPositiveTs(lt.lastOutputAt) ?? (liveResultText ? undefined : observedStart)
+    const calls = acc.toolsByCallId.get(lt.callId)
+    // A terminal update without its own input completes the preceding live call.
+    const terminal = lt.status !== 'running' && lt.input === undefined
+    const existing = calls?.findLast(tool => tool.toolName === lt.toolName && (!matched.has(tool) || terminal))
     if (existing) {
+      matched.add(existing)
       const awaitingResult = existing.status !== 'done' && existing.status !== 'error'
-      if (awaitingResult) existing.status = lt.status
+      if (awaitingResult) {
+        existing.status = lt.status
+        existing.startedAt = observedStart ?? existing.startedAt
+        if (quietSince !== undefined) existing.quietSince = quietSince
+      }
       if (lt.status === 'error') { existing.status = 'error'; existing.isError = true }
       if (existing.input === undefined && lt.input !== undefined) {
         existing.input = lt.input
@@ -1208,8 +1224,10 @@ function mergeLiveIntoTurn(
       continue
     }
     const tool = appendTurnTool(acc, `tool:${lt.callId}`, lt.toolName, lookupToolView, {
-      callId: lt.callId, input: lt.input, status: lt.status,
+      callId: lt.callId, input: lt.input, status: lt.status, startedAt: observedStart,
     })
+    matched.add(tool)
+    if (quietSince !== undefined) tool.quietSince = quietSince
     if (liveResultText) tool.resultText = liveResultText
     tool.artifactRef = detectArtifactRef(tool.resultText)
   }

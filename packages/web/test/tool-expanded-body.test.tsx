@@ -1,5 +1,5 @@
 /**
- * 宿主内置工具展开体与 TraceRow / StepGroup / ConversationTimeline 端到端回归（happy-dom）。
+ * 宿主内置工具展开体与 TraceRow / TurnProcess / ConversationTimeline 端到端回归（happy-dom）。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -31,7 +31,8 @@ const { useTimelineToolCalls } = await import('@helmx/plugin-client')
 const { StatusLight, TimelineRow, TimelineRowAction } = await import('@helmx/ui')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
-const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
+const { TraceRow } = await import('../src/conversation/TimelineRows.js')
 const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
@@ -90,7 +91,7 @@ const store = makeTestStore({
 
 const bodyUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool, conversationId: 1 }))
 const rowUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool, conversationId: 1 }))
-const stepGroupUi = (steps: FoldableStep[], active = false) => e(HostStoreProviders, { value: store }, e(StepGroup, { steps, active, conversationId: 1 }))
+const processUi = (steps: FoldableStep[], active = false) => e(HostStoreProviders, { value: store }, e(ProcessFixture, { steps, active, conversationId: 1 }))
 const findDetail = () => document.querySelector<HTMLElement>('.helmx-timeline-detail[role="dialog"]')
 const closeDetail = () => actClick(findDetail()?.querySelector('button[aria-label="Close"]'))
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't1', toolName: 'bash', status: 'done', isError: false, ...overrides })
@@ -117,7 +118,7 @@ async function withHostStyles<T>(el: ReactElement, fn: (m: MountedDomRoot) => Pr
   try { return await withMountedRoot(el, fn) } finally { style.remove() }
 }
 
-const SUMMARY_BTN_SEL = '.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body'
+const SUMMARY_BTN_SEL = '[data-process-toggle="shell"]'
 
 test('edit：pending/batch、applied diff+word highlight、artifact 入口、服务端截断与展开折叠', async () => {
   const baseInput = { path: '/a.ts', oldText: 'const a = 1\nrest', newText: 'const a = 2\nrest' }
@@ -473,14 +474,14 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     assertRowStructure(host, { title: 'bash', elapsed: '2m00s', summary: 'sleep 1' })
   })
 
-  await withHostStyles(stepGroupUi([
+  await withHostStyles(processUi([
     { kind: 'thinking', thinking: { key: 'sub-think', text: '子代理先检查截断根因' } },
     { kind: 'tool', tool: trace({ key: 'sub-bash', toolName: 'bash', status: 'done', durationMs: 2340, input: { command: 'rg -n "b..." packages/web/src && echo ok' }, resultText: 'ok' }) },
   ], false), async ({ host }) => {
     await actClick(host.querySelector(SUMMARY_BTN_SEL))
-    const innerRow = [...host.querySelectorAll<HTMLElement>('.trace-group-steps .helmx-timeline-row')].find((r) => r.querySelector('.helmx-timeline-row-title')?.textContent === 'bash')!
-    const wrapper = innerRow.parentElement!
-    assertRowStructure(wrapper, { title: 'bash', elapsed: '2.3s', summary: 'rg -n "b..." packages/web/src && echo ok' })
+    const innerRow = host.querySelector<HTMLElement>('.trace-group-steps [data-activity="tool"] .helmx-timeline-row')!
+    assert.equal(innerRow.querySelector('.helmx-sr-only')?.textContent, 'bash')
+    assert.equal(innerRow.querySelector('.helmx-timeline-row-summary')?.textContent, 'rg -n "b..." packages/web/src && echo ok')
     assert.ok(innerRow.querySelector('.helmx-timeline-row-actions') === null)
     const innerBody = innerRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.equal(innerBody.getAttribute('data-outline-card-id'), null)
@@ -490,18 +491,18 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   })
 })
 
-test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与同名工具逐条显示', async () => {
+test('TurnProcess：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与同名工具逐条显示', async () => {
   // 1. Group never propagates failures upward: no red row, no failed-name summary, no "N failed" badge; only the failed child carries the left × and stays collapsed
   const failSteps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: '先检查环境' } },
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'read', durationMs: 120, input: { path: '/a' } }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'bash', status: 'error', isError: true, durationMs: 1380, input: { command: 'pnpm test' }, resultText: 'exit 1' }) },
   ]
-  await withMountedRoot(stepGroupUi(failSteps, false), async ({ host }) => {
+  await withMountedRoot(processUi(failSteps, false), async ({ host }) => {
     const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     const root = btn.closest<HTMLElement>('.helmx-timeline-row')!
     assert.deepEqual([btn.getAttribute('aria-expanded'), root.hasAttribute('data-error'), root.querySelector('.helmx-timeline-row-icon') !== null, ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent], [
-      'false', false, false, ['Thinking and steps · 3', '1.5s'], null, '1.5s',
+      'false', false, false, ['Execution process'], null, undefined,
     ])
     assert.doesNotMatch(btn.textContent ?? '', /Model|Tools|failed|失败/)
 
@@ -521,7 +522,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   // 2. Hover + keyboard focus tooltip timing breakdown + zh-CN locale switch
   const localeStore = makeTestStore({ locale: 'en' })
   try {
-    await withStoreRoot(localeStore, e(StepGroup, {
+    await withStoreRoot(localeStore, e(ProcessFixture, {
       steps: [
         { kind: 'thinking', thinking: { key: 'th1', text: 'Check', responseDurationMs: 3200 } },
         { kind: 'tool', tool: trace({ key: 't1', durationMs: 5000 }) },
@@ -530,7 +531,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
       active: false, conversationId: 1,
     }), async ({ host }) => {
       const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-      assert.equal(btn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
+      assert.equal(btn.textContent, 'Execution process')
       await actHover(btn)
       await waitForCondition(() => document.querySelector('[role="tooltip"]') !== null)
       const tip = document.querySelector('[role="tooltip"]')!
@@ -541,7 +542,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
 
       await act(async () => { localeStore.setLocale('zh-CN') })
       // 失败不向上传播：切换语言后分组行依旧没有失败徽标，也不报红
-      assert.ok(btn.querySelector('.helmx-timeline-row-status') === null && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
+      assert.ok(!btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
       assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? '', /模型 3\.2s.*工具 10\.0s.*累计耗时/s)
 
       await actClick(btn)
@@ -559,37 +560,37 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'bash', status: 'error', isError: true, durationMs: 400 }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'running' }) },
   ]
-  await withMountedRoot(stepGroupUi(activeSteps, true), async ({ host, rerender }) => {
+  await withMountedRoot(processUi(activeSteps, true), async ({ host, rerender }) => {
     const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
     await actClick(btn)
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
-    assert.ok(btn.querySelector('.helmx-timeline-row-trailing') === null && btn.querySelector('.helmx-timeline-row-status') === null)
+    assert.match(btn.textContent ?? '', /Calls · 2/)
     await actClick(btn)
-    assert.ok(btn.querySelector('.helmx-timeline-row-status') === null && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
+    assert.ok(!btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
 
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'error', isError: true, durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running' }) }], true))
-    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.helmx-timeline-row-status'), btn.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', null, false])
+    await rerender(processUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'error', isError: true, durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running' }) }], true))
+    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.conv-activity-count')?.textContent, btn.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', 'Calls · 3', false])
 
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }], false))
-    assert.equal(host.querySelector(SUMMARY_BTN_SEL)?.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
+    await rerender(processUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }], false))
+    assert.deepEqual([...host.querySelectorAll('.conv-activity-feed .helmx-timeline-row-trailing')].map(el => el.textContent), ['400ms', '100ms'])
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
 
     // 同一组跨失败结算后再次活动（重试进入原组）：人工收起保持，直到用户再次点击
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', input: { command: 'pnpm test --retry' } }) }], true))
+    await rerender(processUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', input: { command: 'pnpm test --retry' } }) }], true))
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
     await actClick(btn)
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
-    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'done', durationMs: 100 }) }], false))
+    await rerender(processUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'done', durationMs: 100 }) }], false))
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
 
-    await rerender(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
+    await rerender(processUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
     const singleBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup=dialog]')!
     assert.deepEqual([singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, singleBtn.querySelector('.helmx-timeline-row-status'), singleBtn.querySelector('.helmx-timeline-row-trailing')], ['Thinking', null, null])
   })
 
   // 4. 历史过程按执行顺序显示同名调用，每一行直接打开对应详情。
-  await withMountedRoot(stepGroupUi([
+  await withMountedRoot(processUi([
     { kind: 'thinking', thinking: { key: 'th-rep', text: '读取相关源码' } },
     { kind: 'tool', tool: trace({ key: 'r1', toolName: 'read', durationMs: 40, input: { path: 'src/a.ts' }, resultText: 'first file content' }) },
     { kind: 'tool', tool: trace({ key: 'r2', toolName: 'read', durationMs: 50, input: { path: 'src/b.ts' }, resultText: 'second file content' }) },
@@ -597,7 +598,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', durationMs: 100, input: { command: 'pnpm test' } }) },
   ]), async ({ host }) => {
     const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-    assert.match(rootBtn.textContent ?? '', /Thinking and steps · 5/)
+    assert.equal(rootBtn.textContent, 'Execution process')
     await actClick(rootBtn)
     const buttons = [...host.querySelectorAll<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')]
     assert.deepEqual(buttons.map(ariaNameParts), [
@@ -736,10 +737,11 @@ test('工具详情按需加载插件正文，连续切换、原始诊断和加�
     toolView: { pluginId, spec: { id: 'detail', toolNames: ['demo_tool'], detailClient: { module: 'details.tsx', export: exp } } },
   }) })
   try {
-    await withMountedRoot(e(HostStoreProviders, { value: model }, e(StepGroup, {
-      steps: [tool('first', 'Detail'), tool('second', 'Missing')], active: true, autoOpen: true, conversationId: 7,
+    await withMountedRoot(e(HostStoreProviders, { value: model }, e(ProcessFixture, {
+      steps: [tool('first', 'Detail'), tool('second', 'Missing')], active: true, conversationId: 7,
     })), async ({ host }) => {
       assert.equal(received.length, 0)
+      await actClick(host.querySelector(SUMMARY_BTN_SEL))
       await actClick(host.querySelector('.trace-group-steps .helmx-timeline-row-body'))
       await waitForCondition(() => received.length > 0)
       const panel = findDetail()!
@@ -982,11 +984,8 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       await actClick(bh)
 
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
-      const errGroupBtn = host.querySelector<HTMLButtonElement>('.trace-group:not(.trace-tool-batch) > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
-      assert.equal(errGroupBtn.getAttribute('aria-expanded'), 'false')
-      await actClick(errGroupBtn)
-      const errChildBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-      assert.match(errChildBtn.textContent ?? '', /endpoint=\/hooks\/build/)
+      const errChildBtn = host.querySelector<HTMLButtonElement>('.msg-ai-process-body .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
+      assert.match(errChildBtn.textContent ?? '', /\/hooks\/build/)
       await actClick(errChildBtn)
       const rawToggles = [...findDetail()!.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter((b) => b.textContent?.includes('Raw data'))
       assert.ok(rawToggles.length >= 1 && rawToggles.every((t) => t.getAttribute('aria-expanded') === 'false'))
@@ -1335,17 +1334,18 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
   })
 })
 
-test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换、关闭回焦与独立工具行（窄栏 %s）', async (compact) => {
+test.each([false, true])('TurnProcess/TraceRow：步骤详情支持上下步切换、关闭回焦与独立工具行（窄栏 %s）', async (compact) => {
   const detailClass = compact ? 'helmx-mobile-sheet' : 'helmx-modal-lg'
   const store = makeTestStore({ locale: 'en' })
-  const steps: Parameters<typeof StepGroup>[0]['steps'] = [
+  const steps: Parameters<typeof ProcessFixture>[0]['steps'] = [
     { kind: 'thinking', thinking: { key: 'th:1', text: 'Analyze root cause carefully.', active: false } },
     { kind: 'tool', tool: trace({ key: 't:bash1', toolName: 'bash', input: { command: 'pnpm verify' }, resultText: 'all checks passed', status: 'done', durationMs: 1200 }) },
     { kind: 'tool', tool: trace({ key: 't:bash2', toolName: 'bash', input: { command: 'exit 1' }, resultText: 'boom error', status: 'error', isError: true, durationMs: 300 }) },
   ]
 
-  await withStoreRoot(store, e(StepGroup, { steps, active: false, autoOpen: true, conversationId: 15 }), async ({ host }) => {
+  await withStoreRoot(store, e(ProcessFixture, { steps, active: false, conversationId: 15 }), async ({ host }) => {
     const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
+    await actClick(groupEl.querySelector(SUMMARY_BTN_SEL))
     for (const row of groupEl.querySelectorAll('.helmx-timeline-row-container')) Object.defineProperty(row, 'clientWidth', { configurable: true, value: compact ? 390 : 800 })
 
     const rowButtons = [...groupEl.querySelectorAll<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')]
@@ -1381,14 +1381,15 @@ test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换
     assert.ok(findDetail() === null)
   })
 
-  // 单思考 StepGroup：点击根节点直达 MobileSheet
-  const singleSteps: Parameters<typeof StepGroup>[0]['steps'] = [
+  // 单思考 TurnProcess：点击根节点直达 MobileSheet
+  const singleSteps: Parameters<typeof ProcessFixture>[0]['steps'] = [
     { kind: 'thinking', thinking: { key: 'th:single', text: 'Solo reasoning trace.', active: false } },
   ]
-  await withStoreRoot(store, e(StepGroup, { steps: singleSteps, active: false, conversationId: 16 }), async ({ host }) => {
+  await withStoreRoot(store, e(ProcessFixture, { steps: singleSteps, active: false, conversationId: 16 }), async ({ host }) => {
     const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
-    Object.defineProperty(groupEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 380 : 800 })
-    const rootBtn = groupEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    await actClick(groupEl.querySelector(SUMMARY_BTN_SEL))
+    Object.defineProperty(groupEl.querySelector('.trace-group-steps .helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 380 : 800 })
+    const rootBtn = groupEl.querySelector<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')!
     await actClick(rootBtn)
     const sheet = findDetail()!
     assert.ok(sheet?.classList.contains(detailClass) && groupEl.querySelector('.thinking-expanded-body') === null)
@@ -1398,7 +1399,7 @@ test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换
     assert.ok(findDetail() === null)
   })
 
-  // 独立 TraceRow（非 StepGroup 内）：紧凑态同样弹出 MobileSheet
+  // 独立 TraceRow（非 TurnProcess 内）：紧凑态同样弹出 MobileSheet
   await withStoreRoot(store, e(TraceRow, { tool: trace({ key: 't:solo', toolName: 'read', input: { path: 'src/a.ts' }, resultText: 'const x = 1', status: 'done' }), conversationId: 17 }), async ({ host }) => {
     const rowEl = host.firstElementChild as HTMLElement
     Object.defineProperty(rowEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 360 : 800 })

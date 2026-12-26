@@ -1,19 +1,17 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, HelmxIcon, IconButton, LoadingState,
+  Badge, Button, HelmxIcon, LoadingState,
   resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { isRecord } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { hasToolTiming } from './conversation-activity-model.js'
+import { activityTarget, hasToolTiming, isCommand } from './conversation-activity-model.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { formatDurationMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
-import { useProcessDisclosure } from './use-process-disclosure.js'
-import { useStepGroupScroll } from './use-step-group-scroll.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
@@ -21,7 +19,6 @@ import {
   toolRowView,
   toolSummaryText,
   type FoldableStep,
-  type ProcessShortcutCommand,
   type ToolTrace,
 } from './timeline-model.js'
 import {
@@ -29,10 +26,8 @@ import {
   parseAskUserToolMeta,
   toolRowStats,
   type AskUserToolOutcome,
-  type StepGroupSummary,
 } from './tool-body-model.js'
 import {
-  describeStepGroup,
   toolLinePresentation,
   type ToolBatch,
   type ToolCollectionSummary,
@@ -41,33 +36,6 @@ import {
 function renderToolElapsed(tool: ToolTrace): ReactNode {
   if (!hasToolTiming(tool)) return undefined
   return <ToolElapsed tool={tool} />
-}
-
-function renderDiffStatsBadge(added: number | undefined, removed: number | undefined, title: string): ReactNode {
-  if (added === undefined && removed === undefined) return undefined
-  return (
-    <span className="trace-row-stats" title={title}>
-      {removed !== undefined && removed > 0 ? <span className="trace-row-stats-remove">−{removed}</span> : null}
-      {added !== undefined && added > 0 ? <span className="trace-row-stats-add">+{added}</span> : null}
-    </span>
-  )
-}
-
-function buildStepTimingTooltip(
-  s: Pick<StepGroupSummary, 'modelDurationMs' | 'toolDurationMs' | 'toolWallDurationMs'>,
-  shortcutHint: string | undefined,
-  t: WebMessageTranslator,
-): string | undefined {
-  const effTool = s.toolWallDurationMs ?? s.toolDurationMs
-  const overlap = s.toolWallDurationMs !== undefined && s.toolDurationMs !== undefined && s.toolDurationMs > s.toolWallDurationMs
-  const details = [
-    s.modelDurationMs !== undefined ? t('conv.turn.modelDuration', { duration: formatDurationMs(s.modelDurationMs) }) : undefined,
-    overlap
-      ? t('conv.thinking.toolsWallWithCumulative', { wall: formatDurationMs(s.toolWallDurationMs), cumulative: formatDurationMs(s.toolDurationMs) })
-      : effTool !== undefined ? t('conv.turn.toolsWallDuration', { duration: formatDurationMs(effTool) }) : undefined,
-    s.toolWallDurationMs === undefined && s.toolDurationMs !== undefined ? t('conv.thinking.totalTimeTitle') : undefined,
-  ].filter(Boolean).join('\n')
-  return details && shortcutHint ? `${details}\n${shortcutHint}` : details || shortcutHint
 }
 
 function buildCollectionTimingTooltip(s: Pick<ToolCollectionSummary, 'cumulativeDurationMs' | 'wallDurationMs'>, t: WebMessageTranslator): string | undefined {
@@ -143,6 +111,7 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
 interface TraceRowProps {
   tool: ToolTrace
   conversationId: number
+  activity?: { compact: boolean; fileCount?: number }
   onOpenDetail?: OpenStepDetail
 }
 
@@ -189,17 +158,19 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
   return <ToolRow {...props} tool={{ ...tool, input: loaded.input }} />
 }
 
-function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
+function ToolRow({ tool, conversationId, activity, onOpenDetail }: TraceRowProps) {
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const { t } = useWebLocale()
-  const line = toolLinePresentation(tool)
+  const target = activity?.fileCount ? t('conv.exec.files', { count: activity.fileCount })
+    : activity ? activityTarget(tool, true) : undefined
+  const line = toolLinePresentation(tool, target)
   const rowFailed = line.error
-  const toolView = toolRowView(tool)
+  const toolView = activity?.compact ? undefined : toolRowView(tool)
   const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
-  const elapsed = renderToolElapsed(tool)
-  const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
-  const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
+  const elapsed = activity?.fileCount ? undefined : renderToolElapsed(tool)
+  const settledStatus = activity || tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
+  const stats = useMemo(() => activity?.fileCount || activity?.compact ? undefined : toolRowStats(tool, t), [tool, t, activity?.fileCount, activity?.compact])
   const toolViewSpec = toolView?.spec
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
@@ -242,6 +213,7 @@ function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
   const hostRow = (
     <TimelineRow
       {...line}
+      hideTitle={!!activity && isCommand(tool)}
       errorLabel={rowFailed ? t('status.failed') : undefined}
       detail={detail}
       status={
@@ -347,116 +319,6 @@ export const ToolBatchGroup = memo(function ToolBatchGroup({
     </div>
   )
 })
-
-export const StepGroup = memo(function StepGroup({
-  steps,
-  active,
-  autoOpen = false,
-  conversationId,
-  shortcutToggle,
-  showShortcutHint = false,
-  onInspect,
-}: {
-  steps: FoldableStep[]
-  active: boolean
-  autoOpen?: boolean
-  conversationId: number
-  shortcutToggle?: ProcessShortcutCommand
-  showShortcutHint?: boolean
-  onInspect?: () => void
-}) {
-  const { t } = useWebLocale()
-  const bodyId = useId()
-  const [full, setFull] = useState(false)
-  const [selected, setSelected] = useState<DetailSelection | null>(null)
-  const first = steps[0]
-  const singleThinking = steps.length === 1 && first?.kind === 'thinking' ? first.thinking : undefined
-  const { open, toggle } = useProcessDisclosure(autoOpen, shortcutToggle)
-  const desc = useMemo(() => describeStepGroup(steps, t), [steps, t])
-  const title = desc.title
-  const summary = desc.stepSummary
-  const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
-  const scroll = useStepGroupScroll({
-    enabled: open && !full && singleThinking === undefined,
-    live: autoOpen || active,
-    steps,
-    onInspect: () => onInspect?.(),
-  })
-  const inspectRow = scroll.inspect
-  const openStepDetail: OpenStepDetail = (key, trigger) => {
-    inspectRow()
-    setSelected({ key, trigger })
-  }
-
-  const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
-  const details = <TraceDetails key="detail" steps={steps} selected={selected} onSelect={setSelected} conversationId={conversationId} />
-  if (singleThinking !== undefined) return (
-    <div className="trace-group trace-process-group">
-      <ThinkingRow active={singleThinking.active} tooltip={timing} trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined} onOpen={(trigger) => openStepDetail(singleThinking.key, trigger)} />
-      {details}
-    </div>
-  )
-
-  return (
-    <div className="trace-group trace-process-group">
-      <TimelineRow
-        title={title}
-        disclosure={{ open, controls: bodyId, label: title, onToggle: toggle }}
-        data-process-toggle="root"
-        tooltip={timing}
-        status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
-        trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
-        actions={open ? (
-          <TimelineRowAction>
-            <IconButton
-              size="xs"
-              icon={full ? 'minimize' : 'maximize'}
-              label={t(full ? 'conv.exec.limitHeight' : 'conv.exec.fullHeight')}
-              aria-controls={bodyId}
-              onClick={() => { inspectRow(); setFull(!full) }}
-            />
-          </TimelineRowAction>
-        ) : undefined}
-      />
-      <div
-        id={bodyId}
-        hidden={!open}
-        className={full ? 'trace-process-body' : 'trace-process-body trace-process-limited'}
-        ref={scroll.viewportRef}
-        role={!full && open ? 'region' : undefined}
-        aria-label={!full && open ? title : undefined}
-        tabIndex={!full && open ? 0 : undefined}
-        onScroll={scroll.onScroll}
-        onWheel={scroll.onWheel}
-      >
-        {open ? (
-          <div className="trace-group-steps" ref={scroll.contentRef}>
-            {steps.map((step) => step.kind === 'thinking'
-              ? <ThinkingRow key={step.thinking.key} active={step.thinking.active} onOpen={(trigger) => openStepDetail(step.thinking.key, trigger)} />
-              : <TraceRow key={step.tool.key} tool={step.tool} conversationId={conversationId} onOpenDetail={openStepDetail} />)}
-          </div>
-        ) : null}
-      </div>
-      {open && !full && scroll.showLatest ? (
-        <div className="trace-process-latest">
-          <Button size="xs" variant="ghost" icon="arrow-down" onClick={scroll.followLatest}>{t('conv.exec.latest')}</Button>
-        </div>
-      ) : null}
-      {details}
-    </div>
-  )
-})
-
-function ThinkingRow({ active = false, tooltip, trailing, onOpen }: {
-  active?: boolean
-  tooltip?: string
-  trailing?: string
-  onOpen: (trigger: HTMLButtonElement) => void
-}) {
-  const { t } = useWebLocale()
-  const title = t(active ? 'status.thinking' : 'conv.thinking.label')
-  return <TimelineRow title={title} icon={active ? 'loader' : undefined} spinning={active} detail={{ label: title, onOpen }} tooltip={tooltip} trailing={trailing} />
-}
 
 function ThinkingBody({ text, active, conversationId }: { text: string; active: boolean; conversationId?: number }) {
   const bodyRef = useRef<HTMLDivElement>(null)

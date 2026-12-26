@@ -2,16 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ExternalTurnTrace } from '@helmx/protocol'
 import { activityExcerpt, activityTarget, recentConversationActivity, selectConversationActivity } from '../src/conversation/conversation-activity-model.js'
-import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type QualifiedToolView, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
-  describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
+  extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
   summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
 
-const enT = createWebTranslator('en')
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', toolName: 'read', status: 'done', isError: false, ...overrides })
 const validEditMeta = (added: number, removed: number) => ({
   path: '/repo/src/a.ts', nodeId: 'local', replaced: true,
@@ -142,7 +140,7 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   run('1', 'git status', 'done'); run('2', 'git diff', 'done'); run('3', 'pnpm lint', 'done')
   const current = run('4', 'pnpm verify', 'running')
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' && activityTarget(row.tool, true)), ['git status', 'git diff', 'pnpm lint', 'pnpm verify'])
-  assert.equal(preview().count, 4)
+  assert.equal(preview().count, 5)
   current.resultText = 'initial\r20%\r40%\n\u001b[32mTests 125 passed\u001b[0m\n'
   assert.deepEqual(preview().rows.map(row => row.kind === 'tool' ? row.key : row.text), ['3', '4', '40%', 'Tests 125 passed'])
   const parallel = run('5', 'pnpm build', 'running')
@@ -172,8 +170,20 @@ test('动态窗口按调用键滚动，步骤标题、并发和命令输出不�
   assert.equal(activityTarget(trace({ input: { command: `echo AKIA${'A'.repeat(16)}` } }), true), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { command: 'curl -u alice:example' } }), true), '[REDACTED]')
   assert.equal(activityTarget(trace({ input: { command: 'SESSION_ID=private pnpm build' } }), true), '[REDACTED]')
+  assert.equal(activityTarget(trace({ input: { command: 'wc -c header.ts' } }), true), 'wc -c header.ts')
   assert.equal(activityTarget(trace({ input: { command: 'python -c "print(123)"' } }), true), 'python -c …')
   assert.equal(activityTarget(trace({ input: { command: 'curl -H "Authorization: Bearer private"' } }), true), '[REDACTED]')
+})
+
+test('合并文件以节点和真实路径计数，正在执行、失败、不同操作和命令分开显示', () => {
+  const path = '/src/input.ts'
+  const files = ['a', 'b', 'b'].map((nodeId, i) => trace({ key: `f${i}`, input: { path }, presentationMeta: { nodeId, path } }))
+  const operations = [...files, trace({ key: 'failed', status: 'error', isError: true, input: { path } }),
+    trace({ key: 'edit', toolName: 'edit', input: { path } }), trace({ key: 'active', input: { path }, status: 'running' })]
+  const { rows } = recentConversationActivity(operations.map(tool => ({ kind: 'tool', key: tool.key, tool })), 4)
+  assert.deepEqual(rows.map(row => row.kind === 'tool' && [row.key, row.fileCount]), [
+    ['f0', 2], ['failed', undefined], ['edit', undefined], ['active', undefined],
+  ])
 })
 
 test('图文按生成顺序混排，后续操作稳定置尾，复制取最后一段正文', () => {
@@ -386,7 +396,7 @@ test('presentAssistantTurn keeps tool-stage text in the process when retry is ab
   assert.equal(turn.interrupted, undefined)
 })
 
-test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {
+test('groupTurnRenderSegments, touched files & turn execution summary', () => {
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: 'Inspect files' } },
     { kind: 'tool', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
@@ -420,9 +430,9 @@ test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution
   if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batch.title === 'Subtasks' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
   if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batch.title === 'Swarm tasks' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
 
-  const described = describeStepGroup(steps, enT)
-  assert.equal(described.title, 'Thinking and steps · 5')
-  assert.equal(described.stepSummary.stepCount, steps.length)
+  const activity = recentConversationActivity([{ kind: 'step-group', key: 'g', steps, stepCount: steps.length }], 4)
+  assert.equal(activity.count, 4)
+  assert.deepEqual(activity.rows.map(row => row.kind === 'tool' && [row.tool.key, row.fileCount]), [['r1', 3], ['b1', undefined]])
 
   const mixedTargets = summarizeToolCollection([
     trace({ key: 'm1', input: { path: 'src/a.ts' } }),

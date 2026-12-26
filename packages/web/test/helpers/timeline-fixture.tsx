@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react'
+import type { FoldableStep } from '../../src/conversation/timeline-model.js'
+import { TurnProcess } from '../../src/conversation/TurnProcess.js'
 import { ConversationTimeline, type ConversationTimelineProps } from '../../src/conversation/ConversationTimeline.js'
 import { useTimelineItems } from '../../src/conversation/conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from '../../src/conversation/entry-window-model.js'
@@ -24,4 +26,9 @@ function ProjectedTimeline(props: Omit<ConversationTimelineProps, 'timelineItems
 
 export function TimelineFixture({ timelineItems, ...props }: TimelineFixtureProps): ReactNode {
   return timelineItems === undefined ? <ProjectedTimeline {...props} /> : <ConversationTimeline {...props} timelineItems={timelineItems} />
+}
+
+export function ProcessFixture({ steps, active, conversationId }: { steps: FoldableStep[]; active: boolean; conversationId: number }) {
+  return <TurnProcess records={[{ kind: 'step-group', key: 'process', steps, stepCount: steps.length }]}
+    state={active ? 'running' : 'settled'} conversationId={conversationId} renderBlock={() => null} onOpenDetail={() => {}} />
 }

@@ -12,11 +12,24 @@ import {
 import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
 
+export interface LiveToolShape {
+  callId: string
+  name: string
+  status: string
+  taskId?: number
+  arguments?: unknown
+  output?: string
+  droppedBytes?: number
+  droppedLines?: number
+  startedAt?: number
+  lastOutputAt?: number
+}
+
 export interface LiveStateShape {
   run?: { taskId: number; inputs: number[]; turns?: number; first?: number }
   generation?: { attempt?: unknown; message?: unknown; retry?: unknown; deferred?: unknown }
-  tools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
-  nestedTools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
+  tools?: LiveToolShape[]
+  nestedTools?: LiveToolShape[]
   runFailure?: { taskId: number; inputs: number[]; reason: string; detail?: string; first?: number }
   compactions?: LiveCompactionShape[]
   compactionFailure?: LiveCompactionFailureShape

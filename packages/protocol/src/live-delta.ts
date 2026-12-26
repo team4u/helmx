@@ -163,6 +163,15 @@ export function diffConversationLive(prev: ConversationLive, next: ConversationL
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
+const toolKeys = new Set(['callId', 'toolName', 'input', 'status', 'result', 'startedAt', 'lastOutputAt'])
+const isOptionalTime = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
+
+function isValidTool(tool: unknown): boolean {
+  return isObj(tool) && typeof tool.callId === 'string' && typeof tool.toolName === 'string' &&
+    (tool.status === 'running' || tool.status === 'done' || tool.status === 'error') &&
+    isOptionalTime(tool.startedAt) && isOptionalTime(tool.lastOutputAt) && Object.keys(tool).every((key) => toolKeys.has(key))
+}
+
 function isValidContentBlock(block: unknown): block is ConversationLiveMessage['content'][number] {
   if (!isObj(block)) return false
   if (block['type'] === 'text') return typeof block['text'] === 'string'
@@ -255,7 +264,7 @@ export function applyConversationLiveDelta(prev: ConversationLive | undefined, d
   const thinking = d.thinking === null ? undefined : d.thinking !== undefined ? applyTextPrefix(prev.thinking ?? '', d.thinking, 'thinking') : prev.thinking
   let tools = prev.tools
   if (d.tools !== undefined) {
-    if (!Array.isArray(d.tools)) throw new Error('Invalid conversation.live.delta tools format')
+    if (!Array.isArray(d.tools) || !d.tools.every(isValidTool)) throw new Error('Invalid conversation.live.delta tools format')
     tools = d.tools
   }
   let queuedInputs = prev.queuedInputs

@@ -1,9 +1,7 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace, type TimelineItem } from './timeline-model.js'
-import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
+import { isStringRecord, toolAnswerPlacement, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type ToolTrace, type TimelineItem } from './timeline-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
 const MAX_TARGETS_PREVIEW = 3
@@ -130,7 +128,7 @@ export type TurnProcessState = 'running' | 'blocked' | 'waiting' | 'interrupted'
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
   readonly processBlocks: ReadonlyArray<TurnRenderBlock>
-  readonly visibleBlocks: ReadonlyArray<TurnRenderBlock>
+  readonly visibleBlocks: ReadonlyArray<Exclude<TurnRenderBlock, { kind: 'step-group' }>>
   readonly copyText: string
   readonly processState: TurnProcessState
   readonly hasOpenProcess: boolean
@@ -163,7 +161,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     !hasOpenProcess
 
   const processBlocks: TurnRenderBlock[] = []
-  const visibleBlocks: TurnRenderBlock[] = []
+  const visibleBlocks: Exclude<TurnRenderBlock, { kind: 'step-group' }>[] = []
   const last = blocks.at(-1)
   const failureKey = options.activeFailureKey ?? (last?.kind === 'failure' && turn.endedWithFailure ? last.key : undefined)
   const actions: Extract<AnswerBlock, { kind: 'tool' }>[] = []
@@ -227,20 +225,6 @@ export function toolLinePresentation(tool: ToolTrace, summary = toolSummaryText(
     error,
     summary,
   }
-}
-
-export interface StepGroupDescription {
-  readonly title: string
-  readonly stepSummary: StepGroupSummary
-  readonly toolSummary: ToolCollectionSummary
-}
-
-export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, t: WebMessageTranslator): StepGroupDescription {
-  const stepSummary = summarizeStepGroup(steps)
-  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
-  const toolSummary = summarizeToolCollection(tools)
-  const title = t(tools.length === 0 ? 'conv.thinking.steps' : 'conv.thinking.exec', { count: steps.length })
-  return { title, stepSummary, toolSummary }
 }
 
 export interface TurnTouchedFilesAggregate {

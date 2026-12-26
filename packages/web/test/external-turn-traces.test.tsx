@@ -303,7 +303,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     assert.equal(activeSubs.size, 0)
 
     const html = renderToString(e(HostStoreProviders, { value: store }, e(ConversationTimeline, { conversation: idleConv, detailEntries: detail.entries.slice(0, 2), onRequestEdit: () => {} })))
-    for (const tok of ['Settled reply', 'trace-group', 'data-process-toggle="root"', 'data-latest-process-turn="true"']) assert.ok(html.includes(tok))
+    for (const tok of ['Settled reply', 'trace-group', 'data-process-toggle="shell"', 'data-latest-process-turn="true"']) assert.ok(html.includes(tok))
   })
 
   test('mid-turn steeredInputs splitting: live===settled order/keys, afterContentIndex=0 edge cases, multi-steer/plugin-card, prefix === & SSR DOM order', () => {

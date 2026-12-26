@@ -49,7 +49,7 @@ describe('timeline-scroll', () => {
     function CachedTimeline() {
       const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
         contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '1\n2', highlightedEntry: null,
-        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
+        fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
       })
       return e('div', { ref: (el: HTMLDivElement | null) => {
         scroll.scrollRef.current = el
@@ -82,7 +82,7 @@ describe('timeline-scroll', () => {
     function ReadingTimeline() {
       const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
         contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '2', highlightedEntry: null,
-        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true,
+        fetchEarlierEntries: async () => {}, readingActive: true,
       })
       return <div ref={(el) => {
         scroll.scrollRef.current = el
@@ -162,6 +162,28 @@ describe('timeline-scroll', () => {
       await act(() => { width = 0; previousHeight = 0; innerRO().trigger() })
       assert.equal(scroll.top(), 505)
     })
+  })
+
+  test('展开记录轻触上滑后保持原位，内容增高可回到最新并继续跟随', async () => {
+    await renderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [hEntry(1, '执行')], live: {
+      conversationId: 10, text: '', updatedAt: 1, tools: [{ callId: 'one', toolName: 'shell', input: { command: 'pnpm build' }, status: 'running' }],
+    } })
+    await actClick(timeline.host.querySelector('[data-process-toggle]'))
+    const viewport = timeline.host.querySelector<HTMLElement>('.trace-process-limited')!
+    const scroll = setupClampedScroll(viewport, { scrollHeight: 576, clientHeight: 276 })
+    const observer = innerRO('.trace-process-limited')
+    observer.trigger()
+    assert.equal(scroll.top(), 300)
+    const touch = (type: string, clientY: number) => viewport.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientY }] }))
+    act(() => { touch('touchstart', 100); touch('touchmove', 106); scroll.setTopSilent(294); scroll.notifyScroll() })
+    scroll.setHeight(608)
+    observer.trigger()
+    assert.equal(scroll.top(), 294)
+    await actClick(timeline.host.querySelector('.trace-process-latest button'))
+    assert.equal(scroll.top(), 332)
+    scroll.setHeight(640)
+    observer.trigger()
+    assert.equal(scroll.top(), 364)
   })
 
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {

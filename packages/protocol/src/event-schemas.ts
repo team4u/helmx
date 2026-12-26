@@ -47,7 +47,11 @@ const specialPayloads = {
   conversationLive: openObject({
     conversationId: field.safePosInt,
     text: field.str,
-    tools: s.array(field.unk),
+    tools: s.array(s.object({
+      callId: field.str, toolName: field.str, status: field.choice(['running', 'done', 'error']),
+      input: s.optional(field.unk), result: s.optional(field.unk),
+      startedAt: field.optNonNegInt, lastOutputAt: field.optNonNegInt,
+    })),
     updatedAt: field.num,
     thinking: field.optStr,
     queuedInputs: s.optional(s.array(field.unk)),

@@ -19,7 +19,7 @@ import type { TimelineItem } from './timeline-model.js'
 import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor, type AnswerPosition, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
 
 const TURN_HEADING_SELECTOR =
-  ':is(.msg-ai-block, .msg-ai-process-body) > .msg-ai-body :is(h1, h2, h3):not(.sr-only)'
+  ':is(.msg-ai-block, .msg-ai-process-body > .trace-group-steps) > .msg-ai-body :is(h1, h2, h3):not(.sr-only)'
 const FOLLOW_BOTTOM_MARGIN_PX = 240
 const SCROLL_NAV_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 const PHYSICAL_CANCEL_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const
@@ -123,7 +123,6 @@ export interface UseTimelineScrollOptions {
   outlineScrollRequest?: TimelineOutlineScrollRequest | null
   outlineOpen?: boolean
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
-  onConversationSwitch: () => void
   fetchEarlierEntries: (conversationId: number) => Promise<void>
   readingActive?: boolean
   tailTrimmed?: boolean
@@ -152,7 +151,6 @@ export function useTimelineScroll({
   outlineScrollRequest,
   outlineOpen = true,
   onActiveOutlineChange,
-  onConversationSwitch,
   fetchEarlierEntries,
   readingActive = false,
   tailTrimmed = false,
@@ -214,7 +212,6 @@ export function useTimelineScroll({
   outlineOpenRef.current = outlineOpen
   const anchorTrackingEnabled = onActiveOutlineChange !== undefined
 
-  const notifySwitch = useStableCallback(onConversationSwitch)
   const notifyActiveOutlineChange = useStableCallback((anchor: OutlineAnchor | undefined): void => {
     onActiveOutlineChange?.(anchor)
   })
@@ -356,7 +353,6 @@ export function useTimelineScroll({
       lastOutlineTickRef.current = null
       lastPublishedOutlineAnchorRef.current = undefined
       outlineJumpAnchorRef.current = undefined
-      notifySwitch()
       setLoadingOlder(false)
       setShowScrollBottom(false)
       setHasUnreadScrollUpdates(false)
@@ -375,7 +371,7 @@ export function useTimelineScroll({
         loadEarlierRafRef.current = 0
       }
     }
-  }, [conversationId, clearPendingFramesAndTimers, notifySwitch, setFollowingBottom])
+  }, [conversationId, clearPendingFramesAndTimers, setFollowingBottom])
 
   const jumpToOutlineTarget = useCallback(
     ({ entryId, headingIndex, cardId }: OutlineAnchor): boolean => {
