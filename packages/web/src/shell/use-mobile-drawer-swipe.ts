@@ -1,12 +1,11 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { moveHorizontalSwipe, type HorizontalSwipeSession } from '@helmx/ui'
 import {
   beginDrawerSwipe,
-  endDrawerSwipe,
+  drawerSwipeAction,
   hasActiveTextSelection,
   hasBlockingOverlay,
   isSwipeExcludedTarget,
-  moveDrawerSwipe,
-  type DrawerSwipeSession,
 } from './mobile-drawer-gesture.js'
 
 export interface UseMobileDrawerSwipeOptions {
@@ -30,15 +29,15 @@ export function useMobileDrawerSwipe({
   useEffect(() => {
     const el = containerRef.current
     if (!enabled || !el) return
-    let session: DrawerSwipeSession | null = null
+    let session: HorizontalSwipeSession | null = null
+    const doc = el.ownerDocument
+    const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
     const nowOf = (e: TouchEvent) => (e.timeStamp > 0 ? e.timeStamp : Date.now())
 
     const onStart = (e: TouchEvent) => {
       session = null
       const touch = e.touches.length === 1 ? e.touches[0] : undefined
       if (!touch) return
-      const doc = el.ownerDocument
-      const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
       if (hasBlockingOverlay(doc) || hasActiveTextSelection(win) || isSwipeExcludedTarget(e.target, el)) return
       const cur = latestRef.current
       session = beginDrawerSwipe({
@@ -53,7 +52,7 @@ export function useMobileDrawerSwipe({
       if (!session) return
       const touch = e.touches.length === 1 ? e.touches[0] : undefined
       if (!touch) { session = null; return }
-      session = moveDrawerSwipe(session, { x: touch.clientX, y: touch.clientY, timeMs: nowOf(e) })
+      session = moveHorizontalSwipe(session, { x: touch.clientX, y: touch.clientY, timeMs: nowOf(e) })
       if (session.phase === 'canceled') session = null
     }
     const onEnd = (e: TouchEvent) => {
@@ -61,22 +60,17 @@ export function useMobileDrawerSwipe({
       session = null
       if (!active || hasBlockingOverlay(el.ownerDocument)) return
       const touch = e.changedTouches[0]
-      const win = el.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null)
-      const action = endDrawerSwipe(active, { x: touch?.clientX ?? active.lastX, y: touch?.clientY ?? active.lastY, timeMs: nowOf(e), hasNonCollapsedSelection: hasActiveTextSelection(win) })
+      const action = drawerSwipeAction(active, { x: touch?.clientX ?? active.lastX, y: touch?.clientY ?? active.lastY, timeMs: nowOf(e), hasNonCollapsedSelection: hasActiveTextSelection(win) })
       if (action === 'open-sidebar') latestRef.current.onOpenSidebar()
       else if (action === 'close-sidebar') latestRef.current.onCloseSidebar()
     }
     const onCancel = () => { session = null }
 
-    el.addEventListener('touchstart', onStart, { passive: true })
-    el.addEventListener('touchmove', onMove, { passive: true })
-    el.addEventListener('touchend', onEnd, { passive: true })
-    el.addEventListener('touchcancel', onCancel, { passive: true })
+    const listeners = { touchstart: onStart, touchmove: onMove, touchend: onEnd, touchcancel: onCancel }
+    const events = Object.keys(listeners) as (keyof typeof listeners)[]
+    for (const type of events) el.addEventListener(type, listeners[type], { passive: true })
     return () => {
-      el.removeEventListener('touchstart', onStart)
-      el.removeEventListener('touchmove', onMove)
-      el.removeEventListener('touchend', onEnd)
-      el.removeEventListener('touchcancel', onCancel)
+      for (const type of events) el.removeEventListener(type, listeners[type])
     }
   }, [containerRef, enabled])
 }

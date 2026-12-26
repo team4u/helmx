@@ -4,7 +4,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { isConversationPinnable, resolveShiftRangeIds } from '../shell/sidebar-model.js'
+import { resolveShiftRangeIds } from '../shell/sidebar-model.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { useConversationScopeCheck } from './use-conversation-grouping.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from './overview-actions-model.js'
@@ -18,7 +18,7 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
   const batch = useBulkArchive({ renderedRoots: roots, targetArchived: !archived, pushNotice, t, checkScope })
   const [patching, setPatching] = useState<Patch>()
   const busy = !!patching || batch.deleting || batch.archiving
-  const selectable = useMemo(() => new Set(batch.selectableIds), [batch.selectableIds])
+  const { selectable, selected, archivable } = batch
   const anchor = useRef<number | null>(null)
   useEffect(() => {
     if (!batch.selectedIds.size || (anchor.current !== null && !selectable.has(anchor.current))) anchor.current = null
@@ -33,12 +33,9 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
   })
 
   const { unread, pin, pinTargets } = useMemo(() => {
-    const selected = batch.selectedIds.size ? roots.filter(root => batch.selectedIds.has(root.id)) : []
-    const unread = selected.filter(root => root.unread)
-    const pinnable = selected.filter(isConversationPinnable)
-    const pin = pinnable.some(root => !root.pinned)
-    return { unread, pin, pinTargets: pinnable.filter(root => Boolean(root.pinned) !== pin) }
-  }, [roots, batch.selectedIds])
+    const pin = archivable.some(root => !root.pinned)
+    return { unread: selected.filter(root => root.unread), pin, pinTargets: archivable.filter(root => Boolean(root.pinned) !== pin) }
+  }, [selected, archivable])
   const patch = async (action: Patch) => {
     if (busy) return
     setPatching(action)
@@ -59,5 +56,5 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
     } finally { setPatching(undefined) }
   }
 
-  return { ...batch, busy, selectable, toggleSelect, patching, patch, unread, pin, pinTargets, checkScope }
+  return { ...batch, busy, toggleSelect, patching, patch, unread, pin, pinTargets, checkScope }
 }

@@ -6,6 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { clickAndFlush } from './helpers/shell-interactions.js'
 import { shellProfiles } from './helpers/shell-catalog.js'
 import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
@@ -400,32 +401,31 @@ describe('global-activity-ui', () => {
     }
 
     await withFetchStub(async () => jsonOk({ items: [], failedPlugins: [], entries: [] }), async () => {
-    const host = await mountWithStore(store, <MobileHarness />, true)
-    assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((b) => b.getAttribute('data-testid')), ['mobile-nav-chats', 'mobile-nav-tabs', 'mobile-nav-new', 'mobile-nav-apps', 'mobile-nav-settings'])
-    const tabsBtn = mustQuery<HTMLButtonElement>(host, '[data-testid="mobile-nav-tabs"]')
-    assert.ok(tabsBtn.getAttribute('data-tab-count') === '1' && tabsBtn.getAttribute('data-status-tone') === 'blocked')
-
-    await actClick(tabsBtn); await flushMacrotask(0)
-    const sw = mustQuery<HTMLElement>(host, '.task-view')
-    assert.ok(sw.matches('[data-mode="open"]'))
-    await actClick(mustQuery<HTMLElement>(sw, '[data-task-scope="activity"]'))
-    await flushMacrotask(0)
-    assert.ok(host.querySelector('.task-view') === sw && store.getActiveModal() === null)
-    assert.ok(sw.matches('[data-mode="activity"]'))
-    assert.ok(sw.textContent?.includes('CI Build') && sw.querySelectorAll('.helmx-tab-switcher-row').length === 2)
-    await actKey(sw, 'Escape'); await flushMacrotask(0)
-    assert.ok(host.querySelector('.task-view') === null)
-
-    // 0 个标签页但仍有后台活动：切换器照常可开，活动入口不丢
-    await act(async () => { store.commit({ workspaceTabs: createEmptyWorkspaceTabsState() }) })
-    await actClick(tabsBtn); await flushMacrotask(0)
-    const emptySw = mustQuery<HTMLElement>(host, '.task-view')
-    assert.ok(emptySw.textContent?.includes('No open tabs'))
-    await actClick(mustQuery<HTMLElement>(emptySw, '[data-task-scope="activity"]'))
-    await flushMacrotask(0)
-    assert.equal(emptySw.querySelectorAll('.helmx-tab-switcher-row').length, 2)
-    await act(async () => { store.actions.setActiveModal(null) })
-    await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
+      const host = await mountWithStore(store, <MobileHarness />, true)
+      const nav = host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')
+      assert.deepEqual([...nav].map(button => button.dataset.testid), ['mobile-nav-chats', 'mobile-nav-tabs', 'mobile-nav-new', 'mobile-nav-apps', 'mobile-nav-settings'])
+      const tabs = mustQuery<HTMLButtonElement>(host, '[data-testid="mobile-nav-tabs"]')
+      assert.deepEqual([tabs.dataset.tabCount, tabs.dataset.statusTone], ['1', 'blocked'])
+      // 0 个标签页但仍有后台活动：切换器照常可开，活动入口不丢
+      for (const empty of [false, true]) {
+        if (empty) await act(async () => store.commit({ workspaceTabs: createEmptyWorkspaceTabsState() }))
+        await clickAndFlush(tabs)
+        const sheet = mustQuery<HTMLElement>(host, '.task-view')
+        assert.equal(sheet.dataset.mode, 'open')
+        if (empty) assert.ok(sheet.textContent?.includes('No open tabs'))
+        await clickAndFlush(mustQuery(sheet, '[data-task-scope="activity"]'))
+        assert.ok(host.querySelector('.task-view') === sheet && store.getActiveModal() === null)
+        assert.equal(sheet.dataset.mode, 'activity')
+        assert.ok(sheet.textContent?.includes('CI Build'))
+        assert.equal(sheet.querySelectorAll('.helmx-tab-switcher-row').length, 2)
+        if (!empty) {
+          await actKey(sheet, 'Escape')
+          await flushMacrotask(0)
+          assert.ok(!host.querySelector('.task-view'))
+        }
+      }
+      await act(async () => { store.actions.setActiveModal(null) })
+      await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
     })
 
     // shellOmniboxModule

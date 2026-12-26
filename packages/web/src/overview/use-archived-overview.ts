@@ -6,7 +6,7 @@ import { useHelmxSelector } from '../lib/store-context.js'
 import { visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import {
-  buildArchivedOverviewCards, overviewCardMatchesQuery, overviewDescendantMatchesQuery, overviewNodeKey, overviewProjectKey,
+  buildArchivedOverviewCards, matchesOverviewFilters, overviewDescendantMatchesQuery,
   type OverviewCard, type OverviewCardFilter,
 } from './overview-model.js'
 
@@ -91,9 +91,7 @@ export function useArchivedOverview({ conversations, background, profiles, plugi
         }
       }
     }
-    return roots.filter(row => (!profileId || row.root.profileId === profileId) &&
-      (!nodeId || overviewNodeKey(row.root) === nodeId) && (!project || overviewProjectKey(row.root) === project) &&
-      (!needle || descendantHits.has(row.root.id) || overviewCardMatchesQuery({ ...row, summaryText: '', descendants: [] }, needle, directories)))
+    return roots.filter(row => matchesOverviewFilters(row, filters, needle, descendantHits))
   }, [roots, conversations, byId, profileId, nodeId, project, needle, directories])
 
   const ids = useStableItems(useMemo(() => enabled ? matching.map(row => row.root.id) : [], [matching, enabled]))

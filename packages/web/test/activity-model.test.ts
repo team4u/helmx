@@ -152,13 +152,13 @@ describe('screen-status-model & quiet-notify-model ScreenSpec.activity alignment
         { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params },
       ])
 
-    const onDef = check({ tab: 'definitions' })
-    assert.ok(!onDef.wholeScreenViewed && onDef.excludedItemIds.size === 0)
-    const onRuns = check({ tab: 'runs' })
-    assert.ok(onRuns.wholeScreenViewed && onRuns.excludedItemIds.size === 0)
     const onDrawer = check({ tab: 'runs', run: 'r1' })
-    assert.equal(onDrawer.wholeScreenViewed, false)
-    assert.deepEqual([...onDrawer.excludedItemIds], ['r1'])
+    for (const [result, wholeScreenViewed, excluded] of [
+      [check({ tab: 'definitions' }), false, []], [check({ tab: 'runs' }), true, []], [onDrawer, false, ['r1']],
+    ] as const) {
+      assert.equal(result.wholeScreenViewed, wholeScreenViewed)
+      assert.deepEqual([...result.excludedItemIds], excluded)
+    }
 
     const agg = resolveScreenAggregateDocStatus(
       'builtin:workflow',
@@ -372,22 +372,18 @@ describe('activity-model pure aggregation', () => {
         ],
       },
     }
-    const onDef = buildSummary({
-      screens: [WORKFLOW_SCREEN], pluginDocs: wfDocs, openTabKeys: new Set([baseKey]),
-      openTabTargetsByKey: { [baseKey]: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' } },
-    })
-    assert.equal(onDef.items.find((i) => i.id.endsWith(':run-a'))!.openTabKey, null)
-    assert.equal(onDef.items.find((i) => i.id.endsWith(':run-b'))!.openTabKey, null)
-    const defOmni = buildGlobalActivityOmniboxItems(onDef)
-    assert.deepEqual(defOmni.map((i) => i.id), ['activity:plugin:builtin:workflow/library:run-b', 'activity:plugin:builtin:workflow/library:run-a'])
-    assert.ok(defOmni[0]!.workspaceTabKey === undefined && defOmni[1]!.workspaceTabKey === undefined)
-
-    const onRunA = buildSummary({
-      screens: [WORKFLOW_SCREEN], pluginDocs: wfDocs, openTabKeys: new Set([baseKey]),
-      openTabTargetsByKey: { [baseKey]: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { tab: 'runs', run: 'run-a' } } },
-    })
-    assert.equal(onRunA.items.find((i) => i.id.endsWith(':run-a'))!.openTabKey, baseKey)
-    assert.equal(onRunA.items.find((i) => i.id.endsWith(':run-b'))!.openTabKey, null)
-    assert.deepEqual(buildGlobalActivityOmniboxItems(onRunA).map((i) => i.id), ['activity:plugin:builtin:workflow/library:run-b'])
+    const workflow = { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' } as const
+    for (const [target, openA, results] of [
+      [workflow, null, ['run-b', 'run-a']],
+      [{ ...workflow, params: { tab: 'runs', run: 'run-a' } }, baseKey, ['run-b']],
+    ] as const) {
+      const summary = buildSummary({ screens: [WORKFLOW_SCREEN], pluginDocs: wfDocs,
+        openTabKeys: new Set([baseKey]), openTabTargetsByKey: { [baseKey]: target } })
+      const key = (id: string) => summary.items.find(i => i.id.endsWith(`:${id}`))!.openTabKey
+      assert.deepEqual([key('run-a'), key('run-b')], [openA, null])
+      const items = buildGlobalActivityOmniboxItems(summary)
+      assert.deepEqual(items.map(item => item.id), results.map(id => `activity:plugin:builtin:workflow/library:${id}`))
+      assert.ok(items.every(item => item.workspaceTabKey === undefined))
+    }
   })
 })

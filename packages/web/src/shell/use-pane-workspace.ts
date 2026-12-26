@@ -42,7 +42,7 @@ export function usePaneWorkspace() {
   const [slots, setSlots] = useState<ReadonlyMap<string, HTMLElement>>(() => new Map())
   const [interacting, setInteracting] = useState<string>()
   const [editors] = useState(() => new PaneEditors())
-  const [metadata, setMetadata] = useState<ReadonlyMap<string, ScreenTabMetaUpdate>>(() => new Map())
+  const [metadata, setMetadata] = useState(editors.metadata)
   const keyOf = useCallback((target: RightStageFrame) => paneObjectKey(target, screens), [screens])
   const openGroups = useMemo(() => workspace.strip.tabs.flatMap((tab) => {
     const value = tab.key.startsWith('group:') ? groups[tab.key.slice(6)] : undefined
@@ -66,9 +66,12 @@ export function usePaneWorkspace() {
     const previous = editors.metadata.get(key)
     if (!value && !previous) return
     if (previous && value && previous.dirty === value.dirty && previous.title === value.title && previous.icon === value.icon && previous.statusTone === value.statusTone && previous.statusLabel === value.statusLabel) return
-    if (value) editors.metadata.set(key, value)
-    else editors.metadata.delete(key)
-    setMetadata(new Map(editors.metadata))
+    // Async guards and the next render share one immutable snapshot.
+    const next = new Map(editors.metadata)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    editors.metadata = next
+    setMetadata(next)
   }, [editors])
   const mount = useCallback((id: string, node: HTMLElement | null) => {
     setSlots((old) => {

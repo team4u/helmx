@@ -58,9 +58,19 @@ export interface MobileNavAttentionIndicator {
 export type ScreenEntriesAttentionIndicator = MobileNavAttentionIndicator
 
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
-const isWaitingForHuman = (c: Pick<ConversationSummary, 'status' | 'pendingAskCount'>): boolean => c.status === 'blocked' || c.pendingAskCount > 0
-const isMachineActive = (c: Pick<ConversationSummary, 'id' | 'status'>, bg: ConversationBackgroundIndex): boolean =>
-  c.status === 'working' || bg.get(c.id)?.active === true
+// The rail excludes viewed members before selecting a tree's signal. A background
+// job wins over unread completion within a tree, even though done wins across trees.
+export function unviewedTreeTone({ root, members }: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
+  let tone: 'blocked' | 'working' | 'background' | null = null
+  for (const member of members) {
+    if (viewed.has(member.id)) continue
+    if (member.status === 'error') return 'failed'
+    if (member.status === 'blocked' || member.pendingAskCount > 0) tone = 'blocked'
+    else if (member.status === 'working' && tone !== 'blocked') tone = 'working'
+    else if (!tone && background.get(member.id)?.active) tone = 'background'
+  }
+  return tone ?? (root.status === 'done' && root.unread && !viewed.has(root.id) ? 'done' : null)
+}
 
 type AttentionViewInput = AttentionTreeInput & { viewedConversationIds?: ReadonlySet<number> }
 
@@ -81,40 +91,19 @@ export function buildAttentionModel(input: AttentionViewInput): GlobalAttentionI
 export function summarizeAttentionTrees(
   trees: ReadonlyArray<AttentionTreeAggregate>, background: ConversationBackgroundIndex, viewed: ReadonlySet<number> = EMPTY_VIEWED,
 ): GlobalAttentionIndicator {
-  let needsAttentionCount = 0
-  let runningCount = 0
-  let unreadDoneCount = 0
-  let totalCount = 0
-  let toneRank = 0
+  let needsAttentionCount = 0, runningCount = 0, unreadDoneCount = 0
   let tone: StatusLightTone | null = null
-
-  for (const { root, members, bucket: treeBucket } of trees) {
-    if (treeBucket === null) continue
-    let hasError = false
-    let hasWaiting = false
-    let hasMachineActive = false
-    let hasWorking = false
-    for (const m of members) {
-      if (viewed.has(m.id)) continue
-      if (m.status === 'error') hasError = true
-      if (isWaitingForHuman(m)) hasWaiting = true
-      if (m.status === 'working') hasWorking = true
-      if (isMachineActive(m, background)) hasMachineActive = true
-    }
-    const isAuto = root.ownedBy === 'helmx'
-    const bucket: AttentionBucket | null =
-      hasError || hasWaiting ? 'needs_attention' : hasMachineActive ? 'running' : !isAuto && root.status === 'done' && root.unread && !viewed.has(root.id) ? 'unread_done' : null
-    if (!bucket || (isAuto && bucket !== 'needs_attention')) continue
-    totalCount += 1
-    if (bucket === 'needs_attention') needsAttentionCount += 1
-    else if (bucket === 'running') runningCount += 1
-    else unreadDoneCount += 1
-    const t: StatusLightTone = bucket === 'needs_attention' ? (hasError ? 'failed' : 'blocked') : bucket === 'unread_done' ? 'done' : hasWorking ? 'working' : 'background'
-    if (STATUS_LIGHT_PRIORITY[t] > toneRank) {
-      toneRank = STATUS_LIGHT_PRIORITY[t]
-      tone = t
-    }
+  for (const tree of trees) {
+    if (tree.bucket === null) continue
+    const signal = unviewedTreeTone(tree, background, viewed)
+    if (!signal) continue
+    if (signal === 'failed' || signal === 'blocked') needsAttentionCount++
+    else if (tree.root.ownedBy === 'helmx') continue
+    else if (signal === 'done') unreadDoneCount++
+    else runningCount++
+    if (!tone || STATUS_LIGHT_PRIORITY[signal] > STATUS_LIGHT_PRIORITY[tone]) tone = signal
   }
+  const totalCount = needsAttentionCount + runningCount + unreadDoneCount
   return { needsAttentionCount, runningCount, unreadDoneCount, totalCount, tone }
 }
 
@@ -149,15 +138,16 @@ export function collectViewedConversationIds(input: {
   return viewed
 }
 
-export function composeAttentionSummary(indicator: GlobalAttentionIndicator, t: WebMessageTranslator): string {
+export function composeSignalCounts(t: WebMessageTranslator, needs: number, unread: number, running: number): string {
   return [
-    indicator.needsAttentionCount > 0 ? t('shell.attention.needsCount', { count: indicator.needsAttentionCount }) : '',
-    indicator.unreadDoneCount > 0 ? t('shell.attention.unreadCount', { count: indicator.unreadDoneCount }) : '',
-    indicator.runningCount > 0 ? t('shell.attention.runningCount', { count: indicator.runningCount }) : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
+    needs > 0 && t('shell.attention.needsCount', { count: needs }),
+    unread > 0 && t('shell.attention.unreadCount', { count: unread }),
+    running > 0 && t('shell.attention.runningCount', { count: running }),
+  ].filter(Boolean).join(' · ')
 }
+
+export const composeAttentionSummary = (indicator: GlobalAttentionIndicator, t: WebMessageTranslator) =>
+  composeSignalCounts(t, indicator.needsAttentionCount, indicator.unreadDoneCount, indicator.runningCount)
 
 export function collectMobileNavAttentionDocs(
   entries: ReadonlyArray<MobileNavScreenEntry>,

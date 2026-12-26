@@ -1,4 +1,3 @@
-import { isPinnedOpenClick, isSplitOpenClick } from '@helmx/ui'
 import {
   resolveLocalizedText,
   type ConversationDetail,
@@ -9,13 +8,13 @@ import {
   type ModelDisplayResolver,
   type Profile,
   type ScreenSpec,
-  type SidebarItemBadgeSpec,
   type SidebarItemSpec,
   type SidebarViewsPreference,
   type UiPreferences,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { formatFullTimestamp, summarizeSingleLine } from '../lib/format.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
@@ -24,7 +23,7 @@ import { CENTER_TARGETS, resolveTargetString, type HelmxStoreValue, type Qualifi
 import type { OverviewCard } from '../overview/overview-model.js'
 import { overviewProjectKey } from '../overview/project-path-model.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } from './conversation-status-model.js'
-import { buildCanonicalScreenSidebarEntries, isEffectiveQuickEntry, partitionSidebarViewEntries, screenKeyOf } from './rail-views-preference.js'
+import { buildCanonicalScreenSidebarEntries, isEffectiveQuickEntry, partitionSidebarViewEntries, screenEntry, screenKeyOf, type SidebarViewItem } from './rail-views-preference.js'
 import {
   SIDEBAR_BADGE_STATUS_TONE,
   collectNavigationDocs,
@@ -51,15 +50,7 @@ export interface AgentStanding {
   primaryConversation: ConversationSummary | null
 }
 
-export interface SidebarViewItem {
-  key: string
-  pluginId: string
-  label: string
-  icon: string
-  order: number
-  target: ResolvedTarget
-  badge?: SidebarItemBadgeSpec
-}
+export type { SidebarViewItem }
 
 export interface AgentStandingsInput {
   profiles: ReadonlyArray<Profile>
@@ -130,11 +121,10 @@ export function partitionSidebarUi(sidebarItems: ReadonlyArray<QualifiedUiSpec<S
   return { pinnedProfileIds, pinnedConversationIds }
 }
 
-export const isConversationArchivable = (c: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy' | 'tags'>): boolean =>
-  c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human'
-
 export const isConversationPinnable = (c: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'>): boolean =>
   c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human'
+
+export const isConversationArchivable = isConversationPinnable
 
 export const isConversationRenamable = (c: Pick<ConversationSummary, 'ownedBy'>): boolean => (c.ownedBy ?? 'human') === 'human'
 
@@ -222,7 +212,7 @@ export function resolveLocateConversationTarget(input: {
       : input.activeConversationIds.values().next().value
   if (candidateId === undefined) return { kind: 'none' }
 
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const byId = conversationIndex(input.conversations)
   const targetConv = byId.get(candidateId)
   if (targetConv) {
     let cur: ConversationSummary | undefined = targetConv
@@ -289,7 +279,6 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
   const knownIds = new Set(profiles.map((p) => p.id))
 
   const pinMeta = new Map<string, { label?: LocalizedText; order?: number }>()
-  let convById: Map<number, ConversationSummary> | undefined
   for (const item of sidebarItems) {
     const t = item.spec.target
     if (!t) continue
@@ -298,8 +287,7 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
     else if (t.startsWith('conversation:')) {
       const rest = t.slice(13).trim()
       if (/^\d+$/.test(rest)) {
-        convById ??= new Map(conversations.map(c => [c.id, c]))
-        pid = convById.get(Number(rest))?.profileId ?? null
+        pid = conversationIndex(conversations).get(Number(rest))?.profileId ?? null
       }
     }
     if (pid && !pinMeta.has(pid)) pinMeta.set(pid, { label: item.spec.label, order: item.spec.order })
@@ -362,15 +350,7 @@ export function extractRailQuickEntries(
   sidebarViews?: SidebarViewsPreference,
 ): SidebarViewItem[] {
   const canonical = buildCanonicalScreenSidebarEntries({ sidebarItems, screens, conversations, locale })
-  return partitionSidebarViewEntries(canonical, sidebarViews).pinned.map(({ key, pluginId, label, icon, order, target, badge }) => ({
-    key,
-    pluginId,
-    label,
-    icon,
-    order,
-    target,
-    ...(badge !== undefined ? { badge } : {}),
-  }))
+  return partitionSidebarViewEntries(canonical, sidebarViews).pinned
 }
 
 export function extractSidebarViews(
@@ -387,17 +367,7 @@ export function extractSidebarViews(
     const resolved = resolveTargetString(item.spec.target, conversations)
     if (resolved?.kind !== 'screen') continue
     const isQuick = quickKeys ? isQuickEntryScreenTarget(resolved, quickKeys) : isEffectiveQuickEntry(item, screenKeyOf(resolved.pluginId, resolved.screenId), sidebarViews)
-    if (!isQuick) {
-      items.push({
-        key: `${item.pluginId}/${item.spec.id}`,
-        pluginId: item.pluginId,
-        label: resolveLocalizedText(item.spec.label, locale),
-        icon: item.spec.icon ?? 'panel-right',
-        order: item.spec.order ?? 100,
-        target: resolved,
-        badge: item.spec.badge,
-      })
-    }
+    if (!isQuick) items.push(screenEntry(item, resolved, locale))
   }
   return items.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key))
 }
@@ -452,9 +422,6 @@ export function shouldSkipNavRowClick(target: EventTarget | null, rowElement: HT
   const interactive = target.closest('button, a, input, select, textarea, [role="button"], [role="menuitem"], [role="checkbox"]')
   return interactive !== null && interactive !== rowElement
 }
-
-export const isPinnedOpenClickEvent = (e: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean => isPinnedOpenClick(e)
-export const isSplitOpenClickEvent = (e: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean => isSplitOpenClick(e)
 
 export function resolveSidebarTabTarget(
   baseTarget: ResolvedTarget,

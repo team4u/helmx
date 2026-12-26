@@ -9,7 +9,7 @@ import {
   SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip, ToggleChip,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
-  VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger, usePersistedState,
+  VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger,
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
@@ -32,7 +32,7 @@ import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { buildNewTopicCandidates, isConversationBulkSelectable } from '../shell/sidebar-model.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
-import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
+import { useExpandedCards, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -40,9 +40,9 @@ import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
   buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
   clearErrorBatchNotice, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
-  hasConversationRowActions, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
-  markReadBatchNotice, overviewBucketCounts, overviewFilterAvailability, overviewFilterParamsRepair, overviewNodeOptions,
-  overviewProfileOptions, overviewProjectKey, overviewProjectLabel, overviewProjectOptions,
+  isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
+  markReadBatchNotice, countMatchingBuckets, overviewFilterOptions, overviewFilterParamsRepair,
+  overviewProjectKey, overviewProjectLabel,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
@@ -51,8 +51,6 @@ import {
 
 export interface ConversationOverviewProps { isSplit?: boolean }
 
-const EMPTY_EXPANDED_IDS: number[] = []
-const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
@@ -136,8 +134,7 @@ const OverviewCardView = memo(function OverviewCardView({
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
-  const [clearingError, setClearingError] = useState(false)
-  const [markingRead, setMarkingRead] = useState(false)
+  const [pending, setPending] = useState({ error: false, unread: false })
   const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
@@ -187,8 +184,14 @@ const OverviewCardView = memo(function OverviewCardView({
       ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
-  const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || !hasActions })
+  const errors = card.errorMembers.length ? card.errorMembers : [card.representative]
+  const dismiss = (kind: 'error' | 'unread') => {
+    if (pending[kind]) return
+    setPending(prev => ({ ...prev, [kind]: true }))
+    const request = kind === 'error' ? ctx.onClearErrors(errors) : ctx.onMarkRead(card.root)
+    void request.finally(() => setPending(prev => ({ ...prev, [kind]: false })))
+  }
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
 
@@ -236,7 +239,7 @@ const OverviewCardView = memo(function OverviewCardView({
     >
       {needsAttention && card.hasError && !batchMode && (
         <div className="overview-card-inline-actions overview-card-error-actions" onClick={(e) => e.stopPropagation()}>
-          {(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).slice(0, 3).map((errConv) => (
+          {errors.slice(0, 3).map((errConv) => (
             <Button key={errConv.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={errConv.lastError?.trim() || undefined} onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}>
               {errConv.id === card.root.id ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: errConv.id })}
             </Button>
@@ -244,13 +247,9 @@ const OverviewCardView = memo(function OverviewCardView({
           <Button
             variant="ghost"
             size="xs"
-            pending={clearingError}
+            pending={pending.error}
             className="overview-error-clear-btn"
-            onClick={() => {
-              if (clearingError) return
-              setClearingError(true)
-              void ctx.onClearErrors(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).finally(() => setClearingError(false))
-            }}
+            onClick={() => dismiss('error')}
           >
             {t('shell.overview.dismissError')}
           </Button>
@@ -265,13 +264,9 @@ const OverviewCardView = memo(function OverviewCardView({
             variant="ghost"
             size="xs"
             icon="check"
-            pending={markingRead}
+            pending={pending.unread}
             className="overview-unread-mark-btn"
-            onClick={() => {
-              if (markingRead) return
-              setMarkingRead(true)
-              void ctx.onMarkRead(card.root).finally(() => setMarkingRead(false))
-            }}
+            onClick={() => dismiss('unread')}
           >
             {t('shell.overview.markRead')}
           </Button>
@@ -404,8 +399,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const { profiles, assetsLoaded } = useProfilesSlice()
   const { sseConnected } = useAuthConnection()
   const [markingAllRead, setMarkingAllRead] = useState(false)
-  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards', EMPTY_EXPANDED_IDS, { tier: 'session', parse: parsePositiveIntArray })
-  const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
+  const { expandedCardIds, toggleCardExpanded } = useExpandedCards(isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards')
   const sectionIdPrefix = useId()
 
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
@@ -494,10 +488,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const archivePage = useArchivedOverview({
     conversations, background, profiles, plugins, filters, includeRoot, enabled: isArchivedView && !searchPending,
   })
-  const visibleCards = useMemo(
-    () => isArchivedView ? archivePage.cards : filterOverviewCards(cards, { ...filters, bucket: bucketFilter }),
-    [cards, archivePage.cards, isArchivedView, bucketFilter, filters],
-  )
+  const matching = useMemo(() => filterOverviewCards(cards, { ...filters, bucket: 'all' }), [cards, filters])
+  const bucketCounts = useMemo(() => countMatchingBuckets(matching, archivePage.matching.length), [matching, archivePage.matching.length])
+  const visibleCards = useMemo(() => bucketFilter === 'archived' ? archivePage.cards
+    : bucketFilter === 'all' ? matching : matching.filter(card => card.bucket === bucketFilter), [matching, archivePage.cards, bucketFilter])
   const splitAuto = !isArchivedView && sourceFilter === 'all'
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
   const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
@@ -529,13 +523,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
-  const allKnownCards = useMemo(() => [...cards, ...archivePage.roots], [cards, archivePage.roots])
-  const profileOptions = useMemo(() => overviewProfileOptions(allKnownCards), [allKnownCards])
-  const nodeOptions = useMemo(() => overviewNodeOptions(allKnownCards), [allKnownCards])
-  const projectOptions = useMemo(() => overviewProjectOptions(allKnownCards), [allKnownCards])
-  const projectLabelByKey = useMemo(() => new Map(projectOptions.map((o) => [o.id, o.label] as const)), [projectOptions])
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
+  const { profileOptions, nodeOptions, projectLabelByKey, available } = useMemo(
+    () => overviewFilterOptions([...cards, ...archivePage.roots], automatedCount, sourceFilter),
+    [cards, archivePage.roots, automatedCount, sourceFilter],
+  )
   const sourcePoolTotal = isArchivedView ? archivePage.roots.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
   const activeFilters = useMemo(
     () => buildOverviewActiveFilters({ ...(!fixedScope && { scope, independent }), project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
@@ -557,7 +550,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const bucketCounts = useMemo(() => ({ ...overviewBucketCounts(cards, filters), archived: archivePage.matching.length }), [cards, filters, archivePage.matching])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.map(card => card.root)), [sections])
   const batchRoots = useMemo(() => isArchivedView
@@ -565,7 +557,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     : renderedRoots, [isArchivedView, sections, renderedRoots])
   const batch = useOverviewBatch(batchRoots, isArchivedView, overviewParams?.scope)
 
-  const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
   const openTargetRequest = useCallback(
     (req: ConversationOpenRequest) => openTarget({ kind: 'conversation', conversationId: req.conversationId }, { ...(isSplit ? { split: true } : {}), ...(req.highlightEntryId !== undefined ? { highlightEntryId: req.highlightEntryId } : {}) }),
     [openTarget, isSplit],
@@ -620,14 +611,13 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   })
 
   const projectSelectOptions = useMemo(() => {
-    const base = projectOptions.map((o) => ({ value: o.id, label: o.label }))
-    if (projectFilter && !projectOptions.some((o) => o.id === projectFilter)) base.unshift({ value: projectFilter, label: overviewProjectLabel(projectFilter) || projectFilter })
+    const base = Array.from(projectLabelByKey, ([value, label]) => ({ value, label }))
+    if (projectFilter && !projectLabelByKey.has(projectFilter)) base.unshift({ value: projectFilter, label: overviewProjectLabel(projectFilter) || projectFilter })
     return [{ value: '', label: t('shell.overview.projectFilter') }, ...base]
-  }, [projectOptions, projectFilter, t])
+  }, [projectLabelByKey, projectFilter, t])
 
   // 高级筛选只在能真正改变结果时出现；深链已带入的维度即使当前无效果也保留控件供调整与清除。
-  const filterAvailability = useMemo(() => overviewFilterAvailability(allKnownCards, { automatedCount, sourceFilter }), [allKnownCards, automatedCount, sourceFilter])
-  const showSourceFilter = !isArchivedView && filterAvailability.source
+  const showSourceFilter = !isArchivedView && available.source
   const selectFilter = (key: 'project' | 'profile' | 'node' | 'source', value: string, options: { value: string; label: string }[]) => (
     <Select
       size="sm"
@@ -638,9 +628,9 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       onChange={event => applyFilterParam({ [key]: event.target.value === (key === 'source' ? 'human' : '') ? undefined : event.target.value })}
     />
   )
-  const showProjectFilter = filterAvailability.project || projectFilter !== ''
-  const showProfileFilter = filterAvailability.profile || profileFilter !== ''
-  const showNodeFilter = filterAvailability.node || nodeFilter !== ''
+  const showProjectFilter = available.project || projectFilter !== ''
+  const showProfileFilter = available.profile || profileFilter !== ''
+  const showNodeFilter = available.node || nodeFilter !== ''
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (

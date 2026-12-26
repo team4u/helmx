@@ -107,17 +107,26 @@ describe('Sidebar resizable width interactions and boundaries', () => {
     const asideZh = mZh.host.querySelector<HTMLElement>('aside.helmx-sidebar')!
     const handleZh = mZh.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
     assert.ok(handleZh.getAttribute('aria-label') === '调整左侧导航栏宽度' && handleZh.getAttribute('title') === '拖拽调整导航栏宽度（双击恢复默认）')
-    await actKey(handleZh, 'ArrowRight')
-    assert.equal(widthOf(asideZh), `${DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP}px`)
-    await actKey(handleZh, 'ArrowLeft'); await actKey(handleZh, 'ArrowLeft')
-    assert.equal(widthOf(asideZh), `${DEFAULT_SIDEBAR_WIDTH - SIDEBAR_WIDTH_STEP}px`)
-    await actKey(handleZh, 'End'); assert.equal(widthOf(asideZh), `${MAX_SIDEBAR_WIDTH}px`)
-    await actKey(handleZh, 'Home'); assert.equal(widthOf(asideZh), `${MIN_SIDEBAR_WIDTH}px`)
-    await actKey(handleZh, 'ArrowRight', { ctrlKey: true }); await actKey(handleZh, '0', { metaKey: true })
-    assert.equal(widthOf(asideZh), `${MIN_SIDEBAR_WIDTH}px`)
-    await actKey(handleZh, 'Enter'); assert.equal(widthOf(asideZh), `${DEFAULT_SIDEBAR_WIDTH}px`)
-    await actKey(handleZh, 'End'); await actKey(handleZh, '0')
-    assert.equal(widthOf(asideZh), `${DEFAULT_SIDEBAR_WIDTH}px`)
+    const checkWidth = (expected: number) => {
+      assert.equal(widthOf(asideZh), `${expected}px`)
+      assert.equal(handleZh.getAttribute('aria-valuenow'), String(expected))
+    }
+    for (const [key, expected] of [
+      ['ArrowRight', DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP],
+      ['ArrowLeft', DEFAULT_SIDEBAR_WIDTH], ['ArrowLeft', DEFAULT_SIDEBAR_WIDTH - SIDEBAR_WIDTH_STEP],
+      ['End', MAX_SIDEBAR_WIDTH], ['Home', MIN_SIDEBAR_WIDTH],
+    ] as const) {
+      await actKey(handleZh, key)
+      checkWidth(expected)
+    }
+    await actKey(handleZh, 'ArrowRight', { ctrlKey: true })
+    await actKey(handleZh, '0', { metaKey: true })
+    checkWidth(MIN_SIDEBAR_WIDTH)
+    await actKey(handleZh, 'Enter')
+    checkWidth(DEFAULT_SIDEBAR_WIDTH)
+    await actKey(handleZh, 'End')
+    await actKey(handleZh, '0')
+    checkWidth(DEFAULT_SIDEBAR_WIDTH)
   })
 
   test('persists custom width, recovers from corrupted values, converges on narrow viewports, hides in collapsed/rail-only/drawer modes, and wires App .is-resizing-sidebar', async (t) => {

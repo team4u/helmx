@@ -320,7 +320,9 @@ export function overviewDescendantMatchesQuery(descendant: OverviewDescendant, q
   return /^\d+$/.test(idNeedle) ? descendant.conv.id === Number(idNeedle) : descendant.conv.title.toLowerCase().includes(needle)
 }
 
-export function overviewCardMatchesQuery(card: Pick<OverviewCard, 'root' | 'profileLabel' | 'summaryText' | 'descendants'>, needle: string, directories?: readonly ConversationDirectory[]): boolean {
+type SearchCard = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText' | 'descendants'>>
+
+export function overviewCardMatchesQuery(card: SearchCard, needle: string, directories?: readonly ConversationDirectory[]): boolean {
   if (!needle) return true
   if (directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(card.root.id), needle))) return true
   if (
@@ -328,29 +330,30 @@ export function overviewCardMatchesQuery(card: Pick<OverviewCard, 'root' | 'prof
     card.profileLabel.toLowerCase().includes(needle) ||
     overviewNodeKey(card.root).toLowerCase().includes(needle) ||
     overviewProjectKey(card.root).toLowerCase().includes(needle) ||
-    card.summaryText.toLowerCase().includes(needle) ||
+    card.summaryText?.toLowerCase().includes(needle) ||
     (card.root.status === 'working' && card.root.doing?.toLowerCase().includes(needle) === true)
   ) return true
   const idNeedle = needle.startsWith('#') ? needle.slice(1) : needle
   if (/^\d+$/.test(idNeedle)) {
     const wanted = Number(idNeedle)
-    return card.root.id === wanted || card.descendants.some((d) => d.conv.id === wanted)
+    return card.root.id === wanted || !!card.descendants?.some((d) => d.conv.id === wanted)
   }
-  return card.descendants.some((d) => overviewDescendantMatchesQuery(d, needle))
+  return !!card.descendants?.some((d) => overviewDescendantMatchesQuery(d, needle))
 }
 
-export function filterOverviewCards(cards: ReadonlyArray<OverviewCard>, f: OverviewCardFilter): OverviewCard[] {
+export function matchesOverviewFilters(card: SearchCard, filters: Partial<OverviewCardFilter>, needle: string, descendantHits?: ReadonlySet<number>) {
+  const { root } = card
+  return (!filters.profileId || root.profileId === filters.profileId) &&
+    (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
+    (!filters.project || overviewProjectKey(root) === filters.project) &&
+    (descendantHits?.has(root.id) || overviewCardMatchesQuery(card, needle, filters.directories))
+}
+
+export function filterOverviewCards(cards: readonly OverviewCard[], f: OverviewCardFilter) {
   const needle = f.query?.trim().toLowerCase() ?? ''
-  return cards.filter(
-    (c) =>
-      (f.bucket === 'all' || c.bucket === f.bucket) &&
-      (!f.profileId || c.root.profileId === f.profileId) &&
-      (!f.nodeId || overviewNodeKey(c.root) === f.nodeId) &&
-      (!f.project || overviewProjectKey(c.root) === f.project) &&
-      (f.source !== 'human' || !c.automated) &&
-      (f.source !== 'automated' || c.automated) &&
-      overviewCardMatchesQuery(c, needle, f.directories),
-  )
+  return cards.filter(c => (f.bucket === 'all' || c.bucket === f.bucket) &&
+    (f.source !== 'human' || !c.automated) && (f.source !== 'automated' || c.automated) &&
+    matchesOverviewFilters(c, f, needle))
 }
 
 export function overviewBucketCounts(
@@ -361,20 +364,16 @@ export function overviewBucketCounts(
   const { source, profileId = '', nodeId = '', ...filters } = ctx
   const base = { ...filters, bucket: 'all' as const, profileId, nodeId }
   const scoped = filterOverviewCards(cards, { ...base, source })
-  const counts = { all: scoped.length, needs_attention: 0, running: 0, unread_done: 0, archived: archivedCards.length ? filterOverviewCards(archivedCards, base).length : 0 }
-  for (const c of scoped) if (c.bucket === 'needs_attention' || c.bucket === 'running' || c.bucket === 'unread_done') counts[c.bucket] += 1
+  return countMatchingBuckets(scoped, archivedCards.length ? filterOverviewCards(archivedCards, base).length : 0)
+}
+
+export function countMatchingBuckets(scoped: readonly OverviewCard[], archived: number) {
+  const counts = { all: scoped.length, needs_attention: 0, running: 0, unread_done: 0, archived }
+  for (const { bucket } of scoped) if (bucket !== 'quiet' && bucket !== 'archived') counts[bucket]++
   return counts
 }
 
 type OverviewOptionCard = Pick<OverviewCard, 'root' | 'profileLabel'>
-
-export function overviewProfileOptions(cards: ReadonlyArray<OverviewOptionCard>): Array<{ id: string; label: string }> {
-  const labels = new Map<string, string>()
-  for (const { root, profileLabel } of cards) if (!labels.has(root.profileId)) labels.set(root.profileId, profileLabel)
-  return Array.from(labels, ([id, label]) => ({ id, label }))
-}
-
-export const overviewNodeOptions = (cards: ReadonlyArray<OverviewOptionCard>): string[] => [...new Set(cards.map((c) => overviewNodeKey(c.root)))]
 
 // The shared formatter only needs one other key with the same leaf name.
 // Passing every project to every call made distinct workspaces quadratic.
@@ -401,28 +400,20 @@ export function overviewProjectOptions(cards: ReadonlyArray<OverviewOptionCard>)
   return Array.from(projectLabels(cards.map(c => overviewProjectKey(c.root))), ([id, label]) => ({ id, label }))
 }
 
-export interface OverviewFilterAvailability {
-  project: boolean
-  profile: boolean
-  node: boolean
-  source: boolean
-}
-
-/**
- * 高级筛选入口只在该维度能真正改变结果时出现：全部已知卡片（含归档）至少有两个不同取值才算有效。
- * 仅一个项目但仍有未指定目录的会话时，项目筛选照常保留。
- */
-export function overviewFilterAvailability(
-  allKnownCards: ReadonlyArray<OverviewOptionCard>,
-  ctx: { automatedCount: number; sourceFilter: OverviewSourceFilter },
-): OverviewFilterAvailability {
-  const first = allKnownCards[0]?.root
-  const project = first && overviewProjectKey(first), node = first && overviewNodeKey(first)
+/** 全部已知卡片（含归档）决定筛选选项。未指定的目录参与计数，但不会成为下拉项。 */
+export function overviewFilterOptions(cards: readonly OverviewOptionCard[], automatedCount = 0, source: OverviewSourceFilter = 'human') {
+  const profiles = new Map<string, string>()
+  const nodes = new Set<string>()
+  const projects = new Set<string>()
+  for (const { root, profileLabel } of cards) {
+    if (!profiles.has(root.profileId)) profiles.set(root.profileId, profileLabel)
+    nodes.add(overviewNodeKey(root))
+    projects.add(overviewProjectKey(root))
+  }
   return {
-    project: allKnownCards.some(c => overviewProjectKey(c.root) !== project),
-    profile: allKnownCards.some(c => c.root.profileId !== first?.profileId),
-    node: allKnownCards.some(c => overviewNodeKey(c.root) !== node),
-    source: ctx.automatedCount > 0 || ctx.sourceFilter !== 'human',
+    profileOptions: Array.from(profiles, ([id, label]) => ({ id, label })),
+    nodeOptions: [...nodes], projectLabelByKey: projectLabels(projects),
+    available: { project: projects.size > 1, profile: profiles.size > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
   }
 }
 

@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { shellConversation, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
@@ -15,7 +16,7 @@ import {
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeTestStore } from './helpers/fixtures.js'
 import { cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
 import { withMobileApp } from './helpers/mobile-app.js'
 import { sendEvent } from './helpers/shell-api.js'
@@ -31,9 +32,9 @@ const { useSidebarNavigation } = await import('../src/shell/use-sidebar-navigati
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
 
-const DEFAULT_PROFILES: Profile[] = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
+const DEFAULT_PROFILES: Profile[] = zhShellProfiles()
 const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
-  makeConversation({ title: `会话 ${partial.id}`, model: 'openai/gpt-5', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial })
+  shellConversation({ model: 'openai/gpt-5', ...partial })
 
 function ConnectedList({ onNavigate }: { onNavigate?: () => void }): React.ReactElement {
   const store = useHelmxStore()
@@ -437,32 +438,32 @@ test('inline rename via double-click, menu, and F2 with IME & Escape guards and 
   let navigateCount = 0
   try {
     const container = await renderList(store, () => { navigateCount += 1 })
-    const openBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="旧标题"]')!
-    await actDoubleClick(openBtn)
-    const input1 = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
-    assert.ok(navigateCount === 0 && input1 !== null && document.activeElement === input1)
-
-    await actType(input1, '新标题草案')
-    await actKey(input1, 'Enter', { isComposing: true })
-    assert.ok(patches.length === 0 && container.querySelector('input.sidebar-rename-input') !== null)
-
-    await actKey(input1, 'Escape')
+    const button = () => container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="旧标题"]')!
+    const editor = () => {
+      const input = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')
+      assert.ok(input && document.activeElement === input)
+      return input
+    }
+    await actDoubleClick(button())
+    const first = editor()
+    assert.equal(navigateCount, 0)
+    await actType(first, '新标题草案')
+    await actKey(first, 'Enter', { isComposing: true })
+    assert.equal(patches.length, 0)
+    assert.ok(editor() === first)
+    await actKey(first, 'Escape')
     await flushMicrotasks()
-    const restoredBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="旧标题"]')!
-    assert.ok(patches.length === 0 && container.querySelector('input.sidebar-rename-input') === null && document.activeElement === restoredBtn)
+    assert.ok(!patches.length && !container.querySelector('input.sidebar-rename-input') && document.activeElement === button())
 
-    await actKey(restoredBtn, 'F2')
-    const input2 = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
-    assert.ok(input2 !== null && document.activeElement === input2)
-    await actType(input2, '  新会话名称  ')
-    await actKey(input2, 'Enter')
+    await actKey(button(), 'F2')
+    const second = editor()
+    await actType(second, '  新会话名称  ')
+    await actKey(second, 'Enter')
     await flushMicrotasks()
     assert.deepEqual(patches, [{ id: 7, body: { title: '新会话名称' } }])
-
     await openMenuAndClick(findRowByTitle(container, '旧标题').querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '重命名', { exact: true, clickTrigger: true })
     await flushMacrotask(0)
-    const input3 = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
-    assert.ok(input3 !== null && document.activeElement === input3)
+    editor()
   } finally { restore() }
 })
 

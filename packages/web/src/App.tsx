@@ -267,8 +267,9 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
 
   const [modalWindowRegistry] = useState(() => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }))
   const modalWindowSnap = useSyncExternalStore(modalWindowRegistry.subscribe, modalWindowRegistry.getSnapshot, modalWindowRegistry.getSnapshot)
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [mobileTabSwitcherOpen, setMobileTabSwitcherOpen] = useState(false)
+  const [mobileSurface, setMobileSurface] = useState<'drawer' | 'tabs' | null>(null)
+  const sidebarOpen = mobileSurface === 'drawer'
+  const mobileTabSwitcherOpen = mobileSurface === 'tabs'
   const [mobileBottomNavMenuOpen, setMobileBottomNavMenuOpen] = useState(false)
 
   const shellRef = useRef<HTMLDivElement | null>(null)
@@ -308,12 +309,11 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const shortViewport = useMediaQuery('(max-height: 450px)')
   const showMobileBottomNav = isDrawerViewport && !shortViewport && authenticated && !homeLandingPending && !focusMode && !mobileKeyboardOpen
 
-  const preFocusElRef = useRef<HTMLElement | null>(null)
-  const preFocusTestIdRef = useRef<string | null>(null)
-  const lastPreFocusElRef = useRef<HTMLElement | null>(null)
-  const lastPreFocusTestIdRef = useRef<string | null>(null)
-  const preFocusDockedIdRef = useRef<string | null>(null)
-  const autoFocusedOnEnterRef = useRef(false)
+  const lastFocus = useRef<{ element: HTMLElement; testId: string | null }>(null)
+  const rememberFocus = (element: HTMLElement) => { lastFocus.current = { element, testId: element.getAttribute('data-testid') } }
+  const beforeFocusMode = useRef<{
+    element?: HTMLElement; testId?: string | null; dockedId?: string; autoFocused: boolean
+  } | null>(null)
   const justRestoredFocusRef = useRef(false)
   const prevFocusModeRef = useRef(focusMode)
   const rightOpenRef = useRef(rightOpen)
@@ -325,33 +325,26 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     if (!wasFocus && focusMode) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
       const hasLive = active !== null && active !== document.body && active !== document.documentElement
-      preFocusElRef.current = hasLive ? active : lastPreFocusElRef.current
-      preFocusTestIdRef.current = (hasLive ? active.getAttribute('data-testid') : null) ?? lastPreFocusTestIdRef.current
-      autoFocusedOnEnterRef.current = false
-      setSidebarOpen(false)
-      setMobileTabSwitcherOpen(false)
+      setMobileSurface(null)
       const docked = modalWindowRegistry.getSnapshot().dockedEntry
-      preFocusDockedIdRef.current = docked?.id ?? null
-      if (docked) modalWindowRegistry.setMode(docked.id, 'minimized')
-      if ((!hasLive || active.closest('.helmx-sidebar, .workspace-tab-bar, .helmx-right-pane, .helmx-modal-dock-slot, .mobile-bottom-nav, .mobile-nav-toggle')) && primaryPaneRef.current) {
-        autoFocusedOnEnterRef.current = true
-        focusVisibleElementInContainer(primaryPaneRef.current, { preferSelector: COMPOSER_PREFER_SELECTOR })
+      const pane = primaryPaneRef.current
+      const autoFocused = !!pane && (!hasLive || !!active.closest('.helmx-sidebar, .workspace-tab-bar, .helmx-right-pane, .helmx-modal-dock-slot, .mobile-bottom-nav, .mobile-nav-toggle'))
+      beforeFocusMode.current = {
+        element: hasLive ? active : lastFocus.current?.element,
+        testId: (hasLive ? active.getAttribute('data-testid') : null) ?? lastFocus.current?.testId,
+        dockedId: docked?.id, autoFocused,
       }
+      if (docked) modalWindowRegistry.setMode(docked.id, 'minimized')
+      if (autoFocused) focusVisibleElementInContainer(pane, { preferSelector: COMPOSER_PREFER_SELECTOR })
       return
     }
     if (wasFocus && !focusMode) {
-      const dockedId = preFocusDockedIdRef.current
-      preFocusDockedIdRef.current = null
+      const { dockedId, element: prevEl, testId: prevTestId, autoFocused } = beforeFocusMode.current ?? {}
+      beforeFocusMode.current = null
       if (dockedId && !isDrawerViewport && !rightOpenRef.current && modalWindowRegistry.getSnapshot().entries.some((e) => e.id === dockedId && e.mode === 'minimized')) {
         modalWindowRegistry.setMode(dockedId, 'docked')
       }
       const active = document.activeElement
-      const prevEl = preFocusElRef.current
-      const prevTestId = preFocusTestIdRef.current
-      const autoFocused = autoFocusedOnEnterRef.current
-      autoFocusedOnEnterRef.current = false
-      preFocusElRef.current = null
-      preFocusTestIdRef.current = null
       const shouldRestore = !active || active === document.body || active === document.documentElement || (active instanceof Element && (active.closest('.focus-mode-exit-btn') !== null || !isElementVisibleInDocument(active)))
       if (shouldRestore || autoFocused) {
         const target = prevEl?.isConnected ? prevEl : prevTestId ? (shellRef.current?.querySelector<HTMLElement>(`[data-testid="${prevTestId}"]`) ?? null) : null
@@ -392,22 +385,24 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   }, [authenticated, activeModal, showInlineRightStage, focusedPanel, rightStage.activeKey])
 
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const openMobileSidebar = useCallback(() => { setMobileTabSwitcherOpen(false); setSidebarOpen(true) }, [])
-  const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
+  const openMobileSidebar = useCallback(() => setMobileSurface('drawer'), [])
+  // Ignore late dismissals from the surface that just yielded to the other one.
+  const closeMobileSidebar = useCallback(() => setMobileSurface(current => current === 'drawer' ? null : current), [])
   // 抽屉内打开全局浮层（命令面板 / 快捷键 / 版本与更新）：触发器会随抽屉卸载，所以先关抽屉让焦点回到
   // 仍挂载的汉堡按钮，再挂载浮层，使它把汉堡按钮记为关闭后的回焦锚点。
   const pendingDrawerOverlayRef = useRef<(() => void) | null>(null)
   const openOverlayFromSidebar = useCallback((open: () => void) => {
     if (!isDrawerViewport || !sidebarOpen) { open(); return }
     pendingDrawerOverlayRef.current = open
-    setSidebarOpen(false)
-  }, [isDrawerViewport, sidebarOpen])
-  const closeMobileSidebarFromNavigation = useCallback(() => { skipDrawerFocusRestoreRef.current = true; setSidebarOpen(false) }, [])
-  const toggleMobileSidebar = useCallback(() => setSidebarOpen((o) => { if (!o) setMobileTabSwitcherOpen(false); return !o }), [])
+    closeMobileSidebar()
+  }, [isDrawerViewport, sidebarOpen, closeMobileSidebar])
+  const closeMobileSidebarFromNavigation = useCallback(() => {
+    skipDrawerFocusRestoreRef.current = true
+    closeMobileSidebar()
+  }, [closeMobileSidebar])
+  const toggleMobileSidebar = useCallback(() => setMobileSurface(current => current === 'drawer' ? null : 'drawer'), [])
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
-    if (!open) { setMobileTabSwitcherOpen(false); return }
-    setSidebarOpen(false)
-    setMobileTabSwitcherOpen(true)
+    setMobileSurface(current => open ? 'tabs' : current === 'tabs' ? null : current)
   }, [])
 
   useMobileDrawerSwipe({
@@ -446,9 +441,12 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   )
   useSearchFocusAnchor()
 
-  useEffect(() => { if (activeModal !== null || showOverlayRightStage) { setSidebarOpen(false); setMobileTabSwitcherOpen(false) } }, [activeModal, showOverlayRightStage])
-  useEffect(() => { if (!isDrawerViewport && sidebarOpen) setSidebarOpen(false) }, [isDrawerViewport, sidebarOpen])
-  useEffect(() => { if (!(isDrawerViewport && !homeLandingPending) && mobileTabSwitcherOpen) setMobileTabSwitcherOpen(false) }, [isDrawerViewport, homeLandingPending, mobileTabSwitcherOpen])
+  useEffect(() => {
+    if (activeModal || showOverlayRightStage) setMobileSurface(null)
+  }, [activeModal, showOverlayRightStage])
+  useEffect(() => {
+    if (!isDrawerViewport || (homeLandingPending && mobileSurface === 'tabs')) setMobileSurface(null)
+  }, [isDrawerViewport, homeLandingPending, mobileSurface])
 
   const restoreMobileToggleFocusIfEligible = useCallback(() => {
     if (skipDrawerFocusRestoreRef.current || isMobileDrawerOpenRef.current || !isDrawerViewport || activeModal !== null || showOverlayRightStage) return
@@ -499,8 +497,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   useEffect(() => () => { toastPortalHost?.remove() }, [toastPortalHost])
   const revealToastTarget = useCallback((target: ResolvedTarget) => {
     if (isMobileDrawerOpen) {
-      skipDrawerFocusRestoreRef.current = true
-      setSidebarOpen(false)
+      closeMobileSidebarFromNavigation()
     }
     openTarget(target)
     if (externalStore?.getNavSlice().focusedPanel === 'split') return
@@ -508,7 +505,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     requestAnimationFrame(() => {
       if (!hasDialogOpen()) primaryPaneRef.current?.focus({ preventScroll: true })
     })
-  }, [isMobileDrawerOpen, openTarget, externalStore, rightStageOverlay, collapseRightStage])
+  }, [isMobileDrawerOpen, openTarget, externalStore, rightStageOverlay, collapseRightStage, closeMobileSidebarFromNavigation])
   const toast = <ToastOverlay container={toastContainer} onView={revealToastTarget} />
   useToastAnchor({ shell: shellEl, host: toastPortalHost, drawerOpen: isMobileDrawerOpen, rightOverlay: rightStageOverlay })
 
@@ -532,14 +529,12 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${hasDockedModal ? ' has-modal-dock' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
         onFocusCapture={(e) => {
           if (focusMode || !(e.target instanceof HTMLElement) || e.target === shellRef.current) return
-          lastPreFocusElRef.current = e.target
-          lastPreFocusTestIdRef.current = e.target.getAttribute('data-testid')
+          rememberFocus(e.target)
         }}
         onPointerDownCapture={(e) => {
           const target = !focusMode && e.target instanceof Element ? e.target.closest<HTMLElement>(FOCUSABLE_SELECTOR) : null
           if (!target) return
-          lastPreFocusElRef.current = target
-          lastPreFocusTestIdRef.current = target.getAttribute('data-testid')
+          rememberFocus(target)
         }}
         onClick={(e) => {
           if (e.target instanceof Element && !e.target.closest('.sidebar-plugin-slot') && e.target.closest('.nav-item')) closeMobileSidebarFromNavigation()

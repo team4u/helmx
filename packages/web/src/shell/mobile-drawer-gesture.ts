@@ -1,79 +1,24 @@
 import {
-  HORIZONTAL_SWIPE_DIRECTION_RATIO,
-  HORIZONTAL_SWIPE_EDGE_GUARD_PX,
-  HORIZONTAL_SWIPE_LOCK_DISTANCE_PX,
-  HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS,
-  HORIZONTAL_SWIPE_MAX_DURATION_MS,
-  HORIZONTAL_SWIPE_THRESHOLD_PX,
-  hasActiveHorizontalSwipeSelection,
-  isHorizontalSwipeExcludedTarget,
-  type HorizontalSwipeComputedStyleLike,
+  beginHorizontalSwipe, endHorizontalSwipe,
+  hasActiveHorizontalSwipeSelection, isHorizontalSwipeExcludedTarget,
+  HORIZONTAL_SWIPE_THRESHOLD_PX, type HorizontalSwipeSession, type HorizontalSwipeDirection,
+  type HorizontalSwipeComputedStyleLike, type MoveHorizontalSwipeInput, type EndHorizontalSwipeInput,
 } from '@helmx/ui'
 import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 
-export const SWIPE_EDGE_GUARD_PX = HORIZONTAL_SWIPE_EDGE_GUARD_PX
-export const SWIPE_LOCK_DISTANCE_PX = HORIZONTAL_SWIPE_LOCK_DISTANCE_PX
-export const SWIPE_DIRECTION_RATIO = HORIZONTAL_SWIPE_DIRECTION_RATIO
-export const SWIPE_OPEN_THRESHOLD_PX = 56
-export const SWIPE_CLOSE_THRESHOLD_PX = HORIZONTAL_SWIPE_THRESHOLD_PX
-export const SWIPE_LOCK_MAX_DELAY_MS = HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS
-export const SWIPE_MAX_DURATION_MS = HORIZONTAL_SWIPE_MAX_DURATION_MS
+export { HORIZONTAL_SWIPE_EDGE_GUARD_PX as SWIPE_EDGE_GUARD_PX } from '@helmx/ui'
+const actionFor = (direction: HorizontalSwipeDirection | null) =>
+  direction === 'left' ? 'close-sidebar' : direction === 'right' ? 'open-sidebar' : null
 
-export type MobileSwipeSurface = 'none' | 'sidebar'
-export type MobileSwipeAction = 'open-sidebar' | 'close-sidebar'
-export type DrawerSwipePhase = 'pending' | 'locked' | 'canceled'
-export type SwipeComputedStyleLike = HorizontalSwipeComputedStyleLike
-
-export interface DrawerSwipeSession {
-  surface: MobileSwipeSurface
-  action: MobileSwipeAction | null
-  phase: DrawerSwipePhase
-  startX: number
-  startY: number
-  startTimeMs: number
-  lastX: number
-  lastY: number
+export function beginDrawerSwipe({ activeSurface, ...start }: MoveHorizontalSwipeInput & {
+  viewportWidth: number; activeSurface: 'none' | 'sidebar'
+}) {
+  const closing = activeSurface === 'sidebar'
+  return beginHorizontalSwipe({ ...start, canSwipeLeft: closing, canSwipeRight: !closing, thresholdPx: closing ? HORIZONTAL_SWIPE_THRESHOLD_PX : 56 })
 }
 
-export interface BeginDrawerSwipeInput { x: number; y: number; timeMs: number; viewportWidth: number; activeSurface: MobileSwipeSurface }
-export interface MoveDrawerSwipeInput { x: number; y: number; timeMs: number }
-export interface EndDrawerSwipeInput { x: number; y: number; timeMs: number; hasNonCollapsedSelection: boolean }
-
-export function beginDrawerSwipe({ x, y, timeMs, viewportWidth, activeSurface }: BeginDrawerSwipeInput): DrawerSwipeSession | null {
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(viewportWidth) || viewportWidth <= SWIPE_EDGE_GUARD_PX * 2) return null
-  if (x < SWIPE_EDGE_GUARD_PX || x > viewportWidth - SWIPE_EDGE_GUARD_PX) return null
-  return { surface: activeSurface, action: null, phase: 'pending', startX: x, startY: y, startTimeMs: timeMs, lastX: x, lastY: y }
-}
-
-export function moveDrawerSwipe(s: DrawerSwipeSession, { x, y, timeMs }: MoveDrawerSwipeInput): DrawerSwipeSession {
-  if (s.phase === 'canceled') return s
-  const elapsed = timeMs - s.startTimeMs
-  const cancel = (): DrawerSwipeSession => ({ ...s, phase: 'canceled', action: null, lastX: x, lastY: y })
-  if (elapsed < 0 || elapsed > SWIPE_MAX_DURATION_MS) return cancel()
-  const dx = x - s.startX
-  const dy = y - s.startY
-  const absDx = Math.abs(dx)
-  const absDy = Math.abs(dy)
-  const sameSide = s.surface === 'sidebar' ? dx < 0 : dx > 0
-  if (s.phase === 'pending') {
-    if (elapsed > SWIPE_LOCK_MAX_DELAY_MS) return cancel()
-    if (Math.max(absDx, absDy) < SWIPE_LOCK_DISTANCE_PX) return { ...s, lastX: x, lastY: y }
-    if (!sameSide || absDx <= absDy * SWIPE_DIRECTION_RATIO) return cancel()
-    const action = s.surface === 'sidebar' ? 'close-sidebar' : 'open-sidebar'
-    return { ...s, phase: 'locked', action, lastX: x, lastY: y }
-  }
-  return (!sameSide && absDx >= SWIPE_LOCK_DISTANCE_PX) || absDy > absDx ? cancel() : { ...s, lastX: x, lastY: y }
-}
-
-export function endDrawerSwipe(s: DrawerSwipeSession, { x, y, timeMs, hasNonCollapsedSelection }: EndDrawerSwipeInput): MobileSwipeAction | null {
-  if (s.phase !== 'locked' || !s.action || hasNonCollapsedSelection) return null
-  const elapsed = timeMs - s.startTimeMs
-  if (elapsed < 0 || elapsed > SWIPE_MAX_DURATION_MS) return null
-  const dx = x - s.startX
-  if (Math.abs(dx) <= Math.abs(y - s.startY) * SWIPE_DIRECTION_RATIO) return null
-  if (s.action === 'open-sidebar') return dx >= SWIPE_OPEN_THRESHOLD_PX ? 'open-sidebar' : null
-  return dx <= -SWIPE_CLOSE_THRESHOLD_PX ? 'close-sidebar' : null
-}
+export const drawerSwipeAction = (session: HorizontalSwipeSession, end?: EndHorizontalSwipeInput) =>
+  actionFor(end ? endHorizontalSwipe(session, end) : session.direction)
 
 export function hasBlockingOverlay(doc: Document): boolean {
   if (hasVisibleOverlayElement(doc, '[role="dialog"]:not(.helmx-sidebar), [role="alertdialog"], [role="menu"], [role="listbox"]')) return true
@@ -86,5 +31,5 @@ export function hasBlockingOverlay(doc: Document): boolean {
 export const hasActiveTextSelection = hasActiveHorizontalSwipeSelection
 
 const SHELL_EXCLUDED_CLASSES = ['composer-pills', 'helmx-table-wrap', 'mobile-bottom-nav']
-export const isSwipeExcludedTarget = (target: EventTarget | null, boundary: Element | null, getStyle?: (el: Element) => SwipeComputedStyleLike): boolean =>
+export const isSwipeExcludedTarget = (target: EventTarget | null, boundary: Element | null, getStyle?: (el: Element) => HorizontalSwipeComputedStyleLike): boolean =>
   isHorizontalSwipeExcludedTarget(target, boundary, { excludedClasses: SHELL_EXCLUDED_CLASSES, ...(getStyle ? { getStyle } : {}) })

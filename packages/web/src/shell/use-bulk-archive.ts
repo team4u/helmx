@@ -1,13 +1,12 @@
 import { useCallback, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
 import {
   archiveBatchNotice,
   patchConversationsArchivedDetailed,
-  resolveUndoSnapshot,
+  archiveUndo,
 } from './archive-ops.js'
 import { isConversationArchivable, isConversationBulkSelectable } from './sidebar-model.js'
 import { useBatchConversationDelete } from './use-batch-conversation-delete.js'
@@ -44,11 +43,9 @@ export function useBulkArchive({
     selectableIds, pushNotice, t, busy: archiving, expectedArchived: archivedView,
     deleteDisabled, checkScope, canSend: needsConnection ? canSend : undefined,
   })
-  const archivable = useMemo(
-    () => renderedRoots.filter((c) => batch.selectedIds.has(c.id) && isConversationArchivable(c)),
-    [renderedRoots, batch.selectedIds],
-  )
-
+  const selected = useMemo(() => batch.selectedIds.size ? renderedRoots.filter(root => batch.selectedIds.has(root.id)) : [],
+    [renderedRoots, batch.selectedIds])
+  const archivable = useMemo(() => selected.filter(isConversationArchivable), [selected])
   const effectiveArchivableSelectedIds = useMemo(() => archivable.map(c => c.id), [archivable])
   const executeBatchArchive = useCallback(async (): Promise<void> => {
     if (effectiveArchivableSelectedIds.length === 0 || archiving || batch.deleting) return
@@ -59,47 +56,9 @@ export function useBulkArchive({
       const undoHistory = externalStore?.archiveUndoHistory
       for (const conv of archivable) undoHistory?.track(conv)
       const { outcome, succeeded } = await patchConversationsArchivedDetailed(archivable, targetArchived)
-      for (const item of succeeded) undoHistory?.recordMutation(item, externalStore?.getConversationSummary(item.id))
-      let undone = false
-      const undoAction =
-        outcome.fulfilled > 0 && succeeded.length > 0
-          ? {
-              label: t('common.undo'),
-              onAction: async () => {
-                if (undone) return
-                undone = true
-                const eligible: ConversationSummary[] = []
-                let skipped = 0
-                for (const item of succeeded) {
-                  const live = resolveUndoSnapshot(
-                    externalStore !== null ? externalStore.getConversationSummary(item.id) : item,
-                    item,
-                  )
-                  if (live === undefined || isConversationArchived(live) !== targetArchived || undoHistory?.supersedes(item)) skipped += 1
-                  else eligible.push(live)
-                }
-                if (eligible.length === 0) {
-                  pushNotice({
-                    type: 'notification',
-                    level: 'warning',
-                    title: t('shell.archive.undoMissingTitle'),
-                    body: t('shell.archive.undoBatchNothingLeft'),
-                  })
-                  return
-                }
-                const undoRes = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true })
-                for (const item of undoRes.succeeded) undoHistory?.recordMutation(item, externalStore?.getConversationSummary(item.id))
-                const base = archiveBatchNotice(!targetArchived, undoRes.outcome, t)
-                pushNotice({
-                  ...base,
-                  ...(skipped > 0 ? {
-                    level: base.level === 'success' ? 'warning' : base.level,
-                    body: [base.body, t('shell.archive.undoBatchSkipped', { skipped })].filter(Boolean).join('\n'),
-                  } : {}),
-                })
-              },
-            }
-          : undefined
+      const undoAction = succeeded.length ? archiveUndo(succeeded, {
+        targetArchived, undoHistory, getConversation: externalStore?.getConversationSummary, pushNotice, t,
+      }) : undefined
       pushNotice(archiveBatchNotice(targetArchived, outcome, t, undoAction))
       batch.exitBatchMode()
     } finally {
@@ -107,5 +66,5 @@ export function useBulkArchive({
     }
   }, [effectiveArchivableSelectedIds, archiving, batch, archivable, targetArchived, externalStore, pushNotice, t, checkScope])
 
-  return { ...batch, selectableIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive }
+  return { ...batch, selected, archivable, selectableIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive }
 }

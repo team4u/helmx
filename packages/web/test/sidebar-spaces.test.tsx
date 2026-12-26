@@ -1,13 +1,14 @@
 import './helpers/register-happy-dom.js'
+import { shellConversation as conv, zhShellProfiles } from './helpers/shell-catalog.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import type { PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 const { createShellRoot } = await import('./helpers/shell-root.js')
@@ -16,14 +17,11 @@ const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
 const e = React.createElement
 
-const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
-  makeConversation({ title: `会话 ${partial.id}`, model: 'zhipu/glm-4.6', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial })
-
 const HERDR_VIEW = {
   pluginId: 'builtin:herdr', surface: 'sidebar.item',
   spec: { id: 'herdr', label: 'Herdr 终端', icon: 'terminal', target: 'screen:builtin:herdr/overview' },
 } as const satisfies PluginUiContribution
-const DEFAULT_PROFILES = [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员' }]
+const DEFAULT_PROFILES = zhShellProfiles()
 
 const makeStore = (): HelmxExternalStore => makeTestStore({
   conversations: [

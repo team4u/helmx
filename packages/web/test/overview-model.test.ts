@@ -10,8 +10,8 @@ import type { ConversationBackgroundIndex } from '../src/shell/conversation-stat
 import {
   buildArchivedOverviewCards, buildOverviewActiveFilters, buildOverviewCards, buildSidebarGroupedWorkingSet,
   filterOverviewCards, groupOverviewCards, isOverviewDescendantActive, isOverviewLongRunning, isOverviewLongWaiting,
-  overviewBucketCounts, overviewDescendantMatchesQuery, overviewFilterAvailability, overviewFilterParamsRepair,
-  overviewNodeKey, overviewNodeOptions, overviewProfileOptions, overviewProjectKey, overviewProjectLabel,
+  overviewBucketCounts, overviewDescendantMatchesQuery, overviewFilterOptions, overviewFilterParamsRepair,
+  overviewNodeKey, overviewProjectKey, overviewProjectLabel,
   overviewProjectOptions, overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveOverviewDescendantChipAnchor, resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget, resolveUnreadFinalResultTarget,
@@ -104,8 +104,8 @@ test('filterOverviewCards / overviewBucketCounts：多维 AND 组合、query 检
   ] as Array<[Parameters<typeof filterOverviewCards>[1], number[]]>) assert.deepEqual(idsOf(filterOverviewCards(cards, f)), exp)
 
   assert.deepEqual([overviewNodeKey({ nodeId: undefined }), overviewNodeKey({ nodeId: 'remote-1' })], ['local', 'remote-1'])
-  assert.deepEqual(overviewProfileOptions(cards).map((o) => o.id), ['assistant', 'coder'])
-  assert.deepEqual(overviewNodeOptions(cards).sort(), ['local', 'remote-1'])
+  assert.deepEqual(overviewFilterOptions(cards).profileOptions.map((o) => o.id), ['assistant', 'coder'])
+  assert.deepEqual(overviewFilterOptions(cards).nodeOptions.sort(), ['local', 'remote-1'])
   assert.deepEqual(overviewBucketCounts(cards), { all: 3, needs_attention: 1, running: 1, unread_done: 0, archived: 0 })
   assert.deepEqual(overviewBucketCounts(cards, { profileId: 'coder' }), { all: 2, needs_attention: 0, running: 1, unread_done: 0, archived: 0 })
   assert.deepEqual(overviewBucketCounts(cards, { query: '安静' }), { all: 1, needs_attention: 0, running: 0, unread_done: 0, archived: 0 })
@@ -219,24 +219,23 @@ test('时间观测纯函数、项目归一化分组与错误/未读跳转目标'
   assert.equal(overviewShouldShowSectionHeaders({ groupBy: 'project', bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' }), false)
 })
 
-test('overviewFilterAvailability / buildOverviewActiveFilters：筛选只在有效时出现，已生效条件可逐项清除', () => {
-  // 单角色、单节点、无项目差异、无自动化会话：四个维度都不产生筛选效果
+test('overviewFilterOptions / buildOverviewActiveFilters：筛选只在有效时出现，已生效条件可逐项清除', () => {
   const flat = buildCards([conv({ id: 1 }), conv({ id: 2 })], new Map(), { profiles: BASE_PROFILES })
-  assert.deepEqual(overviewFilterAvailability(flat, { automatedCount: 0, sourceFilter: 'human' }), { project: false, profile: false, node: false, source: false })
-  // 仅一个项目但仍有未指定目录的会话：项目筛选保留
-  const oneProject = buildCards([conv({ id: 1, cwd: '/work/alpha' }), conv({ id: 2, cwd: '' })])
-  assert.deepEqual(overviewFilterAvailability(oneProject, { automatedCount: 0, sourceFilter: 'human' }), { project: true, profile: false, node: false, source: false })
-  // 全部会话同属一个项目：项目筛选无效果；归档卡片也计入已知取值
-  const sameProject = buildCards([conv({ id: 1, cwd: '/work/alpha' }), conv({ id: 2, cwd: '/work/alpha/' })])
-  assert.equal(overviewFilterAvailability(sameProject, { automatedCount: 0, sourceFilter: 'human' }).project, false)
+  const project = (cwd: string) => buildCards([conv({ id: 1, cwd: '/work/alpha' }), conv({ id: 2, cwd })])
+  const sameProject = project('/work/alpha/')
   const archived = buildArchivedOverviewCards({ conversations: [conv({ id: 9, tags: [ARCHIVED_TAG], nodeId: 'remote-1', profileId: 'coder', cwd: '/work/alpha' })], background: new Map(), profiles: BASE_PROFILES, plugins: [] })
-  assert.deepEqual(overviewFilterAvailability([...sameProject, ...archived], { automatedCount: 0, sourceFilter: 'human' }), { project: false, profile: true, node: true, source: false })
-  // 来源：有自动化会话或深链已带入时才有效
-  assert.equal(overviewFilterAvailability(flat, { automatedCount: 2, sourceFilter: 'human' }).source, true)
-  assert.equal(overviewFilterAvailability(flat, { automatedCount: 0, sourceFilter: 'automated' }).source, true)
+  // 未指定目录也产生差异；归档卡片参与计数；来源只在有自动化会话或深链已带入时有效。
+  for (const [cards, count, source, enabled] of [
+    [flat, 0, 'human', []], [project(''), 0, 'human', ['project']], [sameProject, 0, 'human', []],
+    [[...sameProject, ...archived], 0, 'human', ['profile', 'node']],
+    [flat, 2, 'human', ['source']], [flat, 0, 'automated', ['source']],
+  ] as const) {
+    const { available } = overviewFilterOptions(cards, count, source)
+    assert.deepEqual(available, Object.fromEntries(['project', 'profile', 'node', 'source'].map(key => [key, enabled.some(k => k === key)])))
+  }
 
   const zhT = createWebTranslator('zh-CN')
-  const profileOptions = overviewProfileOptions(buildCards([conv({ id: 1, profileId: 'coder' })], new Map(), { profiles: BASE_PROFILES }))
+  const { profileOptions } = overviewFilterOptions(buildCards([conv({ id: 1, profileId: 'coder' })], new Map(), { profiles: BASE_PROFILES }))
   assert.deepEqual(buildOverviewActiveFilters({ project: '', profileId: '', nodeId: '', source: 'human', archivedView: false, profileOptions, t: enT }), [])
   assert.deepEqual(
     buildOverviewActiveFilters({ project: '/work/alpha/app', profileId: 'coder', nodeId: 'remote-1', source: 'automated', archivedView: false, profileOptions, t: enT }).map((f) => [f.kind, f.param, f.icon, f.label, f.clearLabel]),

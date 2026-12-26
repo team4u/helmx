@@ -1,13 +1,13 @@
-import { Suspense, useContext, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Suspense, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { LoadingState, useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode } from '@helmx/ui'
 import { isDocumentModal } from '../lib/preview-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {
-  HelmxExternalStoreContext,
+  useHelmxExternalStore,
   useActiveModal,
-  useConversations,
+  useHelmxSelector,
   useLocationTargets,
   useRightStage,
   useStoreActions,
@@ -44,9 +44,9 @@ export function ViewerWindowStage({
   SkillPreviewModal,
 }: ViewerWindowStageProps): ReactNode {
   const { t } = useWebLocale()
-  const externalStore = useContext(HelmxExternalStoreContext)
+  const externalStore = useHelmxExternalStore()!
   const activeModal = useActiveModal()
-  const conversations = useConversations()
+  const summaries = useHelmxSelector(state => state.summaryById)
   const { primaryTarget } = useLocationTargets()
   const rightStage = useRightStage()
   const { setActiveModal } = useStoreActions()
@@ -87,7 +87,7 @@ export function ViewerWindowStage({
       if (entry?.mode === 'minimized') registry.restore(matchedParkedKey)
       const restored = registry.getEntry(matchedParkedKey)
       if (restored && isParkedViewerMode(restored.mode)) {
-        if (externalStore) externalStore.pendingHistoryMode = 'replace'
+        externalStore.pendingHistoryMode = 'replace'
         setActiveModal(null)
       }
       return
@@ -96,15 +96,13 @@ export function ViewerWindowStage({
   })
 
   useIsomorphicLayoutEffect(() => {
-    if (conversations.length > 0) catalogLoadedRef.current = true
-    if (!catalogLoadedRef.current) return
-    const validIds = new Set(conversations.map((c) => c.id))
-    setPool((cur) => pruneDeletedConversationsFromPool(cur, validIds))
-  }, [conversations])
-
-  const activeModalRef = useRef(activeModal)
-  activeModalRef.current = activeModal
-  const readCurrentModal = () => (externalStore ? externalStore.getActiveModal() : activeModalRef.current)
+    if (summaries.size) catalogLoadedRef.current = true
+    if (catalogLoadedRef.current) setPool(cur => {
+      if (!cur.length) return cur
+      const next = pruneDeletedConversationsFromPool(cur, summaries)
+      return next.length === cur.length ? cur : next
+    })
+  }, [summaries])
 
   useIsomorphicLayoutEffect(() => {
     const parked = new Set(pool.filter((item) => item.parked).map((item) => item.key))
@@ -115,11 +113,11 @@ export function ViewerWindowStage({
 
   const handleModeChange = (key: string, spec: ViewerModalSpec, mode: ModalWindowMode): void => {
     setPool((cur) => applyViewerWindowModeChange(cur, key, mode))
-    const curModal = readCurrentModal()
-    const memory = externalStore?.previews
+    const curModal = externalStore.getActiveModal()
+    const memory = externalStore.previews
     if (isParkedViewerMode(mode)) {
       if (isViewerModal(curModal) && viewerModalKey(curModal) === key) {
-        if (isDocumentModal(spec) && memory?.origin) {
+        if (isDocumentModal(spec) && memory.origin) {
           parkedOrigins.current.set(key, new WeakRef(memory.origin))
           memory.origin = null
         }
@@ -127,20 +125,20 @@ export function ViewerWindowStage({
       }
     } else if (!isTransientOverlayModal(curModal)) {
       const origin = parkedOrigins.current.get(key)?.deref()
-      if (memory && origin && curModal !== spec) memory.origin = origin.isConnected ? origin : null
+      if (origin && curModal !== spec) memory.origin = origin.isConnected ? origin : null
       setActiveModal(spec)
     }
   }
 
   const handleClose = (key: string): void => {
     setPool((cur) => removeViewerByKey(cur, key))
-    const curModal = readCurrentModal()
+    const curModal = externalStore.getActiveModal()
     if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
   }
 
   const returnFocusFromDocument = (event: Event): void => {
-    const memory = externalStore?.previews
-    if (!memory || readCurrentModal() !== null) return
+    const memory = externalStore.previews
+    if (externalStore.getActiveModal() !== null) return
     const origin = memory.origin
     memory.origin = null
     memory.onPromote = undefined

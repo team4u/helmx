@@ -4,7 +4,7 @@ import {
   useActiveModal,
   useAuthenticated,
   useConversationBackgroundSlice,
-  useConversations,
+  usePlugins,
   useHelmxSelector,
   useGroupedUi,
   useLocationTargets,
@@ -28,7 +28,8 @@ import {
 } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectViewedScreenTargets, type ScreenActivityDocRef } from './screen-status-model.js'
-import { extractRailQuickEntries, extractSidebarViews, type SidebarViewItem } from './sidebar-model.js'
+import { extractRailQuickEntries, extractSidebarViews } from './sidebar-model.js'
+import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from './rail-views-preference.js'
 
 export interface GlobalAttentionValue {
   indicator: GlobalAttentionIndicator
@@ -110,11 +111,22 @@ export function useGlobalAttention(): GlobalAttentionValue {
   return { indicator, background, viewedConversationIds }
 }
 
-const toMobileNavScreenEntries = (items: ReadonlyArray<SidebarViewItem>): MobileNavScreenEntry[] =>
-  items.filter((i): i is SidebarViewItem & { target: Extract<SidebarViewItem['target'], { kind: 'screen' }> } => i.target.kind === 'screen')
-    .map(({ pluginId, label, target, badge }) => ({ pluginId, label, target, ...(badge !== undefined ? { badge } : {}) }))
+// Only conversation aliases depend on the live conversation list. Screen targets are static.
+export function useScreenCatalog() {
+  const { sidebarItems, screens } = useGroupedUi()
+  const plugins = usePlugins()
+  const { locale } = useWebLocale()
+  return useMemo(() => buildCanonicalScreenSidebarEntries({ sidebarItems, screens, locale, plugins, conversations: [] }),
+    [sidebarItems, screens, locale, plugins])
+}
 
-function useScreenEntriesAttention(entries: ReadonlyArray<MobileNavScreenEntry>): ScreenEntriesAttentionIndicator {
+export function useSidebarViews() {
+  const entries = useScreenCatalog()
+  const { sidebarViews } = useUiPreferences()
+  return useMemo(() => ({ entries, ...partitionSidebarViewEntries(entries, sidebarViews) }), [entries, sidebarViews])
+}
+
+export function useScreenEntriesAttention(entries: ReadonlyArray<MobileNavScreenEntry>): ScreenEntriesAttentionIndicator {
   const groupedUi = useGroupedUi()
   const { locale } = useWebLocale()
   const targets = useReadingTargets()
@@ -127,21 +139,18 @@ function useScreenEntriesAttention(entries: ReadonlyArray<MobileNavScreenEntry>)
   )
 }
 
-function useDerivedScreenEntries(includeQuickEntries: boolean): MobileNavScreenEntry[] {
-  const groupedUi = useGroupedUi()
-  const conversations = useConversations()
+// The directory keeps non-pinned aliases. The rail and app menu show a single entry per screen.
+export function useDirectoryViews(includeQuickEntries = false) {
+  const { sidebarItems, screens } = useGroupedUi()
   const { locale } = useWebLocale()
   const { sidebarViews } = useUiPreferences()
   return useMemo(() => {
-    const views = extractSidebarViews(groupedUi.sidebarItems, conversations, locale, groupedUi.screens, sidebarViews)
-    if (!includeQuickEntries) return toMobileNavScreenEntries(views)
-    const quick = extractRailQuickEntries(groupedUi.sidebarItems, groupedUi.screens, conversations, locale, sidebarViews)
-    return toMobileNavScreenEntries([...quick, ...views])
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, sidebarViews, includeQuickEntries])
+    const views = extractSidebarViews(sidebarItems, [], locale, screens, sidebarViews)
+    return includeQuickEntries ? [...extractRailQuickEntries(sidebarItems, screens, [], locale, sidebarViews), ...views] : views
+  }, [sidebarItems, screens, locale, sidebarViews, includeQuickEntries])
 }
 
-export const useViewsSpaceAttention = (): ScreenEntriesAttentionIndicator => useScreenEntriesAttention(useDerivedScreenEntries(false))
-export const useAllScreenEntriesAttention = (): ScreenEntriesAttentionIndicator => useScreenEntriesAttention(useDerivedScreenEntries(true))
+export const useAllScreenEntriesAttention = () => useScreenEntriesAttention(useDirectoryViews(true))
 
 export function useMobileNavAttention(): MobileNavAttentionIndicator {
   const { t } = useWebLocale()

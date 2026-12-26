@@ -1,10 +1,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { notesLibrary } from './helpers/shell-catalog.js'
 import { clickAndFlush } from './helpers/shell-interactions.js'
 import { describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
-import type { PluginUiContribution } from '@helmx/protocol'
 import type { StatusLightTone } from '@helmx/ui'
 import { ensureHappyDom, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk } from './helpers/fetch-stub.js'
@@ -28,22 +28,7 @@ const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 
 const NOTES_PLUGIN = [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never]
-const MULTI_DOC_NOTES_UI: PluginUiContribution[] = [
-  {
-    pluginId: 'ext:notes', surface: 'screen',
-    spec: {
-      id: 'library', label: { en: 'Notes', 'zh-CN': '笔记' }, icon: 'book-open',
-      workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' },
-      client: { module: 'index.tsx', export: 'NotesScreen' },
-    },
-  },
-  {
-    pluginId: 'ext:notes', surface: 'sidebar.item',
-    spec: { id: 'notes-nav', label: { en: 'Notes', 'zh-CN': '笔记' }, icon: 'book-open', target: 'screen:ext:notes/library', order: 5, quickEntry: true },
-  },
-]
-
-const noteTarget = (path: string) => ({ kind: 'screen' as const, pluginId: 'ext:notes', screenId: 'library', params: { vault: 'default', path } })
+const { contributions: MULTI_DOC_NOTES_UI, target: noteTarget } = notesLibrary('ext:notes', 'index.tsx')
 const noteKey = (path: string) => `screen:ext:notes/library?path=${encodeURIComponent(path)}&vault=default`
 
 const { seedScreens, mountScreen, mount, unmount, setFetch } = setupScreenSuite()
