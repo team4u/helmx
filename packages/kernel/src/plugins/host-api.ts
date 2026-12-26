@@ -308,6 +308,7 @@ const BACKEND_PORTS = {
   emitEvent: 'sync',
   listConversations: 'sync',
   getConversation: 'sync',
+  getUiPreferences: 'sync',
   isConversationBusy: 'sync',
   getConversationOwnership: 'sync',
   markConversationOwnership: 'sync',

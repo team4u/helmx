@@ -39,7 +39,7 @@ export function fits(rule: Rule, actionId: string, input: Fields, actor: number)
     if (actionId.endsWith('.dispatch')) {
       if (args.sourceConversationId === actor) delete args.sourceConversationId
       if (args.whenBusy === 'followUp') delete args.whenBusy
-      if (!args.targetConversationId && typeof args.title === 'string' && args.title.trim() && args.title.length <= 120) {
+      if (!args.targetConversationId && !args.targetScope && typeof args.title === 'string' && args.title.trim() && args.title.length <= 120) {
         const text = rule.input.text
         if (object(text) && Array.isArray(text.none) && text.none.some(r => r.test(args.title))) return false
         delete args.title

@@ -442,6 +442,8 @@ export interface TurnRequestContext {
 
 export interface HelmxHostCoreApi {
   readonly isClosing: boolean
+  /** A fresh copy of the current server snapshot for synchronous admission checks. */
+  getUiPreferences(): import('./ui-preferences.js').UiPreferences
   redact(text: string): string
   completeText(input: {
     conversationId?: number

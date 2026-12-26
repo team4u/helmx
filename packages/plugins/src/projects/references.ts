@@ -5,7 +5,7 @@ import {
   type PluginContextResolver,
 } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
-import { observeAssistant } from '../assistant.js'
+import { assistantConversation } from '../assistant.js'
 import { boundMentionContent } from '../mention-reference.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, projectIdSchema, type Project } from './contracts.js'
@@ -131,9 +131,8 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
 }
 
 export function registerProjectDiscovery(ctx: HelmxPluginContext, store: Directory) {
-  const assistant = observeAssistant(ctx)
   return (conversation: ConversationSummary, access: TurnAccess, budget = directoryBytes) => {
-    if (conversation.id !== assistant() || conversation.hasGroupMembership || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return
+    if (conversation.id !== assistantConversation(ctx.host) || conversation.hasGroupMembership || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return
     const projects = store.list().filter(p => p.archivedAt === undefined)
     if (!projects.length) return
     const actions = availableActions(ctx, conversation, access)

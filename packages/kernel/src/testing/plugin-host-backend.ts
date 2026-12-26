@@ -29,6 +29,7 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
   readonly ensuredSkills: PluginSkillAsset[] = []
 
   isClosing(): boolean { return false }
+  getUiPreferences(): Ret<'getUiPreferences'> { return { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } } }
   redact(text: string): string { return text }
   resolveTurnRequest(..._a: Args<'resolveTurnRequest'>): Ret<'resolveTurnRequest'> { return undefined }
   execEnv(..._a: Args<'execEnv'>): Ret<'execEnv'> { throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501) }

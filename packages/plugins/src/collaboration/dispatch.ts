@@ -267,7 +267,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
       ...(parent && {parentWorkId:parent.dispatchId}),
       // Launch approval provenance stays internal. Only explicitly shared draft references go to the peer.
-      references: workReferences(context.turnReferences, parent?.references),
+      references: workReferences(context.turnReferences, parent?.references, context.authKind === 'user' ? input.references : undefined),
     }
     const checkCreation = () => {
       context.signal?.throwIfAborted()

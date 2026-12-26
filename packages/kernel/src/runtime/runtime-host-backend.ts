@@ -43,6 +43,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
   const { conversations, asks, models, envFabric, agentSpawn, ownership } = runtime
   return {
     isClosing: () => runtime.isClosing,
+    getUiPreferences: () => runtime.uiPreferences.getSnapshot(),
     redact: (text) => runtime.stash.redact(text),
     completeText: (input) => conversations.completeConversationText(input),
     refreshModels: (options) => models.refreshModels(options),

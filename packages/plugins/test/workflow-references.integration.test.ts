@@ -317,3 +317,31 @@ test('工作修订时新引用的工作流跨回合传递审批要求，拒绝�
   await conversations.waitForIdle(id)
   assert.equal((await runs(id)).length,0)
 })
+
+test('用户跨项目分享工作流后，重载协作仍需审批按名称启动，拒绝后零执行', async t => {
+  const { kernel, conversations, newConversation, faux, submitRun, onlyAsk, answer, runs } = await fixture(t)
+  const { createProjectsPlugin, PROJECTS_PLUGIN_ID } = await import('../src/projects.js')
+  const { plugins } = kernel
+  await plugins.register(createProjectsPlugin())
+  await plugins.register(createCollaborationPlugin())
+  kernel.refreshPluginTools()
+  const source = await newConversation()
+  const { id } = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
+  faux.setResponses([fauxAssistantMessage('Waiting for launch instructions.')])
+  const { dispatchId: workId, targetConversationId: worker } = await plugins.invokeAction('builtin:collaboration', 'dispatch', {
+    targetScope: { pluginId: PROJECTS_PLUGIN_ID, id }, targetMode: 'new', requestId: 'share',
+    sourceConversationId: source, text: 'Review the workflow', references: [alpha],
+  }, {}, { surface: 'http', authKind: 'user' }) as { dispatchId: string; targetConversationId: number }
+  await conversations.waitForIdle(worker)
+  await plugins.disable('builtin:collaboration')
+  await plugins.enable('builtin:collaboration')
+  kernel.refreshPluginTools()
+  const binding = plugins.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl.resolve(worker, workId)!
+  assert.deepEqual(binding.references?.map(r => r.id), ['alpha'])
+  await submitRun(worker, 'run_graph', { name: 'alpha', workId, background: false }, [])
+  const approval = await onlyAsk(worker)
+  assert.deepEqual(await runs(worker), [])
+  await answer(approval, 'reject')
+  await conversations.waitForIdle(worker)
+  assert.deepEqual(await runs(worker), [])
+})

@@ -1,6 +1,6 @@
 import { HelmxError, compareCodeUnit, pickDefinedFields, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
-import { observeAssistant } from '../assistant.js'
+import { assistantConversation } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { registerBrief } from './brief.js'
@@ -48,7 +48,7 @@ export function createWorkIndex(
 ) {
   const { host } = ctx
   const asks = new Map<string, number>()
-  const currentAssistant = observeAssistant(ctx)
+  const currentAssistant = () => assistantConversation(host)
   registerBrief(ctx, currentAssistant)
   const available = (id: number) => !!getConversationOrUndefined(host, id)
   const ownerOf = (task: Dispatch) => {

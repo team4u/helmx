@@ -116,6 +116,7 @@ test('consult scopes, command content, cross-project leaks, recipient revision a
   assert.ok(!ok('02-peer', 0, question))
   assert.ok(!ok('02-project', 0, { ...question, text: question.text+'请实现。' }))
   assert.ok(ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查' }))
+  assert.ok(!ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查', title: '预检' }))
   assert.ok(!ok('24', 0, { targetScope, requestId: 'a', text: '发布前检查，附带 ActionDock SDK 资料' }))
   const mail = { workId: id('mail'), expectedRevision: 2, requestId: 'new', pluginId: 'example:outbox', actionId: 'send',
     input: { to: 'lin@example.com', body: '您好，本次设计服务报价 8600 元，有效期 14 天。' } }

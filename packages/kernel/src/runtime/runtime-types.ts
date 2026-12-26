@@ -12,7 +12,7 @@ export type CoreActionsRuntimeHost = Pick<KernelRuntime,
 > & { readonly artifacts: Pick<KernelRuntime['artifacts'], 'list'> }
 
 export type RuntimeHostBackendSource = Pick<KernelRuntime,
-  | 'isClosing' | 'dataDir' | 'profiles' | 'scopedSkills' | 'templates' | 'stash' | 'envFabric' | 'nodes'
+  | 'uiPreferences' | 'isClosing' | 'dataDir' | 'profiles' | 'scopedSkills' | 'templates' | 'stash' | 'envFabric' | 'nodes'
   | 'triggers' | 'conversations' | 'ownership' | 'artifacts' | 'models' | 'agentSpawn' | 'asks' | 'plugins'
   | 'pluginManagement' | 'assertStorageWritable' | 'ensurePluginSkill' | 'onEvent' | 'emitHostEvent' | 'resolveTurnRequest'
 > & {

@@ -52,7 +52,8 @@ function route(ctx: HelmxPluginContext, source: number, input: Input) {
   if (id === source) throw new HelmxError('consult_self', 'Answer in the current conversation.', 409)
   const target = endpoint(ctx, id)
   if (targetScope && !sameScope(target.scope, targetScope)) throw unavailable()
-  return { source: endpoint(ctx, source), target }
+  const { stateChangeSeq, lastEntryId } = topLevel(ctx, id)
+  return { source: endpoint(ctx, source), target, stateChangeSeq, lastEntryId }
 }
 
 function excerpt(entry: ConversationEntry, redact: (text: string) => string) {

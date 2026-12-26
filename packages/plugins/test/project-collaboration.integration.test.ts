@@ -28,7 +28,7 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   }
   const assistant = await create('Personal')
   await uiPreferences.update({ ...uiPreferences.getSnapshot(), assistantConversationId: assistant })
-  const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(work, id, input, { conversationId }) as Promise<T>
+  const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(work, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
   async function ask(id: number, text: string, answer: string) {
     faux.setResponses([fauxAssistantMessage(answer)])
     await conversations.submitInput(id, text)
@@ -105,12 +105,15 @@ test('跨项目同一项工作可从两端和全局查看，个人助手可直�
 })
 
 test('项目主会话按事件向固定助手汇报一次，禁止转发 agent 输入、旧绑定和普通成员冒充主会话', async t => {
-  const { assistant, main, project, conversations, ask, call, faux, uiPreferences } = await setup(t)
+  const { assistant, main, project, conversations, ask, call, faux, uiPreferences, plugins } = await setup(t)
   const { conversationId: id, scope } = await main('Studio')
   const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed')
   const brief = (source = id, entry = sourceEntryId) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
     assistantConversationId: assistant, scope, summary: 'Export failed', sourceEntryId: entry,
   }, source)
+  await assertRejectsCode(() => plugins.invokeAction(work, 'brief_assistant', {
+    assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
+  }, { conversationId: id }, { surface: 'http', authKind: 'process' }), 'brief_source_invalid')
   faux.setResponses([fauxAssistantMessage('I will check the export.')])
   const first = await brief()
   await conversations.waitForIdle(assistant)
@@ -129,6 +132,11 @@ test('项目主会话按事件向固定助手汇报一次，禁止转发 agent �
   await conversations.waitForIdle(id)
   const forwarded = (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!
   await assertRejectsCode(() => brief(id, forwarded.id), 'brief_source_invalid')
+  const next = (await conversations.createConversation({ title: 'New recipient' })).id
+  await uiPreferences.update({ ...uiPreferences.getSnapshot(), assistantConversationId: next })
+  await plugins.disable(work)
+  await plugins.enable(work)
+  await assertRejectsCode(() => call('brief_assistant', { assistantConversationId: next, scope, sourceEntryId, summary: 'Again' }, id), 'brief_route_changed')
   await uiPreferences.update({ sidebarViews: uiPreferences.getSnapshot().sidebarViews })
   await assertRejectsCode(() => brief(), 'brief_route_changed')
 })
@@ -165,4 +173,17 @@ test('咨询只带上明确选定的项目资料页，标明截断和来源，�
   assert.deepEqual(result.materials, [{ resourceId: 'guide', offset: 2, truncated: true }])
   assert.match(prompt, /current rule/)
   assert.doesNotMatch(prompt, /old section/)
+})
+
+test('目标历史在咨询期间被清空时，不能返回已失效的上下文和结论', async t => {
+  const { main, ask, call, conversations, faux } = await setup(t)
+  const { scope, conversationId } = await main('Review')
+  const entry = await ask(conversationId, 'Which rule?', 'Previous rule')
+  faux.setResponses([async () => {
+    await conversations.resetConversation(conversationId)
+    return fauxAssistantMessage('Previous rule')
+  }])
+  await assertRejectsCode(() => call('consult', {
+    targetScope: scope, entryIds: [entry], text: 'What should we use?', requestId: 'reset',
+  }), 'consult_unavailable')
 })

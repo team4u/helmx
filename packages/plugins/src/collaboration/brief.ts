@@ -19,6 +19,7 @@ const changed = () => new HelmxError('brief_route_changed', 'Verify the current 
 /** A real user/trigger event can wake the assistant once. Dispatch results already have a recipient and their own outbox. */
 export function registerBrief(ctx: HelmxPluginContext, assistant: () => number | undefined) {
   const { host } = ctx
+  const destinations = ctx.sessionDoc<Record<string, number>>('brief-destinations', {})
   ctx.action<Infer<typeof inputSchema>, Infer<typeof outputSchema>>({
     id: 'brief_assistant', scope: { topLevelOnly: true }, exposeToPrompt: false, inputSchema, outputSchema,
     description: 'From a project main, relay one important event explicitly requested by a user or configured trigger. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
@@ -40,11 +41,19 @@ export function registerBrief(ctx: HelmxPluginContext, assistant: () => number |
       const event = await readEntry(ctx, source, sourceEntryId)
       const data = event.data
       if (event.kind !== 'helmx.input' || !isJsonObject(data) || !['human', 'trigger'].includes(String(data.origin)) ||
-        (context.turnInputs && !context.turnInputs.some(i => i.origin === data.origin && i.id === data.id))) {
+        (context.authKind !== 'user' && !context.turnInputs?.some(i => i.origin === data.origin && i.id === data.id))) {
         throw new HelmxError('brief_source_invalid', 'Cite the current human or trigger input. Use report for delegated work.', 409)
       }
       const requestId = `collaboration:brief:${keyOf(scope.pluginId, scope.id, source, sourceEntryId)}`
       return provider.exclusive(async () => {
+        check()
+        // Host request IDs only deduplicate within one recipient. Pin it before any attempt, including an interrupted one.
+        const pinned = destinations.get(source)[sourceEntryId]
+        if (pinned !== undefined && pinned !== target) throw changed()
+        if (pinned === undefined) {
+          destinations.update(source, entries => ({ ...entries, [sourceEntryId]: target }))
+          await destinations.flush()
+        }
         const prior = await host.getConversationSubmission(target, requestId)
         const recipient = check()
         if (!prior) {
