@@ -165,6 +165,7 @@ const OverviewCardView = memo(function OverviewCardView({
 
   const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect(card.root.id, shiftKey) }
   const openPrimary = () => {
+    if (card.directOpen) return ctx.onOpenConversation(card.targetConversationId)
     if (isUnreadDone) return ctx.onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
       const err = card.errorMembers[0]!

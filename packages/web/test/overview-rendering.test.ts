@@ -103,6 +103,23 @@ test('固定范围隐藏切换和重复分组，清空搜索、筛选和切换�
   })
 })
 
+test('总览角色筛选直达根会话，错误入口和归档编号搜索仍指向对应的后代', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview', params: { profile: 'assistant' } }, conversations: [
+    conv({ id: 1 }), conv({ id: 2, parentConversationId: 1, status: 'error', lastError: 'Build failed' }),
+    conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, parentConversationId: 4, profileId: 'coder' }),
+  ] })
+  await withArchiveOverview(store, async ({ container }) => {
+    await actClick(cardById(container, 1))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    await applyHash(store, '#/overview?sp.profile=assistant')
+    await actClick(container.querySelector('.overview-error-jump-btn'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+    await applyHash(store, '#/overview?sp.bucket=archived&sp.profile=assistant&sp.q=%235')
+    await actClick(cardById(container, 4))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 5 })
+  })
+})
+
 test('同一总览标签切换固定项目、独立与全局时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
   const fixture = groupDirectoryFixture()
   const store = overviewStore({

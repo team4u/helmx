@@ -134,7 +134,6 @@ export class StoreWorkspaceTabsController {
   private conversationsLoaded = false
   private pluginsLoaded = false
   private knownConversationIds: Set<number> | undefined
-  private knownConvIdsBeforeStandby: Set<number> | null = null
   private knownProfileIds: Set<string> | undefined
   private pendingOpen: { target: ResolvedTarget; intent: Pick<PrimaryOpenIntent, 'mode' | 'replaceTarget'> } | null = null
   private readonly unsubscribes: Array<() => void>
@@ -391,19 +390,9 @@ export class StoreWorkspaceTabsController {
     }
     const pruned = isWorkspaceTabKeyPruned(incomingTabKey, catalog)
 
-    let { replaceTarget, mode } = intent
-    if (!replaceTarget && primaryChanged && prevPrimary.kind === 'agent' && !prevPrimary.draftScope && target.kind === 'conversation') {
-      const matched = this.state.summaryById.get(target.conversationId)
-      if (!this.knownConvIdsBeforeStandby?.has(target.conversationId) && (!matched || matched.profileId === prevPrimary.profileId)) {
-        replaceTarget = prevPrimary
-        mode = 'pinned'
-      }
-    }
+    // A first send passes its source tab explicitly. New IDs can also arrive from other windows.
+    const { replaceTarget, mode } = intent
     const replaceTabKey = replaceTarget === undefined ? undefined : this.tabKeyOf(replaceTarget)
-    if (target.kind !== 'agent') this.knownConvIdsBeforeStandby = null
-    else if (primaryChanged || this.knownConvIdsBeforeStandby === null) {
-      this.knownConvIdsBeforeStandby = new Set(this.state.summaryById.keys())
-    }
 
     if (primaryChanged || opts.fresh) {
       const coord = extractScreenCoord(incomingTabKey)
@@ -1074,7 +1063,6 @@ export class StoreWorkspaceTabsController {
     this.hydratedFromStorage = this.hydratedPluginsReconciled = false
     this.conversationsLoaded = this.pluginsLoaded = this.rightMemoryChanged = false
     this.knownConversationIds = undefined
-    this.knownConvIdsBeforeStandby = null
     this.clearCatalogTracking()
   }
 

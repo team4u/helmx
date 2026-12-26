@@ -6,7 +6,7 @@ import { useHelmxSelector } from '../lib/store-context.js'
 import { visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import {
-  buildArchivedOverviewCards, matchesOverviewFilters, overviewDescendantMatchesQuery,
+  buildArchivedOverviewCards, filterOverviewCards, overviewDescendantMatchesQuery, overviewMatchId,
   type OverviewCard, type OverviewCardFilter,
 } from './overview-model.js'
 
@@ -91,14 +91,15 @@ export function useArchivedOverview({ conversations, background, profiles, plugi
         }
       }
     }
-    return roots.filter(row => matchesOverviewFilters(row, filters, needle, descendantHits))
+    return roots.filter(row => overviewMatchId(row, filters, descendantHits.has(row.root.id) ? '' : needle) !== undefined)
   }, [roots, conversations, byId, profileId, nodeId, project, needle, directories])
 
   const ids = useStableItems(useMemo(() => enabled ? matching.map(row => row.root.id) : [], [matching, enabled]))
   const page = useArchivePage(ids, enabled && matching.length !== candidates.length)
   const cards = useMemo(() => {
     if (!page.loaded.size) return []
-    return buildArchivedOverviewCards({ conversations, profiles, plugins, background, includeRoot: root => page.loaded.has(root.id) })
-  }, [page.loaded, conversations, profiles, plugins, background])
+    const loaded = buildArchivedOverviewCards({ conversations, profiles, plugins, background, includeRoot: root => page.loaded.has(root.id) })
+    return needle ? filterOverviewCards(loaded, { ...filters, bucket: 'archived', source: 'human' }) : loaded
+  }, [page.loaded, conversations, profiles, plugins, background, filters, needle])
   return { ...page, roots, matching, cards }
 }
