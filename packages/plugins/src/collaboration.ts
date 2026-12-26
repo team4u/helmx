@@ -3,6 +3,7 @@ import {
   CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
+import { remainingTurnContext } from './shared-helpers.js'
 import { registerCompanionSkill } from './companion-skill.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerConversationQueries } from './collaboration/activity.js'
@@ -31,14 +32,16 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination, topics: R
     if (parentConversationId !== undefined) return { action: 'continue' }
     const archived = scopeProvider(ctx)?.impl.resolve(id)?.archived
     const tools = archived ? turn.tools.filter(t => t.name !== DISCUSSION_TOOL && t.name !== 'collaboration_dispatch') : turn.tools
+    const remaining = remainingTurnContext(turn.dynamicContext)
     const text = [
       reportInstruction(id, tools.find(t => t.name === 'collaboration_report')?.name),
       topics(id, tools.some(t => t.name === 'run_action') ? `run_action ${ctx.pluginId}.topics` : undefined),
-    ].filter(Boolean).join('\n')
+    ].filter((part): part is string => !!part).join('\n')
+    const include = text && Buffer.byteLength(text) <= remaining
     const sections = !archived && tools.some(t => t.name === 'collaboration_dispatch') ? [...turn.sections, { id: 'collaboration.guidance', text: guidance }] : turn.sections
-    if (!text && tools === turn.tools && sections === turn.sections) return { action: 'continue' }
+    if (!include && tools === turn.tools && sections === turn.sections) return { action: 'continue' }
     return { action: 'transform', value: { ...turn, tools, sections,
-      ...(text && {dynamicContext:[...turn.dynamicContext ?? [],{id:'collaboration.context',text}]}),
+      ...(include && { dynamicContext: [...turn.dynamicContext ?? [], { id: 'collaboration.context', text }] }),
     } }
   }, { priority: -59 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
@@ -120,6 +123,11 @@ export function createCollaborationPlugin(): PluginDefinition {
           detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
         })
       }
+      ctx.ui.timelineRenderer({
+        id: 'brief', kinds: ['helmx.input'], matchMeta: { renderer: 'collaboration:brief' },
+        client: { module: 'brief.tsx', export: 'ProjectBrief' },
+      })
+      ctx.ui.toolView({ id: 'brief_assistant', actionId: 'brief_assistant', toolNames: ['collaboration_brief_assistant'], title: { en: 'Brief assistant', 'zh-CN': '向助手汇报' }, foldable: true })
       ctx.ui.toolView({ id: 'consult', actionId: 'consult', toolNames: ['collaboration_consult'], title: { en: 'Consult', 'zh-CN': '只读咨询' }, foldable: true })
       for (const kind of ['dispatch', 'report']) {
         ctx.ui.toolView({

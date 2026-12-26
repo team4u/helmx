@@ -6,6 +6,7 @@ import {
 } from '@helmx/protocol'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
+import { remainingTurnContext } from '../shared-helpers.js'
 import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import { registerProjectDiscovery } from './references.js'
 import type { ProjectStore } from './store.js'
@@ -165,8 +166,8 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
     const project = store.resolve(turn.conversation.id)
     if (!project) {
       const dynamic = turn.dynamicContext ?? []
-      if (dynamic.length >= 16) return { action: 'continue' }
-      const remaining = 16 * 1024 - dynamic.reduce((n, item) => n + Buffer.byteLength(item.text), 0)
+      const remaining = remainingTurnContext(dynamic)
+      if (!remaining) return { action: 'continue' }
       const directory = discover(turn.conversation, { tools: turn.tools }, remaining)
       if (!directory) return { action: 'continue' }
       return { action: 'transform', value: { ...turn, dynamicContext: [...dynamic, directory] } }

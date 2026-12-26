@@ -81,6 +81,9 @@ export interface InputHookPayload {
   input: ConversationInput
 }
 
+export const TURN_CONTEXT_MAX_ITEMS = 16
+export const TURN_CONTEXT_MAX_BYTES = 16 * 1024
+
 export interface BeforeTurnHookPayload {
   conversation: ConversationSummary
   inputs: ConversationInput[]

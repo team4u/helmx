@@ -1,5 +1,6 @@
-import { HelmxError, compareCodeUnit, pickDefinedFields, type AskSpec, type HelmxPluginContext, type UiPreferences } from '@helmx/protocol'
+import { HelmxError, compareCodeUnit, pickDefinedFields, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
+import { observeAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { registerBrief } from './brief.js'
@@ -47,8 +48,8 @@ export function createWorkIndex(
 ) {
   const { host } = ctx
   const asks = new Map<string, number>()
-  let assistant: number | undefined
-  registerBrief(ctx, () => assistant)
+  const currentAssistant = observeAssistant(ctx)
+  registerBrief(ctx, currentAssistant)
   const available = (id: number) => !!getConversationOrUndefined(host, id)
   const ownerOf = (task: Dispatch) => {
     const id = options.owner(task)
@@ -214,10 +215,11 @@ export function createWorkIndex(
     const { items, total, unavailable } = query(id, { limit: 8 })
     const provider = scopeProvider(ctx)
     const group = provider?.impl.resolve(id)
+    const assistant = currentAssistant()
     const personal = id === assistant && !group && !hiddenMembership(ctx, id)
     const range = personal ? 'global' : group?.mainConversationId === id ? 'project' : undefined
     const role = personal ? 'Personal assistant. Coordinate across projects. Keep project decisions with their project. For work status query the ledger. For sustained discussions offer a project draft.'
-      : range === 'project' && assistant && available(assistant) && !hiddenMembership(ctx, assistant)
+      : range === 'project' && assistant && !hiddenMembership(ctx, assistant)
         ? `For a user-requested or configured trigger alert use builtin:collaboration.brief_assistant with assistantConversationId=${assistant}. Never echo a report.` : undefined
     const extra = range ? query(id, { range, limit: 0 }).total : undefined
     if (!total && !extra && !unavailable.length) return role
@@ -243,9 +245,6 @@ export function createWorkIndex(
     id: 'work-context',
     start() {
       subscriptions.push(
-        host.onEvent('ui_preferences.changed', ({ preferences }) => {
-          assistant = preferences.assistantConversationId
-        }),
         host.onEvent('ask.upsert', ({ ask }) => {
           if (ask.status === 'pending') asks.set(ask.id, ask.conversationId)
           else asks.delete(ask.id)
@@ -261,8 +260,6 @@ export function createWorkIndex(
     async reconcile() {
       // In a partial plugin host these optional catalogs may not be installed.
       const catalog = host.listActions()
-      if (catalog.some(a => a.pluginId === 'core:preferences' && a.id === 'ui_get'))
-        assistant = ((await host.invokeAction('core:preferences', 'ui_get', {})) as UiPreferences).assistantConversationId
       if (catalog.some(a => a.pluginId === 'core:asks' && a.id === 'list')) {
         const pending = (await host.invokeAction('core:asks', 'list', { status: 'pending' })) as AskSpec[]
         for (const a of pending) asks.set(a.id, a.conversationId)

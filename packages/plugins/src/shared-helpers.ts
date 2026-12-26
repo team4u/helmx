@@ -2,7 +2,7 @@
  * Shared backend helpers consolidated across built-in plugins.
  */
 import {
-  HelmxError,
+  HelmxError, TURN_CONTEXT_MAX_BYTES, TURN_CONTEXT_MAX_ITEMS, type BeforeTurnHookPayload,
   errorMessageOf,
   isJsonObject,
   isPluginSummaryActive,
@@ -329,4 +329,9 @@ export function reportPluginError(
     logFn(`[${tag}] ${safeTitle}: ${safeMessage}`)
   }
   return safeMessage
+}
+
+export function remainingTurnContext(context: BeforeTurnHookPayload['dynamicContext'] = []): number {
+  if (context.length >= TURN_CONTEXT_MAX_ITEMS) return 0
+  return Math.max(0, TURN_CONTEXT_MAX_BYTES - context.reduce((n, item) => n + Buffer.byteLength(item.text), 0))
 }

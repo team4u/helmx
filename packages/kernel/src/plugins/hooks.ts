@@ -2,7 +2,7 @@
  * Priority-ordered hook pipeline shared across the 4 backend hook points.
  */
 import {
-  HelmxError,
+  HelmxError, TURN_CONTEXT_MAX_ITEMS, TURN_CONTEXT_MAX_BYTES,
   type AgentSpawnRequest,
   type BeforeTurnHookPayload,
   type HookHandler,
@@ -60,14 +60,14 @@ const PAYLOAD_CHECKS: Record<HookName, (v: unknown) => string | null> = {
     for (const s of v.sections as unknown[]) if (!isObj(s) || typeof s.id !== 'string' || typeof s.text !== 'string') return 'each item in field sections must be { id: string; text: string }';
     for (const m of v.messages as unknown[]) if (!isObj(m)) return 'each item in field messages must be an object';
     if (v.dynamicContext !== undefined) {
-      if (!Array.isArray(v.dynamicContext) || v.dynamicContext.length > 16) return 'dynamicContext must be an array of at most 16 items';
+      if (!Array.isArray(v.dynamicContext) || v.dynamicContext.length > TURN_CONTEXT_MAX_ITEMS) return 'dynamicContext must be an array of at most 16 items';
       let bytes = 0;
       for (const item of v.dynamicContext) {
         if (!isObj(item) || typeof item.id !== 'string' || item.id.length > 128 || !item.id.trim() || typeof item.text !== 'string') {
           return 'dynamicContext requires a non-blank id of at most 128 characters and a string text';
         }
         bytes += Buffer.byteLength(item.text);
-        if (bytes > 16 * 1024) return 'dynamicContext text exceeds 16 KiB';
+        if (bytes > TURN_CONTEXT_MAX_BYTES) return 'dynamicContext text exceeds 16 KiB';
       }
     }
     return null;

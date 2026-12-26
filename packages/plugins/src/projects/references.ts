@@ -2,9 +2,10 @@ import {
   COMPOSER_COMPLETION_ITEM_SCHEMA, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, checkSchema,
   escapeXml, isConversationArchived, matchesConversationScope, matchesSearchQuery, s,
   type ConversationSummary, type ExternalAgentContextMcpInfo, type HelmxPluginContext, type Infer,
-  type PluginContextResolver, type UiPreferences,
+  type PluginContextResolver,
 } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
+import { observeAssistant } from '../assistant.js'
 import { boundMentionContent } from '../mention-reference.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, projectIdSchema, type Project } from './contracts.js'
@@ -130,24 +131,9 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
 }
 
 export function registerProjectDiscovery(ctx: HelmxPluginContext, store: Directory) {
-  let assistant: number | undefined
-  let revision = 0
-  ctx.host.onEvent('ui_preferences.changed', ({ preferences }) => {
-    revision++
-    assistant = preferences.assistantConversationId
-  })
-  ctx.service({
-    id: 'project-discovery', start() {},
-    async reconcile() {
-      if (!ctx.host.listActions().some(a => a.pluginId === 'core:preferences' && a.id === 'ui_get')) return
-      const before = revision
-      const preferences = await ctx.host.invokeAction('core:preferences', 'ui_get', {}) as UiPreferences
-      if (before === revision) assistant = preferences.assistantConversationId
-    },
-    stop() { assistant = undefined },
-  })
+  const assistant = observeAssistant(ctx)
   return (conversation: ConversationSummary, access: TurnAccess, budget = directoryBytes) => {
-    if (conversation.id !== assistant || conversation.hasGroupMembership || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return
+    if (conversation.id !== assistant() || conversation.hasGroupMembership || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return
     const projects = store.list().filter(p => p.archivedAt === undefined)
     if (!projects.length) return
     const actions = availableActions(ctx, conversation, access)
