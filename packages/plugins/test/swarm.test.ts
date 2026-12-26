@@ -514,14 +514,15 @@ test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model
     { groupId: 'grp_1', workerConversationId: 51, memberName: 'author' },
     { workerConversationId: 51, archived: true },
     { groupId: 'grp_1', retainedCount: 0 },
-  ]) assert.doesNotThrow(() => validateOrThrow(swarmToolPresentationMetaSchema, meta, 'invalid swarm meta'))
+  ]) assert.doesNotThrow(() => validateOrThrow(swarmToolPresentationMetaSchema, { summary: 'Test', ...meta }, 'invalid swarm meta'))
 
   for (const forbidden of [
+    { summary: '' }, { summary: '  ' }, { summary: 'x'.repeat(129) }, { summary: { en: 'Only' } }, { summary: { en: 'Note', 'zh-CN': '' } },
     { groupId: 'grp_1', posts: [] }, { groupId: 'grp_1', recentEntries: [] },
     { groupId: 'grp_1', post: { seq: 1 } },
     { boardPosts: [{ seq: 1, kind: 'brief', from: 'coordinator', to: ['author'], audienceCount: 1, body: 'x'.repeat(1024), bodyTruncated: false }] },
     { retainedWorktrees: [{ memberName: 'author', nodeId: 'local', worktreeId: 'local:/repo', branch: 'topic', path: '/repo', commitsAhead: 1, raw: {} }] },
-  ]) assert.throws(() => validateOrThrow(swarmToolPresentationMetaSchema, forbidden, 'heavy field forbidden'))
+  ]) assert.throws(() => validateOrThrow(swarmToolPresentationMetaSchema, { summary: 'Test', ...forbidden }, 'invalid swarm meta'))
 
   const jsonOnlyProps: ToolViewProps = {
     callId: 'c1', toolName: 'swarm_dispatch_worker', status: 'done', conversationId: 1,

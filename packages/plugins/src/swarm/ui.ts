@@ -11,18 +11,33 @@ import {
 
 export const SWARM_WORKBENCH_PANEL_ID = 'groups' as const
 
+const TOOL_TITLES = {
+  swarm_create_group: { en: 'Create group', 'zh-CN': '创建编组' },
+  swarm_update_group: { en: 'Update group', 'zh-CN': '更新编组' },
+  swarm_dispatch_worker: { en: 'Dispatch member', 'zh-CN': '派工' },
+  swarm_board_post: { en: 'Board post', 'zh-CN': '黑板发帖' },
+  swarm_board_read: { en: 'Read board', 'zh-CN': '读取黑板' },
+  swarm_board_status: { en: 'Board status', 'zh-CN': '黑板状态' },
+  swarm_abort_worker: { en: 'Abort member', 'zh-CN': '中止成员' },
+  swarm_switch_worker_model: { en: 'Switch model', 'zh-CN': '切换模型' },
+  swarm_inspect_worker: { en: 'Inspect member', 'zh-CN': '检视成员' },
+  swarm_archive_worker: { en: 'Archive member', 'zh-CN': '归档成员' },
+  swarm_close_group: { en: 'Close group', 'zh-CN': '编组结单' },
+}
+
 export function registerSwarmUi(ctx: HelmxPluginContext): void {
   const row = {
-    replaceRow: true,
-    client: { module: 'conversation.tsx', export: 'SwarmToolView' },
+    foldable: true, summaryField: 'summary',
     detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
   }
-  const dispatch = 'swarm_dispatch_worker'
-  ctx.ui.toolView({ ...row, id: 'swarm-tool-trace', toolNames: SWARM_TOOL_NAMES.filter(name => name !== dispatch) })
-  ctx.ui.toolView({
-    id: 'swarm-dispatch', toolNames: [dispatch], actionId: 'dispatch_worker',
-    title: { en: 'Dispatch member', 'zh-CN': '派工' }, foldable: true, showModel: true, detailClient: row.detailClient,
-  })
+  for (const name of SWARM_TOOL_NAMES) {
+    const actionId = name.slice('swarm_'.length)
+    ctx.ui.toolView({
+      ...row, id: name === 'swarm_dispatch_worker' ? 'swarm-dispatch' : name.replaceAll('_', '-'),
+      toolNames: [name], actionId, title: TOOL_TITLES[name],
+      ...(actionId === 'dispatch_worker' || actionId === 'switch_worker_model' ? { showModel: true } : {}),
+    })
+  }
   ctx.ui.slot({
     id: 'swarm-active-tray',
     target: COMPOSER_DOCK_SLOT,

@@ -4,7 +4,7 @@
 import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
-  COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, isMemberStandby, memberDisplayRef, readCallerPrincipal,
+  BOARD_POST_LABELS, COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, isMemberStandby, memberDisplayRef, readCallerPrincipal,
   type BoardPost, type BoardViewDoc, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import * as Schemas from './action-schemas.js'
@@ -69,6 +69,22 @@ const groupMeta = (groupId: string, title: string): Record<string, unknown> => {
   return { groupId, ...(groupTitle ? { groupTitle } : {}) }
 }
 
+function postSummary(post: BoardPost) {
+  const targets = post.resolvedTargets.length ? post.resolvedTargets : post.to
+  const names = targets.slice(0, 2).map(name => name === 'all' || name === 'coordinator' || name.startsWith('@') ? name : `@${name}`).join(', ')
+  const route = `${names}${targets.length > 2 ? ` +${targets.length - 2}` : ''}`
+  const kind = BOARD_POST_LABELS[post.kind]
+  const suffix = `${route ? ` → ${route}` : ''} · #${post.seq}`
+  return { en: kind.en + suffix, 'zh-CN': kind['zh-CN'] + suffix }
+}
+
+function boardStatusSummary({ group, headline, activeWorkingMembers }: BoardViewDoc) {
+  if (headline.kind === 'blocker' || headline.kind === 'stall') return BOARD_POST_LABELS[headline.kind]
+  if (headline.kind === 'unmerged') return { en: 'Unmerged branches', 'zh-CN': '分支待合入' }
+  if (group.status === 'closed') return { en: 'Closed', 'zh-CN': '已结单' }
+  return { en: `${activeWorkingMembers.length} working`, 'zh-CN': `${activeWorkingMembers.length} 人执行中` }
+}
+
 function workerCapacityMeta({ activeWorkerCount, maxWorkersPerGroup, remainingWorkerSlots }: Pick<Schemas.DispatchWorkerResult, 'activeWorkerCount' | 'maxWorkersPerGroup' | 'remainingWorkerSlots'>) {
   return { activeWorkerCount, maxWorkersPerGroup, remainingWorkerSlots }
 }
@@ -104,9 +120,13 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     })
   }
 
-  const groupPresentation = (_input: unknown, { groupId, group, maxWorkersPerGroup }: Schemas.GroupResult) => ({
-    ...groupMeta(groupId, group.title), activeWorkerCount: group.activeWorkerCount, maxWorkersPerGroup,
-  })
+  const groupPresentation = (_input: unknown, { groupId, group, maxWorkersPerGroup }: Schemas.GroupResult) => {
+    const title = redact(group.title)
+    return {
+      ...groupMeta(groupId, title), summary: boundedText(title.replace(/\s+/g, ' '), 80) ?? groupId,
+      activeWorkerCount: group.activeWorkerCount, maxWorkersPerGroup,
+    }
+  }
 
   registerTool({
     id: 'create_group', cli: 'Create an active swarm collaboration group',
@@ -139,6 +159,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
     projectPresentationMeta: (_i, r) => ({
+      summary: r.wake ? `@${r.name}` : { en: `@${r.name} · standby`, 'zh-CN': `@${r.name} · 待命` },
       ...(r.model ? { model: boundedText(r.model, 200) } : {}),
       ...(r.effort ? { effort: boundedText(r.effort, 32) } : {}),
       groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq, wake: r.wake,
@@ -160,6 +181,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       return base
     },
     projectPresentationMeta: (_i, { post }) => ({
+      summary: postSummary(post),
       groupId: post.groupId, postKind: post.kind, seq: post.seq, postFrom: post.from, postAudience: post.resolvedTargets, wake: post.wake,
     }),
   })
@@ -176,6 +198,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       ...r.posts.map(formatBoardPostLine),
     ].join('\n'),
     projectPresentationMeta: (_i, r) => ({
+      summary: r.postChunk ? `#${r.postChunk.seq}` : { en: `${r.posts.length} post${r.posts.length === 1 ? '' : 's'}`, 'zh-CN': `${r.posts.length} 条消息` },
       groupId: r.groupId, seq: r.headSeq, postCount: r.posts.length,
       ...(r.postChunk ? {
         chunkSeq: r.postChunk.seq,
@@ -204,7 +227,8 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     handler: (input, c) => boardStatus(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatBoardStatusSummary(r),
     projectPresentationMeta: (_i, r) => ({
-      ...groupMeta(r.group.id, r.group.title), seq: r.group.headSeq, postCount: r.posts.length,
+      summary: boardStatusSummary(r),
+      ...groupMeta(r.group.id, redact(r.group.title)), seq: r.group.headSeq, postCount: r.posts.length,
       groupStatus: r.group.status, headline: truncateUtf8(redact(r.headline.text), 512),
       activeWorkerCount: r.group.activeWorkerCount,
       ...(r.group.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: r.group.maxWorkersPerGroup } : {}),
@@ -231,6 +255,9 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       return `Member @${r.name} (${ref}) was not aborted (finished previous turn or entered a new turn and is still busy); inspect via swarm_board_status or call swarm_abort_worker again.`
     },
     projectPresentationMeta: (_i, r) => ({
+      summary: r.aborted ? `@${r.name}` : r.settled
+        ? { en: `@${r.name} · not running`, 'zh-CN': `@${r.name} · 未在运行` }
+        : { en: `@${r.name} · no turn aborted`, 'zh-CN': `@${r.name} · 未中止回合` },
       workerConversationId: r.workerConversationId, memberName: r.name, aborted: r.aborted, settled: r.settled,
       ...(r.pausedWakeupCount !== undefined ? { pausedWakeupCount: r.pausedWakeupCount } : {}),
     }),
@@ -247,7 +274,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     },
     projectPresentationMeta: (_i, r) => {
       const model = boundedText(r.model, 200), effort = r.effort ? boundedText(r.effort, 32) : undefined
-      return { workerConversationId: r.workerConversationId, memberName: r.name, appliedMode: r.appliedMode, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(r.postSeq !== undefined ? { seq: r.postSeq } : {}) }
+      return {
+        summary: `@${r.name}`, workerConversationId: r.workerConversationId, memberName: r.name, appliedMode: r.appliedMode,
+        ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(r.postSeq !== undefined ? { seq: r.postSeq } : {}),
+      }
     },
   })
 
@@ -258,6 +288,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     handler: (input, c) => inspectWorker(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatInspectWorkerSummary(r),
     projectPresentationMeta: (_i, r) => ({
+      summary: `@${r.name}`,
       groupId: r.groupId, workerConversationId: r.conversationId, memberName: r.name, memberStatus: r.status,
       memberTitle: truncateUtf8(redact(r.title), 256), profileId: r.profileId,
       ...(r.doing !== null ? { doing: truncateUtf8(redact(r.doing), 1024) } : {}),
@@ -277,6 +308,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
         : `Archived worker ${ref} (hold released; activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}); directory for @${r.uncleanedWorktree.memberName} (${r.uncleanedWorktree.worktreeId}, branch=${r.uncleanedWorktree.branch}) was kept because the node does not support process occupancy scanning. After verifying no process uses it, run cleanup_worktree({ worktreeId: ${JSON.stringify(r.uncleanedWorktree.worktreeId)}, deleteBranch: true, allowUnverifiedUsage: true }) or "helmx worktrees cleanup --worktree-id ${r.uncleanedWorktree.worktreeId} --delete-branch --allow-unverified-usage".`
     },
     projectPresentationMeta: (_i, r) => ({
+      summary: r.name ? `@${r.name}` : `#${r.workerConversationId}`,
       workerConversationId: r.workerConversationId, ...(r.name ? { memberName: r.name } : {}), archived: r.archived,
       ...workerCapacityMeta(r), ...(r.uncleanedWorktree ? { uncleanedCount: 1, uncleanedWorktrees: detailWorktrees([r.uncleanedWorktree], redact) } : {}),
     }),
@@ -298,6 +330,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       return parts.join(' ')
     },
     projectPresentationMeta: (_i, r) => ({
+      summary: r.retainedWorktrees.length || r.uncleanedWorktrees?.length ? {
+        en: `${r.retainedWorktrees.length} kept · ${r.uncleanedWorktrees?.length ?? 0} pending cleanup`,
+        'zh-CN': `保留 ${r.retainedWorktrees.length} 个工作树 · 待清理 ${r.uncleanedWorktrees?.length ?? 0} 个`,
+      } : { en: 'Cleaned up', 'zh-CN': '已清理' },
       groupId: r.groupId, closed: r.closed, retainedCount: r.retainedWorktrees.length, retainedWorktrees: detailWorktrees(r.retainedWorktrees, redact),
       uncleanedCount: r.uncleanedWorktrees?.length ?? 0, uncleanedWorktrees: detailWorktrees(r.uncleanedWorktrees ?? [], redact),
     }),

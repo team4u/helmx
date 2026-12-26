@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
-import { Button, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText, useModelDisplay } from '@helmx/ui'
-import { readEnumValue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { Button, CopyButton, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText, useModelDisplay } from '@helmx/ui'
+import { PluginSlot, readEnumValue, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import { MEMBER_LIVE_STATES } from '../contracts-types.js'
-import { isNonNegInt, isPlainObject, isPosInt } from './board-model.ts'
+import { isNonNegInt, isPlainObject, isPosInt, resolveConversationBoardLink } from './board-model.ts'
+import type { SwarmIndexDoc } from './models.ts'
 import { boardNavigation, extractSwarmPresentationMeta, resolveSwarmToolFacts, resolveSwarmToolNavigation, SWARM_POST_KINDS } from './model-tool-view.ts'
 import * as C from './copy.ts'
 
@@ -59,7 +60,7 @@ function BoardReadDetails({ meta, t, locale, jump }: {
     </p>}
     {posts.map((post) => <ToolDetailSection key={post.seq} title={<>
       {code(ref(post.seq))}{post.kind && ` · ${C.postKindLabel(post.kind, locale)}`}
-    </>} actions={jump(post.seq)}>
+    </>} actions={<>{jump(post.seq)}<CopyButton text={post.body} className="btn btn-ghost btn-icon-xs" /></>}>
       <Fields items={[
         { key: t('From', '发件人'), value: actor(post.from) },
         { key: t('Addressed to', '指定受众'), value: post.to?.map(role).join(', ') || undefined },
@@ -71,13 +72,19 @@ function BoardReadDetails({ meta, t, locale, jump }: {
   </>
 }
 
-function WorktreeDetails({ worktrees, total, title, t }: { worktrees: unknown; total: unknown; title: string; t: Translate }) {
+function WorktreeField({ id, mode, onClose }: { id: string; mode: 'member' | 'retained'; onClose: () => void }) {
+  return <>{code(id)}<span onClickCapture={onClose}>
+    <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: id, mode }} />
+  </span></>
+}
+
+function WorktreeDetails({ worktrees, total, title, t, onClose }: { worktrees: unknown; total: unknown; title: string; t: Translate; onClose: () => void }) {
   if (!Array.isArray(worktrees) || !worktrees.length) return null
   return <ToolDetailSection title={title}>
     <Stack gap="sm">
       {worktrees.filter(isPlainObject).map((tree) => <Fields key={String(tree.worktreeId)} items={[
         { key: t('Member', '成员'), value: actor(tree.memberName) },
-        { key: t('Worktree', '工作树'), value: code(text(tree.worktreeId)) },
+        { key: t('Worktree', '工作树'), value: typeof tree.worktreeId === 'string' && tree.worktreeId ? <WorktreeField id={tree.worktreeId} mode="retained" onClose={onClose} /> : undefined },
         { key: t('Node', '节点'), value: code(text(tree.nodeId)) },
         { key: t('Branch', '分支'), value: code(text(tree.branch)) },
         { key: t('Path', '路径'), value: code(text(tree.path)) },
@@ -95,13 +102,20 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const t: Translate = (en, zh) => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
   const args = isPlainObject(props.input) ? props.input : {}
-  const wrapped = args.actionId === 'builtin:swarm.dispatch_worker'
-  const input = wrapped && isPlainObject(args.input) ? args.input : args
-  const toolName = wrapped ? 'swarm_dispatch_worker' : props.toolName.replace(/^mcp__helmx__/, '')
+  const index = usePluginDoc<SwarmIndexDoc>('index')
+  const name = props.toolName.replace(/^mcp__helmx__/, '')
+  const wrapped = name === 'run_action' || name === 'helmx_action'
+  const input = wrapped ? isPlainObject(args.input) ? args.input : {} : args
+  const toolName = wrapped && typeof args.actionId === 'string' ? args.actionId.replace(/^builtin:swarm\./, 'swarm_') : name
   const succeeded = props.status === 'done' && !props.isError
   const meta = succeeded ? extractSwarmPresentationMeta(props) ?? {} : {}
   const facts = resolveSwarmToolFacts(toolName, input, meta)
-  const navigation = resolveSwarmToolNavigation(facts, ctx)
+  // A historical call without a group must never target a newer group of the same coordinator.
+  if (facts.groupId === undefined) {
+    const worker = facts.memberConversationId && Array.isArray(index?.workers) ? index.workers.find(w => w.conversationId === facts.memberConversationId) : undefined
+    facts.groupId = worker?.groupId ?? (props.status === 'running' ? resolveConversationBoardLink(props.conversationId ?? ctx.conversationId, index)?.groupId : undefined)
+  }
+  const navigation = resolveSwarmToolNavigation(facts, ctx, index)
   const jump = (seq: number) => {
     const target = facts.groupId && boardNavigation(ctx, facts.groupId, seq)
     return target && <Button size="xs" variant="inline" aria-label={t(`Open message #${seq} on the board`, `在黑板打开消息 #${seq}`)} onClick={() => { props.onClose(); target.open() }}>
@@ -109,7 +123,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
     </Button>
   }
   const actions = navigation && <Button size="xs" variant="inline" onClick={() => { props.onClose(); navigation.open() }}>
-    {navigation.kind === 'member' ? t('Open member conversation', '打开成员会话') : t('Open board', '打开黑板')}
+    {navigation.kind === 'member' ? t('Open member conversation', '打开成员会话') : resolveLocalizedText(C.SW_OPEN_BOARD, locale)}
   </Button>
   const member = [facts.memberName ? role(facts.memberName) : undefined, ref(facts.memberConversationId)].filter(Boolean).join(' ')
   const identity: Field[] = [
@@ -120,12 +134,13 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
     if (!actions && !children && !fields.some(({ value }) => value !== undefined)) return null
     return <ToolDetailSection title={title} actions={actions}><Fields items={fields} />{children}</ToolDetailSection>
   }
-  const textSection = (title: string, value: unknown) => typeof value === 'string' && value.trim() ? <ToolDetailSection title={title}><ToolDetailText text={value} /></ToolDetailSection> : null
-  const worktreeField = { key: t('Worktree', '工作树'), value: code(text(meta.worktreeId)) }
+  const textSection = (title: string, value: unknown) => typeof value === 'string' && value.trim()
+    ? <ToolDetailSection title={title} actions={<CopyButton text={value} className="btn btn-ghost btn-icon-xs" />}><ToolDetailText text={value} /></ToolDetailSection> : null
+  const worktreeField = { key: t('Worktree', '工作树'), value: typeof meta.worktreeId === 'string' && meta.worktreeId ? <WorktreeField id={meta.worktreeId} mode="member" onClose={props.onClose} /> : undefined }
   const messageField = { key: t('Message', '消息'), value: code(ref(facts.seq)) }
   const wake = facts.wake === undefined ? undefined : facts.wake ? t('Wake on dispatch', '派工时唤醒') : t('Standby', '待命')
   const capacity = meta.maxWorkersPerGroup !== undefined || meta.activeWorkerCount !== undefined ? <CapacityFields meta={meta} t={t} /> : undefined
-  const removalDetails = <WorktreeDetails worktrees={meta.uncleanedWorktrees} total={meta.uncleanedCount}
+  const removalDetails = <WorktreeDetails onClose={props.onClose} worktrees={meta.uncleanedWorktrees} total={meta.uncleanedCount}
     title={t('Worktrees pending cleanup', '待清理的工作树')} t={t} />
 
   switch (facts.toolName) {
@@ -199,7 +214,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
       const settled = typeof meta.settled === 'boolean' ? meta.settled : undefined
       const result = facts.aborted === undefined ? undefined : facts.aborted
         ? settled === false ? t('Abort requested, worker still settling or blocked', '已请求中止，成员正在收尾或仍受阻') : settled ? t('Aborted and idle', '已中止，成员空闲') : t('Abort requested', '已请求中止')
-        : settled ? C.traceAbortedNoop(locale) : t('No turn was aborted', '未中止回合')
+        : settled ? t('Not running', '未在运行') : t('No turn was aborted', '未中止回合')
       return renderSection(t('Abort member', '中止成员'), [
         ...identity,
         { key: t('Outcome', '结果'), value: result },
@@ -215,7 +230,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
           { key: t('Reasoning effort', '思考等级'), value: code(facts.thinkingLevel) },
           { key: t('Switch mode', '切换方式'), value: facts.appliedMode && modes[facts.appliedMode] },
           messageField,
-        ])}
+        ], facts.seq !== undefined && jump(facts.seq))}
         {textSection(t('Resume instructions', '恢复指令'), input.prompt)}
       </>
     }
@@ -237,7 +252,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
         {renderSection(t('Archive member', '归档成员'), [
           ...identity,
           { key: t('Outcome', '结果'), value: facts.archived === true ? t('Archived', '已归档') : undefined },
-        ], <>{capacity}{facts.seq !== undefined && jump(facts.seq)}</>)}
+        ], capacity)}
         {removalDetails}
       </>
     case 'swarm_close_group':
@@ -249,7 +264,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
           { key: t('Worktrees pending cleanup', '待清理的工作树'), value: count(meta.uncleanedCount) },
         ])}
         {textSection(t('Closing summary', '结单摘要'), input.summary)}
-        <WorktreeDetails worktrees={meta.retainedWorktrees} total={facts.retainedCount} title={t('Retained worktrees', '保留的工作树')} t={t} />
+        <WorktreeDetails onClose={props.onClose} worktrees={meta.retainedWorktrees} total={facts.retainedCount} title={t('Retained worktrees', '保留的工作树')} t={t} />
         {removalDetails}
       </>
     default:
