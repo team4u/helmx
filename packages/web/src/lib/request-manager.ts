@@ -1,4 +1,4 @@
-import type { ArtifactsSyncWatermark } from './sync-watermarks.js'
+import type { ConversationWatermark } from './sync-watermarks.js'
 
 export const FAILED_DOC_RETRY_COOLDOWN_MS = 30_000
 export const isAbortError = (err: unknown): boolean => err !== null && typeof err === 'object' && (err as { name?: string }).name === 'AbortError'
@@ -32,7 +32,7 @@ export class StoreRequestManager {
   private readonly pending = new Map<string, PendingRequest>()
   private readonly failedDocs = new Map<string, number>()
   failedDocRetryCooldownMs = FAILED_DOC_RETRY_COOLDOWN_MS
-  readonly artifactsWatermarks = new Map<number, ArtifactsSyncWatermark>()
+  readonly artifactsWatermarks = new Map<number, ConversationWatermark>()
   private readonly prevVisibleConversationIds = new Set<number>()
   readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void

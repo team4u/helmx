@@ -329,6 +329,60 @@ describe('sse-resume', () => {
     }
   })
 
+  test('rejecting a corrupt snapshot leaves live plugin styles and subscriptions intact until a valid snapshot replaces them', async () => {
+    const pluginId = 'test:retained'
+    const key = { pluginId, conversationId: 1, docName: 'status' }
+    const active = pluginSummary(pluginId, { clientHashes: { 'index.tsx': 'v1' } })
+    const Panel = () => null
+    seedPluginClientModule(pluginId, 'index.tsx', { Panel, __helmxClientCss: '.retained{}' }, 'v1')
+    await withSseHarness({ onFetch: (path, init) => path.startsWith('/api/session-docs/events')
+      ? eventStreamResponse(hangingEventStream(() => {}, { signal: init?.signal })) : undefined }, async h => {
+      const first = await h.openSnapshot({ plugins: [active], conversations: [conv(1, 'Keep')] })
+      const style = document.querySelector('style[data-helmx-plugin-css="test:retained::index.tsx"]')
+      const off = subscribeSessionDoc(key, () => {})
+      try {
+        const bad = await h.reconnect(first.end)
+        const next = await h.reconnect(() => bad.send(snapFrame({ pluginDocs: [null] })), '/api/events')
+        assert.ok(style?.isConnected)
+        assert.equal(getCachedClientComponent(pluginId, 'index.tsx', 'Panel', 'v1'), Panel)
+        assert.equal(getSessionDocState(key).error, undefined)
+        next.send(snapFrame({ bootId: 'b2' }))
+        await h.waitFor(s => s.kernelBootId === 'b2')
+        assert.equal(style.isConnected, false)
+        assert.match(getSessionDocState(key).error ?? '', /Conversation 1 deleted/)
+      } finally { off() }
+    })
+  })
+
+  test('snapshot retries a failed artifact refresh even when the detail already matches the latest summary', async () => {
+    let seq = 1
+    let reads = 0
+    const current = () => conv(1, 'SWR', { stateChangeSeq: seq, lastEntryId: seq })
+    await withSseHarness({
+      hash: '#/c/1',
+      onFetch: path => {
+        if (path === '/api/conversations/1/artifacts') {
+          reads++
+          return reads === 2 ? docErr('temporary failure', 500) : jsonOk([{ id: `v${seq}` }])
+        }
+        if (path.startsWith('/api/conversations/1')) return jsonOk({ ...current(), entries: [] })
+      },
+    }, async h => {
+      const first = await h.openSnapshot({ conversations: [current()] })
+      await h.waitFor(s => s.conversationArtifacts[1]?.[0]?.id === 'v1' && s.conversationDetails[1]?.stateChangeSeq === 1)
+      seq++
+      const second = await h.reconnect(() => first.send(gapFrame()))
+      second.send(snapFrame({ bootId: 'b2', conversations: [current()] }))
+      await h.waitFor(s => reads === 2 && s.conversationDetails[1]?.stateChangeSeq === 2)
+      assert.equal(h.store().conversationArtifacts[1]?.[0]?.id, 'v1')
+      const third = await h.reconnect(() => second.send(gapFrame()))
+      third.send(snapFrame({ bootId: 'b3', conversations: [current()] }))
+      await h.waitFor(s => s.kernelBootId === 'b3')
+      assert.equal(reads, 3)
+      await h.waitFor(s => s.conversationArtifacts[1]?.[0]?.id === 'v2')
+    })
+  })
+
   test('snapshot reconnect SWR keepalive, incremental plugin cache/loadErrors reconciliation, and deep-link preservation', async () => {
     // 1. Incremental plugin cache & loadErrors on snapshot reconnect
     const KeepPanel = () => null

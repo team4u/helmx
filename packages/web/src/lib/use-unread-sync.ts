@@ -7,7 +7,7 @@ import { activeRightStageFrame } from './right-stage-model.js'
 import { useHelmxSelector } from './store-context.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
-import { isArtifactsWatermarkCurrent } from './sync-watermarks.js'
+import { ensureConversationArtifacts } from './sync-watermarks.js'
 import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from './types.js'
 
 export interface UseUnreadSyncOptions {
@@ -110,21 +110,16 @@ export function useUnreadSync({
 
   useEffect(() => {
     if (!authenticated) return
-    const ensureArtifacts = (id: number) => {
-      if (!isArtifactsWatermarkCurrent(store.getConversationArtifactsMap()[id], store.getConversationSummary(id), store.requests.artifactsWatermarks.get(id))) {
-        void store.actions.loadConversationArtifacts(id)
-      }
-    }
     const visible = visibleConversationIds()
     for (const id of visible) {
       void store.actions.loadConversationDetail(id)
-      ensureArtifacts(id)
+      ensureConversationArtifacts(store, id)
       clearVisibleConversationUnread(id)
     }
     if (rightOpen) {
       const right = activeRightStageFrame(rightStage)
       if (right?.kind === 'workbench' && right.conversationId !== undefined && !visible.includes(right.conversationId)) {
-        ensureArtifacts(right.conversationId)
+        ensureConversationArtifacts(store, right.conversationId)
       }
     }
   }, [authenticated, primaryTarget, rightOpen, rightStage, activeModal, store, visibleConversationIds, clearVisibleConversationUnread, paneIds])

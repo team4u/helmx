@@ -52,7 +52,7 @@ import {
 } from './session-docs.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { readResilientSseStream } from './sse-stream.js'
-import { artifactWatermark, isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
+import { artifactWatermark, ensureConversationArtifacts, isCurrentAtRest, isConversationStatusActive } from './sync-watermarks.js'
 import { modalConversationId } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
@@ -122,6 +122,8 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   }
   const { store, unreadSync } = ctx
   const prevLive = store.getLiveState()
+  // Validate and assemble the full replacement before invalidating any retained resource.
+  const nextLive = applySnapshot(prevLive, snap)
   const prevDetails = prevLive.conversationDetails
   const prevPlugins = store.getState().pluginById
   const nextConvIds = new Set(snap.conversations.map((c) => c.id))
@@ -151,7 +153,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
     })),
   )
 
-  store.updateLive((state) => applySnapshot(state, snap))
+  store.updateLive(() => nextLive)
   if (snap.uiPreferences !== undefined) {
     const parsed = parseUiPreferencesOrNull(snap.uiPreferences)
     if (parsed !== null) store.applyServerUiPreferences(parsed)
@@ -167,26 +169,16 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   ctx.resetRetry()
   ctx.announceLive()
 
-  const artifactsMap = store.getConversationArtifactsMap()
   for (const id of unreadSync.visibleConversationIds()) {
-    const prevDetail = prevDetails[id]
-    const nextSummary = store.getConversationSummary(id)
-    const unchanged =
-      prevDetail !== undefined &&
-      nextSummary !== undefined &&
-      !isConversationStatusActive(nextSummary.status) &&
-      prevDetail.stateChangeSeq === nextSummary.stateChangeSeq &&
-      prevDetail.lastEntryId !== undefined &&
-      prevDetail.lastEntryId === nextSummary.lastEntryId
-    if (!unchanged) {
-      const silentOpt = prevDetail !== undefined ? { silent: true } : undefined
-      void store.actions.loadConversationDetail(id, true, silentOpt)
-      void store.actions.loadConversationArtifacts(id, silentOpt)
-    } else if (artifactsMap[id] === undefined) {
-      void store.actions.loadConversationArtifacts(id, { silent: true })
-    } else if (!store.requests.artifactsWatermarks.has(id)) {
-      store.requests.artifactsWatermarks.set(id, artifactWatermark(nextSummary))
+    const detail = prevDetails[id]
+    const summary = store.getConversationSummary(id)
+    if (!isCurrentAtRest(summary, detail)) {
+      void store.actions.loadConversationDetail(id, true, detail ? { silent: true } : undefined)
+    } else if (prevLive.seq < 0 && summary && store.getConversationArtifactsMap()[id] && !store.requests.artifactsWatermarks.has(id)) {
+      // Before the first snapshot, deep links can finish both reads without a summary to sample.
+      store.requests.artifactsWatermarks.set(id, artifactWatermark(summary))
     }
+    ensureConversationArtifacts(store, id, detail !== undefined)
     unreadSync.clearVisibleConversationUnread(id)
   }
 }
@@ -294,12 +286,7 @@ function dispatchFrameSideEffects(
       unreadSync.unreadClearedSeq.current.delete(conv.id)
     }
     if (unreadSync.visibleConversationIds().includes(conv.id)) {
-      if (!isConversationStatusActive(conv.status)) {
-        const cached = store.getConversationArtifactsMap()[conv.id]
-        if (!isArtifactsWatermarkCurrent(cached, conv, store.requests.artifactsWatermarks.get(conv.id))) {
-          void store.actions.loadConversationArtifacts(conv.id)
-        }
-      }
+      if (!isConversationStatusActive(conv.status)) ensureConversationArtifacts(store, conv.id)
       if (conv.unread) unreadSync.clearVisibleConversationUnread(conv.id, conv)
     }
   }
