@@ -220,7 +220,7 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   assert.equal(kernel.sessionDocStore.get(work, 'tracking', target), undefined)
   await plugins.enable(work)
   assert.equal(follow(source), 'open')
-  assert.equal((await call<DispatchList>('dispatches', { sourceConversationId: source })).total, 0)
+  assert.equal((await call<DispatchList>('dispatches', { sourceConversationId: source })).dispatches[0]?.phase, 'completed')
   await plugins.enable(projects)
   await waitFor(() => directory() !== null)
   assert.deepEqual(directory(), { pluginId: projects, doc: 'directory' })
@@ -412,6 +412,7 @@ test('静默审核只允许本回合实际收到且已验收的工作发布最�
   faux.setResponses([async () => {
     const {dispatches} = await call<DispatchList>('dispatches',{dispatchId},source)
     reportId = dispatches[0]!.reports.at(-1)!.reportId
+    await conversations.deleteConversation(target)
     return fauxToolMsg('run_action',{actionId:`${work}.work_update`,input:{workId:dispatchId,expectedRevision:1,requestId:'accept',operation:'accept',reportId}})
   },publish(dispatchId),fauxAssistantMessage('已核验')])
   await call('report',{dispatchId,revision:1,kind:'result',summary:'复核通过'},target)

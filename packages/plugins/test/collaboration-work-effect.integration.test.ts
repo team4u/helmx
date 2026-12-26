@@ -279,7 +279,7 @@ test('停止工作只撤销尚未提交的外部审批',async t => {
 })
 
 
-test('委托执行会话删除后保留未知回执，负责人只可查证，取消后回收工作账本', async t => {
+for (const local of [false, true]) test(`${local ? '已交接的本地工作' : '委托'}删除执行会话后保留未知回执，负责人只可查证，责任会话删除后回收`, async t => {
   for (const disabled of [false, true]) {
     const dataDir = tempDir(t, 'work-delegated-effects-')
     const sent: string[] = []
@@ -290,7 +290,10 @@ test('委托执行会话删除后保留未知回执，负责人只可查证，�
           handler() { assert.fail('Use the approval provider') } })
         ctx.provide<WorkEffectProvider>(WORK_EFFECT_CAPABILITY_ID, {
           actionId: 'send', target: () => 'recipient',
-          async execute(askId) { sent.push(askId); return undefined },
+          async execute(askId, params) {
+            sent.push(askId)
+            return params['days'] === 3 ? { askId, receiptId: 'first' } : undefined
+          },
           async lookup(askId) { checked.push(askId); return { askId, receiptId: 'confirmed' } },
         })
       },
@@ -302,21 +305,37 @@ test('委托执行会话删除后保留未知回执，负责人只可查证，�
     const worker = (await conversations.createConversation({})).id
     const other = (await conversations.createConversation({})).id
     faux.setResponses([fauxAssistantMessage('Checking')])
-    const { dispatchId } = await plugins.invokeAction(owner, 'dispatch', {
-      sourceConversationId: source, targetConversationId: worker, text: 'Quote', requestId: 'quote',
-    }) as { dispatchId: string }
+    const dispatchId = local
+      ? (await plugins.invokeAction(owner, 'work_create', { title: 'Quote', text: 'Quote', requestId: 'quote' }, { conversationId: worker }) as WorkView).workId
+      : (await plugins.invokeAction(owner, 'dispatch', {
+          sourceConversationId: source, targetConversationId: worker, text: 'Quote', requestId: 'quote',
+        }) as { dispatchId: string }).dispatchId
     await conversations.waitForIdle(worker)
-    const transfer = () => plugins.invokeAction(owner, 'work_update', {
+    const transfer = (from: number, to: number) => plugins.invokeAction(owner, 'work_update', {
       workId: dispatchId, requestId: 'transfer', expectedRevision: 1, operation: 'takeover',
-      expectedOwnerConversationId: source, conversationId: other, expectedOwnerVersion: 0, expectedOwnerScope: null,
+      expectedOwnerConversationId: from, conversationId: to, expectedOwnerScope: null, expectedOwnerVersion: local && from === source ? 1 : 0,
     }, {}, { surface: 'http', authKind: 'user' })
+    let firstId: string | undefined
+    if (local) {
+      const first = { ...draft, requestId: 'first', workId: dispatchId, input: { ...input, days: 3 } }
+      const initial = plugins.invokeAction(owner, 'work_effect', first, { conversationId: worker }) as Promise<Result>
+      await waitFor(() => asks.listPendingByConversation(worker).length === 1)
+      const ask = asks.listPendingByConversation(worker)[0]!
+      await asks.answerAsk(ask.id, { decision: 'approve', answers: {}, expectedStateSeq: ask.expectedStateSeq })
+      assert.equal((await initial).receiptId, 'first')
+      firstId = ask.id
+      await transfer(worker, source)
+      const history = await plugins.invokeAction(owner, 'work_effects', { workId: dispatchId }, { conversationId: worker }) as { items: Result[] }
+      assert.equal(history.items[0]?.askId, firstId)
+      assert.equal((await plugins.invokeAction(owner, 'work_effect', first, { conversationId: worker }) as Result).receiptId, 'first')
+    }
     const pending = plugins.invokeAction(owner, 'work_effect', { ...draft, workId: dispatchId }, { conversationId: worker }) as Promise<Result>
     await waitFor(() => asks.listPendingByConversation(worker).length === 1)
-    await assertRejectsCode(transfer, 'work_conflict')
+    await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     const { id: askId, expectedStateSeq } = asks.listPendingByConversation(worker)[0]!
     await asks.answerAsk(askId, { decision: 'approve', answers: {}, expectedStateSeq })
     assert.equal((await pending).status, 'uncertain')
-    await assertRejectsCode(transfer, 'work_conflict')
+    await assertRejectsCode(() => transfer(source, other), 'work_conflict')
     if (disabled) await plugins.disable(owner)
     await conversations.deleteConversation(worker)
     await close()
@@ -325,18 +344,26 @@ test('委托执行会话删除后保留未知回执，负责人只可查证，�
     if (disabled) await host.enable(owner)
     const read = async () => (await host.invokeAction(owner, 'work', { conversationId: source }) as { items: WorkView[] }).items
     assert.equal((await read())[0]?.phase, 'uncertain')
-    const lookup = (conversationId: number) => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId, conversationId }) as Promise<Result>
+    const lookup = (conversationId: number, id = askId) => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId: id, conversationId }) as Promise<Result>
     await assertRejectsCode(() => lookup(other), 'conversation_scope_violation')
     const history = await host.invokeAction(owner, 'work_effects', { workId: dispatchId, conversationId: source }) as { items: Result[] }
-    assert.equal(history.items[0]?.askId, askId)
+    assert.equal(history.items.find(row => row.status === 'uncertain')?.askId, askId)
+    if (firstId) assert.equal((await lookup(source, firstId)).receiptId, 'first')
     assert.equal((await lookup(source)).receiptId, 'confirmed')
     assert.equal((await lookup(source)).receiptId, 'confirmed')
-    assert.deepEqual(sent, [askId])
+    assert.deepEqual(sent, firstId ? [firstId, askId] : [askId])
     assert.deepEqual(checked, [askId])
     assert.equal((await read())[0]?.phase, 'blocked')
-    await host.invokeAction(owner, 'work_update', { operation: 'cancel', workId: dispatchId, expectedRevision: 1, conversationId: source, requestId: 'cancel' })
+    const cancel = { operation: 'cancel', workId: dispatchId, expectedRevision: 1, conversationId: source, requestId: 'cancel' }
+    await host.invokeAction(owner, 'work_update', cancel)
     assert.deepEqual(await read(), [])
-    assert.equal(next.kernel.kvStore.get(owner, 'dispatch-effects', `${dispatchId}:${askId}`), undefined)
+    assert.equal((await lookup(source)).receiptId, 'confirmed')
+    assert.equal((await host.invokeAction(owner, 'work_update', cancel) as WorkView).phase, 'cancelled')
+    if (disabled) await host.disable(owner)
+    await next.kernel.conversations.deleteConversation(source)
+    if (disabled) await host.enable(owner)
+    await waitFor(() => !next.kernel.kvStore.get(owner, 'dispatches', dispatchId))
+    for (const id of sent) assert.equal(next.kernel.kvStore.get(owner, 'dispatch-effects', `${dispatchId}:${id}`), undefined)
     await next.close()
   }
 })
