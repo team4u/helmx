@@ -18,6 +18,11 @@ export interface UseComposerAttachmentsOptions {
 
 export type UseComposerAttachmentsResult = ReturnType<typeof useComposerAttachments>
 
+// React bubbles drag events through portals, including dialogs opened by another composer.
+function ownsDrag(event: React.DragEvent) {
+  return event.currentTarget.contains(event.target as Node)
+}
+
 export function useComposerAttachments({
   onFiles, onDropReferences, onDropArtifacts, onDropRejectedArtifact, disabled = false,
 }: UseComposerAttachmentsOptions) {
@@ -32,21 +37,22 @@ export function useComposerAttachments({
     if (files.length > 0) { e.preventDefault(); onFiles(files) }
   }, [disabled, onFiles])
   const onDragEnter = useCallback((e: React.DragEvent) => {
-    if (disabled || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
+    if (disabled || !ownsDrag(e) || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
     e.preventDefault(); dragDepthRef.current += 1; setDragging(true)
   }, [disabled])
   const onDragOver = useCallback((e: React.DragEvent) => {
-    if (disabled || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
+    if (disabled || !ownsDrag(e) || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
     e.preventDefault()
     try { e.dataTransfer.dropEffect = 'copy' } catch { /* synthetic events may lack mutable dropEffect */ }
   }, [disabled])
   const onDragLeave = useCallback((e: React.DragEvent) => {
-    if (dragDepthRef.current === 0) return
+    if (dragDepthRef.current === 0 || !ownsDrag(e)) return
     e.preventDefault()
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
     if (dragDepthRef.current === 0) setDragging(false)
   }, [])
   const onDrop = useCallback((e: React.DragEvent) => {
+    if (!ownsDrag(e)) return
     const supported = dataTransferHasSupportedComposerDrop(e.dataTransfer)
     dragDepthRef.current = 0; setDragging(false)
     if (disabled || !supported) return

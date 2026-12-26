@@ -19,10 +19,14 @@ const suggestion = s.object({ ...fields, ...anchorFields, expectedScope: expecte
 const proposal = { ...fields, scope: s.nullable(scopeSchema) }
 export type ScopeDirectory = { pluginId: string; doc: string }
 const presentation = s.object(proposal)
-const output = s.object({
-  ...proposal, reference: CONVERSATION_DTO_SCHEMAS.contextReference,
+const sourceInput = s.object({ conversationId: cid, ...anchorFields, expectedScope: expectedScopeSchema })
+const destination = {
+  conversationId: cid, scope: s.nullable(scopeSchema), reference: CONVERSATION_DTO_SCHEMAS.contextReference,
   profileId: s.string(), nodeId: s.optional(s.string()), cwd: s.optional(s.string()),
-})
+}
+const sourceOutput = s.object(destination)
+const output = s.object({ ...destination, suggestions: fields.suggestions })
+export type DiscussionSource = Infer<typeof sourceOutput>
 export type DiscussionSuggestion = Infer<typeof suggestion>
 export type DiscussionProposal = Infer<typeof presentation>
 export type DiscussionDestination = Infer<typeof output>
@@ -74,6 +78,28 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
   return { sourceConversationId: id, targetConversationId: receiver, scope, ...anchor }
 }
 
+async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expectedScope, ...anchor }: Infer<typeof sourceInput>) {
+  if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
+  const verified = await verifyAnchor(ctx, id, anchor)
+  const source = available(ctx, id)
+  const { provider, group, scope } = sourceScope(ctx, id)
+  if (!matchesSourceScope(ctx, id, expectedScope, provider, group)) {
+    throw new HelmxError('discussion_source_changed', '会话归属已变更，请核对原会话后再讨论。', 409)
+  }
+  if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
+  const workspace = group?.workspaces.find(w => w.id === group.defaultWorkspaceId)
+  if (group?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)
+  return {
+    conversationId: id, scope,
+    profileId: group?.defaultProfileId ?? source.profileId,
+    ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
+    reference: {
+      provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), verified), icon: 'message-square', target: discussionTarget(id, verified),
+      label: source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
+    },
+  }
+}
+
 /** A proposal is a read. Web revalidates only the chosen destination before opening it. */
 export function registerDiscussion(ctx: HelmxPluginContext) {
   // The proposal freezes the membership, but the provider can be enabled long after the proposal was written.
@@ -111,6 +137,13 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       return { content: `Discussion source: conversation:${source}. Check current scope before reading earlier messages. Prior suggestions do not authorize implementation.` }
     },
   })
+  // The user's selected text stays in the composer until the first send.
+  ctx.action<Infer<typeof sourceInput>, DiscussionSource>({
+    id: 'discussion_source', scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
+    description: 'Verify the source of a new discussion and resolve its reference, profile and workspace without creating a conversation.',
+    inputSchema: sourceInput, outputSchema: sourceOutput,
+    handler: (input, context) => resolveSource(ctx, { ...input, conversationId: caller(input.conversationId, context) }),
+  })
   ctx.action<DiscussionSuggestion, DiscussionDestination>({
     id: DISCUSSION_ACTION, scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
     description: 'Offer 1–5 optional discussions together. Pass the current conversationId and a suggestions array, even for one topic. Give each a short title, an optional description for the card and an editable draft covering the question, relevant decisions and open issues. The card never previews the draft. Include targetConversationId only for a verified match in the same scope. The user chooses each discussion. Creates no conversation, assignment or message.',
@@ -122,21 +155,14 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     projectPresentationMeta: (_, { conversationId, suggestions, scope }) => ({ conversationId, suggestions, scope }),
     async handler({ conversationId, suggestions, expectedScope, ...anchor }, context) {
       const id = caller(conversationId, context)
-      if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
-      const verified = await verifyAnchor(ctx, id, anchor)
-      const source = available(ctx, id)
-      const { provider, group, scope } = sourceScope(ctx, id)
-      if (!matchesSourceScope(ctx, id, expectedScope, provider, group)) {
-        throw new HelmxError('discussion_source_changed', '会话归属已变更，请核对原会话后再讨论。', 409)
-      }
-      if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
+      const destination = await resolveSource(ctx, { conversationId: id, expectedScope, ...anchor })
       const checked = suggestions.map(({ title, description, draft, targetConversationId }) => {
         if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)
         if (description !== undefined && !description.trim()) throw new HelmxError('validation_error', 'Supply a non-blank description or omit it.', 400)
         if (id === targetConversationId) throw new HelmxError('validation_error', 'Choose a different conversation or continue here.', 400)
         if (targetConversationId !== undefined) {
           available(ctx, targetConversationId)
-          if (provider?.impl.resolve(targetConversationId)?.id !== group?.id) {
+          if (sourceScope(ctx, targetConversationId).scope?.id !== destination.scope?.id) {
             throw new HelmxError('conversation_scope_violation', 'Choose a conversation in the same scope.', 403)
           }
         }
@@ -145,17 +171,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
           ...(targetConversationId !== undefined && { targetConversationId }),
         }
       })
-      const workspace = group?.workspaces.find(w => w.id === group.defaultWorkspaceId)
-      if (group?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)
-      return {
-        conversationId: id, suggestions: checked, scope,
-        profileId: group?.defaultProfileId ?? source.profileId,
-        ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
-        reference: {
-          provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), verified), icon: 'message-square', target: discussionTarget(id, verified),
-          label: source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
-        },
-      }
+      return { ...destination, suggestions: checked }
     },
   })
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CONVERSATION_SELECTION_SLOT, type ConversationSelectionSlotProps, type DraftScope } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -20,7 +20,27 @@ type Bar = Pick<UseSelectionAskResult, 'placement' | 'anchorRect' | 'clear'> & {
   onNavigate?: () => void
 }
 
-function SelectionHost({ source, bar, draftGroups }: { source: Source; bar?: Bar; draftGroups?: readonly DraftScope[] }) {
+type SelectionProps = { source: Source; bar?: Bar; draftGroups?: readonly DraftScope[] }
+type Snapshot = { id: number; actionId: string; source: Source; groups: readonly DraftScope[] }
+
+function SelectionHost({ source, bar, draftGroups }: SelectionProps) {
+  // Keep the selected plugin instance alive when its dialog is docked or minimized.
+  const [{ next, open }, setSessions] = useState<{ next: number; open: Snapshot[] }>({ next: 0, open: [] })
+  const dismiss = (id: number) => setSessions(state => ({ ...state, open: state.open.filter(item => item.id !== id) }))
+  const freeze = (actionId: string, groups: readonly DraftScope[]) => setSessions(state => ({
+    next: state.next + 1, open: [...state.open, { id: state.next, actionId, source, groups }],
+  }))
+  const instances = open.map(item => <SelectionInstance key={item.id} source={item.source} bar={bar}
+    draftGroups={item.groups} actionId={item.actionId} onDismiss={() => dismiss(item.id)} />)
+  if (source.text) instances.push(<SelectionInstance key={next} source={source} bar={bar} draftGroups={draftGroups} onSelect={freeze} />)
+  return instances
+}
+
+function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDismiss }: SelectionProps & {
+  actionId?: string
+  onSelect?: (actionId: string, groups: readonly DraftScope[]) => void
+  onDismiss?: () => void
+}) {
   const { locale, t } = useWebLocale()
   const store = useHelmxExternalStore()
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -35,35 +55,35 @@ function SelectionHost({ source, bar, draftGroups }: { source: Source; bar?: Bar
   const { conversationId, text, entryId } = source
   const original = useMemo(() => draftGroups ?? (text ? readComposerGroups(store, conversationId).groups : []),
     [draftGroups, store, conversationId, text, entryId])
-  const [selected, setSelected] = useState<{ source: Source; groups: readonly DraftScope[] }>()
   const select = (action: Action) => {
-    setSelected({ source, groups: original })
+    onSelect?.(action.id, original)
     bar?.clear(true)
     action.onSelect()
   }
   const dismiss = useStableCallback((navigate = false) => {
-    setSelected(undefined)
+    onDismiss?.()
     if (navigate) bar?.onNavigate?.()
   })
+  useEffect(() => {
+    if (actionId && !actions.some(action => action.id === actionId)) dismiss()
+  }, [actionId, actions, dismiss])
   const sourceIssue = useHelmxSelector(() => {
-    if (!selected) return
+    if (!onDismiss) return
     const current = readComposerGroups(store, conversationId).groups
-    if (!sameComposerGroups(selected.groups, current)) {
+    if (!sameComposerGroups(original, current)) {
       const label = (groups: readonly DraftScope[]) => composerGroupLabels(store, groups) || t('composer.send.ungrouped')
-      const from = label(selected.groups), to = label(current)
+      const from = label(original), to = label(current)
       return locale === 'zh-CN' ? `会话归属已从「${from}」变为「${to}」。请返回原会话核对后再操作。`
         : `This conversation moved from “${from}” to “${to}”. Review the source conversation before continuing.`
     }
     if (current.length > 1) return locale === 'zh-CN' ? '无法确定唯一的会话归属。' : 'This conversation belongs to multiple groups.'
   }, () => undefined)
   const label = locale === 'zh-CN' ? '草稿操作' : 'Draft actions'
-  const current = selected?.source ?? source
-  if (!current.text) return null
-  const expectedScope = (selected?.groups ?? original)[0] ?? null
+  const expectedScope = original[0] ?? null
   return <>
     <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
-      conversationId={current.conversationId} slotProps={{ ...current, expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
-    {bar ? <SelectionAskBar open={!!source.text} selectionText={source.text} anchorRect={bar.anchorRect}
+      conversationId={conversationId} slotProps={{ ...source, expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
+    {!onSelect ? null : bar ? <SelectionAskBar open={!!source.text} selectionText={source.text} anchorRect={bar.anchorRect}
       placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
       showActionLabels actions={actions.map(action => ({ ...action, onSelect: () => select(action) }))} /> : actions.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger asChild><IconButton size="sm" icon="git-branch" label={label} /></DropdownMenuTrigger>
@@ -78,8 +98,7 @@ function SelectionHost({ source, bar, draftGroups }: { source: Source; bar?: Bar
 
 export function ConversationSelection({ conversationId, isSplit, text, draftGroups }: Omit<Source, 'entryId'> & { draftGroups?: readonly DraftScope[] }) {
   const visibility = useConversationVisibility()
-  if (!text.trim() || visibility?.staged === false) return null
-  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, text: text.trim() }} />
+  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, text: visibility?.staged === false ? '' : text.trim() }} />
 }
 
 export function ConversationSelectionBar({ conversationId, text, isSplit, entryId, ...bar }: Source & Bar) {

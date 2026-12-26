@@ -1513,6 +1513,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:discussion_source",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedScope",
+        "sourceCallId",
+        "sourceEntryId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:dispatch",
       "visibility": "public",
       "inputFields": [
