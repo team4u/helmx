@@ -5,6 +5,10 @@ export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
 export const COLLABORATION_CAPABILITY_ID = 'helmx.conversation-collaboration'
 export const COLLABORATION_SCOPE_CAPABILITY_ID = 'helmx.collaboration-scope'
 export const sameScope = (a?: DraftScope | null, b?: DraftScope | null) => a?.pluginId === b?.pluginId && a?.id === b?.id
+export function discussionBase(id: number, scope?: DraftScope | null) {
+  return scope ? `${id}/${scope.pluginId}/${scope.id}` : String(id)
+}
+
 export const scopeSchema = s.object({ pluginId: s.string({ minLength: 1, maxLength: 128 }), id: s.string({ minLength: 1, maxLength: 128 }) })
 // Omit for actions without a saved source. Explicit null pins an independent conversation.
 export const expectedScopeSchema = s.optional(s.nullable(scopeSchema))

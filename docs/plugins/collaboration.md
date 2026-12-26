@@ -68,9 +68,15 @@
 
 [项目](projects.md)启用时，项目内的新讨论沿用项目归属和默认环境。来源引用只提供回查入口。发送前会重新校验来源，来源已移出时请移除引用并核对准备发送的内容。普通独立会话也能使用讨论建议。
 
+### 到项目中继续讨论
+
+在会话菜单、选中文字或输入框的「草稿操作」里选择「到项目中继续讨论」。选定项目后，可以指定主会话、已有会话或新话题。核对并编辑要带过去的背景，打开后仍可修改。已有会话里的原稿会保留，两份内容可以切换。新话题的待命页有草稿时，先保留原稿，并提供复制背景的入口。
+
+交接只预填所选背景和来源引用。点击打开不会发消息或委托工作。发送时会再次核对项目和所选目标。跨项目讨论不自动附上来源会话历史和项目记忆。保留来源引用并发送后可带回结论，跨项目带回不能勾选「记为项目约定」。
+
 ## 追溯独立讨论和带回结论
 
-保留来源引用并发送草稿后，等输入实际进入讨论会话，两端就能相互回查。只打开草稿、继续已有话题、发送被拒或排队后撤回都不会建立新关联。同一来源与讨论会话保留首次关联。普通会话和项目主会话都能发起讨论，无需先委托。换主后，结论仍归最初发起讨论的会话。分叉会话不继承关联。
+保留来源引用并发送草稿后，等输入实际进入讨论会话，两端就能相互回查。只打开草稿、发送被拒或排队后撤回都不会建立新关联。同一来源与讨论会话保留首次关联。普通会话和项目主会话都能发起讨论，无需先委托。换主后，结论仍归最初发起讨论的会话。分叉会话不继承关联。
 
 在讨论会话顶栏点「带回」，核对目标会话后即可确认。首次默认填入最新回答的完整正文，也可选择其他回答或自行编辑。原会话的卡片只显示预览，点「产物」可查看带回的全文。可以并排预览两份图片成果，选择其中一份随结论带回。其他文件使用预览入口。可选的文件和原文引用与结论文字分开保存。首次带回后，原会话和讨论方都能修订结论，修订时需重新勾选才会追加项目约定。来源会话的下次对话会收到简短的回查提示，助手可按需读取最新结论。带回只保存资料，不向来源发送消息，不启动新回合，也不改变跟进或委托状态。
 
@@ -81,7 +87,7 @@
 - `discussion_source` 用 `conversationId`、可选来源位置和 `expectedScope` 核对来源，返回引用、角色和工作环境。此查询不接收草稿正文，不创建会话。
 - `suggest_discussion` 仍为只读提议。打开所选建议时，可额外传顶层 `sourceEntryId` 和 `sourceCallId`。前者须是来源会话的可见条目，后者须匹配讨论建议调用。只传调用编号时，查最近 60 条原生记录和可用的外部执行轨迹。较早的原生建议应同时提供条目编号。无法核实的锚点会报错。发送时原样保留返回的 `reference`，也支持没有锚点的普通来源引用。
 - `topics({conversationId})` 只读返回 `{topics}`，按建立时间倒序列出该顶层会话参与的有效关联。每条记录含 `sourceConversationId`、`targetConversationId`、可选来源锚点、`createdAt`、`scope` 和 `canRemember`。已有结论时，`conclusion` 含 `text`、可选原文 `entryId`、`createdAt` 和本次是否记为约定的 `remembered`。传 `preview: true` 可只取长结论的片段，`conclusion.truncated: true` 表示正文不完整。指定 `peerConversationId` 并省略 `preview`，可读取与该会话关联的完整结论。委托仍用 `dispatches` 查询。
-- `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本。带回结论不单设字数上限，仍受通用请求体和存储容量约束。可选 `entryId` 必须指向讨论方的助手回答。`artifact` 传入 `{ id, conversationId }`，只接受该讨论及其执行后代的真实成果。调用方首次绑定讨论会话，修订可绑定任一端。`scope` 原样取自 `topics`，独立会话传 `null`。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
+- `bring_back` 的 `conversationId` 是讨论方，`sourceConversationId` 是最初的来源。`text` 为确认后的非空文本。带回结论不单设字数上限，仍受通用请求体和存储容量约束。可选 `entryId` 必须指向讨论方的助手回答。`artifact` 传入 `{ id, conversationId }`，只接受该讨论及其执行后代的真实成果。调用方首次绑定讨论会话，修订可绑定任一端。`scope` 原样取自 `topics`，独立会话传 `null`。有 `targetScope` 时一并原样传回。只有 `canRemember` 为真时才可选择 `remember: true`。成功后返回更新的关联。
 - 必填 `expectedCreatedAt` 取自当前 `conclusion.createdAt`，首次带回传 `null`。若返回 `discussion_conflict`，请重新查询并核对最新结论。每次编辑提供新的非空 `requestId`，最多 256 字符。网络重试沿用相同标识和参数，返回原提交结果，不覆盖后续编辑。同一讨论会话复用标识提交不同内容会报 `request_id_conflict`。
 
 任一会话归档、离开原归属，或项目归档、目录不可用时，原项目关联隐藏并拒绝带回。恢复原归属后可再次查看。没有项目目录时，独立会话仍可使用。删除任一会话会清除关联，已经写入的项目约定随项目保留。协作插件恢复时会核对尚未确认的投递凭据，并清理已删除会话的关联。项目记忆文件和讨论记录分开持久化。若记忆已写入后结论保存中断，请核对记录并用相同请求重试。
@@ -177,7 +183,7 @@ helmx collaboration close_dispatch --conversation-id 12 --dispatch-id "$PENDING_
 
 `track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。
 
-`suggest_discussion` 的 `suggestions` 始终为数组，每次 1–5 项。每项必填 `title`（最多 120 字符）和 `draft`（最多 2,000 字符）。可选的 `description` 用一句话解释讨论的目的，最多 240 字符。标题和说明须为非空白单行文本。只有确认同一归属下存在相关会话时才填写 `targetConversationId`。
+`suggest_discussion` 的 `suggestions` 始终为数组，每次 1–5 项。每项必填 `title`（最多 120 字符）和 `draft`（最多 2,000 字符）。可选的 `description` 用一句话解释讨论的目的，最多 240 字符。标题和说明须为非空白单行文本。指定项目时填写 `targetScope`，可同时用 `targetConversationId` 指向已核实的项目成员。未指定项目时，目标会话须与来源归属相同。
 
 原生工具名为 `collaboration_suggest_discussion`、`collaboration_dispatch` 和 `collaboration_report`。Agent 也可以通过 `run_action` 或已授权的 ACP 工具访问相同动作。
 

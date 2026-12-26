@@ -2,7 +2,7 @@ import {
   CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
   type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver,
 } from '@helmx/protocol'
-import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, expectedScopeSchema, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, scopeSchema } from './contracts.js'
+import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, discussionBase, expectedScopeSchema, hiddenMembership, matchesSourceScope, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, anchorFields, readAnchor, referenceId, verifyAnchor } from './anchors.js'
 import { caller, topLevel } from './member.js'
 
@@ -42,16 +42,12 @@ function sourceScope(ctx: HelmxPluginContext, id: number) {
   return { provider, group, scope }
 }
 
-function sourceId(id: number, scope: DraftScope | null) {
-  return scope ? `${id}/${scope.pluginId}/${scope.id}` : String(id)
-}
-
 export function discussionTarget(id: number, { sourceEntryId }: { sourceEntryId?: number }) {
   return `conversation:${id}${sourceEntryId ? `?entry=${sourceEntryId}` : ''}`
 }
 
 export function discussionReferenceId(source: ReturnType<typeof discussionSource>) {
-  return referenceId(sourceId(source.sourceConversationId, source.scope), source)
+  return referenceId(discussionBase(source.sourceConversationId, source.scope), source)
 }
 
 function available(ctx: HelmxPluginContext, id: number) {
@@ -83,7 +79,7 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
   available(ctx, id)
   available(ctx, receiver)
   const { provider, group, scope } = sourceScope(ctx, id)
-  const base = sourceId(id, scope)
+  const base = discussionBase(id, scope)
   if (group?.archived || (ref.id !== base && !ref.id.startsWith(`${base}/{`))) throw invalid()
   const anchor = readAnchor(base, ref.id)
   if (ref.target !== discussionTarget(id, anchor)) throw invalid()
@@ -125,7 +121,7 @@ async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expe
     conversationId: id, scope, ...(targetScope && { targetScope }), ...(targetConversationId && { targetConversationId }),
     ...(profileId && { profileId }), ...(workspace && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
     reference: {
-      provider: COLLABORATION_PLUGIN_ID, id: referenceId(sourceId(id, scope), { ...verified, ...route }), icon: 'message-square', target: discussionTarget(id, verified),
+      provider: COLLABORATION_PLUGIN_ID, id: referenceId(discussionBase(id, scope), { ...verified, ...route }), icon: 'message-square', target: discussionTarget(id, verified),
       label: targetScope ? `#${id}` : source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
     },
   }

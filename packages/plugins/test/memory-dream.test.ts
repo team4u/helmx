@@ -1107,6 +1107,8 @@ test('Dream 以成员关系为唯一自动归属，单个或多个项目引用�
   }
   await settle(independent, message(request, projectA))
   await settle(independent, message(request, 'missing'))
+  await settle(member, { ...message(request), references: [{ provider: 'builtin:collaboration', label: '#4',
+    id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
   assert.ok(!existsSync(dreamDirOf(h.dataDir, 'assistant')) && !existsSync(dreamDirOf(h.dataDir, 'coder')))
   assert.ok(!existsSync(h.dir(projectA)) && !existsSync(h.dir(projectB)))
   assert.equal(h.controls.completeTextCalls.length, 0)

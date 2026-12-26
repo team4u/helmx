@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { HelmxError, type ConversationInput, type HelmxPluginContext, type PluginActionContext, type PluginKvHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
 import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
+import { COLLABORATION_PLUGIN_ID, discussionBase } from '../collaboration/contracts.js'
 import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
@@ -48,7 +49,14 @@ interface ProjectState {
 
 // A mention can veto an inferred destination. It never selects one, even if there is only one ID.
 export function referencesOtherProject(inputs: NonNullable<PluginActionContext['turnInputs']>, projectId?: string): boolean {
-  return inputs.some(input => input.references?.some(ref => ref.provider === PROJECTS_PLUGIN_ID && ref.id !== projectId))
+  return inputs.some(input => input.references?.some(ref => {
+    if (ref.provider === PROJECTS_PLUGIN_ID) return ref.id !== projectId
+    if (ref.provider !== COLLABORATION_PLUGIN_ID) return false
+    // A discussion carries only its edited brief. Do not turn that brief into a permanent project rule.
+    const origin = Number(ref.id.split('/', 1)[0])
+    const base = discussionBase(origin, projectId ? { pluginId: PROJECTS_PLUGIN_ID, id: projectId } : null)
+    return ref.id !== base && !ref.id.startsWith(`${base}/{`)
+  }))
 }
 
 // Explicitly universal wording can describe a Profile preference. Still check names and IDs
