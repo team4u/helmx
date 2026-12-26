@@ -1,4 +1,6 @@
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { resetHappyDom } from '@helmx/test-kit/dom'
 import { test } from 'vitest'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, HelmxSnapshot, NodeInfo } from '@helmx/protocol'
@@ -18,6 +20,7 @@ import {
   mergeConversationDetail,
   omitPluginDocLoadErrors,
   parseResumedConversationLives,
+  patchSseClientTimings,
   reconcilePluginsState,
   sortNodes,
   sseClientTimings,
@@ -26,7 +29,7 @@ import {
 import { ENTRY_WINDOW_MAX_BYTES, ENTRY_WINDOW_MAX_ENTRIES, ENTRY_WINDOW_TRIM_RATIO, PENDING_ENTRIES_LIMIT, readEntryWindow } from '../src/conversation/entry-window-model.js'
 import { assetsApi, conversationsApi, coreRpc, getAuthTokenEpoch, normalizeModelCatalogInfo, setStoredToken } from '../src/lib/api.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 
 const conv: ConversationSummary = makeConversation(1, { title: '助理', profileId: 'assistant', cwd: '/tmp', model: '', thinkingLevel: '', pinned: true, createdAt: 0, updatedAt: 0 })
 const snapshot: HelmxSnapshot = { bootId: 'test-boot', seq: 10, conversations: [conv], pendingAsks: [], plugins: [], ui: [] }
@@ -36,6 +39,15 @@ const queuedLive: ConversationLive = {
   conversationId: 1, text: '', tools: [], updatedAt: 50,
   queuedInputs: [{ id: 'req-1', submissionId: 12, text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
 }
+
+test('the shared worker DOM reset disposes Web stores and restores timing overrides', () => {
+  const store = makeTestStore()
+  const { idleTimeoutMs } = sseClientTimings
+  patchSseClientTimings({ idleTimeoutMs: idleTimeoutMs + 1 })
+  resetHappyDom()
+  assert.ok(store.isDisposed())
+  assert.equal(sseClientTimings.idleTimeoutMs, idleTimeoutMs)
+})
 
 test('request ownership survives synchronous failure, re-entry and a late release after replacement', async () => {
   const requests = new StoreRequestManager()
