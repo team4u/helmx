@@ -18,6 +18,7 @@ import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStand
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { makeAsk, makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -61,6 +62,21 @@ async function withProbe<T>(store: HelmxExternalStore, use: () => T, fn: (res: (
 
 const spyLoadDetail = (store: HelmxExternalStore, calls: Array<{ id: number; force: boolean }>) =>
   stubStoreActions(store, { loadConversationDetail: async (id, force) => { calls.push({ id, force: force === true }); return undefined } })
+
+test('a summary subscription observes only its conversation, including when a listener is shared', () => {
+  const { port, setConversationSummary } = createBuiltinHostHarness({ pluginId: 'test:plugin' })
+  const seen: string[] = []
+  const shared = () => seen.push('shared')
+  const unsubscribe = port.subscribeConversationSummary(10, shared)
+  port.subscribeConversationSummary(10, () => seen.push('parent'))
+  port.subscribeConversationSummary(88, shared)
+  port.subscribeConversationSummary(88, () => seen.push('child'))
+  setConversationSummary(summary(88, 'working'))
+  unsubscribe()
+  setConversationSummary(undefined, 88)
+  setConversationSummary(summary(10, 'idle'))
+  assert.deepEqual(seen, ['shared', 'child', 'shared', 'child', 'parent'])
+})
 
 test('useConversations / useConversation：引用一致性、按需加载、防重复、过滤透传、空 ID 与 force reload', async () => {
   const convs = [summary(1, 'idle'), summary(2, 'working')]

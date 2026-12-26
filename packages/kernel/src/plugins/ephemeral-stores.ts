@@ -7,7 +7,8 @@ export class EphemeralDocStore implements PluginDocStore {
   readonly store = new Map<string, unknown>()
 
   get<T>(key: string, initial: T): T {
-    return structuredClone(this.store.has(key) ? this.store.get(key) as T : initial)
+    // The registry isolates the fallback with jsonClone. structuredClone has a lower depth limit.
+    return this.store.has(key) ? structuredClone(this.store.get(key) as T) : initial
   }
 
   set<T>(key: string, value: T): void {

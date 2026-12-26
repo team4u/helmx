@@ -17,7 +17,7 @@ import type {
   PluginSummary,
   ScreenProps,
 } from '@helmx/protocol/browser'
-import { createReactivePort } from '@helmx/test-kit'
+import { createKeyedReactivePort, createReactivePort } from '@helmx/test-kit'
 import { actClick, flushMacrotask, mountDomRoot, withMountedRoot } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
@@ -261,6 +261,7 @@ export function createBuiltinHostHarness(options: {
   const e = React.createElement
   const locale = options.locale ?? 'en'
   const conversations = createReactivePort([...(options.conversations ?? [])])
+  const summaryUpdates = createKeyedReactivePort<number, void>()
   const logs: BuiltinHostHarnessLogs = {
     actions: [],
     submissions: [],
@@ -288,7 +289,7 @@ export function createBuiltinHostHarness(options: {
     getConversations: conversations.get,
     subscribeConversations: conversations.subscribe,
     getConversationSummary: (id) => conversations.get().find((c) => c.id === id),
-    subscribeConversationSummary: (_id, listener) => conversations.subscribe(listener),
+    subscribeConversationSummary: summaryUpdates.subscribe,
     getConversationDetail: () => undefined,
     subscribeConversationDetail: NOOP_SUBSCRIBE,
     getConversationLive: () => undefined,
@@ -367,6 +368,7 @@ export function createBuiltinHostHarness(options: {
       if (!next) return current.filter(item => item.id !== id)
       return current.some(item => item.id === id) ? current.map(item => item.id === id ? next : item) : [...current, next]
     })
+    summaryUpdates.set(id, undefined)
   }
 
   const updateConversation = (next: ConversationSummary) => runBuiltinAction(() => setConversationSummary(next))

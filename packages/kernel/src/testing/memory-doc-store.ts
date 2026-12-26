@@ -5,6 +5,10 @@ export class MemoryDocStore extends EphemeralDocStore {
   readonly writes: string[] = []
   flushCount = 0
 
+  override get<T>(key: string, initial: T): T {
+    return this.store.has(key) ? super.get(key, initial) : structuredClone(initial)
+  }
+
   override set<T>(key: string, value: T): void {
     super.set(key, value)
     this.writes.push(key)
