@@ -82,3 +82,20 @@ export declare function createParentDeathWatchdog(opts?: {
   escalationMs?: number
   execPath?: string
 }): ParentDeathWatchdogHandle
+
+export interface ChildSupervision {
+  label: string
+  signals: NodeJS.Signals[]
+  signal?: AbortSignal
+  timeout?: { ms: number; reason: string }
+  cleanupGraceMs: number
+  lastResortMs: number
+  pollMs?: number
+  onStop: (reason: string) => void
+}
+export interface ChildExit {
+  code: number
+  signal?: NodeJS.Signals | null
+  stop?: 'drained' | 'forced'
+}
+export declare function superviseChild(child: import('node:child_process').ChildProcess, opts: ChildSupervision): Promise<ChildExit>

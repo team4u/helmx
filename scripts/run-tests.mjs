@@ -10,16 +10,7 @@ import { resolveTestConcurrency } from './lib/test-concurrency.mjs';
 import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
 import { fileURLToPath } from 'node:url';
 import { generateUiHig } from './generate-ui-hig.mjs';
-import {
-  createParentDeathWatchdog,
-  DEFAULT_GROUP_POLL_MS,
-  DEFAULT_KILL_GRACE_MS,
-  groupAlive,
-  SIGNAL_EXIT_CODES,
-  signalToExitCode,
-  terminateProcessTree,
-  watchDrain,
-} from './lib/process-supervisor.mjs';
+import { createParentDeathWatchdog, DEFAULT_KILL_GRACE_MS, superviseChild } from './lib/process-supervisor.mjs';
 import {
   buildTestWorkerEnv,
   createDiagLogger,
@@ -87,143 +78,27 @@ export async function runVitestSupervised({
   );
 
   const watchdog = child.pid != null ? createParentDeathWatchdog() : null;
-  if (watchdog && child.pid != null) {
-    watchdog.track(child.pid);
+  watchdog?.track(child.pid);
+  try {
+    const { code, signal, stop } = await superviseChild(child, {
+      timeout: { ms: timeoutMs, reason: `suite total timeout (${timeoutMs}ms; tunable via HELMX_TEST_SUITE_TIMEOUT_MS)` },
+      label: prefix, signals: ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'],
+      cleanupGraceMs: killGraceMs, lastResortMs: Math.max(LAST_RESORT_MS, killGraceMs + 10_000),
+      onStop: reason => stepLog(`${reason}; terminating the test process tree (pid ${child.pid})`),
+    });
+    const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
+    if (stop) {
+      const status = stop === 'forced' ? 'drain cap reached, ' : isWin ? '' : 'owned test process group drained, ';
+      stepLog(`force-terminated after ${elapsed}s, ${status}exiting ${code}`);
+    } else if (signal) stepLog(`suite killed by signal ${signal} after ${elapsed}s, exiting ${code}`);
+    else stepLog(`suite finished in ${elapsed}s, exit code ${code}`);
+    return code;
+  } catch (err) {
+    console.error(`[${prefix}] failed to start the test process:`, err);
+    return 1;
+  } finally {
+    watchdog?.disarm();
   }
-  const disarmWatchdog = () => watchdog?.disarm();
-
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let suiteTimer = null;
-  /** @type {{ cancel: () => void } | null} */
-  let terminationHandle = null;
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let lastResortTimer = null;
-  /** @type {{ cancel: () => void } | null} */
-  let drainWatcher = null;
-  /** @type {number | null} */
-  let forcedExitCode = null;
-  let settled = false;
-
-  const clearTimers = () => {
-    if (suiteTimer) {
-      clearTimeout(suiteTimer);
-      suiteTimer = null;
-    }
-    terminationHandle?.cancel();
-    terminationHandle = null;
-    if (lastResortTimer) {
-      clearTimeout(lastResortTimer);
-      lastResortTimer = null;
-    }
-    drainWatcher?.cancel();
-    drainWatcher = null;
-  };
-
-  /** @type {Array<[NodeJS.Signals, () => void]>} */
-  const sigHandlers = [];
-  const detachSignals = () => {
-    for (const [sig, handler] of sigHandlers) {
-      process.off(sig, handler);
-    }
-    sigHandlers.length = 0;
-  };
-
-  return new Promise((resolve) => {
-    const finish = (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimers();
-      detachSignals();
-      disarmWatchdog();
-      resolve(code);
-    };
-
-    /**
-     * @param {string} reason
-     * @param {number} exitCode
-     * @param {NodeJS.Signals} [signal]
-     */
-    const terminate = (reason, exitCode, signal = 'SIGTERM') => {
-      if (forcedExitCode !== null) return;
-      forcedExitCode = exitCode;
-      if (suiteTimer) {
-        clearTimeout(suiteTimer);
-        suiteTimer = null;
-      }
-      stepLog(`${reason}; terminating the test process tree (pid ${child.pid})`);
-      if (child.pid != null) {
-        terminationHandle = terminateProcessTree(child.pid, {
-          signal,
-          graceMs: killGraceMs,
-          label: prefix,
-          onDiag: stepLog,
-        });
-      }
-      const lastResortMs = Math.max(LAST_RESORT_MS, killGraceMs + 10_000);
-      lastResortTimer = setTimeout(() => {
-        stepLog('no exit event long after termination; forcing exit.');
-        finish(forcedExitCode ?? 1);
-      }, lastResortMs);
-      lastResortTimer.unref?.();
-    };
-
-    for (const signal of /** @type {const} */ (['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'])) {
-      const handler = () => terminate(`received ${signal}`, SIGNAL_EXIT_CODES[signal], signal);
-      sigHandlers.push([signal, handler]);
-      process.on(signal, handler);
-    }
-
-    suiteTimer = setTimeout(() => {
-      terminate(`suite total timeout (${timeoutMs}ms; tunable via HELMX_TEST_SUITE_TIMEOUT_MS)`, 124);
-    }, timeoutMs);
-    suiteTimer.unref?.();
-
-    child.on('error', (err) => {
-      console.error(`[${prefix}] failed to start the test process:`, err);
-      finish(1);
-    });
-
-    child.on('exit', (code, signal) => {
-      const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
-      if (forcedExitCode !== null) {
-        const exitCode = forcedExitCode;
-        if (isWin || child.pid == null) {
-          stepLog(`force-terminated after ${elapsed}s, exiting ${exitCode}`);
-          finish(exitCode);
-          return;
-        }
-        if (drainWatcher !== null) return;
-        const drainCapMs = Math.max(LAST_RESORT_MS, killGraceMs + 10_000);
-        drainWatcher = watchDrain({
-          isDrained: () => !groupAlive(child.pid),
-          pollMs: DEFAULT_GROUP_POLL_MS,
-          lastResortMs: drainCapMs,
-          checkImmediately: true,
-          onDrained: () => {
-            stepLog(
-              `force-terminated after ${((Date.now() - startMs) / 1000).toFixed(1)}s, ` +
-                `owned test process group drained, exiting ${exitCode}`,
-            );
-            finish(exitCode);
-          },
-          onLastResort: () => {
-            stepLog(`force-terminated after ${((Date.now() - startMs) / 1000).toFixed(1)}s, drain cap reached, exiting ${exitCode}`);
-            finish(exitCode);
-          },
-        });
-        return;
-      }
-
-      if (code !== null) {
-        stepLog(`suite finished in ${elapsed}s, exit code ${code}`);
-        finish(code);
-        return;
-      }
-      const signalExit = signalToExitCode(signal);
-      stepLog(`suite killed by signal ${signal} after ${elapsed}s, exiting ${signalExit}`);
-      finish(signalExit);
-    });
-  });
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

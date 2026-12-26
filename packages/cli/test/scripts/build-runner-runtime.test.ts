@@ -7,7 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'vitest'
 import { buildTestWorkerEnv, createDiagLogger, DEFAULT_SUITE_TIMEOUT_MS, formatDiag, ISOLATED_SUITE_TIMEOUT_MS, parseSuiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, SIGNAL_EXIT_CODES, suiteTimeoutMs } from '../../../../scripts/lib/test-runtime.mjs'
-import { anyGroupAlive, buildParentDeathWatchdogScript, createParentDeathWatchdog, groupAlive, SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES, signalToExitCode, terminateProcessTree, watchDrain } from '../../../../scripts/lib/process-supervisor.mjs'
+import { anyGroupAlive, buildParentDeathWatchdogScript, createParentDeathWatchdog, groupAlive, SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES, signalToExitCode, superviseChild, terminateProcessTree, watchDrain } from '../../../../scripts/lib/process-supervisor.mjs'
 import { ALL_SUITE_ENTRIES, PACKAGE_TIERS, SUITES, TEST_SUFFIXES } from '../../../../scripts/lib/test-tiers.mjs'
 import { makeCyclicDomEl, repoRoot, runScriptSync } from './helpers.js'
 
@@ -189,6 +189,25 @@ test('process-supervisor: signal mapping, group liveness, drain watcher, tree te
       watchdog.disarm()
       if (groupAlive(sleeperPid)) terminateProcessTree(sleeperPid, { signal: 'SIGKILL', graceMs: 0 })
     }
+  }
+})
+
+test('supervision preserves timeout status through a competing abort and removes signal listeners after drain', async () => {
+  const controller = new AbortController()
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: process.platform !== 'win32', stdio: 'ignore' })
+  const stops: string[] = []
+  const before = process.listenerCount('SIGQUIT')
+  try {
+    const exit = await superviseChild(child, {
+      signal: controller.signal, signals: ['SIGQUIT'], label: 'deadline',
+      timeout: { ms: 10, reason: 'deadline' }, cleanupGraceMs: 200, lastResortMs: 10_000,
+      onStop(reason) { stops.push(reason); controller.abort() },
+    })
+    assert.deepEqual([exit.code, exit.stop, stops, process.listenerCount('SIGQUIT')], [124, 'drained', ['deadline'], before])
+    assert.equal(groupAlive(child.pid), false)
+    assert.ok(child.exitCode !== null || child.signalCode !== null)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
 })
 

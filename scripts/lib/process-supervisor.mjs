@@ -326,6 +326,77 @@ export function watchDrain(opts) {
 }
 
 /**
+ * The first stop request owns the exit code and the grace period. After it, leader exit
+ * alone cannot settle a POSIX group. On Windows both the child and taskkill must exit.
+ * @param {import('node:child_process').ChildProcess} child
+ * @param {import('./process-supervisor.d.mts').ChildSupervision} opts
+ * @returns {Promise<import('./process-supervisor.d.mts').ChildExit>}
+ */
+export function superviseChild(child, opts) {
+  const { pid } = child;
+  const { signal, signals, timeout, cleanupGraceMs, pollMs, lastResortMs, label } = opts;
+  return new Promise((resolve, reject) => {
+    let stopping = false;
+    let done = false;
+    let deadline, termination, drain;
+    const cleanup = () => {
+      done = true;
+      clearTimeout(deadline);
+      termination?.cancel();
+      drain?.cancel();
+      for (const name of signals) process.off(name, onSignal);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const stop = (name, code, reason) => {
+      if (stopping || done || pid == null) return;
+      stopping = true;
+      clearTimeout(deadline);
+      if (reason) opts.onStop(reason);
+      termination = terminateProcessTree(pid, { signal: name, graceMs: cleanupGraceMs, label, captureTaskkillOutput: true });
+      let taskkillDone = !termination.taskkillPromise;
+      termination.taskkillPromise?.then(() => { taskkillDone = true; drain.checkNow(); });
+      drain = watchDrain({
+        pollMs, lastResortMs,
+        isDrained: () => process.platform === 'win32'
+          ? taskkillDone && (child.exitCode !== null || child.signalCode !== null)
+          : !groupAlive(pid),
+        onDrained() {
+          cleanup();
+          resolve({ code, stop: 'drained' });
+        },
+        onLastResort() {
+          console.error(`[${label}] owned group not drained within ${lastResortMs}ms after termination; forcing last-resort settlement.`);
+          killProcessGroup(pid, 'SIGKILL');
+          child.unref();
+          cleanup();
+          resolve({ code, stop: 'forced' });
+        },
+      });
+    };
+    const onSignal = (name) => stop(name, signalToExitCode(name), `received ${name}`);
+    const onAbort = () => stop('SIGTERM', SIGNAL_EXIT_CODES.SIGTERM, null);
+    for (const name of signals) process.on(name, onSignal);
+    if (timeout) {
+      deadline = setTimeout(() => stop('SIGTERM', 124, timeout.reason), timeout.ms);
+      deadline.unref();
+    }
+    child.once('error', (err) => {
+      if (done || stopping) return;
+      cleanup();
+      reject(err);
+    });
+    child.once('exit', (code, sig) => {
+      if (done) return;
+      if (stopping) return drain.checkNow();
+      cleanup();
+      resolve({ code: code ?? signalToExitCode(sig), signal: sig });
+    });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
  * Build the inline Node script for the detached POSIX parent-death watchdog.
  * Speaks the line-delimited multi-PID protocol on stdin:
  *   `+<pid>\n` -> register detached child PGID

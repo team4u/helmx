@@ -31,14 +31,7 @@
  * everything else falls back.
  */
 import { spawn } from 'node:child_process';
-import {
-  DEFAULT_GROUP_POLL_MS,
-  groupAlive,
-  killProcessGroup,
-  signalToExitCode,
-  terminateProcessTree,
-  watchDrain,
-} from './process-supervisor.mjs';
+import { DEFAULT_GROUP_POLL_MS, superviseChild } from './process-supervisor.mjs';
 
 /** Default termination timeline (milliseconds); tests may inject shorter values via the timings parameter. */
 export const DEFAULT_KILL_TIMINGS = {
@@ -85,171 +78,35 @@ export function resolvePackageManagerInvoke(env = process.env) {
  * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, timings?: KillTimings, capture?: boolean, signal?: AbortSignal, handleSignals?: boolean }} [opts]
  * @returns {Promise<{ code: number, stdout: string, stderr: string, output: string }>}
  */
-export function runManagedCommandDetailed(command, opts = {}) {
-  const {
-    cwd = process.cwd(),
-    env,
-    timings,
-    capture = false,
-    signal,
-    handleSignals = true,
-  } = opts;
-  const t = { ...DEFAULT_KILL_TIMINGS, ...timings };
-  if (signal?.aborted) {
-    return Promise.resolve({ code: 143, stdout: '', stderr: '', output: '' });
-  }
-  return new Promise((resolve) => {
-    const child = spawn(command.cmd, command.args, {
-      cwd,
-      env: env ?? process.env,
-      stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-      detached: process.platform !== 'win32', // POSIX standalone process group so kill(-pid) takes down the whole group
-    });
-    const label = command.label;
-    /** @type {Buffer[]} */
-    const stdoutChunks = [];
-    /** @type {Buffer[]} */
-    const stderrChunks = [];
-    /** @type {Buffer[]} */
-    const combinedChunks = [];
-    if (capture) {
-      child.stdout?.on('data', (chunk) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        stdoutChunks.push(buf);
-        combinedChunks.push(buf);
-      });
-      child.stderr?.on('data', (chunk) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        stderrChunks.push(buf);
-        combinedChunks.push(buf);
-      });
-    }
-
-    let terminating = false; // an external signal arrived; termination in progress
-    let forcedExitCode = null;
-    let finished = false;
-    /** @type {{ cancel: () => void } | null} */
-    let terminationHandle = null;
-    /** @type {{ cancel: () => void } | null} */
-    let drainWatcher = null;
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let lastResortTimer = null;
-
-    const clearAllTimers = () => {
-      terminationHandle?.cancel();
-      terminationHandle = null;
-      drainWatcher?.cancel();
-      drainWatcher = null;
-      if (lastResortTimer) {
-        clearTimeout(lastResortTimer);
-        lastResortTimer = null;
-      }
-    };
-
-    /** Whether the owned group has fully drained: leader exit does not mean the whole group stopped (grandchildren may ignore signals). */
-    const isDrained = () => {
-      if (process.platform === 'win32') {
-        return child.exitCode !== null || child.signalCode !== null;
-      }
-      return !groupAlive(child.pid);
-    };
-
-    /** Poll the owned group until drained; settle only when the group fully disappears (POSIX); Windows settles on child exit. */
-    const startGroupWatch = () => {
-      if (drainWatcher || finished) return;
-      drainWatcher = watchDrain({
-        isDrained,
-        pollMs: t.pollMs,
-        onDrained: () => finish(forcedExitCode),
-      });
-    };
-
-    const finish = (code) => {
-      if (finished) return;
-      finished = true;
-      clearAllTimers();
-      if (handleSignals) {
-        process.removeListener('SIGINT', onSigint);
-        process.removeListener('SIGTERM', onSigterm);
-      }
-      if (signal) {
-        signal.removeEventListener('abort', onAbort);
-      }
-      // In the last-resort fallback the child may still be alive: unref so a live handle
-      // cannot pin the host process (the owned group already took SIGKILL; leftovers are
-      // reaped by the OS).
-      if (child.exitCode === null && child.signalCode === null) child.unref();
-      resolve({
-        code,
-        stdout: capture ? Buffer.concat(stdoutChunks).toString('utf8') : '',
-        stderr: capture ? Buffer.concat(stderrChunks).toString('utf8') : '',
-        output: capture ? Buffer.concat(combinedChunks).toString('utf8') : '',
-      });
-    };
-
-    /** External signal (Ctrl+C / SIGTERM / AbortSignal): forward to the owned group, wait for self-cleanup and drain; idempotent. */
-    const terminateTree = (sig, { log = true } = {}) => {
-      if (finished || terminating) return;
-      terminating = true;
-      forcedExitCode = signalToExitCode(sig);
-      if (log) {
-        console.error(`[${label}] received ${sig}, terminating the child process tree (pid ${child.pid}) and waiting for its own cleanup to finish`);
-      }
-      if (child.pid == null) {
-        finish(forcedExitCode);
-        return;
-      }
-      // Grant the supervisor child a generous self-cleanup window first (it may still need
-      // to kill its own detached child group); escalate to SIGKILL only if it is still
-      // alive past the window — never treat leader exit as the whole group stopping.
-      const handle = terminateProcessTree(child.pid, {
-        signal: sig,
-        graceMs: t.cleanupGraceMs,
-        label,
-        captureTaskkillOutput: true,
-      });
-      terminationHandle = handle;
-      if (process.platform === 'win32') {
-        handle.taskkillPromise?.then(() => {
-          if (!finished) startGroupWatch();
-        });
-      } else {
-        startGroupWatch();
-      }
-      lastResortTimer = setTimeout(() => {
-        console.error(`[${label}] owned group not drained within ${t.lastResortMs}ms after termination; forcing last-resort settlement.`);
-        killProcessGroup(child.pid, 'SIGKILL');
-        finish(forcedExitCode);
-      }, t.lastResortMs);
-    };
-
-    const onSigint = () => terminateTree('SIGINT');
-    const onSigterm = () => terminateTree('SIGTERM');
-    const onAbort = () => terminateTree('SIGTERM', { log: false });
-    if (handleSignals) {
-      process.on('SIGINT', onSigint);
-      process.on('SIGTERM', onSigterm);
-    }
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    child.on('error', (err) => {
-      if (finished) return;
-      console.error(`[${label}] failed to start: ${err.message}`);
-      finish(127);
-    });
-
-    child.on('exit', (code, sig) => {
-      if (finished) return;
-      if (terminating) return; // the termination path is settled by the group-liveness poll; leader exit settles nothing and clears no timers
-      if (code !== null) {
-        finish(code);
-        return;
-      }
-      finish(signalToExitCode(sig));
-    });
+export async function runManagedCommandDetailed(command, opts = {}) {
+  const { cwd = process.cwd(), env = process.env, timings, capture, signal, handleSignals = true } = opts;
+  if (signal?.aborted) return { code: 143, stdout: '', stderr: '', output: '' };
+  const child = spawn(command.cmd, command.args, {
+    cwd, env, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', detached: process.platform !== 'win32',
   });
+  const chunks = { stdout: [], stderr: [], output: [] };
+  if (capture) {
+    for (const key of ['stdout', 'stderr']) {
+      child[key].on('data', buf => {
+        chunks[key].push(buf);
+        chunks.output.push(buf);
+      });
+    }
+  }
+  let code;
+  try {
+    const exit = await superviseChild(child, {
+      ...DEFAULT_KILL_TIMINGS, ...timings, label: command.label, signal,
+      signals: handleSignals ? ['SIGINT', 'SIGTERM'] : [],
+      onStop: reason => console.error(`[${command.label}] ${reason}, terminating the child process tree (pid ${child.pid}) and waiting for its own cleanup to finish`),
+    });
+    code = exit.code;
+  } catch (err) {
+    console.error(`[${command.label}] failed to start: ${err.message}`);
+    code = 127;
+  }
+  const text = parts => Buffer.concat(parts).toString('utf8');
+  return { code, stdout: text(chunks.stdout), stderr: text(chunks.stderr), output: text(chunks.output) };
 }
 
 /**
