@@ -320,3 +320,19 @@ test('等待审批秒表只认会话自身状态：本会话待决时照常显�
     assert.ok(host.querySelector('.msg-live-indicator-warn') === null)
   })
 })
+
+test('quiet streaming leaves the public timeline in place and a later unmarked final reply is visible', async () => {
+  const working = { ...conv({ status: 'working' }), quiet: true as const }
+  const wake = { ...humanAt(3, 'Internal trigger', T0), quiet: true as const }
+  const before = [humanAt(1, 'Task', T0), aiEntry(2, 'Prior visible answer'), wake]
+  const live = { conversationId: 1, text: 'Internal stream', thinking: 'Internal thinking', tools: [], updatedAt: T0 }
+  await withMountedRoot(tree(working, before, {}, { live }), async ({ host, rerender }) => {
+    assert.match(host.textContent!, /Prior visible answer/)
+    assert.doesNotMatch(host.textContent!, /Internal/)
+    const entries = [...before, { ...aiEntry(4, 'Internal tool pass'), quiet: true as const }, aiEntry(5, 'Final delivery')]
+    await rerender(tree(conv({ status: 'done' }), entries))
+    assert.match(host.textContent!, /Prior visible answer.*Final delivery/)
+    assert.doesNotMatch(host.textContent!, /Internal/)
+    assert.equal(turnBlocks(host).length, 2)
+  })
+})

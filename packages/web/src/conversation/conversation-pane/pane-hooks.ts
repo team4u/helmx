@@ -1,4 +1,5 @@
 /** Consolidated hooks for ConversationPane: actions, outline, and timeline normalization. */
+import { isQuiet } from '../../lib/quiet-turn.js'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
@@ -153,7 +154,7 @@ export function useConversationPaneTimeline(
     conversationId, detailEntries, summary, detail, live,
     working: !tailTrimmed && isWorking, compacting: !tailTrimmed && isCompacting, staged,
   })
-  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), tailTrimmed, timelineItems, live }
+  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), tailTrimmed, timelineItems, live: isQuiet(summary ?? detail) ? undefined : live }
 }
 
 export function useTimelineItems({ conversationId, detailEntries, summary, detail, live, working, compacting, staged = false }: {
@@ -167,16 +168,17 @@ export function useTimelineItems({ conversationId, detailEntries, summary, detai
   staged?: boolean
 }): ReadonlyArray<TimelineItem> {
   const { timelineRenderers, toolViews } = useGroupedUi()
+  const quiet = isQuiet(summary ?? detail)
   const externalTraces = useExternalTurnTraces({
     conversationId, detailEntries,
     modelRefs: [summary?.model, summary?.effectiveModelRef, summary?.modelOverride, detail?.model, detail?.effectiveModelRef, detail?.modelOverride],
-    liveActive: working || live !== undefined || staged,
+    liveActive: !quiet && (working || live !== undefined || staged),
     liveTaskId: live?.generation?.taskId,
   })
   const { settled, live: externalLive } = externalTraces
   const settledPrefix = useMemo(() => buildSettledTimelinePrefix(detailEntries, {
     timelineRenderers, toolViews, externalTraces: { settled },
   }), [detailEntries, timelineRenderers, toolViews, settled])
-  return useMemo(() => projectTimeline(settledPrefix, { live, working, compacting, externalLive }),
-    [settledPrefix, live, working, compacting, externalLive])
+  return useMemo(() => projectTimeline(settledPrefix, { live, working, compacting, externalLive, quiet }),
+    [settledPrefix, live, working, compacting, externalLive, quiet])
 }

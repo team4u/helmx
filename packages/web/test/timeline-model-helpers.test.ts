@@ -260,3 +260,26 @@ test('回执重复标记同一工具时不误配给另一工具，已结算的�
   assert.deepEqual(collectToolTraces([turn]).map(t => [t.toolName, t.resultText]), [['read', 'one'], ['bash', undefined], ['read', 'two']])
   assert.deepEqual([view.copyText, view.answerState, isAssistantTurnBusy(turn, { id: 1, status: 'idle' })], ['answer', 'complete', false])
 })
+
+test('quiet entries retain boundaries, skip plugin renderers, SDK echoes, tool results and queued wakes, and leave published replies intact', () => {
+  const wake = { ...humanEntry(3, 'Internal wake', { origin: 'agent', id: 'wake' }), quiet: true as const }
+  const hidden = { ...assistantEntry(5, [{ type: 'text', text: 'Internal review' }, toolCall('check', 'inspect', {})]), quiet: true as const }
+  const entries = [humanEntry(1, 'Task'), aEntry(2, 'Previous answer'), wake,
+    entry(4, 'pi.user', { model: [{ role: 'user', content: 'Internal wake' }] }), hidden, toolRes(6, 'check', 'inspect', { text: 'Internal evidence' }),
+    aEntry(7, 'Public answer')]
+  const items = buildTimelineItems(entries)
+  assert.deepEqual(items.map(item => item.kind === 'assistant' ? [item.entryIds, presentAssistantTurn(item).copyText] : item.kind), [
+    'human', [[2], 'Previous answer'], [[7], 'Public answer'],
+  ])
+  assert.deepEqual(buildTimelineItems([hidden]), [])
+  assert.deepEqual(buildTimelineItems([wake, hidden], {
+    timelineRenderers: [{ pluginId: 'test', spec: { id: 'echo', kinds: ['helmx.input', 'pi.assistant'] } }],
+  }), [])
+  assert.equal(buildTimelineItems([wake, entries[6]!])[0]?.kind, 'assistant')
+  const queued = { id: 'queued', mode: 'steer' as const, submissionId: 12, text: 'Public steer', origin: 'human' as const, createdAt: 2 }
+  const privateQueue = { ...queued, id: 'next', submissionId: 13, origin: 'agent' as const, quiet: true as const, text: 'Internal next' }
+  const live = { conversationId: 1, updatedAt: 8, tools: [], text: 'Internal stream', queuedInputs: [privateQueue, queued] }
+  const visible = buildTimelineItems([wake, hidden], { live, working: true, quiet: true })
+  assert.deepEqual(visible.map(item => item.kind === 'human' ? item.text : item.kind), ['Public steer'])
+  assert.doesNotMatch(JSON.stringify(buildTimelineItems([wake, hidden], { live: { ...live, text: 'Published stream' } })), /Internal/)
+})

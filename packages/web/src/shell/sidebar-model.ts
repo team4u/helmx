@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import {
   resolveLocalizedText,
   type ConversationDetail,
@@ -152,12 +153,12 @@ function extractEntryText(entry: ConversationDetail['entries'][number]): string 
 }
 
 export function extractCachedConversationSnippet(detail: ConversationDetail | undefined, live: ConversationLive | undefined): string {
-  if (live?.text.trim()) return summarizeSingleLine(live.text, 110)
+  if (!isQuiet(detail) && live?.text.trim()) return summarizeSingleLine(live.text, 110)
   const entries = detail?.entries
   if (!entries?.length) return ''
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!
-    if (e.kind === 'pi.system') continue
+    if (isQuiet(e) || e.kind === 'pi.system') continue
     const snippet = summarizeSingleLine(extractEntryText(e), 110)
     if (snippet) return snippet
   }
@@ -192,7 +193,7 @@ export function buildConversationHoverPreview(input: {
     ...(subCount > 0 ? { subCountText: t('shell.sidebar.previewSubCount', { count: subCount }) } : {}),
     ...(conv.completionSeq > 0 ? { turnsText: t('conv.preview.turns', { count: conv.completionSeq }) } : {}),
     updatedText: formatFullTimestamp(conv.updatedAt),
-    snippetText: extractCachedConversationSnippet(detail, live),
+    snippetText: extractCachedConversationSnippet(detail, isQuiet(conv) ? undefined : live),
   }
 }
 

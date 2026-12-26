@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
 import type { TrackedWork } from '../overview/tracked-work.js'
@@ -57,7 +58,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
     if (requests.length) continue
     if (root.ownedBy === 'helmx' && root.id !== scope?.id) continue
     if (tree.hasMachineActive) {
-      const active = (c: ConversationSummary) => c.status === 'working' || background.get(c.id)?.active
+      const active = (c: ConversationSummary) => c.status === 'working' && !isQuiet(c) || background.get(c.id)?.active
       // Keep the representative stable while unrelated tool calls update sibling timestamps.
       const source = active(base) ? base : members.reduce<ConversationSummary | undefined>((best, member) =>
         active(member) && (!best || member.id > best.id) ? member : best, undefined)

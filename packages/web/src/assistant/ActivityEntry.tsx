@@ -8,6 +8,7 @@ import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { presentAssistantTurn } from '../conversation/tool-execution-model.js'
 import { buildTimelineItems } from '../conversation/timeline-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { formatFullTimestamp, formatMessageTime, summarizeSingleLine } from '../lib/format.js'
 import { resolveUnreadFinalResultTarget } from '../overview/overview-actions-model.js'
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
@@ -92,7 +93,7 @@ function Entry({ item, featured, expanded, onToggle, onLeave, detail, entryId }:
   const phase = !ask && work?.phase
   const label = phase && Object.hasOwn(copy.phases, phase) ? copy.phases[phase]! : copy.labels[kind]
   const stamp = formatMessageTime(at)
-  const targetEntry = entryId ?? (kind === 'done' || kind === 'error' ? source.lastEntryId : undefined)
+  const targetEntry = entryId ?? (kind === 'done' && !isQuiet(source) || kind === 'error' ? source.lastEntryId : undefined)
   const jump = () => {
     if (ask && work && !work.isCurrent()) return
     onLeave?.()

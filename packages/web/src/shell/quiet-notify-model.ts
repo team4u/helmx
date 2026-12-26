@@ -1,3 +1,4 @@
+import { isQuiet } from '../lib/quiet-turn.js'
 import {
   parseLocalizedText,
   resolveLocalizedText,
@@ -125,6 +126,7 @@ export function composeTreeCompletionNotification(input: {
   const byId = conversationIndex(input.conversations)
   const acc = latestConversations(byId, input.accumulatedConversationIds)
   const hasFailure = acc.some((c) => c.status === 'error')
+  if (!hasFailure && acc.length > 0 && acc.every(isQuiet)) return null
   const title = input.t(hasFailure ? 'shell.quiet.endedTitle' : 'shell.quiet.completedTitle')
   const rootConv = byId.get(input.rootId) ?? (acc.length > 0 ? byId.get(resolveNotificationRootId(byId, acc[0]!.id)) : undefined)
   const isAutomated = rootConv ? rootConv.ownedBy === 'helmx' : input.rootOwnedByHelmx === true
