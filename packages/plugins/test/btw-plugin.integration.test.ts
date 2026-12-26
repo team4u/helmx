@@ -23,7 +23,7 @@ import {
 } from '../src/btw.js'
 import { PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
-  assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeTempDir, useTempDir, waitFor,
+  assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeFauxProvider, makeTempDir, useTempDir, waitFor,
   type Deferred, type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
 import { openHelmxApp, type OpenHelmxAppOptions } from './helpers/hub-app-harness.js'
@@ -102,6 +102,32 @@ beforeAll(async () => {
 })
 
 afterAll(async () => { await env?.close() })
+
+test('ordinary side-question follow-ups require host tools until promotion', async t => {
+  const { kernel, faux } = await openBtwApp({ t })
+  const { conversations } = kernel
+  const external = makeFauxProvider({ provider: 'remote', models: [{ id: 'agent' }] })
+  await kernel.plugins.register({ id: 'test:remote', definePlugin(ctx) {
+    ctx.provider(external.provider, { executionMode: 'agent_turn' })
+  } })
+  const parent = await conversations.createConversation()
+  faux.setResponses([fauxAssistantMessage('ready'), fauxAssistantMessage('continued')])
+  const side = await askBtw(kernel, parent.id, 'open', { keepOpen: true })
+  const id = side.btwConversationId!
+  assert.ok(!side.readOnly && conversations.getConversation(id).requiresHostTools)
+  const model = 'remote/agent'
+  for (const request of [
+    () => conversations.updateConversation(id, { model }),
+    () => conversations.setConversationRuntimeModel(id, { model }),
+    () => conversations.submitInput(id, 'once', { model }),
+    () => conversations.submitInput(id, 'persist', { model, modelScope: 'session' }),
+  ]) await assertRejectsCode(request, 'conversation_model_unsupported', 409)
+  await seedTurn(kernel, id, 'normal follow-up')
+  assert.equal(conversations.getConversation(id).model, parent.model)
+  await btwInvoke(kernel, BTW_ACTION_KEEP, { conversationId: id })
+  assert.equal(conversations.getConversation(id).requiresHostTools, false)
+  assert.equal((await conversations.updateConversation(id, { model })).model, model)
+})
 
 test('keepOpen independent prefix, keep promotion, dismiss FTS5 cleanup, CLI busy/reset fallback, Plan Mode, stop & disable', async () => {
   const { kernel } = env
@@ -288,6 +314,13 @@ test('provider declarations protect direct tools, action aliases, discovery and 
   await assertRejectsCode(() => plugins.invokeAction('builtin:workflow', 'run_graph', { conversationId, script: 'return 1' }), 'btw_spawn_forbidden', 409)
   const actions = plugins.listActions(conversationId).map(a => `${a.pluginId}.${a.id}`)
   for (const name of ['get', 'search']) assert.ok(actions.includes(`builtin:memory.${name}`))
+  for (const name of ['read_text', 'grep']) assert.ok(actions.includes(`builtin:notes.${name}`))
+  const note = await plugins.invokeAction('builtin:notes', 'create', { title: 'Reading continuation', content: 'one\ntwo\nthree' }) as { path: string }
+  const page = await invoke('builtin:notes', 'read_text', { path: note.path, offset: 2, limit: 1 }) as { content: string }
+  assert.equal(page.content.trim(), 'two')
+  assert.ok(!('backlinks' in page))
+  await invoke('builtin:notes', 'grep', { path: note.path, query: 'two' })
+  for (const id of ['read', 'edit']) assert.ok(!actions.includes(`builtin:notes.${id}`))
   for (const name of ['list', 'catalog', 'read']) assert.ok(actions.includes(`core:skills.${name}`))
   for (const name of ['work', 'work_effects']) assert.ok(actions.includes(`builtin:collaboration.${name}`))
   for (const name of ['work_create', 'work_wait', 'work_publish', 'work_effect', 'work_update']) assert.ok(!actions.includes(`builtin:collaboration.${name}`))

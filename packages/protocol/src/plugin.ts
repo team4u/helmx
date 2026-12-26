@@ -250,13 +250,15 @@ export interface ConversationToolPolicy {
   readonly readOnlyActions: boolean
 }
 export interface ConversationToolPolicyCapability {
-  resolve(conversationId: number): ConversationToolPolicy | undefined
+  /** Also evaluated when projecting summaries. Use local membership only, without reading the summary. */
+  appliesTo(conversationId: number): boolean
+  resolve(conversationId: number): ConversationToolPolicy
 }
 
 export function resolveConversationToolPolicy(
   providers: readonly ProvidedCapability<ConversationToolPolicyCapability>[], conversationId: number,
 ): ConversationToolPolicy | undefined {
-  const policies = providers.map(p => p.impl.resolve(conversationId)).filter(p => p !== undefined)
+  const policies = providers.filter(p => p.impl.appliesTo(conversationId)).map(p => p.impl.resolve(conversationId))
   if (policies.length === 0) return
   return {
     allowsTool: name => policies.every(p => p.allowsTool(name)),

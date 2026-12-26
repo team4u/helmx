@@ -114,6 +114,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       })
       ctx.hook.onAgentSpawn((request) => { runner.assertAgentSpawnAllowed(request.parentConversationId); return { action: 'continue' } }, { priority: 400 })
       ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+        appliesTo: id => runner.isManagedBtwConversation(id),
         resolve: id => runner.toolPolicy(id),
       })
       ctx.hook.onBeforeTurn((turn) => {

@@ -95,7 +95,7 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   const { method, segments } = ctx
   const [, second, third, fourth] = segments
   if (second === undefined && method === 'GET') {
-    const actions = await kernel.plugins.listActions()
+    const actions = await kernel.plugins.listActions(ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined)
     return jsonOk(redactor, ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
       ? actions.filter((a) => a.visibility === 'public' && isActionAllowedByProcessScope(ctx.processScope, a.pluginId, a.id))
       : actions.filter((a) => a.visibility !== 'internal'))

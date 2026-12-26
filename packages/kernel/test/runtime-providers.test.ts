@@ -6,6 +6,7 @@ import { test, type TestContext } from 'vitest'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { createModels, type Provider } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import { CONVERSATION_TOOL_POLICY_CAPABILITY_ID, type ConversationToolPolicyCapability } from '@helmx/protocol'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService, ProviderService } from '@helmx/platform'
 import { ModelRegistry, type KernelRuntime } from '../src/runtime/index.js'
@@ -85,6 +86,27 @@ test('runtime provider registration: catalog, ownership, conflicts, idempotent u
   await unregister(); await unregister()
   assert.equal(kernel.models.listModelProviders().find((p) => p.id === 'plugin-fx'), undefined)
   assert.ok(events.length > 0)
+})
+
+test('a tool policy that becomes active after admission prevents the actual external provider request', async t => {
+  const kernel = await openBare(t)
+  const faux = fauxP('external')
+  let invoked = false, restricted = false
+  faux.setResponses([() => { invoked = true; return fauxAssistantMessage('unexpected') }])
+  await kernel.plugins.register(makeTestPlugin('test:late-policy', ctx => {
+    ctx.provider(faux.provider, { executionMode: 'agent_turn' })
+    ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
+      appliesTo: id => id === 1 && restricted,
+      resolve: () => ({ readOnlyActions: true, allowsTool: () => false }),
+    })
+    ctx.hook.onBeforeTurn(() => { restricted = true; return { action: 'continue' } })
+  }))
+  await kernel.conversations.updateConversation(1, { model: 'external/m1' })
+  await kernel.conversations.submitInput(1, 'queued before the policy change')
+  await kernel.conversations.waitForIdle(1)
+  const result = kernel.conversations.getConversation(1)
+  assert.ok(result.requiresHostTools && !invoked)
+  assert.match(result.lastError ?? '', /requires host-managed tools/)
 })
 
 test('runtime provider in-flight stream teardown preflight (409 when busy) and stop-time refresh guard', async (t) => {
@@ -172,7 +194,7 @@ test('during provider unregister rebuild window: new streams reject with runtime
   const registry = new ModelRegistry({
     modelSource: { listProviderConfigs: async () => { if (++listCalls >= 2) await listGate.promise; return providersSvc.list() }, getProviderConfig: (id) => providersSvc.get(id), listApiKeys: () => credentialsSvc.listAll() },
     defaultsStore: new JsonConfigFile(join(dataDir, 'config.json')), stash: new SecretStash(), modelsStore: createFileModelsStore(dataDir),
-    setModels: (m) => { current = m as typeof current }, externalModels: false, events: { publish: (type) => { published.push(type) } }, pluginHost: () => undefined, alignAllConversations: async () => {},
+    setModels: (m) => { current = m as typeof current }, externalModels: false, events: { publish: (type) => { published.push(type) } }, pluginHost: () => undefined, resolveTurnConversationId: () => undefined, alignAllConversations: async () => {},
   }, createModels(), {})
 
   const unregister = await registry.registerRuntimeProvider(makeFauxModels({ provider: 'retire-p', models: [{ id: 'm1' }] }).faux.provider, 'test:retire')

@@ -58,7 +58,8 @@ export interface ModelRegistryOptions {
   readonly setModels: (m: Models) => void
   readonly externalModels: boolean
   readonly events: { publish(type: 'models.changed', payload: { providers: string[] }): void }
-  readonly pluginHost: () => { assertProviderAvailable(pluginId: string): void } | undefined
+  readonly pluginHost: () => { assertProviderAvailable(pluginId: string): void; requiresHostTools(id: number): boolean } | undefined
+  readonly resolveTurnConversationId: (signal?: AbortSignal) => number | undefined
   readonly alignAllConversations: () => Promise<void>
   readonly isClosed?: () => boolean
   readonly assertWritable?: () => void
@@ -276,6 +277,13 @@ export class ModelRegistry {
       tierId: parsed.modelId,
       ...(typeof tier.thinkingLevel === 'string' && tier.thinkingLevel ? { tierThinkingLevel: tier.thinkingLevel } : {}),
     })
+  }
+
+  assertConversationModelAllowed(conversationId: number, provider: string): void {
+    if (this.executionModeOf(provider) !== 'agent_turn' || !this.options.pluginHost()?.requiresHostTools(conversationId)) return
+    throw new HelmxError('conversation_model_unsupported',
+      `Conversation #${conversationId} requires host-managed tools. Select an LLM instead of an external agent_turn provider '${provider}'.`,
+      409, { conversationId, provider })
   }
 
   executionModeOf(providerId: string): ModelExecutionMode {
@@ -564,7 +572,10 @@ export class ModelRegistry {
 
   private wrapRuntimeProvider(provider: Provider): Provider {
     const acquire = () => this.acquireRuntimeProviders([provider.id])
-    const counted = (open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
+    const counted = (signal: AbortSignal | undefined, open: () => AssistantMessageEventStream): AssistantMessageEventStream => {
+      // A queued or recovered request can outlive the policy checked at submission.
+      const id = this.options.resolveTurnConversationId(signal)
+      if (id !== undefined) this.assertConversationModelAllowed(id, provider.id)
       const release = acquire()
       try {
         const stream = open()
@@ -578,8 +589,8 @@ export class ModelRegistry {
     const wrapped: Provider = {
       ...provider,
       get baseUrl() { return provider.baseUrl },
-      stream: (m, c, o) => counted(() => provider.stream(m, c, o)),
-      streamSimple: (m, c, o) => counted(() => provider.streamSimple(m, c, o)),
+      stream: (m, c, o) => counted(o?.signal, () => provider.stream(m, c, o)),
+      streamSimple: (m, c, o) => counted(o?.signal, () => provider.streamSimple(m, c, o)),
     }
     if (typeof provider.refreshModels === 'function') {
       const base = provider.refreshModels.bind(provider)

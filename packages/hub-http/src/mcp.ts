@@ -151,7 +151,8 @@ async function handleMetaTool(
   const dot = qualified.indexOf('.')
   if (dot <= 0 || dot === qualified.length - 1) return mcpErr(redact, `helmx_action_failed: invalid action ID (expected pluginId.actionId): ${qualified}`)
   const [pluginId, actionId] = [qualified.slice(0, dot), qualified.slice(dot + 1)]
-  const manifest = actions.callable.find((a) => a.pluginId === pluginId && a.id === actionId)
+  const candidates = args['describe'] === true ? actions.discoverable : actions.callable
+  const manifest = candidates.find((a) => a.pluginId === pluginId && a.id === actionId)
   if (!manifest) return mcpErr(redact, `process_token_action_forbidden: action ${pluginId}.${actionId} is not permitted or not available over MCP`)
   if (args['describe'] === true) return { content: [{ type: 'text', text: redact(JSON.stringify(manifest, null, 2)) }] }
   const actionInput = args['input'] ?? {}

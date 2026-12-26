@@ -48,6 +48,8 @@ BTW 按受管会话 ID 提供 `helmx.conversation-tool-policy`。内核在构建
 
 | 入口 | 受管旁问的行为 |
 | --- | --- |
+| 模型选择 | 首问及后续每轮均使用宿主管理工具的模型。会话和临时选择器隐藏 `agent_turn` 模型及其档位。会话配置、临时切换和实际请求均检查执行模式，转正后恢复正常选择。 |
+| 笔记引用 | 用 `builtin:notes.read_text` 续读正文，用 `builtin:notes.grep` 定位行。两者均不刷新反向链接索引。 |
 | 普通工具 | 保留会话作用域内的文件工具、记忆工具和其他普通 `ctx.tool`。内核提问工具沿用其顶层人类会话作用域。 |
 | 派工、编排和交互工具 | 提供方通过 `helmx.dispatch-tools`、`helmx.planning-orchestration-tools` 或 `helmx.interaction-tools` 声明 `toolNames`。旁问排除这些名称。作用域与策略先于 `before_turn` 生效，工具指引、协作提示和角色目录按可用工具生成。显式角色引用保留角色资料。 |
 | `run_action` 与动作工具 | 只允许声明 `readOnly: true` 的动作。若动作还映射为工具，其别名也须符合工具策略。规则覆盖动作目录、`discover`、`describe`、按 ID 执行和直接调用工具。单独声明 `idempotent: true` 仍可能写入状态。带旁问调用上下文的插件调用和进程令牌也受检查。 |

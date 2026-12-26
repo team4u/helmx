@@ -552,7 +552,7 @@ export class BtwRunner {
         if (candidateModel === undefined) return
         throw new HelmxError(
           'btw_agent_turn_model_unsupported',
-          `Cannot run read-only /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure a dedicated read-only LLM model in builtin:btw settings (or pass --model <provider/model>)`,
+          `Cannot run /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure an LLM model in builtin:btw settings (or pass --model <provider/model>)`,
           409,
           { parentConversationId: parent.id, model: candidateModel },
         )
@@ -908,8 +908,7 @@ export class BtwRunner {
     if (parentSession !== undefined) await this.teardownSession(parentSession, { kind: 'destroy', abortIfInFlight: true })
   }
 
-  toolPolicy(conversationId: number): ConversationToolPolicy | undefined {
-    if (!this.isManagedBtwConversation(conversationId)) return
+  toolPolicy(conversationId: number): ConversationToolPolicy {
     const readOnly = this.isReadOnlyBtwConversation(conversationId)
     const excluded = collectCapabilityToolNames(this.deps.ctx, [...COLLABORATION_TOOL_CAPABILITY_IDS, INTERACTION_TOOLS_CAPABILITY_ID])
     return {

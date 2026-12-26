@@ -283,6 +283,12 @@ export class PluginHost {
     return out.sort((a, b) => compareCodeUnit(a.pluginId, b.pluginId));
   }
   assertProviderAvailable(pluginId: string): void { assertProviderAvailable(this.plugins.get(pluginId), pluginId); }
+  requiresHostTools(conversationId: number): boolean {
+    return this.capabilityServiceRegistry.some<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, ({ pluginId, impl }) => {
+      const state = this.plugins.get(pluginId);
+      return state !== undefined && isPluginStateActive(state) && impl.appliesTo(conversationId);
+    });
+  }
   toolPolicy(conversationId: number): ConversationToolPolicy | undefined {
     const providers = this.consumeCapability<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID);
     return resolveConversationToolPolicy(providers, conversationId);

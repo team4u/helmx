@@ -110,11 +110,14 @@ test('conversation tool policies intersect, cover process admission and expire w
   for (const readOnlyActions of [true, false]) {
     await host.register(makeTestPlugin(readOnlyActions ? 'p:readonly' : 'p:exclude', ctx => {
       ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
-        resolve: id => id === conversationId ? { allowsTool: name => readOnlyActions || name !== 'do_check', readOnlyActions } : undefined,
+        appliesTo: id => id === conversationId,
+        resolve: () => ({ allowsTool: name => readOnlyActions || name !== 'do_check', readOnlyActions }),
       })
     }))
   }
   assert.equal(host.listTools(current).length, 0)
+  assert.equal(host.requiresHostTools(conversationId), true)
+  assert.equal(host.requiresHostTools(2), false)
   assert.equal(host.listActions(conversationId).length, 0)
   assert.equal(host.listTools(conversations.get(2)!).length, 2)
   assert.equal(host.listActions().length, 2)
@@ -128,6 +131,7 @@ test('conversation tool policies intersect, cover process admission and expire w
   assert.deepEqual(await host.executeTool('do_check', {}, context), {})
   await host.disable('p:readonly')
   assert.equal(host.toolPolicy(conversationId), undefined)
+  assert.equal(host.requiresHostTools(conversationId), false)
   assert.deepEqual(await host.executeTool('do_replace', {}, context), {})
 })
 

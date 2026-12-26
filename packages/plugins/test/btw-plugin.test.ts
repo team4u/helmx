@@ -337,10 +337,10 @@ describe('BtwRunner lifecycle & guards', () => {
     h.runner.handleConversationEntry({ type: 'conversation.entry', conversationId: b5, entry: { id: 10, kind: 'helmx.input' } })
     assert.ok(t1.cleared && h.kvMap.get(String(b5))?.lastActivityAt === 15_000)
 
-    assert.equal(h.runner.toolPolicy(10), undefined)
-    assert.equal(h.runner.toolPolicy(b5)?.allowsTool('write'), true)
+    assert.equal(h.runner.isManagedBtwConversation(10), false)
+    assert.equal(h.runner.toolPolicy(b5).allowsTool('write'), true)
     h.setParentReadOnly(true)
-    const policy = h.runner.toolPolicy(b5)!
+    const policy = h.runner.toolPolicy(b5)
     assert.deepEqual(['read', 'write', 'custom_probe', 'run_action'].filter(policy.allowsTool), ['read', 'run_action'])
     assert.equal(policy.readOnlyActions, true)
 
