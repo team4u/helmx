@@ -169,6 +169,13 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
+  h.port.groupActivity = ({ children, attentionLimit }) => {
+    const pending = state.items.filter(i => i.bucket === 'attention')
+    return children({ needsAttention: pending.length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
+      root: h.port.getConversationSummary(i.conversation.id) ?? i.conversation,
+      target: makeConversation(i.targetConversationId), tracked: false,
+    })) })
+  }
   h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
   h.ctx.openAgentStandby = (profileId, opts) => { standby.push({ profileId, opts }); return true }
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
@@ -466,7 +473,7 @@ test('pending preview opens approvals, source entries and executions and follows
   await click('View source', dialog())
   assert.deepEqual(h.logs.screens, ['conversation:2', 'conversation:9', 'screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
   const revised = { ...review, updatedAt: 120, title: 'Revised' }
-  h.state.items = [item(conversation, 'attention'), item(revised, 'attention')]
+  h.state.items = [item(revised, 'attention'), item(conversation, 'attention')]
   await h.updateConversation(revised)
   assert.match(container.textContent!, /Revised/)
   await waitForCondition(() => h.logs.actions.filter(a => a.actionId === 'activity').length >= 2)
@@ -878,7 +885,7 @@ const projectHome = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
 
 test('workbench shows shared resources and compares anchored history results only when permitted', async () => {
   const h = setup()
-  h.state.items = initialItems
+  h.state.items = initialItems.filter(i => i.bucket !== 'attention')
   let nav = { active: true, canCompare: true, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = source => {
     assert.equal(source.tab, undefined)
@@ -981,6 +988,7 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
     </Dialog>
   }
   const h = setup()
+  h.state.items = []
   onTestFinished(mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 }).restore)
   await h.withMount(<Sheet />, async ({ rerender }) => {
     const closed = () => assert.ok(!document.querySelector('[role="dialog"]'))
@@ -1262,6 +1270,12 @@ test('project preview ranks actual descendant requests before recent errors and 
     conversations: [conversation, { ...review, status: 'working', pendingAskCount: 0 }, child, ...errors], pendingAsks: [first, latest],
   }))
   await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 10: 'alpha', 11: 'alpha', 12: 'alpha' } })
+  h.state.items = errors.map(c => item(c, 'attention'))
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.deepEqual(Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id')), ['2', '12', '11'])
+    await click('Answer')
+    assert.deepEqual(jumps.pop(), ['conversation:9', 'new'])
+  }, home)
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     const rows = () => Array.from(container.querySelectorAll('[data-conversation-id]'), el => el.getAttribute('data-conversation-id'))
     assert.deepEqual(rows(), ['2', '12', '11'])

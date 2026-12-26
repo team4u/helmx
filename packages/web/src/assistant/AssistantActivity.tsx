@@ -89,7 +89,7 @@ function ChangesDialog({ activity, close }: { activity: Activity; close: () => v
     const { activeElement } = body.ownerDocument
     if (activeElement !== body.ownerDocument.body && activeElement !== dialog) return
     const next = body.querySelector<HTMLElement>('[aria-pressed="true"]') ?? dialog
-    next?.focus()
+    next?.focus({ preventScroll: true })
   }, [items])
   const groups = useMemo(() => {
     const sections = new Map<string, ActivityItem[]>()

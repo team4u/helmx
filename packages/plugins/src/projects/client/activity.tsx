@@ -185,6 +185,7 @@ function AttentionRow({ root, targetId, askId, main, multipleProfiles, report, e
   const { pendingAsks, summary } = useConversation(targetId, { includeDetail: false, includeLive: false })
   const subject = targetId === root.id ? root : summary
   const ask = pendingAsks.find(a => a.status === 'pending' && a.conversationId === targetId && (askId === undefined || a.id === askId))
+  if (askId !== undefined && !ask) return null
   const pending = !!subject?.pendingAskCount
   const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask?.kind === 'approval' ? t('Review approval', '前往审批') : t('Review', '前往处理')
   const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (pending && t('Awaiting a response', '等待回复'))
@@ -283,21 +284,27 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
     }
     return item
   }
-  const rows = (data?.items ?? []).filter(i => i.bucket === 'attention').map(latest)
-    .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id).slice(0, previewLimit)
-  const multipleProfiles = rows.some(i => i.conversation.profileId !== rows[0]?.conversation.profileId)
   const attention = bucketLabels(t).attention
   // The query retains data only for the same project and root during a refresh.
   const selected = visible ?? detail.data?.items.find(i => i.conversation.id === selectedId)
   return <>
     {preview && <PluginQueryState query={activity} />}
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
-    {!!rows.length && <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
-      <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
-      <List density="compact" label={attention}>{rows.map(item => <AttentionRow key={item.conversation.id} root={item.conversation}
-        targetId={item.targetConversationId} report={item.report} execution={item.executions[0]?.title} jump={open} main={project.mainConversationId === item.conversation.id}
-        multipleProfiles={multipleProfiles} select={() => select(item.conversation.id)} />)}</List>
-    </ScreenSection>}
+    {preview && <GroupActivity groupId={projectId} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
+      const rows = counts?.attention
+      if (!rows?.length) return null
+      const multipleProfiles = rows.some(i => i.root.profileId !== rows[0]?.root.profileId)
+      // Only the bounded server query knows about reports and execution details. Live requests can precede that page.
+      return <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
+        <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
+        <List density="compact" label={attention}>{rows.map(({ root, target, askId }) => {
+          const item = data?.items.find(i => i.conversation.id === root.id && i.targetConversationId === target.id)
+          return <AttentionRow key={root.id} root={root} targetId={target.id} askId={askId} report={item?.report}
+            execution={item?.executions[0]?.title} jump={open} main={project.mainConversationId === root.id}
+            multipleProfiles={multipleProfiles} select={() => select(root.id)} />
+        })}</List>
+      </ScreenSection>
+    }}</GroupActivity>}
     {lookup && !selected && <>
       <PluginQueryState query={detail} />
       {detail.ready && <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={() => select()}>{t('Close', '关闭')}</Button></Callout>}

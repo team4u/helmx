@@ -18,9 +18,14 @@ export function compareAttention(a: AttentionItem, b: AttentionItem) {
 
 const empty: readonly AttentionItem[] = []
 
+export function needsAttention(tree: AttentionTreeAggregate, asks: PendingRequests, attention: ReadonlySet<number>) {
+  return overviewTreeBucket(tree, attention) === 'needs_attention' || (asks.size > 0 && tree.members.some(c =>
+    asks.get(c.id)?.some(ask => ask.status === 'pending' && ask.conversationId === c.id)))
+}
+
 /** A request can precede its summary over SSE. A waiting summary alone never identifies an approval. */
 export function treeAttention(tree: AttentionTreeAggregate, asks: PendingRequests, attention: ReadonlySet<number>, members = tree.members): readonly AttentionItem[] {
-  if (overviewTreeBucket(tree, attention) !== 'needs_attention' && (!asks.size || !members.some(c => asks.has(c.id)))) return empty
+  if (!needsAttention(tree, asks, attention)) return empty
   const items: AttentionItem[] = []
   const seen = new Set<string>()
   for (const source of members) {

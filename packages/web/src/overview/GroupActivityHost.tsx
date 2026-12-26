@@ -2,8 +2,7 @@ import { useMemo } from 'react'
 import type { GroupActivityProps, GroupAttentionItem } from '@helmx/plugin-client'
 import { useHelmxSelector } from '../lib/store-context.js'
 import { useAttentionTrees } from '../shell/use-attention-indicator.js'
-import { overviewTreeBucket } from './overview-model.js'
-import { compareAttention, treeAttention, type AttentionItem } from './tree-attention.js'
+import { compareAttention, needsAttention as treeNeedsAttention, treeAttention, type AttentionItem } from './tree-attention.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useConversationTracking } from './use-conversation-tracking.js'
 
@@ -20,7 +19,7 @@ export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLi
       const { root } = tree
       if (!includeRoot(root)) continue
       if (attentionLimit <= 0) {
-        if (overviewTreeBucket(tree, attention) === 'needs_attention' || (asks.size && tree.members.some(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)))) needsAttention++
+        if (treeNeedsAttention(tree, asks, attention)) needsAttention++
         else if (tree.hasMachineActive) running++
         continue
       }
