@@ -3,12 +3,11 @@
  * strict JOIN token parsing (`nodeId:secret`), `http(s)` Hub URL validation,
  * and `0600` atomic persistence serialized by in-process + cross-process locks.
  */
-import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { DEFAULT_NODE_ID, type NodeConnectInput } from '@helmx/protocol';
-import { atomicWriteJson, withCrossProcessFileLock, withFileLock } from '@helmx/env-io';
+import { atomicWriteJson, FileParseError, readJsonFileOptional, withCrossProcessFileLock, withFileLock } from '@helmx/env-io';
 
 export interface NodeIdentity {
   nodeId: string;
@@ -60,15 +59,11 @@ export function assertValidIdentity(identity: unknown, context: string): asserts
 
 export async function readNodeIdentity(dataDir: string): Promise<NodeIdentity | null> {
   const file = path.join(dataDir, 'node.json');
-  let raw: string;
-  try {
-    raw = await fs.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  const parsed = await readJsonFileOptional(file).catch((error: unknown) => {
+    if (error instanceof FileParseError) throw new Error(`node identity file is corrupt (${file}): invalid JSON`);
     throw error;
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error(`node identity file is corrupt (${file}): invalid JSON`); }
+  });
+  if (parsed === undefined) return null;
   try { assertValidIdentity(parsed, `node identity file has invalid schema (${file})`); } catch (e) {
     throw new Error(`node identity file has invalid schema (${file}): ${e instanceof Error ? e.message : String(e)}`);
   }

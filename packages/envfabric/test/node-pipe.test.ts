@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { buffer as readNodeStream } from 'node:stream/consumers'
 import { PassThrough } from 'node:stream'
 import { test } from 'vitest'
 import {
@@ -8,13 +9,13 @@ import * as io from '@helmx/env-io'
 import { deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
-  attachNodePipeGateway, encodePipeFrame, encodePipeFramesChunked, isValidPipeFrameType,
+  encodePipeFrame, encodePipeFramesChunked, isValidPipeFrameType,
   NodeRegistry, normalizeOpenPipeProcessInput, PipeFrameDecoder,
 } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
 import {
-  createTestFabric, createTestRegistry, isHelmx, listenHttpServer, openWs, readNodeStream,
-  registerFakeNode as registerSharedFakeNode, rejectsHelmx, sendWsFrame, startFabricHub, startRealDaemon,
+  createTestFabric, createTestRegistry, isHelmx, openStreamGateway, openWs,
+  registerFakeNode as registerSharedFakeNode, rejectsHelmx, sendWsFrame, startTestHub,
 } from './helpers/envfabric-fixtures.js'
 
 type PipeOpenFn = (input: NodePipeOpenInput) => Promise<{ ok: true; value: null } | { ok: false; error: { code: string; message: string } }>
@@ -64,11 +65,9 @@ test('openPipeProcess: validation (400), offline (409), unsupported capability (
 })
 
 test('acceptPipe + /ws/node-pipe gateway: hello timeout (4001), oversize hello (4004), epoch mismatch, and post-auth keepalive pings', async (t) => {
-  const registry = createTestRegistry(t, { authenticate: (id, token) => token === `${id}:secret` })
-  const { server, port } = await listenHttpServer(t)
-  const gateway = attachNodePipeGateway(server, { registry, helloTimeoutMs: 150 })
-  t.onTestFinished(() => gateway.close())
-  const wsUrl = `ws://127.0.0.1:${port}/ws/node-pipe`
+  const { registry, url: wsUrl } = await openStreamGateway(t, 'pipe', {
+    registry: { authenticate: (id, token) => token === `${id}:secret` }, helloTimeoutMs: 150,
+  })
 
   const silent = await openWs(wsUrl)
   assert.equal(await new Promise<number>((r) => silent.once('close', r)), 4001)
@@ -93,11 +92,9 @@ test('acceptPipe + /ws/node-pipe gateway: hello timeout (4001), oversize hello (
   assert.deepEqual(registry.debugPipeCounts(), { pending: 0, active: 0, blocking: 0 })
   gen2Sock.close()
 
-  const kaReg = createTestRegistry(t)
-  const kaSrv = await listenHttpServer(t)
-  const kaGw = attachNodePipeGateway(kaSrv.server, { registry: kaReg, helloTimeoutMs: 5_000, keepaliveIntervalMs: 30, keepaliveMaxMissedPongs: 3 })
-  t.onTestFinished(() => kaGw.close())
-  const kaUrl = `ws://127.0.0.1:${kaSrv.port}/ws/node-pipe`
+  const { registry: kaReg, url: kaUrl } = await openStreamGateway(t, 'pipe', {
+    helloTimeoutMs: 5_000, keepaliveIntervalMs: 30, keepaliveMaxMissedPongs: 3,
+  })
 
   let kaPipeId = ''
   await registerPipeNode(kaReg, 'keepalive-node', { pipeProcess: true, nodePipeOpen: async (i) => { kaPipeId = i.pipeId; return { ok: true, value: null } } })
@@ -174,8 +171,8 @@ test('local openPipeProcess: stdio/stdin_eof, spawn failure, close() SIGTERM, an
 test('remote @helmx/node end-to-end: stdio, unsetEnv, >1 MiB backpressure, detachable busy check, spawn error, and abnormal disconnect', async (t) => {
   const dir = useTempDir(t, 'helmx-remote-pipe-')
   const nodeId = 'pipe-node-1'
-  const hub = await startFabricHub({ t, authenticate: (id, tok) => id === nodeId && tok === `${nodeId}:pipe-secret`, attachAll: true })
-  await startRealDaemon(t, hub.baseUrl, nodeId, 'pipe-secret')
+  const hub = await startTestHub(t, nodeId, 'pipe-secret', 'all')
+  await hub.startDaemon()
   await waitFor(() => hub.fabric.execution.isOnline(nodeId), { timeoutMs: 5_000 })
 
   const s1 = 'const c=[];process.stdin.on("data",d=>c.push(d));process.stdin.on("end",()=>{process.stdout.write("ECHO:"+Buffer.concat(c).toString("utf8")+":"+process.env.PIPE_ENV_VAR);process.stderr.write("STDERR_OK");setTimeout(()=>process.exit(42),20);});'

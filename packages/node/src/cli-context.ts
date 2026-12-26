@@ -4,7 +4,9 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { NodeInstallMode } from '@helmx/protocol';
-import { atomicWriteJson, isProcessAlive, waitForPidExit, type OsServiceProfile, type ServiceExec, type ServiceSpec } from '@helmx/env-io';
+import { atomicWriteJson, FileParseError, readJsonFileOptional, isProcessAlive, type ServiceOperationOptions } from '@helmx/env-io';
+
+export type ServiceStartContext = Parameters<NonNullable<ServiceOperationOptions['afterStart']>>[0] & { previousInstanceId?: string };
 
 export interface NodeCliIo {
   env?: NodeJS.ProcessEnv;
@@ -21,13 +23,7 @@ export interface NodeCliIo {
   installMode?: NodeInstallMode;
   launcherEntry?: string;
   launcherVersion?: string;
-  verifyServiceStarted?: (context: {
-    exec: ServiceExec;
-    desc: ServiceSpec;
-    profile: OsServiceProfile;
-    started: boolean;
-    previousInstanceId?: string;
-  }) => Promise<{ pid?: number; state?: import('./control.js').DaemonReadyState } | void>;
+  verifyServiceStarted?: (context: ServiceStartContext) => Promise<{ pid?: number; state?: import('./control.js').DaemonReadyState } | void>;
 }
 
 export class UsageError extends Error {
@@ -49,19 +45,14 @@ export interface PidRecord {
 
 export async function readPidRecord(dataDir: string): Promise<PidRecord | null> {
   const file = pidPath(dataDir);
-  let raw: string;
-  try {
-    raw = await fsp.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  const parsed = await readJsonFileOptional(file).catch((error: unknown) => {
+    if (error instanceof FileParseError) {
+      const cause = error.cause;
+      throw new Error(`pid file is corrupt (${file}): ${cause instanceof Error ? cause.message : String(cause)}; confirm no stray process remains before removing it`);
+    }
     throw new Error(`failed to read pid file (${file}): ${error instanceof Error ? error.message : String(error)}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`pid file is corrupt (${file}): ${error instanceof Error ? error.message : String(error)}; confirm no stray process remains before removing it`);
-  }
+  });
+  if (parsed === undefined) return null;
   const r = parsed as Partial<PidRecord>;
   if (typeof r.pid !== 'number' || !Number.isInteger(r.pid) || r.pid <= 0 || typeof r.instanceId !== 'string' || !r.instanceId || typeof r.endpoint !== 'string' || !r.endpoint) {
     throw new Error(`pid file has invalid contents (${file}): expected { pid, instanceId, endpoint }; confirm no stray process remains before removing it`);
@@ -93,6 +84,3 @@ export async function removePidFileIfMatch(dataDir: string, expected: PidRecord 
   await removePidFile(dataDir);
   return true;
 }
-
-export const waitForExit = (pid: number, timeoutMs: number, isAlive: (pid: number) => boolean): Promise<boolean> =>
-  waitForPidExit(pid, timeoutMs, isAlive);

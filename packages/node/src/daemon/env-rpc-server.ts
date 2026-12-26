@@ -11,11 +11,10 @@ import type {
 } from '@helmx/protocol';
 import { createWatchManager } from './env-rpc-watch.js';
 import { createExecManager } from './env-rpc-exec.js';
-import { createFileRpcMethods, type FileAndReaderRpcMethods } from './env-rpc-files.js';
-import { createPipeHandler } from './env-rpc-pipe.js';
+import { createFileRpcMethods } from './env-rpc-files.js';
+import { createStreamHandlers } from './env-rpc-streams.js';
 import { createReaderRegistry } from './env-rpc-readers.js';
 import { drainingRejection, invalidInput, rpcFail } from './env-rpc-shared.js';
-import { createTunnelHandler } from './env-rpc-tunnel.js';
 import { LocalExecutionEnv } from './local-env.js';
 
 export interface NodeEnvRpcServerOptions {
@@ -99,19 +98,13 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
   const lifecycle = { isDisposed: () => disposed, isDraining: () => draining };
   const readers = createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDisposed: lifecycle.isDisposed });
   const execs = createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs });
-  const tunnels = createTunnelHandler({ ...lifecycle, openTunnelStream: options.openTunnelStream });
-  const pipes = createPipeHandler({
-    openPipeStream: options.openPipeStream,
-    shellEnv,
-    ...lifecycle,
-    detachableGraceMs: options.detachablePipeGraceMs,
-  });
-  const files = createFileRpcMethods({ envFor: (cwd) => cacheEntryFor(cwd).env, readers, pathUsage: options.pathUsage });
-  const pendingOperations = new Map<Promise<unknown>, 'commands' | 'tunnels' | 'pipe processes' | 'watches' | undefined>();
+  const streams = createStreamHandlers(options, lifecycle);
+  type Workload = 'commands' | 'tunnels' | 'pipe processes' | 'watches';
+  const pendingOperations = new Map<Promise<unknown>, Workload | undefined>();
 
   const guardRpc = <TInput, TOutput>(
     original: (input: TInput) => Promise<RpcResult<TOutput>>,
-    drainingWhat?: 'commands' | 'tunnels' | 'pipe processes' | 'watches',
+    drainingWhat?: Workload,
   ): ((input: TInput) => Promise<RpcResult<TOutput>>) =>
     async (input) => {
       if (disposed) return { ok: false, error: { code: 'aborted', message: 'server disposed' } };
@@ -132,10 +125,6 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       }
     };
 
-  const guardedFiles = Object.fromEntries(
-    Object.entries(files).map(([k, fn]) => [k, guardRpc(fn as (input: unknown) => Promise<RpcResult<unknown>>)]),
-  ) as FileAndReaderRpcMethods;
-
   let disposal: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
     if (disposal) return disposal;
@@ -143,8 +132,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     disposal = (async () => {
       readers.stopSweeper();
       execs.abortAll();
-      tunnels.destroyAllTunnels();
-      pipes.destroyAllPipes();
+      streams.closeAll();
       const watchSettled = await watches.closeAll();
       await Promise.allSettled(pendingOperations.keys());
       const readerSettled = await readers.closeAll();
@@ -161,7 +149,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
   };
 
   return {
-    ...guardedFiles,
+    ...createFileRpcMethods({ guardRpc, envFor: (cwd) => cacheEntryFor(cwd).env, readers, pathUsage: options.pathUsage }),
     envWatchOpen: guardRpc(watches.open, 'watches'),
     envWatchStop: guardRpc(watches.stop),
     envExec: guardRpc(execs.execOnce, 'commands'),
@@ -179,16 +167,16 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       const targets = Array.from(envs.values(), ({ env }) => env).filter((env) => cwd === undefined || env.cwd === cwd);
       await Promise.all(targets.map((env) => env.cleanup().catch(() => undefined)));
     },
-    nodeTunnelOpen: guardRpc(tunnels.nodeTunnelOpen, 'tunnels'),
-    nodeTunnelAbort: tunnels.nodeTunnelAbort,
-    nodePipeOpen: guardRpc(pipes.nodePipeOpen, 'pipe processes'),
-    nodePipeAbort: pipes.nodePipeAbort,
+    nodeTunnelOpen: guardRpc(streams.methods.nodeTunnelOpen, 'tunnels'),
+    nodeTunnelAbort: streams.methods.nodeTunnelAbort,
+    nodePipeOpen: guardRpc(streams.methods.nodePipeOpen, 'pipe processes'),
+    nodePipeAbort: streams.methods.nodePipeAbort,
     dispose,
-    setDraining: (value) => { draining = value === true; if (draining) pipes.teardownDetachablePipes(); },
+    setDraining: (value) => { draining = value === true; if (draining) streams.drain(); },
     getActiveExecCount: () => [...pendingOperations.values()].filter((what) => what === 'commands').length,
     getOpenReaderCount: readers.getOpenReaderCount,
-    getActiveTunnelCount: tunnels.getActiveTunnelCount,
-    getBlockingPipeCount: pipes.getBlockingPipeCount,
-    getActivePipeCount: pipes.getActivePipeCount,
+    getActiveTunnelCount: streams.getActiveTunnelCount,
+    getBlockingPipeCount: streams.getBlockingPipeCount,
+    getActivePipeCount: streams.getActivePipeCount,
   };
 }

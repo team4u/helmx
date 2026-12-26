@@ -9,11 +9,10 @@ import { Duplex, PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { TestContext } from 'vitest';
-import type { EnvExecOutputEvent, NodeHeartbeatInput } from '@helmx/protocol';
 import { sanitizedHostEnv, useTempDir as makeDir, waitFor as kitWaitFor, type CleanupRegistrar } from '@helmx/test-kit/node';
 import { defaultSpawnDaemon, runNodeCli, runNodeCliEntry, type NodeCliIo } from '../../src/cli.js';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer } from '../../src/daemon/env-rpc-server.js';
-import { startFakeHub, type ExtraUpgradeHandler, type FakeHub, type FakeHubLocal } from './fake-hub.js';
+export { openTokenHub, type TokenHubFixture } from './fake-hub.js';
 
 export interface Captured { out: string; err: string; code: number; }
 export interface PidRecord { pid: number; instanceId: string; endpoint: string; }
@@ -70,49 +69,6 @@ export const realIsAlive = (pid: number): boolean => {
 export const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string, intervalMs = 25): Promise<void> =>
   kitWaitFor(cond, { timeoutMs, intervalMs, message: `wait timed out: ${what}` });
 
-export interface TokenHubFixture extends FakeHub {
-  setExpectedToken(next: string): void;
-  heartbeatInputs(): NodeHeartbeatInput[];
-  execOutputs: EnvExecOutputEvent[];
-}
-
-export async function openTokenHub(
-  t: CleanupRegistrar,
-  options: {
-    expectedToken?: string;
-    reject?: boolean;
-    rejectReason?: string;
-    heartbeatMs?: number;
-    port?: number;
-    register?: FakeHubLocal['register'];
-    heartbeat?: FakeHubLocal['heartbeat'];
-    onExecOutput?: (event: EnvExecOutputEvent) => void;
-    extraUpgrade?: ExtraUpgradeHandler;
-  } = {},
-): Promise<TokenHubFixture> {
-  let expectedToken = options.expectedToken ?? '';
-  const execOutputs: EnvExecOutputEvent[] = [];
-  const hub = await startFakeHub({
-    port: options.port,
-    extraUpgrade: options.extraUpgrade,
-    local: {
-      register: options.register ?? ((input) =>
-        options.reject || (expectedToken !== '' && input.token !== expectedToken)
-          ? { ok: false, heartbeatMs: 0, reason: options.rejectReason ?? 'invalid token' }
-          : { ok: true, heartbeatMs: options.heartbeatMs ?? 60_000 }),
-      heartbeat: options.heartbeat ?? (() => true),
-      onEnvExecOutput: (e) => { execOutputs.push(e); options.onExecOutput?.(e); },
-    },
-  });
-  t.onTestFinished(() => hub.close());
-  return {
-    ...hub,
-    execOutputs,
-    setExpectedToken: (next) => { expectedToken = next; },
-    heartbeatInputs: () => hub.heartbeats.flatMap((b) => (b.input !== undefined ? [b.input] : [])),
-  };
-}
-
 export function openDaemonDir(t: TestContext, prefix: string): string {
   const dir = makeDir(t, prefix);
   t.onTestFinished(async () => { await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined); });
@@ -125,33 +81,20 @@ export function openEnvRpcServer(
   t: CleanupRegistrar,
   prefixOrOptions: string | EnvRpcOptions = 'helmx-node-rpc-',
   options: EnvRpcOptions = {},
-): { dir: string; server: NodeEnvRpcServer } {
+) {
   const dir = makeDir(t, typeof prefixOrOptions === 'string' ? prefixOrOptions : 'helmx-node-rpc-');
-  const server = createNodeEnvRpcServer({ defaultCwd: dir, ...(typeof prefixOrOptions === 'string' ? options : prefixOrOptions) });
+  return { dir, server: openEnvRpcAt(t, dir, typeof prefixOrOptions === 'string' ? options : prefixOrOptions) };
+}
+
+export function openEnvRpcAt(t: CleanupRegistrar, defaultCwd: string, options: EnvRpcOptions = {}): NodeEnvRpcServer {
+  const server = createNodeEnvRpcServer({ defaultCwd, ...options });
   t.onTestFinished(() => server.dispose().catch(() => undefined));
-  return { dir, server };
+  return server;
 }
 
 export async function writePidFile(dir: string, record: PidRecord): Promise<void> {
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'node.pid'), `${JSON.stringify(record)}\n`, 'utf8');
-}
-
-export function sendRawControl(endpoint: string, payload: Record<string, unknown>, timeoutMs = 10_000): Promise<{ ok: boolean; error?: string; result?: unknown } | null> {
-  return new Promise((resolve) => {
-    let buf = '';
-    const socket = net.connect(endpoint);
-    const done = (v: { ok: boolean; error?: string; result?: unknown } | null) => { clearTimeout(timer); socket.destroy(); resolve(v); };
-    const timer = setTimeout(() => done(null), timeoutMs);
-    socket.on('connect', () => socket.write(`${JSON.stringify(payload)}\n`));
-    socket.on('data', (c: Buffer) => {
-      buf += c.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl === -1) return;
-      try { done(JSON.parse(buf.slice(0, nl)) as { ok: boolean; error?: string; result?: unknown }); } catch { done(null); }
-    });
-    socket.on('error', () => done(null));
-  });
 }
 
 export function duplexPair(): [Duplex, Duplex] {

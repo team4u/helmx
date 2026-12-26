@@ -7,7 +7,10 @@ import { createRequire } from 'node:module';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { NodeInstallMode } from '@helmx/protocol';
-import { readCurrentRelease, requireReleaseEntry, withCrossProcessFileLock } from '@helmx/env-io';
+import {
+  controlEndpoint, controlRequest, readCurrentRelease, removeStaleControlEndpoint, requireReleaseEntry,
+  STOP_EXIT_TIMEOUT_MS, waitForPidExit, withCrossProcessFileLock,
+} from '@helmx/env-io';
 import {
   isAliveOf,
   logPathOf,
@@ -16,24 +19,18 @@ import {
   removePidFileIfMatch,
   startLockPath,
   UsageError,
-  waitForExit,
   writePidRecord,
   type NodeCliIo,
   type PidRecord,
 } from './cli-context.js';
 import {
-  controlEndpoint,
-  controlRequest,
-  CONTROL_STOP_TIMEOUT_MS,
-  CONTROL_TIMEOUT_MS,
+  requestTrackedDaemon,
   disconnectChildQuietly,
   formatFailureWithLogTail,
   killChildAndCleanEndpoint,
   NODE_CONTROL_PRODUCT,
   READY_TIMEOUT_MS,
-  removeStaleControlEndpoint,
   spawnDetachedAndAwaitReady,
-  STOP_EXIT_TIMEOUT_MS,
   type DaemonReadyState,
 } from './control.js';
 import { cliSelfEntry, detectNodeInstallMode } from './service-entry.js';
@@ -176,8 +173,8 @@ export async function startDaemon(
     try {
       await writePidRecord(dataDir, { pid, instanceId, endpoint });
     } catch (error) {
-      const stopped = await controlRequest(endpoint, { type: 'stop', instanceId }, CONTROL_STOP_TIMEOUT_MS, { pid, instanceId });
-      if (!stopped?.ok || !(await waitForExit(pid, STOP_EXIT_TIMEOUT_MS, isAlive))) {
+      const stopped = await requestTrackedDaemon({ endpoint, pid, instanceId }, 'stop');
+      if (!stopped?.ok || !(await waitForPidExit(pid, STOP_EXIT_TIMEOUT_MS, isAlive))) {
         throw new AggregateError([error], `failed to write PID record and could not confirm background process ${pid} stopped; manual cleanup required`);
       }
       await removePidFileIfMatch(dataDir, { pid, instanceId, endpoint });
@@ -189,11 +186,11 @@ export async function startDaemon(
 }
 
 async function stopTrackedInstance(io: NodeCliIo, dataDir: string, record: PidRecord): Promise<string | undefined> {
-  const response = await controlRequest(record.endpoint, { type: 'stop', instanceId: record.instanceId }, CONTROL_STOP_TIMEOUT_MS, { pid: record.pid, instanceId: record.instanceId });
+  const response = await requestTrackedDaemon(record, 'stop');
   if (!response?.ok) {
     return `failed to stop daemon (pid ${record.pid}, endpoint ${record.endpoint}): ${response === null ? 'control channel unreachable' : response.error ?? 'unknown'}; daemon may still be running — use helmx-node stop`;
   }
-  if (!(await waitForExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAliveOf(io)))) {
+  if (!(await waitForPidExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAliveOf(io)))) {
     return `pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms; pid file retained for diagnostics`;
   }
   if (await removePidFileIfMatch(dataDir, record)) await removeStaleControlEndpoint(record.endpoint);
@@ -244,7 +241,7 @@ export async function runForegroundLauncher(io: NodeCliIo, dataDir: string, effe
       }
       if (record === null) break;
       if (!isAlive(record.pid)) {
-        const response = await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, CONTROL_TIMEOUT_MS, { pid: record.pid, instanceId: record.instanceId }).catch(() => null);
+        const response = await requestTrackedDaemon(record, 'status').catch(() => null);
         if (!response?.ok) {
           stopError = `daemon pid ${record.pid} exited and control channel could not be verified; launcher exiting (run helmx-node start to restart)`;
           break;

@@ -2,7 +2,7 @@
  * Remote command execution manager for `NodeEnvRpcServer`: per-exec `AbortController`s,
  * UTF-16 surrogate-safe output chunking, and abort/timeout stdio drain grace.
  */
-import type { EnvExecInput, EnvExecOk, EnvExecOutputEvent, RpcResult } from '@helmx/protocol';
+import { pickDefinedFields, type EnvExecInput, type EnvExecOk, type EnvExecOutputEvent, type RpcResult } from '@helmx/protocol';
 import { invalidInput, rpcFail } from './env-rpc-shared.js';
 import type { LocalExecutionEnv } from './local-env.js';
 
@@ -25,17 +25,11 @@ export interface ExecManagerOptions {
   abortDrainGraceMs: number;
 }
 
-export interface ExecManager {
-  execOnce(input: EnvExecInput): Promise<RpcResult<EnvExecOk>>;
-  abortExec(execId: string): void;
-  abortAll(): void;
-}
-
-export function createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs }: ExecManagerOptions): ExecManager {
+export function createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs }: ExecManagerOptions) {
   const running = new Map<string, AbortController>();
 
   const execOnce = async (input: EnvExecInput): Promise<RpcResult<EnvExecOk>> => {
-    const { execId, command, cwd, timeout, spill, window } = input;
+    const { execId, command, cwd, timeout } = input;
     if (typeof execId !== 'string' || execId.length === 0 || execId.length > 128) return invalidInput(`Invalid execId: ${JSON.stringify(execId)}`);
     if (running.has(execId)) return invalidInput(`Duplicate execId in flight: ${JSON.stringify(execId)}`);
 
@@ -51,53 +45,37 @@ export function createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars,
       }
     };
 
-    let settled = false;
-    let resolveRpc!: (result: RpcResult<EnvExecOk>) => void;
-    const drainTimers = new Set<NodeJS.Timeout>();
-    const finish = (result: RpcResult<EnvExecOk>): void => {
-      if (settled) return;
-      settled = true;
-      resolveRpc(result);
-    };
-    const promise = new Promise<RpcResult<EnvExecOk>>((resolve) => { resolveRpc = resolve; });
-
-    controller.signal.addEventListener('abort', () => {
-      if (!settled) drainTimers.add(setTimeout(() => finish({ ok: false, error: { code: 'aborted', message: 'Command aborted (stdio drain grace exceeded)' } }), abortDrainGraceMs));
-    }, { once: true });
-
-    if (timeout !== undefined && Number.isFinite(timeout) && timeout > 0) {
-      drainTimers.add(setTimeout(() => {
-        if (settled) return;
-        controller.abort(new Error('Command timed out'));
-        finish({ ok: false, error: { code: 'timeout', message: `Command timed out after ${timeout} seconds` } });
-      }, timeout * 1000 + abortDrainGraceMs));
-    }
-
+    let drain: NodeJS.Timeout | undefined;
+    let deadline: NodeJS.Timeout | undefined;
     try {
-      void lease.env.exec(command, {
-        ...(cwd === undefined ? {} : { cwd }),
-        ...(input.env === undefined ? {} : { env: input.env }),
-        ...(input.inheritEnv === undefined ? {} : { inheritEnv: input.inheritEnv }),
-        ...(timeout === undefined ? {} : { timeout }),
-        ...(spill === undefined ? {} : { spill }),
-        ...(window === undefined ? {} : { window }),
-        onOutput: (text, info) => emit(text, info.stream, info.skipped),
-      }, controller.signal).then(
-        (v) => finish(v.ok ? { ok: true, value: v.value } : rpcFail(v.error)),
-        (e: unknown) => finish(rpcFail(e)),
-      );
-      return await promise;
+      return await new Promise<RpcResult<EnvExecOk>>((finish, reject) => {
+        controller.signal.addEventListener('abort', () => {
+          drain = setTimeout(() => finish({
+            ok: false, error: { code: 'aborted', message: 'Command aborted (stdio drain grace exceeded)' },
+          }), abortDrainGraceMs);
+        }, { once: true });
+        if (timeout !== undefined && Number.isFinite(timeout) && timeout > 0) {
+          deadline = setTimeout(() => {
+            controller.abort(new Error('Command timed out'));
+            finish({ ok: false, error: { code: 'timeout', message: `Command timed out after ${timeout} seconds` } });
+          }, timeout * 1000 + abortDrainGraceMs);
+        }
+        void lease.env.exec(command, {
+          ...pickDefinedFields(input, 'cwd', 'env', 'inheritEnv', 'timeout', 'spill', 'window'),
+          onOutput: (text, _ctx, info) => emit(text, info.stream, info.skipped),
+        }, controller.signal).then((r) => finish(r.ok ? r : rpcFail(r.error)), reject);
+      });
     } finally {
       running.delete(execId);
       lease.release();
-      for (const timer of drainTimers) clearTimeout(timer);
-      drainTimers.clear();
+      clearTimeout(drain);
+      clearTimeout(deadline);
     }
   };
 
   return {
     execOnce,
-    abortExec: (execId) => running.get(execId)?.abort(new Error('aborted by hub')),
+    abortExec: (execId: string) => running.get(execId)?.abort(new Error('aborted by hub')),
     abortAll: () => { for (const c of running.values()) c.abort(new Error('connection closed')); },
   };
 }

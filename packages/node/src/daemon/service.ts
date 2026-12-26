@@ -14,8 +14,6 @@ import {
   type ServiceSpec,
 } from '@helmx/env-io';
 
-export type { LinuxUnitState, OsServiceProfile, ServiceExec, ServiceOperationOptions, ServiceOperationResult, ServiceSpec } from '@helmx/env-io';
-export { defaultServiceExec, isLinuxUnitCrashed, readLinuxServiceLogs, readLinuxUnitState } from '@helmx/env-io';
 export type NodeServiceStatus = OsServiceStatus;
 export interface NodeServiceSpecOptions extends ServiceOperationOptions { hubUrl?: string; }
 

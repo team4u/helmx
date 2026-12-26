@@ -4,7 +4,8 @@
  * enforces active connection generation & AbortSignal, and yields a Duplex.
  */
 import type { Duplex } from 'node:stream';
-import { WebSocket, createWebSocketStream, type ClientOptions } from 'ws';
+import { WebSocket, createWebSocketStream } from 'ws';
+import { NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES } from '@helmx/protocol';
 import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io';
 
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -14,23 +15,19 @@ const FIRST_FRAME_MAX_BYTES = 64 * 1024;
 export interface OpenNodeWsStreamOptions {
   readonly label: 'pipe' | 'tunnel';
   readonly wsUrl: string;
-  readonly helloPayload: Record<string, string>;
+  readonly id: string;
+  readonly nodeId: string;
+  readonly token: string;
   readonly isGenerationActive: () => boolean;
   readonly signal?: AbortSignal;
-  readonly wsOptions?: ClientOptions;
-  readonly streamHighWaterMark?: number;
-  readonly keepaliveIntervalMs?: number;
-  readonly keepaliveMaxMissedPongs?: number;
-  readonly mapRejectionCode: (record: { type: string; code?: unknown }) => string;
 }
 
 const codedError = (message: string, code: string): Error => Object.assign(new Error(message), { code });
 
 export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Duplex> {
-  const {
-    label, wsUrl, helloPayload, isGenerationActive, signal, wsOptions,
-    streamHighWaterMark, keepaliveIntervalMs, keepaliveMaxMissedPongs, mapRejectionCode,
-  } = options;
+  const { label, wsUrl, id, nodeId, token, isGenerationActive, signal } = options;
+  const pipe = label === 'pipe';
+  const helloPayload = pipe ? { pipeId: id, nodeId, token } : { nodeId, token, tunnelId: id };
   if (!isGenerationActive()) return Promise.reject(codedError(`${label} transport unavailable (connection generation retired)`, 'aborted'));
   if (signal?.aborted) return Promise.reject(codedError(`${label} handshake aborted`, 'aborted'));
 
@@ -91,15 +88,14 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
         }
         detachHandshake();
         settled = true;
-        attachWsKeepalive(ws!, {
-          ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
-          ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
-        });
-        resolve(streamHighWaterMark !== undefined ? createWebSocketStream(ws!, { highWaterMark: streamHighWaterMark }) : createWebSocketStream(ws!));
+        attachWsKeepalive(ws!);
+        resolve(pipe ? createWebSocketStream(ws!, { highWaterMark: NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES }) : createWebSocketStream(ws!));
         return;
       }
       const detail = typeof record.message === 'string' ? record.message : JSON.stringify(frame).slice(0, 200);
-      fail(codedError(`${label} handshake rejected: ${detail}`, mapRejectionCode({ type: record.type, code: record.code })), false);
+      const reason = pipe ? record.code : record.type;
+      const code = reason === 'timeout' || (pipe && reason === 'permission_denied') ? reason : 'invalid';
+      fail(codedError(`${label} handshake rejected: ${detail}`, code), false);
     };
 
     if (signal?.aborted) { onAbort(); return; }
@@ -108,7 +104,7 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
     frameTimer = setTimeout(() => fail(codedError(`${label} control frame timed out after ${FIRST_FRAME_TIMEOUT_MS}ms`, 'timeout')), FIRST_FRAME_TIMEOUT_MS);
 
     try {
-      ws = wsOptions !== undefined ? new WebSocket(wsUrl, wsOptions) : new WebSocket(wsUrl);
+      ws = pipe ? new WebSocket(wsUrl, { maxPayload: 1024 * 1024 }) : new WebSocket(wsUrl);
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)));
       return;
