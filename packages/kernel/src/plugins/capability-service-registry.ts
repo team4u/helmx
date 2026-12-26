@@ -4,21 +4,27 @@
  *
  * Responsibilities:
  * - Validate `capabilityId` format at registration and consumption boundaries;
- * - Track capability implementations by unique registration token so manual release is idempotent
+ * - Track capability implementations by unique registration object so manual release is idempotent
  *   and disable/stop/rollback automatically releases all capabilities owned by a plugin;
  * - Filter consumed views strictly to active (enabled, idle, error-free) plugins;
  * - Provide read-only change subscription (`onCapabilityChanged`) so kernel subsystems (e.g.
  *   `ModelRegistry` consuming `'helmx.model-tiers'`) react without bespoke per-plugin host ports.
  */
 import { HelmxError, type ProvidedCapability } from '@helmx/protocol';
+import { idempotentRelease } from './shared.js';
 
 /** Valid capability identifier format: lowercase alphanumeric start, up to 64 chars (`a-z`, `0-9`, `.`, `_`, `-`). */
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-interface CapabilityEntry {
-  readonly token: symbol;
-  readonly pluginId: string;
-  readonly impl: unknown;
+function subscribe<T>(index: Map<string, Set<T>>, id: string, entry: T): () => boolean {
+  const bucket = index.get(id) ?? new Set<T>();
+  index.set(id, bucket);
+  bucket.add(entry);
+  return () => {
+    if (!bucket.delete(entry)) return false;
+    if (!bucket.size && index.get(id) === bucket) index.delete(id);
+    return true;
+  };
 }
 
 function assertValidCapabilityId(capabilityId: string, pluginId?: string): void {
@@ -33,7 +39,7 @@ function assertValidCapabilityId(capabilityId: string, pluginId?: string): void 
 }
 
 export class CapabilityServiceRegistry {
-  private readonly entriesByCapability = new Map<string, CapabilityEntry[]>();
+  private readonly entriesByCapability = new Map<string, Set<ProvidedCapability<unknown>>>();
   private readonly listenersByCapability = new Map<string, Set<() => void>>();
 
   /**
@@ -50,28 +56,7 @@ export class CapabilityServiceRegistry {
         { pluginId, capabilityId },
       );
     }
-    const token = Symbol(`cap:${pluginId}:${capabilityId}`);
-    let list = this.entriesByCapability.get(capabilityId);
-    if (!list) {
-      list = [];
-      this.entriesByCapability.set(capabilityId, list);
-    }
-    list.push({ token, pluginId, impl });
-
-    let released = false;
-    return () => {
-      if (released) return false;
-      released = true;
-      const bucket = this.entriesByCapability.get(capabilityId);
-      if (!bucket) return false;
-      const idx = bucket.findIndex((entry) => entry.token === token);
-      if (idx === -1) return false;
-      bucket.splice(idx, 1);
-      if (bucket.length === 0) {
-        this.entriesByCapability.delete(capabilityId);
-      }
-      return true;
-    };
+    return subscribe(this.entriesByCapability, capabilityId, { pluginId, impl });
   }
 
   /**
@@ -80,9 +65,8 @@ export class CapabilityServiceRegistry {
   consume<T>(capabilityId: string, activePluginIds: ReadonlySet<string>): ReadonlyArray<ProvidedCapability<T>> {
     assertValidCapabilityId(capabilityId);
     const bucket = this.entriesByCapability.get(capabilityId);
-    if (!bucket || bucket.length === 0) return Object.freeze([]);
     const out: ProvidedCapability<T>[] = [];
-    for (const entry of bucket) {
+    for (const entry of bucket ?? []) {
       if (!activePluginIds.has(entry.pluginId)) continue;
       out.push(Object.freeze({ pluginId: entry.pluginId, impl: entry.impl as T }));
     }
@@ -91,27 +75,25 @@ export class CapabilityServiceRegistry {
 
   /** Lists distinct capability IDs currently registered by `pluginId`. */
   getProvidedCapabilityIds(pluginId: string): string[] {
-    const out: string[] = [];
-    for (const [capabilityId, bucket] of this.entriesByCapability) {
-      if (bucket.some((entry) => entry.pluginId === pluginId)) {
-        out.push(capabilityId);
+    const ids: string[] = [];
+    for (const [id, bucket] of this.entriesByCapability) {
+      for (const entry of bucket) {
+        if (entry.pluginId !== pluginId) continue;
+        ids.push(id);
+        break;
       }
     }
-    return out;
+    return ids;
   }
 
   /** Removes all capability registrations owned by `pluginId`; returns affected capability IDs. */
   removePlugin(pluginId: string): string[] {
     const affected: string[] = [];
-    for (const [capabilityId, bucket] of [...this.entriesByCapability.entries()]) {
-      const remaining = bucket.filter((entry) => entry.pluginId !== pluginId);
-      if (remaining.length === bucket.length) continue;
-      affected.push(capabilityId);
-      if (remaining.length === 0) {
-        this.entriesByCapability.delete(capabilityId);
-      } else {
-        this.entriesByCapability.set(capabilityId, remaining);
-      }
+    for (const [id, bucket] of this.entriesByCapability) {
+      const before = bucket.size;
+      for (const entry of bucket) if (entry.pluginId === pluginId) bucket.delete(entry);
+      if (bucket.size !== before) affected.push(id);
+      if (!bucket.size) this.entriesByCapability.delete(id);
     }
     return affected;
   }
@@ -127,32 +109,13 @@ export class CapabilityServiceRegistry {
         { capabilityId },
       );
     }
-    let set = this.listenersByCapability.get(capabilityId);
-    if (!set) {
-      set = new Set();
-      this.listenersByCapability.set(capabilityId, set);
-    }
-    set.add(listener);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      set?.delete(listener);
-      if (set && set.size === 0) {
-        this.listenersByCapability.delete(capabilityId);
-      }
-    };
+    return idempotentRelease(subscribe(this.listenersByCapability, capabilityId, listener));
   }
 
   /** Notifies registered listeners for each affected capability ID (isolates listener exceptions). */
   notifyChanged(capabilityIds: Iterable<string>): void {
-    const seen = new Set<string>();
-    for (const capabilityId of capabilityIds) {
-      if (seen.has(capabilityId)) continue;
-      seen.add(capabilityId);
-      const listeners = this.listenersByCapability.get(capabilityId);
-      if (!listeners || listeners.size === 0) continue;
-      for (const listener of [...listeners]) {
+    for (const id of new Set(capabilityIds)) {
+      for (const listener of [...(this.listenersByCapability.get(id) ?? [])]) {
         try {
           listener();
         } catch {

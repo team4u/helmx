@@ -19,7 +19,6 @@ import {
   type MaybePromise,
   type ModelExecutionMode,
   type ModelTurnTraceSource,
-  type PluginBuildProvider,
   type PluginConfigCatalogEntry,
   pluginConfigMetadata,
   pluginConfigProperties,
@@ -46,7 +45,8 @@ import {
   assertDependenciesSatisfied,
   assertNoDependencyCycle,
   assertNoEnabledDependents,
-  collectDependents,
+  dependencyUsages,
+  PLUGIN_ID_PATTERN,
   isPluginStateActive,
   markDependentsBroken,
   normalizeDependencies,
@@ -55,7 +55,7 @@ import {
 import type { PluginRegisterOptions } from './plugin-host.js';
 import { jsonClone, toJsonSafeError, type JsonSafeErrorInfo } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
-import type { PluginConfigStore, PluginHostBackend, PluginInUseItem, PluginProviderPort, PluginState, ProviderEntry, ServiceEntry } from './types.js';
+import type { PluginConfigStore, PluginHostOptions, PluginInUseItem, PluginProviderPort, PluginState, ProviderEntry, ServiceEntry } from './types.js';
 import type { ClientLifecycleLookup, UiRegistry } from './ui-registry.js';
 import { assertUiCompleterActionBindings } from './ui-validation.js';
 
@@ -67,7 +67,7 @@ const errMsg = (err: unknown): string => (err instanceof Error ? err.message : S
 
 export function assertDefinition(def: PluginDefinition): void {
   if (!def || typeof def.id !== 'string' || !def.id) throw new HelmxError('invalid_plugin_definition', 'Plugin definition is missing id', 400);
-  if (!/^[A-Za-z0-9:_-]+$/.test(def.id)) throw new HelmxError('invalid_plugin_definition', `Plugin id may only contain letters, digits, :, _, or -: ${def.id}`, 400);
+  if (!PLUGIN_ID_PATTERN.test(def.id)) throw new HelmxError('invalid_plugin_definition', `Plugin id may only contain letters, digits, :, _, or -: ${def.id}`, 400);
   for (const field of ['name', 'description'] as const) {
     if (def[field] !== undefined && parseNonEmptyLocalizedText(def[field]) === undefined) {
       throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} ${field} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`, 400, { pluginId: def.id, field });
@@ -106,17 +106,6 @@ export function assertActive(state: PluginState): void {
   }
   if (state.lastError !== undefined) {
     throw new HelmxError('plugin_disabled', `Plugin ${state.definition.id} is in failed state (${state.lastError.code})`, 409, { pluginId: state.definition.id, status: 'failed', error: state.lastError });
-  }
-}
-
-export function isCurrentContext(state: PluginState, epoch: number, current: PluginState | undefined): boolean {
-  return current === state && epoch === state.epoch && state.phase !== 'deactivating' && !state.servicesStopped && (state.phase === 'defining' || state.enabled);
-}
-
-export function assertContextUsable(state: PluginState, epoch: number, what: string, current: PluginState | undefined, isDisposed: boolean): void {
-  if (isDisposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-  if (!isCurrentContext(state, epoch, current)) {
-    throw new HelmxError('plugin_context_expired', `Plugin ${state.definition.id} ${what} has expired (plugin disabled or cycled)`, 409);
   }
 }
 
@@ -217,8 +206,10 @@ async function registerProviders(state: PluginState, port?: PluginProviderPort):
   }
 }
 
-export function assertProvidersIdle(pluginId: string, state: PluginState | undefined, port?: PluginProviderPort): void {
-  if (!state || state.providers.length === 0) return;
+export function assertPluginIdle(state: PluginState, tracker: PluginTaskTracker, port?: PluginProviderPort): void {
+  const pluginId = state.definition.id;
+  assertNoLiveTasks(pluginId, state, tracker);
+  if (state.providers.length === 0) return;
   try { port?.assertIdle?.(pluginId); } catch (err) {
     if (err instanceof HelmxError) throw err;
     throw new HelmxError('plugin_has_live_tasks', `Plugin ${pluginId} provider port reported active in-flight tasks: ${errMsg(err)}`, 409, { pluginId, providerIdleCheckError: toJsonSafeError(err) });
@@ -324,9 +315,9 @@ export async function stopEnabledPluginServices(enabledInOrder: PluginState[]): 
   if (errors.length > 0) throw new HelmxError('plugin_service_stop_failed', `Failed to stop plugin services: ${errors.map((e) => e.pluginId).join(', ')}`, 500, { errors });
 }
 
-export function assertNoLiveTasks(pluginId: string, state: PluginState | undefined, tracker: PluginTaskTracker): void {
+function assertNoLiveTasks(pluginId: string, state: PluginState, tracker: PluginTaskTracker): void {
   const labels: string[] = [];
-  for (const svc of state?.services ?? []) {
+  for (const svc of state.services) {
     if (!svc.started || !svc.liveTasks) continue;
     let declared: string[];
     try { declared = svc.liveTasks(); } catch (err) {
@@ -352,30 +343,20 @@ export interface PluginHostRegistries {
   channelRegistry: PluginChannelRegistry;
 }
 
-export interface PluginLifecycleContext extends PluginHostRegistries {
+export interface PluginLifecycleContext extends PluginHostRegistries, ClientLifecycleLookup, Pick<PluginHostOptions, 'host' | 'providers' | 'buildProvider'> {
   plugins: Map<string, PluginState>;
   tracker: PluginTaskTracker;
   configStore?: PluginConfigStore;
-  dataDir: string;
-  host: PluginHostBackend;
-  providers?: PluginProviderPort;
-  buildProvider?: PluginBuildProvider;
   servicesStarted: boolean;
   servicesReconciled: boolean;
   redactText?: (text: string) => string;
   emitPluginChanged: (state: PluginState) => void;
   emitDiagnostic?: KernelDiagnosticEmitter;
   createPluginContext: (state: PluginState, epoch: number) => HelmxPluginContext;
-  getPluginLifecycle: ClientLifecycleLookup['getPluginLifecycle'];
   ensureTransientSessionDocListener?: (pluginId: string) => void;
-  isDisposed: () => boolean;
 }
 
-export function removePluginRegistries(
-  pluginId: string,
-  r: Pick<PluginHostRegistries, 'capabilityRegistry' | 'capabilityServiceRegistry' | 'uiRegistry' | 'docRegistry' | 'channelRegistry'>,
-  notifyCapabilities = true,
-): void {
+function removePluginRegistries(pluginId: string, r: PluginHostRegistries, notifyCapabilities = true): void {
   r.capabilityRegistry.removePlugin(pluginId);
   const affected = r.capabilityServiceRegistry.removePlugin(pluginId);
   r.uiRegistry.removePlugin(pluginId);
@@ -392,10 +373,10 @@ function clearPluginRegistrations(state: PluginState, r: PluginHostRegistries & 
   removePluginRegistries(pluginId, r, state.enabled);
 }
 
-export async function teardownPluginState(state: PluginState, opts: { stopServices: boolean }, r: PluginHostRegistries & Pick<PluginLifecycleContext, 'host'>): Promise<void> {
+async function teardownPluginState(state: PluginState, r: PluginLifecycleContext, stopServices = true): Promise<void> {
   const pluginId = state.definition.id;
   r.channelRegistry.closePluginSessions(pluginId);
-  const stopErrors = opts.stopServices ? await stopServiceList(state, state.services) : [];
+  const stopErrors = stopServices ? await stopServiceList(state, state.services) : [];
   const providerErrors = await unregisterReverse(state.providers);
   const releaseErrors: Array<{ error: JsonSafeErrorInfo }> = [];
   try {
@@ -438,7 +419,7 @@ function purgePluginEntries(pluginId: string, ctx: PluginLifecycleContext): void
 
 export async function rollbackIsolatedPlugin(state: PluginState, err: unknown, stage: PluginDiagnosticError['stage'], ctx: PluginLifecycleContext): Promise<void> {
   state.phase = 'deactivating';
-  try { await teardownPluginState(state, { stopServices: stage === 'enable' }, ctx); } catch (rollbackErr) {
+  try { await teardownPluginState(state, ctx, stage === 'enable'); } catch (rollbackErr) {
     const diag = { level: 'error' as const, source: 'plugins.rollback', message: `isolated teardown failed for ${state.definition.id}`, error: rollbackErr };
     if (ctx.emitDiagnostic) ctx.emitDiagnostic(diag); else emitDiagnostic(undefined, undefined, diag);
   }
@@ -499,10 +480,11 @@ export function registerFailedPlaceholder(
   ctx.emitPluginChanged(state);
 }
 
-function assertEnableCommitChecks(state: PluginState, ctx: PluginLifecycleContext): void {
+function checkActivation(state: PluginState, ctx: PluginLifecycleContext, bindings = true): void {
   const pluginId = state.definition.id, activeIds = getActiveEnabledPluginIds(ctx.plugins);
   ctx.uiRegistry.assertCrossPluginUnique(pluginId, activeIds);
   ctx.capabilityRegistry.assertCrossPluginUnique(pluginId, activeIds);
+  if (!bindings) return;
   assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, true);
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
 }
@@ -510,7 +492,7 @@ function assertEnableCommitChecks(state: PluginState, ctx: PluginLifecycleContex
 async function activateServicesAndProviders(state: PluginState, ctx: PluginLifecycleContext): Promise<void> {
   const pluginId = state.definition.id;
   ctx.ensureTransientSessionDocListener?.(pluginId);
-  await ctx.uiRegistry.precompileClientModules(pluginId, { getPluginLifecycle: ctx.getPluginLifecycle, dataDir: ctx.dataDir, isDisposed: ctx.isDisposed });
+  await ctx.uiRegistry.precompileClientModules(pluginId, ctx);
   await registerProviders(state, ctx.providers);
   if (!ctx.servicesStarted) return;
   await runServiceHook(state, 'prepare');
@@ -518,8 +500,7 @@ async function activateServicesAndProviders(state: PluginState, ctx: PluginLifec
   if (ctx.servicesReconciled) await runServiceHook(state, 'reconcile');
 }
 
-function commitEnabled(state: PluginState, ctx: PluginLifecycleContext): void {
-  state.enabled = true; state.phase = 'idle';
+function notifyProvided(state: PluginState, ctx: PluginLifecycleContext): void {
   const provided = ctx.capabilityServiceRegistry.getProvidedCapabilityIds(state.definition.id);
   if (provided.length > 0) ctx.capabilityServiceRegistry.notifyChanged(provided);
 }
@@ -551,34 +532,79 @@ export async function runRegisterTransaction(definition: PluginDefinition, optio
   };
   ctx.plugins.set(pluginId, state);
 
-  const onFail = async (err: unknown, stage: 'define' | 'enable', stopServices: boolean): Promise<void> => {
-    if (isolate) return rollbackIsolatedPlugin(state, err, stage, ctx);
-    let rollbackError: JsonSafeErrorInfo | undefined;
-    try { await teardownPluginState(state, { stopServices }, ctx); } catch (e) { rollbackError = toJsonSafeError(e); }
-    state.enabled = false;
-    purgePluginEntries(pluginId, ctx);
-    throw attachRollbackError(err, rollbackError) ??
-      new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed: ${errMsg(err)}`, 500, { pluginId, registerSeq: seq, ...(rollbackError ? { rollbackError } : {}) });
-  };
+  return defineAndActivate(state, ctx, { options, seq, wantsEnabled });
+}
 
+export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycleContext): Promise<void> {
+  const state = requirePlugin(ctx.plugins, pluginId);
+  if (state.enabled) return;
+  if (state.loadFailed === true) {
+    throw new HelmxError('plugin_load_failed', `Plugin ${pluginId} failed to load (${state.lastError?.message ?? 'unknown error'}); fix plugin source and reload or restart Hub`, 409, { pluginId, error: state.lastError });
+  }
+  assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
+  return defineAndActivate(state, ctx);
+}
+
+async function defineAndActivate(
+  state: PluginState, ctx: PluginLifecycleContext,
+  registration?: { options: PluginRegisterOptions; seq: number; wantsEnabled: boolean },
+): Promise<void> {
+  const pluginId = state.definition.id;
+  const { configSchema, humanChannel } = state;
+  if (!registration) {
+    state.epoch += 1;
+    state.servicesStopped = false;
+    clearPluginRegistrations(state, ctx);
+    state.configSchema = null;
+    state.humanChannel = null;
+    state.phase = 'defining';
+  }
+  let stage: 'define' | 'enable' = registration ? 'define' : 'enable';
+  let persisted = false;
   try {
     await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
     assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
-    if (options.onManifestProjected) {
-      options.onManifestProjected(buildPluginManifestProjection({ state, capabilityRegistry: ctx.capabilityRegistry, uiRegistry: ctx.uiRegistry, docRegistry: ctx.docRegistry, redactText: ctx.redactText, includeCurrentRegistrations: true }));
-    }
-  } catch (err) { await onFail(err, 'define', false); return; }
-
-  if (wantsEnabled) {
-    try {
-      assertEnableCommitChecks(state, ctx);
+    registration?.options.onManifestProjected?.(buildPluginManifestProjection({ ...ctx, state, includeCurrentRegistrations: true }));
+    if (registration?.wantsEnabled === false) {
+      await teardownPluginState(state, ctx, false);
+      state.epoch += 1;
+      state.phase = 'idle';
+    } else {
+      stage = 'enable';
+      // A hot enable checks external bindings at commit. Initial registration also checks before mounting.
+      checkActivation(state, ctx, !!registration);
       await activateServicesAndProviders(state, ctx);
-      assertEnableCommitChecks(state, ctx);
-      commitEnabled(state, ctx);
-    } catch (err) { await onFail(err, 'enable', true); return; }
-  } else {
-    try { await teardownPluginState(state, { stopServices: false }, ctx); } catch (err) { await onFail(err, 'define', false); return; }
-    state.epoch += 1; state.phase = 'idle';
+      if (!registration) {
+        await persistEnabled(ctx.configStore, state, true);
+        persisted = true;
+      }
+      checkActivation(state, ctx);
+      state.lastError = undefined;
+      state.enabled = true;
+      state.phase = 'idle';
+      notifyProvided(state, ctx);
+    }
+  } catch (err) {
+    if (registration && state.isolateFailure) return rollbackIsolatedPlugin(state, err, stage, ctx);
+    let rollbackError: JsonSafeErrorInfo | undefined;
+    try { await teardownPluginState(state, ctx, stage === 'enable'); } catch (e) { rollbackError = toJsonSafeError(e); }
+    state.enabled = false;
+    if (registration) {
+      purgePluginEntries(pluginId, ctx);
+      throw attachRollbackError(err, rollbackError) ??
+        new HelmxError('plugin_registration_failed', `Plugin ${pluginId} registration failed: ${errMsg(err)}`, 500, { pluginId, registerSeq: registration.seq, ...(rollbackError ? { rollbackError } : {}) });
+    }
+    state.configSchema = configSchema;
+    state.humanChannel = humanChannel;
+    state.epoch += 1;
+    state.phase = 'idle';
+    if (persisted && ctx.configStore?.setEnabled) {
+      try { await persistEnabled(ctx.configStore, state, false); } catch (e) { rollbackError ??= toJsonSafeError(e); }
+    }
+    state.lastError = toDiagError(err, 'enable');
+    ctx.emitPluginChanged(state);
+    throw attachRollbackError(err, rollbackError) ??
+      new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errMsg(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
   }
   ctx.emitPluginChanged(state);
 }
@@ -598,9 +624,7 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
   }
   const appendDeps = () => {
     const known = new Set(usages.filter((u) => u.kind === 'plugin_dependency').map((u) => u.id));
-    const adds = collectDependents(ctx.plugins, pluginId).filter((d) => !known.has(d.definition.id))
-      .map((d): PluginInUseItem => ({ kind: 'plugin_dependency', id: d.definition.id, label: `Plugin ${d.definition.id} depends on ${pluginId} (${d.enabled ? 'enabled' : 'enabling'})` }));
-    if (adds.length > 0) usages.unshift(...adds);
+    usages.unshift(...dependencyUsages(ctx.plugins, pluginId).filter(d => !known.has(d.id)));
   };
   appendDeps();
   const providerIds = state.providers.map((p) => p.provider.id);
@@ -621,103 +645,59 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
   return usages;
 }
 
-async function preflightDeactivate(pluginId: string, state: PluginState, skipInUse: boolean, verb: 'unregistering' | 'disabling', ctx: PluginLifecycleContext): Promise<void> {
-  assertNoLiveTasks(pluginId, state, ctx.tracker);
-  assertProvidersIdle(pluginId, state, ctx.providers);
-  if (!skipInUse) {
+export async function deactivatePlugin(
+  pluginId: string, operation: 'disable' | 'unregister', options: { force?: boolean; skipInUse?: boolean }, ctx: PluginLifecycleContext,
+): Promise<void> {
+  const state = requirePlugin(ctx.plugins, pluginId);
+  const remove = operation === 'unregister';
+  if (remove) assertNoEnabledDependents(ctx.plugins, pluginId);
+  if (!state.enabled) {
+    if (!remove) return;
+    await teardownPluginState(state, ctx, false);
+    purgePluginEntries(pluginId, ctx);
+    return ctx.emitPluginChanged(state);
+  }
+  assertPluginIdle(state, ctx.tracker, ctx.providers);
+  if (options.force !== true && !(remove && options.skipInUse === true)) {
     const usages = await collectPluginInUse(pluginId, state, ctx);
     if (usages.length > 0) {
+      const verb = remove ? 'unregistering' : 'disabling';
       throw new HelmxError('plugin_in_use', `Plugin ${pluginId} has ${usages.length} active resource usage(s); ${verb} may break dependent features (pass force to override)`, 409, { pluginId, usages });
     }
   }
-  assertNoLiveTasks(pluginId, state, ctx.tracker);
-  assertProvidersIdle(pluginId, state, ctx.providers);
-}
-
-export async function runUnregisterTransaction(pluginId: string, options: { force?: boolean; skipInUse?: boolean }, ctx: PluginLifecycleContext): Promise<void> {
-  const state = requirePlugin(ctx.plugins, pluginId);
-  assertNoEnabledDependents(ctx.plugins, pluginId);
-  if (!state.enabled) { await teardownPluginState(state, { stopServices: false }, ctx); purgePluginEntries(pluginId, ctx); ctx.emitPluginChanged(state); return; }
-  await preflightDeactivate(pluginId, state, options.force === true || options.skipInUse === true, 'unregistering', ctx);
+  // No await between the last occupancy check and closing admission.
+  assertPluginIdle(state, ctx.tracker, ctx.providers);
   state.phase = 'deactivating';
   let stopError: { err: unknown } | undefined;
-  try { await teardownPluginState(state, { stopServices: true }, ctx); } catch (err) { stopError = { err }; }
-  state.enabled = false;
-  purgePluginEntries(pluginId, ctx);
-  settleLifecycleChanged(state, stopError, undefined, () => ctx.emitPluginChanged(state));
-}
-
-export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycleContext): Promise<void> {
-  const state = requirePlugin(ctx.plugins, pluginId);
-  if (state.enabled) return;
-  if (state.loadFailed === true) {
-    throw new HelmxError('plugin_load_failed', `Plugin ${pluginId} failed to load (${state.lastError?.message ?? 'unknown error'}); fix plugin source and reload or restart Hub`, 409, { pluginId, error: state.lastError });
-  }
-  assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
-  const prevSchema = state.configSchema, prevChannel = state.humanChannel;
-  state.epoch += 1; state.servicesStopped = false;
-  clearPluginRegistrations(state, ctx);
-  state.configSchema = null; state.humanChannel = null; state.phase = 'defining';
-  let persistedEnabled = false;
-  try {
-    await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
-    assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, false);
-    const activeIds = getActiveEnabledPluginIds(ctx.plugins);
-    ctx.uiRegistry.assertCrossPluginUnique(pluginId, activeIds);
-    ctx.capabilityRegistry.assertCrossPluginUnique(pluginId, activeIds);
-    await activateServicesAndProviders(state, ctx);
-    await persistEnabled(ctx.configStore, state, true);
-    persistedEnabled = true;
-    assertEnableCommitChecks(state, ctx);
-    state.lastError = undefined;
-    commitEnabled(state, ctx);
-  } catch (err) {
-    let rollbackError: JsonSafeErrorInfo | undefined;
-    try { await teardownPluginState(state, { stopServices: true }, ctx); } catch (e) { rollbackError = toJsonSafeError(e); }
-    state.configSchema = prevSchema; state.humanChannel = prevChannel; state.enabled = false; state.epoch += 1; state.phase = 'idle';
-    if (persistedEnabled && ctx.configStore?.setEnabled) {
-      try { await persistEnabled(ctx.configStore, state, false); } catch (e) { rollbackError ??= toJsonSafeError(e); }
-    }
-    state.lastError = toDiagError(err, 'enable');
-    ctx.emitPluginChanged(state);
-    throw attachRollbackError(err, rollbackError) ??
-      new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errMsg(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
-  }
-  ctx.emitPluginChanged(state);
-}
-
-export async function runDisableTransaction(pluginId: string, options: { force?: boolean }, ctx: PluginLifecycleContext): Promise<void> {
-  const state = requirePlugin(ctx.plugins, pluginId);
-  if (!state.enabled) return;
-  await preflightDeactivate(pluginId, state, options.force === true, 'disabling', ctx);
-  state.phase = 'deactivating';
-  let stopError: { err: unknown } | undefined;
-  try { await teardownPluginState(state, { stopServices: true }, ctx); } catch (err) { stopError = { err }; }
-  state.enabled = false; state.epoch += 1; state.phase = 'idle'; state.lastError = undefined;
-  if (options.force === true) {
-    markDependentsBroken(ctx.plugins, pluginId, (dep) => {
-      const provided = ctx.capabilityServiceRegistry.getProvidedCapabilityIds(dep.definition.id);
-      if (provided.length > 0) ctx.capabilityServiceRegistry.notifyChanged(provided);
-      ctx.emitPluginChanged(dep);
-    });
-  }
   let persistError: { err: unknown } | undefined;
-  try { await persistEnabled(ctx.configStore, state, false); } catch (err) { persistError = { err }; }
+  try { await teardownPluginState(state, ctx); } catch (err) { stopError = { err }; }
+  state.enabled = false;
+  if (remove) purgePluginEntries(pluginId, ctx);
+  else {
+    state.epoch += 1;
+    state.phase = 'idle';
+    state.lastError = undefined;
+    if (options.force === true) {
+      markDependentsBroken(ctx.plugins, pluginId, dep => {
+        notifyProvided(dep, ctx);
+        ctx.emitPluginChanged(dep);
+      });
+    }
+    try { await persistEnabled(ctx.configStore, state, false); } catch (err) { persistError = { err }; }
+  }
   settleLifecycleChanged(state, stopError, persistError, () => ctx.emitPluginChanged(state));
 }
 
-export async function disposePlugins(
-  plugins: Map<string, PluginState>, teardown: (state: PluginState) => Promise<void>,
-  tracker: PluginTaskTracker, removeRegistries: (pluginId: string) => void,
-): Promise<void> {
+export async function disposePlugins(ctx: PluginLifecycleContext): Promise<void> {
+  const { plugins, tracker } = ctx;
   const errors: Array<{ pluginId: string; error: JsonSafeErrorInfo }> = [];
   for (const state of topoSortByDependencies([...plugins.values()], (s) => s.definition.id, (s) => s.dependencies).reverse()) {
     state.phase = 'deactivating';
-    try { await teardown(state); state.enabled = false; }
+    try { await teardownPluginState(state, ctx); state.enabled = false; }
     catch (err) { errors.push({ pluginId: state.definition.id, error: toJsonSafeError(err) }); }
     finally {
       const rel = state.releaseTsRoot; state.releaseTsRoot = undefined; rel?.();
-      state.phase = 'idle'; tracker.removePlugin(state.definition.id); removeRegistries(state.definition.id);
+      state.phase = 'idle'; tracker.removePlugin(state.definition.id); removePluginRegistries(state.definition.id, ctx);
     }
   }
   plugins.clear();

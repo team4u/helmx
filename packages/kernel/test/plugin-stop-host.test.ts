@@ -4,10 +4,10 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { HelmxError, type ConversationSummary, type NodeTunnelTarget, type HelmxHostApi, type HelmxPluginContext, type PluginDocHandle } from '@helmx/protocol'
-import { PluginHostBackendFixtureBase, sleep, type CleanupRegistrar } from './helpers.js'
+import { PluginHostBackendFixtureBase, type CleanupRegistrar } from './helpers.js'
 import { makeConversation, makeTestPlugin, openTestPluginHost, stubHumanChannel } from './helpers/plugin-fixture.js'
 
-const isContextExpired = isHelmxError('plugin_context_expired')
+const isContextExpired = isHelmxError('plugin_context_expired', 409)
 
 class StopWindowBackend extends PluginHostBackendFixtureBase {
   readonly conversations = new Map<number, ConversationSummary>([[1, makeConversation(1)]])
@@ -83,69 +83,53 @@ function stopPlugin(name: string, setup: (ctx: HelmxPluginContext) => () => Prom
   }, { name })
 }
 
-function probePlugin(id: string, captured: { handles?: ProbeHandles }, probes: Array<(host: HelmxHostApi) => unknown> = []) {
-  return makeTestPlugin(id, (ctx) => {
-    captured.handles = { host: ctx.host, doc: ctx.doc('probe', { phase: 'init' }) }
-    ctx.service({
-      id: 'svc',
-      start() {},
-      async stop() {
-        await sleep(10)
-        for (const run of probes) {
-          try { await run(ctx.host) } catch { /* asserted inside probe */ }
+const cleanupCalls = (h: HelmxHostApi, disposing: boolean) => ({
+  listConversations: () => assert.ok(h.listConversations().length >= 1),
+  getConversation: () => assert.equal(h.getConversation(1).id, 1),
+  abortConversationGuarded: () => h.abortConversationGuarded(1, {}),
+  cancelAsk: () => h.cancelAsk(disposing ? 'ask-d' : 'ask-1', 'cancelled'),
+  redact: () => h.redact('secret'),
+  'nodeIpc.isOnline': () => assert.equal(h.nodeIpc.isOnline('remote-1'), true),
+  'nodeIpc.listNodes': () => assert.equal(h.nodeIpc.listNodes?.().length, 1),
+  openTunnel: async () => {
+    const stream = await h.openTunnel('remote-1', { host: '127.0.0.1', port: 9000 })
+    if (!disposing) stream.destroy()
+  },
+})
+
+for (const [operation, name, expected] of [
+  ['disable', 'stop-clean', ['listConversations', 'getConversation', 'abortConversationGuarded', 'cancelAsk', 'redact', 'nodeIpc.isOnline', 'nodeIpc.listNodes', 'openTunnel']],
+  ['dispose', 'stop-dispose', ['listConversations', 'cancelAsk', 'abortConversationGuarded', 'nodeIpc.isOnline', 'nodeIpc.listNodes', 'openTunnel']],
+] as const) {
+  test(`${operation} stop window permits cleanup and releases open tunnels`, async t => {
+    const { host, backend } = await openStopHost(t)
+    const disposing = operation === 'dispose'
+    const seen: string[] = []
+    await host.register(stopPlugin(name, ctx => {
+      if (disposing) ctx.configSchema({ type: 'object', additionalProperties: false, properties: { drainMode: { type: 'string', default: 'graceful' } } })
+      const doc = ctx.doc<Record<string, unknown>>(disposing ? 'dispose-final' : 'probe', disposing ? {} : { phase: 'init' })
+      const calls = cleanupCalls(ctx.host, disposing)
+      return async () => {
+        await Promise.resolve()
+        if (disposing) assert.equal(ctx.getConfig().drainMode, 'graceful')
+        for (const key of expected) {
+          await calls[key]()
+          seen.push(key)
         }
-        ctx.host.emitEvent('probe.stopped', { by: id })
-      },
-    })
-  }, { name: id })
+        if (disposing) {
+          doc.set({ phase: 'stopped' })
+          ctx.host.emitEvent('notification', { type: 'notification', level: 'info', title: 'stopped', body: 'bye' })
+        } else ctx.host.emitEvent('probe.stopped', { by: ctx.pluginId })
+      }
+    }))
+    if (disposing) await host.dispose()
+    else await host.disable(`test:${name}`)
+    assert.deepEqual(seen, expected)
+    for (const call of [...expected, disposing ? 'emitEvent:notification' : 'emitEvent:probe.stopped']) assert.ok(backend.cleanCalls.includes(call), call)
+    assert.equal(backend.openedTunnels.length, 1)
+    assert.equal(backend.openedTunnels[0]?.destroyed, true)
+  })
 }
-
-test('disable stop window forwards allowed cleanup subset to backend', async (t) => {
-  const { host, backend } = await openStopHost(t)
-  const captured: { handles?: ProbeHandles } = {}
-  const ok: string[] = []
-  await host.register(probePlugin('test:stop-clean', captured, [
-    (h) => { assert.ok(h.listConversations().length >= 1); ok.push('listConversations') },
-    (h) => { assert.equal(h.getConversation(1).id, 1); ok.push('getConversation') },
-    (h) => h.abortConversationGuarded(1, {}).then(() => ok.push('abortConversationGuarded')),
-    (h) => h.cancelAsk('ask-1', 'cancelled').then(() => ok.push('cancelAsk')),
-    (h) => { h.redact('secret'); ok.push('redact') },
-    (h) => { assert.equal(h.nodeIpc.isOnline('remote-1'), true); ok.push('nodeIpc.isOnline') },
-    (h) => { assert.equal(h.nodeIpc.listNodes?.().length, 1); ok.push('nodeIpc.listNodes') },
-    (h) => h.openTunnel('remote-1', { host: '127.0.0.1', port: 9000 }).then((s) => { s.destroy(); ok.push('openTunnel') }),
-  ]))
-  await host.disable('test:stop-clean')
-  const expected = ['listConversations', 'getConversation', 'abortConversationGuarded', 'cancelAsk', 'redact', 'nodeIpc.isOnline', 'nodeIpc.listNodes', 'openTunnel']
-  assert.deepEqual(ok, expected)
-  for (const call of [...expected, 'emitEvent:probe.stopped']) {
-    assert.ok(backend.cleanCalls.includes(call), `missing ${call} in ${JSON.stringify(backend.cleanCalls)}`)
-  }
-})
-
-test('dispose stop window permits cleanup subset (including final doc writes) and destroys leftover tunnels', async (t) => {
-  const { host, backend } = await openStopHost(t)
-  const seen: string[] = []
-  await host.register(stopPlugin('stop-dispose', (ctx) => {
-    ctx.configSchema({ type: 'object', additionalProperties: false, properties: { drainMode: { type: 'string', default: 'graceful' } } })
-    const finalDoc = ctx.doc<Record<string, unknown>>('dispose-final', {})
-    return async () => {
-      await sleep(5)
-      assert.equal((ctx.getConfig() as { drainMode?: string }).drainMode, 'graceful'); seen.push('getConfig')
-      assert.ok(ctx.host.listConversations().length >= 1); seen.push('listConversations')
-      await ctx.host.cancelAsk('ask-d', 'cancelled'); seen.push('cancelAsk')
-      await ctx.host.abortConversationGuarded(1, {}); seen.push('abortConversationGuarded')
-      assert.equal(ctx.host.nodeIpc.isOnline('remote-1'), true); seen.push('nodeIpc.isOnline')
-      assert.equal(ctx.host.nodeIpc.listNodes?.().length, 1); seen.push('nodeIpc.listNodes')
-      await ctx.host.openTunnel('remote-1', { host: '127.0.0.1', port: 9000 }); seen.push('openTunnel')
-      finalDoc.set({ phase: 'stopped' }); seen.push('doc.set')
-      ctx.host.emitEvent('notification', { type: 'notification', level: 'info', title: 'stopped', body: 'bye' }); seen.push('emitEvent')
-    }
-  }))
-  await host.dispose()
-  assert.deepEqual(seen, ['getConfig', 'listConversations', 'cancelAsk', 'abortConversationGuarded', 'nodeIpc.isOnline', 'nodeIpc.listNodes', 'openTunnel', 'doc.set', 'emitEvent'])
-  assert.equal(backend.openedTunnels.length, 1)
-  assert.equal(backend.openedTunnels[0]?.destroyed, true)
-})
 
 test('stop window blocks all new-work calls with 409 plugin_context_expired and zero backend calls', async (t) => {
   const { host, backend } = await openStopHost(t)
@@ -153,7 +137,7 @@ test('stop window blocks all new-work calls with 409 plugin_context_expired and 
   await host.register(stopPlugin('stop-reject', (ctx) => {
     const channel = ctx.humanChannel({ label: 'Stop Channel' })
     return async () => {
-      await sleep(10)
+      await Promise.resolve()
       const attempts: Array<[string, () => unknown]> = [
         ['spawnAgent', () => ctx.host.spawnAgent({ prompt: 'x' } as never)],
         ['deliverAgentReport', () => ctx.host.deliverAgentReport(1, 'late', { requestId: 'stop-window-probe', meta: { renderer: 'test:stop' } })],
@@ -192,31 +176,26 @@ test('stop window blocks all new-work calls with 409 plugin_context_expired and 
 
 test('stop window closes after stop returns and isolates stale handles across re-enable epochs', async (t) => {
   const { host } = await openStopHost(t)
-  const captured: { handles?: ProbeHandles } = {}
-  await host.register(probePlugin('test:stop-after', captured))
+  let captured!: ProbeHandles
+  await host.register(stopPlugin('stop-after', ctx => {
+    captured = { host: ctx.host, doc: ctx.doc('probe', { phase: 'init' }) }
+    return async () => { await Promise.resolve(); ctx.host.emitEvent('probe.stopped', { by: ctx.pluginId }) }
+  }))
   await host.disable('test:stop-after')
-
-  const stale = captured.handles!
+  const stale = captured
   for (const call of [
-    () => stale.host.listConversations(),
-    () => stale.host.getConversation(1),
-    () => stale.host.abortConversationGuarded(1, {}),
+    ...Object.values(cleanupCalls(stale.host, false)),
     () => stale.host.cancelAsk('a', 'cancelled'),
     () => stale.host.emitEvent('x', { type: 'x' }),
-    () => stale.host.nodeIpc.isOnline('remote-1'),
-    () => stale.host.nodeIpc.listNodes?.(),
-    () => stale.host.openTunnel('remote-1', { host: '127.0.0.1', port: 9000 }),
     () => stale.host.redact('x'),
     () => stale.doc.set({ phase: 'late' }),
-  ]) {
-    await assert.rejects(async () => call(), isContextExpired)
-  }
+  ]) await assert.rejects(async () => call(), isContextExpired)
 
   await host.enable('test:stop-after')
   await assert.rejects(async () => stale.host.listConversations(), isContextExpired)
   await assert.rejects(async () => stale.host.cancelAsk('a', 'cancelled'), isContextExpired)
   throwsCode(() => stale.doc.set({ phase: 'stale' }), 'plugin_context_expired')
-  assert.ok(captured.handles!.host.listConversations().length >= 1)
+  assert.ok(captured.host.listConversations().length >= 1)
   await assert.rejects(async () => stale.host.listConversations(), isContextExpired)
 })
 

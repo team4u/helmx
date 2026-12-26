@@ -144,8 +144,12 @@ test('action bus: invokeAction schemas, parseQualifiedActionId, listActions/list
   for (const tool of tools) assert.match(tool.name, /^[A-Za-z0-9_-]{1,64}$/)
   assert.ok(!derived.name.includes(':') && !derived.name.includes('.'))
   assert.ok(!tools.some((tool) => tool.name === 'builtin:demo.bad-output'))
-  assert.deepEqual(await host.executeTool(derived.name, { name: 'a' }, { conversationId: 1 }), { greeting: 'hello a' })
-  assert.deepEqual(await host.executeTool('builtin:demo.echo', { name: 'b' }, { conversationId: 1 }), { greeting: 'hello b' })
+  for (const [name, input] of [[derived.name, 'a'], ['builtin:demo.echo', 'b']] as const) {
+    assert.deepEqual(await host.executeTool(name, { name: input }, { conversationId: 1 }), { greeting: `hello ${input}` })
+    const err = await rejectsCode(host.executeTool(name, {}, { conversationId: 1 }), 'validation_error', 400, `action builtin:demo.${name}`)
+    assert.equal((err.details as { actionId?: string }).actionId, name)
+    assert.equal(host.activeTaskCount('builtin:demo'), 0)
+  }
   await rejectsCode(() => host.executeTool('dedicated_tool', { q: 123 }, { conversationId: 1 }), 'validation_error')
 
   // Missing / $async / uncompilable schemas roll back cleanly at register boundary

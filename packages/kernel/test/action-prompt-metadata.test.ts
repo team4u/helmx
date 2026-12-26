@@ -1,15 +1,12 @@
-import { isHelmxError } from './helpers/errors.js'
+import { isHelmxError, throwsCode } from './helpers/errors.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError, type ConversationSummary, type PluginActionSpec, type PluginToolSpec } from '@helmx/protocol'
+import { type PluginPromptFields, type PluginActionSpec, type PluginToolSpec } from '@helmx/protocol'
 import { CapabilityRegistry, actionToolAlias } from '../src/plugins/capability-registry.js'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { actionToolResult } from '../src/runtime/tools/tool-result-contract.js'
 
-const fakeConv = (tags: string[]): ConversationSummary => ({
-  id: 1, title: 'test', profileId: 'assistant', tags, cwd: '/tmp', model: 'm', thinkingLevel: '',
-  status: 'idle', stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: false, pendingAskCount: 0, createdAt: 1, updatedAt: 1,
-})
+import { makeConversation } from './helpers/plugin-fixture.js'
 
 const baseAction = (over: Partial<PluginActionSpec<unknown, unknown>> = {}): PluginActionSpec<unknown, unknown> => ({
   id: 'act', description: 'action description',
@@ -26,31 +23,20 @@ const baseTool = (over: Partial<PluginToolSpec> = {}): PluginToolSpec => ({
   ...over,
 })
 
-const expectHelmxError = (code: string, field: string) => (err: unknown) =>
-  err instanceof HelmxError && err.code === code && err.message.includes(field)
-
 test('malformed prompt metadata rejects explicitly for actions & tools and leaves no leftover registrations', () => {
   const cap = new CapabilityRegistry()
-  const badActionCases: Array<[Partial<PluginActionSpec<unknown, unknown>>, string]> = [
-    [{ promptSnippet: '   \t ' }, 'promptSnippet'],
-    [{ promptSnippet: 42 as never }, 'promptSnippet'],
-    [{ promptGuidelines: [] }, 'promptGuidelines'],
-    [{ promptGuidelines: 'x' as never }, 'promptGuidelines'],
-    [{ promptGuidelines: ['ok', '  '] }, 'promptGuidelines'],
-    [{ promptGuidelines: [1] as never }, 'promptGuidelines'],
-    [{ promptGuidelines: new Array<string>(1) }, 'promptGuidelines'],
-    [{ exposeToPrompt: 'false' as never }, 'exposeToPrompt'],
-  ]
-  for (const [patch, field] of badActionCases) {
-    assert.throws(() => cap.registerAction('p', baseAction(patch)), expectHelmxError('invalid_action_spec', field))
+  const malformed: Record<keyof PluginPromptFields, unknown[]> = {
+    promptSnippet: ['   \t ', '\n', 42],
+    promptGuidelines: [[], 'x', ['ok', '  '], [' '], [1], new Array<string>(1)],
   }
-  for (const [patch, field] of [
-    [{ promptSnippet: '\n' }, 'promptSnippet'],
-    [{ promptGuidelines: [' '] }, 'promptGuidelines'],
-    [{ promptGuidelines: new Array<string>(1) }, 'promptGuidelines'],
-  ] as Array<[Partial<PluginToolSpec>, string]>) {
-    assert.throws(() => cap.registerTool('p', baseTool(patch)), expectHelmxError('invalid_tool_spec', field))
+  for (const [field, values] of Object.entries(malformed)) {
+    for (const value of values) {
+      const patch = { [field]: value }
+      throwsCode(() => cap.registerAction('p', baseAction(patch)), 'invalid_action_spec', 400, field)
+      throwsCode(() => cap.registerTool('p', baseTool(patch)), 'invalid_tool_spec', 400, field)
+    }
   }
+  throwsCode(() => cap.registerAction('p', baseAction({ exposeToPrompt: 'false' as never })), 'invalid_action_spec', 400, 'exposeToPrompt')
   assert.deepEqual(cap.getActionIds('p'), [])
   assert.deepEqual(cap.getToolNames('p'), [])
 
@@ -91,7 +77,7 @@ test('ActionManifest, scoped exposeAsTool, defensive copies, and visibility CLI 
   withPrompt.promptGuidelines!.push('external pollution')
   assert.deepEqual(cap.listActions(['p']).find((m) => m.id === 'withPrompt')!.promptGuidelines, ['verify target node is online first', 'result matching outputSchema is valid'])
 
-  const worker = cap.listTools(['p'], fakeConv(['worker']))
+  const worker = cap.listTools(['p'], makeConversation(1, { tags: ['worker'] }))
   const derived = worker.find((t) => t.sourceKind === 'action')!
   assert.equal(derived.name, actionToolAlias('p', 'scoped'))
   assert.equal(derived.qualifiedId, 'p.scoped')
@@ -101,7 +87,7 @@ test('ActionManifest, scoped exposeAsTool, defensive copies, and visibility CLI 
   assert.equal(direct.promptSnippet, 'original snippet')
   assert.deepEqual(direct.promptGuidelines, ['verify target node is online first', 'result matching outputSchema is valid'])
 
-  const other = cap.listTools(['p'], fakeConv(['other']))
+  const other = cap.listTools(['p'], makeConversation(1, { tags: ['other'] }))
   assert.equal(other.some((t) => t.sourceKind === 'action'), false)
   assert.equal(other.some((t) => t.name === 'toolX'), true)
 

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict'
 import { HelmxError, type HelmxPluginContext, type PluginDefinition } from '@helmx/protocol'
 import type { Provider } from '@earendil-works/pi-ai'
 import type { PluginProviderPort } from '../src/plugins/index.js'
-import { deferred, type CleanupRegistrar } from './helpers.js'
-import { openTestPluginHost } from './helpers/plugin-fixture.js'
+import { createBarrier, type CleanupRegistrar } from './helpers.js'
+import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
 
 function makeProvider(id: string): Provider {
   return {
@@ -49,8 +49,12 @@ class FakeProviderRegistry implements PluginProviderPort {
   }
 }
 
-const define = (id: string, definePlugin: (ctx: HelmxPluginContext) => void | Promise<void>): PluginDefinition =>
-  ({ id, name: id, definePlugin })
+function providers(id: string, names: readonly string[], setup?: (ctx: HelmxPluginContext) => void): PluginDefinition {
+  return makeTestPlugin(id, ctx => {
+    for (const name of names) ctx.provider(makeProvider(name))
+    setup?.(ctx)
+  }, { name: id })
+}
 
 async function openProviderHost(t: CleanupRegistrar, failRegisterOn: string | null = null) {
   const registry = new FakeProviderRegistry()
@@ -63,58 +67,66 @@ test('provider declarations missing required shape or duplicating id are rejecte
   const { host } = await openProviderHost(t)
   for (const over of [{ name: undefined }, { auth: {} }, { streamSimple: undefined }]) {
     await rejectsCode(
-      () => host.register(define('test:bad', (ctx) => { ctx.provider({ ...makeProvider('bad'), ...over } as unknown as Provider) })),
+      () => host.register(makeTestPlugin('test:bad', (ctx) => { ctx.provider({ ...makeProvider('bad'), ...over } as unknown as Provider) })),
       'invalid_provider_spec',
     )
   }
   const p = makeProvider('dup')
   await rejectsCode(
-    () => host.register(define('test:dup', (ctx) => { ctx.provider(p); ctx.provider({ ...p, name: 'again' }) })),
+    () => host.register(makeTestPlugin('test:dup', (ctx) => { ctx.provider(p); ctx.provider({ ...p, name: 'again' }) })),
     'duplicate_provider',
   )
 })
 
-test('enable mounts, disable unmounts (with TOCTOU idle preflight), and re-enable remounts in order', async (t) => {
-  const { host, registry } = await openProviderHost(t)
-  const events: string[] = []
-  await host.register(
-    define('test:magpie', (ctx) => {
-      ctx.provider(makeProvider('magpie-a'))
-      ctx.provider(makeProvider('magpie-b'))
-      ctx.service({ id: 'svc', start: () => { events.push('service-start') }, stop: () => { events.push('service-stop') } })
-    }),
-  )
-  assert.deepEqual(events, ['service-start'])
-  assert.deepEqual(registry.calls.map((c) => `${c.op}:${c.providerId ?? ''}`), ['register:magpie-a', 'register:magpie-b'])
-  assert.deepEqual([...registry.mounted.entries()], [['magpie-a', 'test:magpie'], ['magpie-b', 'test:magpie']])
-
-  await host.disable('test:magpie')
-  assert.deepEqual(events, ['service-start', 'service-stop'])
-  assert.equal(registry.mounted.size, 0)
-  assert.equal(registry.calls.filter((c) => c.op === 'assertIdle').length, 2)
-
-  await host.enable('test:magpie')
-  assert.deepEqual(events, ['service-start', 'service-stop', 'service-start'])
-  assert.deepEqual(registry.calls.filter((c) => c.op === 'register').map((c) => c.providerId), ['magpie-a', 'magpie-b', 'magpie-a', 'magpie-b'])
-  assert.deepEqual([...registry.mounted.entries()], [['magpie-a', 'test:magpie'], ['magpie-b', 'test:magpie']])
-})
+for (const [id, names, busy] of [
+  ['test:magpie', ['magpie-a', 'magpie-b'], false],
+  ['test:busy', ['busy-p'], true],
+] as const) {
+  test(`${id} idle preflight, reverse unmount and remount`, async t => {
+    const { host, registry } = await openProviderHost(t)
+    const events: string[] = []
+    const mounted = names.map(name => [name, id])
+    await host.register(providers(id, names, ctx => {
+      ctx.service({ id: 'svc', start() { events.push('start') }, stop() { events.push('stop') } })
+    }))
+    const calls = () => registry.calls.map(c => `${c.op}:${c.providerId ?? ''}`)
+    const registered = names.map(name => `register:${name}`)
+    assert.deepEqual(calls(), registered)
+    assert.deepEqual([...registry.mounted], mounted)
+    if (busy) {
+      registry.busyOwners.add(id)
+      await rejectsCode(host.disable(id), 'provider_stream_in_flight', 409)
+      assert.deepEqual([...registry.mounted], mounted)
+      assert.equal(host.get(id)?.enabled, true)
+      registry.busyOwners.delete(id)
+    }
+    assert.deepEqual(events, ['start'])
+    await host.disable(id)
+    assert.deepEqual(events, ['start', 'stop'])
+    assert.equal(registry.mounted.size, 0)
+    const stopped = [...registered, ...Array(busy ? 3 : 2).fill('assertIdle:'), ...[...names].reverse().map(n => `unregister:${n}`)]
+    assert.deepEqual(calls(), stopped)
+    await host.enable(id)
+    assert.deepEqual(events, ['start', 'stop', 'start'])
+    assert.deepEqual(calls(), [...stopped, ...registered])
+    assert.deepEqual([...registry.mounted], mounted)
+  })
+}
 
 test('default-disabled registration skips mounting while keeping configSchema, and fails 501 on enable without port', async (t) => {
   const { host, registry } = await openProviderHost(t)
-  await host.register(
-    define('test:off', (ctx) => {
-      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } })
-      ctx.provider(makeProvider('off-a'))
-    }),
-    { enabled: false },
-  )
+  const schema = { type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }
+  await host.register(makeTestPlugin('test:off', ctx => {
+    ctx.configSchema(schema)
+    ctx.provider(makeProvider('off-a'))
+  }), { enabled: false })
   assert.equal(registry.calls.length, 0)
   assert.equal(registry.mounted.size, 0)
   assert.equal(host.get('test:off')?.enabled, false)
-  assert.deepEqual(host.getConfigSchema('test:off'), { type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } })
+  assert.deepEqual(host.getConfigSchema('test:off'), schema)
 
   const { host: noPortHost } = await openTestPluginHost(t, { prefix: 'helmx-plugin-providers-' })
-  await noPortHost.register(define('test:noport', (ctx) => { ctx.provider(makeProvider('nop-a')) }), { enabled: false })
+  await noPortHost.register(providers('test:noport', ['nop-a']), { enabled: false })
   await rejectsCode(() => noPortHost.enable('test:noport'), 'provider_port_unavailable', 501)
   assert.equal(noPortHost.get('test:noport')?.enabled, false)
 })
@@ -123,20 +135,20 @@ test('service.start runs after provider mounting and capabilities stay hidden un
   const { host, registry } = await openProviderHost(t)
   const seen: string[] = []
   await host.register(
-    define('test:order', (ctx) => {
+    makeTestPlugin('test:order', (ctx) => {
       ctx.provider(makeProvider('first'))
       ctx.service({ id: 'boot', start: () => { seen.push(...registry.mounted.keys()) }, stop: () => {} })
     }),
   )
   assert.deepEqual(seen, ['first'])
 
-  const mountGate = deferred<void>()
+  const mountGate = createBarrier(t)
   const { host: gatedHost } = await openTestPluginHost(t, {
     prefix: 'helmx-plugin-providers-',
-    providers: { register: async () => { await mountGate.promise; return async () => {} } },
+    providers: { register: async () => { await mountGate.wait(); return async () => {} } },
   })
   const registering = gatedHost.register(
-    define('p:late-mount', (ctx) => {
+    makeTestPlugin('p:late-mount', (ctx) => {
       ctx.provider(makeProvider('late-provider'))
       ctx.action({
         id: 'ping',
@@ -148,23 +160,22 @@ test('service.start runs after provider mounting and capabilities stay hidden un
     }),
     { enabled: true },
   )
-  await new Promise<void>((resolve) => setImmediate(resolve))
+  await mountGate.entered
   assert.deepEqual(gatedHost.listActions().filter((a) => a.pluginId === 'p:late-mount'), [])
   assert.equal(gatedHost.get('p:late-mount')?.enabled, false)
-  mountGate.resolve()
+  mountGate.release()
   await registering
   assert.equal(gatedHost.listActions().filter((a) => a.pluginId === 'p:late-mount').length, 1)
   assert.deepEqual(await gatedHost.invokeAction('p:late-mount', 'ping', {}), { pong: true })
 })
 
 test('mount and service.start failures roll back mounted providers in reverse order and preserve error codes', async (t) => {
-  for (const [id, providers, failMount, code, expected] of [
+  for (const [id, names, failMount, code, expected] of [
     ['test:svc-fail', ['p1', 'p2'], null, 'plugin_service_start_failed', ['register:p1', 'register:p2', 'unregister:p2', 'unregister:p1']],
     ['test:second-fail', ['first', 'second'], 'second', 'provider_register_conflict', ['register:first', 'unregister:first']],
   ] as const) {
     const { host, registry } = await openProviderHost(t, failMount)
-    const plugin = define(id, (ctx) => {
-      for (const name of providers) ctx.provider(makeProvider(name))
+    const plugin = providers(id, names, ctx => {
       if (!failMount) ctx.service({ id: 'boom', start: () => { throw new Error('start explode') }, stop: () => {} })
     })
     await rejectsCode(() => host.register(plugin), code)
@@ -177,7 +188,7 @@ test('mount and service.start failures roll back mounted providers in reverse or
 test('expired ctx (old epoch) rejects provider declarations across disable/re-enable cycles', async (t) => {
   const { host, registry } = await openProviderHost(t)
   let stolen!: (p: Provider) => void
-  await host.register(define('test:stale', (ctx) => { stolen = (p) => ctx.provider(p); ctx.provider(makeProvider('live')) }))
+  await host.register(makeTestPlugin('test:stale', (ctx) => { stolen = (p) => ctx.provider(p); ctx.provider(makeProvider('live')) }))
   await host.disable('test:stale')
   throwsCode(() => stolen(makeProvider('ghost')), 'plugin_context_closed')
   assert.equal(registry.mounted.size, 0)
@@ -189,28 +200,9 @@ test('expired ctx (old epoch) rejects provider declarations across disable/re-en
   assert.ok(!registry.calls.some((c) => c.providerId === 'ghost' || c.providerId === 'ghost2'))
 })
 
-test('busy preflight rejects disable without stopping services; unregister preflights and unmounts in reverse', async (t) => {
-  const { host, registry } = await openProviderHost(t)
-  const events: string[] = []
-  await host.register(
-    define('test:busy', (ctx) => {
-      ctx.provider(makeProvider('busy-p'))
-      ctx.service({ id: 'svc', start: () => { events.push('started') }, stop: () => { events.push('stopped') } })
-    }),
-  )
-  registry.busyOwners.add('test:busy')
-  await rejectsCode(() => host.disable('test:busy'), 'provider_stream_in_flight')
-  assert.deepEqual(events, ['started'])
-  assert.equal(registry.mounted.size, 1)
-  assert.equal(host.get('test:busy')?.enabled, true)
-
-  registry.busyOwners.delete('test:busy')
-  await host.disable('test:busy')
-  assert.deepEqual(events, ['started', 'stopped'])
-  assert.equal(registry.mounted.size, 0)
-
+test('unregister preflights and unmounts in reverse', async t => {
   const { host: h2, registry: reg2 } = await openProviderHost(t)
-  await h2.register(define('test:unreg', (ctx) => { ctx.provider(makeProvider('u1')); ctx.provider(makeProvider('u2')) }))
+  await h2.register(providers('test:unreg', ['u1', 'u2']))
   await h2.unregister('test:unreg')
   assert.deepEqual(reg2.calls.map((c) => `${c.op}:${c.providerId ?? ''}`), [
     'register:u1', 'register:u2', 'assertIdle:', 'assertIdle:', 'unregister:u2', 'unregister:u1',
@@ -221,7 +213,7 @@ test('busy preflight rejects disable without stopping services; unregister prefl
 
 test('unmount failure aggregates diagnostics; optional port and optional assertIdle degrade cleanly', async (t) => {
   const { host, registry } = await openProviderHost(t)
-  await host.register(define('test:unreg-fail', (ctx) => { ctx.provider(makeProvider('sticky')) }))
+  await host.register(providers('test:unreg-fail', ['sticky']))
   registry.failUnregisterOn = 'sticky'
   const err = await rejectsCode(() => host.disable('test:unreg-fail'), 'plugin_provider_unregister_failed')
   const details = err.details as { providerErrors?: Array<{ providerId: string }>; unregisterErrors?: Array<{ providerId: string }> }
@@ -230,7 +222,7 @@ test('unmount failure aggregates diagnostics; optional port and optional assertI
 
   // Plugin declaring no providers works without providers port
   const { host: plainHost } = await openTestPluginHost(t, { prefix: 'helmx-plugin-providers-' })
-  await plainHost.register(define('test:plain', (ctx) => { ctx.service({ id: 'svc', start: () => {}, stop: () => {} }); ctx.doc('state', { n: 0 }) }))
+  await plainHost.register(makeTestPlugin('test:plain', (ctx) => { ctx.service({ id: 'svc', start: () => {}, stop: () => {} }); ctx.doc('state', { n: 0 }) }))
   assert.equal(plainHost.get('test:plain')?.enabled, true)
   await plainHost.disable('test:plain')
   await plainHost.enable('test:plain')
@@ -242,7 +234,7 @@ test('unmount failure aggregates diagnostics; optional port and optional assertI
     prefix: 'helmx-plugin-providers-',
     providers: { register: reg3.register.bind(reg3) },
   })
-  await noIdleHost.register(define('test:no-idle-check', (ctx) => { ctx.provider(makeProvider('ni')) }))
+  await noIdleHost.register(providers('test:no-idle-check', ['ni']))
   await noIdleHost.disable('test:no-idle-check')
   assert.equal(reg3.mounted.size, 0)
 })

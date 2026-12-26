@@ -15,7 +15,6 @@ import {
   MemoryToggleStore,
   servicePlugin,
   changedPayloadsOf,
-  createTestPluginHost,
   makeInput,
   openTestPluginHost,
 } from './helpers/plugin-fixture.js'
@@ -87,33 +86,26 @@ test('toggle state persists across restarts and overrides defaults; unpersisted 
   const dataDir = await useTempDir(t, 'helmx-plugin-toggle-')
   const store = new MemoryToggleStore()
 
-  const h1 = createTestPluginHost({ dataDir, config: store }).host
-  t.onTestFinished(() => h1.dispose())
-  await h1.register(servicePlugin('builtin:herdr'), { enabled: false })
-  await h1.enable('builtin:herdr')
-  assert.equal(store.enabled.get('builtin:herdr'), true)
-
-  const h2 = createTestPluginHost({ dataDir, config: store }).host
-  t.onTestFinished(() => h2.dispose())
-  const started2: string[] = []
-  await h2.register(servicePlugin('builtin:herdr', { onStart: () => started2.push('start') }), { enabled: false })
-  assert.equal(h2.get('builtin:herdr')!.enabled, true)
-  assert.deepEqual(started2, ['start'])
-
-  await h2.disable('builtin:herdr')
-  const h3 = createTestPluginHost({ dataDir, config: store }).host
-  t.onTestFinished(() => h3.dispose())
-  const started3: string[] = []
-  await h3.register(servicePlugin('builtin:herdr', { onStart: () => started3.push('start') }))
-  assert.equal(h3.get('builtin:herdr')!.enabled, false)
-  assert.deepEqual(started3, [])
-
+  const id = 'builtin:herdr'
+  const start = async (enabled: false | undefined, expected: boolean) => {
+    const { host } = await openTestPluginHost(t, { dataDir, config: store })
+    const started: string[] = []
+    await host.register(servicePlugin(id, { onStart: () => started.push('start') }), { enabled })
+    assert.equal(host.get(id)!.enabled, expected)
+    assert.deepEqual(started, expected ? ['start'] : [])
+    return host
+  }
+  const h1 = await start(false, false)
+  await h1.enable(id)
+  assert.equal(store.enabled.get(id), true)
+  const h2 = await start(false, true)
+  await h2.disable(id)
+  const h3 = await start(undefined, false)
   await h3.register(servicePlugin('p:fresh'))
   assert.equal(h3.get('p:fresh')!.enabled, true)
   assert.equal(store.enabled.has('p:fresh'), false)
 
-  const bare = createTestPluginHost({ dataDir }).host
-  t.onTestFinished(() => bare.dispose())
+  const { host: bare } = await openTestPluginHost(t, { dataDir })
   await bare.register(servicePlugin('p:bare'), { enabled: false })
   assert.equal(bare.get('p:bare')!.enabled, false)
   await bare.enable('p:bare')
@@ -189,63 +181,44 @@ test('HelmxPluginConfigStore: persists pluginEnabled separately, validates corru
   assert.equal(secStore.get('p:x').apiKey, undefined)
 })
 
-test('disable/enable persistence and dual-failure diagnostics emit honest frames and allow clean recovery', async (t) => {
-  // Disable persistence failure
-  const s1 = new MemoryToggleStore()
-  s1.failSetEnabled = new Error('read-only disk')
-  const { host: h1, eventPayloads: p1 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s1 })
-  await h1.register(servicePlugin('builtin:herdr'))
-  const before1 = changedPayloadsOf(p1).length
-  const err1 = await rejectsCode(() => h1.disable('builtin:herdr'), 'plugin_enabled_persist_failed', 500, /read-only disk/)
-  assert.doesNotThrow(() => JSON.stringify(err1.details))
-  assert.equal(h1.get('builtin:herdr')!.enabled, false)
-  assert.deepEqual(h1.listUi(), [])
-  const c1 = changedPayloadsOf(p1)
-  assert.equal(c1.length, before1 + 1)
-  assert.equal(c1.at(-1)!.plugin.enabled, false)
-  assert.deepEqual(c1.at(-1)!.ui, [])
-
-  // Disable dual failure (stop + persist)
-  const s2 = new MemoryToggleStore()
-  s2.failSetEnabled = new Error('disk full')
-  const { host: h2, eventPayloads: p2 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s2 })
-  await h2.register(servicePlugin('builtin:herdr', { onStop: () => { throw new Error('svc crashed') } }))
-  const before2 = changedPayloadsOf(p2).length
-  const err2 = await rejectsCode(() => h2.disable('builtin:herdr'), 'plugin_service_stop_failed')
-  const d2 = err2.details as { stopErrors: Array<{ serviceId: string; error: { message: string } }> }
-  assert.deepEqual(d2.stopErrors.map((e) => [e.serviceId, e.error.message]), [['daemon', 'svc crashed']])
-  assert.match(JSON.stringify(err2.details), /disk full/)
-  assert.equal(h2.get('builtin:herdr')!.enabled, false)
-  assert.equal(changedPayloadsOf(p2).length, before2 + 1)
-
-  // Enable persistence failure rolls back, emits failed frame, and recovers on retry
-  const s3 = new MemoryToggleStore()
-  const { host: h3, eventPayloads: p3 } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: s3 })
-  await h3.register(servicePlugin('builtin:herdr'), { enabled: false })
-  s3.failSetEnabled = new Error('network disconnected')
-  const before3 = changedPayloadsOf(p3).length
-  const err3 = await rejectsCode(() => h3.enable('builtin:herdr'), 'plugin_enabled_persist_failed', undefined, /network disconnected/)
-  assert.doesNotThrow(() => JSON.stringify(err3.details))
-  const failed = h3.get('builtin:herdr')!
-  assert.equal(failed.enabled, false)
-  assert.equal(failed.status, 'failed')
-  assert.equal(failed.error?.stage, 'enable')
-  assert.match(failed.error?.message ?? '', /network disconnected/)
-  const c3 = changedPayloadsOf(p3)
-  assert.equal(c3.length, before3 + 1)
-  assert.equal(c3.at(-1)!.plugin.enabled, false)
-  assert.equal(c3.at(-1)!.plugin.status, 'failed')
-  assert.equal(c3.at(-1)!.plugin.error?.stage, 'enable')
-  assert.deepEqual(c3.at(-1)!.ui, [])
-
-  s3.failSetEnabled = undefined
-  await h3.enable('builtin:herdr')
-  const recovered = h3.get('builtin:herdr')!
-  assert.equal(recovered.enabled, true)
-  assert.equal(recovered.status, 'active')
-  assert.equal(recovered.error, undefined)
-  assert.equal(s3.enabled.get('builtin:herdr'), true)
-})
+for (const [operation, failure, stopFails, code] of [
+  ['disable', 'read-only disk', false, 'plugin_enabled_persist_failed'],
+  ['disable', 'disk full', true, 'plugin_service_stop_failed'],
+  ['enable', 'network disconnected', false, 'plugin_enabled_persist_failed'],
+] as const) {
+  test(`${operation} persistence failure (${failure}) reports the actual state and preserves diagnostics`, async t => {
+    const id = 'builtin:herdr'
+    const config = new MemoryToggleStore()
+    const { host, eventPayloads } = await openTestPluginHost(t, { config })
+    const fault = new Error(failure)
+    if (operation === 'disable') config.failSetEnabled = fault
+    await host.register(servicePlugin(id, { onStop() { if (stopFails) throw new Error('svc crashed') } }), { enabled: operation === 'disable' })
+    if (operation === 'enable') config.failSetEnabled = fault
+    const before = changedPayloadsOf(eventPayloads).length
+    const err = await rejectsCode(host[operation](id), code, 500, stopFails ? undefined : failure)
+    const changed = changedPayloadsOf(eventPayloads)
+    const summary = host.get(id)!
+    assert.equal(summary.enabled, false)
+    assert.deepEqual(host.listUi(), [])
+    assert.equal(changed.length, before + 1)
+    assert.deepEqual(changed.at(-1), { type: 'plugin.changed', plugin: summary, ui: [] })
+    assert.ok(JSON.stringify(err.details).includes(failure))
+    if (stopFails) {
+      assert.deepEqual((err.details as { stopErrors: unknown }).stopErrors, [
+        { serviceId: 'daemon', error: { name: 'Error', message: 'svc crashed' } },
+      ])
+    }
+    if (operation === 'enable') {
+      assert.equal(summary.status, 'failed')
+      assert.equal(summary.error?.stage, 'enable')
+      assert.ok(summary.error.message.includes(failure))
+      config.failSetEnabled = undefined
+      await host.enable(id)
+      const recovered = host.get(id)!
+      assert.deepEqual([recovered.enabled, recovered.status, recovered.error, config.enabled.get(id)], [true, 'active', undefined, true])
+    }
+  })
+}
 
 test('liveTasks gate: blocks disable/unregister until drained, rejects throws/invalid output, validates spec, skips unstarted', async (t) => {
   const store = new MemoryToggleStore()
@@ -253,12 +226,12 @@ test('liveTasks gate: blocks disable/unregister until drained, rejects throws/in
   const panes = new Set<string>(['win-1'])
   await host.register(servicePlugin('builtin:herdr', { liveTasks: () => [...panes].map((p) => `pane:${p}`) }))
 
-  const e1 = await rejectsCode(() => host.disable('builtin:herdr'), 'plugin_has_live_tasks', 409)
-  assert.deepEqual((e1.details as { activeTasks: string[] }).activeTasks, ['pane:win-1'])
-  assert.equal(host.get('builtin:herdr')!.enabled, true)
-  assert.equal(store.enabled.has('builtin:herdr'), false)
-  const e2 = await rejectsCode(() => host.unregister('builtin:herdr'), 'plugin_has_live_tasks', 409)
-  assert.deepEqual((e2.details as { activeTasks: string[] }).activeTasks, ['pane:win-1'])
+  for (const method of ['disable', 'unregister'] as const) {
+    const error = await rejectsCode(host[method]('builtin:herdr'), 'plugin_has_live_tasks', 409)
+    assert.deepEqual(error.details, { pluginId: 'builtin:herdr', activeTasks: ['pane:win-1'] })
+    assert.equal(host.get('builtin:herdr')!.enabled, true)
+    assert.equal(store.enabled.has('builtin:herdr'), false)
+  }
 
   panes.clear()
   await host.disable('builtin:herdr')

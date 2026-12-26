@@ -6,18 +6,11 @@ import { rejectsCode, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { assertExternalDefinition } from '@helmx/plugin-build'
-import { HelmxError, type PluginActionSpec, type PluginDefinition } from '@helmx/protocol'
+import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { deferred } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, MemoryToggleStore, openTestPluginHost } from './helpers/plugin-fixture.js'
 
-const emptySchema = { type: 'object', properties: {} } as const
-
-function action(
-  id: string,
-  extra: Partial<Omit<PluginActionSpec<unknown, unknown>, 'id'>> = {},
-): PluginActionSpec<unknown, unknown> {
-  return { id, description: id, inputSchema: emptySchema, outputSchema: emptySchema, handler: () => ({}), ...extra }
-}
+import { action, tool } from './plugin-specs.js'
 
 test('cli.command semantic path validation and dot-free action ID constraint', async (t) => {
   const { host } = await openTestPluginHost(t)
@@ -44,7 +37,6 @@ test('cli.command semantic path validation and dot-free action ID constraint', a
 
 test('provider-safe tool names, exposeAsTool aliases, and collision-free hashing', async (t) => {
   const { host } = await openTestPluginHost(t)
-  const tool = (name: string) => ({ name, description: 'x', inputSchema: emptySchema, execute: () => 'ok' })
   // Invalid tool names rejected; 64-char and valid chars accepted
   const badNames: Array<[string, string]> = [
     ['has.dot', 'invalid_tool_spec'],
@@ -73,24 +65,19 @@ test('tool & CLI uniqueness: kernel/core/intra-plugin collisions at register and
   const { host } = await openTestPluginHost(t)
 
   // 1. Kernel & intra-plugin tool collisions -> 409 duplicate_tool_name
-  const toolConflicts: Array<[string, PluginDefinition['definePlugin']]> = [
-    ['p:k-tool', (ctx) => { ctx.tool({ name: 'bash', description: 'x', inputSchema: emptySchema, execute: () => 'x' }) }],
-    ['p:k-act', (ctx) => { ctx.action(action('shadow', { exposeAsTool: { name: 'run_action' } })) }],
-    ['p:intra-tt', (ctx) => {
-      ctx.tool({ name: 'dup_local', description: 'a', inputSchema: emptySchema, execute: () => 'a' })
-      ctx.tool({ name: 'dup_local', description: 'b', inputSchema: emptySchema, execute: () => 'b' })
-    }],
-    ['p:intra-ta', (ctx) => {
-      ctx.tool({ name: 'shared_fn', description: 'a', inputSchema: emptySchema, execute: () => 'a' })
-      ctx.action(action('op', { exposeAsTool: { name: 'shared_fn' } }))
-    }],
-    ['p:intra-aa', (ctx) => {
-      ctx.action(action('op1', { exposeAsTool: { name: 'same_exposed' } }))
-      ctx.action(action('op2', { exposeAsTool: { name: 'same_exposed' } }))
-    }],
+  const alias = (id: string, name: string) => action(id, { exposeAsTool: { name } })
+  const toolConflicts: Array<[string, PluginDefinition['definePlugin'], Record<string, string>]> = [
+    ['p:k-tool', ctx => ctx.tool(tool('bash')), { toolName: 'bash', owner: 'kernel' }],
+    ['p:k-act', ctx => ctx.action(alias('shadow', 'run_action')), { toolName: 'run_action', actionId: 'shadow', owner: 'kernel' }],
+    ['p:intra-tt', ctx => { ctx.tool(tool('dup_local', 'a')); ctx.tool(tool('dup_local', 'b')) }, { toolName: 'dup_local' }],
+    ['p:intra-ta', ctx => { ctx.tool(tool('shared_fn', 'a')); ctx.action(alias('op', 'shared_fn')) }, { toolName: 'shared_fn', actionId: 'op' }],
+    ['p:intra-at', ctx => { ctx.action(alias('op', 'shared_fn')); ctx.tool(tool('shared_fn')) }, { toolName: 'shared_fn', conflictingActionId: 'op' }],
+    ['p:intra-aa', ctx => { ctx.action(alias('op1', 'same_exposed')); ctx.action(alias('op2', 'same_exposed')) },
+      { toolName: 'same_exposed', actionId: 'op2', conflictingActionId: 'op1' }],
   ]
-  for (const [id, definePlugin] of toolConflicts) {
-    await rejectsCode(() => host.register({ id, definePlugin }), 'duplicate_tool_name', 409)
+  for (const [pluginId, definePlugin, details] of toolConflicts) {
+    const err = await rejectsCode(host.register({ id: pluginId, definePlugin }), 'duplicate_tool_name', 409)
+    assert.deepEqual(err.details, { pluginId, ...details })
   }
 
   // 2. Core & intra-plugin CLI collisions -> 409 duplicate_cli_command
@@ -129,7 +116,7 @@ test('tool & CLI uniqueness: kernel/core/intra-plugin collisions at register and
 
   // 4. Cross-plugin collisions: disabled plugins don't reserve names; enable commit checks & disables release
   await host.register(makeTestPlugin('p:tool-holder', (ctx) => {
-    ctx.tool({ name: 'global_unique_tool', description: 'h', inputSchema: emptySchema, execute: () => 'ok' })
+    ctx.tool(tool('global_unique_tool', 'h'))
     ctx.action(action('do_thing', { cli: { command: ['team', 'deploy'] } }))
   }), { enabled: false })
   await host.register(makeTestPlugin('p:tool-active', (ctx) => { ctx.action(action('deploy', { cli: { command: ['team', 'deploy', 'prod'] }, exposeAsTool: { name: 'global_unique_tool' } })) }))
@@ -149,78 +136,52 @@ test('tool & CLI uniqueness: kernel/core/intra-plugin collisions at register and
   assert.deepEqual(host.listTools().map((tool) => tool.name), ['global_unique_tool'])
 })
 
-test('concurrent enable & register races commit exactly one winner and roll back loser', async (t) => {
-  for (const mode of ['enable', 'register'] as const) {
-    for (const kind of ['tool', 'cli'] as const) {
+for (const mode of ['enable', 'register'] as const) {
+  for (const kind of ['tool', 'cli'] as const) {
+    test(`concurrent ${mode} commits one ${kind} owner and rolls back the loser`, async t => {
+      const gate = deferred(), ready = deferred()
+      t.onTestFinished(() => gate.resolve())
       let arrived = 0
-      const gate = deferred()
-      const ready = deferred()
-      const stopped: string[] = []
-      const enabled = new Map<string, boolean>()
-
-      const { host } = await openTestPluginHost(t, mode === 'enable' ? {
-        config: {
-          get: () => ({}),
-          set: () => {},
-          getEnabled: (id) => enabled.get(id),
-          setEnabled: async (id, value) => {
-            enabled.set(id, value)
-            if (!value) return
-            if (++arrived === 2) ready.resolve()
-            await gate.promise
-          },
-        },
-      } : {})
-      if (mode === 'register') await host.start()
-
-      const makeDef = (id: string): PluginDefinition => ({
-        id,
-        definePlugin(ctx) {
-          if (kind === 'tool') ctx.tool({ name: `${mode}_race_tool`, description: id, inputSchema: emptySchema, execute: () => id })
-          else ctx.action(action('op', { cli: { command: [`${mode}race`, 'run'] } }))
-          if (mode === 'register') {
-            ctx.service({
-              id: 'svc',
-              async start() { if (++arrived === 2) ready.resolve(); await gate.promise },
-              stop() { stopped.push(id) },
-            })
-          }
-        },
-      })
-
-      const idA = `p:${mode}-${kind}-a`
-      const idB = `p:${mode}-${kind}-b`
-      try {
-        let settled: Promise<PromiseSettledResult<unknown>[]>
-        if (mode === 'enable') {
-          await host.register(makeDef(idA), { enabled: false })
-          await host.register(makeDef(idB), { enabled: false })
-          settled = Promise.allSettled([host.enable(idA), host.enable(idB)])
-        } else {
-          settled = Promise.allSettled([host.register(makeDef(idA), { enabled: true }), host.register(makeDef(idB), { enabled: true })])
-        }
-        await ready.promise
-        gate.resolve()
-        const results = await settled
-        assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')!
-        assert.ok(failed.reason instanceof HelmxError)
-        assert.equal(failed.reason.status, 409)
-        assert.equal(failed.reason.code, kind === 'tool' ? 'duplicate_tool_name' : 'duplicate_cli_command')
-        const enabledPlugins = host.list().filter((p) => p.enabled)
-        assert.equal(enabledPlugins.length, 1)
-        if (mode === 'register') {
-          assert.equal(stopped.length, 1)
-          assert.notEqual(stopped[0], enabledPlugins[0]!.id)
-        }
-        assert.doesNotThrow(() => host.listTools())
-        assert.doesNotThrow(() => host.listActions())
-      } finally {
-        gate.resolve()
+      const meet = () => {
+        if (++arrived === 2) ready.resolve()
+        return gate.promise
       }
-    }
+      const stopped: string[] = []
+      const config = new MemoryToggleStore()
+      config.onSetEnabled = (id, value) => {
+        config.enabled.set(id, value)
+        if (value) return meet()
+      }
+      const { host } = await openTestPluginHost(t, mode === 'enable' ? { config } : {})
+      if (mode === 'register') await host.start()
+      const defs = ['a', 'b'].map(suffix => {
+        const id = `p:${mode}-${kind}-${suffix}`
+        return makeTestPlugin(id, ctx => {
+          if (kind === 'tool') ctx.tool(tool(`${mode}_race_tool`, id))
+          else ctx.action(action('op', { cli: { command: [`${mode}race`, 'run'] } }))
+          if (mode === 'register') ctx.service({ id: 'svc', start: meet, stop() { stopped.push(id) } })
+        })
+      })
+      if (mode === 'enable') for (const def of defs) await host.register(def, { enabled: false })
+      const pending = Promise.allSettled(defs.map(def => mode === 'enable' ? host.enable(def.id) : host.register(def, { enabled: true })))
+      await ready.promise
+      gate.resolve()
+      const results = await pending
+      assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+      const failed = results.find(r => r.status === 'rejected')!
+      assert.ok(failed.reason instanceof HelmxError)
+      assert.equal(failed.reason.status, 409)
+      assert.equal(failed.reason.code, kind === 'tool' ? 'duplicate_tool_name' : 'duplicate_cli_command')
+      const winner = defs[results.findIndex(r => r.status === 'fulfilled')]!.id
+      const loser = defs[results.indexOf(failed)]!.id
+      assert.deepEqual(host.list().filter(p => p.enabled).map(p => p.id), [winner])
+      if (mode === 'register') assert.deepEqual(stopped, [loser])
+      else assert.deepEqual([config.enabled.get(winner), config.enabled.get(loser)], [true, false])
+      assert.deepEqual(host.listTools().map(d => d.sourcePluginId), kind === 'tool' ? [winner] : [])
+      assert.deepEqual(host.listActions().map(a => a.pluginId), kind === 'cli' ? [winner] : [])
+    })
   }
-})
+}
 
 test('PluginHost.registerCoreAction: reserves core:* namespace, enforces CLI contract, stays invisible in plugin listings', async (t) => {
   const { host } = await openTestPluginHost(t)

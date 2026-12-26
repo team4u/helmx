@@ -10,12 +10,12 @@ import { rm, symlink, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { setTimeout as delay } from 'node:timers/promises'
+import { once } from 'node:events'
 import { describe, test } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, type HelmxHostApi, type HumanChannelHandle, type NodeTunnelTarget } from '@helmx/protocol'
+import { HelmxError, type HelmxHostApi, type HumanChannelHandle } from '@helmx/protocol'
 import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
@@ -28,14 +28,7 @@ import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 const enc = (s: string) => new TextEncoder().encode(s)
 const dec = (b: Uint8Array) => new TextDecoder().decode(b)
 
-interface OpenTunnelStub {
-  calls: Array<{ nodeId: string; target: NodeTunnelTarget; signal: AbortSignal | undefined }>
-  delayMs: number
-  duplexes: PassThrough[]
-  failures: Array<Error | undefined>
-}
-
-function makeBackendOverrides(openTunnel?: OpenTunnelStub): Partial<PluginHostBackend> {
+function makeBackendOverrides(): Partial<PluginHostBackend> {
   return {
     listActiveSpawnExecutions: () => [],
     profiles: { list: async () => [{ id: 'assistant' }] as never, get: async (id) => ({ id }) as never, getSystem: async () => '', save: async (p) => p, directory: async (id) => `/data/profiles/${id}` },
@@ -51,21 +44,6 @@ function makeBackendOverrides(openTunnel?: OpenTunnelStub): Partial<PluginHostBa
     atomicWriteFile: async () => {},
     completeText: async () => '',
     executionEnv: () => ({ readTextFile: async () => 'content', exec: async () => ({ code: 0, stdout: '', stderr: '' }) }) as never,
-    ...(openTunnel ? {
-      openTunnel: (nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal) => {
-        openTunnel.calls.push({ nodeId, target, signal })
-        return new Promise<PassThrough>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            const failure = openTunnel.failures.shift()
-            if (failure) return reject(failure)
-            const duplex = new PassThrough()
-            openTunnel.duplexes.push(duplex)
-            resolve(duplex)
-          }, openTunnel.delayMs)
-          signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new HelmxError('aborted', 'tunnel establishment aborted', 499)) }, { once: true })
-        })
-      },
-    } : {}),
   }
 }
 
@@ -105,12 +83,23 @@ describe('host public mechanism suite', () => {
 
   test('every unwired optional backend port rejects 501 not_supported without falling back', async (t) => {
     const siblingCalls: string[] = []
-    const expectedPorts: PluginHostOptionalFunctionPort[] = [
-      'submitInputGuarded', 'updateConversationGuarded', 'abortConversationGuarded', 'deleteConversationGuarded',
-      'resetConversationGuarded', 'compactConversationGuarded', 'getConversationSubmission',
-      'searchConversations', 'setConversationRuntimeModel', 'createArtifact', 'readArtifact', 'listModels',
-    ]
-    const unwired = Object.fromEntries(expectedPorts.map((p) => [p, undefined])) as Partial<PluginHostBackend>
+    const cid7 = { conversationId: 7 }
+    const cases: Record<PluginHostOptionalFunctionPort, [() => unknown, Record<string, unknown>?]> = {
+      submitInputGuarded: [() => api.submitInputGuarded(7, 'late'), cid7],
+      updateConversationGuarded: [() => api.updateConversationGuarded(7, { title: 'late' }), cid7],
+      abortConversationGuarded: [() => api.abortConversationGuarded(7, {}), cid7],
+      deleteConversationGuarded: [() => api.deleteConversationGuarded(7), cid7],
+      resetConversationGuarded: [() => api.resetConversationGuarded(7), cid7],
+      compactConversationGuarded: [() => api.compactConversationGuarded(7), cid7],
+      getConversationSubmission: [() => api.getConversationSubmission(7, 'req-1'), cid7],
+      searchConversations: [() => api.searchConversations('hello')],
+      setConversationRuntimeModel: [() => api.setConversationRuntimeModel(7, { model: 'faux/faux-1' }), cid7],
+      createArtifact: [() => api.createArtifact(7, { name: 'a.txt', bytes: new Uint8Array([1]) }), cid7],
+      readArtifact: [() => api.readArtifact(7, 'art-1'), { conversationId: 7, artifactId: 'art-1' }],
+      listModels: [() => api.listModels()],
+    }
+    assert.equal(Object.keys(cases).length, 12)
+    const unwired = Object.fromEntries(Object.keys(cases).map(p => [p, undefined]))
     const { host } = usePluginHost(t, {
       ...unwired,
       deliverAgentReport: async () => { siblingCalls.push('deliverAgentReport') },
@@ -118,26 +107,10 @@ describe('host public mechanism suite', () => {
     })
     const api = await captureHostApi(host, 'p:unwired-ports')
 
-    const cid7 = { conversationId: 7 }
-    const cases: Array<readonly [PluginHostOptionalFunctionPort, () => unknown, Record<string, unknown>?]> = [
-      ['submitInputGuarded', () => api.submitInputGuarded(7, 'late'), cid7],
-      ['updateConversationGuarded', () => api.updateConversationGuarded(7, { title: 'late' }), cid7],
-      ['abortConversationGuarded', () => api.abortConversationGuarded(7, {}), cid7],
-      ['deleteConversationGuarded', () => api.deleteConversationGuarded(7), cid7],
-      ['resetConversationGuarded', () => api.resetConversationGuarded(7), cid7],
-      ['compactConversationGuarded', () => api.compactConversationGuarded(7), cid7],
-      ['getConversationSubmission', () => api.getConversationSubmission(7, 'req-1'), cid7],
-      ['searchConversations', () => api.searchConversations('hello')],
-      ['setConversationRuntimeModel', () => api.setConversationRuntimeModel(7, { model: 'faux/faux-1' }), cid7],
-      ['createArtifact', () => api.createArtifact(7, { name: 'a.txt', bytes: new Uint8Array([1]) }), cid7],
-      ['readArtifact', () => api.readArtifact(7, 'art-1'), { conversationId: 7, artifactId: 'art-1' }],
-      ['listModels', () => api.listModels()],
-    ]
-    assert.equal(cases.length, 12)
-    assert.deepEqual(new Set(cases.map(([p]) => p)), new Set(expectedPorts))
-    for (const [port, call, details] of cases) {
-      const err = await rejectsCode(async () => call(), 'not_supported', 501, `(host.${port})`)
+    for (const [port, [call, details]] of Object.entries(cases)) {
+      const err = throwsCode(call, 'not_supported', 501, `(host.${port})`)
       assert.deepEqual(err.details, details, port)
+      assert.equal(host.activeTaskCount('p:unwired-ports'), 0)
     }
     assert.deepEqual(siblingCalls, [])
   })
@@ -223,54 +196,60 @@ describe('host public mechanism suite', () => {
     const gate = deferred<void>()
     t.onTestFinished(() => gate.resolve())
     const { host: lockHost } = usePluginHost(t, {
-      withFileLock: async <T,>(path: string, fn: () => Promise<T>) => { if (path === '/tmp/hold') await gate.promise; return fn() },
+      withFileLock: async (path, fn) => { if (path === '/tmp/hold') await gate.promise; return fn() },
     })
-    let second: Promise<unknown> | undefined
-    await lockHost.register(makeTestPlugin('p:lock', (ctx) => {
+    const calls: Promise<unknown>[] = []
+    await lockHost.register(makeTestPlugin('p:lock', ctx => {
       ctx.service({
-        id: 's',
-        async start() {
-          void ctx.host.withFileLock('/tmp/hold', async () => 'first').catch(() => {})
-          await delay(10)
-          second = ctx.host.withFileLock('/tmp/hold', async () => 'should-not-run')
+        id: 's', stop() {},
+        start() {
+          for (const value of ['first', 'should-not-run']) calls.push(ctx.host.withFileLock('/tmp/hold', async () => value))
         },
-        async stop() {},
       })
-    }), { enabled: true })
-    await delay(30)
-    assert.ok(second)
-    void lockHost.dispose()
-    await delay(5)
+    }))
+    assert.equal(lockHost.activeTaskCount('p:lock'), 2)
+    const expired = (p: Promise<unknown>) => assert.rejects(p, (err: unknown) =>
+      err instanceof HelmxError && (err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed'))
+    await lockHost.dispose()
     gate.resolve()
-    await assert.rejects(second, (err: unknown) => err instanceof HelmxError && (err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed'))
+    await Promise.all(calls.map(expired))
 
-    const stub: OpenTunnelStub = { calls: [], delayMs: 20, duplexes: [], failures: [] }
-    const { host: tunHost } = usePluginHost(t, makeBackendOverrides(stub))
-    const tunApi = await captureHostApi(tunHost, 'p:tunnel')
-    const opening = tunApi.openTunnel('remote-1', { host: 'db.internal', port: 5432 })
-    assert.equal(stub.calls.length, 1)
-    await rejectsCode(() => tunHost.disable('p:tunnel'), 'plugin_has_live_tasks', 409)
-    const duplex = await opening
-    await rejectsCode(() => tunHost.disable('p:tunnel'), 'plugin_has_live_tasks')
+    const opening = deferred<PassThrough>()
+    let opened = 0
+    const { host, backend } = usePluginHost(t, { openTunnel: (nodeId, target) => {
+      opened++
+      assert.deepEqual([nodeId, target], ['remote-1', { host: 'db.internal', port: 5432 }])
+      return opening.promise
+    } })
+    const api = await captureHostApi(host, 'p:tunnel')
+    const pending = api.openTunnel('remote-1', { host: 'db.internal', port: 5432 })
+    assert.equal(opened, 1)
+    assert.equal(host.activeTaskCount('p:tunnel'), 1)
+    await rejectsCode(host.disable('p:tunnel'), 'plugin_has_live_tasks', 409)
+    opening.resolve(new PassThrough())
+    const duplex = await pending
+    await rejectsCode(host.disable('p:tunnel'), 'plugin_has_live_tasks', 409)
+    const closed = once(duplex, 'close')
     duplex.destroy()
-    await delay(30)
-    await tunHost.disable('p:tunnel')
+    await closed
+    await host.disable('p:tunnel')
 
-    stub.failures.push(new HelmxError('node_tunnel_connect_failed', 'setup failed', 502))
-    const tunApi2 = await captureHostApi(tunHost, 'p:tunnel2')
-    await rejectsCode(() => tunApi2.openTunnel('remote-1', { port: 5432 }), 'node_tunnel_connect_failed')
-    await tunHost.disable('p:tunnel2')
+    backend.openTunnel = async () => { throw new HelmxError('node_tunnel_connect_failed', 'setup failed', 502) }
+    const failing = await captureHostApi(host, 'p:tunnel2')
+    await rejectsCode(failing.openTunnel('remote-1', { port: 5432 }), 'node_tunnel_connect_failed', 502)
+    await host.disable('p:tunnel2')
 
-    for (const delayMs of [0, 20]) {
-      const s: OpenTunnelStub = { calls: [], delayMs, duplexes: [], failures: [] }
-      const { host: h } = usePluginHost(t, makeBackendOverrides(s))
-      const api = await captureHostApi(h, `p:tunnel-dispose-${delayMs}`)
-      const p = api.openTunnel('local', { port: 9000 })
-      if (delayMs === 0) { const d = await p; await h.dispose(); assert.equal(d.destroyed, true) }
-      else {
-        const rej = assert.rejects(p, (err: unknown) => err instanceof HelmxError && (err.code === 'plugin_host_disposed' || err.code === 'plugin_context_expired'))
-        await h.dispose(); await rej; assert.equal(s.duplexes[0]?.destroyed, true)
-      }
+    for (const late of [false, true]) {
+      const connection = deferred<PassThrough>()
+      const stream = new PassThrough()
+      const { host: h } = usePluginHost(t, { openTunnel: () => connection.promise })
+      const probe = await captureHostApi(h, `p:tunnel-dispose-${late}`)
+      const request = probe.openTunnel('local', { port: 9000 })
+      if (late) await h.dispose()
+      connection.resolve(stream)
+      if (late) await expired(request)
+      else { assert.ok(await request === stream); await h.dispose() }
+      assert.equal(stream.destroyed, true)
     }
   })
 
@@ -307,7 +286,6 @@ describe('host public mechanism suite', () => {
     const liveHost = await captureHostApi(host, 'p:fork-live')
 
     const pendingFork = liveHost.forkConversation(1, { entryId: 1, title: 'in-flight' })
-    await delay(10)
     await rejectsCode(() => host.disable('p:fork-live'), 'plugin_has_live_tasks', 409)
     forkGate.resolve({ ...makeConversation(101), parentConversationId: 1, title: 'in-flight' })
     assert.deepEqual(await pendingFork, { ...makeConversation(101), parentConversationId: 1, title: 'in-flight' })
@@ -671,7 +649,7 @@ describe('host public mechanism suite', () => {
     })
     assert.equal(echoed, 'ping-tcp')
     stream.destroy()
-    await delay(20)
+    await waitFor(() => runtime.plugins.activeTaskCount('p:nodes-events') === 0)
 
     assert.equal(typeof realHost.nodeIpc.listNodes, 'function')
     const nodes = realHost.nodeIpc.listNodes!()
