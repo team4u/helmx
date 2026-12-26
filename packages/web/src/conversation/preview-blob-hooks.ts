@@ -69,7 +69,7 @@ async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
   return new Uint8Array(left).every((byte, index) => byte === rightBytes[index])
 }
 
-export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal: AbortSignal) => Promise<T | null>) {
+export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal: AbortSignal) => Promise<T | null>, active = true) {
   const boundary = useKeepAliveBoundary()
   const resource = useRef<PreviewResource<T> | null>(null)
   const [rendered, setRendered] = useState<{ resource: PreviewResource<T>; snapshot: PreviewSnapshot<T> }>()
@@ -123,6 +123,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
   })
 
   useEffect(() => {
+    if (!active) return
     let target = resource.current
     if (target?.key !== key) {
       dispose()
@@ -132,7 +133,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
     if (target.snapshot.state.phase !== 'loaded') void fetchBlob(target, false)
     else if (target.snapshot.refreshing) publish(target, { ...target.snapshot, refreshing: false })
     return () => target.request?.abort()
-  }, [key, boundary, dispose, fetchBlob])
+  }, [key, boundary, dispose, fetchBlob, active])
 
   // Keep the rendered URL until its replacement commits. A newer response may already be queued.
   useEffect(() => {
@@ -148,7 +149,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
 
   const revalidate = useStableCallback(async (): Promise<true | string | undefined> => {
     const target = resource.current
-    if (target?.key !== key || boundary?.isHidden() || target.snapshot.state.phase === 'loading') return
+    if (!active || target?.key !== key || boundary?.isHidden() || target.snapshot.state.phase === 'loading') return
     return fetchBlob(target, true)
   })
   return { ...snapshot, revalidate }
@@ -426,7 +427,7 @@ export async function openWorkspaceFileVerified(
     primeWorkspaceFilePrefetch(deps.openFilePreview, workspaceFileRequestKey({ ...req, path: canonicalPath }), result)
     deps.openFilePreview({
       conversationId: req.conversationId, path: canonicalPath,
-      ...pickDefinedFields(req, 'startLine', 'endLine', 'mode', 'source', 'onPromote'),
+      ...pickDefinedFields(req, 'startLine', 'endLine', 'mode', 'source', 'onPromote', 'position'),
     })
     return { ok: true, path: canonicalPath }
   } catch (error: unknown) {
@@ -483,16 +484,16 @@ function usePreviewContent(state: FilePreviewLoadState, name: string | undefined
   return { view, setView, text, textState, isTextLike, markdown, language, html, mime, modalBodyRef, markdownPreviewRef, ...outline }
 }
 
-export function useArtifactPreview({ artifactId, conversationId }: { artifactId: string; conversationId?: number }) {
+export function useArtifactPreview({ artifactId, conversationId, active = true }: { artifactId: string; conversationId?: number; active?: boolean }) {
   const convArtifacts = useConversationArtifacts(conversationId)
   const { loadConversationArtifacts } = useStoreActions()
-  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
+  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }), active)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
 
   const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
   useEffect(() => {
-    if (conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)
-  }, [conversationId, artifactsLoaded])
+    if (active && conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)
+  }, [active, conversationId, artifactsLoaded])
 
   const meta: PublicArtifactMetadata | undefined = useMemo(
     () => (conversationId === undefined ? undefined : (convArtifacts ?? []).find((a) => a.id === artifactId)),

@@ -39,6 +39,7 @@ import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { ConversationSelectionBar } from './ConversationSelection.js'
 import { isProseSelection } from './selection-source.js'
 import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
+import { PreviewSequence } from './PreviewSequence.js'
 import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
 import { useHtmlPreview, type HtmlPreviewState } from './use-html-preview.js'
 import { FilePreviewBody, isCodePreviewActive } from './FilePreviewBody.js'
@@ -106,8 +107,6 @@ export function PreviewShell({
   const hostNavigation = useScreenTopbarNavigation()
   const isMobile = useIsMobileViewport()
   const history = useContext(PreviewHistoryContext)
-  const reader = usePreviewReader(!!modal, active, preview, highlightLines, onRestoreRange)
-  const { wrapped: codeWrapped, setWrapped: setCodeWrapped } = reader
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = modal ? 'modal' : 'surface'
@@ -116,6 +115,8 @@ export function PreviewShell({
   const { floatingWindowsHidden } = useModalWindowSnapshot()
   const hidden = windowMode === 'minimized' || (windowMode === 'floating' && floatingWindowsHidden)
   const html = useHtmlPreview(preview, active && !hidden)
+  const reader = usePreviewReader(!!modal, active, preview, html, highlightLines, onRestoreRange)
+  const { wrapped: codeWrapped, setWrapped: setCodeWrapped } = reader
   const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
   const compactHtml = isMobile && !!modal && !!html
   const copyText = html ? html.source : preview.text
@@ -200,11 +201,7 @@ export function PreviewShell({
   const hasCopy = copyText !== undefined && copyText !== null
   const modeNode = preview.markdown || (html && !html.invalidArchive) ? <PreviewModeControls preview={preview} html={html} /> : undefined
   const sequence = reader.index < 0 || reader.count < 2 ? null : (
-    <span className="preview-sequence tabular-nums">
-      <IconButton size="sm" icon="chevron-left" label={t('conv.preview.previous')} disabled={reader.index === 0} onClick={() => reader.move(-1)} />
-      {reader.index + 1}/{reader.count}
-      <IconButton size="sm" icon="chevron-right" label={t('conv.preview.next')} disabled={reader.index + 1 === reader.count} onClick={() => reader.move(1)} />
-    </span>
+    <PreviewSequence index={reader.index} count={reader.count} move={reader.move} />
   )
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.shiftKey) return

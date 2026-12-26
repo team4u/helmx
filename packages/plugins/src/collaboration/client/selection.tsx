@@ -1,10 +1,13 @@
 import type { ConversationSelectionSlotProps as SelectionProps } from '@helmx/protocol/browser'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { formatErrorMessage, isPosInt, usePluginAction, usePluginContext } from '@helmx/plugin-client'
-import { Button, Callout, Field, Input, ModalDialog, Stack, Textarea } from '@helmx/ui'
-import type { DiscussionDestination } from '../discussion.ts'
+import { ConversationPreview, PluginQueryState, isPosInt, usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { Badge, Button, Callout, Field, IconButton, Input, ModalDialog, Stack, Textarea } from '@helmx/ui'
+import type { CollaborationRevision } from '../../collaboration.ts'
+import type { DiscussionSource } from '../discussion.ts'
 import type { DispatchIdentity } from '../dispatch-actions.ts'
-import { useComparison, useConversationLink, useEnvironmentCheck, useText } from './model.ts'
+import { Artifacts } from './topic-card.tsx'
+import { conversationStatus } from './topic-model.ts'
+import { useConversationLink, useEnvironmentCheck, usePeerSummary, useText } from './model.ts'
 
 type Mode = 'discuss' | 'dispatch'
 
@@ -17,68 +20,83 @@ export function SelectionActions({ registerActions, ...source }: SelectionProps)
     { id: 'discuss', label: discuss, icon: 'git-branch', onSelect: () => setMode('discuss') },
     { id: 'dispatch', label: dispatch, icon: 'arrow-up-right', onSelect: () => setMode('dispatch') },
   ]), [registerActions, discuss, dispatch])
-  return mode && <SelectionDialog {...source} mode={mode}
-    heading={mode === 'discuss' ? discuss : dispatch} close={navigate => { setMode(undefined); source.dismiss(navigate) }} />
+  const close = (navigate = false) => { setMode(undefined); source.dismiss(navigate) }
+  if (mode === 'discuss') return <DiscussionDialog {...source} heading={discuss} close={close} />
+  return mode && <DispatchDialog {...source} heading={dispatch} close={close} />
 }
 
 function topicTitle(text: string) {
   return Array.from(text.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim()).slice(0, 48).join('').trim()
 }
 
-function SelectionDialog({ mode, heading, conversationId, entryId, text, mobile, expectedScope, sourceIssue, close }:
-  Omit<SelectionProps, 'registerActions'> & { mode: Mode; heading: string; close: (navigate?: boolean) => void }) {
+type DialogProps = Omit<SelectionProps, 'registerActions'> & { heading: string; close: (navigate?: boolean) => void }
+
+function DiscussionDialog({ heading, conversationId, entryId, text, mobile, expectedScope, sourceIssue, close }: DialogProps) {
   const t = useText()
   const ctx = usePluginContext()
-  const compare = useComparison()
-  const open = useConversationLink()
+  const Draft = usePluginClientHost().conversationDraft
   const check = useEnvironmentCheck()
-  const dispatch = mode === 'dispatch'
+  const open = useConversationLink()
+  const [target, setTarget] = useState<number>()
+  const [view, setView] = useState<'chat' | 'artifacts'>('chat')
+  const peer = usePeerSummary(target)
+  const status = peer && conversationStatus(peer, t)
+  // Once the editor opens, a refresh must not replace its initial selection or destination.
+  const [source, setSource] = useState<DiscussionSource>()
+  const query = usePluginQuery<DiscussionSource>('discussion_source', { conversationId, sourceEntryId: entryId, expectedScope }, {
+    enabled: !sourceIssue && !source && !target,
+  })
+  const result = query.data
+  const expected = `conversation:${conversationId}${entryId === undefined ? '' : `?entry=${entryId}`}`
+  const valid = result && result.scope !== undefined && result.scope?.pluginId === expectedScope?.pluginId && result.scope?.id === expectedScope?.id
+    && result.conversationId === conversationId && result.reference.provider === ctx.pluginId && result.reference.target === expected
+  if (query.ready && valid && !source) setSource(result)
+  const problem = sourceIssue || (result && !valid ? t('Could not verify the discussion source.', '无法核实讨论来源。') : undefined)
+  const issue = problem || (source && check(source.profileId, source.nodeId))
+  return <Draft initial={source && {
+    profileId: source.profileId, nodeId: source.nodeId, cwd: source.cwd, draftScope: source.scope ?? undefined,
+    text: text.trimStart().startsWith('/') ? `> ${text}` : text, references: [source.reference],
+  }} onAccepted={setTarget}>
+    {(editor, sending) => <ConversationPreview mobile={mobile} title={peer?.title || heading} conversationId={target}
+      closeDisabled={sending} onClose={() => close()} view={view} onViewChange={setView}
+      draft={<Stack gap="sm">
+        {issue ? <Callout tone="err">{issue}</Callout> : !source && <PluginQueryState query={query} />}
+        {editor && <div inert={!!issue}>{editor}</div>}
+      </Stack>}
+      status={status && <Badge tone={status.tone}>{status.label}</Badge>}
+      actions={target && <IconButton size="sm" icon="arrow-up-right" label={t('Open conversation', '打开会话')}
+        onClick={() => { close(true); open(`conversation:${target}`) }} />}
+      artifacts={target && <DiscussionFiles conversationId={target} close={close} />} />}
+  </Draft>
+}
+
+function DiscussionFiles({ conversationId, close }: { conversationId: number; close: () => void }) {
+  const revision = usePluginDocState<CollaborationRevision>('revision')
+  return revision.data ? <Artifacts conversationId={conversationId} revision={revision.data} close={close} /> : <PluginQueryState query={revision} />
+}
+
+function DispatchDialog({ heading, conversationId, entryId, text, expectedScope, sourceIssue, close }: DialogProps) {
+  const t = useText()
+  const open = useConversationLink()
   const [title, setTitle] = useState(() => topicTitle(text))
-  const [body, setBody] = useState(() => !dispatch && text.startsWith('/') ? `> ${text}` : text)
+  const [body, setBody] = useState(text)
   const [target, setTarget] = useState<number>()
   const [problem, setProblem] = useState<string>()
   const request = useRef<{ title: string; text: string; requestId: string } | undefined>(undefined)
   const draft = body.trim()
-  const name = dispatch ? title.trim() : topicTitle(draft)
-  const limit = dispatch ? 32000 : 2000
-  const invalid = Array.from(draft).length > limit ? t(`Shorten the text to ${limit} characters.`, `请将内容缩短至 ${limit} 字以内。`)
-    : !dispatch && draft.startsWith('/') ? t('Enter plain text without a slash command.', '请填写正文，开头不能是斜杠命令。') : undefined
+  const name = title.trim()
+  const invalid = Array.from(draft).length > 32000 ? t('Shorten the text to 32000 characters.', '请将内容缩短至 32000 字以内。') : undefined
   const mismatch = t('The result does not match this request.', '返回结果与本次请求不符。')
-  const action = usePluginAction<DiscussionDestination | DispatchIdentity>({ onSuccess: result => {
+  const action = usePluginAction<DispatchIdentity>({ onSuccess: result => {
     if (result.scope?.pluginId !== expectedScope?.pluginId || result.scope?.id !== expectedScope?.id) {
       setProblem(t('Conversation membership changed. Review the source.', '会话归属已变更，请核对原会话。'))
       return
     }
-    if ('dispatchId' in result) {
-      if (!dispatch || result.sourceConversationId !== conversationId || !isPosInt(result.targetConversationId) || result.targetConversationId === conversationId) {
-        setProblem(mismatch)
-        return
-      }
-      setTarget(result.targetConversationId)
-      return
-    }
-    if (sourceIssue) return
-    const item = result.suggestions[0]
-    const expected = `conversation:${conversationId}${entryId === undefined ? '' : `?entry=${entryId}`}`
-    if (dispatch || result.scope === undefined || result.conversationId !== conversationId || result.suggestions.length !== 1 || item?.title !== name
-      || item.draft !== draft || item.targetConversationId !== undefined || result.reference.provider !== ctx.pluginId || result.reference.target !== expected) {
+    if (result.sourceConversationId !== conversationId || !isPosInt(result.targetConversationId) || result.targetConversationId === conversationId) {
       setProblem(mismatch)
       return
     }
-    const issue = check(result.profileId, result.nodeId)
-    if (issue) { setProblem(issue); return }
-    try {
-      const opened = ctx.openAgentStandby(result.profileId, {
-        ...(compare && !mobile && { split: true }), ...(result.scope && { draftScope: result.scope }),
-        ...(result.nodeId && { nodeId: result.nodeId, cwd: result.cwd }),
-        appendText: item.draft, references: [result.reference], onlyIfEmpty: true,
-      })
-      if (!opened) {
-        setProblem(t('Handle the existing draft in the destination first. Your edits are still here.', '请先处理目标中已有的草稿。当前编辑的开场内容已保留。'))
-        return
-      }
-      close(true)
-    } catch (error) { setProblem(formatErrorMessage(error)) }
+    setTarget(result.targetConversationId)
   } })
   if (target !== undefined) return <ModalDialog open size="sm" title={t('Task delegated', '已委托')} onClose={() => close()}
     footer={<>
@@ -94,10 +112,6 @@ function SelectionDialog({ mode, heading, conversationId, entryId, text, mobile,
     if (!canSubmit) return
     setProblem(undefined)
     const anchor = entryId !== undefined ? { sourceEntryId: entryId } : {}
-    if (!dispatch) {
-      void action.run('suggest_discussion', { conversationId, expectedScope, suggestions: [{ title: name, draft }], ...anchor })
-      return
-    }
     // Retries of a lost response must address the original peer. Edited instructions are a new request.
     if (request.current?.text !== draft || request.current.title !== name) {
       const nonce = crypto.getRandomValues(new Uint32Array(4)).join('-')
@@ -107,19 +121,18 @@ function SelectionDialog({ mode, heading, conversationId, entryId, text, mobile,
   }
   return <ModalDialog open title={heading} initialFocus="first-field" onClose={() => close()}
     closeDisabled={action.pending} onSubmit={canSubmit ? submit : undefined}
-    description={dispatch ? t('A new conversation will receive only these instructions. Your draft stays here.', '新会话只会收到这份工作要求。原草稿会保留。')
-      : t('The draft links to the source. A conversation is created when you send it. Existing drafts are kept.', '草稿会附上来源，首次发送时才创建会话。已有草稿会保留。')}
+    description={t('A new conversation will receive only these instructions. Your draft stays here.', '新会话只会收到这份工作要求。原草稿会保留。')}
     footer={<>
       <Button size="sm" variant="ghost" disabled={action.pending} onClick={() => close()}>{t('Cancel', '取消')}</Button>
       <Button size="sm" variant="primary" pending={action.pending} disabled={!canSubmit} onClick={submit}>
-        {dispatch ? t('Confirm delegation', '确认委托') : t('Open draft', '打开草稿')}
+        {t('Confirm delegation', '确认委托')}
       </Button>
     </>}>
     <Stack gap="md">
-      {dispatch && <Field label={t('Topic name', '话题名称')} required>
+      <Field label={t('Topic name', '话题名称')} required>
         <Input value={title} maxLength={120} disabled={action.pending} onChange={e => setTitle(e.target.value)} />
-      </Field>}
-      <Field label={dispatch ? t('Instructions', '工作要求') : t('Opening message', '开场内容')} required error={invalid}>
+      </Field>
+      <Field label={t('Instructions', '工作要求')} required error={invalid}>
         <Textarea rows={6} value={body} disabled={action.pending} onChange={e => setBody(e.target.value)} />
       </Field>
       {(sourceIssue || problem || action.error) && <Callout tone="err">{sourceIssue || problem || action.error}</Callout>}

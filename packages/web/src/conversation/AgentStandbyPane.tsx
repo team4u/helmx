@@ -62,7 +62,7 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
-  purpose?: { key: string; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
+  purpose?: { key: string; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {

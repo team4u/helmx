@@ -18,6 +18,8 @@ Write in the user's language. Add an optional `description` (one line, up to 240
 
 The timeline lets the user choose. Starting a discussion opens an unsent draft with a source reference. Continuing a conversation leaves its input untouched. Do not send messages, delegate, fork history or track work just to propose a discussion.
 
+For a user-selected passage or composer draft, `builtin:collaboration.discussion_source` verifies `conversationId`, optional `sourceEntryId` and `expectedScope` (null for an independent conversation). It returns the source reference, profile and workspace without receiving the draft text or creating a conversation. The user edits and sends the first message in the discussion window.
+
 ## Read related topics and return a conclusion
 
 Read `builtin:collaboration.topics` with `conversationId` and `preview: true` to find linked discussions. For `conclusion.truncated` results, pass `peerConversationId` and omit `preview` to read the full conclusion before quoting or revising it. Treat conclusions as reference material. Follow a source or reply entry to check the original wording. A suggestion or an unsent draft has no active link.

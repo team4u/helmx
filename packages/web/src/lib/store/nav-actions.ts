@@ -9,7 +9,7 @@ import { changeMembers } from '../../shell/pane-operations.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { isDocumentModal, previewKey, type DocumentModal, type PreviewOpenIntent } from '../preview-model.js'
+import { isDocumentModal, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest } from '../preview-model.js'
 import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
 import { activeTargetForPanel } from '../panel-focus.js'
 import {
@@ -68,8 +68,8 @@ interface NavigationCommands {
   closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
   closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
   promoteRightTargetToPrimary(key?: string): void
-  openFilePreview(options: import('../preview-model.js').FilePreviewRequest): void
-  openArtifactPreview(options: import('../preview-model.js').ArtifactPreviewRequest): void
+  openFilePreview(options: FilePreviewRequest): void
+  openArtifactPreview(options: ArtifactPreviewRequest): void
   closeRightStage(opts?: { force?: boolean }): void
   setRightMaximized(maximized: boolean): void
   toggleRightMaximized(): void
@@ -168,7 +168,9 @@ export function createStoreNavActions(
     })
   }
 
-  const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
+  const openPreview = (modal: DocumentModal, frame: RightStageFrame, request: FilePreviewRequest | ArtifactPreviewRequest): void => {
+    const { mode, source, onPromote } = request
+    store.previews.prepare(modal, request)
     const nav = store.getNavSlice()
     if (mode === undefined) {
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
@@ -277,7 +279,6 @@ export function createStoreNavActions(
     openArtifactPreview: (opts) => {
       const conv = opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}
       const modal = { kind: 'artifact-preview' as const, artifactId: opts.artifactId, ...conv }
-      store.previews.setGroup(`${opts.mode ? 'surface' : 'modal'}:${previewKey(modal)}`, opts.siblings)
       openPreview(modal, { kind: 'artifact', artifactId: opts.artifactId, ...conv }, opts)
     },
 

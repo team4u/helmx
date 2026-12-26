@@ -4,7 +4,9 @@ import { usePluginClientHost } from './host-port.js'
 import { usePluginLocale } from './i18n.js'
 
 export interface ConversationPreviewProps {
-  conversationId: number
+  conversationId?: number
+  draft?: ReactNode
+  closeDisabled?: boolean
   entryId?: number
   title: string
   mobile: boolean
@@ -16,7 +18,7 @@ export interface ConversationPreviewProps {
   onClose: () => void
 }
 
-export function ConversationPreview({ conversationId, entryId, title, status, actions, mobile, view, artifacts, onViewChange, onClose }: ConversationPreviewProps) {
+export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, title, status, actions, mobile, view, artifacts, onViewChange, onClose }: ConversationPreviewProps) {
   const zh = usePluginLocale() === 'zh-CN'
   const filesLabel = zh ? '产物' : 'Artifacts'
   const Pane = usePluginClientHost().conversationPane
@@ -24,18 +26,21 @@ export function ConversationPreview({ conversationId, entryId, title, status, ac
   // Visiting files first should not load the conversation. Keep its composer mounted after first use.
   const [visited, setVisited] = useState(chat)
   if (chat && !visited) setVisited(true)
-  const controls = <>
+  const creating = conversationId === undefined
+  const controls = creating ? null : <>
     <SegmentedControl<ConversationPreviewProps['view']> size="sm" aria-label={title} value={view} onValueChange={onViewChange} items={[
       { value: 'chat', label: zh ? '对话' : 'Conversation' },
       { value: 'artifacts', label: filesLabel },
     ]} />
     {status}
   </>
-  return <ModalDialog open dockable sheet={mobile} size="lg" className="conversation-preview" title={<span className="sr-only">{title}</span>}
-    windowTitle={title} titleExtra={controls} headerActions={actions} flushBody onClose={onClose}>
+  const body = creating ? <div className="conversation-preview-draft">{draft}</div> : <>
     {visited && <div className="conversation-preview-chat" hidden={!chat}>
       <Pane key={conversationId} conversationId={conversationId} entryId={entryId} staged={chat} />
     </div>}
     {!chat && <div className="conversation-preview-files" role="region" tabIndex={0} aria-label={filesLabel}>{artifacts}</div>}
-  </ModalDialog>
+  </>
+  return <ModalDialog open dockable sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
+    className={creating ? undefined : 'conversation-preview'} title={creating ? title : <span className="sr-only">{title}</span>}
+    windowTitle={title} titleExtra={controls} headerActions={actions} flushBody={!creating} onClose={onClose}>{body}</ModalDialog>
 }

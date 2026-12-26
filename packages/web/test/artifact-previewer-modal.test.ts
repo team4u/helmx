@@ -3,14 +3,16 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { onTestFinished, test } from 'vitest'
+import { onTestFinished, test, vi } from 'vitest'
 import { act, createElement as e, createRef } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type PreviewToolbarSlotProps } from '@helmx/protocol'
 import { ArtifactPreviewModal } from '../src/conversation/ArtifactPreviewModal.js'
+import { MarkdownView } from '../src/conversation/MarkdownView.js'
+import { ArtifactPreviewSurface } from '../src/conversation/ArtifactPreviewSurface.js'
 import { FilePreviewBody } from '../src/conversation/FilePreviewBody.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { actClick, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { clickTab, flushPreview as flush, trackObjectUrls } from './helpers/preview.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -265,7 +267,6 @@ test('ArtifactPreviewModal mounts PREVIEW_TOOLBAR_SLOT and removes it cleanly wh
 
 test('HTML artifacts open in isolation, opt into scripts and reset to static after source or artifact changes', async () => {
   installObjectUrlShim()
-  const { waitForCondition } = await import('./helpers/dom-harness.js')
   const first = mkArt('art-1', utf8('<h1 id="only-inside">First</h1><script>run()</script>'), 'first.html', 'text/html')
   const second = mkArt('art-2', utf8('<h1>Second</h1>'), 'second.htm', 'application/octet-stream')
   const items = [first, second]
@@ -297,7 +298,6 @@ test('HTML artifacts open in isolation, opt into scripts and reset to static aft
 test('ZIP artifact switches pages and shows the original source of the selected page', async () => {
   installObjectUrlShim()
   const { zipSync, strToU8 } = await import('fflate')
-  const { waitForCondition } = await import('./helpers/dom-harness.js')
   const { openMenuAndClick } = await import('./helpers/dom-interactions.js')
   const file = mkArt('site', zipSync({ 'index.html': strToU8('<a href="a.html">Go</a>'), 'a.html': strToU8('<p>Details</p>') }), 'site.zip', 'application/zip')
   await withModal([file], buildStore([file]), file.id, async () => {
@@ -311,4 +311,173 @@ test('ZIP artifact switches pages and shows the original source of the selected 
     await clickTab(document, 'Source')
     assert.ok(document.querySelector('.preview-modal-code')?.textContent?.includes('Details'))
   })
+})
+
+const answer = (text: string, streaming = false) => e(MarkdownView, { text, conversationId: 7, answerBlock: 'answer', streaming })
+const cardButton = (name: string) => document.querySelector<HTMLButtonElement>(`.html-artifact-card button[aria-label="${name}"]`)
+const cardReady = () => waitForCondition(() => cardButton('Run JavaScript')?.disabled === false && !!document.querySelector('.html-artifact-card iframe'))
+
+test('Only complete answer paragraphs of marked links become a card, preserving the surrounding prose and ordinary links', async () => {
+  installObjectUrlShim()
+  const art = mkArt('a', utf8('<h1>Demo</h1>'), 'a.html', 'text/html')
+  const marked = '[Demo <Beta> v1](artifact:a "html-preview")'
+  const seen: string[] = []
+  const handler = artifactFetch([art])
+  await withFetchStub(async input => { seen.push(String(input)); return handler(input) }, () =>
+    withStoreRoot(buildStore([art]), e(MarkdownView, { text: marked, conversationId: 7 }), async ({ host, rerender }) => {
+      assert.ok(host.querySelector('[data-preview-artifact="a"]'))
+      await rerender(answer(`[Demo](artifact:a)\n\nSee ${marked}.\n\n${marked} [Other](artifact:b)\n\n[bad](https://example.org "html-preview")`))
+      assert.equal(host.querySelectorAll('[data-preview-artifact]').length, 4)
+      assert.ok(host.querySelector('a[href="https://example.org"]') && !host.querySelector('iframe'))
+      await rerender(answer(`Before\n\n${marked}`, true))
+      assert.equal(seen.length, 0)
+      await rerender(answer(`Before\n\n${marked}\n\nAfter`, true))
+      await cardReady()
+      const frame = host.querySelector('iframe')
+      await rerender(answer(`Before\n\n${marked}\n\nAfter more text`))
+      assert.ok(frame && frame === host.querySelector('iframe'))
+      assert.equal(host.querySelector('.html-artifact-card')?.getAttribute('aria-label'), 'Demo <Beta> v1')
+      assert.deepEqual([...host.querySelector('.msg-ai-body')!.children].map(el => el.tagName), ['P', 'DIV', 'P'])
+      assert.equal(seen.length, 1)
+    }))
+})
+
+test('HTML card loads only the selected scheme in view and forgets JS permission on switch and re-entry', async () => {
+  const urls = installObjectUrlShim()
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const visible = (isIntersecting: boolean) => act(async () => intersect([{ isIntersecting }]))
+  const items = ['a', 'b'].map(id => mkArt(id, utf8(`<p>${id}</p><script>window.x=1</script>`), `${id}.html`, 'text/html'))
+  const reads: string[] = []
+  const fetch = artifactFetch(items)
+  const store = buildStore(items)
+  const group = '[Plan A](artifact:a "html-preview")\n[Plan B](artifact:b "html-preview") [Again](artifact:b "html-preview")'
+  await withFetchStub(async input => { reads.push(String(input)); return fetch(input) }, () =>
+    withStoreRoot(store, answer(group), async ({ host }) => {
+      assert.equal(reads.length, 0)
+      await visible(true)
+      await cardReady()
+      assert.equal(host.querySelector('.preview-sequence')?.textContent, '1/2')
+      assert.ok(cardButton('Previous item')?.disabled && host.querySelector('iframe[title="a.html"]'))
+      await actClick(cardButton('Run JavaScript'))
+      const running = host.querySelector('iframe')
+      assert.ok(cardButton('Stop JavaScript'))
+      await actClick(cardButton('Next item'))
+      await cardReady()
+      assert.ok(!running?.isConnected && host.querySelector('iframe[title="b.html"]') && cardButton('Next item')?.disabled)
+      assert.equal(host.querySelectorAll('iframe').length, 1)
+      const before = host.querySelector('iframe')
+      act(() => store.updateLive(live => ({ ...live, conversations: [...live.conversations,
+        makeConversation(8, { cwd: '/repo/child', parentConversationId: 7 })] })))
+      assert.ok(host.querySelector('iframe') === before, 'a new child conversation must not reset the active scheme')
+      assert.deepEqual(reads, ['/api/artifacts/a/content?inline=1', '/api/artifacts/b/content?inline=1'])
+      await actClick(cardButton('Run JavaScript'))
+      await visible(false)
+      assert.ok(!host.querySelector('iframe') && host.querySelector('.html-artifact-slot'))
+      assert.equal(urls.active().length, 0)
+      await visible(true)
+      await cardReady()
+      assert.ok(host.querySelector('[role="group"][aria-label="Plan B"]') && !cardButton('Stop JavaScript'))
+      assert.equal(reads.filter(url => url.startsWith('/api/artifacts/b/')).length, 2)
+      await actClick(cardButton('Run JavaScript'))
+      const active = host.querySelector('iframe')
+      await act(async () => intersect([{ isIntersecting: false }, { isIntersecting: true }]))
+      assert.ok(active && !active.isConnected, 'a batched exit followed by immediate re-entry must destroy the running frame')
+      await cardReady()
+    }))
+})
+
+test('A ZIP card hands its current page and only its own group to the modal and the workbench, without running scripts', async () => {
+  installObjectUrlShim()
+  const { zipSync, strToU8 } = await import('fflate')
+  const { openMenuAndClick } = await import('./helpers/dom-interactions.js')
+  const zip = mkArt('zip', zipSync({ 'index.html': strToU8('<a href="next.html">Go</a>'), 'next.html': strToU8('<h1>Next</h1>') }), 'site.zip', 'application/zip')
+  const items = [zip, mkArt('other', utf8('<b>Other</b>'), 'other.html', 'text/html')]
+  const store = buildStore(items)
+  const text = '[Unrelated](artifact:file)\n\n[Pages](artifact:zip "html-preview") [Another](artifact:other "html-preview")'
+  await withFetchStub(artifactFetch(items), () => withStoreRoot(store, answer(text), async ({ rerender }) => {
+    await cardReady()
+    await openMenuAndClick(cardButton('Switch page'), 'next.html')
+    await waitForCondition(() => !!document.querySelector('iframe[title="next.html"]'))
+    await actClick(cardButton('Run JavaScript'))
+    await actClick(cardButton('Enlarge preview'))
+    assert.deepEqual(store.getSnapshot().activeModal, { kind: 'artifact-preview', conversationId: 7, artifactId: 'zip' })
+    assert.ok(!document.querySelector('.html-artifact-card iframe'))
+    await rerender(e(ArtifactPreviewModal, { artifactId: 'zip', conversationId: 7, inline: true, onClose() {} }))
+    await waitForCondition(() => !!document.querySelector('.preview-modal iframe[title="next.html"]'))
+    assert.equal(document.querySelector('.preview-sequence')?.textContent, '1/2')
+    assert.ok(document.querySelector('button[aria-label="Run JavaScript"]'))
+    act(() => store.actions.setActiveModal(null))
+    await rerender(answer(text))
+    await cardReady()
+    await openMenuAndClick(cardButton('Switch page'), 'next.html')
+    await cardReady()
+    await actClick(cardButton('Open in workbench'))
+    assert.ok(store.getSnapshot().rightOpen)
+    await rerender(e(ArtifactPreviewSurface, { artifactId: 'zip', conversationId: 7 }))
+    await waitForCondition(() => !!document.querySelector('.preview-surface-pane iframe[title="next.html"]'))
+    assert.equal(document.querySelector('.preview-sequence')?.textContent, '1/2')
+  }))
+})
+
+test('A missing or mislabeled card keeps the other schemes reachable and never embeds arbitrary content', async () => {
+  installObjectUrlShim()
+  const items = [mkArt('doc', utf8('<script>run()</script>'), 'doc.pdf', 'application/pdf'), mkArt('ok', utf8('OK'), 'ok.html', 'text/html')]
+  const text = '[Missing](artifact:missing "html-preview") [Wrong](artifact:doc "html-preview") [OK](artifact:ok "html-preview")'
+  await withFetchStub(artifactFetch(items), () => withStoreRoot(buildStore(items), answer(text), async ({ host }) => {
+    await waitForCondition(() => !!host.querySelector('[role="alert"]'))
+    assert.ok(!host.querySelector('iframe') && !cardButton('Run JavaScript'))
+    await actClick(cardButton('Next item'))
+    await waitForCondition(() => !!host.querySelector('[role="alert"]')?.textContent?.includes('index.html'))
+    assert.ok(!host.querySelector('iframe') && !cardButton('Run JavaScript'))
+    await actClick(cardButton('Next item'))
+    await cardReady()
+    assert.ok(host.querySelector('iframe[title="ok.html"]'))
+  }))
+})
+
+test('Reopening an existing ZIP viewer applies the new page and never reuses a script grant', async () => {
+  installObjectUrlShim()
+  const { zipSync, strToU8 } = await import('fflate')
+  const zip = mkArt('site', zipSync({ 'index.html': strToU8('Home'), 'details.html': strToU8('Details') }), 'site.zip', 'application/zip')
+  const store = buildStore([zip], true)
+  await withModal([zip], store, zip.id, async () => {
+    const open = (archivePage: string) => act(() => store.actions.openArtifactPreview({
+      artifactId: zip.id, conversationId: 7,
+      position: { view: 'rich', archivePage, wrapped: false, top: 0, left: 0, scale: 1, offset: { x: 0, y: 0 } },
+    }))
+    await waitForCondition(() => !!document.querySelector('iframe[title="index.html"]'))
+    open('details.html')
+    await waitForCondition(() => !!document.querySelector('iframe[title="details.html"]'))
+    const frame = document.querySelector('iframe')
+    act(() => store.setConversationArtifacts({ 7: [artifactMeta(zip, 7)] }))
+    await flush()
+    assert.ok(frame === document.querySelector('iframe'))
+    await actClick(document.querySelector('button[aria-label="Run JavaScript"]'))
+    assert.ok(document.querySelector('button[aria-label="Stop JavaScript"]'))
+    open('details.html')
+    await waitForCondition(() => !!document.querySelector('button[aria-label="Run JavaScript"]'))
+    assert.ok(document.querySelector('iframe[title="details.html"]'))
+  })
+})
+
+test('A card covered by a document deep link does not load its artifact until the viewer closes', async () => {
+  installObjectUrlShim()
+  const items = [mkArt('demo', utf8('Demo'), 'demo.html', 'text/html')]
+  const store = buildStore(items)
+  store.actions.openArtifactPreview({ artifactId: 'elsewhere', conversationId: 7 })
+  const fetch = artifactFetch(items)
+  const reads: string[] = []
+  await withFetchStub(async input => { reads.push(String(input)); return fetch(input) }, () =>
+    withStoreRoot(store, answer('[Demo](artifact:demo "html-preview")'), async () => {
+      assert.deepEqual(reads, [])
+      act(() => store.actions.setActiveModal(null))
+      await cardReady()
+      assert.deepEqual(reads, ['/api/artifacts/demo/content?inline=1'])
+    }))
 })

@@ -31,7 +31,7 @@ function ViewportPicker({ html }: { html: HtmlPreviewState }) {
   )
 }
 
-export function HtmlPreviewControls({ html, source }: { html: HtmlPreviewState; source: boolean }) {
+export function HtmlPreviewControls({ html, source, inline }: { html: HtmlPreviewState; source: boolean; inline?: boolean }) {
   const { t } = useWebLocale()
   const label = t(html.running ? 'conv.html.stop' : 'conv.html.run')
   return <>
@@ -51,7 +51,7 @@ export function HtmlPreviewControls({ html, source }: { html: HtmlPreviewState; 
         icon={<HelmxIcon name={html.running ? 'square' : 'play'} size={13} />}>
         <span className="pane-action-label">{label}</span>
       </Button>
-      <ViewportPicker html={html} />
+      {!inline && <ViewportPicker html={html} />}
     </>}
   </>
 }

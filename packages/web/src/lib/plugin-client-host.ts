@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
 import { createLocaleTranslator, parseNavigationTarget, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
 import { GroupActivityHost } from '../overview/GroupActivityHost.js'
-import { EmbeddedConversation } from '../conversation/EmbeddedConversation.js'
+import { ConversationDraft, EmbeddedConversation } from '../conversation/EmbeddedConversation.js'
 import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { mergeContextReferences } from '../conversation/context-references.js'
@@ -229,6 +229,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     groupActivity: GroupActivityHost,
     groupComposer: GroupComposerHost,
+    conversationDraft: ConversationDraft,
     conversationPane: EmbeddedConversation,
     conversationActivityLine: ConversationActivityLine,
     markdown: { view: MarkdownView, codeBlock: CodeBlockView },
