@@ -19,8 +19,9 @@ import { KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from 
 import { randomUUID } from 'node:crypto'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
+import { isQuietTurn } from './conversation-mirror.js'
 import { actionCliCommand, projectActionPromptSection, renderAvailableActionsSection, type ActionDirectoryEntry } from './action-prompts.js'
-import { assertSafeMessageSurgery, projectToolPromptSections, sectionsEqual, systemSectionsOf, withSections, withToolDeclarations } from './hook-projection.js'
+import { assertSafeMessageSurgery, projectToolPromptSections, sectionsEqual, systemSectionsOf, withDynamicContext, withSections, withToolDeclarations } from './hook-projection.js'
 import { guardToolExecutionResult, pluginToolResult, type GuardToolResultOptions } from './tools/tool-result-contract.js'
 import { ASK_USER_PROMPT_SNIPPET, ASK_USER_SCOPE, ASK_USER_TOOL_NAME } from './tools/ask-tools.js'
 import { LOAD_SKILL_TOOL_NAME } from './tools/skill-tools.js'
@@ -163,7 +164,14 @@ export class HookBridge {
             },
             afterResponse: (message, api) => {
               this.activeTurnCleanups.get(api.taskId)?.cleanup()
-              if (message.stopReason === 'toolUse' && message.content.some((p) => p.type === 'toolCall')) return
+              // The SDK will persist this response. A history page can contain just this reply, without its inputs.
+              const response = message as typeof message & { helmxQuiet?: true }
+              const success = message.stopReason === 'stop' || message.stopReason === 'length' || message.stopReason === 'toolUse'
+              const toolRound = message.stopReason === 'toolUse' && message.content.some(p => p.type === 'toolCall')
+              const quiet = toolRound ? isQuietTurn(this.options.currentRunInputs(api.conversationId)) : this.options.safeSummary(api.conversationId)?.quiet
+              if (success && quiet) response.helmxQuiet = true
+              else delete response.helmxQuiet
+              if (toolRound) return
               if (this.options.shouldResetRuntimeModelOnRunEnd?.(api.conversationId) !== true) return
               return this.options.onAfterRunBoundary?.(api.conversationId).catch((error) => {
                 this.options.onHookDiagnostic?.({ source: 'hook_bridge.after_response', message: `failed to reset transient runtime model before run end (conversation ${api.conversationId})`, error })
@@ -223,21 +231,10 @@ export class HookBridge {
     const initialNames = new Set(runtimeTools.map((t) => t.name))
 
     const frozen = this.frozenPrefixes.get(conversationId)
-    if (frozen !== undefined) {
-      const ok = frozen.pluginEpoch === currentEpoch && frozen.model === summary.model && frozen.profileId === summary.profileId &&
-        frozen.nodeId === (summary.nodeId ?? 'local') && frozen.cwd === summary.cwd && frozen.toolNames.every((n) => initialNames.has(n))
-      if (ok) {
-        let messages = original
-        if (!sectionsEqual([...frozen.sections], initialSections)) messages = withSections(messages, [...frozen.sections])
-        if (frozen.toolNames.length !== runtimeTools.length || frozen.toolNames.some((n, i) => runtimeTools[i]?.name !== n)) {
-          messages = withToolDeclarations(messages, new Set(frozen.toolNames), runtimeTools)
-        }
-        this.recordConvergedPrefix(conversationId, summary, messages, currentEpoch)
-        this.emitTurnContext(conversationId, taskId, summary.model, messages)
-        return messages === original ? undefined : { messages: messages as unknown as readonly Message[] }
-      }
-      this.frozenPrefixes.delete(conversationId)
-    }
+    const inherit = frozen !== undefined && frozen.pluginEpoch === currentEpoch && frozen.model === summary.model &&
+      frozen.profileId === summary.profileId && frozen.nodeId === (summary.nodeId ?? 'local') && frozen.cwd === summary.cwd &&
+      frozen.toolNames.every(n => initialNames.has(n))
+    if (frozen && !inherit) this.frozenPrefixes.delete(conversationId)
 
     const host = this.options.pluginHost()
     const unscopedByName = new Map((host ? host.listTools() : []).map((s) => [s.name, s]))
@@ -251,10 +248,10 @@ export class HookBridge {
 
     let preparedTurn: PreparedTurnContext | undefined
     const buildPayload = async (): Promise<BeforeTurnHookPayload> => {
-      preparedTurn = this.options.turnContext ? await this.options.turnContext.prepare(summary) : undefined
+      preparedTurn = !inherit && this.options.turnContext ? await this.options.turnContext.prepare(summary) : undefined
       return {
         conversation: summary,
-        inputs: this.options.currentRunInputs(conversationId),
+        inputs: structuredClone(this.options.currentRunInputs(conversationId)),
         tools: effectiveTools.map((spec) => {
           const schemas = this.resolveToolSchemas(spec.name, unscopedByName)
           return {
@@ -270,12 +267,25 @@ export class HookBridge {
     let resolvedPayload: BeforeTurnHookPayload | undefined
     const outcome = await this.runHookChain('before_turn', async () => (resolvedPayload = await buildPayload()))
     const payload = resolvedPayload ?? (await buildPayload())
+    const transformed = outcome?.action === 'transform' ? outcome.value : payload
+    // Recompute request-local contributions even when a fork inherits the exact system/tool prefix.
+    const finish = (projected: Array<Record<string, unknown>>) => {
+      this.recordConvergedPrefix(conversationId, summary, projected, currentEpoch)
+      const messages = withDynamicContext(projected, original, transformed.dynamicContext, this.options.redact)
+      this.emitTurnContext(conversationId, taskId, summary.model, messages)
+      return messages === original ? undefined : { messages: messages as unknown as readonly Message[] }
+    }
+    if (inherit) {
+      let messages = original
+      if (!sectionsEqual([...frozen.sections], initialSections)) messages = withSections(messages, [...frozen.sections])
+      if (frozen.toolNames.length !== runtimeTools.length || frozen.toolNames.some((n, i) => runtimeTools[i]?.name !== n)) {
+        messages = withToolDeclarations(messages, new Set(frozen.toolNames), runtimeTools)
+      }
+      return finish(messages)
+    }
     const requestNames = new Set(effectiveTools.map((t) => t.name))
-    const finalNames = outcome?.action === 'transform'
-      ? new Set(((outcome.value as { tools?: Array<{ name?: unknown }> }).tools ?? []).filter((t) => typeof t.name === 'string').map((t) => t.name as string))
-      : requestNames
-
-    const outcomeSections = outcome?.action === 'transform' ? outcome.value.sections : payload.sections
+    const finalNames = new Set(transformed.tools.map(t => t.name))
+    const outcomeSections = transformed.sections
     const postSkillSections = preparedTurn
       ? this.options.turnContext!.applyPostSections(outcomeSections, preparedTurn.resolvePostSections(requestNames.has(LOAD_SKILL_TOOL_NAME) && finalNames.has(LOAD_SKILL_TOOL_NAME)))
       : outcomeSections
@@ -309,18 +319,13 @@ export class HookBridge {
     }
 
     const projected = projectActionPromptSection(projectToolPromptSections(postSkillSections, activeTools), actionDir)
-    const value: BeforeTurnHookPayload = outcome?.action === 'transform' ? { ...outcome.value, sections: projected } : { ...payload, sections: projected }
-
     let messages = original
-    if (value.messages !== payload.messages) messages = assertSafeMessageSurgery(original, value.messages)
-    if (!sectionsEqual(value.sections, initialSections)) messages = withSections(messages, value.sections)
-    const declared = new Set(value.tools.map((t) => t.name))
-    if (declared.size !== initialNames.size || [...declared].some((n) => !initialNames.has(n))) {
-      messages = withToolDeclarations(messages, declared, runtimeTools)
+    if (transformed.messages !== payload.messages) messages = assertSafeMessageSurgery(original, transformed.messages)
+    if (!sectionsEqual(projected, initialSections)) messages = withSections(messages, projected)
+    if (finalNames.size !== initialNames.size || [...finalNames].some((n) => !initialNames.has(n))) {
+      messages = withToolDeclarations(messages, finalNames, runtimeTools)
     }
-    this.recordConvergedPrefix(conversationId, summary, messages, currentEpoch)
-    this.emitTurnContext(conversationId, taskId, summary.model, messages)
-    return messages === original ? undefined : { messages: messages as unknown as readonly Message[] }
+    return finish(messages)
   }
 
   private recordConvergedPrefix(conversationId: number, summary: ConversationSummary, messages: ReadonlyArray<Record<string, unknown>>, pluginEpoch: number): void {

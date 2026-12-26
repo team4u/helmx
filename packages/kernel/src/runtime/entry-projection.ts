@@ -1,4 +1,4 @@
-import { isJsonObject as isObj, omitUndefined, type ConversationEntry } from '@helmx/protocol'
+import { isJsonObject as isObj, omitUndefined, pickDefinedFields, type ConversationEntry } from '@helmx/protocol'
 import { publicInputOrigin } from './conversation-mirror.js'
 
 const SIGNATURE_KEYS: ReadonlySet<string> = new Set(['thinkingSignature', 'textSignature', 'thoughtSignature'])
@@ -209,6 +209,7 @@ function projectPublicInput(entry: ConversationEntry, view: 'full' | 'compact'):
     id: typeof id === 'string' && id.length <= 128 ? id : undefined,
     text: typeof text === 'string' ? text : '',
     origin: publicInputOrigin(origin),
+    ...(origin === 'agent' && source.quiet === true ? { quiet: true } : {}),
     createdAt: typeof createdAt === 'number' ? createdAt : undefined,
     whenBusy: whenBusy === 'steer' || whenBusy === 'followUp' || whenBusy === 'reject' ? whenBusy : undefined,
     ...truncation,
@@ -236,8 +237,8 @@ export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'com
   const paginationFields = entry.kind === 'helmx.rewind'
     ? { fromEntryId: source['fromEntryId'], throughEntryId: source['throughEntryId'] }
     : {}
-  const { id, kind, taskId, createdAt, model } = compact
-  const identity = { id, kind, ...(taskId !== undefined ? { taskId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) }
+  const { id, kind, model } = compact
+  const identity = { id, kind, ...pickDefinedFields(compact, 'quiet', 'taskId', 'createdAt') }
   const data = { ...paginationFields, ...truncation }
   const preview = { ...identity, ...(model !== undefined ? { model } : {}), data }
   return entryBytes(preview) <= MAX_PUBLIC_ENTRY_BYTES ? preview : { ...identity, data }

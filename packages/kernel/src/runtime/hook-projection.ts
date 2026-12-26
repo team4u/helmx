@@ -1,5 +1,5 @@
 import type { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HelmxError } from '@helmx/protocol'
+import { escapeXml, HelmxError, type BeforeTurnHookPayload } from '@helmx/protocol'
 import { textContentOf } from './entries.js'
 
 export function systemSectionsOf(messages: ReadonlyArray<{ role?: string; sections?: unknown }>): Array<{ id: string; text: string }> {
@@ -58,6 +58,25 @@ export function assertSafeMessageSurgery(
     }
   }
   return replacement as Array<Record<string, unknown>>
+}
+
+export function withDynamicContext(
+  messages: Array<Record<string, unknown>>, original: ReadonlyArray<Record<string, unknown>>,
+  context: BeforeTurnHookPayload['dynamicContext'], redact: (text: string) => string,
+): Array<Record<string, unknown>> {
+  if (!context?.length) return messages
+  // Anchor to the SDK input, never an appended hook message or a gap between a tool call and its results.
+  let index = original.findLastIndex(m => m.role === 'user')
+  if (index === -1) {
+    index = 0
+    while (index < original.length && original[index]?.role === 'system') index++
+  }
+  const content = [
+    '<dynamic_context source="plugin">',
+    ...context.map(({ id, text }) => `<item id="${escapeXml(redact(id))}">${escapeXml(redact(text))}</item>`),
+    '</dynamic_context>',
+  ].join('\n')
+  return messages.toSpliced(index, 0, { role: 'user', content, timestamp: original[index]?.timestamp ?? Date.now() })
 }
 
 export function sectionsEqual(a: Array<{ id: string; text: string }>, b: Array<{ id: string; text: string }>): boolean {

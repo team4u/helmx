@@ -52,7 +52,7 @@ function queuePreview(input: QueuedConversationInput, redact: (text: string) => 
   if (fitsJson(input, QUEUE_ITEM_BYTES)) return input
   const { id, submissionId, createdAt, mode, origin, text, meta } = input
   // The submission ID addresses the durable input even when the original input ID came from the SDK.
-  const base = { id: id.length <= 128 ? id : `submission:${submissionId}`, submissionId, createdAt, mode, origin }
+  const base = { id: id.length <= 128 ? id : `submission:${submissionId}`, submissionId, createdAt, mode, origin, ...pickDefinedFields(input, 'quiet') }
   const identityMeta = previewMeta(meta)
   // 先计入固定字段，剩余预算才分给正文；超限预览必须显式标记，禁止被当成全文。
   const fixed = { ...base, ...(identityMeta !== undefined ? { meta: identityMeta } : {}), truncated: true as const }

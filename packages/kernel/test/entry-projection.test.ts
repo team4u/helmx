@@ -169,10 +169,11 @@ test('public input keeps attachment and context references within the timeline b
   assert.equal((entry.model![0] as { content: Array<{ data: string }> }).content[1]!.data.length, 554_520)
 
   const text = '字'.repeat(MAX_PUBLIC_ENTRY_BYTES)
-  const long = projectPublicEntry({ ...entry, data: { ...data, text, meta: { long: text } } })!
+  const long = projectPublicEntry({ ...entry, data: { ...data, text, origin: 'agent', quiet: true, meta: { long: text } } })!
   assert.ok(Buffer.byteLength(JSON.stringify(long)) <= MAX_PUBLIC_ENTRY_BYTES)
   const preview = long.data as Record<string, unknown>
   assert.equal(preview['truncated'], true)
+  assert.equal(preview['quiet'], true)
   assert.equal(preview['text'], `${text.slice(0, 400)}…`)
   assert.deepEqual(preview['attachments'], attachments)
   assert.deepEqual(preview['references'], references)

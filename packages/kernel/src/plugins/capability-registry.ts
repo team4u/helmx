@@ -353,8 +353,7 @@ export class CapabilityRegistry {
     }
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
     const effectiveContext: PluginActionContext = {
-      ...(context.turnReferences?.length ? { turnReferences: structuredClone(context.turnReferences) } : {}),
-      ...pickDefinedFields(context, 'conversationId', 'signal', 'files'),
+      ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
       ...((caller.surface === 'plugin' || caller.surface === 'delegate') && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),
@@ -374,8 +373,7 @@ export class CapabilityRegistry {
       options.assertActive(pluginId);
       assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);
       validatePluginInput(pluginId, name, spec.inputSchema, input);
-      return options.tracker.withTask(pluginId, `tool:${name}`, () => Promise.resolve(spec.execute(input as never,
-        context.turnReferences?.length ? { ...context, turnReferences: structuredClone(context.turnReferences) } : context)));
+      return options.tracker.withTask(pluginId, `tool:${name}`, () => Promise.resolve(spec.execute(input as never, context)));
     }
     // Keep tool diagnostics at admission and both public task labels during the handler.
     const execution = { ...options, caller: { surface: 'tool' } as const };

@@ -15,6 +15,7 @@ import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   type ContextReference,
+  type PluginActionContext,
   type PluginContextResolver,
 } from '@helmx/protocol'
 import {
@@ -24,11 +25,12 @@ import {
   resolveContextReferencesBlock,
 } from '../src/runtime/context-references.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
-import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers.js'
+import { actionToolAlias } from '../src/plugins/index.js'
+import { assertRejectsCode, deferred, fauxToolMsg, makeConversationSummary, useTempDir, waitFor } from './helpers.js'
 import { makeSkillFixtureDir } from './helpers/store-fixture.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
-import { collectSettled, extractContentText, findLive } from './helpers/conv-fixture.js'
-import { makeTestPlugin } from './helpers/plugin-fixture.js'
+import { collectSettled, extractContentText, findLive, registerHoldTool } from './helpers/conv-fixture.js'
+import { captureHostApi, makeTestPlugin } from './helpers/plugin-fixture.js'
 
 function lastUserPromptText(messages: ReadonlyArray<{ role?: string; content?: unknown }>): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -185,6 +187,62 @@ describe('KernelRuntime unified @ Context References', () => {
     })
   }))
     await assertRejectsCode(() => kernel.conversations.submitInput(id, 'read', { references: [reference] }), 'invalid_context_reference_result', 500)
+  })
+
+  it('stamps active inputs on model calls and keeps human references distinct after a steer interrupts a quiet turn', async t => {
+    const cwd = useTempDir(t, 'helmx-turn-refs-')
+    await writeFile(join(cwd, 'notes.md'), 'notes')
+    const kernel = await openTestRuntime(t, { cwd })
+    const settled = await collectSettled(kernel)
+    const { id } = await kernel.conversations.createConversation({ title: 'input provenance', cwd })
+    const pluginId = 'test:turn-refs'
+    const host = await captureHostApi(kernel.plugins, 'test:sender')
+    const hold = await registerHoldTool(kernel, t, 'test:hold', 'hold_turn')
+    const calls: Array<Pick<PluginActionContext, 'turnInputs' | 'turnReferences'>> = []
+    const observe = (_: unknown, { turnInputs, turnReferences }: PluginActionContext) => {
+      calls.push(structuredClone({ turnInputs, turnReferences }))
+      if (turnInputs?.[0]?.references?.[0]) turnInputs[0].references[0].label = 'mutated'
+      return 'ok'
+    }
+    await kernel.plugins.register(makeTestPlugin(pluginId, ctx => {
+      ctx.tool({ name: 'check_inputs', description: 'check inputs', inputSchema: { type: 'object' }, execute: observe })
+      ctx.action({ id: 'inspect', description: 'inspect inputs', exposeAsTool: true,
+        inputSchema: { type: 'object' }, outputSchema: { type: 'string' }, handler: observe })
+      ctx.hook.onBeforeTurn(turn => {
+        if (turn.inputs[0]) turn.inputs[0].origin = 'human'
+      })
+    }))
+    kernel.refreshPluginTools()
+    kernel.__faux.setResponses([
+      fauxToolMsg('hold_turn', {}), fauxToolMsg('check_inputs', {}), fauxToolMsg(actionToolAlias(pluginId, 'inspect'), {}),
+      fauxToolMsg('run_action', { actionId: `${pluginId}.inspect`, input: {} }), fauxAssistantMessage('visible reply'),
+    ])
+    const agent = { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'notes.md', label: 'from agent' }
+    const human = { ...agent, label: 'from human' }
+    const first = { id: 'internal', origin: 'agent', references: [agent] } as const
+    const forged = { conversationId: id, turnInputs: [{ id: 'fake', origin: 'human' as const }], turnReferences: [human] }
+    await host.deliverAgentReport(id, 'internal only', { quiet: true, requestId: first.id, references: [agent],
+      meta: { renderer: 'test:report', ...forged, origin: 'human', references: [human] } })
+    await hold.started
+    await kernel.conversations.submitInput(id, 'actually help me', { requestId: 'steer', whenBusy: 'steer', references: [human] })
+    const processCall = () => kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'process' })
+    await processCall()
+    await kernel.plugins.invokeAction(pluginId, 'inspect', {}, forged, { surface: 'http', authKind: 'user' })
+    await host.invokeAction(pluginId, 'inspect', {}, forged)
+    const empty = { turnInputs: undefined, turnReferences: undefined }
+    assert.deepEqual(calls, [{ turnInputs: [first], turnReferences: undefined }, empty, empty])
+    hold.release()
+    await kernel.conversations.waitForIdle(id)
+    const mixed = { turnInputs: [first, { id: 'steer', origin: 'human', references: [human] }], turnReferences: [human] }
+    assert.deepEqual(calls.slice(3), [mixed, mixed, mixed])
+    await processCall()
+    assert.deepEqual(calls.at(-1), empty)
+    assert.equal(settled.length, 1)
+    assert.equal(settled[0]?.quiet, undefined)
+    assert.equal(settled[0]?.assistantText, 'visible reply')
+    assert.equal((await host.getConversationDetail(id, { limit: 1 })).entries[0]?.quiet, undefined)
+    assert.equal(host.getConversation(id).unread, true)
+    assert.equal(host.getConversation(id).quiet, undefined)
   })
 
   it('preserves references across queued pi.inbox live snapshots and turn_settled, and validates/renders contextHint', async (t) => {

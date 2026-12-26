@@ -17,6 +17,7 @@ import {
   type ConversationSubmissionAccepted,
   type GuardedMutationExpectation, type InputOrigin, type PromptModelScope, type WhenBusy, type WhenPendingAsk,
 } from '@helmx/protocol'
+import type { NormalizedAgentReportOptions } from '../../plugins/host-api.js'
 import { contextReferencesViolation, conversationInputViolation } from '../../shared/conversation-shape.js'
 import { assertReferenceProviders, redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
 import { historyPages, rewindIntervalOf } from '../conversation-pagination.js'
@@ -81,7 +82,7 @@ function buildInputEntryData(input: PreparedInput) {
   return copyJson(
     {
       id: input.id, text: input.text, origin: input.origin, createdAt: input.createdAt, whenBusy: input.whenBusy,
-      ...pickDefinedFields(input, 'whenPendingAsk', 'meta'),
+      ...pickDefinedFields(input, 'whenPendingAsk', 'meta', 'quiet'),
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
       ...(input.channel !== undefined ? { channel: input.channel } : {}),
@@ -399,6 +400,7 @@ export async function prepareInput(
     if (hookOutcome?.action !== 'transform' || (opts?.preserveRejectPolicies && original === 'reject')) return original
     return finalInput[key] ?? original
   }
+  if (finalInput.quiet !== undefined) throw new HelmxError('invalid_hook_result', 'input hook must not forge input.quiet', 500)
   if (finalInput.origin !== origin) throw new HelmxError('invalid_hook_result', `input hook must not modify input.origin (${origin} -> ${String(finalInput.origin)})`, 500)
   if (finalInput.id !== inputId) throw new HelmxError('invalid_hook_result', `input hook must not modify input.id (${inputId} -> ${String(finalInput.id)})`, 500)
   if (!channelsEqual(safeChannel, finalInput.channel)) throw new HelmxError('invalid_hook_result', 'input hook must not forge or modify input.channel', 500)
@@ -688,11 +690,20 @@ async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOp
   return result
 }
 
-export async function submitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions = {}): Promise<ConversationInputAdmission> {
+export function submitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions = {}): Promise<ConversationInputAdmission> {
+  return admitInput(ctx, id, text, opts, false)
+}
+
+export function submitAgentReport(ctx: ConversationCtx, id: number, text: string, { quiet, ...opts }: NormalizedAgentReportOptions) {
+  return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, quiet === true)
+}
+
+async function admitInput(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, quiet: boolean): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()
   const plan = await preflight(ctx, id, text, opts)
   if (plan.status !== 'ready') return plan
+  if (quiet) plan.input.quiet = true
   const submit = () => commitInput(ctx, id, opts, plan)
   const dispatch = () => plan.lockAsks ? ctx.asks.withInputAdmission(id, submit) : submit()
   const { replaceFromEntryId, check } = plan

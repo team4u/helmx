@@ -175,6 +175,7 @@ export type NormalizedAgentReportOptions = Readonly<HelmxAgentReportOptions & { 
 const inputFields = REQUEST_SCHEMAS.conversationInput.properties
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
+    quiet: s.optional(s.boolean()),
     attachments: inputFields.attachments,
     references: inputFields.references,
     model: inputFields.model,
@@ -203,7 +204,7 @@ export function normalizeAgentReportOptions(
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
-    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel'),
+    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet'),
     requestId: opts.requestId,
     whenBusy: opts.whenBusy ?? 'followUp',
     ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),
