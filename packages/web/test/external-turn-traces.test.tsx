@@ -188,8 +188,11 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
         assert.equal(host.querySelectorAll('.trace-group-steps button').length, 1)
       }
     })
-    const otherAttempt = buildTimelineItems(entries, { working: true, live, externalTraces: { settled: [{ ...trace, attempt: 1 }] } })
-    assert.deepEqual(toolIdsOf(otherAttempt[1] as AssistantTurn), [])
+    const previousAttempt = { ...trace, attempt: 1 }
+    for (const externalTraces of [{ settled: [previousAttempt] }, { live: previousAttempt }]) {
+      const otherAttempt = buildTimelineItems(entries, { working: true, live, externalTraces })
+      assert.deepEqual(toolIdsOf(otherAttempt[1] as AssistantTurn), [])
+    }
   })
 
   test('defensive parsing (archive/live/steeredInputs) & turnTrace source discovery', () => {
@@ -411,4 +414,34 @@ test.each(['live', 'archive'])('%s 同一内容位置先按最早插话时间划
   assert.deepEqual(items.map(item => item.kind === 'assistant' ? toolIdsOf(item) : item.key), [
     'human:id:in-1', ['start', 'first', 'unknown-time'], 'human:id:in-2', 'human:id:in-3', ['same', 'unplaced', 'overflow'],
   ])
+})
+
+test('同一调用 ID 的不同工具跨实时、归档和落库保持顺序与身份，更新只作用于对应工具', () => {
+  const entries = [makeHuman(1, 'start'), makeHuman(2, 'steer', {}, T0 + 200)]
+  const content = [{ type: 'text' as const, text: 'plan' }, { type: 'text' as const, text: 'answer' }]
+  const live = { conversationId: 1, updatedAt: T0 + 500, text: '', generation: { taskId: 8, attempt: 1, message: { content } }, tools: [] }
+  const trace: ExternalTurnTrace = {
+    turnId: 't', taskId: 8, attempt: 1, steeredInputs: [{ entryId: 2, afterContentIndex: 1 }],
+    toolSteps: [
+      { callId: 'same', toolName: 'read', status: 'done', startedAt: T0 + 100, durationMs: 50, afterContentIndex: 1 },
+      { callId: 'same', toolName: 'bash', status: 'running', startedAt: T0 + 300, afterContentIndex: 1 },
+    ],
+  }
+  const settled: ExternalTurnTrace = { ...trace, toolSteps: [trace.toolSteps[0]!, { ...trace.toolSteps[1]!, status: 'done', durationMs: 20, resultText: 'ok' }] }
+  const prefix = buildSettledTimelinePrefix(entries)
+  const first = projectTimeline(prefix, { live, externalLive: trace })
+  const progress = projectTimeline(prefix, { externalLive: trace, live: { ...live, tools: [
+    { callId: 'same', toolName: 'bash', status: 'running', result: '50%' },
+  ] } })
+  const archived = buildTimelineItems(entries, { live, externalTraces: { settled: [settled] } })
+  const committed = buildTimelineItems([...entries, makeAsst(3, content, { responseId: 't', taskId: 8 })], { externalTraces: { settled: [settled] } })
+  const keys = collectToolTraces(first).map(t => t.key)
+  assert.equal(new Set(keys).size, 2)
+  for (const items of [first, progress, archived, committed]) {
+    assert.deepEqual(itemOrder(items), itemOrder(committed))
+    assert.deepEqual(collectToolTraces(items).map(t => t.key), keys)
+    assert.deepEqual(items.flatMap(item => item.kind === 'assistant' ? [collectToolTraces([item]).map(t => t.toolName)] : []), [['read'], ['bash']])
+  }
+  assert.deepEqual([first, progress, archived, committed].map(items => collectToolTraces(items)[1]?.resultText), [undefined, '50%', 'ok', 'ok'])
+  assert.ok(committed[3]?.kind === 'assistant' && committed[3].toolDurationMs === 70)
 })

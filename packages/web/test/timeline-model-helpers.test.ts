@@ -205,3 +205,44 @@ test('尾回合在实时失败、工具输入补齐及后续帧之间隔离，�
     assert.ok(!('input' in tools[0]!) && !('resultText' in tools[0]!) && !tools[0]!.toolView)
   }
 })
+
+test('同 ID 回执只结算最近的同名待执行调用，空结果也会占用配对位置', () => {
+  const calls = assistantEntry(1, [
+    toolCall('same', 'read', { path: 'first' }), toolCall('same', 'read', { path: 'second' }),
+    toolCall('same', 'bash', { command: 'pwd' }),
+  ])
+  const prefix = buildSettledTimelinePrefix([
+    calls, toolRes(2, 'same', 'read', { isError: true, durationMs: 2 }),
+    toolRes(3, 'same', 'read', { text: 'first', durationMs: 5 }),
+    toolRes(4, 'same', 'write', { text: 'unpaired' }),
+  ])
+  const history = collectToolTraces(projectTimeline(prefix))
+  assert.deepEqual(history.map(t => [t.toolName, t.status, t.resultText, t.durationMs]), [
+    ['read', 'done', 'first', 5], ['read', 'error', undefined, 2], ['bash', 'unknown', undefined, undefined], ['write', 'done', 'unpaired', undefined],
+  ])
+  const live = collectToolTraces(projectTimeline(prefix, { live: {
+    conversationId: 1, updatedAt: 30, text: '', tools: [{ callId: 'same', toolName: 'bash', status: 'running', result: 'progress' }],
+  } }))
+  assert.equal(new Set(history.map(t => t.key)).size, 4)
+  assert.deepEqual(live.map(t => t.key), history.map(t => t.key))
+  assert.equal(live[2]?.resultText, 'progress')
+  for (const i of [0, 1, 3]) assert.strictEqual(live[i], history[i])
+  assert.deepEqual(collectToolTraces(projectTimeline(prefix)), history)
+})
+
+test('重试时复用正文和思考的序号，同一次重试的不同帧不会删除历史失败内容', () => {
+  const partial = [{ type: 'thinking' as const, thinking: 'try' }, { type: 'text' as const, text: 'partial' }]
+  const failed = entry(2, 'pi.assistant', { model: [{ role: 'assistant', stopReason: 'error', content: partial, durationMs: 12 }] })
+  const entries = [assistantEntry(1, [{ type: 'text', text: 'first' }]), failed]
+  const prefix = buildSettledTimelinePrefix(entries)
+  const snapshot = projectTimeline(prefix)
+  const content = [...partial, { type: 'text' as const, text: ' success' }]
+  const retry = projectTimeline(prefix, { live: { conversationId: 1, updatedAt: 2, text: '', tools: [], generation: { taskId: 3, attempt: 2, message: { content } } } })
+  const settled = buildSettledTimelinePrefix([...entries, assistantEntry(3, content)])
+  assert.deepEqual(settled.tail?.segments.map(s => s.key), ['text:0', 'failure:2:0', 'think:0', 'text:1', 'text:2'])
+  const keys = (items: typeof retry) => items.flatMap(item => item.kind === 'assistant' ? item.segments.map(s => s.key) : [])
+  assert.deepEqual(keys(retry), keys(projectTimeline(settled)))
+  assert.ok(retry[0]?.kind === 'assistant' && retry[0].retryDurationMs === 12 && !retry[0].interrupted)
+  assert.ok(snapshot[0]?.kind === 'assistant' && snapshot[0].interrupted)
+  assert.deepEqual(projectTimeline(prefix), snapshot)
+})

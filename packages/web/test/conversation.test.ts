@@ -623,3 +623,32 @@ test('bulk-delete 汇总各批失败，中断批结果未知，后续批不发�
     assert.equal(bulkDeleteNotice(incomplete, enT).level, 'error')
   })
 })
+
+test('排队插话和插件卡片沿用同一输入身份，落库后移除预览标记和重复队列项', () => {
+  const data = {
+    id: 'q', text: 'note', origin: 'human' as const, createdAt: 123, meta: { renderer: 'note' },
+    channel: { pluginId: 'demo', senderName: 'X' }, references: [{ provider: 'demo', id: 'doc', label: 'Doc' }],
+    attachments: [{ id: 'file', name: 'note.txt', mimeType: 'text/plain', size: 12 }],
+  }
+  const preview = { ...data, mode: 'steer' as const, submissionId: 7, truncated: true as const }
+  const live = { conversationId: 1, updatedAt: 456, text: '', tools: [], queuedInputs: [preview, preview] }
+  const committed = [entry(8, 'helmx.input', { createdAt: 400, data: { ...data, whenBusy: 'steer' } })]
+  const note = { pluginId: 'demo', spec: { id: 'note', matchMeta: { renderer: 'note' } } }
+  for (const timelineRenderers of [[], [note]]) {
+    const [before] = buildTimelineItems([], { live, timelineRenderers })
+    const [after] = buildTimelineItems(committed, { timelineRenderers })
+    assert.deepEqual(buildTimelineItems([], { live, timelineRenderers }), [before])
+    assert.deepEqual(buildTimelineItems(committed, { live, timelineRenderers }), [after])
+    assert.ok(before?.kind === 'human' || before?.kind === 'plugin-card')
+    assert.ok(after?.kind === 'human' || after?.kind === 'plugin-card')
+    assert.deepEqual([before.key, before.queuedTruncated, before.queuedSubmissionId, before.entryId], [after.key, true, 7, undefined])
+    assert.deepEqual([after.queuedMode, after.queuedTruncated, after.entryId], [undefined, undefined, 8])
+    if (before.kind === 'plugin-card') {
+      assert.ok(after.kind === 'plugin-card')
+      assert.deepEqual(before.entry.data, after.entry.data)
+    } else {
+      assert.ok(after.kind === 'human')
+      for (const field of ['origin', 'channel', 'meta', 'createdAt', 'attachments', 'references'] as const) assert.deepEqual(before[field], after[field])
+    }
+  }
+})
