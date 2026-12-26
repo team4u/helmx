@@ -1,13 +1,15 @@
 /**
- * builtin:worktree: managed Git worktree backend plugin (default-enabled, zero static dep on workflow).
+ * builtin:worktree: managed Git worktree plugin (default-enabled, zero static dep on workflow).
  */
 import {
+  COMPOSER_ENV_SLOT,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   type ExternalAgentContextCapability,
   type ForkCwdResolverCapability,
   type PluginDefinition,
 } from '@helmx/protocol'
+import { resolvePluginClientAssets } from './asset-paths.js'
 import { ensureCompanionSkill } from './companion-skill.js'
 import { IDLE_PATH_RELEASE_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID, type IdlePathReleaseCapability } from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
@@ -36,6 +38,7 @@ export function createWorktreePlugin(): PluginDefinition {
     },
     icon: 'git-branch',
     version: '0.1.0',
+    ...resolvePluginClientAssets(WORKTREE_PLUGIN_ID, 'worktree', 'worktree_plugin_client_missing'),
     definePlugin(ctx) {
       const isolation = new WorktreeIsolation({
         host: {
@@ -109,6 +112,7 @@ export function createWorktreePlugin(): PluginDefinition {
       })
 
       registerWorktreeActions(ctx, { isolation })
+      ctx.ui.slot({ id: 'worktree-badge', target: COMPOSER_ENV_SLOT, client: { module: 'index.tsx', export: 'WorktreeBadge' } })
     },
   }
 }

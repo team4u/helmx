@@ -209,7 +209,9 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .composer-env-telemetry-node { flex-shrink: 0; }
 .composer-env-telemetry-cwd { flex: 0 1 auto; max-width: min(420px, 60vw); }
 .composer-env-telemetry-cwd > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
-.composer-env-telemetry-row:not(:has(.composer-env-telemetry)) { display: none; }
+.composer-env-slot { display: contents; }
+.composer-env-telemetry-row[data-badge-only]:not(:has([data-plugin-id]:not(:empty))),
+.composer-env-telemetry-row:not(:has([data-plugin-id]:not(:empty))) .composer-env-telemetry-cwd[data-badge-only] { display: none; }
 .composer-status-row .composer-status-slot > *, .composer-status-row .composer-status-slot > [data-plugin-id] > * { flex-shrink: 0; }
 .composer-toolbar-left { display: flex; align-items: center; gap: 4px; min-width: 0; line-height: normal; overflow-x: auto; scrollbar-width: none; }
 .composer-toolbar[data-compact-toolbar='true'] .composer-toolbar-left { gap: 3px; }

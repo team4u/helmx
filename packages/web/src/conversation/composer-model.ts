@@ -230,10 +230,6 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
 }
 
 // ── Read-only environment telemetry (after the first message locks the env) ──
-// The conversation top bar already shows "profile · cwd-tail" / "@node:cwd-tail", so the composer only repeats
-// what that subtitle cannot say: a node or directory that deviates from the profile/model default, an offline
-// node, or a managed worktree checkout. Local + default + online stays silent.
-
 export interface ConversationDefaultEnv { nodeId: string; cwd?: string }
 export interface ConversationDefaultEnvInput {
   profileNodeId?: string; profileCwd?: string
@@ -251,10 +247,6 @@ export function resolveConversationDefaultEnv(input: ConversationDefaultEnvInput
   return { nodeId, ...(cwd !== undefined ? { cwd } : {}) }
 }
 
-/** Helmx-managed `<repo>/.helmx-worktrees/<name>` and the documented manual `<repo>-worktrees/<name>` fallback. */
-const WORKTREE_CWD_PATTERN = /(?:^|[\\/])\.helmx-worktrees[\\/]|(?:^|[\\/])[^\\/]+-worktrees[\\/]/
-export const isWorktreeCwd = (cwd: string): boolean => WORKTREE_CWD_PATTERN.test(cwd)
-
 const normalizeCwd = (cwd: string): string => {
   const trimmed = cwd.trim()
   if (trimmed === '') return ''
@@ -264,12 +256,11 @@ const normalizeCwd = (cwd: string): string => {
 
 export interface ComposerEnvTelemetryInput { nodeId: string; cwd: string; defaultEnv: ConversationDefaultEnv; nodeOnline?: boolean }
 export interface ComposerEnvTelemetry {
-  /** Any reason to render the row at all. */
+  /** Host telemetry is visible even without plugin badges. */
   visible: boolean
   /** The execution node is not the profile/model default node. */
   nodeDiffers: boolean
   offline: boolean
-  worktree: boolean
   /** The directory is known to differ from the profile/model default. */
   nonDefaultCwd: boolean
   /** The profile/model default directory when known (for the "differs from default" hint). */
@@ -281,11 +272,10 @@ export interface ComposerEnvTelemetry {
 export function resolveComposerEnvTelemetry({ nodeId, cwd, defaultEnv, nodeOnline }: ComposerEnvTelemetryInput): ComposerEnvTelemetry {
   const nodeDiffers = nodeId !== defaultEnv.nodeId
   const offline = nodeOnline === false
-  const worktree = isWorktreeCwd(cwd)
   const nonDefaultCwd = defaultEnv.cwd !== undefined && cwd.trim() !== '' && normalizeCwd(cwd) !== normalizeCwd(defaultEnv.cwd)
   const showNode = nodeDiffers || offline
-  const showCwd = cwd.trim() !== '' && (worktree || nonDefaultCwd || nodeDiffers)
-  return { visible: showNode || showCwd, nodeDiffers, offline, worktree, nonDefaultCwd, ...(defaultEnv.cwd !== undefined ? { defaultCwd: defaultEnv.cwd } : {}), showNode, showCwd }
+  const showCwd = cwd.trim() !== '' && (nonDefaultCwd || nodeDiffers)
+  return { visible: showNode || showCwd, nodeDiffers, offline, nonDefaultCwd, ...(defaultEnv.cwd !== undefined ? { defaultCwd: defaultEnv.cwd } : {}), showNode, showCwd }
 }
 
 // ── Short-screen idle collapse ───────────────────────────────────────────────

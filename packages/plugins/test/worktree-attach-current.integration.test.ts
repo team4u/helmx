@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -12,6 +12,7 @@ import type { KernelRuntime } from '@helmx/kernel'
 import { HelmxError, type NodePathUsage, type Profile } from '@helmx/protocol'
 import { assertSameDir, nativePathFromShellOutput } from '@helmx/test-kit/node'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
+import type { WorktreeLocation } from '../src/worktree/actions.js'
 import type { ManagedWorktreeRecord } from '../src/worktree/worktree-store.js'
 import type { AttachCurrentResult, DetachCurrentResult } from '../src/worktree/isolation-types.js'
 import {
@@ -45,6 +46,9 @@ const activeFor = (records: ManagedWorktreeRecord[], convId: number) => records.
 const attach = (kernel: KernelRuntime, convId: number) => kernel.plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {}, { conversationId: convId }) as Promise<AttachCurrentResult>
 const detach = (kernel: KernelRuntime, convId: number, input: Record<string, unknown> = {}) => kernel.plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', input, { conversationId: convId }) as Promise<DetachCurrentResult>
 
+const resolveWorktree = (kernel: KernelRuntime, conversationId: number) =>
+  kernel.plugins.invokeAction(WORKTREE_PLUGIN_ID, 'resolve_worktree', {}, { conversationId }) as Promise<WorktreeLocation>
+
 type RequestMeta = { sections: Record<string, string>; toolNames: string[]; messages: readonly Message[] }
 
 function captureRequest(messages: unknown): RequestMeta {
@@ -66,6 +70,41 @@ const toolResultsOf = (meta: RequestMeta, toolName: string) =>
     .map((m) => ({ text: m.content.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map((b) => b.text).join('\n'), isError: m.isError }))
 
 describe('worktree_attach_current / worktree_detach_current (real kernel + faux provider)', { sequential: true }, () => {
+  test('只读识别使用会话实际坐标与 Git 登记，忽略目录名、旧绑定及其他节点同名目录', async t => {
+    const { kernel, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-location-'))
+    const { conversations } = kernel
+    const { id } = await conversations.createConversation({ cwd: repoDir })
+    const lookup = async (cwd: string) => {
+      await conversations.updateConversation(id, { cwd })
+      return (await resolveWorktree(kernel, id)).kind
+    }
+    assert.equal((await resolveWorktree(kernel, id)).kind, 'none')
+    const tree = await attach(kernel, id)
+    assert.deepEqual(await resolveWorktree(kernel, id), { conversationId: id, nodeId: 'local', cwd: tree.path, kind: 'managed' })
+    const remote = await conversations.createConversation({ cwd: tree.path, nodeId: 'gpu-box' })
+    await assertHelmxReject(() => resolveWorktree(kernel, remote.id), 'node_offline')
+    assert.equal(await lookup(repoDir), 'none')
+    const subdir = join(tree.path, 'nested')
+    mkdirSync(subdir)
+    assert.equal(await lookup(subdir), 'managed')
+    const ordinary = join(root, '.helmx-worktrees', 'ordinary')
+    mkdirSync(ordinary)
+    assert.equal(await lookup(ordinary), 'unknown')
+    const mimic = join(root, 'repo-worktrees', 'regular')
+    mkdirSync(mimic, { recursive: true })
+    git(mimic, ['init'])
+    assert.equal(await lookup(mimic), 'none')
+    for (const path of [join(root, 'repo-worktrees', 'manual'), join(root, 'arbitrary name')]) {
+      git(repoDir, ['worktree', 'add', '--detach', path])
+      assert.equal(await lookup(path), 'linked')
+      mkdirSync(join(path, 'pkg'))
+      assert.equal(await lookup(join(path, 'pkg')), 'linked')
+    }
+    copyFileSync(join(root, 'arbitrary name', '.git'), join(ordinary, '.git'))
+    assert.equal(await lookup(ordinary), 'unknown')
+    assert.deepEqual(activeFor(await listRecords(kernel), id).map(r => r.id), [tree.worktreeId])
+  })
+
   test('运行中 attach 切 cwd 与重投影、下一回合仍落工作树、并发/重复幂等复用且无 child conversation', async (t) => {
     const { kernel, faux, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-attach-'))
     const convsBefore = kernel.conversations.listConversations().map((c) => c.id)
@@ -164,6 +203,8 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     await detach(kernel, id)
     renameSync(tree.path, join(root, 'moved'))
     gitTemplate.cloneTo(tree.path)
+    const replacement = await kernel.conversations.createConversation({ cwd: tree.path })
+    assert.equal((await resolveWorktree(kernel, replacement.id)).kind, 'none')
     assert.ok(git(repoDir, ['worktree', 'list', '--porcelain']).includes(tree.branch))
     await assertHelmxReject(() => attach(kernel, id), 'worktree_mismatch')
     assert.equal(kernel.conversations.getConversation(id).cwd, repoDir)
@@ -203,6 +244,7 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     git(repoDir, ['merge', '-q', '--no-edit', attached.branch])
     const cleaned = await cleanupWorktreeLikeUser(kernel, { worktreeId: attached.worktreeId, deleteBranch: true })
     assert.ok(cleaned.removed && cleaned.branchDeleted && !existsSync(attached.path))
+    assert.equal((await resolveWorktree(kernel, conv.id)).kind, 'unknown')
     if (hubProcessScanSupported(kernel)) assert.equal(cleaned.processUsage, 'verified')
 
     const afterRem = await detach(kernel, conv.id, { cleanup: true })

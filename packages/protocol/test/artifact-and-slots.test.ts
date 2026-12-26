@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import {
   ARTIFACT_KINDS,
   COMPOSER_DOCK_SLOT,
+  COMPOSER_ENV_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
@@ -50,10 +51,12 @@ test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionS
   )
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
-    COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT,
+    COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT, COMPOSER_DOCK_SLOT,
     CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, PREVIEW_TOOLBAR_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 12)
+  assert.equal(HOST_SLOT_CATALOG.length, HOST_SLOT_TARGETS.length)
+  const env = HOST_SLOT_CATALOG.find(entry => entry.target === COMPOSER_ENV_SLOT)
+  assert.deepEqual([env?.target, env?.conversationContext, env?.propsType], ['builtin:composer/environment', 'required', 'ComposerEnvSlotProps'])
   const header = HOST_SLOT_CATALOG.find(entry => entry.target === CONVERSATION_HEADER_SLOT)
   assert.deepEqual([header?.conversationContext, header?.propsType], ['required', 'ConversationHeaderSlotProps'])
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)

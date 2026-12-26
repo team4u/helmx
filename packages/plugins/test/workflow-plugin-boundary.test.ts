@@ -5,7 +5,7 @@
 import { test, beforeEach } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, parsePluginUiContribution,
+  COMPOSER_ENV_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, parsePluginUiContribution,
   type DispatchToolsCapability, type ExternalAgentContextCapability, type PluginDefinition, type PluginToolContext,
 } from '@helmx/protocol'
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
@@ -223,9 +223,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
 
   // worktree vs changes UI/slot 分工
   const wtActions = byId('builtin:worktree')
-  for (const id of ['list_worktrees', 'inspect_worktree', 'inspect_worktree_file']) assert.equal(wtActions.get(id)?.idempotent, true)
+  for (const id of ['resolve_worktree', 'list_worktrees', 'inspect_worktree', 'inspect_worktree_file']) assert.equal(wtActions.get(id)?.idempotent, true)
   assert.notEqual(wtActions.get('cleanup_worktree')?.idempotent, true)
-  assert.deepEqual(host.listUi().filter((u) => u.pluginId === 'builtin:worktree'), [])
+  const wtUi = host.listUi().filter((u) => u.pluginId === 'builtin:worktree').map(parsePluginUiContribution)
+  assert.deepEqual(wtUi.map(u => u?.surface === 'plugin.slot' && [u.spec.target, u.spec.client.export]), [[COMPOSER_ENV_SLOT, 'WorktreeBadge']])
 
   const workflowUi = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID)
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
