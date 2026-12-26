@@ -343,7 +343,8 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
 
     const afterTier = convs.getConversation(oldConv.id)
     assert.ok(afterTier.stateChangeSeq > seqBefore)
-    assert.deepEqual([afterTier.thinkingLevel, afterTier.updatedAt, await kernel.triggers.resolveDefaultTriggerTarget()], ['high', 1_000, recentConv.id])
+    assertConvFields(afterTier, { thinkingLevel: 'high', updatedAt: 1_000 })
+    assert.equal(convs.getConversation(recentConv.id).updatedAt, 5_000)
 
     await kernel.services.profiles.save({ id: 'assistant', name: 'Assistant', thinkingLevel: 'low' })
     await convs.alignProfileConversations('assistant')

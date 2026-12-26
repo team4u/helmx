@@ -85,6 +85,24 @@ test('createPlatform assembles services, persists under dataDir, publishes chang
   assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' })
 })
 
+test('new profile prompts keep shared file guidance, distinguish the built-in assistant and preserve edits', async (t) => {
+  const profiles = new ProfileService(useTempDir(t, 'helmx-profile-prompts-'))
+  await profiles.ensureDefault()
+  const assistant = await profiles.getSystem('assistant')
+  assert.match(assistant, /personal tasks and project work/)
+  const writer = await profiles.createProfile({ id: 'writer', name: 'Writer' })
+  assert.ok(writer.system)
+  assert.match(writer.system, /You are an agent/)
+  assert.doesNotMatch(writer.system, /personal assistant/i)
+  for (const prompt of [assistant, writer.system]) assert.ok(prompt.includes('artifact:<id>'))
+
+  await profiles.updateSystem('writer', 'Review technical documents.')
+  await profiles.save({ id: 'writer', name: 'Reviewer' })
+  assert.equal(await profiles.getSystem('writer'), 'Review technical documents.')
+  await profiles.createProfile({ id: 'blank', system: '' })
+  assert.equal(await profiles.getSystem('blank'), '')
+})
+
 test('template writes from separate services share one file transaction', async (t) => {
   const dir = useTempDir(t, 'helmx-template-file-lock-')
   const first = new TemplateService(dir)

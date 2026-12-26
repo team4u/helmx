@@ -2,7 +2,7 @@
  * triggers/delivery.ts: shared delivery, overlap inspection, and isolated-run retention for cron and webhook.
  * Text passes through raw (kernel `dispatchTrigger` applies unified defang anti-escape wrapping once).
  */
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
+import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope, type HelmxHostTriggerApi } from '@helmx/protocol'
 import { errorMessageOf, getConversationOrUndefined, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   DEFAULT_TRIGGER_KEEP_LAST, DEFAULT_TRIGGER_PROFILE_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
@@ -19,7 +19,8 @@ export type TriggerDeliveryTarget =
     }
 
 export interface TriggerDispatchResult { conversationId: number }
-export type DispatchTriggerHelper = (event: ExternalTriggerEnvelope, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
+export type TriggerPayload = Omit<ExternalTriggerEnvelope, 'targetConversationId'>
+export type DispatchTriggerHelper = (event: TriggerPayload, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
 
 export interface TriggerDeliverySource extends TriggerTargetState {
   triggerKind: TriggerKind; id: string; description?: string; timezone?: string
@@ -134,7 +135,7 @@ export function buildTriggerDeliveryTarget(source: TriggerDeliverySource): Trigg
 }
 
 function assertConversationExists(host: ConversationLookup, id: number): void {
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
     throw new HelmxError('validation_error', `targetConversationId is not a positive integer (${String(id)})`, 400, {})
   }
   try {
@@ -199,7 +200,7 @@ async function resolveDedicatedConversation(
 }
 
 export function createDeliveryDispatch(options: {
-  host: { dispatchTrigger(event: ExternalTriggerEnvelope): Promise<void> } & ConversationLookup
+  host: HelmxHostTriggerApi & ConversationLookup
   profiles: ProfileLookup
   isClosing(): boolean
 }): DispatchTriggerHelper {
@@ -209,7 +210,7 @@ export function createDeliveryDispatch(options: {
   const assertNotClosing = (source: string): void => {
     if (isClosing()) throw new HelmxError('runtime_closing', 'the runtime is closing; new trigger deliveries are rejected', 409, { source })
   }
-  const dispatchTo = async (event: ExternalTriggerEnvelope, conversationId: number): Promise<void> => {
+  const dispatchTo = async (event: TriggerPayload, conversationId: number): Promise<void> => {
     assertNotClosing(event.source)
     await host.dispatchTrigger({ ...event, targetConversationId: conversationId, whenBusy: event.whenBusy ?? 'followUp' })
   }

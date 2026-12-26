@@ -83,7 +83,7 @@ async function assertGuardedWritesRejected(
     () => k.conversations.createConversation({}),
     () => k.asks.createAsk({ conversationId: 1, title: 't', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { f: { type: 'string', title: 'f' } } } }),
     () => k.asks.answerAsk('missing', { answers: {} }),
-    () => k.triggers.dispatchTrigger({ id: 'e1', source: 's', text: 'hi', createdAt: Date.now() }),
+    () => k.triggers.dispatchTrigger({ id: 'e1', source: 's', targetConversationId: 1, text: 'hi', createdAt: Date.now() }),
     () => k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hi' }),
     () => k.nodes.issueNodeToken('node-a'),
     () => k.models.setDefaultModel('faux/m'),
