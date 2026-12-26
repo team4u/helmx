@@ -217,26 +217,23 @@ const PrimaryStage = memo(function PrimaryStage() {
   const assistantId = useAssistantWindow(primaryTarget.kind === 'assistant')
   const homeLandingPending = useHomeLandingPending()
   const { t } = useWebLocale()
-  return (
-    <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-      {homeLandingPending ? (
-        <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
-          <div className="home-landing-skeleton-bar" />
-          <div className="home-landing-skeleton-body">
-            <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
-            <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
-            <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
-          </div>
-        </div>
-      ) : (
-        <>
-          <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : assistantId} assistantHome={assistantId !== null} />
-          <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
-          {assistantId === null && renderPaneTarget(primaryTarget, { panel: 'primary' })}
-        </>
-      )}
-    </Suspense>
+  if (homeLandingPending) return (
+    <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
+      <div className="home-landing-skeleton-bar" />
+      <div className="home-landing-skeleton-body">
+        <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
+        <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
+        <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
+      </div>
+    </div>
   )
+  return <>
+    <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : assistantId} assistantHome={assistantId !== null} />
+    <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
+    <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
+      {assistantId === null && renderPaneTarget(primaryTarget, { panel: 'primary' })}
+    </Suspense>
+  </>
 })
 
 function WorkspaceRightStage(props: Omit<RightStageShellProps, 'activeConversationId'>) {

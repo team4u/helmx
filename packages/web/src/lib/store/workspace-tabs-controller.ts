@@ -29,6 +29,7 @@ import {
   reopenClosedWorkspaceTab,
   reorderWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
+  resolveLockedRightStageForTarget,
   resolveWorkspaceTabGroup,
   resolveWorkspaceTabTarget,
   rightStageFrameConversationId,
@@ -226,10 +227,31 @@ export class StoreWorkspaceTabsController {
 
   private mapStages(transform: (stage: RightStageState) => RightStageState, drop?: (owner: string) => boolean): void {
     const { owner } = this.tabs
-    if (mapRememberedStages(owner.memory, transform, drop)) this.rightMemoryChanged = true
+    const orphaned: RightStageFrame[] = []
+    if (mapRememberedStages(owner.memory, transform, drop && (key => {
+      if (!drop(key)) return false
+      orphaned.push(...transform(owner.memory.get(key)!.stage).tabs)
+      return true
+    }))) this.rightMemoryChanged = true
     const { rightStage } = this.state.nav
-    const stage = transform(rightStage)
+    const stage = this.retainIndependentDrafts(transform(rightStage), orphaned)
     if (stage !== rightStage) this.store.patchNav({ rightStage: stage })
+  }
+
+  private hasCompanionDraft = (frame: RightStageFrame): boolean =>
+    this.isRightTabDirty(rightStageFrameKey(frame)) ||
+    (frame.kind === 'conversation' && this.getConversationDraftPanel(frame.conversationId) === 'split')
+
+  // A remote deletion cannot ask the owner to close its editors. Park independent drafts
+  // in the surviving workbench, leaving its current selection intact.
+  private retainIndependentDrafts(stage: RightStageState, orphaned: readonly RightStageFrame[]): RightStageState {
+    let next = stage
+    for (const frame of orphaned) {
+      if (!this.hasCompanionDraft(frame) || isDuplicateOfPrimaryTarget(frame, this.state.nav.primaryTarget, this.screens) ||
+          next.tabs.some(other => rightStageFrameKey(other) === rightStageFrameKey(frame))) continue
+      next = this.openRightFrame(next, frame, 'pinned')
+    }
+    return next !== stage && stage.activeKey ? activateRightStageTab(next, stage.activeKey) : next
   }
 
   pruneConversationFromRightStages = (id: number): void => {
@@ -274,13 +296,15 @@ export class StoreWorkspaceTabsController {
     const remembered = owner.memory.get(key)
     owner.memory.delete(key)
     const protectedKeys = this.getRightStageDirtyKeys()
-    if (this.workspace.strip.tabs.some(tab => tab.key === source)) {
+    const sourceExists = this.workspace.strip.tabs.some(tab => tab.key === source)
+    if (sourceExists) {
       setRememberedTabRightStage(owner.memory, source, nav.rightStage, collapsed, nav.rightMaximized, undefined, protectedKeys)
     }
     this.rightMemoryChanged = true
     const restored = restoreRememberedRightStage(remembered, nav.primaryTarget, isInlineRightStageViewport(), { screens: this.screens, protectedKeys })
     const layout = rightLayout(restored)
-    this.store.patchNav({ ...layout, workbenchParams: null, ...(nav.focusMode && nav.focusModeSnapshot && {
+    const rightStage = sourceExists ? layout.rightStage : this.retainIndependentDrafts(layout.rightStage, nav.rightStage.tabs)
+    this.store.patchNav({ ...layout, rightStage, workbenchParams: null, ...(nav.focusMode && nav.focusModeSnapshot && {
       focusModeSnapshot: { ...nav.focusModeSnapshot, rightCollapsed: layout.rightCollapsed, rightMaximized: layout.rightMaximized },
       rightCollapsed: true, rightMaximized: false,
     }) })
@@ -291,6 +315,13 @@ export class StoreWorkspaceTabsController {
     if (nav.rightLockKey && this.live && this.hydratedFromStorage &&
         (!nav.rightStage.tabs.length || !workspaceTabs.strip.tabs.some(tab => tab.key === nav.rightLockKey))) {
       this.setWorkbenchLock(false)
+    }
+    const resolved = this.state.nav
+    if (resolved.rightOpen && (resolved.rightStage !== previous.nav.rightStage || !previous.nav.rightOpen ||
+        resolved.primaryTarget !== previous.nav.primaryTarget || this.screens !== previous.groupedUi.screens)) {
+      const collision = resolveLockedRightStageForTarget(resolved.rightStage, resolved.primaryTarget, this.screens)
+      if (collision.kind === 'switch') this.store.patchNav({ rightStage: collision.stage })
+      if (collision.kind === 'all-duplicate') this.store.patchNav({ rightCollapsed: true })
     }
     const current = this.state
     if (!this.rightMemoryChanged && current.nav.rightStage === previous.nav.rightStage && current.rightTabMeta === previous.rightTabMeta) return
@@ -818,10 +849,10 @@ export class StoreWorkspaceTabsController {
   }
 
   private revealCompanionDraft(owners: readonly string[]): boolean {
-    if (!this.state.rightTabMeta.size) return false
+    if (!this.state.rightTabMeta.size && !getComposerDirtySummary().anyDirty) return false
     const stages = this.snapshotRightByKey()
     for (const owner of owners) {
-      const draft = stages.get(owner)?.stage.tabs.find(f => this.isRightTabDirty(rightStageFrameKey(f)))
+      const draft = stages.get(owner)?.stage.tabs.find(this.hasCompanionDraft)
       if (!draft) continue
       this.store.runInBatch(() => {
         if (this.state.nav.rightLocked && this.state.nav.rightLockKey !== owner) this.setWorkbenchLock(false)
@@ -926,7 +957,7 @@ export class StoreWorkspaceTabsController {
   reopenClosedTab = (key?: string): void => {
     this.store.runInBatch(() => {
       const { state: next, reopened } = reopenClosedWorkspaceTab(this.workspace, this.buildCatalog(), key, this.tabs.dynamicMeta)
-      if (!reopened) return
+      if (!reopened || this.revealRightDraft(reopened.target)) return
       if (reopened.right?.stage.tabs.length) {
         const { stage, collapsed, maximized } = reopened.right
         setRememberedTabRightStage(this.tabs.owner.memory, reopened.key, stage, collapsed, maximized, undefined, this.getRightStageDirtyKeys())

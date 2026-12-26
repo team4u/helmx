@@ -221,7 +221,13 @@ export function createStoreNavActions(
       presentFrame(nextFrame, 'pinned', opts?.focus, { workbenchParams: nextParams })
     },
 
-    activateRightTab: (key) => patchNav({ rightStage: activateRightStageTab(store.getRightStage(), key), rightCollapsed: false }),
+    activateRightTab: (key) => {
+      const nav = store.getNavSlice()
+      const stage = activateRightStageTab(nav.rightStage, key)
+      const frame = activeRightStageFrame(stage)
+      if (frame && isDuplicateOfPrimaryTarget(frame, nav.primaryTarget, store.getGroupedUi().screens)) return revealPrimary(nav, true)
+      patchNav({ rightStage: stage, rightCollapsed: false })
+    },
     pinRightTab: (key) => patchNav({ rightStage: pinRightStageTab(store.getRightStage(), key) }),
     reorderRightTab: (fromKey, toIndex) => patchNav({ rightStage: reorderRightStageTab(store.getRightStage(), fromKey, toIndex) }),
     // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
@@ -398,7 +404,7 @@ export function createStoreNavActions(
       navActions.clearEscAbortPrompt()
     },
 
-    applyPrimaryTarget: (target) => tabs.openPrimary(target, { focus: false, keepRightStage: true }),
+    applyPrimaryTarget: (target) => tabs.openPrimary(target, { focus: false, fallback: true }),
     pruneConversationFromRightStage: (conversationId) => tabs.pruneConversationFromRightStages(conversationId),
 
     applyExternalLocation: (parsed) => {

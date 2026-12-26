@@ -275,7 +275,7 @@ test('workspaceTabs doc frames derive right-stage keys from keyParams and stay i
   const screens = [
     {
       pluginId: 'builtin:notes',
-      spec: { id: 'library', workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'] } },
+      spec: { id: 'library', workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], defaultKeyParams: { vault: 'default' } } },
     },
     { pluginId: 'builtin:changes', spec: { id: 'inspector' } },
   ]
@@ -283,6 +283,9 @@ test('workspaceTabs doc frames derive right-stage keys from keyParams and stay i
   const noteB = annotateRightStageFrame({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'inbox/b.md' } }, screens)
   const plain = annotateRightStageFrame({ kind: 'screen', pluginId: 'builtin:changes', screenId: 'inspector', params: { conv: '1' } }, screens)
   assert.equal(rightStageFrameKey(noteA), 'views:builtin:notes/library?path=inbox%2Fa.md')
+  const inVault = (vault: string) => annotateRightStageFrame({ ...noteA, params: { path: 'inbox/a.md', vault } }, screens)
+  assert.equal(rightStageFrameKey(inVault('default')), rightStageFrameKey(noteA))
+  assert.notEqual(rightStageFrameKey(inVault('work')), rightStageFrameKey(noteA))
   assert.equal(rightStageFrameKey(noteB), 'views:builtin:notes/library?path=inbox%2Fb.md')
   assert.equal(rightStageFrameKey(plain), 'views:builtin:changes/inspector')
 

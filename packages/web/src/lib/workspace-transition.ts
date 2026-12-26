@@ -29,7 +29,7 @@ export interface PrimaryOpenIntent {
   readonly promotedRightFrameKey?: string
   readonly external?: WorkspaceLocationState
   readonly landing?: RightLayout
-  readonly keepRightStage?: boolean
+  readonly fallback?: boolean
   readonly reveal?: boolean
 }
 
@@ -114,8 +114,13 @@ export function transitionPrimary(
       forget(landing.rightLockKey ?? incoming)
       return landing
     }
-    if (intent.keepRightStage) return
+    if (intent.fallback && (locked || !next.memory.has(incoming))) return
     if (locked && replace === nav.rightLockKey) patch.rightLockKey = incoming
+    else if (replace && replace !== incoming && (locked || replace !== outgoing)) {
+      const entry = next.memory.get(replace)
+      if (entry && !next.memory.has(incoming)) editMemory().set(incoming, entry)
+      forget(replace)
+    }
     if (promotedRightFrameKey !== undefined) {
       next.autoCollapsed = false
       const stage = closeRightStageTab(live, promotedRightFrameKey)
@@ -153,11 +158,6 @@ export function transitionPrimary(
       return
     }
     park()
-    if (replace && replace !== incoming) {
-      const entry = next.memory.get(replace)
-      if (entry && !next.memory.has(incoming)) editMemory().set(incoming, entry)
-      forget(replace)
-    }
     return take()
   }
   const layout = select()

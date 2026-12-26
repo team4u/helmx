@@ -52,16 +52,17 @@ const TabItemStatusSchema = s.object({
   markRead: s.optional(MarkReadSchema),
 })
 
+const ScreenParamsSchema = patternMap(UI_SPEC_PATTERNS.screenParamKey.source, field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
+  minProperties: 1, maxProperties: 16, additionalProperties: false,
+})
+
 const WorkspaceTabsSchema = s.object({
   keyParams: s.array(ScreenParamKey, { minItems: 1 }),
   requiredKeyParams: s.optional(s.array(ScreenParamKey, { minItems: 1 })),
+  defaultKeyParams: s.optional(ScreenParamsSchema),
   itemIcon: s.optional(SearchKeyword),
   titleParam: s.optional(ScreenParamKey),
   itemStatus: s.optional(TabItemStatusSchema),
-})
-
-const ScreenParamsSchema = patternMap(UI_SPEC_PATTERNS.screenParamKey.source, field.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
-  minProperties: 1, maxProperties: 16, additionalProperties: false,
 })
 
 const ActivitySchema = s.object({

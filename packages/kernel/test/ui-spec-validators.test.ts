@@ -143,6 +143,8 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
 
     // screen.workspaceTabs & itemStatus
     ['screen', { id: 'bad', workspaceTabs: 'vault' }, 'workspaceTabs must be a plain object'],
+    ['screen', { id: 'unknown', workspaceTabs: { keyParams: ['path'], defaultKeyParams: { vault: 'default' } } }, 'must be declared'],
+    ['screen', { id: 'required', workspaceTabs: { keyParams: ['path'], defaultKeyParams: { path: 'new' } } }, 'must use optional keys'],
     ['screen', { id: 'bad-extra', workspaceTabs: { keyParams: ['path'], extra: true } }, 'workspaceTabs only allows'],
     ['screen', { id: 'empty', workspaceTabs: { keyParams: [] } }, 'workspaceTabs.keyParams'],
     ['screen', { id: 'bad-key', workspaceTabs: { keyParams: ['bad key'] } }, 'workspaceTabs.keyParams'],

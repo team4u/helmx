@@ -18,15 +18,15 @@ import { act } from 'react'
 import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Screen, useScreenTabHost } from '@helmx/ui'
 import { useScreenParams } from '@helmx/plugin-client'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import { actClick, actKey, actType, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
+import { actClick, actEvent, actKey, actType, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actPointerDown, clickMenuItem, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { useHelmxExternalStore, useHelmxStore } from '../src/lib/store-context.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import {
   doAndSettle, host, mockViewportWidth, mountDocumentApp, navHash, originalMatchMedia,
-  reset, settle,
+  reset, sendSseEvent, settle,
 } from './helpers/right-stage-nav-harness.js'
 
 const PLUGIN = 'ext-drafts'
@@ -235,6 +235,50 @@ describe('right-stage-draft-guard', () => {
     await openDoc('b.md')
     await doAndSettle(lateWrite)
     assert.equal(visibleDocPath(), 'b.md')
+  })
+
+  test('first lazy route and tab context menu keep the same primary document and focus', async () => {
+    await mountDrafts('lazy.md')
+    const input = draftInput('lazy.md')
+    const store = control.external!
+    await doAndSettle(() => store.actions.promoteRightTargetToPrimary())
+    const key = store.getWorkspaceTabs().strip.activeKey
+    await actType(input, 'local')
+    await doAndSettle(() => store.actions.openTarget({ kind: 'overview' }))
+    await doAndSettle(() => store.actions.activateWorkspaceTab(key))
+    assert.ok(input.isConnected && input.value === 'local')
+    await doAndSettle(() => input.focus())
+    const trigger = q(`[role="tab"][data-tab-key="${key}"]`)!
+    await actEvent(trigger, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 15, clientY: 15 }))
+    await clickMenuItem(getByRole(document, 'menuitem', { name: 'Move to workbench' }))
+    await waitForCondition(() => activeFrame()?.contains(input) && document.activeElement === input)
+  })
+
+  test.each([true, false])('a deleted owner leaves its independent draft in the surviving workbench (locked=%s)', async locked => {
+    await mountDrafts('orphan.md')
+    const input = draftInput('orphan.md')
+    const store = control.external!
+    await actType(input, 'local')
+    if (locked) await doAndSettle(() => store.actions.setRightLocked(true))
+    await doAndSettle(() => store.actions.openTarget('conversation:11'))
+    await doAndSettle(() => sendSseEvent!(new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq: 2, event: { type: 'conversation.deleted', conversationId: 1 } })}\n\n`)))
+    await waitForCondition(() => !store.getConversationSummary(1))
+    assert.equal(store.getNavSlice().rightLockKey, null)
+    assert.ok(input.isConnected && input.value === 'local')
+    assert.ok(store.getState().rightTabMeta.get(frameKey('orphan.md'))?.dirty)
+  })
+
+  test('reopening a document with a workbench draft leaves the actual main tab selected', async () => {
+    await mountDrafts('last.md')
+    const store = control.external!
+    await doAndSettle(() => store.actions.promoteRightTargetToPrimary())
+    await doAndSettle(() => store.actions.closeWorkspaceTab(store.getWorkspaceTabs().strip.activeKey))
+    await doAndSettle(() => store.actions.openTarget(`screen:${PLUGIN}/docs?path=last.md`, { split: true }))
+    const input = draftInput('last.md')
+    await actType(input, 'editing')
+    await doAndSettle(() => store.actions.reopenLastClosedWorkspaceTab())
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+    assert.ok(input === draftInput('last.md') && input.value === 'editing')
   })
 
   test('unlock restores the current tab’s editor and leaves the locked workspace with its source', async () => {

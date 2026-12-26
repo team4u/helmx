@@ -439,6 +439,38 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     else expectStage(store, 1, false, 'wb:1:artifacts')
   })
 
+  it('resolves a locked duplicate when selecting the primary conversation from the workbench', () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    store.actions.openRightConversation(2)
+    store.actions.openRightWorkbench({ conversationId: 1, tab: 'artifacts' })
+    store.actions.setRightLocked(true)
+    store.actions.openTarget('conversation:2')
+    store.actions.activateRightTab('c:2')
+    assert.equal(store.getFocusedPanel(), 'primary')
+    expectStage(store, 2, false, 'wb:1:artifacts')
+    store.actions.closeRightTab('wb:1:artifacts')
+    expectStage(store, 1, true, 'c:2')
+  })
+
+  it('rekeys a hidden workbench on replacement and restores a standby tab’s own workbench on deletion', () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const standby = { kind: 'agent' as const, profileId: 'coder' }
+    store.actions.openRightWorkbench({ conversationId: 1, tab: 'artifacts' })
+    store.actions.openTarget(standby, { tabMode: 'pinned' })
+    store.actions.openRightConversation(2)
+    store.actions.activateWorkspaceTab('c/1')
+    store.navActions.applyPrimaryTarget(standby)
+    expectStage(store, 1, false, 'c:2')
+    store.actions.activateWorkspaceTab('c/1')
+    store.actions.setRightLocked(true)
+    store.actions.openTarget(standby)
+    store.actions.openTarget(noteScreen('a'), { replaceTarget: standby })
+    store.actions.setRightLocked(false)
+    expectStage(store, 1, false, 'c:2')
+  })
+
   it('lands only after the catalog is ready and skips archived conversations', () => {
     const load = browserTab()
     const writer = load('#/c/1')

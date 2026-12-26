@@ -296,7 +296,10 @@ export function TabStrip({
     if (reorder.isReordering || !visible) return
     if (!hasActions(item, true) && !hasRenderableMenuItems(renderMenuItems?.(item, closeTabContextMenu))) return
     const button = tabButtonRefs.current.get(item.key) ?? null
-    tabContextMenu.openFor(item.key, event, { returnFocusElement: button, keyboardAnchorElement: button })
+    // A pointer menu on the active tab can move its focused editor to another panel.
+    const active = document.activeElement
+    const editor = item.key === activeKey && active instanceof HTMLElement && active.matches('input, textarea, [contenteditable="true"]')
+    tabContextMenu.openFor(item.key, event, { returnFocusElement: editor ? active : button, keyboardAnchorElement: button })
   }
   useEffect(() => { if (!showMenu && stripMenuOpen) closeStripMenu() }, [showMenu, stripMenuOpen, closeStripMenu])
   const dismissContext = tabContextMenu.open && contextMenu == null

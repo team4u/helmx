@@ -128,7 +128,7 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/workspaceTabs/itemStatus/pruneMissing', 'workspaceTabs.itemStatus.pruneMissing must be a boolean'],
   ...markReadRules('/workspaceTabs/itemStatus/markRead', 'workspaceTabs.itemStatus.markRead'),
   ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing?, markRead? }'],
-  ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
+  ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, defaultKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
   ['/activity/doc', 'activity.doc must be a valid doc name (/^[A-Za-z0-9._-]+$/)'],
   ['/activity/itemsField', 'activity.itemsField must be a valid field identifier (/^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/)'],
   ['/activity/itemParam', 'activity.itemParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
@@ -419,7 +419,7 @@ export class UiSpecValidation {
   private screen(): void {
     const { spec } = this;
     if (spec.workspaceTabs !== undefined && !isPlainObject(spec.workspaceTabs)) {
-      this.fail('workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }');
+      this.fail('workspaceTabs must be a plain object { keyParams, requiredKeyParams?, defaultKeyParams?, itemIcon?, titleParam?, itemStatus? }');
     }
     if (spec.activity !== undefined && !isPlainObject(spec.activity)) {
       this.fail('activity must be a plain object { doc, itemsField?, itemParam?, defaultParams?, quietNotify? }');
@@ -442,6 +442,10 @@ export class UiSpecValidation {
       if (tabs.requiredKeyParams) {
         this.unique(tabs.requiredKeyParams, 'workspaceTabs.requiredKeyParams');
         for (const key of tabs.requiredKeyParams) assertInKeys(key, 'workspaceTabs.requiredKeyParams', 'key');
+      }
+      for (const key of Object.keys(tabs.defaultKeyParams ?? {})) {
+        assertInKeys(key, 'workspaceTabs.defaultKeyParams', 'key');
+        if ((tabs.requiredKeyParams ?? tabs.keyParams).includes(key)) this.fail('workspaceTabs.defaultKeyParams must use optional keys');
       }
       assertInKeys(tabs.titleParam, 'workspaceTabs.titleParam', 'titleParam');
       this.safe(tabs.itemStatus?.itemsField, 'workspaceTabs.itemStatus.itemsField', 'itemsField');
