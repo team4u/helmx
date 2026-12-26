@@ -14,6 +14,7 @@ import { useStepGroupScroll } from './use-step-group-scroll.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
+  toolAnswerPlacement,
   toolRowView,
   toolSummaryText,
   type FoldableStep,
@@ -165,7 +166,7 @@ interface TraceRowProps {
 
 export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
   const { tool, conversationId } = props
-  if (tool.inputEntryId && tool.callId && tool.status === 'done' && !tool.isError && tool.toolView?.spec.placement === 'answer') {
+  if (tool.inputEntryId && tool.callId && toolAnswerPlacement(tool)) {
     return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
   }
   return <ToolRow {...props} />

@@ -170,7 +170,7 @@ export interface MarkdownCodeBlockProps {
   interrupted?: boolean
 }
 
-export const TOOL_VIEW_PLACEMENTS = ['process', 'answer'] as const
+export const TOOL_VIEW_PLACEMENTS = ['process', 'answer', 'after-answer'] as const
 
 export interface ToolViewSpec extends UiSpecBase {
   priority?: number
@@ -179,7 +179,11 @@ export interface ToolViewSpec extends UiSpecBase {
   actionId?: string
   replaceRow?: boolean
   foldable?: boolean
-  /** Successful answer views follow the reply outside process folds. Requires a non-foldable replacement client. */
+  /**
+   * Defaults to 'process'. On success, 'answer' interleaves with reply text in generation order
+   * and 'after-answer' places follow-up actions after all reply content. Both require a client,
+   * replaceRow: true and a non-foldable row. Pending and failed calls stay in the process.
+   */
   placement?: (typeof TOOL_VIEW_PLACEMENTS)[number]
   /** Optional content inside the host-owned tool detail dialog. */
   detailClient?: ClientComponentRef

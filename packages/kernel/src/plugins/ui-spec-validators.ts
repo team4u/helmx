@@ -10,6 +10,7 @@ import {
   OVERVIEW_CARD_META_SLOT,
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
+  TOOL_VIEW_PLACEMENTS,
   UI_SPEC_PATTERNS,
   UI_SPEC_SCHEMAS,
   UI_SURFACES,
@@ -72,7 +73,7 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
-  ['/placement', "placement must be 'process' or 'answer'"],
+  ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],
   ['/toolNames', ' toolNames must be non-empty string array'],
   ['/actionId', 'actionId must be a valid action identifier'],
 ];
@@ -306,8 +307,8 @@ export class UiSpecValidation {
   private 'tool.view'(): void {
     const { spec } = this;
     this.schema(TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
-    if (spec.placement === 'answer' && (!spec.client || !spec.replaceRow || spec.foldable)) {
-      this.reject("placement 'answer' requires a client with replaceRow: true and cannot be foldable");
+    if (spec.placement !== undefined && spec.placement !== 'process' && (!spec.client || !spec.replaceRow || spec.foldable)) {
+      this.reject(`placement '${spec.placement}' requires a client with replaceRow: true and cannot be foldable`);
     }
   }
 

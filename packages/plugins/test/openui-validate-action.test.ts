@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { beforeAll, test } from 'vitest'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import type { ActionManifest } from '@helmx/protocol'
+import { isJsonObject, type ActionManifest } from '@helmx/protocol'
 import { validateOpenUi } from '../src/openui/validate.js'
 import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
@@ -337,6 +337,8 @@ test('直接交付只返回短确认与警告，拒绝跳过校验，失败诊�
     const invoke = (input: unknown) => plugins.invokeAction(id, 'present', input)
     const manifest = plugins.listActions().find(a => a.pluginId === id && a.id === 'present')
     assert.ok(manifest?.readOnly && manifest.toolName === tool)
+    assert.ok(plugins.listUi().some(view => view.pluginId === id && view.surface === 'tool.view' &&
+      isJsonObject(view.spec) && view.spec.actionId === 'present' && view.spec.placement === 'answer'))
     const receipt = await invoke(source) as { accepted: boolean; language: string; inputSha256: string; warnings: string[] }
     assert.ok(receipt.accepted && receipt.language === source.language && !('code' in receipt))
     assert.equal(receipt.inputSha256, createHash('sha256').update(JSON.stringify({ code: source.code, language: source.language })).digest('hex'))

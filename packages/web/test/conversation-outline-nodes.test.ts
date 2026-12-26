@@ -78,6 +78,27 @@ test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标�
   assert.deepEqual(crossFence.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.level, h.text]), [[0, 1, '第一节'], [1, 2, '第二节']])
 })
 
+test('大纲按回答位置排列标题、图文和后续操作，批次内每个工具保留独立锚点', () => {
+  const toolViews: QualifiedToolView[] = [
+    ...TOOL_VIEWS,
+    { pluginId: 'demo', spec: { id: 'chart', toolNames: ['chart'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Chart' } } },
+    { pluginId: 'demo', spec: { id: 'offer', toolNames: ['offer'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' } } },
+  ]
+  const items = buildTimelineItems([
+    hEntry(1, '分析'), tCall(2, 'a', 'subagent', {}), tCall(3, 'b', 'subagent', {}),
+    tRes(4, 'a', 'subagent'), tRes(5, 'b', 'subagent'), tCall(6, 'action', 'offer', {}), tRes(7, 'action', 'offer'),
+    aText(8, '# 第一节'), tCall(9, 'fig', 'chart', {}), tRes(10, 'fig', 'chart'), aText(11, '## 第二节'),
+  ], { toolViews })
+  const nodes = buildConversationOutline(items, undefined, enT)
+  assert.deepEqual(nodes.map(n => n.kind === 'card' ? n.cardId : n.kind === 'heading' ? n.text : n.kind),
+    ['human', 'tool:a', 'tool:b', '第一节', 'tool:fig', '第二节', 'tool:action'])
+  for (const i of [4, 6]) {
+    const node = nodes[i]!
+    assert.ok(node.kind === 'card' && node.parentHeadingKey === nodes[i - 1]!.key)
+    assert.equal(resolveOutlineNodeKey(nodes, { entryId: '2', cardId: node.cardId }), node.key)
+  }
+})
+
 test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要与单轮 durationMs', () => {
   // 无正文 tool.view 业务卡
   const cNodes = buildConversationOutline(buildTimelineItems([hEntry(1, '派子代理'), tCall(2, 'call-1', 'subagent', { prompt: '调研 outline 模块现状', description: '调研' }), tRes(3, 'call-1', 'subagent')], { toolViews: TOOL_VIEWS }), undefined, enT)

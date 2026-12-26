@@ -358,11 +358,13 @@ const jobs: ConversationEntry[] = [
   reply(5, '浏览器复测已通过'), report(6, 'a'), reply(7, '重连修复已集成'), report(8, 'b'), reply(9, '已合入主干'),
 ]
 
-test('回答卡片在正文后只展示一次，实时结算、手动折叠与历史回放均可见', async () => {
+test('图文按生成顺序展示，建议置尾，实时结算、手动折叠与历史回放均可见', async () => {
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
-    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+  } }, { pluginId, surface: 'tool.view', spec: {
+    id: 'chart', toolNames: ['chart'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Chart' },
   } }]
   const entries: ConversationEntry[] = [
     jobs[0]!,
@@ -371,10 +373,18 @@ test('回答卡片在正文后只展示一次，实时结算、手动折叠与�
       { type: 'toolCall', name: 'run_action', id: 'offer1', arguments: { actionId: 'ext:reports.offer', input: {} } },
     ] }] },
     { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'run_action', toolCallId: 'offer1', content: 'ok' }] },
-    reply(4, '正文'),
+    reply(4, '前言'),
+    { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', name: 'chart', id: 'chart1', arguments: {} },
+    ] }] },
+    { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'chart', toolCallId: 'chart1', content: 'ok' }] },
+    reply(7, '正文'),
   ]
-  seedPluginClientModule(pluginId, 'index.tsx', { Offer: ({ detail }: ToolViewProps) =>
-    e('button', { 'data-offer': true, onClick: (event: React.MouseEvent<HTMLButtonElement>) => detail?.onOpen(event.currentTarget) }, '选择') })
+  seedPluginClientModule(pluginId, 'index.tsx', {
+    Chart: () => e('span', { 'data-chart': true }, '图表'),
+    Offer: ({ detail }: ToolViewProps) =>
+      e('button', { 'data-offer': true, onClick: (event: React.MouseEvent<HTMLButtonElement>) => detail?.onOpen(event.currentTarget) }, '选择'),
+  })
   try {
     const storeOpts = { plugins: [plugin], uiContributions }
     const conversation = makeConv({ status: 'idle' })
@@ -399,9 +409,8 @@ test('回答卡片在正文后只展示一次，实时结算、手动折叠与�
           await renderConv(makeConv({ status: 'idle' }), null)
         }
         assert.ok(process.hidden && process.textContent?.includes('检查中'))
-        const body = mustQuery(host, '.msg-ai-block > .msg-ai-body')
-        assert.equal(body.textContent, '正文')
-        assert.ok(body.nextElementSibling?.contains(card))
+        const content = host.querySelectorAll('.msg-ai-block > .msg-ai-body, [data-chart], [data-offer]')
+        assert.deepEqual([...content].map(el => el.textContent), ['前言', '图表', '正文', '选择'])
         await withMockClipboard(async ({ copied }) => {
           await actClick(mustQuery(host, '.msg-ai-footer button[aria-label="Copy"]'))
           assert.deepEqual(copied, ['正文'])
@@ -453,6 +462,15 @@ test('只有同一请求内可配对的紧邻后台汇报能收起上一条回�
   const folded = (entries: ConversationEntry[]) => buildTimelineItems(entries, ui).flatMap((item) =>
     item.kind === 'assistant' && item.followedByReport ? [item.entryIds.at(-1)] : [])
   assert.deepEqual(folded(jobs), [5, 7])
+  const withAction = buildTimelineItems([...jobs.slice(0, 5),
+    { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', name: 'offer', id: 's', arguments: {} }] }] },
+    { id: 7, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'offer', toolCallId: 's', content: 'ok' }] },
+    report(8, 'a'),
+  ], { ...ui, toolViews: [...ui.toolViews, { pluginId: 'demo', spec: {
+    id: 'offer', toolNames: ['offer'], placement: 'after-answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+  } }] })
+  assert.ok(withAction[1]?.kind === 'assistant' && withAction[1].followedByReport)
+  assert.equal(withAction[2]?.kind, 'plugin-card')
   assert.deepEqual(folded(jobs.slice(5)), [])
   assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'outside-page', ['b']), reply(7, '进度'), report(8, 'b')]), [7])
   assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'unrelated'), ...jobs.slice(6)]), [])
@@ -465,11 +483,11 @@ test('只有同一请求内可配对的紧邻后台汇报能收起上一条回�
   assert.deepEqual(folded([...jobs, { id: 10, kind: 'pi.compaction' }, report(11, 'a')]), [5, 7])
 })
 
-test('历史回答卡片按条目取回超长输入，拒绝不匹配的调用并允许重试', async () => {
+test.each(['answer', 'after-answer'] as const)('历史卡片 %s 按条目取回超长输入，拒绝不匹配的调用并允许重试', async placement => {
   const pluginId = 'ext:reports'
   const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
   const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
-    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement, replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
   } }]
   const actionId = 'ext:reports.offer'
   const source = 'content'.repeat(11000)
