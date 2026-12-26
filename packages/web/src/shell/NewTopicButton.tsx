@@ -8,7 +8,7 @@ import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { FocusedPanel } from '../lib/types.js'
 import type { ConversationScope } from '../overview/conversation-groups.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
-import { contextualTopicTarget, startNewTopic } from './contextual-new-topic.js'
+import { contextualTopicTarget, matchesWorkspaceNewTopic, startNewTopic } from './contextual-new-topic.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
 import type { AgentStanding } from './sidebar-model.js'
 
@@ -40,6 +40,8 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const title = group ? label : t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })
   const style = sidebar ? 'secondary' : 'primary'
   const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
+  const mainClass = sidebar && store && !unavailable && matchesWorkspaceNewTopic(store, target)
+    ? `${className ?? ''} is-workspace-topic` : className
   const main = () => {
     if (!unavailable) { void startNewTopic(store, origin); return }
     store?.actions.pushNotice({ type: 'notification', level: 'warning', title: t('shell.sidebar.profileUnavailable', { id: profileId }) })
@@ -48,7 +50,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const current = active ? 'page' : undefined
   const content = <span className={sidebar ? undefined : 'pane-action-label'}>{text}</span>
   if (!candidates.length || (candidates.length === 1 && !group && !unavailable)) return (
-    <Button variant={style} size="sm" className={className} icon="plus" aria-label={label} aria-current={current} title={title} onClick={main}>{content}</Button>
+    <Button variant={style} size="sm" className={mainClass} icon="plus" aria-label={label} aria-current={current} title={title} onClick={main}>{content}</Button>
   )
   const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({
     ...p, nodeId: group.nodeId ?? p.nodeId, cwd: group.cwd ?? p.cwd,
@@ -58,9 +60,9 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
     void startNewTopic(store, { ...origin, profileId, scope: profileId ? origin.scope : null, flush: false })
   }
   return <SplitButton variant={style} size="sm" icon="plus" label={content} mainLabel={label} mainTitle={title}
-    mainClassName={className} mainCurrent={current} onAction={main} triggerClassName="new-topic-profile-trigger"
+    mainClassName={mainClass} mainCurrent={current} onAction={main} triggerClassName="new-topic-profile-trigger"
     triggerLabel={t('conv.pane.chooseNewProfile')} renderPicker={trigger => (
-      <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options}
+      <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options} profileId={target?.kind === 'agent' ? target.profileId : undefined}
         align="end" sideOffset={4} onSelectProfile={pick} onReturnFocus={picked => picked}
         footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick()}>{t('conv.pane.newStandalone')}</Button>} />
     )} />

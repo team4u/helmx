@@ -174,7 +174,7 @@ describe('mobile-bottom-nav', () => {
     await navigateHash('#/c/1', () => window.location.hash === '#/c/1')
 
     await clickAndWait(chatsBtn, () => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    await actClick(host.querySelector<HTMLButtonElement>('.sidebar-topic-actions button[aria-label="Conversation overview"]')!)
+    await actClick(host.querySelector<HTMLButtonElement>('.assistant-nav .sidebar-global-overview')!)
     await waitForCondition(() => window.location.hash === '#/overview')
 
     await returnToChat(host)
