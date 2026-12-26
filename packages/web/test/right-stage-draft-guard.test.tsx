@@ -9,6 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { createViewport } from './helpers/shell-viewport.js'
 import { clickAndWait } from './helpers/shell-interactions.js'
 import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
@@ -112,6 +113,9 @@ const selectDoc = (path: string) => actClick(q(`.helmx-tab-strip-item[data-tab-k
 const closeBtn = (path: string): HTMLButtonElement => q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey(path)}"] .helmx-tab-strip-close`)!
 async function mountDrafts(path: string, inline = true): Promise<void> {
   mockViewportWidth(inline)
+  await mountDraftApp(path)
+}
+async function mountDraftApp(path: string): Promise<void> {
   await mountDocumentApp(docHash(path), {
     pluginId: PLUGIN, screenId: 'docs', label: 'Drafts', version: '0.0.0', clientHash: 'drafts-hash-1',
     component: DocsScreen, exportName: 'DocsScreen',
@@ -288,6 +292,26 @@ describe('right-stage-draft-guard', () => {
     await act(async () => S().promoteRightTargetToPrimary(frameKey('f.md')))
     await waitForCondition(() => S().primaryTarget.kind === 'screen')
     assert.equal(S().rightStage.tabs.length, 0)
+  })
+
+  test('mobile Open yields to a collapsed right editor’s confirmation and keeps its draft on cancel', async () => {
+    const viewport = createViewport()
+    viewport.set(390)
+    try {
+      await mountDraftApp('pending.md')
+      await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'pending.md')
+      await actType(draftInput('pending.md'), 'draft to keep')
+      control.modes['pending.md'] = 'veto'
+      await clickAndWait(q('.right-stage-back-btn'), () => !S().rightOpen)
+      await clickAndWait(q('[data-testid="mobile-nav-tabs"]'), () => q('.task-view') !== null)
+      await clickAndWait(q('.task-view [data-tab-key^="right:"] .helmx-tab-switcher-close'), () => q('[role="alertdialog"]') !== null)
+      assert.ok(!q('.task-view') && S().rightOpen)
+      assert.deepEqual(control.guards, ['pending.md'])
+      await clickAndWait(dialogButton('Keep editing'), () => !q('[role="alertdialog"]'))
+      assert.equal(draftInput('pending.md').value, 'draft to keep')
+    } finally {
+      viewport.restore()
+    }
   })
 
   test('phone overlay: collapse is not close — the draft DOM survives back → reopen and inline/overlay breakpoint switches, and hiding leaves no focus trap, menu or dialog behind', async () => {
