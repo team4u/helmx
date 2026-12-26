@@ -21,6 +21,8 @@ const contextReference = s.object({
 const entry = s.object({
   id: field.safePosInt,
   kind: field.str,
+  /** Internal agent input or assistant reply, retained for history. */
+  quiet: s.optional(s.literal(true)),
   data: s.optional(field.unk),
   model: s.optional(s.array(field.unk)),
   taskId: field.optPosInt,
@@ -36,6 +38,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     id: field.nonEmpty,
     text: field.str,
     origin: field.choice(['human', 'agent', 'trigger'] as const),
+    /** Host-stamped on internal agent reports only. */
+    quiet: s.optional(s.literal(true)),
     whenBusy: s.optional(field.choice(['steer', 'followUp', 'reject'] as const)),
     whenPendingAsk: s.optional(field.choice(['supersede', 'reject'] as const)),
     createdAt: field.safeNonNegInt,
@@ -81,6 +85,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
       contextWindow: s.optional(s.number({ exclusiveMinimum: 0 })),
       compacting: field.optBool,
     })),
+    /** Transient hint for the current run or its latest successful settlement. */
+    quiet: s.optional(s.literal(true)),
     unread: field.bool,
     pinned: field.bool,
     pendingAskCount: field.safeNonNegInt,

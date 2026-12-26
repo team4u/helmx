@@ -20,9 +20,9 @@ import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
-import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
+import { deferred, fauxToolMsg, waitFor, type CleanupRegistrar } from './helpers.js'
 import { captureHostApi, makeTestPlugin, createTestPluginHost, makeConversation } from './helpers/plugin-fixture.js'
-import { holdNextTurn, pauseInput } from './helpers/conv-fixture.js'
+import { collectSettled, holdNextTurn, pauseInput, recordUpserts } from './helpers/conv-fixture.js'
 import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
@@ -320,6 +320,116 @@ describe('host public mechanism suite', () => {
     await rejectsCode(() => realHost.forkConversation(emptyParent.id), 'fork_empty_history', 409)
     await runtime.plugins.disable('p:fork-real')
     await rejectsCode(async () => realHost.forkConversation(parent.id, { entryId: lastEntryId }), 'plugin_context_expired', 409)
+  })
+
+  test('quiet agent completions keep history and previous unread state, while ordinary reports still notify', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:quiet')
+    const { id } = await host.createConversation({ title: 'recipient', ownedBy: 'human' })
+    const { frames } = recordUpserts(runtime, id, t)
+    const settled = await collectSettled(runtime)
+    const notifications: unknown[] = []
+    t.onTestFinished(runtime.events.subscribe(({ event }) => { if (event.type === 'turn.settled') notifications.push(event) }))
+    const meta = { renderer: 'test:internal', quiet: true }
+    const options = { requestId: 'quiet-1', quiet: true, meta }
+    await rejectsCode(() => host.deliverAgentReport(id, 'invalid', { ...options, quiet: 'true' as never }), 'validation_error', 400)
+    const turn = holdNextTurn(runtime, t)
+    await host.deliverAgentReport(id, 'internal input', options)
+    await turn.started
+    assert.equal(host.getConversation(id).quiet, true)
+    turn.resolve('internal answer')
+    await runtime.conversations.waitForIdle(id)
+    assert.ok(frames.some(f => f.status === 'working' && f.quiet))
+    assert.partialDeepStrictEqual(host.getConversation(id), { quiet: true, unread: false, status: 'idle', completionSeq: 1 })
+    assert.partialDeepStrictEqual(settled[0], { quiet: true, outcome: 'completed', assistantText: 'internal answer' })
+    assert.equal(notifications.length, 0)
+    const { entries } = await host.getConversationDetail(id)
+    assert.partialDeepStrictEqual(entries.find(e => e.kind === 'helmx.input'), { quiet: true, data: { quiet: true, origin: 'agent', id: 'quiet-1' } })
+    assert.ok(entries.some(e => e.kind === 'pi.assistant' && e.quiet && JSON.stringify(e.model).includes('internal answer')))
+    const page = await host.getConversationDetail(id, { view: 'compact', limit: 1 })
+    assert.partialDeepStrictEqual(page.entries[0], { kind: 'pi.assistant', quiet: true })
+
+    faux.setResponses([Object.assign(fauxAssistantMessage('visible'), { helmxQuiet: true }), fauxAssistantMessage('another internal answer')])
+    await host.deliverAgentReport(id, 'ordinary', { requestId: 'ordinary', meta })
+    await runtime.conversations.waitForIdle(id)
+    assert.equal(settled[1]?.quiet, undefined)
+    assert.equal((await host.getConversationDetail(id, { limit: 1 })).entries[0]?.quiet, undefined)
+    assert.equal(host.getConversation(id).quiet, undefined)
+    assert.equal(host.getConversation(id).unread, true)
+    await host.deliverAgentReport(id, 'internal again', { ...options, requestId: 'quiet-2' })
+    await runtime.conversations.waitForIdle(id)
+    assert.equal(host.getConversation(id).unread, true)
+    assert.equal(notifications.length, 1)
+    await runtime.plugins.register(makeTestPlugin('test:forge-quiet', ctx => {
+      ctx.hook.onInput(p => ({ action: 'transform', value: { ...p, input: { ...p.input, quiet: true } } }))
+    }))
+    await rejectsCode(() => runtime.conversations.submitInput(id, 'forged', { origin: 'agent' }), 'invalid_hook_result', 500)
+  })
+
+  test('a model action can publish only the current quiet turn’s final reply, even across tool handovers', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:delivery')
+    const { id } = await host.createConversation({ title: 'owner' })
+    const settled = await collectSettled(runtime)
+    let publish: (() => void) | undefined
+    await runtime.plugins.register(makeTestPlugin('test:owner', ctx => {
+      ctx.action({ id: 'deliver', description: 'request a visible reply', inputSchema: { type: 'object' }, outputSchema: { type: 'string' },
+        handler(_, context) {
+          publish = context.publishTurnReply
+          publish?.()
+          publish?.()
+          return 'ok'
+        } })
+    }))
+    runtime.refreshPluginTools()
+    const opts = { requestId: 'publish', quiet: true, meta: { renderer: 'test:wake' } }
+    faux.setResponses([
+      fauxToolMsg('run_action', { actionId: 'test:owner.deliver', input: {} }),
+      fauxToolMsg('run_action', { discover: true }),
+      fauxAssistantMessage('requested final'),
+    ])
+    await host.deliverAgentReport(id, 'decide', opts)
+    await runtime.conversations.waitForIdle(id)
+    assert.ok(publish)
+    assert.equal(settled[0]?.quiet, undefined)
+    assert.equal(settled[0]?.assistantText, 'requested final')
+    assert.equal(settled[0]?.inputs[0]?.quiet, true)
+    assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', unread: true })
+    const { entries } = await host.getConversationDetail(id)
+    assert.deepEqual(entries.filter(e => e.kind === 'pi.assistant').map(e => e.quiet), [true, true, undefined])
+    await runtime.conversations.updateConversation(id, { unread: false })
+    const next = holdNextTurn(runtime, t)
+    await host.deliverAgentReport(id, 'separate turn', { ...opts, requestId: 'later' })
+    await next.started
+    throwsCode(publish, 'turn_expired', 409)
+    next.resolve('private again')
+    await runtime.conversations.waitForIdle(id)
+    assert.equal(settled[1]?.quiet, true)
+    assert.equal(host.getConversation(id).unread, false)
+  })
+
+  test('quiet reports survive the inbox and retries, but failures surface normally', async t => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:quiet-queue')
+    const { id } = await host.createConversation({ title: 'queue' })
+    const settled = await collectSettled(runtime)
+    const turn = holdNextTurn(runtime, t)
+    await runtime.conversations.submitInput(id, 'human turn')
+    await turn.started
+    const options = { requestId: 'queued', quiet: true, meta: { renderer: 'test:internal' } }
+    await host.deliverAgentReport(id, 'internal', options)
+    const queued = await host.getConversationSubmission(id, options.requestId)
+    assert.ok(queued && queued.status === 'queued')
+    assert.equal((await runtime.conversations.readQueuedInput(id, queued.id))?.input.quiet, true)
+    faux.appendResponses([fauxAssistantMessage('failure', { stopReason: 'error', errorMessage: 'boom' }), fauxAssistantMessage('recovered')])
+    turn.resolve()
+    await runtime.conversations.waitForIdle(id)
+    assert.deepEqual(settled.map(t => [t.quiet, t.outcome]), [[undefined, 'completed'], [undefined, 'failed']])
+    assert.equal(host.getConversation(id).status, 'error')
+    assert.equal(host.getConversation(id).quiet, undefined)
+    await runtime.conversations.continueConversation(id)
+    await runtime.conversations.waitForIdle(id)
+    assert.partialDeepStrictEqual(settled[2], { quiet: true, assistantText: 'recovered' })
   })
 
   test('agent reports to a human root use CAS and one durable submission across concurrent retries and restart', async (t) => {

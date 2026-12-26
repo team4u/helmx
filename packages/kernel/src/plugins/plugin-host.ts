@@ -581,19 +581,27 @@ export class PluginHost {
     return this.capabilityRegistry.prepareAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
   }
 
+  private turnContext(conversationId?: number) {
+    const turn = conversationId === undefined ? undefined : this.options.currentTurn?.(conversationId);
+    const inputs = turn?.inputs;
+    const turnInputs = inputs?.length ? inputs.map(({ id, origin, references }) => ({
+      id, origin, ...(references?.length ? { references: structuredClone(references) } : {}),
+    })) : undefined;
+    const human = turnInputs?.flatMap(input => input.origin === 'human' ? input.references ?? [] : []);
+    return { turnInputs, turnReferences: human?.length ? human : undefined, publishTurnReply: turn?.publishTurnReply };
+  }
+
   invokeAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): Promise<unknown> {
     this.assertNotDisposed();
-    const turnReferences = context.conversationId !== undefined && (caller.surface === 'run_action' || caller.authKind === 'process')
-      ? this.options.currentTurnReferences?.(context.conversationId)
-      : undefined;
-    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, { ...context, turnReferences }, { ...this.capabilityExecOpts(), caller });
+    const modelCall = caller.surface === 'run_action' || caller.authKind === 'process';
+    const stamped = { ...context, ...this.turnContext(modelCall ? context.conversationId : undefined) };
+    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller });
   }
 
   executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
     this.assertNotDisposed();
-    return this.capabilityRegistry.executeTool(name, input, {
-      ...context, turnReferences: this.options.currentTurnReferences?.(context.conversationId),
-    }, this.capabilityExecOpts());
+    const stamped = { ...context, ...this.turnContext(context.conversationId) };
+    return this.capabilityRegistry.executeTool(name, input, stamped, this.capabilityExecOpts());
   }
 
   // --- config ---

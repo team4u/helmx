@@ -61,8 +61,12 @@ export function toConversationEntry(record: EntryRecordLike): ConversationEntry 
   if (!Number.isSafeInteger(record.id) || record.id <= 0) throw new HelmxError('invalid_json_value', 'entry.id must be a positive safe integer', 500)
   if (typeof record.kind !== 'string') throw new HelmxError('invalid_json_value', `entry.kind must be string, got ${typeof record.kind}`, 500)
   const taskId = typeof record.byTaskId === 'number' && Number.isInteger(record.byTaskId) && record.byTaskId > 0 ? record.byTaskId : undefined
+  const quiet = record.kind === 'helmx.input'
+    ? isPlainObject(record.data) && record.data.origin === 'agent' && record.data.quiet === true
+    : record.kind === 'pi.assistant' && record.model?.some(m => isPlainObject(m) && m.role === 'assistant' && m.helmxQuiet === true)
   const entry: ConversationEntry = {
     id: record.id, kind: record.kind,
+    ...(quiet ? { quiet: true } : {}),
     ...(record.data !== undefined ? { data: record.data } : {}),
     ...(record.model !== undefined ? { model: [...record.model] } : {}),
     ...(taskId !== undefined ? { taskId } : {}),

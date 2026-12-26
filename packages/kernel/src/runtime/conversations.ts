@@ -14,7 +14,7 @@ import {
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
 import {
-  ConversationMirror, emptyActivity, type InboxItemShape, type LiveStateShape,
+  ConversationMirror, emptyActivity, isQuietTurn, type InboxItemShape, type LiveStateShape,
 } from './conversation-mirror.js'
 import { historyPages } from './conversation-pagination.js'
 import {
@@ -411,6 +411,22 @@ export class ConversationTracker {
     return mirror?.live?.run ? mirror.currentInputs() : []
   }
 
+  currentTurn(conversationId: number): { inputs: ConversationInput[]; publishTurnReply?: () => void } {
+    const inputs = this.currentRunInputs(conversationId)
+    const mirror = this.mirrors.get(conversationId)
+    // The consumed set survives task handovers and is replaced for each logical run.
+    const turn = mirror?.consumedInputs
+    if (!mirror || !turn || !isQuietTurn(inputs)) return { inputs }
+    return { inputs, publishTurnReply: () => {
+      if (this.mirrors.get(conversationId) !== mirror || !mirror.live?.run || mirror.consumedInputs !== turn) {
+        throw new HelmxError('turn_expired', `Turn already ended for conversation ${conversationId}`, 409)
+      }
+      if (mirror.replyRequested) return
+      mirror.replyRequested = true
+      this.emitRunSummary(conversationId)
+    } }
+  }
+
   stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
     this.mirrorOf(conversationId).stagedContinueInputs = inputs.length > 0 ? [...inputs] : undefined
   }
@@ -554,6 +570,9 @@ export class ConversationTracker {
     this.syncAndNotifyActivity(m)
     let completion: Promise<void> | void
     try {
+      const quiet = outcome === 'completed' && !m.replyRequested && isQuietTurn(inputs)
+      m.replyRequested = false
+      m.lastSettlementQuiet = quiet
       flushLiveNow(this.liveHost, conversationId)
       const settledAt = Date.now()
       const meta = this.o.store.getConv(conversationId)
@@ -562,7 +581,7 @@ export class ConversationTracker {
         if (meta.parentConversationId !== undefined && this.o.ownershipOf !== undefined) {
           try { isBackground = this.o.ownershipOf(conversationId) !== 'human' } catch { isBackground = false }
         }
-        const unread = outcome === 'completed' && !isBackground
+        const unread = quiet ? meta.unread : outcome === 'completed' && !isBackground
         const elapsedMs = meta.runStartedAt !== undefined && settledAt >= meta.runStartedAt ? settledAt - meta.runStartedAt : 0
         const updated: ConvMeta = {
           ...meta, unread, completionSeq: meta.completionSeq + 1, stateChangeSeq: meta.stateChangeSeq + 1,
@@ -570,11 +589,11 @@ export class ConversationTracker {
         }
         this.o.store.upsertConv(updated)
         const settledStatus = unread ? 'done' : statusNow(updated, outcome)
-        const settledSummary = this.buildSummary(conversationId, updated, settledStatus, 0, undefined)
+        const settledSummary = this.buildSummary(conversationId, updated, settledStatus, 0, undefined, quiet)
         this.publishSummary(conversationId, settledSummary)
         this.usage.schedule(conversationId, { publishWhenReady: settledSummary.contextUsage === undefined })
       }
-      const payload: TurnSettledPayload = { conversation: this.summaryOf(conversationId, outcome), inputs, outcome, error, settledAt }
+      const payload: TurnSettledPayload = { conversation: this.summaryOf(conversationId, outcome), inputs, outcome, error, settledAt, ...(quiet ? { quiet: true } : {}) }
       const dispatch = (text: string | undefined) => this.o.events.onTurnSettled(
         text !== undefined && text.trim() !== '' ? { ...payload, assistantText: text } : payload, inputs,
       )
@@ -672,7 +691,7 @@ export class ConversationTracker {
 
   private buildSummary(
     conversationId: number, meta: ConvMeta, status: ConversationStatus,
-    pendingAskCount: number, doing: string | undefined,
+    pendingAskCount: number, doing: string | undefined, quiet?: boolean,
   ): ConversationSummary {
     const mirror = this.mirrors.get(conversationId)
     const summary = summaryOf({
@@ -687,6 +706,7 @@ export class ConversationTracker {
     })
     // The active run, unlike the request's busy policy or paged history, includes promoted steers.
     const inputs = mirror?.live?.run?.inputs
+    if (quiet ?? (inputs ? !mirror.replyRequested && isQuietTurn(mirror.currentInputs()) : mirror?.lastSettlementQuiet)) summary.quiet = true
     if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }

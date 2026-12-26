@@ -260,8 +260,7 @@ export class KernelRuntime {
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
       },
       host: createPluginHostBackend(this, this.svc.pluginSecrets),
-      currentTurnReferences: (id) => this.svc.tracker.currentRunInputs(id)
-        .flatMap((input) => input.origin === 'human' ? input.references ?? [] : []),
+      currentTurn: (id) => this.svc.tracker.currentTurn(id),
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,
       kv: this.kvStore,
@@ -559,7 +558,7 @@ export class KernelRuntime {
     }
     try {
       const outcome = await this.svc.hookBridge.runHookChain('turn_settled', turnEvent)
-      if (outcome?.action === 'handled') return
+      if (outcome?.action === 'handled' || payload.quiet) return
       this.events.publish('turn.settled', outcome?.action === 'transform' ? outcome.value : turnEvent)
     } catch (error) {
       this.emitDiagnostic({ level: 'error', source: 'runtime.turn_settled', message: 'turn_settled dispatch failed', error, conversationId: convId })

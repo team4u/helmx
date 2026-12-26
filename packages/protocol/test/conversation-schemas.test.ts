@@ -77,6 +77,8 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     accepts(checker(get), summary, 'summary view')
     accepts(checker(get), { ...summary, entries: [fullEntry], nextCursor: 'next' }, 'timeline view')
     accepts(checker(entry), fullEntry, 'complete entry')
+    accepts(checker(get), { ...summary, quiet: true, entries: [{ ...fullEntry, quiet: true }] }, 'internal reply')
+    rejects(checker(entry), { ...fullEntry, quiet: 'true' }, 'malformed reply flag')
     for (const id of ['1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       rejects(checker(entry), { ...fullEntry, id }, 'invalid entry ID')
       rejects(checker(get), { ...summary, entries: [{ ...fullEntry, id }] }, 'invalid timeline entry ID')
@@ -112,6 +114,8 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
   it('input & attachmentRef: accepts valid DTOs/channel provenance and rejects malformed fields', () => {
     const check = checker(CONVERSATION_DTO_SCHEMAS.input)
     accepts(check, makeInput({ text: '' }), 'empty text')
+    accepts(check, makeInput({ origin: 'agent', quiet: true }), 'internal report')
+    rejects(checker(REQUEST_SCHEMAS.conversationInput), { text: 'x', quiet: true }, 'client-supplied quiet')
     accepts(check, makeInput({ channel: { pluginId: 'wechat', externalMessageId: 'msg-1', externalThreadId: 'chat-1', senderName: 'Alice' } }), 'channel provenance')
     accepts(check, { id: 'inp-2', text: 'x', origin: 'trigger', createdAt: 0 }, 'minimal input')
 

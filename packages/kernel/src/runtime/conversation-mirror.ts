@@ -45,6 +45,9 @@ export const emptyActivity = (): HubActivityCounts => ({
   activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0,
 })
 
+export const isQuietTurn = (inputs: readonly ConversationInput[]) =>
+  inputs.length > 0 && inputs.every(input => input.origin === 'agent' && input.quiet === true)
+
 export class ConversationMirror {
   detach: (() => void) | undefined
   attaching: Promise<void> | undefined
@@ -59,6 +62,8 @@ export class ConversationMirror {
   settledRuns?: Set<number>
   lastEntryId?: number
   lastSettledRun: number | undefined
+  lastSettlementQuiet = false
+  replyRequested = false
   settledInflight = 0
   settledError: unknown
   pendingSettlementDispatch: Promise<void> | undefined
@@ -135,10 +140,14 @@ export class ConversationMirror {
   currentInputs(abortInbox?: ReadonlySet<string>): ConversationInput[] {
     // Hooks see consumed inputs first. Abort follows SDK run order and leaves queued drafts alone.
     const ids = new Set(abortInbox ? undefined : this.consumedInputs)
+    let awaitingBinding = false
     for (const sub of this.live?.run?.inputs ?? []) {
       const id = this.submissionIndex.get(sub)
       if (id !== undefined) ids.add(id)
+      else awaitingBinding = true
     }
+    // Registration precedes admission. Drafts still awaiting commit cannot contribute to an already bound run.
+    if (!awaitingBinding && !abortInbox) return this.inputs(ids)
     if (abortInbox) for (const id of this.consumedInputs ?? []) ids.add(id)
     const bound = new Set(this.submissionIndex.values())
     for (const id of this.trackedInputs.keys()) if (!bound.has(id) && !abortInbox?.has(id)) ids.add(id)
@@ -219,6 +228,7 @@ export function inputOf(entry: { kind?: string; data?: unknown } | undefined, pr
   if (typeof id !== 'string' || typeof text !== 'string') return undefined
   return omitUndefined({
     id, text,
+    quiet: origin === 'agent' && entry.data.quiet === true ? true as const : undefined,
     origin: preview ? publicInputOrigin(origin) : (origin ?? 'human') as InputOrigin,
     createdAt: preview ? (typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : previewAt) : (createdAt ?? Date.now()) as number,
     whenBusy: !preview && typeof whenBusy === 'string' ? whenBusy as WhenBusy : undefined,

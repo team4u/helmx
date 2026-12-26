@@ -28,7 +28,7 @@ import * as submissions from './conversation-service/attachments-submissions.js'
 import { createConversationCtx, type ConversationCtx, type ConversationServiceOptions, type ReadConversationFileOptions } from './conversation-service/ctx.js'
 import { watchConversationFile } from './conversation-service/file-watch.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
-import { continueConversation, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
+import { continueConversation, submitAgentReport, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
 import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
 import { normalizeConversationSearchInput } from './guards/conversation-guards.js'
@@ -301,7 +301,7 @@ export class ConversationService {
     const normalized = normalizeAgentReportOptions(id, text, opts)
     requireConv(this.ctx.store, id)
     try {
-      return await submitInput(this.ctx, id, text, { ...normalized, origin: 'agent', preserveRejectPolicies: true })
+      return await submitAgentReport(this.ctx, id, text, normalized)
     } catch (error) {
       // A concurrent delivery can win while input hooks run, advancing the watermark before our final checks.
       if (error instanceof HelmxError && (error.code === 'state_seq_conflict' || error.code === 'ask_pending')) {

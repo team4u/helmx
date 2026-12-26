@@ -2,7 +2,7 @@ import type {
   AskResponse,
   AskSpec,
   AskStatus,
-  ContextReference,
+  ConversationInput,
   ConversationForkOptions,
   ConversationInit,
   ConversationInputChannel,
@@ -138,7 +138,7 @@ export type PluginHostOptionalFunctionPortCall<K extends PluginHostOptionalFunct
 
 export interface PluginHostOptions {
   dataDir: string
-  currentTurnReferences?: (conversationId: number) => ReadonlyArray<ContextReference>
+  currentTurn?: (conversationId: number) => { inputs: readonly ConversationInput[]; publishTurnReply?: () => void }
   host: PluginHostBackend
   docs: PluginDocStore
   sessionDocs?: PluginSessionDocStore

@@ -86,6 +86,8 @@ export interface BeforeTurnHookPayload {
   inputs: ConversationInput[]
   tools: PluginToolSpec[]
   sections: Array<{ id: string; text: string }>
+  /** Request-only context before the latest input. Up to 16 items, 128 chars per id and 16 KiB of text in total. */
+  dynamicContext?: Array<{ id: string; text: string }>
   messages: Array<Record<string, unknown>>
 }
 
@@ -148,11 +150,18 @@ export interface PluginHookRegistry {
   onTurnSettled(fn: TurnSettledHookHandler, opts?: HookOptions): void
 }
 
-export interface PluginActionContext {
+interface PluginTurnContext {
+  /** Host-stamped active inputs for model calls. Excludes queued drafts, message bodies and metadata. */
+  readonly turnInputs?: ReadonlyArray<{ id: string; origin: InputOrigin; references?: readonly ContextReference[] }>
+  /** During a quiet turn, opt its final reply into normal delivery. Expires at settlement. */
+  readonly publishTurnReply?: () => void
+  /** Only references from human inputs in the active turn. */
+  readonly turnReferences?: ReadonlyArray<ContextReference>
+}
+
+export interface PluginActionContext extends PluginTurnContext {
   /** Request-local binary parts. Never persisted in the JSON action input. */
   readonly files?: readonly { name: string; mimeType: string; bytes: Uint8Array }[]
-  /** References from human inputs in the active turn, stamped for model calls by the host. */
-  readonly turnReferences?: ReadonlyArray<ContextReference>
   conversationId?: number
   signal?: AbortSignal
   readonly callerPluginId?: string
@@ -179,8 +188,7 @@ export interface PluginToolAbortFallback {
   presentationMeta?: Record<string, unknown>
 }
 
-export interface PluginToolContext {
-  readonly turnReferences?: ReadonlyArray<ContextReference>
+export interface PluginToolContext extends PluginTurnContext {
   conversationId: number
   callId?: string
   signal?: AbortSignal
@@ -436,6 +444,8 @@ interface PluginInputContent {
 }
 
 export interface HelmxAgentReportOptions extends PluginInputContent {
+  /** Internal wake-up. Only successful turns consisting entirely of quiet agent inputs settle quietly. */
+  quiet?: boolean
   requestId: string
   whenBusy?: WhenBusy
   whenPendingAsk?: 'reject'

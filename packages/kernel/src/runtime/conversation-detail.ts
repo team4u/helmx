@@ -132,7 +132,7 @@ export class ConversationDetailService {
       try { void Promise.resolve(this.host.ensureContextUsage(id)).catch(() => {}) } catch { /* non-fatal */ }
     }
 
-    const latestSummary = { ...summary, ...this.host.getConversation(id) }
+    const latestSummary = this.host.getConversation(id)
     const maxBytes = view === 'compact' ? COMPACT_DETAIL_MAX_BYTES : FULL_DETAIL_MAX_BYTES
     const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(
       redactJsonValue(value, (text) => this.host.stash.redact(text), { stripUndefined: 'plain' }),

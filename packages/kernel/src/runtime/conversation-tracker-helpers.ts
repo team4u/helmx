@@ -17,7 +17,7 @@ export const isReportableRunFailure = (meta: ConvMeta, failure: LiveStateShape['
   failure !== undefined && failure.reason !== 'aborted' && meta.failureAckTaskId !== failure.taskId
 
 export const summaryKeyOf = (s: ConversationSummary): string =>
-  `${s.status}|${s.doing ?? ''}|${s.pendingAskCount}|${s.lastError ?? ''}|${s.failureTaskId ?? ''}|${s.runSubmissionId ?? ''}|${s.runStartedAt ?? ''}|${s.runDurationMs ?? 0}|${s.pendingAskSince ?? ''}`
+  `${s.status}|${s.quiet ?? false}|${s.doing ?? ''}|${s.pendingAskCount}|${s.lastError ?? ''}|${s.failureTaskId ?? ''}|${s.runSubmissionId ?? ''}|${s.runStartedAt ?? ''}|${s.runDurationMs ?? 0}|${s.pendingAskSince ?? ''}`
 
 export function lastErrorOf(live: LiveStateShape | undefined, redact: (text: string) => string): string | undefined {
   const failure = live?.runFailure

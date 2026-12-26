@@ -215,6 +215,8 @@ export interface ConversationSubmissionInfo {
 }
 
 export interface TurnSettledPayload {
+  /** Internal completion. Skip user-facing notifications and replies. */
+  quiet?: true
   conversation: ConversationSummary
   inputs: ConversationInput[]
   outcome: TurnOutcome

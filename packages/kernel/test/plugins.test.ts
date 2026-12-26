@@ -21,6 +21,19 @@ const beforeTurnPayload = (conv = makeConversation(1), inputs: unknown[] = []) =
   conversation: conv, inputs: inputs as never[], tools: [], sections: [], messages: [],
 })
 
+test('before_turn rejects malformed and oversized dynamic context at the transform boundary', async () => {
+  const item = { id: 'context', text: 'x' }
+  for (const dynamicContext of [null, {}, [null], [{ ...item, id: '  ' }], [{ ...item, text: 7 }],
+    [{ ...item, id: 'x'.repeat(129) }], Array(17).fill(item), [item, { ...item, text: '界'.repeat(5462) }]]) {
+    const pipeline = new HookPipeline('before_turn')
+    pipeline.add('test:bad-context', turn => ({ action: 'transform', value: { ...turn, dynamicContext: dynamicContext as never } }))
+    await rejectsCode(() => pipeline.run(beforeTurnPayload()), 'invalid_hook_result', 500, /dynamicContext/)
+  }
+  const pipeline = new HookPipeline('before_turn')
+  pipeline.add('test:mutate', turn => { turn.dynamicContext = Array(17).fill(item) })
+  await rejectsCode(() => pipeline.run(beforeTurnPayload()), 'invalid_hook_result', 500, /dynamicContext/)
+})
+
 test('HookPipeline: priority/order, transform, handled, block, error isolation, and mid-run mutation safety', async (t) => {
   // 1. Priority + registration order, transform propagation, handled short-circuit
   const { host: h1 } = await openTestPluginHost(t)

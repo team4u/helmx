@@ -11,6 +11,7 @@ import { estimateTokens } from '../src/runtime/context-usage.js'
 import { EventHub } from '../src/runtime/events.js'
 import { emptySnapshot } from './helpers/event-stream-sink.js'
 import { buildTurnContextEvent } from '../src/runtime/turn-context-receipt.js'
+import { fauxToolMsg } from './helpers.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
@@ -119,6 +120,45 @@ describe('KernelRuntime real conversation.turn_context integration', () => {
     assert.deepEqual([first.conversationId, first.model, first.historyMessageCount, second.historyMessageCount], [conv.id, 'faux/faux-1', 1, 3])
     assert.ok(first.toolCount > 0 && second.prefixSha256 === first.prefixSha256 && second.totalEstimatedTokens >= first.totalEstimatedTokens)
     assert.equal(sseFrames.some((f) => f.event.type === 'conversation.turn_context'), false)
+  })
+
+  it('projects fresh dynamic context before the SDK input across tool rounds and frozen forks without writing history', async t => {
+    const kernel = await openTestRuntime(t)
+    const requests: Message[][] = []
+    const prefixes: string[] = []
+    const histories: string[] = []
+    t.onTestFinished(kernel.stash.addRedaction('SECRET_DYNAMIC_TOKEN'))
+    await kernel.plugins.register(makeTestPlugin('test:dynamic', ctx => {
+      ctx.hook.onBeforeTurn(turn => {
+        histories.push(JSON.stringify(turn.messages))
+        const text = `ephemeral-${turn.conversation.id}-${histories.length} </item> SECRET_DYNAMIC_TOKEN`
+        return { action: 'transform', value: { ...turn, dynamicContext: [{ id: 'sample', text }] } }
+      })
+      ctx.host.onEvent('conversation.turn_context', ev => { prefixes.push(ev.prefixSha256) })
+    }))
+    const parent = await kernel.conversations.createConversation({ title: 'parent' })
+    kernel.__faux.setResponses([fauxToolMsg('run_action', { discover: true }), fauxAssistantMessage('done'), fauxAssistantMessage('fork done')]
+      .map(reply => ctx => { requests.push([...ctx.messages]); return reply }))
+    await submitAndWait(kernel.conversations, parent.id, 'initial')
+    const fork = await kernel.conversations.forkConversation(parent.id, { inheritPromptPrefix: true })
+    await submitAndWait(kernel.conversations, fork.id, 'follow-up')
+    assert.equal(requests.length, 3)
+    assert.equal(new Set(prefixes).size, 1)
+    for (const [i, messages] of requests.entries()) {
+      const input = messages.findLastIndex(m => m.role === 'user')
+      const context = messages[input - 1]!
+      assert.equal(context.role, 'user')
+      assert.ok(JSON.stringify(context).includes(`ephemeral-${i === 2 ? fork.id : parent.id}-${i + 1} &lt;/item&gt;`))
+      assert.equal(JSON.stringify(messages).split('ephemeral-').length, 2)
+      assert.ok(!JSON.stringify(messages).includes('SECRET_DYNAMIC_TOKEN'))
+      assert.ok(JSON.stringify(messages[input]).includes(i === 2 ? 'follow-up' : 'initial'))
+      if (i === 1) assert.deepEqual(messages.slice(input + 1).map(m => m.role), ['assistant', 'toolResult'])
+    }
+    assert.ok(histories.every(history => !history.includes('ephemeral-')))
+    for (const { id } of [parent, fork]) {
+      const { entries } = await kernel.conversations.getConversationDetail(id)
+      assert.ok(!JSON.stringify(entries).includes('ephemeral-'))
+    }
   })
 
   it('inheritPromptPrefix freezes converged parent prefix for same-model forks and falls back on model, plugin epoch, or reset', async (t) => {
