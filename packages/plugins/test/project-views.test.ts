@@ -44,6 +44,7 @@ async function fixture(t: TestContext) {
     plugins: [
       { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          requiresUser: () => false,
           tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
           pending: () => false,
         })

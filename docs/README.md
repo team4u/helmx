@@ -42,7 +42,7 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 跨会话进展查询、[讨论与委托的目标选择](plugins/collaboration.md#选择讨论或委托的位置)、工作记录与交接、临时咨询、项目事件通知、会话变化与结论带回、跟进、委托、等待、审批、验收与[外部操作回执](plugins/work-effects.md) |
+| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 跨会话进展查询、[讨论与委托的目标选择](plugins/collaboration.md#选择讨论或委托的位置)、工作记录与交接、临时咨询、项目事件通知、会话关联与结论带回、跟进、委托、等待、审批、验收与[外部操作回执](plugins/work-effects.md) |
 | `builtin:projects` | [项目](plugins/projects.md) | `@` 引用项目、项目首页与最近回报、按范围管理会话与分屏对照、资料与成果、共享记忆 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |

@@ -112,7 +112,7 @@ function HandoffContext({ task, work }: Pick<Props, 'task' | 'work'>) {
     {report && <>
       <strong>{current ? t('Report', '回报') : t('Earlier report', '历史回报')} · {t(`Rev ${report.revision}`, `第 ${report.revision} 版`)} · {deliveryLabel(report, t)}</strong>
       <ToolDetailText text={reportSummary(report, t)} />
-      {report.error && <Callout tone="warn">{report.error}</Callout>}
+      {report.error && <Callout tone="info">{report.error}</Callout>}
       {report.entryId && <div>{t(`Source #${task.targetConversationId} · Entry ${report.entryId}`, `原文 #${task.targetConversationId} · 消息 ${report.entryId}`)}</div>}
       {report.evidence?.map((e, i) => <ToolDetailText key={i} text={[
         t(`Evidence #${e.conversationId}`, `证据 #${e.conversationId}`), e.entryId && t(`Entry ${e.entryId}`, `消息 ${e.entryId}`), e.artifactId, e.runId,

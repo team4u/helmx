@@ -170,7 +170,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
   })
 
-  test('320px 会话顶栏保留讨论锚点、变化和大纲，标签数上移时可从菜单恢复工作台', async t => {
+  test('320px 会话顶栏保留讨论锚点、关联和大纲，标签数上移时可从菜单恢复工作台', async t => {
     const conv = makeConv(1, { title: 'Long conversation title' })
     const pluginId = 'test:discussion'
     const store = makeMobileStore({
@@ -193,7 +193,7 @@ describe('mobile-workspace-tabs', () => {
     const header = host.querySelector('.conversation-topbar')!
     assert.equal(header.querySelector('.pane-title')?.textContent, conv.title)
     assert.equal(header.querySelector('.conversation-header-slot button')?.textContent, 'Bring back')
-    const changes = header.querySelector<HTMLButtonElement>('.pane-actions > button[aria-label*="changes" i]')
+    const changes = header.querySelector<HTMLButtonElement>('.pane-actions > button[aria-label*="Related" i]')
     const outline = header.querySelector<HTMLButtonElement>('.pane-actions > .conversation-outline-trigger')
     assert.ok(changes && outline && changes.nextElementSibling === outline && header.querySelector('.helmx-tab-count-btn'))
     assert.ok(changes.querySelector('.pane-action-label') && outline.querySelector('.pane-action-label'))
@@ -238,7 +238,7 @@ describe('mobile-workspace-tabs', () => {
     // toggle stays reachable even with no panel and no artifact (it is the mobile entry to the right stage).
     assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') === null && host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
     assert.ok(host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
-    assert.ok(host.querySelector('.pane-actions > button[aria-label*="changes" i]') && !host.querySelector('.conversation-outline-trigger'))
+    assert.ok(host.querySelector('.pane-actions > button[aria-label*="Related" i]') && !host.querySelector('.conversation-outline-trigger'))
     const workbenchBtn = host.querySelector<HTMLButtonElement>('.pane-actions button[aria-label="Workbench"]')!
     assert.ok(workbenchBtn !== null && workbenchBtn.getAttribute('data-badge-tone') === null && workbenchBtn.querySelector('.badge') === null)
     await actClick(workbenchBtn)

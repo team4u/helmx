@@ -40,6 +40,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   const tracking = new Map<number, ConversationTracking>()
   const work = new Map<string, ChangeCard>()
   const completed = new Set<number>()
+  const sourceIds = new Set<number>()
   function add(root: ConversationSummary, signal: ConversationRelation['signal'], state: ConversationTracking | undefined, at: number) {
     let card = cards.get(root.id)
     if (!card) {
@@ -59,6 +60,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
     if (!root || isConversationArchived(root)) continue
     const card = add(root, row.signal, row.tracking, row.updatedAt)
     card.related = true
+    if (row.source) sourceIds.add(root.id)
     if (row.work) {
       const { pluginId, trackingDoc, workId } = row.work
       work.set(JSON.stringify([`${pluginId}/${trackingDoc}`, workId]), card)
@@ -67,7 +69,7 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   }
   for (const item of items) {
     const match = item.work && work.get(item.work.key)
-    const signal = item.ask || item.work?.phase === 'review' || item.kind === 'blocked' || item.kind === 'question' ? 'blocked'
+    const signal = item.ask || item.kind === 'blocked' || item.kind === 'question' ? 'blocked'
       : item.kind === 'running' ? 'working' : item.kind === 'error' ? 'failed' : item.kind === 'done' ? 'done' : undefined
     const card = add(match?.root ?? item.root, signal, item.kind === 'following' ? 'open' : undefined, item.at)
     if (item.kind === 'running') card.live = item.source
@@ -80,5 +82,8 @@ export function changeGroups(items: ActivityItem[], relations: readonly Conversa
   const rank = (id: number) => previous.get(id) ?? Infinity
   const ordered = [...cards.values()].sort((a, b) => Number(!!b.items[0]?.ask) - Number(!!a.items[0]?.ask)
     || rank(a.root.id) - rank(b.root.id) || b.at - a.at || b.root.id - a.root.id)
-  return groupByStatus(ordered, t, tracking)
+  const groups = groupByStatus(ordered.filter(card => !sourceIds.has(card.root.id)), t, tracking)
+  for (const group of groups) if (group.key === 'bucket:quiet') group.label = t('shell.sidebar.recent')
+  if (sourceIds.size) groups.unshift({ key: 'source', kind: 'linked', label: t('shell.related.sources'), cards: ordered.filter(card => sourceIds.has(card.root.id)) })
+  return groups
 }

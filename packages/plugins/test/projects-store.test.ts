@@ -23,6 +23,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const collaboration: PluginDefinition = {
     id: 'test:collaboration', definePlugin(ctx) {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          requiresUser: () => false,
         latest: () => undefined, instruction: () => undefined, tracking: () => undefined,
         pending: id => pending.has(id),
       })

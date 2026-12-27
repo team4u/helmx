@@ -4,7 +4,7 @@ import { isPersonalAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
-import { active, involvesScope, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
+import { active, involvesScope, keyOf, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
 import { assignedScope } from './dispatch-scope.js'
 import { caller, topLevel } from './member.js'
 import { describeWait } from './work-wait.js'
@@ -107,7 +107,7 @@ export function createWorkIndex(
     if (task.state === 'closed') return 'cancelled'
     if (options.uncertain(task.dispatchId) || task.stopping) return 'uncertain'
     if (task.paused) return 'paused'
-    if (unavailable || task.state === 'failed' || task.wake?.error) return 'blocked'
+    if (unavailable || task.state === 'failed') return 'blocked'
     if (hasAsk || task.waiting) return 'waiting'
     if (latestReport(task)?.kind === 'result') return 'review'
     return options.blocked(task) ? 'blocked' : 'active'
@@ -157,7 +157,8 @@ export function createWorkIndex(
     if (phase === 'completed' || phase === 'cancelled') next = 'none'
     else if (ask || phase === 'paused' || !ownerConversationId) next = 'user'
     else if (waiting && phase === 'waiting') next = 'event'
-    else next = phase === 'active' ? 'worker' : 'owner'
+    else next = phase === 'active' && (!task.wake?.issue || task.wake.queued) ? 'worker' : 'owner'
+    const choices = operations(task, ownerConversationId, phase, executions.length > 0)
     const detail =
       task.stopping?.error ??
       (task.stopping ? '正在确认执行是否已停止' : undefined) ??
@@ -165,11 +166,9 @@ export function createWorkIndex(
       (interrupted ? '执行会话已删除，工作中断' : undefined) ??
       (unavailable ? '工作范围不可用' : undefined) ??
       (unfinished(task) && !ownerConversationId ? '等待人工接管' : undefined) ??
-      task.wake?.error ??
       task.error ??
       (ask ? '等待答复' : waiting ? describeWait(waiting.wait) : undefined) ??
       (report?.kind === 'result' || phase === 'blocked' ? report?.summary : undefined) ??
-      (task.wake ? '等待投递' : undefined) ??
       task.requirement ??
       task.text
     return {
@@ -179,16 +178,20 @@ export function createWorkIndex(
       sourceConversationId,
       targetConversationId,
       phase,
-      operations: operations(task, ownerConversationId, phase, executions.length > 0),
+      operations: choices,
+      ...(phase === 'blocked' && (task.state === 'failed' || report?.executionFailed) && { executionFailed: true as const }),
+      ...(next === 'user' && phase !== 'paused' && !ask && choices.includes('takeover') && { requiresUser: true as const }),
       next,
-      ...pickDefinedFields(task, 'local', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
+      ...(task.wake?.issue && !task.wake.queued ? { notification: { id: keyOf(task.wake.key), reason: task.wake.reason, error: task.wake.issue.error } }
+        : report?.delivery === 'pending' && report.error && { notification: { id: report.reportId, reason: 'report' as const, error: report.error } }),
+      ...pickDefinedFields(task, 'local', 'sourceEntryId', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
       ...responsible,
       summary: compactOneLine(host.redact(detail), 220) ?? title,
       updatedAt: Math.max(task.updatedAt, report?.createdAt ?? 0),
       ...(report && { reportId: report.reportId, delivery: report.delivery }),
       ...(ask && { ask }),
       ...(task.completion?.revision === revision && { completionSeq: task.completion.seq }),
-      ...(active(task) && !task.turnEnded && !task.wake && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
+      ...(active(task) && !task.turnEnded && (!task.wake || task.wake.reason === 'amend') && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
       ...(executions.length && { runIds: executions.map(e => e.id) }),
     }
   }

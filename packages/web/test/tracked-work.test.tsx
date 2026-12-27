@@ -64,7 +64,7 @@ test('one folded prompt prioritizes approval, keeps the composer independent and
     await response.promise
     return jsonOk({ error: { code: 'ask_already_settled', message: 'Answered on phone' } }, 409)
   } }, async stub => withStoreRoot(store, pane, async ({ host }) => {
-    assert.equal(changes(host).title, 'Related changes · 2 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · This conversation · 2 pending, 2 changes in total')
     assert.equal(host.querySelectorAll('.work-ask-toggle').length, 1)
     assert.match(toggle(host).textContent!, /Quote.*Send quote.*#4.*\+1/)
     assert.ok(!host.querySelector('form.ask-dock'))
@@ -124,7 +124,7 @@ test('missing, wrong-worker, stale and unrelated ask links cannot surface a form
     { ...quote, workId: 'stale', ask: { conversationId: 4, askId: 'old' } }, { ...quote, workId: 'closed', phase: 'completed' }])
   await withStoreRoot(store, hostFor(1), async ({ host, rerender }) => {
     assert.ok(!host.querySelector('form, .work-ask-toggle'))
-    assert.equal(changes(host).title, 'Related changes · 0 pending, 0 changes in total')
+    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 0 changes in total')
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: {}, work: [quote] } } })))
     await rerender(hostFor(6))
     assert.ok(!host.querySelector('.work-ask-toggle'))
@@ -132,7 +132,7 @@ test('missing, wrong-worker, stale and unrelated ask links cannot surface a form
     assert.match(toggle(host).textContent!, /Quote/)
     await rerender(hostFor(6, true))
     assert.match(toggle(host).textContent!, /Quote/)
-    assert.equal(changes(host).title, 'Global changes · 3 pending, 3 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 3 pending, 3 changes in total')
     await rerender(hostFor(2))
     assert.equal(host.querySelectorAll('.ask-dock').length, 2)
     assert.ok(!host.querySelector('.work-ask-toggle'))
@@ -148,7 +148,7 @@ test('project transfer, directory move and deactivation invalidate pending answe
   const store = setup([original], true)
   const moved = { ...original, ownerConversationId: 6 }
   await withFetchJson({}, async stub => withStoreRoot(store, hostFor(1), async ({ host, rerender }) => {
-    assert.equal(changes(host).title, 'Project changes · 2 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · Project · 2 pending, 2 changes in total')
     await actClick(toggle(host))
     await actType(mustQuery<HTMLInputElement>(host, 'input'), 'draft')
     const staleClick = (change: () => void) => {
@@ -183,9 +183,9 @@ test('handoff keeps the original child approval for the independent owner, then 
     await rerender(hostFor(1))
     assert.ok(!host.querySelector('.work-ask-toggle'))
     await rerender(hostFor(7))
-    assert.equal(changes(host).title, 'Project changes · 0 pending, 0 changes in total')
+    assert.equal(changes(host).title, 'Related · Project · 0 pending, 0 changes in total')
     act(() => assign(true))
-    assert.equal(changes(host).title, 'Project changes · 1 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · Project · 1 pending, 1 change in total')
     assert.ok(!host.querySelector('.work-ask-toggle'))
     await actClick(changes(host))
     await actClick(buttonByText(dialog(), /Project 1/))
@@ -212,7 +212,7 @@ test('the sending project sees only the bound cross-project request and drops it
     groups: [...directory.groups, { id: 'bay', label: 'Bay' }], byConversation: { ...directory.byConversation, 2: 'bay' },
   } } }))
   await withStoreRoot(store, hostFor(6), async ({ host, rerender }) => {
-    assert.equal(changes(host).title, 'Project changes · 1 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · Project · 1 pending, 1 change in total')
     await rerender(hostFor(1))
     assert.match(toggle(host).textContent!, /Quote/)
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'directory/all': directory } })))
@@ -231,13 +231,13 @@ test('archiving the execution keeps work visible without an actionable request o
   }))
   await withStoreRoot(store, hostFor(6), async ({ host, rerender }) => {
     assert.ok(!host.querySelector('.work-ask-toggle'))
-    assert.equal(changes(host).title, 'Project changes · 0 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · Project · 0 pending, 1 change in total')
     await actClick(changes(host))
     assert.match(dialog().textContent!, /Execution conversation unavailable.*Quote.*#2/)
     assert.ok(!dialog().querySelector('form, [role="listitem"] button'))
     await actClick(mustQuery(dialog(), '[aria-label="Close"]'))
     await rerender(hostFor(1))
-    assert.equal(changes(host).title, 'Project changes · 0 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · Project · 0 pending, 1 change in total')
     await rerender(hostFor(7))
     await actClick(changes(host))
     await actClick(buttonByText(dialog(), /Global 2/))
@@ -250,12 +250,12 @@ test('mobile changes show live work phases alongside one copy of the existing ru
   viewport.set(390)
   const active = { ...bill, phase: 'active', ask: undefined, submissionId: 50 }
   const review = { ...active, workId: 'review', title: 'Guide', phase: 'review', targetConversationId: 6, submissionId: undefined }
-  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70 }
+  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70, requiresUser: true as const }
   const store = setup([active, quote, review, blocked])
   store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.map(c =>
     c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
-    assert.equal(changes(host).title, 'Global changes · 1 pending, 4 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 4 changes in total')
     await actClick(changes(host))
     assert.ok(dialog().querySelector('form.ask-dock'))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 4)
@@ -263,11 +263,11 @@ test('mobile changes show live work phases alongside one copy of the existing ru
     assert.match(dialog().textContent!, /Guide.*Awaiting review/)
     assert.match(dialog().textContent!, /Device.*Blocked/)
     await actClick(buttonByText(dialog(), 'Mark as read'))
-    assert.equal(changes(host).title, 'Global changes · 1 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
       'tasks/live': { byConversation: {}, work: [active, quote, { ...review, phase: 'paused', updatedAt: 200 }, blocked] } } })))
     assert.match(dialog().textContent!, /Guide.*Paused/)
-    assert.equal(changes(host).title, 'Global changes · 1 pending, 3 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 3 changes in total')
   })
 })
 
@@ -283,11 +283,11 @@ test('marking an unread completion read keeps its open review visible without co
     store.updateLive(s => ({ ...s, conversations: [s.conversations[0]!, read] }))
     return read
   } }, async stub => withStoreRoot(store, <ChangesButton />, async ({ host }) => {
-    await actClick(mustQuery(host, '[aria-label="Global changes 1"]'))
+    await actClick(mustQuery(host, '[aria-label="Related · Global 1"]'))
     assert.match(dialog().textContent!, /Quote.*Awaiting review.*Verified result/)
     await actClick(buttonByText(dialog(), 'Mark as read'))
     assert.deepEqual(stub.calls.map(call => call.json), [{ unread: false, expectedStateSeq: 11 }])
-    assert.equal(changes(host).title, 'Global changes · 0 pending, 0 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 0 pending, 0 changes in total')
     assert.match(dialog().textContent!, /Quote.*Awaiting review/)
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 1)
   }))
@@ -298,7 +298,7 @@ test('work without an explicit owner never falls back to the source, and a delet
   const store = setup([unassigned])
   await withStoreRoot(store, hostFor(1), async ({ host, rerender }) => {
     assert.ok(!host.querySelector('.work-ask-toggle'))
-    assert.equal(changes(host).title, 'Related changes · 0 pending, 0 changes in total')
+    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 0 changes in total')
     await rerender(hostFor(7))
     assert.match(toggle(host).textContent!, /Quote/)
     act(() => store.updateLive(s => ({ ...s, pendingAsks: [], conversations: s.conversations.filter(c => ![2, 3, 4].includes(c.id)),
@@ -308,7 +308,7 @@ test('work without an explicit owner never falls back to the source, and a delet
       ] } },
     })))
     assert.ok(!host.querySelector('.work-ask-toggle'))
-    assert.equal(changes(host).title, 'Global changes · 0 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 0 pending, 2 changes in total')
     await actClick(changes(host))
     await actClick(buttonByText(dialog(), /Global 2/))
     assert.match(dialog().textContent!, /Execution conversation unavailable.*Refund.*#22.*Awaiting review.*Quote.*#2.*Work interrupted/)
@@ -345,7 +345,7 @@ test('open work without execution and external waits stay in follow-up, quiet pr
 })
 
 test('a blocker keeps its own work title when the same worker has a newer review, even after marking read', async () => {
-  const blocked = { ...quote, phase: 'uncertain', ask: undefined }
+  const blocked = { ...quote, phase: 'uncertain', ask: undefined, requiresUser: true as const }
   const review = { ...bill, targetConversationId: 2, phase: 'review', ask: undefined }
   const store = setup([blocked, review])
   store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2)],
@@ -358,7 +358,7 @@ test('a blocker keeps its own work title when the same worker has a newer review
     assert.match(rows()[0]!, /Refund.*Awaiting review/)
     assert.match(rows()[0]!, /Needs attention 1.*Quote.*Needs verification/)
     await actClick(buttonByText(dialog(), 'Mark as read'))
-    assert.equal(changes(host).title, 'Global changes · 0 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · Global · 0 pending, 1 change in total')
   })
 })
 
@@ -388,9 +388,9 @@ test('marking one review read never acknowledges a different provider with the s
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host, rerender }) => {
     await actClick(changes(host))
     await actClick(buttonByText(dialog(), 'Mark as read'))
-    assert.equal(changes(host).title, 'Related changes · 0 pending, 0 changes in total')
+    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 0 changes in total')
     await rerender(<ChangesButton conversationId={6} />)
-    assert.equal(changes(host).title, 'Related changes · 0 pending, 1 change in total')
+    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 1 change in total')
   })
 })
 
@@ -529,7 +529,7 @@ test('unrelated native blockers, errors and pending approvals keep their own det
       pendingAsks: [{ ...approval, conversationId: 2 }],
     })))
     unbound()
-    assert.equal(changes(host).title, 'Global changes · 1 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
     assert.ok(!dialog().querySelector('form'))
     await actClick(buttonByText(dialog(), 'Review'))
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: approval.id })
@@ -545,11 +545,36 @@ test('a matching cross-project submission exposes the work but no remote generat
   } }))
   await withStoreRoot(store, hostFor(1), async ({ host }) => {
     await actClick(changes(host))
-    for (const scopeName of [/Related/, /Project/]) {
+    for (const scopeName of [/This conversation/, /Project/]) {
       await actClick(buttonByText(dialog(), scopeName))
       assert.match(dialog().textContent!, /Quote/)
       assert.doesNotMatch(dialog().textContent!, /Internal tool|Generating|In progress/)
       assert.ok(!dialog().querySelector('.conv-activity-line'))
     }
+  })
+})
+
+test('a handoff stays actionable after the worker’s exact result is marked read', async () => {
+  const review: Work = { ...quote, ask: undefined, phase: 'review', requiresUser: true, ownerConversationId: undefined,
+    summary: 'Choose a new owner', resultEntryId: 40 }
+  const store = setup([review])
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true, lastEntryId: 40 })], pendingAsks: [] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner.*Completed 1/)
+    assert.doesNotMatch(dialog().textContent!, /Awaiting review/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: false, lastEntryId: 40 })] })))
+    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner/)
+    assert.doesNotMatch(dialog().textContent!, /Completed 1|Mark as read/)
+  })
+})
+
+test('cross-project execution failures reach the owner, ordinary blocker reports stay in follow-up', async () => {
+  const failure: Work = { ...bill, ask: undefined, phase: 'blocked', ownerScope: scope, executionFailed: true, summary: 'Turn failed' }
+  const store = setup([failure, { ...failure, workId: 'info', executionFailed: undefined, summary: 'Owner checking' }], true)
+  store.updateLive(s => ({ ...s, pendingAsks: [] }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Needs attention 1.*Failed.*Turn failed.*Following 1.*Owner checking/)
   })
 })

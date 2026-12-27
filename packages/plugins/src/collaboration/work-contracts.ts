@@ -20,7 +20,21 @@ const operation = s.enum(['amend', 'pause', 'resume', 'cancel', 'accept', 'takeo
 const ownerVersion = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 const ownership = { ownerConversationId: conversationId, ownerVersion, ownerScope: s.optional(scopeSchema) }
 const workAsk = s.optional(s.object({ conversationId: cid, askId: s.string() }))
+export const nextActor = s.enum(['worker', 'owner', 'user', 'event', 'none'])
+const reason = s.enum(['amend', 'resume', 'wait', 'nudge', 'report'])
+const notification = s.optional(s.object({ id: workId, reason, error: s.string() }))
+const deliveryIssue = s.object({
+  revision: cid, reason, error: s.string(), attempts: cid, firstAt: cid, lastAt: cid,
+  outcome: s.enum(['pending', 'delivered', 'acknowledged', 'queued', 'withdrawn', 'stored']),
+})
+export type DeliveryIssue = Infer<typeof deliveryIssue>
 export const workDetail = {
+  next: s.optional(nextActor),
+  notification,
+  requiresUser: s.optional(s.literal(true)),
+  executionFailed: s.optional(s.literal(true)),
+  deliveryIssues: s.optional(s.array(deliveryIssue)),
+  summary: s.optional(s.string()),
   ask: workAsk,
   ...workIdentity,
   ...ownership,
@@ -46,6 +60,7 @@ export const evidence = s.array(
 export const workView = s.object({
   ...workIdentity,
   workId,
+  sourceEntryId: s.optional(cid),
   sourceConversationId: cid,
   targetConversationId: cid,
   ...ownership,
@@ -53,7 +68,10 @@ export const workView = s.object({
   summary: s.string(),
   phase,
   operations: s.array(operation),
-  next: s.enum(['worker', 'owner', 'user', 'event', 'none']),
+  next: nextActor,
+  notification,
+  requiresUser: s.optional(s.literal(true)),
+  executionFailed: s.optional(s.literal(true)),
   updatedAt: cid,
   scope: s.optional(scopeSchema),
   sourceScope: s.optional(scopeSchema),
@@ -86,6 +104,7 @@ export const workCreate = s.object({
   sourceEntryId: s.optional(cid),
 })
 export const mutation = { workId, conversationId, expectedRevision: cid, requestId: changeId }
+export const retryNotification = s.object({ workId, conversationId, expectedRevision: cid, notificationId: workId })
 export const workUpdate = s.object({
   ...mutation,
   operation,

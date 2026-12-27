@@ -269,7 +269,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
     <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={row.refresh} />
     <Changes task={task} />
     {response && <ToolDetailSection title={[
-      response.kind === 'blocked' ? t('Blocked', '遇到阻塞') : t('Result', '工作结果'), deliveryLabel(response, t),
+      response.kind === 'blocked' ? t('Blocker reported', '阻塞回报') : t('Result', '工作结果'), deliveryLabel(response, t),
     ].join(' · ')}><ToolDetailText text={reportSummary(response, t)} /></ToolDetailSection>}
     {evidence && <Evidence report={evidence} close={row.onClose} />}
     {!report && task.status === 'closed' && !task.phase && <ToolDetailText text={t('Request closed', '委托已结束')} />}

@@ -423,6 +423,16 @@ export interface ManagedWorktreeHold {
   acquiredAt: number
 }
 
+export const WORKTREE_ATTACHMENT_CAPABILITY_ID = 'helmx.worktree-attachment' as const
+export interface WorktreeOrigin { cwd: string; repoRoot: string }
+export interface WorktreeAttachmentCapability {
+  /** Only live, owner-bound attachments resolve to their original working directory. */
+  resolve(conversationId: number, nodeId: string, cwd: string): Promise<{
+    origin: WorktreeOrigin
+    isCurrent(): boolean
+  } | undefined>
+}
+
 /** 单条受管 worktree 记录。 */
 export interface ManagedWorktreeRecord {
   /** 唯一标识（`${nodeId}:${path}`）。 */

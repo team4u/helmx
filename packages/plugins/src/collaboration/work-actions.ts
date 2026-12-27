@@ -2,6 +2,7 @@ import {
   HelmxError,
   isConversationArchived,
   type ConversationWithdrawResponse,
+  type ConversationSubmissionInfo,
   type ContextReference,
   pickDefinedFields,
   s,
@@ -19,10 +20,11 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import { active, clearWaitAndPause, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { dispatchDiagnostic } from './dispatch-actions.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import { caller, topLevel } from './member.js'
-import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
+import { mutation, retryNotification, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
 import { readEntry } from './anchors.js'
@@ -51,6 +53,7 @@ export function registerWorkActions(
   index: Index,
   ports: {
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
+    closeTask(task: Dispatch): Promise<void>
     onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission']
     changed(id: string): void
     allowed(task: Dispatch): boolean
@@ -158,12 +161,13 @@ export function registerWorkActions(
       const target = topLevel(ctx, id)
       let receipt = await host.getConversationSubmission(id, wake.key)
       if (!receipt) {
+        if (wake.queued) throw invalidWork('Missing queued notification receipt. Inspect before continuing.')
         if (target.pendingAskCount || target.status === 'blocked') return
         const busy = target.status === 'working'
         if (busy && wake.reason !== 'amend') return
         const steer = busy && !!target.runSubmissionId && target.runSubmissionId === t.submissionId
         assertOnline(ctx, target.nodeId ?? 'local')
-        if (id === t.targetConversationId) verifyEnvironment(t, target)
+        const recheckEnvironment = await verifyEnvironment(ctx, t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
         const content = wake.text ?? (wake.reason === 'amend' ? t.lastCommand?.change.text : undefined) ?? t.requirement ?? t.text
         await host.deliverAgentReport(
@@ -173,7 +177,7 @@ export function registerWorkActions(
             requestId: wake.key,
             assertBeforeCommit: () => {
               if (!allowed(t)) throw invalidWork('Work scope unavailable')
-              verifyEnvironment(t, topLevel(ctx, id))
+              recheckEnvironment(topLevel(ctx, id))
             },
             ...(wake.reason === 'nudge' && { quiet: true }),
             whenPendingAsk: 'reject',
@@ -184,27 +188,38 @@ export function registerWorkActions(
         )
         receipt = await host.getConversationSubmission(id, wake.key)
       }
-      if (!receipt || receipt.unplaced) throw invalidWork('Work notification not placed. Inspect before continuing.')
-      const priorInputs = []
-      for (const prior of inputsOf(t)) {
-        if (prior.key === wake.key) continue
-        const prev = await host.getConversationSubmission(id, prior.key)
-        if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
-      }
-      const next = { ...t, priorInputs, inputKey: wake.key }
-      recordSubmission(next, receipt)
-      delete next.wake
-      await save(next)
-      ports.onSubmission(t, receipt)
+      if (!receipt) throw invalidWork('Work notification not placed. Inspect before continuing.')
+      await confirmWake(t, wake, receipt)
     } catch (e) {
-      const diagnostic = host.redact(String(e)).slice(0, 300)
-      if (t.wake && wake.error !== diagnostic) {
-        wake.error = diagnostic
-        await save(t)
-      }
+      if (t.wake !== wake) throw e
+      const error = dispatchDiagnostic(ctx, e)
+      const issue = deliveryFailure(wake.issue, t.revision, wake.reason, error)
+      const failed = { ...t, wake: { ...wake, issue } }
+      if (wake.issue?.error === error) await ledger.save(failed)
+      else await save(failed)
     } finally {
       flushing.delete(wake.key)
     }
+  }
+  async function confirmWake(t: Dispatch, wake: Wake, receipt: ConversationSubmissionInfo) {
+    if (receipt.unplaced) return ports.closeTask(t)
+    if (receipt.status === 'queued') {
+      ledger.queued.add(t)
+      if (!wake.queued) await save({ ...t, wake: { ...wake, queued: true } })
+      return
+    }
+    const id = wake.recipient
+    const priorInputs = []
+    for (const prior of inputsOf(t)) {
+      if (prior.key === wake.key) continue
+      const prev = await host.getConversationSubmission(id, prior.key)
+      if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
+    }
+    const next = { ...t, priorInputs, inputKey: wake.key }
+    recordSubmission(next, receipt)
+    clearWake(next, 'delivered')
+    await save(next)
+    ports.onSubmission(t, receipt)
   }
   function inputsOf(t: Dispatch) {
     return [...(t.priorInputs ?? []), ...(t.submissionId ? [{ key: submissionKey(t), id: t.submissionId }] : [])]
@@ -259,7 +274,7 @@ export function registerWorkActions(
       }
       await ports.cancelEffect(t.dispatchId)
       await withdraw(t, true, bound ? actor : undefined)
-      delete t.wake
+      clearWake(t)
       const targets = new Set([t.targetConversationId])
       for (const { impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
         const revs = new Set(
@@ -375,7 +390,7 @@ export function registerWorkActions(
       if (missing.length) throw invalidWork(`Cannot verify active executions: ${missing.join(', ')}`)
       if (children(t).length || runs.has(t.dispatchId) || index.view(t).ask) throw invalidWork('Related work is still running')
       t.decision = { actor, reportId: report.reportId, revision: t.revision, at: Date.now(), reason: host.redact(text ?? '') }
-      delete t.wake
+      clearWake(t)
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
       if (operation === 'pause') {
@@ -476,6 +491,23 @@ export function registerWorkActions(
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
   })
   ctx.action({
+    id: 'work_retry_notification', exposeToPrompt: false,
+    description: 'Recheck a failed work notification and retry with its original delivery key. Never reruns the work or changes the revision.',
+    inputSchema: retryNotification, outputSchema: workView,
+    handler: (input: Infer<typeof retryNotification>, context) => exclusive(async () => {
+      const actor = caller(input.conversationId, context)
+      topLevel(ctx, actor)
+      const task = index.resolve(input.workId)
+      assertRevision(task, input.expectedRevision)
+      if (actor !== index.ownerOf(task) && actor !== task.targetConversationId) throw invalidWork('Only a participant may retry delivery')
+      if (!unfinished(task) || task.paused || task.stopping || !allowed(task) || index.view(task).notification?.id !== input.notificationId)
+        throw invalidWork('Notification changed or no longer pending')
+      if (task.wake) await flush(task)
+      else await drain(task)
+      return index.view(task)
+    }),
+  })
+  ctx.action({
     id: 'work_wait',
     exposeToPrompt: false,
     description:
@@ -524,7 +556,7 @@ export function registerWorkActions(
           updatedAt: now,
           text: host.redact(input.text.trim()),
           title: host.redact(input.title.trim()),
-          environment: environmentOf(actor),
+          environment: await environmentOf(ctx, actor),
           reports: [],
           ...provenance(context),
           ...parentLink(parent), ...pickDefinedFields(input, 'sourceEntryId'),
@@ -535,5 +567,5 @@ export function registerWorkActions(
         return index.view(task)
       }),
   })
-  return { assertNewRequest, validateParent, waits, flush, schedule, children, withdraw }
+  return { assertNewRequest, validateParent, waits, flush, confirmWake, schedule, children, withdraw }
 }

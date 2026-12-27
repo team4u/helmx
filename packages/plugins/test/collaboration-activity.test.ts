@@ -110,6 +110,7 @@ test('activity aggregates execution descendants once, excludes forks and orders 
       } },
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          requiresUser: () => false,
           pending: () => false, instruction: () => undefined,
           tracking: id => id === 1 || id === 6 ? 'resolved' : id === 5 ? undefined : 'open',
           latest: id => id === 2 || id === 3 ? { kind: 'blocked', summary: 'SECRET', createdAt: 1 } : undefined,
@@ -124,10 +125,10 @@ test('activity aggregates execution descendants once, excludes forks and orders 
   assert.deepEqual(page.unavailable, ['builtin:swarm'])
   assert.equal(page.total, 6)
   assert.deepEqual(page.items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
-    [3, 'attention', 3], [1, 'attention', 8], [2, 'running', 2], [4, 'tracking', 4], [5, 'recent', 5], [6, 'resolved', 6],
+    [1, 'attention', 8], [2, 'running', 2], [4, 'tracking', 4], [3, 'tracking', 3], [5, 'recent', 5], [6, 'resolved', 6],
   ])
-  assert.equal(page.items[0]!.report?.summary, '***')
-  assert.equal(page.items[0]!.tracking, 'open')
+  assert.equal(page.items[3]!.report?.summary, '***')
+  assert.equal(page.items[3]!.tracking, 'open')
   assert.ok(page.items.every(i => !Object.hasOwn(i, 'membership')))
   assert.deepEqual(page.items.flatMap(i => i.executions.map(e => [e.id, e.title])), [['9', '***']])
   assert.deepEqual((await query({ offset: 2, limit: 2 })).items, page.items.slice(2, 4))
@@ -148,6 +149,7 @@ test('projects request only their own reports and keep serving activity after co
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          requiresUser: () => false,
           pending: () => false, instruction: () => undefined, tracking: () => 'open',
           latest: (_, scope) => scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
             ? { kind: 'blocked', summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 },
@@ -170,7 +172,7 @@ test('projects request only their own reports and keep serving activity after co
   const item = page.items[0]!
   assert.deepEqual(item.membership, { projectId: project.id, joinedAt: 1 })
   assert.equal(item.report?.summary, 'alpha')
-  assert.equal(item.bucket, 'attention')
+  assert.equal(item.bucket, 'tracking')
   assert.ok('tracking' in item && item.tracking === 'open')
   await host.disable(pluginId)
   const plain = (await query('activity')).items[0]!

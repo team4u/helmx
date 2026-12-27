@@ -71,8 +71,12 @@ export function workBranches(items: WorkView[], outgoing: Branch<Request>[], cur
     const peerId = incoming ? source : target
     const worker = get(target)
     if (worker && isConversationArchived(worker)) continue
-    const inScope = !scope || members?.directory.byConversation[peerId] === scope.id
+    const expected = scope ?? (incoming ? work.sourceScope : work.targetScope)
+    const inScope = expected ? !!destination(expected, peerId, members) : !members?.directory.byConversation[peerId]
     const peer = inScope ? get(peerId) : undefined
+    if (incoming && (!peer || peer.parentConversationId !== undefined || isConversationArchived(peer) || (!expected && peer.hasGroupMembership))) {
+      if (owner !== current.id) continue
+    }
     result.push({ relation: work, work, incoming, project: project?.label,
       peer: peer?.id === peerId && peer.parentConversationId === undefined && !isConversationArchived(peer) ? peer : current })
   }
@@ -119,7 +123,7 @@ export function conversationStatus(peer: ConversationSummary, t: Text, facts?: C
       const progress = peer.status === 'working' && !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined
       return { label: t('Working', '进行中'), tone: 'accent', progress }
     }
-    case 'blocked': return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
+    case 'blocked': return { label: t('Waiting for input', '等待处理'), tone: 'warn' }
     case 'error': return { label: t('Error', '出错'), tone: 'err', progress: peer.lastError }
     case 'done': return { label: t('Turn complete', '本轮完成'), tone: 'ok' }
     case 'idle': return { label: t('Idle', '空闲'), tone: 'neutral' }
@@ -142,6 +146,9 @@ export function attentionTarget(facts: ConversationAttention, worker: Conversati
 }
 
 export function requestStatus(task: Request, worker: ConversationSummary | undefined, t: Text): Status {
+  if (task.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' }
+  if (task.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' }
+  if (task.status === 'failed' && task.phase === 'blocked') return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
   if (task.phase && task.phase !== 'active') return phaseStatus(task.phase, t)
   switch (task.status) {
     case 'preparing': return { label: t('Preparing', '准备中'), tone: 'neutral' }
@@ -150,7 +157,7 @@ export function requestStatus(task: Request, worker: ConversationSummary | undef
     case 'closed': return { label: t('Closed', '已结束'), tone: 'neutral' }
     case 'result': return phaseStatus(task.phase ?? 'review', t)
     case 'blocked':
-      if (!currentReport(task)?.automaticAsk) return { label: t('Blocked', '遇到阻塞'), tone: 'warn' }
+      if (!currentReport(task)?.automaticAsk) return phaseStatus('blocked', t)
       break
   }
   if (worker && monitorsRequest(task, worker) && (worker.pendingAskCount || (worker.status === 'working' && !worker.quiet) || worker.status === 'blocked' || worker.status === 'error')) return conversationStatus(worker, t)

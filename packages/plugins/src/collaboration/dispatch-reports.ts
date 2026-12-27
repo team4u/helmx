@@ -1,11 +1,12 @@
 import { HelmxError, pickDefinedFields, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../contracts.js'
 import { dispatchRoute, requestConflict, type ReportInput } from './dispatch-actions.js'
-import { active, keyOf, reportView, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
+import { active, clearWake, keyOf, reportView, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
 import type { DispatchScope } from './dispatch-scope.js'
-import { scopeChanged } from './dispatch-target.js'
+import { scopeChanged, verifyEnvironment } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
+import type { registerWorkActions } from './work-actions.js'
 import type { registerWorkEffects } from './work-effect.js'
 import { assertRevision, invalidWork, type createWorkIndex } from './work-index.js'
 
@@ -30,6 +31,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
   index: ReturnType<typeof createWorkIndex>
   effects: ReturnType<typeof registerWorkEffects>
   lifecycle: DispatchLifecycle
+  confirmWake: ReturnType<typeof registerWorkActions>['confirmWake']
   clearProgress(id: string): void
   changed(id: string): void
 }) {
@@ -37,13 +39,13 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
 
   function assertReportable(task: Dispatch, input: ReportInput) {
     assertRevision(task, input.revision)
-    if (task.waiting || task.wake || task.stopping || (input.kind === 'result' && (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)))) {
+    if (task.waiting || task.stopping || (input.kind === 'result' && (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)))) {
       throw invalidWork('Work has unresolved commitments')
     }
     if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
   }
 
-  async function record(task: Dispatch, input: ReportInput, reportId: string, previous?: Report, askKey?: string) {
+  async function record(task: Dispatch, input: ReportInput, reportId: string, previous?: Report, askKey?: string, executionFailed?: boolean) {
     const summary = ctx.host.redact(input.summary)
     if (previous) {
       if (previous.revision !== input.revision || keyOf(previous.evidence) !== keyOf(input.evidence)
@@ -57,13 +59,38 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
     if (!historical) assertReportable(task, input)
     if (directory.placement(task) === 'moved') throw scopeChanged()
     await verifyEvidence(ctx, task, input)
+    const wake = !historical && task.wake
+    let acknowledgedWake: string | undefined
+    if (wake) {
+      if (askKey || !directory.allowed(task)) throw invalidWork('Work has an unresolved notification')
+      const receipt = await ctx.host.getConversationSubmission(task.targetConversationId, wake.key)
+      if (receipt) {
+        await deps.confirmWake(task, wake, receipt)
+        if (receipt.unplaced || receipt.status === 'queued') throw invalidWork('Work notification not placed')
+      } else {
+        // Only an explicit current report can confirm an independently received amendment.
+        if (!wake.issue || wake.queued || wake.reason !== 'amend') throw invalidWork('Work has an unresolved notification')
+        const recheck = await verifyEnvironment(ctx, task, topLevel(ctx, task.targetConversationId))
+        recheck(topLevel(ctx, task.targetConversationId))
+        acknowledgedWake = wake.key
+      }
+      if (!directory.allowed(task)) throw scopeChanged()
+      assertReportable(task, input)
+    }
     const report: Report = {
       ...dispatchRoute(task), reportId, kind: input.kind, summary, createdAt: ledger.nextReportAt(task),
+      ...(executionFailed && { executionFailed: true as const }),
+      ...(acknowledgedWake && { acknowledgedWake }),
       revision: input.revision, ...pickDefinedFields(input, 'entryId', 'evidence'),
       delivery: historical ? 'stored' : 'pending', ...(!historical && askKey && { askKey }),
     }
     if (!historical) clearProgress(task.dispatchId)
     await ledger.saveReport(task, report)
+    if (acknowledgedWake) {
+      const next = { ...task }
+      clearWake(next, 'acknowledged')
+      await ledger.save(next)
+    }
     if (historical) {
       changed(task.dispatchId)
       return reportView(report)
@@ -99,10 +126,10 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
   }
 
   // A turn may contain unrelated inputs. Only explicit reports can cite private text and evidence.
-  function block(task: Dispatch, requestId: string, summary: string, askKey?: string) {
+  function block(task: Dispatch, requestId: string, summary: string, askKey?: string, executionFailed?: boolean) {
     const reportId = keyOf(task.dispatchId, requestId)
     const input = { dispatchId: task.dispatchId, revision: task.revision, kind: 'blocked' as const, summary }
-    return record(task, input, reportId, ledger.findReport(task, reportId), askKey)
+    return record(task, input, reportId, ledger.findReport(task, reportId), askKey, executionFailed)
   }
   return { report, block }
 }

@@ -117,6 +117,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   // Re-register only when relation metadata changes, never on outlet mounts or token updates.
   const signature = JSON.stringify(rows.map(({ branch, tracking, time, signal }) => ({
     conversationId: branch.peer.id, tracking, signal, updatedAt: time,
+    source: branch.incoming && branch.peer.id !== conversation.id && branch.peer.id === branch.relation.sourceConversationId || undefined,
     work: branch.work && { pluginId, trackingDoc: 'tracking-index', workId: branch.work.workId },
     completionSeq: signal === 'done' && branch.work ? branch.work.completionSeq : undefined,
   })))

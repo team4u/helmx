@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
+import { isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginAction, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, EmptyState, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
@@ -55,10 +55,42 @@ export function Changes({ task }: { task: Request }) {
   </>
 }
 
+function DeliveryDetails({ task, conversationId, ready, refresh }: Pick<DetailProps, 'conversationId' | 'ready' | 'refresh'> & { task: Request }) {
+  const t = useText()
+  const retry = usePluginAction<WorkView>({ onSuccess: refresh })
+  const { notification, deliveryIssues, dispatchId: workId, revision: expectedRevision } = task
+  const participant = conversationId === task.ownerConversationId || conversationId === task.targetConversationId
+  const outcomes = {
+    queued: t('Queued', '已入队'), pending: t('Pending', '等待投递'), delivered: t('Delivered', '已送达'), acknowledged: t('Confirmed by worker', '执行方已确认'),
+    withdrawn: t('Withdrawn', '已撤回'), stored: t('Stored', '已留存'),
+  }
+  const reasons = { amend: t('Amendment', '追加要求'), wait: t('Wake', '等待唤醒'), resume: t('Resume', '恢复工作'),
+    nudge: t('Reminder', '补交提醒'), report: t('Report', '工作回报') }
+  return <>
+    {notification && <Callout title={t('Notification pending', '通知尚未送达')}>
+      <div>{reasons[notification.reason]} · {notification.error}</div>
+      <div>{t('Delivery resumes when the destination is available. Retrying only checks and sends this notification.', '目标恢复可用后自动补投。重试只核查并投递这条通知。')}</div>
+      {participant && <Button size="sm" disabled={!ready} pending={retry.pending} onClick={() => void retry.run('work_retry_notification', {
+        conversationId, workId, expectedRevision, notificationId: notification.id,
+      }, { conversationId })}>{t('Retry notification', '重试通知')}</Button>}
+      {retry.error && <div role="alert">{retry.error}</div>}
+    </Callout>}
+    {!!deliveryIssues?.length && <ScreenSection rule collapsible defaultOpen={false} title={t('Delivery history', '通知异常记录')} count={deliveryIssues.length}>
+      {deliveryIssues.map((issue, i) => <Stack key={i} gap="xs">
+        <strong>{[t(`Rev ${issue.revision}`, `第 ${issue.revision} 版`), reasons[issue.reason], outcomes[issue.outcome]].join(' · ')}</strong>
+        <div className="text-muted tabular-nums">{formatTime(issue.firstAt)} – {formatTime(issue.lastAt)} · {t(`${issue.attempts} failures`, `失败 ${issue.attempts} 次`)}</div>
+        <ToolDetailText text={issue.error} />
+      </Stack>)}
+    </ScreenSection>}
+  </>
+}
+
 export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<DetailProps, 'work' | 'conversationId' | 'ready' | 'refresh'> & { task: Request; receiptId?: string; children?: ReactNode }) {
   const t = useText()
   const report = currentReport(task, work)
-  const status = work ? phaseStatus(work, t) : requestStatus(task, undefined, t)
+  const item = work ?? task
+  const status = work && task.status !== 'failed' ? phaseStatus(work, t) : requestStatus(task, undefined, t)
+  const blocker = item.phase === 'blocked' && report?.kind === 'blocked' && !report.automaticAsk ? report : undefined
   const ownerId = task.ownerConversationId
   const owner = useRootSummary(ownerId, summary => summary)
   const ownerIssue = !ownerId ? undefined : !owner ? t('Owner unavailable', '负责人会话不可用')
@@ -69,10 +101,19 @@ export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<Det
   return <Stack direction="horizontal" align="center" wrap gap="sm">
     <Badge tone={status.tone}>{status.label}</Badge>
     <span className="text-muted tabular-nums">{workMeta(work ?? task, t, ownerTitle)}</span>
+    {item.requiresUser && <Callout tone="warn">{t('Choose an active conversation to take responsibility for this work.', '请指定一个可用会话接管这项工作。')}</Callout>}
+    {item.phase === 'waiting' && item.next === 'event' && <Callout title={t('Waiting for an event', '等待外部条件')}>
+      <div>{item.summary}</div>{t('The worker will check again when the event occurs or the wait expires.', '条件触发或等待超时后，系统会唤醒执行方复核。')}
+    </Callout>}
+    {item.phase === 'blocked' && <Callout tone={item.executionFailed || task.status === 'failed' ? 'err' : 'info'} title={t('What stopped progress', '受阻原因')}>
+      <ToolDetailText text={task.error ?? blocker?.summary ?? item.summary ?? t('Check the worker’s latest message.', '请查看执行会话的最新消息。')} />
+      {ownerId && <div>{t(`Owner #${ownerId} needs to check the cause and decide how to continue.`, `由负责人 #${ownerId} 核查原因，决定如何继续。`)}</div>}
+    </Callout>}
     {ownerIssue && <Badge tone="warn">{ownerIssue}</Badge>}
-    {(work?.phase ?? task.phase) === 'uncertain' && <Callout tone="warn">{(work ?? task).operations?.includes('takeover')
+    {item.phase === 'uncertain' && <Callout title={t('Needs verification', '待核实')}><div>{item.summary}</div>{(work ?? task).operations?.includes('takeover')
       ? t('Stopping is unconfirmed. A new owner can retry the stop.', '停止结果待核实，交接后可由新负责人重试停止。')
       : t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
+    <DeliveryDetails task={task} {...props} />
     <WorkActions {...props} item={work ?? task} report={current ? report : undefined} detail={current ? task : undefined} ownerIssue={ownerIssue}>
       <Stack className="w-full" gap="md">
         <div className="text-muted tabular-nums">{workParticipants(task, t)}</div>
@@ -98,15 +139,15 @@ export function WorkDetail({ task, work, showEntry, showQuestion, jump, close, .
     r.revision === task.revision ? t(`Rev ${r.revision}`, `第 ${r.revision} 版`) : t(`Earlier rev ${r.revision}`, `旧版 · 第 ${r.revision} 版`),
     r.kind === 'blocked' ? t('Blocker', '阻塞回报') : t('Result', '工作回报'), deliveryLabel(r, t), formatTime(r.createdAt),
   ].join(' · ')} titleExtra={task.decision?.reportId === r.reportId ? <Badge tone="ok">{t('Accepted', '已验收')}</Badge> : undefined}>
-    <ToolDetailText text={reportSummary(r, t)} />
-    {r.error && <Callout tone="warn">{r.error}</Callout>}
+    {!(r === report && (work ?? task).phase === 'blocked' && r.kind === 'blocked' && !r.automaticAsk) && <ToolDetailText text={reportSummary(r, t)} />}
+    {r.error && task.notification?.id !== r.reportId && <Callout>{r.error}</Callout>}
     {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
     <Evidence report={r} close={close} />
   </ScreenSection>
   return <WorkInfo {...props} task={task} work={work}>
-    {work?.summary && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error &&
+    {work?.summary && !['blocked', 'uncertain', 'waiting'].includes(work.phase) && work.summary !== task.text && work.summary !== report?.summary && work.summary !== task.error &&
       <div className="text-muted">{work.summary}</div>}
-    {task.error && <Callout tone="err">{task.error}</Callout>}
+    {task.error && (work ?? task).phase !== 'blocked' && <Callout tone="err">{task.error}</Callout>}
     {report && renderReport(report)}
     {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
     <ScreenSection title={task.local ? t('Local work', '本地工作') : t('Request', '委托内容')} rule

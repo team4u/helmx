@@ -52,10 +52,10 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
         const items = state.tasks.map(row => {
-          const d = row as Omit<typeof task, 'reports'> & { phase?: string; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
+          const d = row as Omit<typeof task, 'reports'> & { phase?: string; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
           const r = d.reports.at(-1)
           const phase = d.phase ?? ({ result: 'review', blocked: 'blocked', failed: 'blocked', closed: 'cancelled' }[d.status] ?? 'active')
-          return { sourceConversationId: d.sourceConversationId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
+          return { sourceConversationId: d.sourceConversationId, sourceEntryId: d.sourceEntryId, targetConversationId: d.targetConversationId, scope: d.scope, targetScope: d.targetScope,
             ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
             runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
@@ -457,9 +457,9 @@ test('one worker can have a live submission, a queued request, paused and waitin
   const delayed = deferred<void>()
   h.state.incomingDelay = delayed.promise
   await h.withMount(relatedView(new Map([[2, quiet], [3, quiet], [4, quiet]])), async ({ container }) => {
-    assert.deepEqual(sections(container), ['空闲1'])
+    assert.deepEqual(sections(container), ['最近1'])
     await act(async () => delayed.resolve())
-    assert.deepEqual(sections(container), ['需处理1', '未读完成1', '空闲1'])
+    assert.deepEqual(sections(container), ['需处理1', '未读完成1', '最近1'])
     assert.equal(container.querySelectorAll('article').length, 3)
     assert.equal(container.querySelector('article[data-conversation-id="2"]')?.querySelectorAll('[role=article]').length, 8)
     assert.deepEqual(rows(container).filter(row => tone(row) === 'working').map(row => row.getAttribute('aria-label')), ['Live', 'Background'])
@@ -779,10 +779,11 @@ test('a blocker replaces the request text while a delivery failure and the full 
   const report = { ...blocked.reports[0], kind: 'blocked', summary: 'No build slot', error: 'Recipient offline' }
   const h = fixture([], [{ ...blocked, reports: [report] }])
   await h.withMount(relatedView(new Map([[2, quiet]])), async ({ container }) => {
-    assert.match(container.textContent!, /查看原因.*回报未送达.*No build slot/)
-    assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad/)
+    assert.match(container.textContent!, /待负责人排障.*查看原因.*No build slot/)
+    assert.doesNotMatch(container.textContent!, /Original task|Testing on iPad|回报未送达/)
+    assert.ok(!container.querySelector('.collab-state [data-tone="blocked"]'))
     await actClick(buttonByText(container, '查看原因'))
-    assert.match(dialog().textContent!, /No build slot.*Recipient offline.*Original task/)
+    assert.match(dialog().textContent!, /受阻原因.*No build slot.*负责人 #1.*Recipient offline.*Original task/)
   })
 })
 

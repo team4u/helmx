@@ -2,7 +2,7 @@
 .collab-change .collab-change-open { flex: 1 1 7em; min-width: 0; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; text-align: start; color: var(--fg); }
 .collab-change-open > svg { flex: none; color: var(--fg-muted); }
 .collab-change-summary { flex-basis: 100%; overflow-wrap: anywhere; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
-.collab-change:not([data-signal="failed"], [data-signal="blocked"]) .collab-change-summary { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.collab-change:not([data-signal="failed"], [data-signal="blocked"], [data-phase="blocked"], [data-phase="uncertain"]) .collab-change-summary { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .collab-change[data-signal="failed"] .collab-change-summary { color: var(--err); }
 .collab-change[data-signal="blocked"] .collab-state { color: var(--warn); }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
@@ -19,7 +19,7 @@
 }
 .collab-state { display: flex; align-items: center; gap: 6px; }
 .collab-state, .collab-meta { color: var(--fg-muted); font-size: var(--control-font-sm); font-weight: 400; }
-.collab-delivery, .collab-node[data-tone="warn"] .collab-state { color: var(--warn); }
+.collab-node[data-tone="warn"] .collab-state { color: var(--warn); }
 .collab-node[data-tone="err"] .collab-state { color: var(--err); }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

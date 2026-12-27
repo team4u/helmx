@@ -259,6 +259,7 @@ export const shellMessages = defineMessages({
   'shell.sidebar.groups': ['Groups', '分组'],
   'shell.sidebar.groupHome': ['{name} home', '{name}首页'],
   'shell.sidebar.archivedGroups': ['Archived', '已归档'],
+  'shell.related.sources': ['Source conversations', '来源会话'],
   'shell.sidebar.recent': ['Recent', '最近'],
   'shell.sidebar.following': ['Following', '跟进中'],
   'shell.sidebar.resolved': ['Resolved', '已解决'],

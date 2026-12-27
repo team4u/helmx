@@ -1,7 +1,7 @@
 import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { scopeProvider, type FollowUps } from './contracts.js'
 import { dispatchDiagnostic, type CloseDispatchInput } from './dispatch-actions.js'
-import { active, clearWaitAndPause, latestReport, unfinished, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
+import { active, clearWaitAndPause, clearWake, latestReport, unfinished, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
 import type { createReportOutbox } from './dispatch-outbox.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import type { DispatchScope } from './dispatch-scope.js'
@@ -35,7 +35,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     // Opening is an admission event. Replaying it would undo manual untracking or resolution.
     const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
     if (automatic && previous !== state) await followUps.set(id, state)
-    else if (!admitted) followUps.refresh(id)
   }
 
   function orphaned(task: Dispatch) {
@@ -61,7 +60,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   }
 
   async function endExecution(task: Dispatch) {
-    delete task.wake
+    clearWake(task)
     clearWaitAndPause(task)
     await ledger.save(task)
     work.waits.refresh()

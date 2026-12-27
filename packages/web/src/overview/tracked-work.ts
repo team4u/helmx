@@ -15,7 +15,7 @@ import { directorySources } from './use-conversation-grouping.js'
 import { trackingSources } from './use-conversation-tracking.js'
 import { openWork, type Work } from './tracking-doc.js'
 
-export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId' | 'summary' | 'sourceConversationId'> {
+export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId' | 'summary' | 'sourceConversationId' | 'requiresUser' | 'executionFailed'> {
   key: string
   workId: string
   title: string
@@ -81,6 +81,7 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
       if (ref && (!ask || ask.ownerPluginId && !isValidCoreOwnerId(ask.ownerPluginId) && !active.has(ask.ownerPluginId))) continue
       if (!result.has(key)) result.set(key, {
         key, workId: work.workId, title: work.title, phase: work.phase, updatedAt: work.updatedAt, target: tree.root, source,
+        executionFailed: work.executionFailed, requiresUser: work.requiresUser,
         crossScope: !!work.targetScope || !!work.sourceScope || (targetScope ? !inProject(targetScope) : !!viewer),
         summary: work.summary, sourceConversationId: work.sourceConversationId, submissionId: work.submissionId, resultEntryId: work.resultEntryId,
         ownerConversationId: owner, ...(direct ? { ask } : { projectAsk: ask }),

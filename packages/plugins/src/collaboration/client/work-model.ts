@@ -10,22 +10,24 @@ type Text = ReturnType<typeof useText>
 
 export function phaseStatus(work: WorkView | WorkPhase, t: Text) {
   const phase = typeof work === 'string' ? work : work.phase
+  if (typeof work !== 'string' && work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
+  if (typeof work !== 'string' && work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
   if (phase === 'active' && typeof work !== 'string' && work.runIds?.length) return { label: t('In progress', '进行中'), tone: 'accent' } as const
   return ({
     active: { label: t('Open', '未完成'), tone: 'neutral' },
     waiting: { label: t('Waiting', '等待中'), tone: 'neutral' },
-    blocked: { label: t('Blocked', '遇到阻塞'), tone: 'warn' },
-    review: { label: t('Awaiting review', '待验收'), tone: 'warn' },
+    blocked: { label: t('Blocked · Owner to act', '待负责人排障'), tone: 'neutral' },
+    review: { label: t('Awaiting review', '待验收'), tone: 'neutral' },
     paused: { label: t('Paused', '已暂停'), tone: 'neutral' },
     completed: { label: t('Completed', '已完成'), tone: 'ok' },
     cancelled: { label: t('Cancelled', '已取消'), tone: 'neutral' },
-    uncertain: { label: t('Needs verification', '待核实'), tone: 'warn' },
+    uncertain: { label: t('Needs verification', '待核实'), tone: 'neutral' },
   } as const)[phase]
 }
 
-export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next'] }, t: Text, ownerTitle?: string) {
+export function workMeta(work: Pick<WorkView, 'revision' | 'ownerConversationId' | 'targetConversationId'> & { next?: WorkView['next']; phase?: WorkPhase }, t: Text, ownerTitle?: string) {
   const { revision, ownerConversationId: owner, targetConversationId: worker, next } = work
-  const who = next && {
+  const who = work.phase !== 'paused' && next && {
     user: t('Your turn', '等你处理'), event: t('Waiting for event', '等待外部条件'), none: '',
     worker: t(`With worker #${worker}`, `执行方 #${worker} 处理`), owner: t('Owner to act', '等负责人处理'),
   }[next]

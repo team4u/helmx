@@ -34,9 +34,9 @@ export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; 
 export interface FollowUps {
   get(id: number): Tracking | undefined
   set(id: number, tracking: Tracking | null): Promise<void>
-  refresh(id: number): void
 }
 export interface Coordination {
+  requiresUser(id: number, scope?: DraftScope): boolean
   pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
   instruction(id: number): string | undefined
