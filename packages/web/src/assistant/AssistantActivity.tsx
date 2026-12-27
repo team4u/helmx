@@ -20,35 +20,20 @@ function isPending(item: ActivityItem) {
   return item.ask?.status === 'pending'
 }
 
-// Keep only the order of pending keys. Content and jump targets always come from live items.
-function usePendingRows(items: ActivityItem[]) {
-  const [order, setOrder] = useState(() => items.filter(isPending).map(item => item.key))
-  const rows = useMemo(() => {
-    const remaining = new Map(items.filter(isPending).map(item => [item.key, item]))
-    const retained: ActivityItem[] = []
-    for (const key of order) {
-      const row = remaining.get(key)
-      if (row) retained.push(row)
-      remaining.delete(key)
-    }
-    return retained.concat(Array.from(remaining.values()))
-  }, [items, order])
-  if (rows.length !== order.length || rows.some((row, i) => row.key !== order[i])) setOrder(rows.map(row => row.key))
-  return rows
-}
-
 function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: ConversationActivity; close: () => void }) {
   const { scope } = sources
   const conversation = scope?.conversation
-  const { relations, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
+  const { relations: registered, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
   const [actionsOutlet, setActionsOutlet] = useState<HTMLDivElement | null>(null)
   const [range, setRange] = useState<'related' | 'wide'>('related')
   const selectable = !!conversation && (sources.global || !!scope.project)
   const wide = !conversation || (selectable && range === 'wide')
-  const relatedIds = useMemo(() => {
+  const relations = useMemo(() => {
+    if (sources.directoryIssue || !conversation) return []
     const include = conversationRootFilter(scope?.project, sources.directories)
-    return new Set(relations.filter(row => !row.restricted && (!include || include({ id: row.conversationId }))).map(row => row.conversationId))
-  }, [relations, scope?.project, sources.directories])
+    return registered.filter(row => row.restricted || !include || include({ id: row.conversationId }))
+  }, [registered, scope?.project, sources.directories, sources.directoryIssue, conversation])
+  const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
     ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
   const local = useActivity(sources, relatedIds, completed)
@@ -74,12 +59,18 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const { items, unavailable, directoryIssue } = activity
-  const project = activity.scope?.project
-  const scopeKey = project && conversationScopeKey(project.directory, project.group?.id)
+  const project = wide ? activity.scope?.project : scope?.project
+  const scopeKey = project ? conversationScopeKey(project.directory, project.group?.id) : !wide && sources.directories.length ? 'independent' : undefined
+  const visibleRelations = useMemo(() => {
+    if (!wide) return relations
+    // Attach work to the wide list without adding peers outside that list or pinning its source.
+    const ids = new Set(include?.map(c => c.id))
+    return relations.filter(row => !row.restricted && ids.has(row.conversationId)).map(row => ({ ...row, source: undefined }))
+  }, [relations, wide, include])
   const title = wide && scope?.project?.group ? `${copy.changes} · ${scope.project.group.label}` : copy.changes
   const tabs = selectable && <SegmentedControl<'related' | 'wide'> size="sm" aria-label={copy.changes} value={wide ? 'wide' : 'related'} onValueChange={setRange}
     items={[{ value: 'related', label: `${copy.here} ${local.count}` }, { value: 'wide', label: `${sources.global ? copy.all : copy.projectScope} ${broad.count}` }]} />
-  const pending = usePendingRows(items)
+  const pending = useMemo(() => items.filter(isPending), [items])
   const representedAsks = useMemo(() => new Map(pending.map(({ ask }) => [ask!.id, ask!.conversationId])), [pending])
   const [expanded, setExpanded] = useState<string | null>(null)
   if (expanded && !items.some(item => item.key === expanded)) setExpanded(null)
@@ -100,7 +91,6 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
     const next = row?.querySelector('button') ?? dialog
     next?.focus({ preventScroll: true })
   }, [items, pinned])
-  const ordered = useMemo(() => pending.concat(items.filter(item => !isPending(item))), [items, pending])
   const body = <div className="assistant-changes" ref={bodyRef} onFocusCapture={event => {
     focused.current = event.target
     setPinned(event.target.closest<HTMLElement>('[data-request-key]')?.dataset.requestKey)
@@ -111,8 +101,8 @@ function ChangesDialog({ broad, sources, close }: { broad: Activity; sources: Co
         registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {directoryIssue?.status === 'loading' && !items.length && <LoadingState />}
-    <RelatedConversations key={wide ? 'wide' : 'related'} items={ordered} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}
-      showEmpty={!directoryIssue && !unavailable.length} relations={wide ? [] : relations} sources={sources} include={include}
+    <RelatedConversations key={wide ? 'wide' : 'related'} items={items} scopeKey={scopeKey} currentId={wide ? undefined : conversation?.id}
+      showEmpty={!directoryIssue && !unavailable.length} relations={visibleRelations} sources={sources} include={include}
       actions={{ attachActions, onLeave: close, onPreview: show, expanded, pinned, onExpand: setExpanded, attach }} />
     {!!unavailable.length && <ConversationSection title={copy.unavailable} count={unavailable.length} className="overview-section-next">
       <List label={copy.unavailable} density="compact">

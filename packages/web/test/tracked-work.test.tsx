@@ -7,6 +7,7 @@ import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyD
 import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makeEntry, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createViewport } from './helpers/shell-viewport.js'
 
 ensureHappyDom()
@@ -16,7 +17,7 @@ const { AskDock } = await import('../src/conversation/AskDock.js')
 const { ChangesButton } = await import('../src/assistant/AssistantActivity.js')
 const { ConversationAttentionHost } = await import('../src/overview/ConversationAttentionHost.js')
 const viewport = createViewport()
-afterEach(() => { viewport.restore(); resetHappyDom() })
+afterEach(() => { viewport.restore(); resetPluginClientCache(); resetHappyDom() })
 
 type Work = NonNullable<ConversationTrackingDoc['work']>[number]
 const approval = makeAsk({ id: 'send', conversationId: 4, title: 'Send quote?', expectedStateSeq: 17,
@@ -31,8 +32,9 @@ const scope = { pluginId: 'directory', id: 'alpine' }
 const otherScope = { ...scope, id: 'bay' }
 const directory = { revision: 1, groups: [{ id: 'alpine', label: 'Alpine' }], byConversation: { 1: 'alpine', 2: 'alpine', 6: 'alpine' } }
 function setup(work: Work[], project = false) {
+  seedPluginClientModule('tasks', 'work.tsx', { Status: () => null })
   return makeTestStore({
-    plugins: [makePlugin({ id: 'tasks' }), makePlugin({ id: 'directory' })],
+    plugins: [makePlugin({ id: 'tasks', clientHashes: { 'work.tsx': 'seeded' } }), makePlugin({ id: 'directory' })],
     uiContributions: [
       { pluginId: 'tasks', surface: 'plugin.slot', spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'work.tsx', export: 'Status' } } },
       { pluginId: 'directory', surface: 'sidebar.item', spec: { id: 'groups', label: 'Projects', target: 'screen:directory/list', conversationGroups: { doc: 'all', label: 'Project', groupParam: 'group' } } },
@@ -432,6 +434,7 @@ test('progress belongs only to a unique matching submission on the target, never
   const newer = { ...active, workId: 'newer', title: 'Packing', updatedAt: 200, submissionId: 22 }
   const store = setup([active, newer])
   const update = (id: number, runSubmissionId?: number, second = newer) => store.updateLive(s => ({ ...s, pendingAsks: [],
+    conversationLives: { [id]: { conversationId: id, text: 'Checking stock', thinking: '', tools: [], updatedAt: 31 } },
     conversations: [makeConversation(1), ...[2, 3].map(cid => makeConversation(cid, {
       ...(cid === 3 && { parentConversationId: 2 }),
       ...(cid === id && { status: 'working', doing: 'Checking stock', runStartedAt: 30, runSubmissionId }),

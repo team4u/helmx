@@ -44,7 +44,7 @@ export interface RelatedDetails {
 }
 
 export function relatedConversations(items: ActivityItem[], relations: readonly ConversationRelation[],
-  t: WebMessageTranslator, sources: ConversationActivity, include?: readonly ConversationSummary[], currentId?: number) {
+  t: WebMessageTranslator, sources: ConversationActivity, profiles: ReadonlyMap<string, string>, include?: readonly ConversationSummary[], currentId?: number) {
   const { tracking, viewed, asks } = sources
   const roots = sources.byRoot
   const cards = new Map<number, RelatedDetails>()
@@ -111,7 +111,7 @@ export function relatedConversations(items: ActivityItem[], relations: readonly 
   const selected = [...cards.values()].map(({ root, visible, result }) => {
     const tree = visible ? roots.get(root.id) ?? childActivity(root, sources)
       : projectAttentionTree(restrictedTree(root, !!result, requests.has(root.id)), { attention, failures })
-    return cardFromTree(tree, sources.background, '', t)
+    return cardFromTree(tree, sources.background, visible ? profiles.get(root.profileId) ?? root.profileId : '', t)
   })
   const visibleTracking = { get: (id: number) => cards.get(id)?.visible ? tracking.get(id) : undefined }
   return { details: cards, cards: projectViewedOverviewCards(selected.sort(compareOverviewCards), viewed), sources: sourceIds, tracking: visibleTracking, local }

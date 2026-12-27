@@ -1,14 +1,15 @@
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
+import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { ConversationCard, ConversationLiveSummary, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
-import { memo, useCallback, useId, useMemo, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationEntry, type ConversationSummary } from '@helmx/protocol/browser'
+import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, List, TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
-  VirtualGrid, VirtualRows, type VirtualGridRow, useContextMenuTrigger,
+  VirtualGrid, VirtualRows, type VirtualRowsHandle, useIsomorphicLayoutEffect, type VirtualGridRow, useContextMenuTrigger,
 } from '@helmx/ui'
 import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { ConversationAncestorPath } from './ConversationAncestorPath.js'
@@ -44,12 +45,14 @@ const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewC
 
 type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
 interface EmbeddedList {
+  viewerId?: number
+  receipt: (id: number) => number | undefined
   preview: (id: number) => void
   previewLabel: string
   leave: () => void
   focusedRequest?: string
   supplement: (card: OverviewCard) => {
-    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; entryId?: number; previewResult: boolean
+    actions: ReactNode; content: ReactNode; requests: ListRequest[]; restricted: boolean; work?: TrackedWork; workLabel?: string; previewResult: boolean
   }
 }
 
@@ -57,10 +60,31 @@ export function ConversationRequests({ asks, split, focus, leave }: { asks: read
   const { t } = useWebLocale()
   const [all, setAll] = useState(false)
   // A panel can keep several requests in reach. On the overview grid, expand the rest on demand.
-  const visible = all || leave ? asks : asks.slice(0, 1)
-  return <List density="compact" className="ask-reminders">
-    <VirtualRows count={visible.length} estimateSize={() => 54} getKey={i => visible[i]!.ask.id}
-      pinnedIndices={focus ? [visible.findIndex(row => `ask:${row.ask.id}` === focus)] : undefined}
+  const ordered = asks.toSorted((a, b) => a.ask.createdAt - b.ask.createdAt)
+  const visible = all || leave ? ordered : ordered.slice(0, 1)
+  const list = useRef<HTMLDivElement>(null)
+  const rows = useRef<VirtualRowsHandle>(null)
+  const [destination, setDestination] = useState<number>()
+  useIsomorphicLayoutEffect(() => {
+    if (destination === undefined) return
+    list.current?.querySelector<HTMLElement>(`[data-virtual-index="${destination}"] .helmx-list-row-trigger`)?.focus()
+    setDestination(undefined)
+  }, [destination])
+  return <List ref={list} density="compact" className="ask-reminders" onKeyDownCapture={event => {
+    if (!rows.current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const row = (event.target as HTMLElement).closest<HTMLElement>('[data-virtual-index]')
+    if (!row || !list.current?.contains(row)) return
+    const index = Number(row.dataset.virtualIndex)
+    const next = event.key === 'End' ? visible.length - 1 : event.key === 'Home' ? 0
+      : event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : undefined
+    if (next === undefined || next < 0 || next >= visible.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    rows.current.scrollToIndex(next)
+    setDestination(next)
+  }}>
+    <VirtualRows apiRef={rows} count={visible.length} estimateSize={() => 54} getKey={i => visible[i]!.ask.id}
+      pinnedIndices={[destination ?? -1, focus ? visible.findIndex(row => `ask:${row.ask.id}` === focus) : -1]}
       renderRow={i => <AskReminder {...visible[i]!} split={split} onLeave={leave} />} />
     {!leave && asks.length > 1 && <Button variant="inline" size="xs" onClick={() => setAll(!all)} aria-expanded={all}>
       {all ? t('shell.overview.collapsePendingAsks') : t('shell.overview.morePendingAsks', { count: asks.length - 1 })}
@@ -130,7 +154,7 @@ function OverviewErrorActions({ errors, conversationId, ctx }: {
     try { await ctx.onClearErrors(errors) } finally { setPending(false) }
   }
   return <div className="overview-card-inline-actions overview-card-error-actions" onClick={event => event.stopPropagation()}>
-    {errors.slice(0, 3).map(error => (
+    {errors.map(error => (
       <Button key={error.id} variant="secondary" size="xs" icon="arrow-up-right" className="overview-error-jump-btn" title={error.lastError?.trim() || undefined}
         onClick={() => ctx.onOpenTarget(resolveErrorJumpTarget(error, ctx.getDetail?.(error.id)))}>
         {error.id === conversationId ? t('shell.overview.jumpToError') : t('shell.overview.jumpToErrorMember', { id: error.id })}
@@ -146,7 +170,7 @@ function OverviewChildMatch({ hit, asks, tabIndex, ctx }: {
   const { t } = useWebLocale()
   const { batchMode } = ctx
   const pathId = useId()
-  const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || !!ctx.embedded })
+  const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
   const failed = conv.status === 'error'
   const attention = failed || asks.length > 0
@@ -193,32 +217,29 @@ interface CardProps {
   extra?: ReturnType<EmbeddedList['supplement']>
 }
 
-function ResultPreviewCard(props: CardProps) {
-  const tail = useTaskPreviewTail(props.card.root.id)
-  return <OverviewCardView {...props} tail={tail} />
-}
-
 const OverviewCardView = memo(function OverviewCardView({
-  card, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx, extra, tail,
-}: CardProps & { tail?: ConversationEntry[] }): ReactNode {
+  card, tabIndex, workLabel, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx, extra,
+}: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
   const { batchMode, viewedConversationIds, getDetail } = ctx
 
   const needsAttention = card.bucket === 'needs_attention'
   const result = unreadResultTarget(card)
+  const tail = useTaskPreviewTail(extra?.previewResult ? result?.id : undefined)
   const summary = useMemo(() => {
     if (!result || !tail) return
-    const text = resultPreview({ source: result }, tail)?.text
+    const text = resultPreview({ source: result, work: extra?.work }, tail)?.text
     return text && stripInlineMarkdown(text.slice(0, 640))
-  }, [result, tail])
-  const resultLink = result && (extra?.entryId ? { conversationId: result.id, highlightEntryId: extra.entryId, hasAssistantResult: true }
-    : resolveUnreadFinalResultTarget(result, extra?.restricted ? undefined : tail ? { entries: tail } : getDetail?.(result.id)))
+  }, [result, extra?.work, tail])
+  const resultTarget = (conv: ConversationSummary) => extra?.work?.resultEntryId
+    ? { conversationId: conv.id, highlightEntryId: extra.work.resultEntryId, hasAssistantResult: true }
+    : resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : getDetail?.(conv.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !requests.length && !status.hasLight && t('shell.overview.waitingForYou')))
-  const staticTiming = !extra && waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
+  const staticTiming = !extra?.restricted && waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
   const projectKey = overviewProjectKey(card.root)
   const showProjectTag = !hideProject && projectKey !== '' && Boolean(projectLabel)
 
@@ -234,7 +255,7 @@ const OverviewCardView = memo(function OverviewCardView({
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
   const text = summary || card.summaryText
-  const trailingSummary = needsAttention ? null : workLabel && card.bucket !== 'running' ? workLabel
+  const trailingSummary = needsAttention ? null : workLabel && !summary && card.bucket !== 'running' ? workLabel
     : card.activeSource && isVisibleRun(card.activeSource) ? <ConversationLiveSummary conversationId={card.activeSource.id} />
       : text ? <span className="overview-card-sub-summary" title={text}>{text}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
@@ -245,7 +266,7 @@ const OverviewCardView = memo(function OverviewCardView({
   const openPrimary = () => {
     if (ctx.embedded) return ctx.embedded.preview(card.root.id)
     if (card.directOpen) return ctx.onOpenConversation(card.targetConversationId)
-    if (resultLink) return ctx.onOpenTarget(resultLink)
+    if (result) return ctx.onOpenTarget(resultTarget(result))
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
       const err = card.errorMembers[0]!
       return ctx.onOpenTarget(resolveErrorJumpTarget(err, getDetail?.(err.id)))
@@ -264,7 +285,7 @@ const OverviewCardView = memo(function OverviewCardView({
       ? descendants.length === 1 ? t('shell.overview.quietDescendantOne') : t('shell.overview.quietDescendants', { count: descendants.length })
       : t('shell.overview.moreDescendants', { count: hiddenCount })
 
-  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || !!ctx.embedded })
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode || extra?.restricted })
   const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
 
@@ -273,14 +294,14 @@ const OverviewCardView = memo(function OverviewCardView({
       selected={selected}
       data-batch={batchMode || undefined}
       onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary()}
-      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(ctx.embedded ? card.root.id : card.targetConversationId)}
+      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect!} /> : undefined}
       triggerProps={{ tabIndex, title: ctx.embedded ? `${ctx.embedded.previewLabel} · ${titleText}` : buttonLabel, 'aria-haspopup': ctx.embedded ? 'dialog' : undefined, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
       title={titleText}
       headMetaClassName={isHeadActionsOnly ? 'overview-card-head-meta overview-card-head-meta-actions-only' : 'overview-card-head-meta'}
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
-      actions={batchMode ? undefined : ctx.embedded ? extra?.actions : <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}
+      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
@@ -295,17 +316,18 @@ const OverviewCardView = memo(function OverviewCardView({
           </>
         ) : undefined
       }
-      context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={() => ctx.onSelectProject?.(projectKey)} /> : undefined}
+      context={showProjectTag ? <TriageProjectPill className="overview-card-project" labelClassName="overview-card-project-label" icon="folder" label={projectLabel!} title={projectKey} aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`} onClick={ctx.onSelectProject ? () => ctx.onSelectProject?.(projectKey) : undefined} /> : undefined}
       {...contextMenu.triggerProps}
     >
       {needsAttention && card.errorMembers.length > 0 && !batchMode && <OverviewErrorActions errors={card.errorMembers} conversationId={card.root.id} ctx={ctx} />}
-      {result && resultLink && !batchMode && <ConversationReadActions pending={ctx.pending === result.id} disabled={ctx.pending !== undefined} onMark={() => ctx.mark(result.id, [result])}
-        hasResult={resultLink.hasAssistantResult}
-        onJump={() => ctx.onOpenTarget(resultLink)} />}
+      {result && !batchMode && <ConversationReadActions pending={ctx.pending === result.id} disabled={ctx.pending !== undefined} onMark={() => ctx.mark(result.id, [result])}
+        hasResult={resultTarget(result).hasAssistantResult}
+        onJump={() => ctx.onOpenTarget(resultTarget(result))} />}
       {card.bucket !== 'archived' && !batchMode && requests.length > 0 && (
         <ConversationRequests asks={requests} split={ctx.embedded ? undefined : ctx.isSplit} leave={ctx.embedded?.leave} focus={ctx.embedded?.focusedRequest} />
       )}
-      {ctx.embedded ? extra?.content : <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />}
+      {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} slotProps={{ rootConversation: card.root, memberIds: card.memberIds }} className="overview-card-meta-slot" />}
+      {extra?.content}
       {descendants.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {
@@ -365,6 +387,16 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
+  const checkTargets = useCallback((ids: readonly number[]) => {
+    const viewer = embedded?.viewerId
+    const scoped = viewer ? [viewer] : []
+    for (const id of ids) {
+      const receipt = embedded?.receipt(id)
+      if (receipt === undefined) scoped.push(id)
+      else if (store?.getConversationSummary(id)?.completionSeq !== receipt) return t('shell.overview.scopeChanged')
+    }
+    return checkScope?.(scoped)
+  }, [checkScope, embedded, store, t])
   const { expandedCardIds, toggleCardExpanded } = useExpandedCards(embedded ? 'related-expanded-cards' : isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards')
   const [pending, setPending] = useState<number | string>()
   const [error, setError] = useState('')
@@ -373,15 +405,15 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     setPending(id)
     setError('')
     try {
-      const outcome = await markConversationsRead(targets, checkScope)
+      const outcome = await markConversationsRead(targets, checkTargets)
       if (embedded) setError(outcome.rejected ? outcome.firstError || t('shell.overview.markReadFailedTitle') : '')
       else if (outcome.rejected || typeof id === 'string' && outcome.attempted) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setPending(undefined) }
-  }, [checkScope, pending, t, pushNotice, embedded])
+  }, [checkTargets, pending, t, pushNotice, embedded])
   const clear = useCallback(async (members: readonly ConversationSummary[]) => {
-    const outcome = await acknowledgeConversationErrors(members)
+    const outcome = await acknowledgeConversationErrors(members, checkTargets)
     if (outcome.rejected) pushNotice(clearErrorBatchNotice(outcome, t))
-  }, [pushNotice, t])
+  }, [pushNotice, t, checkTargets])
   const batch = page?.batch
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
@@ -395,19 +427,18 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     // Search renders matching descendants separately. Keep their requests off the parent card.
     const asks = !pendingAsksByConv?.size ? EMPTY_PENDING_ASKS
       : (page?.searching ? [id] : card.memberIds).flatMap(member => pendingAsksByConv.get(member) ?? [])
-        .filter(ask => ask.status === 'pending').sort((a, b) => a.createdAt - b.createdAt)
+        .filter(ask => ask.status === 'pending')
     if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} asks={asks} tabIndex={card === tabStop ? 0 : -1} ctx={cardCtx} />
     const pk = overviewProjectKey(card.root)
     const extra = embedded?.supplement(card)
-    const Card = extra?.previewResult ? ResultPreviewCard : OverviewCardView
     return (
-      <Card extra={extra}
+      <OverviewCardView extra={extra}
         key={card.root.id}
         card={card}
         tabIndex={card === tabStop ? 0 : -1}
-        workLabel={page?.workLabels?.get(card.root.id)}
+        workLabel={extra?.workLabel ?? page?.workLabels?.get(card.root.id)}
         cardPendingAsks={asks}
-        projectLabel={page && pk ? (page.projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
+        projectLabel={!extra?.restricted && pk ? (page?.projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
         hideProject={page?.hideProject}
         selected={batch?.selectedIds.has(card.root.id)}
         expanded={expandedCardIds.has(card.root.id)}

@@ -17,11 +17,11 @@ export function useConversationActivity(conversationId?: number) {
   const rootId = useHelmxSelector(s => conversationId === undefined ? undefined : resolveNotificationRootId(s.summaryById, conversationId))
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const { background, pendingBadgeDocs } = useActivityBackground()
-  const viewed = useViewedConversations(useReadingTargets())
+  const viewed = useViewedConversations(useReadingTargets(true))
   const project = useMemo(() => rootId === undefined ? undefined : projectOf(directories, rootId), [directories, rootId])
   const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
     [conversationId, rootId, project, conversation])
-  const { tracking, attention, failures, trackingDocs, ready } = useConversationTracking(directories, project)
+  const { tracking, attention, failures, workLabels, trackingDocs, ready } = useConversationTracking(directories, project)
   const trees = useMemo(() => !attention.size && !failures.size && !asks.size ? raw
     : raw.map(tree => projectAttentionTree(tree, { attention, failures, asks })), [raw, attention, failures, asks])
   const byRoot = useMemo(() => new Map(trees.map(tree => [tree.root.id, tree])), [trees])
@@ -44,8 +44,8 @@ export function useConversationActivity(conversationId?: number) {
       return items
     }
   }, [asks])
-  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, work, unavailable, viewed, ready: ready && !pendingBadgeDocs.size }),
-    [scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, work, unavailable, viewed, ready, pendingBadgeDocs])
+  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, workLabels, work, unavailable, viewed, ready: ready && !pendingBadgeDocs.size }),
+    [scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, workLabels, work, unavailable, viewed, ready, pendingBadgeDocs])
 }
 
 export type ConversationActivity = ReturnType<typeof useConversationActivity>

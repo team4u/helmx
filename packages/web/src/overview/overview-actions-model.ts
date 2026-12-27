@@ -131,7 +131,8 @@ export const markConversationsRead = (
 
 export const acknowledgeConversationErrors = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'status'> & { stateChangeSeq?: number }>,
-): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => c.status === 'error'), { clearError: true })
+  checkScope?: (ids: readonly number[]) => string | undefined,
+): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => c.status === 'error'), { clearError: true }, checkScope)
 
 export const setConversationsPinned = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'pinned' | 'stateChangeSeq'>>,

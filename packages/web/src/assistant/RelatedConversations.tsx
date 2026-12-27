@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
+import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
+import { useProfilesSlice } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ConversationSection } from '../overview/ConversationCard.js'
 import { ConversationList, ConversationRequests } from '../overview/ConversationList.js'
@@ -68,8 +70,10 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const { t } = useWebLocale()
   const host = usePluginClientHost()
   const copy = useActivityCopy()
-  const model = useMemo(() => relatedConversations(items, relations, t, sources, include, currentId),
-    [items, relations, t, sources, include, currentId])
+  const { profiles } = useProfilesSlice()
+  const names = useMemo(() => new Map(profiles.map(p => [p.id, p.name ?? p.id])), [profiles])
+  const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId),
+    [items, relations, t, sources, names, include, currentId])
   const { local, details } = model
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
   const sections = useMemo(() => {
@@ -84,17 +88,20 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     host.openTarget(`conversation:${id}${entry ? `?entry=${entry}` : ''}`)
   }
   if (showEmpty && !sections.length && !local) return <EmptyState compact title={copy.quiet} />
-  return <>
+  return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onOpen={open} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
+      embedded={{ viewerId: currentId, receipt: id => {
+        const card = details.get(id)
+        return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
+      }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
         supplement: ({ root }) => {
           const card = details.get(root.id)!
           const result = card.result
           const preview = result && card.visible && !card.resultShown && (!result.work || card.hasWork)
           return {
-            restricted: !card.visible, entryId: result?.work?.resultEntryId,
+            restricted: !card.visible, work: result?.work, workLabel: card.visible ? sources.workLabels.get(root.id) : undefined,
             previewResult: !!preview && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
@@ -108,5 +115,5 @@ export function RelatedConversations({ items, relations, actions, include, sourc
       {!!local.requests.length && <ConversationRequests asks={requests(local)} focus={actions.pinned} leave={actions.onLeave} />}
       <ChangeDetails card={local} actions={actions} previews={previews} />
     </ConversationSection>}
-  </>
+  </ConversationRowMenuHost>
 }

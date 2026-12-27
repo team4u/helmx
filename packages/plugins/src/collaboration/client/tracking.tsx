@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
-import type { ConversationHeaderSlotProps, ConversationMenuItem, OverviewCardMetaSlotProps } from '@helmx/protocol/browser'
-import { usePluginAction, usePluginSessionDoc, usePluginSessionDocState } from '@helmx/plugin-client'
+import type { ConversationHeaderSlotProps, ConversationMenuItem, ConversationTrackingDoc, OverviewCardMetaSlotProps } from '@helmx/protocol/browser'
+import { usePluginAction, usePluginDocState, usePluginSessionDocState } from '@helmx/plugin-client'
 import { Badge, Button, Callout } from '@helmx/ui'
 import { DiscussionDialog } from './project-discussion.tsx'
 import type { Tracking } from '../contracts.ts'
@@ -37,7 +37,7 @@ TrackingHeader.supportsMenuOnly = true
 
 export function TrackingBadge({ rootConversation }: OverviewCardMetaSlotProps) {
   const t = useText()
-  const tracking = usePluginSessionDoc<Tracking | null>('tracking', { conversationId: rootConversation.id })
+  const tracking = usePluginDocState<ConversationTrackingDoc>('tracking-index').data?.byConversation[rootConversation.id]
   if (!tracking) return null
   return tracking === 'open' ? <Badge tone="accent">{t('Following', '跟进中')}</Badge> : <Badge>{t('Resolved', '已解决')}</Badge>
 }

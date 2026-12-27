@@ -1,3 +1,4 @@
+import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
@@ -34,7 +35,8 @@ export function useConversationScopeCheck(scopeKey?: string) {
       const scope = resolveConversationScope(directories, scopeKey)
       if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
       const matches = conversationRootFilter(scope, directories)
-      if (!matches || ids.some(id => !matches({ id }))) return error
+      const { summaryById } = store.getState()
+      if (!matches || ids.some(id => !matches({ id: resolveNotificationRootId(summaryById, id) }))) return error
     }
   }, [store, scopeKey, t])
 }

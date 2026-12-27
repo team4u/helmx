@@ -128,19 +128,22 @@ for (const closed of [false, true]) test(`Related in a split pane opens history 
   })
 })
 
-test('overview follows the root session document without controls or execution-state changes', async () => {
+test('overview follows the shared tracking projection without per-card subscriptions or controls', async () => {
   const h = setup()
   await withStoreRoot(h.store, <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={1}
     slotProps={{ rootConversation: conversations[0], memberIds: [1, 2] }} />, async ({ host }) => {
-    await h.update('open')
-    assert.deepEqual([...h.listeners.values()], [1])
+    const project = (value: string | null) => act(async () => h.store.updateLive(live => ({ ...live, pluginDocs: {
+      ...live.pluginDocs, [`${pluginId}/tracking-index`]: { byConversation: value ? { 1: value } : {} },
+    } })))
+    await project('open')
+    assert.equal(h.listeners.size, 0)
     assert.match(host.textContent!, /Following/)
-    await h.update('resolved')
+    await project('resolved')
     assert.match(host.textContent!, /Resolved/)
     assert.ok(!host.querySelector('button'))
-    await h.update(null)
+    await project(null)
     assert.equal(host.textContent, '')
-    await h.update('open')
+    await project('open')
     await h.disable()
     assert.equal(host.textContent, '')
     assert.equal(h.listeners.size, 0)

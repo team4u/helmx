@@ -22,16 +22,16 @@ async function fetchTail(id: number, signal: AbortSignal) {
   return detail.entries
 }
 
-export function useTaskPreviewTail(id: number, fetchMissing = true) {
+export function useTaskPreviewTail(id: number | undefined, fetchMissing = true) {
   const store = useHelmxExternalStore()
   const summary = useConversationSummary(id)
-  const cached = useHelmxSelector((state) => state.live.conversationDetails[id])
+  const cached = useHelmxSelector((state) => id === undefined ? undefined : state.live.conversationDetails[id])
   const current = cached && !isConversationTailTrimmed(cached) && cached.lastEntryId === summary?.lastEntryId && cached.completionSeq === summary?.completionSeq
   const tail = useMemo(() => current ? cached.entries.slice(-ENTRY_LIMIT) : undefined, [current, cached])
   const key = fetchMissing && summary?.lastEntryId && !current ? `${id}:${summary.lastEntryId}:${summary.completionSeq}` : undefined
   const [snapshot, setSnapshot] = useState<{ key: string; entries: ConversationEntry[] }>()
   useEffect(() => {
-    if (!store || !key) return
+    if (!store || !key || id === undefined) return
     let cache = requests.get(store)
     if (!cache) {
       cache = new Map()
@@ -53,10 +53,12 @@ export function useTaskPreviewTail(id: number, fetchMissing = true) {
     return () => {
       active = false
       request.readers--
-      if (request.readers === 0) {
+      // A grid reflow can reparent the same reader within this commit.
+      if (!request.readers) queueMicrotask(() => {
+        if (request.readers) return
         cache.delete(key)
         request.controller.abort()
-      }
+      })
     }
   }, [store, id, key])
   if (tail) return tail

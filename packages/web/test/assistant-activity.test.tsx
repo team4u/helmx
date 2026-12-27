@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { createViewport } from './helpers/shell-viewport.js'
@@ -27,10 +27,11 @@ const directory = {
   byConversation: { 1: 'one', 3: 'one', 4: 'two' },
 }
 function setup() {
+  seedPluginClientModule(pluginId, 'follow.tsx', { Badge: () => null })
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
   const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
   return makeTestStore({
-    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId })],
+    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded' } })],
     uiContributions: [
       { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
@@ -243,11 +244,12 @@ test('mobile changes keep the total and name, signal only real requests and jump
     assert.ok(sheet.querySelector('[data-conversation-id="1"] [data-request-key="ask:a"]'))
     assert.equal(sheet.textContent!.split('现在发布吗？').length, 2)
     const [first, second] = sheet.querySelectorAll('[role="listitem"]')
+    assert.match(second!.textContent!, /现在发布吗/)
     assert.match(first!.textContent!, /Alpine.*Review.*#2/)
     assert.doesNotMatch(first!.textContent!, /Publish建议/)
     assert.equal(sheet.querySelectorAll('[aria-pressed="true"]').length, 0)
     assert.ok(!sheet.querySelector('button button, form, input, textarea'))
-    await actClick(buttonByText(second!, /Older/))
+    await actClick(buttonByText(first!, /Older/))
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'a' })
     assert.equal(store.getState().live.pendingAsks.length, 2)
     assert.equal(store.getConversationSummary(3)?.unread, true)
@@ -345,7 +347,7 @@ test('one question links to the complete original form from its first prompt', a
 
 test('new requests leave the open question and focus in place, settled requests hand off without a stale action', async () => {
   viewport.set(1280)
-  const first = makeAsk({ id: 'question', kind: 'question', title: 'Questions', description: 'Which channel?', inputSchema: {
+  const first = makeAsk({ id: 'question', kind: 'question', createdAt: 10, title: 'Questions', description: 'Which channel?', inputSchema: {
     type: 'object', additionalProperties: false, properties: { channel: { title: 'Which channel?', type: 'string', enum: ['Stable', 'Beta'] } },
   } })
   const next = makeAsk({ id: 'approval', title: 'Approve rollout?', createdAt: 20, decisions: [{ value: 'allow', label: 'Allow rollout', validateAnswers: true }] })
@@ -399,7 +401,7 @@ test('a late request leaves focus on close and the trigger receives it back', as
 test('the changes list keeps the full request count while mounting only a window of reminders', async () => {
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480)
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
-  const pendingAsks = Array.from({ length: 90 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: i, decisions: [
+  const pendingAsks = Array.from({ length: 90 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: 100 - i, decisions: [
     { value: 'yes', label: `Option ${i}`, validateAnswers: true },
   ] }))
   const store = makeTestStore({ conversations: [makeConversation(1)], pendingAsks })
@@ -435,7 +437,7 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, '标为已读'))
     assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
-    assert.match(dialog.textContent!, /现在发布吗？.*Older/)
+    assert.match(dialog.textContent!, /Older.*现在发布吗？/)
     assert.doesNotMatch(dialog.textContent!, /Found three cases|标为已读/)
     assert.match(dialog.textContent!, /空闲.*Audit/)
     assert.ok(host.querySelector('[aria-label="关联 · 整个项目 2"]'))
@@ -763,8 +765,8 @@ test('an independent child only sees its own execution subtree, even when siblin
   const store = makeTestStore({ conversations: [
     makeConversation(1), makeConversation(2, { parentConversationId: 1 }),
     makeConversation(3, { parentConversationId: 1, status: 'error', lastError: 'Unrelated' }),
-    makeConversation(4, { parentConversationId: 2, status: 'working', doing: 'Validating export' }),
-  ] })
+    makeConversation(4, { parentConversationId: 2, status: 'working' }),
+  ], conversationLives: { 4: { conversationId: 4, text: 'Validating export', thinking: '', tools: [], updatedAt: 30 } } })
   await withStoreRoot(store, <ChangesButton conversationId={2} />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Related · This conversation"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
@@ -797,7 +799,7 @@ test('a burst of read receipts does not fetch every result passing through the f
 test('a pending action keeps keyboard focus when the live list crosses the virtualization boundary', async () => {
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480)
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
-  const pendingAsks = Array.from({ length: 60 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: i }))
+  const pendingAsks = Array.from({ length: 60 }, (_, i) => makeAsk({ id: `request-${i}`, createdAt: 100 - i }))
   const store = makeTestStore({ conversations: [makeConversation(1)], pendingAsks })
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(mustQuery(host, 'button'))
@@ -807,5 +809,167 @@ test('a pending action keeps keyboard focus when the live list crosses the virtu
       await act(async () => store.updateLive(s => ({ ...s, pendingAsks: asks })))
       assert.ok(document.activeElement === action())
     }
+  })
+})
+
+test('the same grid ranks pinned rows, addresses sibling failures and opens exact approvals in both containers', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [
+    makeConversation(1, { title: 'Release', createdAt: 300 }),
+    makeConversation(2, { parentConversationId: 1, status: 'error', lastError: 'Build failed', lastEntryId: 84, stateChangeSeq: 50 }),
+    makeConversation(3, { parentConversationId: 1, status: 'blocked', pendingAskCount: 2 }),
+    makeConversation(4, { status: 'working', createdAt: 400, doing: 'Checking' }),
+    makeConversation(5, { status: 'working', createdAt: 200, pinned: true }),
+    makeConversation(6, { status: 'working', createdAt: 500 }),
+  ], pendingAsks: [makeAsk({ id: 'later', conversationId: 3, createdAt: 20 }), makeAsk({ id: 'earlier', conversationId: 3, createdAt: 10 })] })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(makeConversation(2))
+  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    const trigger = mustQuery(host, '.conversation-changes-trigger')
+    await actClick(trigger)
+    const dialog = mustQuery(document, '[role="dialog"]')
+    for (const surface of [host, dialog]) {
+      assert.deepEqual([...surface.querySelectorAll('.overview-card')].map(el => el.getAttribute('data-conversation-id')), ['1', '5', '6', '4'])
+      assert.equal(surface.textContent!.split('Build failed').length, 2)
+      assert.ok(mustQuery(surface, '.overview-error-jump-btn').textContent!.includes('#2'))
+      assert.equal(mustQuery(surface, '[data-request-key]').getAttribute('data-request-key'), 'ask:earlier')
+      assert.equal(surface.querySelectorAll('.overview-unread-mark-btn,.overview-mark-all-read-btn').length, 0)
+      await actClick(mustQuery(surface, '.overview-error-clear-btn'))
+    }
+    assert.deepEqual(patch.mock.calls, Array(2).fill([2, { clearError: true, expectedStateSeq: 50 }]))
+    await actClick(mustQuery(dialog, '[data-request-key="ask:later"] button'))
+    assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 3, id: 'later' })
+    assert.ok(!dialog.isConnected)
+    await actClick(trigger)
+    await actClick(mustQuery(document, '[role="dialog"] .overview-error-jump-btn'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 84 })
+  }, { tooltip: true })
+})
+
+test('a stale relation cannot expose or acknowledge a moved peer, even before the directory update commits', async () => {
+  const store = setup()
+  function Threads({ registerChanges, cardActions }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([{ conversationId: 3, updatedAt: 1 }]), [registerChanges])
+    const action = cardActions?.get(3)
+    return action && createPortal(<button>Work details</button>, action)
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  store.updateLive(s => ({ ...s, plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded', 'threads.tsx': 'seeded' } })],
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+  }))
+  const patch = vi.spyOn(conversationsApi, 'patch')
+  const change = (doc: unknown) => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': doc } }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await waitForCondition(() => !!dialog.querySelector('.assistant-card-actions button'))
+    await actClick(buttonByText(dialog, /整个项目/))
+    assert.ok(buttonByText(dialog, 'Work details'))
+    await actClick(buttonByText(dialog, /本会话关联/))
+    const read = buttonByText(dialog, '标为已读')
+    await act(async () => {
+      change({ ...directory, byConversation: { ...directory.byConversation, 3: 'two' } })
+      read.click()
+    })
+    assert.equal(patch.mock.calls.length, 0)
+    assert.doesNotMatch(dialog.textContent!, /Audit|Work details|标为已读/)
+    act(() => change(directory))
+    assert.ok(buttonByText(dialog, '标为已读'))
+    act(() => change({ revision: 2 }))
+    assert.match(dialog.textContent!, /无法加载项目目录/)
+    assert.doesNotMatch(dialog.textContent!, /Audit|Work details|标为已读/)
+  })
+})
+
+test('both lists can reach the first and last approval outside the rendered window', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66)
+  const pendingAsks = Array.from({ length: 90 }, (_, i) => makeAsk({ id: `q${i}`, createdAt: i + 1 }))
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [makeConversation(1)], pendingAsks })
+  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    await actClick(buttonByText(host, /89 more pending/))
+    for (const container of [host, document]) {
+      if (container === document) await actClick(mustQuery(host, '.conversation-changes-trigger'))
+      const root = container === document ? mustQuery(document, '[role="dialog"]') : host
+      const request = (id: number) => mustQuery<HTMLButtonElement>(root, `[data-request-key="ask:q${id}"] button`)
+      act(() => request(0).focus())
+      for (const [key, index] of [['End', 89], ['ArrowUp', 88], ['Home', 0]] as const) {
+        await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+        assert.ok(document.activeElement === request(index))
+      }
+    }
+  }, { tooltip: true })
+})
+
+test('moving into the result preview window retains focus and does not refetch the new first row', async () => {
+  const conversations = Array.from({ length: 5 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, lastEntryId: 30, createdAt: 90 - i, updatedAt: 99 - i }))
+  const store = makeTestStore({ conversations })
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConversationDetail({ entries: [makeAssistantEntry('Finished', { id: 30 })] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const open = () => mustQuery<HTMLButtonElement>(document, '[data-conversation-id="6"] .overview-card-open')
+    act(() => open().focus())
+    await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.slice(1) })))
+    await waitForCondition(() => call.mock.calls.length >= 5)
+    assert.ok(document.activeElement === open())
+    assert.deepEqual(call.mock.calls.map(([, input]) => (input as { conversationId: number }).conversationId), [2, 3, 4, 5, 6])
+  })
+})
+
+test('overview and related agree on the unread status of a collapsed workbench target', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 2 }, rightCollapsed: true,
+    conversations: [makeConversation(2, { status: 'done', unread: true })] })
+  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    await actClick(mustQuery(host, '.conversation-changes-trigger'))
+    assert.ok(!document.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
+    assert.ok(!store.getNavSlice().rightOpen)
+  }, { tooltip: true })
+})
+
+test('both list surfaces keep row actions and expose every failed member before dismissal', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const errors = [2, 3, 4, 5].map(id => makeConversation(id, { parentConversationId: 1, status: 'error', lastError: `Error ${id}`, lastEntryId: 100 + id }))
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [makeConversation(1), ...errors] })
+  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    await actClick(mustQuery(host, '.conversation-changes-trigger'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    for (const root of [host, dialog]) {
+      assert.ok(root.querySelector('.overview-card-actions [aria-haspopup="menu"]'))
+      const buttons = root.querySelectorAll('.overview-error-jump-btn')
+      assert.equal(buttons.length, errors.length)
+      for (const { id } of errors) assert.ok([...buttons].some(button => button.textContent?.includes(`#${id}`)))
+    }
+    await actClick(buttonByText(dialog, /#5/))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 5, entryId: 105 })
+  }, { tooltip: true })
+})
+
+test('a cited result never borrows a previous assistant reply from the same tail', async () => {
+  const store = setup()
+  const work = { pluginId, trackingDoc: 'follow', workId: 'review' }
+  function Threads({ registerChanges }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([{ conversationId: 2, updatedAt: 1, work }]), [registerChanges])
+    return null
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  const done = makeConversation(2, { status: 'done', unread: true, lastEntryId: 40 })
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1, { profileId: 'coder' }), done], pendingAsks: [],
+    conversationDetails: { 2: makeConversationDetail({ ...done, entries: [makeAssistantEntry('Previous output', { id: 39 }), makeEntry({ id: 40, kind: 'pi.tool-result', model: [] })] }) },
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded', 'threads.tsx': 'seeded' } })],
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+    pluginDocs: { 'team/groups': { ...directory, byConversation: {} }, 'team/follow': { byConversation: {}, work: [
+      { workId: work.workId, title: 'Inspect', sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, phase: 'review', resultEntryId: 40, updatedAt: 100 },
+    ] } },
+  }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await waitForCondition(() => !!dialog.querySelector('.assistant-relations'))
+    assert.doesNotMatch(dialog.textContent!, /Previous output/)
+    await actClick(buttonByText(dialog, '直达结果'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 40 })
   })
 })
