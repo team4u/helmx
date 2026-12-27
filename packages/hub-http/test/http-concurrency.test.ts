@@ -253,8 +253,8 @@ test.for([true, false])('reject oversized requests without waiting on the other 
 
 test.for([true, false])('body read failures retain their cause unless the caller aborted (abort=%s)', async abort => {
   const ac = new AbortController()
-  let controller!: ReadableStreamDefaultController<Uint8Array>
-  const body = new ReadableStream<Uint8Array>({ start(c) { controller = c } })
+  let controller!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { controller = c } })
   const read = readBody({ headers: new Headers(), body }, 100, {
     abort: { signal: ac.signal, error: () => new HelmxError('aborted', 'Cancelled', 499) },
   })
