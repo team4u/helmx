@@ -640,7 +640,7 @@ export class StartupRecoveryCoordinator {
   private async notifyOutbox(header: RunHeader, settledDuringRecovery: boolean): Promise<void> {
     const { host, repo } = this.core
     if (header.kind === 'workflow' && header.trigger !== undefined) {
-      const { notify } = header.trigger
+      const { notify } = header
       const summary = repo.summaryOfHeader(header)
       if (settledDuringRecovery) await host.onRunSettled?.(summary)
       await this.core.notifyAutomationSettlement(header.id, () => {

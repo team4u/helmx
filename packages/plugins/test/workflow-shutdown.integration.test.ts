@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import type { NotificationEvent } from '@helmx/protocol'
-import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation, type WorkflowTrigger } from '../src/workflow-automation.js'
+import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from '../src/workflow-automation.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary, WorkflowNotifyPolicy, WorkflowTrigger } from '../src/contracts.js'
 import { createTempDir, deferred, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
@@ -68,9 +68,9 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   await action('save', { script })
   await action('preset_save', { id: presetId, name: 'Notice recovery', workflowName: presetId, cwd: dataDir })
   const automation = first.kernel.plugins.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
-  const launch = (deliveryId: string, notify: WorkflowTrigger['notify'], payload: object) => automation.run({
+  const launch = (deliveryId: string, notify: WorkflowNotifyPolicy, payload: object) => automation.run({
     presetId, fingerprint: automation.bind(presetId, true), payload,
-    trigger: { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId, notify },
+    trigger: { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId }, notify,
   })
   const release = deferred()
   const settled = new Set<string>()
@@ -154,8 +154,8 @@ test('automation run returns only after its delivery receipt and source snapshot
   await pluginHost.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })
   await pluginHost.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', { id: presetId, name: 'Durable delivery', workflowName: 'persist-webhook', cwd: dataDir })
   const automation = pluginHost.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
-  const trigger: WorkflowTrigger = { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId: 'a'.repeat(64), notify: 'never' }
-  const { id } = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger })
+  const trigger: WorkflowTrigger = { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId: 'a'.repeat(64) }
+  const { id } = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger, notify: 'never' })
   const db = await openHelmxDatabase(dataDir)
   try {
     const rows = await db.db.all<{ value_json: string }>(
@@ -163,6 +163,7 @@ test('automation run returns only after its delivery receipt and source snapshot
     )
     assert.equal(rows.length, 1)
     assert.deepEqual(JSON.parse(rows[0]!.value_json).trigger, trigger)
+    assert.equal(JSON.parse(rows[0]!.value_json).notify, 'never')
     assert.equal(readPersistedDetail(dataDir, id).script, script)
   } finally { await db.close() }
   await first.close()

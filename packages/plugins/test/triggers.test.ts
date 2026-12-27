@@ -347,7 +347,8 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     const notices: unknown[] = []
     app.kernel.events.subscribe(frame => { if (frame.event.type === 'notification') notices.push(frame.event) })
     await workflow('save', { script: definition })
-    await workflow('preset_save', { workflowName: 'automated-check', id: 'check', name: 'Check', nodeId: 'local', cwd: dataDir, args: { scope: 'preset-only' } })
+    const preset = { workflowName: 'automated-check', id: 'check', name: 'Check', nodeId: 'local', cwd: dataDir, args: { scope: 'preset-only' } }
+    await workflow('preset_save', preset)
     await trigger('cron_create', { id: 'preset-cron', schedule: '0 0 * * *', enabled: false, workflowPresetId: 'check' })
     const cronRun = await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })
     assert.deepEqual((await settled(cronRun.runId)).result, { scope: 'preset-only', count: 0, notify: false })
@@ -356,9 +357,21 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
       triggerKind: 'cron', triggerId: 'preset-cron',
     }, { conversationId: ROOT_ID }) as { runs: WorkflowRunSummary[] }
     assert.equal(inConversation.runs[0]?.id, cronRun.runId)
+    assert.equal(inConversation.runs[0]?.notify, 'auto')
+
+    const runCron = async () => settled((await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })).runId)
+    await workflow('preset_save', { ...preset, overwrite: true, notify: 'never' })
+    assert.equal((await runCron()).notify, 'never')
+    await trigger('cron_update', { id: 'preset-cron', notify: 'always' })
+    const forced = await runCron()
+    assert.equal(forced.notify, 'always')
+    await waitFor(() => JSON.stringify(notices).includes(forced.id))
+    await trigger('cron_update', { id: 'preset-cron', notify: 'inherit' })
+    assert.equal((await runCron()).notify, 'never')
 
     await trigger('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
     for (const invalid of ['broken', '{"count":"invalid"}', '{"count":1,"scope":"override"}']) assert.equal((await send(invalid)).status, 400)
+    await trigger('webhook_update', { id: 'preset-hook', notify: 'auto' })
     const replies = await Promise.all([send(body, headers), send(body, headers)])
     const accepted = await Promise.all(replies.map(async r => {
       assert.equal(r.status, 202)
@@ -393,5 +406,7 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     assert.equal(response.status, 202)
     assert.deepEqual(await response.json(), { accepted: true, runId: previousRunId })
     assert.equal((await runs('webhook', 'preset-hook')).runs.length, 1)
+    assert.equal((await settled(previousRunId)).notify, 'auto')
+    assert.equal((await workflow<{ presets: Array<{ notify: string }> }>('preset_list', {})).presets[0]?.notify, 'never')
   } finally { await app.close() }
 })

@@ -55,7 +55,8 @@ const buildStandaloneNotice = (
 })
 
 export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): NotificationEvent | null {
-  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status !== 'running' || summary.trigger !== undefined) return null
+  if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status !== 'running') return null
+  if (summary.trigger !== undefined || summary.notify !== 'always') return null
   const name = resolveDisplayName(summary)
   return buildStandaloneNotice(
     summary.id,
@@ -67,7 +68,7 @@ export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): 
 }
 
 export function shouldNotifyStandaloneSettlement(summary: WorkflowRunSummary): boolean {
-  const policy = summary.trigger?.notify
+  const policy = summary.notify
   if (policy === 'never') return false
   return policy !== 'auto' || summary.status !== 'completed' ||
     (isPlainObject(summary.result) && summary.result['notify'] === true)
@@ -82,7 +83,8 @@ export function buildStandaloneSettlementNotification(summary: WorkflowRunSummar
       : undefined
 
   if (summary.status === 'completed') {
-    const message = summary.trigger !== undefined && isPlainObject(summary.result) ? summary.result['message'] : undefined
+    const message = isPlainObject(summary.result) && (summary.trigger !== undefined || summary.result['notify'] === true)
+      ? summary.result['message'] : undefined
     const preview = (typeof message === 'string' ? firstNonEmptyLine(message) : undefined) ?? firstNonEmptyLine(
       summary.resultPreview ?? (summary.result !== undefined ? formatResultPreview(summary.result) : undefined),
     )

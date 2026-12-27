@@ -39,6 +39,7 @@ import type {
   GitDiffFileEntry,
   GitDiffSummary,
   WorkflowDateRule,
+  WorkflowNotifyPolicy,
   WorkflowPresetView,
   WorkflowRunSummary,
   WorkflowSkillRef,
@@ -46,7 +47,7 @@ import type {
   WorktreeExecutionDescriptor,
 } from './contracts-types.js'
 
-import { WORKFLOW_DATE_RULE_PRESETS, type WorkflowRuntimeKind } from './contracts-types.js'
+import { WORKFLOW_DATE_RULE_PRESETS, WORKFLOW_NOTIFY_POLICIES, type WorkflowRuntimeKind } from './contracts-types.js'
 export * from './contracts-types.js'
 
 // ---------------------------------------------------------------------------
@@ -112,6 +113,10 @@ export interface WorkflowDeleteResult {
   path: string
 }
 
+export const WORKFLOW_NOTIFY_SCHEMA = s.enum(WORKFLOW_NOTIFY_POLICIES, {
+  description: 'Standalone workflow notifications. always: every result and manual starts. auto: failures, aborts and results with notify=true. never: silent. Approvals still notify. Defaults to always for manual runs and auto for triggers unless set by preset.',
+})
+
 const DATE_FIELD_POINTER = s.string({ pattern: /^(?:\/(?:[^~/]|~[01])*)+$/, description: 'JSON Pointer to a declared string field with format: date' })
 
 export const WORKFLOW_DATE_RULES_SCHEMA = s.array(s.object({
@@ -142,6 +147,7 @@ export interface WorkflowRunRequest {
   args?: unknown
   /** 启动时物化的日期规则。省略时继承预设，显式传入时整组替换。重跑和续跑禁止传入。 */
   dateRules?: WorkflowDateRule[]
+  notify?: WorkflowNotifyPolicy
   resumeFromRunId?: string
   /** 目标会话；省略时作为无会话独立运行（standalone），与 nodeId/cwd/profileId 互斥。 */
   conversationId?: number
@@ -164,10 +170,11 @@ export interface WorkflowPresetSaveRequest {
   profileId?: string
   args?: Record<string, unknown>
   dateRules?: WorkflowDateRule[]
+  notify?: WorkflowNotifyPolicy
   confirmBeforeRun?: boolean
   pinned?: boolean
   overwrite?: boolean
-  /** 可选：从指定历史独立运行克隆 workflowName / nodeId / cwd / profileId / args（拦截已脱敏参数）。 */
+  /** 可选：从指定历史独立运行克隆 workflowName / nodeId / cwd / profileId / args / notify（拦截已脱敏参数）。 */
   fromRunId?: string
 }
 

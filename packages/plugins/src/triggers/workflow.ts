@@ -24,7 +24,7 @@ export function launchWorkflow(
   ctx: HelmxPluginContext, kind: TriggerKind, target: TriggerTargetState & { id: string; rev: string }, deliveryId: string, payload?: unknown,
 ): Promise<{ id: string }> {
   if (ctx.host.isClosing) throw new HelmxError('runtime_closing', 'The runtime is closing', 409)
-  const { workflowPresetId: presetId, workflowFingerprint: fingerprint, id, rev, notify = 'auto' } = target
+  const { workflowPresetId: presetId, workflowFingerprint: fingerprint, id, rev, notify } = target
   if (!presetId || !fingerprint) throw new HelmxError('workflow_binding_missing', 'Bind the working preset before launching', 409)
-  return requireWorkflow(ctx).run({ presetId, fingerprint, trigger: { kind, id, rev, deliveryId, notify }, payload })
+  return requireWorkflow(ctx).run({ presetId, fingerprint, trigger: { kind, id, rev, deliveryId }, notify: notify === 'inherit' ? undefined : notify, payload })
 }

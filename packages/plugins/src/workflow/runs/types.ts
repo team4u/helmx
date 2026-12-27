@@ -56,7 +56,7 @@ export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | '
   emitEvent(type: string, payload: unknown): void
   onRunStarted?(summary: WorkflowRunSummary): Promise<void> | void
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
-  /** True once the host has emitted the notice or the trigger's policy suppresses it. */
+  /** True once the host has emitted the notice or the run's policy suppresses it. */
   notifyAutomationSettlement?(summary: WorkflowRunSummary): Promise<boolean>
   onBackgroundAgentSettled?(
     summary: WorkflowRunSummary,
@@ -110,7 +110,7 @@ export interface SubagentRunHeader extends RunHeaderBase {
 
 export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSummary,
   'runtime' | 'savedName' | 'presetId' | 'presetName' | 'skillSource' | 'description' | 'phases' |
-  'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId' | 'trigger'
+  'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId' | 'trigger' | 'notify'
 > {
   kind: 'workflow'
   automationSourceHash?: string

@@ -108,6 +108,7 @@ export const triggerManagerScreenTarget = (selection?: TriggerDetailSelection): 
     : `screen:builtin:triggers/manager?tab=${selection.kind}&trigger=${encodeURIComponent(encodeTriggerSelection(selection))}`
 
 export const TRIGGER_NOTIFY_COPY = {
+  inherit: { label: TRIGGERS_COPY.notifyInherit, hint: TRIGGERS_COPY.notifyInheritHint },
   auto: { label: TRIGGERS_COPY.notifyAuto, hint: TRIGGERS_COPY.notifyAutoHint },
   always: { label: TRIGGERS_COPY.notifyAlways, hint: TRIGGERS_COPY.notifyAlwaysHint },
   never: { label: TRIGGERS_COPY.notifyNever, hint: TRIGGERS_COPY.notifyNeverHint },

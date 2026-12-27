@@ -16,7 +16,7 @@ const TRIGGER_ACTION_IDS = ['cron_list', 'cron_create', 'cron_delete', 'cron_tri
 
 function triggersManifests(): ActionManifest[] {
   const targetProps = { mode: { type: 'string', enum: ['isolated', 'dedicated'] }, profileId: { type: 'string' }, keepLast: { type: 'integer' }, targetConversationId: { type: 'integer' } }
-  const workflowProps = { workflowPresetId: { type: 'string' }, notify: { type: 'string', enum: ['auto', 'always', 'never'] } }
+  const workflowProps = { workflowPresetId: { type: 'string' }, notify: { type: 'string', enum: ['inherit', 'always', 'auto', 'never'] } }
   const idSchema = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }
   return [
     makeActionManifest({ pluginId: 'builtin:triggers', id: 'cron_list', description: 'List cron tasks', cli: { command: ['cron', 'list'] } }),
@@ -64,8 +64,8 @@ test('cron & webhook subcommand families: paths, coercion, --current, --input, v
   assert.deepEqual(lastHit()?.body, {
     input: { id: 'ci-watch', schedule: '*/5 * * * *', text: 'check CI status and summarize', description: '5-minute check', timezone: 'Asia/Shanghai', catchUp: true, mode: 'isolated', profileId: 'ops', keepLast: 5 },
   })
-  await json(['cron', 'create', '--id', 'run-check', '--schedule', '*/5 * * * *', '--workflow-preset-id', 'check', '--notify', 'auto'])
-  assert.deepEqual(lastHit()?.body, { input: { id: 'run-check', schedule: '*/5 * * * *', workflowPresetId: 'check', notify: 'auto' } })
+  await json(['cron', 'create', '--id', 'run-check', '--schedule', '*/5 * * * *', '--workflow-preset-id', 'check', '--notify', 'inherit'])
+  assert.deepEqual(lastHit()?.body, { input: { id: 'run-check', schedule: '*/5 * * * *', workflowPresetId: 'check', notify: 'inherit' } })
   assert.deepEqual(await json(['cron', 'trigger', '--id', 'run-check']), { triggered: true, runId: 'run-workflow-preview' })
   assert.deepEqual(await json(['cron', 'delete', '--id', 'ci-watch']), { deleted: true })
 

@@ -18,7 +18,7 @@ import { useTempDir } from './helpers/plugin-test-env.js'
 import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const baseRun = (over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => ({
-  id: 'wf_1', name: 'sync-ledger', kind: 'workflow', status: 'running', createdAt: 1_000, updatedAt: 1_000, ...over,
+  id: 'wf_1', name: 'sync-ledger', kind: 'workflow', notify: 'always', status: 'running', createdAt: 1_000, updatedAt: 1_000, ...over,
 })
 
 describe('standalone workflow notifications', () => {
@@ -59,9 +59,17 @@ describe('standalone workflow notifications', () => {
     const aborted = buildStandaloneSettlementNotification(baseRun({ id: 'wf_3', name: 'cleanup', status: 'aborted', updatedAt: 6_000, settledAt: 6_000 }))
     assert.deepEqual([aborted?.level, aborted?.body], ['warning', { en: 'Aborted after 5.0s', 'zh-CN': '运行已中止 · 耗时 5.0s' }])
 
-    const trigger = { kind: 'cron', id: 'nightly', rev: 'rev-1', deliveryId: 'manual-tick', notify: 'auto' } as const
-    assert.equal(buildStandaloneSettlementNotification(baseRun({ status: 'aborted', trigger }))?.level, 'warning')
-    assert.equal(buildStandaloneSettlementNotification(baseRun({ status: 'aborted', trigger: { ...trigger, notify: 'never' } })), null)
+    const trigger = { kind: 'cron', id: 'nightly', rev: 'rev-1', deliveryId: 'manual-tick' } as const
+    assert.equal(buildStandaloneLaunchNotification(baseRun({ trigger })), null)
+    for (const notify of ['auto', 'never'] as const) {
+      assert.equal(buildStandaloneLaunchNotification(baseRun({ notify })), null)
+      assert.equal(buildStandaloneSettlementNotification(baseRun({ notify, status: 'completed' })), null)
+      for (const status of ['failed', 'aborted'] as const) {
+        assert.equal(!!buildStandaloneSettlementNotification(baseRun({ notify, status })), notify === 'auto')
+      }
+      const result = { notify: true, message: 'Check the latest report' }
+      assert.equal(buildStandaloneSettlementNotification(baseRun({ notify, status: 'completed', result }))?.body, notify === 'auto' ? result.message : undefined)
+    }
 
     const settledBase = baseRun({ status: 'completed', updatedAt: 2_000, settledAt: 2_000 })
     for (const ignored of [{ ...settledBase, conversationId: 42 }, { ...settledBase, kind: 'subagent' as const }, { ...settledBase, status: 'running' as const }]) {
@@ -72,7 +80,7 @@ describe('standalone workflow notifications', () => {
   it('matches active standalone runs by carrier/node conversationId and composes pending-ask alerts', () => {
     const runs: WorkflowRunSummary[] = [
       baseRun({ id: 'wf_bound', name: 'bound', conversationId: 1, nodes: [{ id: 'n1', label: 'n1', kind: 'agent', status: 'running', conversationId: 10 }] }),
-      baseRun({ id: 'wf_standalone', name: 'deploy', presetName: '发版预检', carrierConversationId: 20, nodes: [{ id: 'n2', label: 'n2', kind: 'agent', status: 'running', conversationId: 21 }] }),
+      baseRun({ id: 'wf_standalone', notify: 'never', name: 'deploy', presetName: '发版预检', carrierConversationId: 20, nodes: [{ id: 'n2', label: 'n2', kind: 'agent', status: 'running', conversationId: 21 }] }),
     ]
     assert.equal(findActiveStandaloneRunForConversation(runs, 10), undefined)
     assert.equal(findActiveStandaloneRunForConversation(runs, 20)?.id, 'wf_standalone')
@@ -115,6 +123,27 @@ describe('standalone workflow notifications', () => {
       `started:${started.id}:running`, `settled:${started.id}:completed`,
       `started:${replayed.id}:running`, `settled:${replayed.id}:completed`,
     ])
+  })
+
+  it('snapshots preset and single-run policies for inspection, cloning, reruns and checkpoint replays', async (t) => {
+    const service = openTestService(t)
+    await service.save({ script: 'export const meta = { name: "daily", description: "Daily check" }\nreturn { count: 3 }' })
+    const preset = { id: 'check', name: 'Daily', workflowName: 'daily', overwrite: true }
+    await service.savePreset({ ...preset, notify: 'never' })
+    const quiet = await runAndWait(service, { preset: preset.id })
+    const once = await runAndWait(service, { preset: preset.id, notify: 'auto' })
+    assert.equal(service.getPreset(preset.id).notify, 'never')
+    await service.savePreset({ ...preset, notify: 'always' })
+    assert.deepEqual([quiet.notify, once.notify, service.getRun(quiet.id).notify], ['never', 'auto', 'never'])
+    assert.deepEqual(service.getRun(quiet.id).result, { count: 3 })
+    assert.equal(service.listRuns().find(r => r.id === once.id)?.notify, 'auto')
+    const copy = await service.savePreset({ fromRunId: quiet.id, name: 'Copy' })
+    assert.equal(copy.preset.notify, 'never')
+    assert.equal((await runAndWait(service, { rerunFromRunId: quiet.id })).notify, 'never')
+    assert.equal((await runAndWait(service, { rerunFromRunId: quiet.id, notify: 'always' })).notify, 'always')
+    assert.equal((await runAndWait(service, { resumeFromRunId: once.id })).notify, 'auto')
+    assert.equal((await runAndWait(service, { name: 'daily' })).notify, 'always')
+    await assert.rejects(service.run({ name: 'daily', conversationId: 1, notify: 'never' }), { code: 'validation_error' })
   })
 
   it('lets only one concurrent replay with an asynchronous source take over a run', async (t) => {

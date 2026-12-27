@@ -3,8 +3,8 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { HelmxError, type NotificationEvent } from '@helmx/protocol'
-import type { WorkflowPreset, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../src/contracts.js'
-import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation, type WorkflowTrigger } from '../src/workflow-automation.js'
+import type { WorkflowPreset, WorkflowRunSummary, WorkflowRunsSignalDocState, WorkflowNotifyPolicy, WorkflowTrigger } from '../src/contracts.js'
+import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from '../src/workflow-automation.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import { createMemoryKvStore, type RunHeader } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, createTempDir, deferred, makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
@@ -14,7 +14,7 @@ import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 const presetId = 'automation-preset'
 const workflowName = 'automation-test'
 const trigger = (overrides: Partial<WorkflowTrigger> = {}): WorkflowTrigger => ({
-  kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId: 'delivery-1', notify: 'auto', ...overrides,
+  kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId: 'delivery-1', ...overrides,
 })
 const fields = {
   mode: { type: 'string', default: 'preset-default' },
@@ -260,7 +260,7 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
     .map(event => event.payload as NotificationEvent).filter(notice => notice.tag === `helmx-wf-run-${id}`)
   const inspect = async (runId: string) => ((await action('inspect', { runId })) as { run: WorkflowRunSummary }).run
   const list = async (query: Record<string, unknown>) => (await action('runs', query)) as { runs: WorkflowRunSummary[]; nextCursor?: string }
-  const launch = (source: WorkflowTrigger, payload?: unknown) => automation.run({ presetId, fingerprint: automation.bind(presetId, payload !== undefined), trigger: source, payload })
+  const launch = (source: WorkflowTrigger, payload?: unknown, notify?: WorkflowNotifyPolicy) => automation.run({ presetId, fingerprint: automation.bind(presetId, payload !== undefined), trigger: source, payload, notify })
   await action('save', { script: script(`
     await action('env.exec', { command: 'held effect' })
     if (args.webhook?.fail) throw new Error('test failure')
@@ -289,8 +289,8 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
   } finally { release.resolve() }
 
   const failed = await launch(trigger({ deliveryId: 'delivery-3' }), { fail: true })
-  const mutedFailure = await launch(trigger({ deliveryId: 'delivery-4', notify: 'never' }), { fail: true })
-  const always = await launch(trigger({ kind: 'cron', notify: 'always' }))
+  const mutedFailure = await launch(trigger({ deliveryId: 'delivery-4' }), { fail: true }, 'never')
+  const always = await launch(trigger({ kind: 'cron' }), undefined, 'always')
   const { run: manual } = (await action('run', { preset: presetId, wait: true })) as { run: WorkflowRunSummary }
   await waitFor(() => [alert, failed, always].every(({ id }) => notices(id).length === 1))
   await waitFor(async () => (await inspect(mutedFailure.id)).status === 'failed')
@@ -312,6 +312,36 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
 })
 
 
+test('manual silent runs retain results and errors without a launch notice, unread badge or settlement notice', async (t) => {
+  const backend = new WorkflowPluginBackendStub({ initialConversations: [] })
+  const fixture = workflowPluginFixture(t, 'helmx-wf-manual-notify-', backend)
+  const host = await fixture.open()
+  await host.start()
+  const action = (id: string, input: object) => host.invokeAction(WORKFLOW_PLUGIN_ID, id, input)
+  const preset = { id: presetId, name: 'Saved', workflowName, notify: 'never' }
+  await action('save', { script: script(`if (args.webhook?.fail) throw new Error('report failed')
+    return { notify: true, message: 'Report ready' }`) })
+  await action('preset_save', preset)
+  for (const invalid of [{ notify: 'inherit' }, { notify: 'never', args: { mode: 42 } }]) {
+    await assert.rejects(action('run', { preset: presetId, ...invalid }), isCode('validation_error'))
+  }
+  await assert.rejects(action('preset_save', { ...preset, notify: 'quiet' }), isCode('validation_error'))
+  const start = async (input: object) => ((await action('run', input)) as { run: WorkflowRunSummary }).run
+  const silent = await start({ preset: presetId, wait: true })
+  const failure = await start({ name: workflowName, notify: 'never', args: { webhook: { fail: true } } })
+  await waitFor(() => backend.events.some(e => e.type === 'workflow.settled' && (e.payload as WorkflowRunSummary).id === failure.id))
+  const failed = ((await action('inspect', { runId: failure.id })) as { run: WorkflowRunSummary }).run
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error ?? '', /report failed/)
+  assert.deepEqual(silent.result, { notify: true, message: 'Report ready' })
+  const once = await start({ preset: presetId, wait: true, notify: 'auto' })
+  const notices = backend.events.filter(e => e.type === 'notification').map(e => e.payload as NotificationEvent)
+  assert.deepEqual(notices.map(n => n.tag), [`helmx-wf-run-${once.id}`])
+  assert.match(String(notices[0]?.body), /^Report ready/)
+  const signal = host.getPublicDoc(WORKFLOW_PLUGIN_ID, 'runs-signal').value as WorkflowRunsSignalDocState
+  assert.deepEqual(signal.activityItems.map(item => item.id), [once.id])
+})
+
 test('never mutes settlement while an automated carrier can still request approval', async (t) => {
   const awaiting = deferred()
   const finish = deferred<string>()
@@ -330,7 +360,7 @@ test('never mutes settlement while an automated carrier can still request approv
   await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script: script('return await agent("approval needed")') })
   await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', { id: presetId, name: 'Automation', workflowName, cwd: fixture.dataDir })
   const automation = host.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
-  const { id } = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger: trigger({ notify: 'never' }) })
+  const { id } = await automation.run({ presetId, fingerprint: automation.bind(presetId, false), trigger: trigger(), notify: 'never' })
   const notifications = () => backend.events.filter(event => event.type === 'notification').map(event => event.payload as NotificationEvent)
   try {
     await awaiting.promise

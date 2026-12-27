@@ -20,7 +20,7 @@ import {
 import { join, resolve } from 'node:path'
 import { nativeRealpathSync, sameCanonicalPath } from '@helmx/env-io'
 import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue, validateOrThrow } from '@helmx/protocol'
-import { WORKFLOW_DATE_RULES_SCHEMA } from '../../contracts.js'
+import { WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -340,6 +340,9 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
     if (rec[field] !== undefined && !nonEmpty(rec[field])) fail(`${field} invalid`)
   }
   if (rec['args'] !== undefined && !isPlainObject(rec['args'])) fail('args must be a plain object')
+  if (rec['notify'] !== undefined) {
+    validateOrThrow(WORKFLOW_NOTIFY_SCHEMA, rec['notify'], `workflow preset ${key} notify invalid`, 'workflow_preset_corrupt', 500, { presetId: key })
+  }
   if (rec['dateRules'] !== undefined) {
     validateOrThrow(WORKFLOW_DATE_RULES_SCHEMA, rec['dateRules'], `workflow preset ${key} dateRules invalid`, 'workflow_preset_corrupt', 500, { presetId: key })
   }
@@ -511,6 +514,7 @@ export class PresetStore {
       })
     }
 
+    if (payload.notify !== undefined) validateOrThrow(WORKFLOW_NOTIFY_SCHEMA, payload.notify, 'Invalid preset notification policy')
     const validatedNodeId = assertValidNodeIdOption(payload.nodeId)
     const nodeId = validatedNodeId !== undefined && validatedNodeId !== 'local' ? validatedNodeId : undefined
     const cwd = assertValidAbsoluteCwd(payload.cwd)
@@ -548,6 +552,7 @@ export class PresetStore {
       profileId,
       args: normalizedArgs,
       dateRules: payload.dateRules?.map((rule) => ({ ...rule })),
+      notify: payload.notify,
       confirmBeforeRun: payload.confirmBeforeRun === true ? true : undefined,
       pinned: payload.pinned === true ? true : undefined,
       createdAt: existing?.createdAt ?? now,

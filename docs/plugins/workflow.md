@@ -29,7 +29,22 @@
 - **对话中的工作流引用**。在输入框任意位置输入 `@` 并选择「工作流」分组，或直接按名称和描述搜索。可在同一条消息里附多个定义。「绑定新会话」将同样的引用放进待命草稿，首次发送时才创建会话。可以引用定义来提问、比较或讨论修改。助手会看到名称、描述、用途与参数 Schema，源码通过 `builtin:workflow.get` 按需读取。
 - **对话中的运行确认**。请求运行引用的定义时，助手可以预填已知参数。`run`、`run_graph` 和 `SubagentWorkflow` 共用启动确认。引擎解析执行目标和相对日期，AskDoc 按定义的参数 Schema 展示默认值和预填值。你可以补充必填项或修改参数，再选择「确认并运行」。服务端校验提交的最终值。校验失败时可在原卡片修正。批准只授权这一次启动。取消、拒绝、超时或请求中断会结束待确认请求。审批期间定义内容或执行环境改变时，需要重新申请。获批启动后，断点恢复沿用已确认的源码与参数快照。当前回合里的引用按实际启动的定义匹配，发起较早消息里的引用可传 `reference` 字段。工作流库独立运行、预设、自动化编排和 DSL 嵌套沿用原入口。
 - 工作台将等待审批的任务排在最前，其次是运行中的任务，两组均按创建时间倒序。已结束任务按结束时间倒序，首屏最多显示最近 20 条已结束的顶层任务，点击「加载更多」继续查看。卡片保留子任务和续跑关系，数量徽章显示总数。
-- **全屏「工作流库」**：从左侧一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不在「视图」列表中重复展示；`screen:builtin:workflow/library`，带独立在途任务 `standaloneRunningCount` 与状态指示灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。运行记录可搜索全部匹配历史，点击「加载更多」向下追加。工作流定义和快捷预设的详情页也按各自范围每次加载 20 条，标签显示匹配总数。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`/`dateRules`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义弹窗填参后提交运行）统一走**免弹窗通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义弹窗提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行弹窗时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
+- **工作流库**。从侧边栏打开「工作流库」，可查看工作流定义、快捷预设和运行记录。快捷预设跨设备同步执行目标、参数、日期规则与运行通知。点击行尾按钮或在全局搜索中按 `Alt+Enter` 可直接运行。设置了 `confirmBeforeRun` 的预设会先请求确认。打开定义可填写本次参数。启动后表单自动关闭。
+- **运行记录**。定义和预设的历史记录每页显示 20 条。可以搜索历史、查看实时步骤与结果、处理审批、中止、全新重跑、断点重放，或把结果带进对话。入口指示灯在运行时显示蓝色，等待审批时显示黄色。
+
+### 独立运行通知
+
+在工作流定义的「运行」页选择本次通知方式，或在快捷预设里保存常用设置。命令行对应 `workflows run --notify` 和 `workflows preset-save --notify`。
+
+| 运行通知 | 手动启动时 | 运行结束时 |
+| --- | --- | --- |
+| 全部通知 `always` | 页面提示已启动 | 成功、失败、中止都通知 |
+| 按需通知 `auto` | 无 | 失败或中止时通知。成功时仅当结果对象含 `notify: true` 才通知，可用 `message` 提供摘要 |
+| 静默运行 `never` | 无 | 无通知，也不显示完成或失败的未读标记 |
+
+单次指定优先于预设。预设未指定时，手动运行默认全部通知，Cron 和 Webhook 默认按需通知。触发器可单独覆盖预设，自动运行始终跳过启动提示。`runs` 和 `inspect` 的 `notify` 显示启动时确定的策略。修改预设只影响之后通过该预设启动的运行。重跑、续跑和 `--from-run-id` 克隆默认沿用原运行的策略，可显式覆盖。
+
+三种方式都保留运行状态、日志和结果。静默时，参数错误、节点离线等启动错误仍会直接返回，等待审批仍会提醒。启动、审批与结束通知使用同一个运行标识，点「查看」可打开对应详情。`--wait` 仍会返回运行结果或报告失败。会话内运行保留原有结果汇报机制，绑定会话时不能显式传入 `notify`。
 
 ### CLI 速用示例
 
@@ -41,7 +56,7 @@ helmx workflows save --skill '{"skillId":"code-review","path":"workflows/review.
 
 # 2. 独立脚本无会话运行与快捷预设：支持已保存名、预设、本地文件、跨节点 --script-path 或 --skill
 helmx workflows preset-save --id deploy-staging --name "发布测试服" --workflow-name deploy --node-id gpu-1 --cwd /srv/app --args '{"env":"staging"}'
-helmx workflows run --preset deploy-staging --wait --result-only
+helmx workflows run --preset deploy-staging --notify never --wait --result-only
 echo '{"branch":"main"}' | helmx workflows run code-review-pipeline --args-file - --wait --result-only
 helmx workflows run --skill '{"skillId":"code-review","path":"workflows/review.js"}' --args '{"branch":"main"}' --wait
 
@@ -146,9 +161,9 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 | `save` | `helmx workflows save [file]` | 保存脚本为跨会话资产（`script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 三选一互斥；位置参数支持读本地文件，亦支持 `--script-path` / `--skill` / `--node-id` / `--cwd`；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
 | `preset_list` | `helmx workflows presets` | 列出服务端持久化的快捷预设，O(1) 聚合按 `presetId` 隔离的 `lastRun` 与实时健康状态（`idempotent: true`） |
-| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；`args` 保存时按 `meta.inputSchema` 连同 `default` 补全一起校验，但按原样持久化、不固化 `default`；可保存 `--date-rules`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏的实际参数，禁止持久化明文机密、`[REDACTED]` 或原型污染键） |
+| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；`args` 保存时按 `meta.inputSchema` 连同 `default` 补全一起校验，但按原样持久化、不固化 `default`；可保存 `--date-rules` 和 `--notify`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏的实际参数，禁止持久化明文机密、`[REDACTED]` 或原型污染键） |
 | `preset_delete` | `helmx workflows preset-delete <id>` | 删除快捷预设（不影响原工作流定义与历史运行记录） |
-| `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `--reference <name>`（对话中审批启动）/ `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点与参数，`--args` 作为本次输入按 `meta.inputSchema.properties` 合并（仅显式声明且自带 `properties` 的对象递归合并，数组 / 未声明键 / `null` 整体替换，合并后再统一补全 `default` 并校验；原型污染键与非 JSON 值带字段路径 `400` 拒绝），远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
+| `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `--reference <name>`（对话中审批启动）/ `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点、通知策略与参数，`--notify` 可覆盖本次独立运行的通知策略，`--args` 作为本次输入按 `meta.inputSchema.properties` 合并（仅显式声明且自带 `properties` 的对象递归合并，数组 / 未声明键 / `null` 整体替换，合并后再统一补全 `default` 并校验；原型污染键与非 JSON 值带字段路径 `400` 拒绝），远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
 | `runs` | `helmx workflows runs` | 列出运行记录。支持按会话、独立运行、工作流定义、预设、状态和关键词筛选。用 `--limit <n>` 分页，后续请求可将 `nextCursor` 传给 `--before <cursor>`，或使用 `--offset <n>`。返回匹配总数 `total`。加 `--order display` 可按工作流库的审批、运行和结束时间顺序查看。 |
 | `task_page` | `helmx workflows task-page` | 查询会话执行树的顶层任务。首页带活跃任务，后续用 `--before <cursor>` 查看更早的已结束任务。`--focus-run-id <id>` 可随首页返回目标运行所在任务。 |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态、进度时间线与已脱敏 `args`/`argsRedacted`，`idempotent: true`） |

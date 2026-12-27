@@ -20,7 +20,7 @@ import {
 import type { WorkflowAutomation } from '../../workflow-automation.js'
 import { automationSourceHash, automationTarget, bindingPassesPayload, prepareAutomationBinding } from '../automation.js'
 import type { RunRuntimeCaps, WorkflowMeta } from '../dsl/types.js'
-import { workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
+import { WORKFLOW_NOTIFY_SCHEMA, workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -683,6 +683,7 @@ const AUTOMATION_RUN_SCHEMA = s.object({
   presetId: s.string({ minLength: 1, maxLength: 64 }),
   fingerprint: s.string({ minLength: 1, maxLength: 128 }),
   trigger: WORKFLOW_TRIGGER_SCHEMA,
+  notify: s.optional(WORKFLOW_NOTIFY_SCHEMA),
   payload: s.optional(s.unknown()),
 })
 
@@ -804,7 +805,7 @@ export class WorkflowService {
   }
 
   async savePreset(request: WorkflowPresetSaveRequest): Promise<WorkflowPresetSaveResult> {
-    let { workflowName, nodeId, cwd, profileId, args } = request
+    let { workflowName, nodeId, cwd, profileId, args, notify } = request
     if (request.fromRunId !== undefined) {
       const { header, detail } = this.loadRunHeaderAndDetail(request.fromRunId)
       if (header.kind !== 'workflow') {
@@ -825,6 +826,7 @@ export class WorkflowService {
           savedName: header.savedName,
         })
       }
+      notify ??= header.notify
       workflowName ??= header.savedName
       nodeId ??= header.nodeId
       cwd ??= header.cwd
@@ -855,6 +857,7 @@ export class WorkflowService {
         profileId,
         args,
         dateRules: request.dateRules,
+        notify,
         confirmBeforeRun: request.confirmBeforeRun,
         pinned: request.pinned,
         overwrite: request.overwrite,
@@ -875,7 +878,7 @@ export class WorkflowService {
     },
     run: async (input) => {
       this.core.assertNotClosed()
-      const { presetId, trigger, fingerprint, payload } = parseOrThrow(AUTOMATION_RUN_SCHEMA, input, 'Invalid workflow automation launch')
+      const { presetId, trigger, fingerprint, notify, payload } = parseOrThrow(AUTOMATION_RUN_SCHEMA, input, 'Invalid workflow automation launch')
       if ([trigger.id, trigger.rev, trigger.deliveryId].some(value => this.core.redact(value) !== value)) {
         throw new HelmxError('validation_error', '触发来源标识不得包含已登记的机密', 400)
       }
@@ -894,7 +897,7 @@ export class WorkflowService {
       }
       this.pendingAutomationLaunches++
       try {
-        const { id } = await this.launch({ preset: presetId }, undefined, { fingerprint, trigger: triggerSnapshot, payload: payloadSnapshot })
+        const { id } = await this.launch({ preset: presetId }, undefined, { fingerprint, trigger: triggerSnapshot, notify, payload: payloadSnapshot })
         return { id }
       } finally {
         this.pendingAutomationLaunches--
@@ -1184,6 +1187,7 @@ export class WorkflowService {
       throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
     }
     const explicitLabel = request.label?.trim()
+    const requestedNotify = request.notify === undefined ? undefined : parseOrThrow(WORKFLOW_NOTIFY_SCHEMA, request.notify, 'Invalid workflow notification policy')
 
     assertValidNodeIdOption(request.nodeId)
     const normalizedCwd = assertValidAbsoluteCwd(request.cwd)
@@ -1237,29 +1241,32 @@ export class WorkflowService {
       rerunDetail = loaded.detail
     }
 
-    let replayHeader: RunHeader | undefined
+    let replayHeader: DslWorkflowRunHeader | undefined
     let replayDetail: RunDetail | undefined
     if (request.resumeFromRunId !== undefined) {
       const loaded = this.loadRunHeaderAndDetail(request.resumeFromRunId)
-      replayHeader = loaded.header
-      replayDetail = loaded.detail
-      assertResumeConversationMatch(replayHeader, request.conversationId)
-      this.assertResumeAvailable(replayHeader.id)
-      if (replayHeader.kind === 'subagent') {
-        if (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined) {
-          throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId', 400)
+      assertResumeConversationMatch(loaded.header, request.conversationId)
+      this.assertResumeAvailable(loaded.header.id)
+      if (loaded.header.kind === 'subagent') {
+        if (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined || requestedNotify !== undefined) {
+          throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId/notify', 400)
         }
-        return this.subagentDriver.resumeSubagentByRunId(replayHeader, replayDetail, {
-          work: this.resolveWork(replayHeader.conversationId, request.workId, replayHeader, context?.inputIds),
+        return this.subagentDriver.resumeSubagentByRunId(loaded.header, loaded.detail, {
+          work: this.resolveWork(loaded.header.conversationId, request.workId, loaded.header, context?.inputIds),
           parentToolCallId,
           explicitLabel,
           notifyParentOnSettle: context?.notifyParentOnSettle,
           hasSources: explicitSources.length > 0,
         })
       }
+      replayHeader = loaded.header
+      replayDetail = loaded.detail
     }
 
     const conversationId = request.conversationId ?? replayHeader?.conversationId ?? rerunHeader?.conversationId
+    if (conversationId !== undefined && requestedNotify !== undefined) {
+      throw new HelmxError('validation_error', 'notify 仅适用于独立工作流运行', 400)
+    }
     const work = this.resolveWork(conversationId, request.workId, replayHeader ?? rerunHeader, context?.inputIds)
     if (conversationId !== undefined && (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined)) {
       throw new HelmxError(
@@ -1301,7 +1308,7 @@ export class WorkflowService {
         if (effectiveProfileId !== undefined) {
           await this.assertProfileExists(effectiveProfileId, `源运行关联的 profileId 不存在：${effectiveProfileId}`, { runId: rerunHeader.id, profileId: effectiveProfileId })
         }
-      } else if (replayHeader?.kind === 'workflow') {
+      } else if (replayHeader !== undefined) {
         for (const [field, reqVal, recVal] of [
           ['nodeId', effectiveNodeId, replayHeader.nodeId],
           ['cwd', effectiveCwd, replayHeader.cwd],
@@ -1525,6 +1532,7 @@ export class WorkflowService {
     const journalPath = this.core.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined
     const skillDisplayName = skillSource !== undefined ? `${skillSource.skillId}/${skillSource.path}` : undefined
+    const inheritedNotify = resolvedPreset?.notify ?? rerunHeader?.notify ?? replayHeader?.notify
     const notifyParentOnSettle =
       conversationId !== undefined &&
       (context?.notifyParentOnSettle === true || (work !== undefined && context?.notifyBoundWork === true) ||
@@ -1555,6 +1563,9 @@ export class WorkflowService {
       presetId: resolvedPreset?.id ?? rerunHeader?.presetId,
       presetName: resolvedPreset?.name ?? rerunHeader?.presetName,
       trigger: automation?.trigger,
+      notify: conversationId === undefined
+        ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? (automation ? 'auto' : 'always')
+        : undefined,
       automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
       skillSource,
       replayedFrom: replayHeader?.id,

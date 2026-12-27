@@ -54,6 +54,17 @@ describe('后台 workflow run 通知与恢复', () => {
     await checkOnRestart({ dataDir, host, kv }, () => checkDelivery(notify), fail ? 2 : 1)
   })
 
+  it('静默预设在会话中启动时仍向父会话汇报结果', async (t) => {
+    const host = makeHost()
+    const service = openTestService(t, { host })
+    await service.save({ script: AGENT_SCRIPT })
+    await service.savePreset({ id: 'quiet', name: 'Quiet', workflowName: 'bg-notify', notify: 'never' })
+    const run = await service.run({ conversationId: 1, preset: 'quiet' }, { notifyParentOnSettle: true })
+    await service.wait(run.id)
+    assert.equal(run.notify, undefined)
+    assert.deepEqual(host.settledCalls.map(call => [call.parentConversationId, call.summary.result]), [[1, '后台节点结果']])
+  })
+
   it('补发时沿用结算模型，忽略后续空闲切模和子会话的新配置', async (t) => {
     const dataDir = createTempDir(t, 'wf-bgnotify-model-')
     const kv = createMemoryKvStore<RunHeader>()

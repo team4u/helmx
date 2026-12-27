@@ -11,7 +11,7 @@ import {
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
-import { turnInputIds, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { turnInputIds, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
@@ -106,6 +106,7 @@ const RUN_ACTION_INPUT_SCHEMA = s.object({
   label: s.optional(s.string({ minLength: 1, description: 'Optional display label for this run (overrides meta.name / preset.name / skillId/path / scriptPath basename)' })),
   args: s.optional(s.unknown({ description: 'Arbitrary JSON args passed to the script (merged onto preset args when preset is specified: nested objects declared in meta.inputSchema merge recursively; arrays, undeclared keys, and null replace wholesale)' })),
   dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
+  notify: s.optional(WORKFLOW_NOTIFY_SCHEMA),
   resumeFromRunId: s.optional(s.string({ description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' })),
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' })),
   nodeId: s.optional(s.string({ description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)' })),
@@ -124,10 +125,11 @@ const PRESET_SAVE_INPUT_SCHEMA = s.object({
   profileId: s.optional(s.string({ minLength: 1, description: 'Optional profile ID for agent nodes' })),
   args: s.optional(s.anyObject({ description: 'Default JSON object arguments passed to the workflow (validated against meta.inputSchema with defaults applied, but stored exactly as given; defaults are applied at launch)' })),
   dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
+  notify: s.optional(WORKFLOW_NOTIFY_SCHEMA),
   confirmBeforeRun: s.optional(s.boolean({ description: 'Require explicit confirmation dialog before launching in Web UI' })),
   pinned: s.optional(s.boolean({ description: 'Pin this preset to the top of Quick Presets and Omnibox suggestions' })),
   overwrite: s.optional(s.boolean({ description: 'Allow updating an existing preset with the same ID' })),
-  fromRunId: s.optional(s.string({ minLength: 1, description: 'Clone workflowName, target, and unredacted args from an existing workflow run' })),
+  fromRunId: s.optional(s.string({ minLength: 1, description: 'Clone workflowName, target, notify policy and unredacted args from an existing workflow run' })),
 })
 
 const RESUME_FAILED_INPUT_SCHEMA = s.object({

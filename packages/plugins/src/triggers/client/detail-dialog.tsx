@@ -84,7 +84,7 @@ export function TriggerDetailDialog({
     value: formatTriggerTargetSummary(trigger, locale, presetLabel),
   }] : []
   if (workflowPresetId) {
-    targetFields.push({ key: t(TRIGGERS_COPY.notifyField), value: t(TRIGGER_NOTIFY_COPY[trigger?.notify ?? 'auto'].label) })
+    targetFields.push({ key: t(TRIGGERS_COPY.notifyField), value: t(TRIGGER_NOTIFY_COPY[trigger?.notify ?? 'inherit'].label) })
     if (webhook) targetFields.push({ key: t(TRIGGERS_COPY.passPayload), value: t(webhook.passPayload ? TRIGGERS_COPY.on : TRIGGERS_COPY.off) })
   }
   const targetConversationId = cronJob?.targetConversationId ?? webhook?.targetConversationId

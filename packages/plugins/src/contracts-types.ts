@@ -4,7 +4,6 @@
  * of server-only SDK/TypeBox declarations).
  */
 import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
-import type { WorkflowTrigger } from './workflow-automation.js'
 import type { WorkflowDateRule } from './workflow/date-rule-contract.js'
 export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/date-rule-contract.js'
 export * from './git-diff/git-diff-types.js'
@@ -12,6 +11,16 @@ export * from './git-diff/git-diff-types.js'
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const
 export const CHANGES_SCREEN_ID = 'inspector' as const
 export const CHANGES_PANEL_ID = 'changes' as const
+
+export const WORKFLOW_NOTIFY_POLICIES = ['always', 'auto', 'never'] as const
+export type WorkflowNotifyPolicy = typeof WORKFLOW_NOTIFY_POLICIES[number]
+
+export interface WorkflowTrigger {
+  kind: 'cron' | 'webhook'
+  id: string
+  rev: string
+  deliveryId: string
+}
 
 export type WorkflowRunStatus = 'running' | 'completed' | 'failed' | 'aborted'
 
@@ -167,6 +176,8 @@ export interface WorkflowRunSummary {
   presetName?: string
   /** 由自动触发能力记录的运行来源。 */
   trigger?: WorkflowTrigger
+  /** 独立运行启动时确定的通知策略。 */
+  notify?: WorkflowNotifyPolicy
   /** 触发本次 run 的技能包伴生脚本来源（从 `skill: { skillId, path }` 启动时保留）。 */
   skillSource?: WorkflowSkillRef
   /** 经 inspect 返回的已脱敏运行参数（列表投影与高频 sessionDoc 不携带）。 */
@@ -243,6 +254,7 @@ export interface WorkflowPreset {
   profileId?: string
   args?: Record<string, unknown>
   dateRules?: WorkflowDateRule[]
+  notify?: WorkflowNotifyPolicy
   confirmBeforeRun?: boolean
   pinned?: boolean
   createdAt: number

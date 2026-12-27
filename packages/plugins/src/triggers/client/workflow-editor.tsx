@@ -8,7 +8,7 @@ import { parsePayloadWorkflows, useWorkflowQuery, workflowPresetLabel, type Trig
 
 type PresetsQuery = ReturnType<typeof useWorkflowQuery<TriggerPreset[]>>
 const TRIGGER_ID = /^[A-Za-z0-9_-]{1,64}$/
-const NOTIFY_OPTIONS = ['auto', 'always', 'never'] as const
+const NOTIFY_OPTIONS = Object.keys(TRIGGER_NOTIFY_COPY) as TriggerNotify[]
 
 export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, revision, onClose, onSaved }: {
   editor: WorkflowTriggerEditor
@@ -33,7 +33,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
   const [catchUp, setCatchUp] = useState(job?.catchUp ?? false)
   const [presetId, setPresetId] = useState(boundPresetId ?? '')
   const [reauthorize, setReauthorize] = useState(false)
-  const [notify, setNotify] = useState<TriggerNotify>(existing?.notify ?? 'auto')
+  const [notify, setNotify] = useState<TriggerNotify>(existing?.notify ?? 'inherit')
   const [passPayload, setPassPayload] = useState(webhook?.passPayload ?? false)
   const secret = useRef<HTMLInputElement>(null)
   const [hasSecret, setHasSecret] = useState(false)
@@ -60,7 +60,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
   // Omit the preset ID on settings-only edits so a save cannot silently authorize a new version.
   const patch = {
     ...(authorize ? { workflowPresetId: presetId } : {}),
-    ...(presetChanged || notify !== (existing?.notify ?? 'auto') ? { notify } : {}),
+    ...(presetChanged || notify !== (existing?.notify ?? 'inherit') ? { notify } : {}),
     ...(creating || description !== (existing?.description ?? '') ? { description } : {}),
     ...(isCron ? {
       ...(creating || schedule.trim() !== job?.schedule ? { schedule: schedule.trim() } : {}),
@@ -123,7 +123,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
           <Checkbox label={t(C.reauthorize)} checked={reauthorize} onChange={setReauthorize} disabled={actions.pending || !eligiblePreset || !catalogReady} />
         )}
         <p className="tg-note">{t(authorize ? C.authorizationHint : C.settingsOnlyHint)}</p>
-        <Field htmlFor={false} hint={t(TRIGGER_NOTIFY_COPY[notify].hint)}>
+        <Field label={t(C.notifyField)} htmlFor={false} hint={t(TRIGGER_NOTIFY_COPY[notify === 'inherit' && preset ? preset.notify ?? 'auto' : notify].hint)}>
           <SegmentedControl<TriggerNotify> aria-label={t(C.notifyField)} value={notify} onValueChange={setNotify} disabled={actions.pending}
             items={NOTIFY_OPTIONS.map(value => ({ value, label: t(TRIGGER_NOTIFY_COPY[value].label) }))} />
         </Field>

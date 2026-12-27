@@ -24,6 +24,8 @@ import {
 } from '@helmx/protocol'
 import {
   WORK_ID_PATTERN,
+  WORKFLOW_NOTIFY_SCHEMA,
+  type WorkflowTrigger,
   workIdentity,
   isWorkflowNonResumableCode,
   extractWorktreeExecutionMeta,
@@ -34,7 +36,6 @@ import {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
-import type { WorkflowTrigger } from '../../workflow-automation.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
@@ -51,7 +52,6 @@ export const WORKFLOW_TRIGGER_SCHEMA: Schema<WorkflowTrigger> = s.object({
   id: s.string({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+(?![\\s\\S])' }),
   rev: s.string({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+(?![\\s\\S])' }),
   deliveryId: s.string({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+(?![\\s\\S])' }),
-  notify: s.enum(['auto', 'always', 'never']),
 })
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<WorkflowRunStatus>(['running', 'completed', 'failed', 'aborted'])
@@ -366,6 +366,10 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
   if (r['nonResumableCode'] !== undefined && !isWorkflowNonResumableCode(r['nonResumableCode'])) fail('nonResumableCode invalid')
   if (r['kind'] === 'workflow' && (typeof r['journalPath'] !== 'string' || r['journalPath'] === '')) fail('journalPath invalid')
+  if (r['notify'] !== undefined) {
+    if (r['kind'] !== 'workflow' || r['conversationId'] !== undefined) fail('notify requires a standalone workflow')
+    validateOrThrow(WORKFLOW_NOTIFY_SCHEMA, r['notify'], `workflow run ${key} notify invalid`, 'workflow_record_corrupt', 500, { runId: key })
+  }
   if (r['trigger'] !== undefined) {
     if (r['kind'] !== 'workflow' || r['conversationId'] !== undefined || typeof r['automationSourceHash'] !== 'string' ||
       !/^[a-f0-9]{64}$/.test(r['automationSourceHash'])) fail('automation snapshot invalid')
@@ -931,6 +935,7 @@ export class RunRepository {
     return compactObj({
       id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, ...workIdentity(header),
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
+      notify: wf?.notify,
       trigger: wf?.trigger === undefined ? undefined : { ...wf.trigger },
       skillSource: wf?.skillSource, description: wf?.description, phases: wf?.phases,
       carrierConversationId: wf?.carrierConversationId, nodeId: wf?.nodeId, cwd: wf?.cwd, profileId: wf?.profileId,

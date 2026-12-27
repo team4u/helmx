@@ -225,7 +225,7 @@ describe('triggers-client-interactions', () => {
 const workflowPluginId = 'builtin:workflow'
 const workflowOptions = { pluginId: workflowPluginId }
 const presets = [
-  { id: 'daily-preset', name: 'Daily shortcuts', workflowName: 'daily', cwd: '/workspace' },
+  { id: 'daily-preset', name: 'Daily shortcuts', workflowName: 'daily', cwd: '/workspace', notify: 'never' },
   { id: 'webhook-preset', name: 'CI report', workflowName: 'ci-report', cwd: '/workspace' },
   { id: 'manual-preset', name: 'Manual approval', workflowName: 'daily', confirmBeforeRun: true },
 ]
@@ -271,6 +271,8 @@ describe('workflow trigger bindings', () => {
       if (combobox.getAttribute('aria-expanded') === 'true') await actClick(combobox)
       await choosePreset(dialog, 'Daily shortcuts')
       assert.match(dialog.textContent ?? '', /current workflow definition and preset/)
+      assert.equal(findTab(dialog, 'Use preset').getAttribute('aria-selected'), 'true')
+      assert.match(dialog.textContent ?? '', /Skip result notifications/)
       await actClick(findTab(dialog, 'All results'))
       await actClick(create)
       assert.deepEqual(spy.actionCalls.at(-1), {
@@ -316,7 +318,7 @@ describe('workflow trigger bindings', () => {
       failCreate = false
       await actClick(buttonByText(dialog, 'Authorize and create'))
       assert.deepEqual(spy.actionCalls.at(-1), {
-        actionId: 'webhook_create', input: { id: 'new-hook', description: '', workflowPresetId: 'webhook-preset', notify: 'auto', passPayload: true, secret: signingSecret },
+        actionId: 'webhook_create', input: { id: 'new-hook', description: '', workflowPresetId: 'webhook-preset', notify: 'inherit', passPayload: true, secret: signingSecret },
       })
       assert.ok(!host.querySelector('input[type="password"]'))
     }, { tab: 'webhook' })
@@ -341,7 +343,7 @@ describe('workflow trigger bindings', () => {
       assert.equal(patches.at(-1)?.patch.trigger, 'edit:cron:report')
       let dialog = currentDialog(host)
       assert.match(dialog.textContent ?? '', /keeps the existing authorization/)
-      await actClick(findTab(dialog, 'None'))
+      await actClick(findTab(dialog, 'Silent'))
       await actClick(buttonByText(dialog, /^Save$/))
       assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', notify: 'never' } })
       assert.equal(patches.at(-1)?.patch.trigger, 'cron:report')
@@ -357,6 +359,11 @@ describe('workflow trigger bindings', () => {
       await actClick(buttonByText(currentDialog(host), 'Edit binding'))
       dialog = currentDialog(host)
       assert.ok(!dialog.querySelector('input[type="password"]'))
+      await actClick(findTab(dialog, 'Use preset'))
+      await actClick(buttonByText(dialog, /^Save$/))
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', notify: 'inherit' } })
+      await actClick(buttonByText(currentDialog(host), 'Edit binding'))
+      dialog = currentDialog(host)
       await actClick(mustQuery(dialog, '[aria-label="Pass signed JSON"]'))
       await actClick(buttonByText(dialog, 'Authorize and save'))
       assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', workflowPresetId: 'webhook-preset', passPayload: false } })

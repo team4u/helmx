@@ -18,7 +18,7 @@ const WF_RUN_MANIFESTS = [
     pluginId: 'builtin:workflow', id: 'run', description: 'Start a workflow run',
     inputSchema: {
       type: 'object',
-      properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, resumeFromRunId: { type: 'string' }, conversationId: { type: 'number' }, wait: { type: 'boolean' } },
+      properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, notify: { type: 'string', enum: ['always', 'auto', 'never'] }, resumeFromRunId: { type: 'string' }, conversationId: { type: 'number' }, wait: { type: 'boolean' } },
       additionalProperties: false,
     },
     outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
@@ -240,8 +240,8 @@ test('workflows inspect/abort/runs/run, plugins doc, and workflows run extension
   await fail(['workflows', 'runs', 'wf_1'], 'unexpected_positional')
 
   // run --wait, script file, name, --args, --resume-from-run-id
-  assert.deepEqual((await json<{ run: unknown }>(['workflows', 'run', workflowName, '--wait'])).run, doneRun())
-  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { name: workflowName, wait: true })
+  assert.deepEqual((await json<{ run: unknown }>(['workflows', 'run', workflowName, '--wait', '--notify', 'never'])).run, doneRun())
+  assert.deepEqual((lastHit()?.body as { input: unknown }).input, { name: workflowName, wait: true, notify: 'never' })
   assertMatches((await ok(['workflows', 'run', workflowName, '--wait'])).out, [/wf_w/, /42/])
   assert.equal((await json<{ run: { status: string } }>(['workflows', 'run', workflowName])).run.status, 'running')
 
@@ -282,7 +282,7 @@ test('workflows inspect/abort/runs/run, plugins doc, and workflows run extension
         pluginId: 'builtin:workflow', id: 'run',
         inputSchema: {
           type: 'object',
-          properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, resumeFromRunId: { type: 'string' }, conversationId: { type: 'integer' }, nodeId: { type: 'string' }, cwd: { type: 'string' }, wait: { type: 'boolean' } },
+          properties: { name: { type: 'string' }, script: { type: 'string' }, args: {}, notify: { type: 'string', enum: ['always', 'auto', 'never'] }, resumeFromRunId: { type: 'string' }, conversationId: { type: 'integer' }, nodeId: { type: 'string' }, cwd: { type: 'string' }, wait: { type: 'boolean' } },
           additionalProperties: false,
         },
         outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },

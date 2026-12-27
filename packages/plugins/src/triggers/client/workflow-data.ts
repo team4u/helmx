@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import { asRecord, parseStrictArray, readNonEmptyString, usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
-import type { WorkflowRunsSignalDocState } from '../../contracts-types.js'
+import type { WorkflowNotifyPolicy, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { TRIGGERS_COPY as C } from './copy.ts'
 
 const WORKFLOW_PLUGIN_ID = 'builtin:workflow'
@@ -61,8 +61,10 @@ export function parseTriggerPresets(raw: unknown) {
     const workflowName = readNonEmptyString(preset, 'workflowName')
     if (!id || !name || !workflowName) return undefined
     const health = asRecord(preset['health'])?.['status']
+    const notify = (['always', 'auto', 'never'] as const satisfies readonly WorkflowNotifyPolicy[]).find(value => value === preset['notify'])
+    if (preset['notify'] !== undefined && notify === undefined) return undefined
     return {
-      id, name, workflowName,
+      id, name, workflowName, notify,
       cwd: readNonEmptyString(preset, 'cwd'),
       nodeId: readNonEmptyString(preset, 'nodeId') ?? 'local',
       confirms: preset['confirmBeforeRun'] === true,
