@@ -1,5 +1,5 @@
 import { ToolTiming } from './timeline-timing.js'
-import type { AssistantSegment, AssistantTurn, TimelineItem } from './timeline-model.js'
+import type { AssistantSegment, AssistantTurn, ProcessRange, TimelineItem } from './timeline-model.js'
 import { isStepPlacement, isToolFailed, toolPlacement, type ToolPlacement } from './tool-placement.js'
 
 type ToolSegment = Extract<AssistantSegment, { kind: 'tool' }>
@@ -8,7 +8,7 @@ type TextSegment = Extract<AssistantSegment, { kind: 'text' }>
 type TextBlock = TextSegment & { parts?: TextSegment[] }
 type MessageBlock = TextBlock | Extract<AssistantSegment, { kind: 'failure' }>
 export type ProcessStep = Extract<AssistantSegment, { kind: 'thinking' }> | ToolRecord<'step' | 'log'>
-export type ProcessRecord = ProcessStep | MessageBlock | ToolRecord<'process'>
+export type ProcessRecord = ProcessRange | ProcessStep | MessageBlock | ToolRecord<'process'>
 export type AnswerBlock = MessageBlock | ToolRecord<'record' | 'decision' | 'answer' | 'after-answer'>
 export type TurnBlock = AnswerBlock | ToolRecord<'process'>
 
@@ -38,6 +38,7 @@ export function resolveTurnDetail(view: AssistantTurnPresentation, key: string) 
     }
     return
   }
+  if (record.kind === 'range') return
   if (!isProcessStep(record)) return { record }
   const steps = view.process.filter(isProcessStep)
   return { record, steps, index: steps.indexOf(record) }
@@ -100,6 +101,10 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
       continue
     }
     endProse()
+    if (segment.kind === 'range') {
+      process.push(segment)
+      continue
+    }
     if (segment.kind === 'failure') {
       if (segment.key === failureKey) answer.push(segment)
       else process.push(segment)
@@ -144,6 +149,11 @@ export function summarizeProcess(records: readonly ProcessRecord[]): ProcessSumm
   let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0
   const timing = new ToolTiming()
   for (const step of records) {
+    if (step.kind === 'range') {
+      toolCount += step.toolCount
+      thinkingCount += step.thinkingCount
+      continue
+    }
     if (step.kind !== 'tool' && step.kind !== 'thinking') continue
     if (step.kind === 'thinking') {
       thinkingCount += 1

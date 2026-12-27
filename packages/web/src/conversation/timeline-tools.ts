@@ -164,10 +164,8 @@ export class TurnTools {
       tool.artifactRef = detectArtifactRef(resultText)
     }
     if (fact.presentationMeta) tool.presentationMeta = fact.presentationMeta
-    if (fact.resultTruncation) {
-      tool.resultTruncation = fact.resultTruncation
-      tool.resultEntryId = fact.resultEntryId
-    }
+    if (fact.resultTruncation) tool.resultTruncation = fact.resultTruncation
+    if (fact.resultEntryId !== undefined) tool.resultEntryId = fact.resultEntryId
     if (endedAt !== undefined) tool.endedAt = endedAt
     if (durationMs !== undefined) tool.durationMs = durationMs
     else if (source === 'external' && status !== 'running' && endedAt !== undefined && tool.startedAt !== undefined && endedAt >= tool.startedAt) {

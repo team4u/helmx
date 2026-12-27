@@ -70,7 +70,7 @@ function isRunningTool(row: ActivityRow): row is Extract<ActivityRow, { kind: 't
 export function recentProcessRows(records: Iterable<ProcessRecord | ToolRecord>, maxLines: number): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const record of records) {
-    if (record.kind === 'failure') continue
+    if (record.kind === 'failure' || record.kind === 'range') continue
     if (record.kind === 'tool' && (record.placement === 'log' || isAnswerPlacement(record.placement))) continue
     if (record.kind === 'text') {
       const text = publicLine(record.text).replace(/^#{1,6}\s+/, '').replace(/\*\*|`/g, '').trim()

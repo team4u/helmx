@@ -1,5 +1,6 @@
 import { isJsonObject, type ConversationEntry } from '@helmx/protocol/browser'
-import type { TimelineItem } from './timeline-model.js'
+import type { QualifiedToolView } from './timeline-plugins.js'
+import type { AssistantTurn, ProcessRange, TimelineItem } from './timeline-model.js'
 
 export const isSafePositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 export const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
@@ -8,6 +9,28 @@ export const readPositiveTs = (v: unknown): number | undefined => (typeof v === 
 export const isAssistantMessage = (m: unknown): m is Record<string, unknown> => isJsonObject(m) && m.role === 'assistant'
 const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
 export const isFailedMsg = (m: Record<string, unknown>): boolean => typeof m.stopReason === 'string' && FAILED_STOP_REASONS.has(m.stopReason)
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+export function parseProcessRange({ id, data }: ConversationEntry, toolViews?: readonly QualifiedToolView[]): ProcessRange {
+  if (!isSafePositiveInt(id) || !isJsonObject(data) || !isSafePositiveInt(data.throughEntryId) || data.throughEntryId < id ||
+      !isCount(data.toolCount) || !isCount(data.thinkingCount)) throw new Error(`Invalid process summary at entry ${id}`)
+  return {
+    kind: 'range', key: `process:${id}`, fromEntryId: id, throughEntryId: data.throughEntryId, toolViews,
+    toolCount: data.toolCount, thinkingCount: data.thinkingCount,
+    startedAt: readPositiveTs(data.startedAt), endedAt: readPositiveTs(data.endedAt),
+  }
+}
+
+export function inProcessRange(range: Pick<ProcessRange, 'fromEntryId' | 'throughEntryId'>, entryId: number) {
+  return entryId >= range.fromEntryId && entryId <= range.throughEntryId
+}
+
+export function containsProcessEntry(turn: AssistantTurn, entryId: number): boolean {
+  return isSafePositiveInt(entryId) && turn.segments.some(segment => segment.kind === 'range' && inProcessRange(segment, entryId))
+}
 
 export function contentTextOf(content: unknown): string {
   if (typeof content === 'string') return content
@@ -68,6 +91,7 @@ export function timelineEntryIds(item: TimelineItem): readonly number[] {
 
 /** A persisted response may straddle several steers. Its final chunk owns the searchable answer. */
 export function entryAnchorId(items: readonly TimelineItem[], entryId: number) {
-  const target = items.findLast(item => timelineEntryIds(item).includes(entryId))
+  const target = items.find(item => item.kind === 'assistant' && containsProcessEntry(item, entryId))
+    ?? items.findLast(item => timelineEntryIds(item).includes(entryId))
   return target && timelineAnchorId(target)
 }

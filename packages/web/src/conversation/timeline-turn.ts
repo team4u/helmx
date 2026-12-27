@@ -1,6 +1,6 @@
 import { isJsonObject, omitUndefined, type ConversationEntry, type ConversationLive, type ExternalTurnTrace } from '@helmx/protocol/browser'
 import { isAssistantMessage, isFailedMsg, isSafePositiveInt, nonEmptyString, nonNegativeFinite, readPositiveTs } from './timeline-entries.js'
-import type { AssistantSegment, AssistantTurn, SettledTimelinePrefix, TimelineItem, TurnFailureAttempt } from './timeline-model.js'
+import type { AssistantSegment, AssistantTurn, ProcessRange, SettledTimelinePrefix, TimelineItem, TurnFailureAttempt } from './timeline-model.js'
 import { parseLiveModelIdentity, sameAssistantModelIdentity, type AssistantModelIdentity } from './timeline-model-identity.js'
 import type { ToolViewLookup } from './timeline-plugins.js'
 import { SegmentWriter, type SegmentFacts } from './timeline-segments.js'
@@ -93,8 +93,17 @@ export class HistoryTurn {
     const message = detail ? `${reason}: ${detail}` : reason
     const time = readPositiveTs(entry.data.createdAt) ?? readPositiveTs(entry.createdAt)
     this.timing.advance(time)
-    const at = this.failure(omitUndefined({ key: `failure:${entry.id}`, taskId, message, time }))
+    const at = this.failure(omitUndefined({ key: `failure:${entry.id}`, entryId: entry.id, taskId, message, time }))
     this.pending = { at, partial: [] }
+  }
+
+  process(range: ProcessRange) {
+    this.retry()
+    this.entryIds.push(range.fromEntryId)
+    if (range.throughEntryId !== range.fromEntryId) this.entryIds.push(range.throughEntryId)
+    this.timing.message(range.startedAt)
+    this.timing.advance(range.endedAt)
+    this.output.segments.push(range)
   }
 
   results(entry: ConversationEntry) {
@@ -139,7 +148,7 @@ export class HistoryTurn {
       })
       if (failed) {
         const at = msg.stopReason === 'error' ? this.failure(omitUndefined({
-          key: `failure:${entry.id}:${index}`, taskId: entry.taskId, message: nonEmptyString(msg.errorMessage)?.trim(),
+          key: `failure:${entry.id}:${index}`, entryId: entry.id, taskId: entry.taskId, message: nonEmptyString(msg.errorMessage)?.trim(),
           model, time: timestamp, durationMs,
         })) : this.output.segments.length
         this.pending = { at, partial: writer.segments, durationMs, model: identity }

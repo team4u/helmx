@@ -42,6 +42,7 @@ export interface AssistantTurnViewProps {
   conversation: ConversationSummary
   isLatestTurn?: boolean
   isLatestProcessTurn?: boolean
+  processEntryId?: number
   /**
    * Whether this turn keeps a resident model tag. The timeline only sets it on the first turn with a known model
    * (switches are announced by `AssistantModelBoundary`); the full model is always in the footer meta popover.
@@ -59,6 +60,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   conversation,
   isLatestTurn = false,
   isLatestProcessTurn = false,
+  processEntryId,
   modelTagVisible = true,
   activeFailure,
   onInspectTool,
@@ -95,9 +97,9 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...menu.triggerProps}>
-        <TurnDetails conversationId={conversation.id} presentation={presentation} renderNote={renderText}>
-          {openDetail => <>
-            <TurnProcess presentation={presentation} elapsed={isBlocked ? undefined : turn.live ? <TurnElapsed conversation={conversation} /> : durationText}
+        <TurnDetails processEntryId={processEntryId} conversationId={conversation.id} presentation={presentation} renderNote={renderText}>
+          {(openDetail, pages) => <>
+            <TurnProcess pages={pages} presentation={presentation} elapsed={isBlocked ? undefined : turn.live ? <TurnElapsed conversation={conversation} /> : durationText}
               conversationId={conversation.id} showShortcutHint={isLatestProcessTurn} onInspect={onInspectTool}
               renderBlock={renderBlock} onOpenDetail={openDetail} />
             {answer.map(block => renderBlock(block, openDetail, block.key))}
