@@ -135,7 +135,7 @@ flowchart LR
 
 ### 6.2 输入框资源引用
 
-插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
+插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。`PluginContextResolverInput.purpose` 区分随消息解析的 `input` 和按需查阅已保存指针的 `resource`。查阅资料时不得推断用户本轮点名或授权。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
 
 ```ts
 ctx.ui.composerCompleter({
