@@ -26,14 +26,14 @@ const pingCommand: QualifiedCommand = { pluginId: 'builtin:demo', spec: { id: 'p
 type HostProps = Partial<Omit<ComposerSendInput, 'textareaRef' | 'confirmGroupChange'>>
 const { mountHook, unmountHooks } = conversationHooks()
 
-async function mount(props: HostProps = {}) {
+async function mount(props: HostProps = {}, confirm?: (question: string) => Promise<boolean>) {
   let current = { conversation: conv(1), prefill: null, working: false, envConfigurable: false, slashPluginCommands: [], ...props }
   const store = makeTestStore({ conversations: [current.conversation] })
   const confirmation = { questions: [] as string[], accept: false }
   const textarea = document.createElement('textarea')
   const textareaRef = { current: textarea as HTMLTextAreaElement | null }
   const m = await mountHook(store, () => useComposerSend({
-    confirmGroupChange: async message => { confirmation.questions.push(message); return confirmation.accept },
+    confirmGroupChange: async message => { confirmation.questions.push(message); return confirm ? confirm(message) : confirmation.accept },
     ...current, textareaRef,
   }), { uiState: true })
   m.host.appendChild(textarea)
@@ -750,4 +750,103 @@ test('draft command settles only submitted content when references change in fli
   act(() => h.api().stageReference(next))
   await act(async () => { gate.resolve() })
   assert.deepEqual([h.api().text, h.api().references], ['', [next]])
+})
+
+test.each([false, true])('late command completion clears only its own saved draft (replaced=%s)', async replaced => {
+  const commandRegistry = createComposerCommandRegistry()
+  const cmd = { ...pingCommand, spec: { ...pingCommand.spec, acceptsArgs: true, composerDraft: true } } as const
+  const h = await mount({ commandRegistry, slashPluginCommands: [cmd] })
+  const gate = deferred<void>()
+  commandRegistry.register(cmd.pluginId, 'ping', () => gate.promise)
+  act(() => h.api().setDraftState('Question'))
+  act(() => h.api().runDraftCommand(cmd))
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  if (replaced) act(() => h.api().setDraftState('Question'))
+  await act(async () => gate.resolve())
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  assert.equal(h.api().savedSessionDraft?.text, replaced ? 'Question' : undefined)
+})
+
+test('dismissing a banner twice consumes only the draft that was displayed', async () => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const h = await mount()
+  const port = createPluginClientHostPort(h.store)
+  act(() => h.api().setDraftState('current'))
+  for (const text of ['first', 'second']) await act(async () => port.openTarget('conversation:1', { draft: { text } }))
+  assert.equal(h.api().recoverableDraft?.text, 'first')
+  const dismiss = h.api().dismissRecoverableDraft
+  act(() => { dismiss(); dismiss() })
+  assert.equal(h.api().recoverableDraft?.text, 'second')
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  const dismissSaved = h.api().dismissSavedSessionDraft
+  act(() => h.api().setDraftState('updated'))
+  act(() => dismissSaved())
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  assert.equal(h.api().savedSessionDraft?.text, 'updated')
+})
+
+test('a new environment blocker during group confirmation keeps the draft unsent', async () => {
+  const api = stubApi()
+  const h = await mount({ envConfigurable: true })
+  setGroup(h, 'a')
+  act(() => h.api().setDraftState('pending'))
+  setGroup(h, 'b')
+  h.confirmation.accept = true
+  await act(async () => {
+    const pending = h.api().send()
+    h.api().handleEnvBlocker({ blocked: true, reason: 'changed' })
+    await pending
+  })
+  assert.deepEqual([api.submits.length, h.api().text, h.api().sendInFlight], [0, 'pending', false])
+})
+
+test('retrying a failed upload preserves the project captured when selecting the file', async () => {
+  const api = stubApi()
+  const h = await mount()
+  setGroup(h, 'a')
+  conversationsApi.uploadArtifact = async () => { throw new Error('offline') }
+  await act(async () => h.api().uploadFiles([new File(['data'], 'spec.txt')]))
+  setGroup(h, 'b')
+  conversationsApi.uploadArtifact = async (conversationId, file) => ({
+    id: 'spec', conversationId, kind: 'upload', name: file.name, path: file.name, mimeType: 'text/plain', size: file.size, createdAt: 1,
+  })
+  await act(async () => h.api().retryUpload(h.api().uploadTasks[0]!.key))
+  await actSend(h)
+  assert.match(h.confirmation.questions[0]!, /Alpha.*Beta/)
+  assert.equal(api.submits.length, 0)
+  assert.equal(h.api().attachments[0]?.artifactId, 'spec')
+})
+
+test.each(['working', 'ask'] as const)('group confirmation rechecks the temporary model when %s starts', async change => {
+  const api = stubApi()
+  const gate = deferred<boolean>()
+  const h = await mount({}, () => gate.promise)
+  setGroup(h, 'a')
+  act(() => {
+    h.api().setDraftState('original')
+    h.api().setModelOverride({ model: 'test/other' })
+  })
+  setGroup(h, 'b')
+  let pending!: Promise<void>
+  act(() => { pending = h.api().send() })
+  await h.rerender(change === 'working' ? { working: true } : { conversation: conv(1, { pendingAskCount: 1 }) })
+  await act(async () => { gate.resolve(true); await pending })
+  assert.deepEqual([api.submits.length, h.api().text, h.api().modelOverride?.model], [0, 'original', 'test/other'])
+})
+
+test('recovering a late failure keeps the session draft written by a newer editor', async () => {
+  const { h, finish } = await startPending('submit')
+  await h.rerender({ conversation: conv(2) })
+  await h.rerender({ conversation: conv(1) })
+  act(() => h.api().setDraftState('second'))
+  await h.rerender({ conversation: conv(2) })
+  await finish(new Error('late'))
+  await h.rerender({ conversation: conv(1) })
+  assert.deepEqual([h.api().text, h.api().recoverableDraft?.text], ['first', 'second'])
+  act(() => h.api().restoreRecoverableDraft())
+  assert.deepEqual([h.api().text, h.api().recoverableDraft?.text], ['second', 'first'])
 })

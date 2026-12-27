@@ -3,7 +3,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { extractUserMessageText, type EditRequestTarget } from './timeline-input.js'
-import { contextReferenceKey, mergeContextReferences } from './context-references.js'
+import { mergeContextReferences } from './context-references.js'
 import type { ApplyStarterOptions } from './prompt-templates-model.js'
 
 export interface ComposerContent {
@@ -63,37 +63,6 @@ export const referencesOfEditTarget = (target: EditRequestTarget): ContextRefere
 
 export const isHistoricalEdit = (target: EditRequestTarget): boolean => target.entryId !== undefined
 
-export interface ComposerDraftVersion {
-  text: string
-  targetEntryId: number | null
-  attachments: string[]
-  references: string[]
-  modelOverride?: NextTurnModelOverride
-}
-
-export const draftVersionOf = (
-  text: string,
-  targetEntryId: number | null,
-  attachments: ReadonlyArray<PendingAttachment>,
-  references: ReadonlyArray<ContextReference> = [],
-  modelOverride?: NextTurnModelOverride,
-): ComposerDraftVersion => ({
-  text,
-  targetEntryId,
-  attachments: attachments.map((a) => a.artifactId),
-  references: references.map(contextReferenceKey),
-  ...(modelOverride !== undefined ? { modelOverride } : {}),
-})
-
-export const sameDraftVersion = (a: ComposerDraftVersion, b: ComposerDraftVersion): boolean =>
-  a.text === b.text &&
-  sameNextTurnOverride(a.modelOverride, b.modelOverride) &&
-  a.targetEntryId === b.targetEntryId &&
-  a.attachments.length === b.attachments.length &&
-  a.attachments.every((id, i) => id === b.attachments[i]) &&
-  a.references.length === b.references.length &&
-  a.references.every((k, i) => k === b.references[i])
-
 export function parseCompactSlashCommand(payload: string): { instructions?: string } | null {
   const trimmed = payload.trim()
   if (trimmed === '/compact') return {}
@@ -121,7 +90,6 @@ export function resolveComposerCommand(text: string, commands: readonly Qualifie
   if (compact) return { kind: 'compact', ...compact }
 }
 
-export const shouldRestoreEditOnFailure = sameDraftVersion
 export const sendingPendingVisible = (sendingInFlight: boolean, status: ConversationStatus): boolean =>
   sendingInFlight && status !== 'working' && status !== 'blocked'
 

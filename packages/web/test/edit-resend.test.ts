@@ -8,12 +8,10 @@ import { renderToString } from 'react-dom/server'
 import type { ConversationEntry } from '@helmx/protocol'
 import {
   attachmentsOfEditTarget,
-  draftVersionOf,
   isHistoricalEdit,
-  sameDraftVersion,
-  shouldRestoreEditOnFailure,
   type PendingAttachment,
 } from '../src/conversation/composer-model.js'
+import { EMPTY_DRAFT, sameComposerDraft, type ComposerDraft } from '../src/conversation/composer-editor.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -23,7 +21,7 @@ const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeli
 
 const att = (id: string, name: string, size = 100): PendingAttachment => ({ artifactId: id, name, size, mimeType: 'image/png' })
 
-test('attachmentsOfEditTarget, isHistoricalEdit, draftVersionOf/sameDraftVersion, and shouldRestoreEditOnFailure', () => {
+test('historical edits retain their target and ordered attachments', () => {
   assert.deepEqual(
     attachmentsOfEditTarget({ text: '带图的问题', entryId: 7, attachments: [{ id: 'a1', name: '截图.png', mimeType: 'image/png', size: 2048 }] }),
     [att('a1', '截图.png', 2048)],
@@ -34,25 +32,16 @@ test('attachmentsOfEditTarget, isHistoricalEdit, draftVersionOf/sameDraftVersion
 
   assert.deepEqual([isHistoricalEdit({ text: 'x', entryId: 5 }), isHistoricalEdit({ text: 'x' }), isHistoricalEdit({ text: 'x', attachments: [] })], [true, false, false])
 
-  const base = draftVersionOf('文本', 5, [att('a1', '图')])
-  assert.equal(sameDraftVersion(base, draftVersionOf('文本', 5, [att('a1', '图')])), true)
-  for (const diff of [
-    draftVersionOf('新文本', 5, [att('a1', '图')]),
-    draftVersionOf('文本', null, [att('a1', '图')]),
-    draftVersionOf('文本', 6, [att('a1', '图')]),
-    draftVersionOf('文本', 5, [att('a1', '图'), att('a2', '图2')]),
-    draftVersionOf('文本', 5, []),
-  ]) assert.equal(sameDraftVersion(base, diff), false)
-  assert.equal(sameDraftVersion(draftVersionOf('t', null, [att('a1', 'x'), att('a2', 'y')]), draftVersionOf('t', null, [att('a2', 'y'), att('a1', 'x')])), false)
-
-  const expected = draftVersionOf('', null, [att('a1', '图')])
-  assert.equal(shouldRestoreEditOnFailure(draftVersionOf('', null, [att('a1', '图')]), expected), true)
-  for (const mutated of [
-    draftVersionOf('新输入', null, [att('a1', '图')]),
-    draftVersionOf('', 9, [att('a1', '图')]),
-    draftVersionOf('', null, []),
-    draftVersionOf('', null, [att('a1', '图'), att('a2', 'y')]),
-  ]) assert.equal(shouldRestoreEditOnFailure(mutated, expected), false)
+  const base: ComposerDraft = { ...EMPTY_DRAFT, text: '文本', editingEntryId: 5, attachments: [att('a1', '图'), att('a2', '图2')] }
+  assert.ok(sameComposerDraft(base, { ...base, attachments: [att('a1', '新标题'), att('a2', '图2')] }))
+  for (const change of [
+    { text: '新文本' }, { editingEntryId: null }, { editingEntryId: 6 }, { attachments: [] },
+    { attachments: [att('a1', '图')] }, { attachments: [...base.attachments].reverse() },
+    { references: [{ provider: 'files', id: 'a', label: 'a' }] }, { modelOverride: { model: 'provider/model' } },
+    { independent: true }, { groups: [{ pluginId: 'test', id: 'b' }] },
+    { commandOwner: { pluginId: 'test', id: 'ping', slash: 'ping' } },
+    { templateSession: { template: '{{slot}}', values: { slot: '文本' } } },
+  ] satisfies Partial<ComposerDraft>[]) assert.equal(sameComposerDraft(base, { ...base, ...change }), false)
 })
 
 test('SSR 行为：各来源消息都可复制和分叉，仅人类消息可编辑', () => {

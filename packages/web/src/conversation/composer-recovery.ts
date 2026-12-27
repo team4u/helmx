@@ -35,18 +35,17 @@ export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
   recoverableDrafts.setState(next, true)
 }
 
-export function consumeRecoverableDraft(conversationId: number): RecoverableComposerDraft | null {
+/** A stale banner or a second click must never consume the next queued draft. */
+export function consumeRecoverableDraft(expected: RecoverableComposerDraft | null): RecoverableComposerDraft | null {
+  if (!expected) return null
+  const { conversationId } = expected
   const pending = recoverableDrafts.getState().get(conversationId)
-  if (pending === undefined) return null
+  if (pending?.[0] !== expected) return null
   const next = new Map(recoverableDrafts.getState())
   if (pending.length === 1) next.delete(conversationId)
   else next.set(conversationId, pending.slice(1))
   recoverableDrafts.setState(next, true)
-  return pending[0] ?? null
-}
-
-export function clearRecoverableDraft(conversationId: number): void {
-  consumeRecoverableDraft(conversationId)
+  return expected
 }
 
 export function resetRecoverableDrafts(conversationId?: number): void {

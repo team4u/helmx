@@ -206,11 +206,12 @@ export function useComposerDraftPersistence() {
     return {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
-      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; attachments?: ReadonlyArray<PendingAttachment>; modelOverride?: NextTurnModelOverride }): void {
+      writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; attachments?: ReadonlyArray<PendingAttachment>; modelOverride?: NextTurnModelOverride }): PersistedSessionDraft | undefined {
         if (!store || !scopeKey) return
         const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
         if (saved === undefined) clearSavedDraft(scopeKey)
         else store.set(draftAddress(scopeKey), saved, { tier: 'session', debounceMs: 250 })
+        return saved
       },
       recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
         if (!store || !scopeKey) return
