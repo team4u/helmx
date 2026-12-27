@@ -46,6 +46,7 @@ export const conversationMessages = defineMessages({
   'conv.human.forkFromMessage': ['Fork a new conversation from this message', '从此消息分叉新会话'],
   'conv.human.sentAt': ['Sent at {time}', '发送于 {time}'],
   'conv.human.editingBadge': ['Editing…', '正在编辑…'],
+  'conv.human.editBelow': ['Edit in the message box below', '在下方输入框编辑'],
   'conv.human.expandLongMessage': ['Show full message', '展开完整消息'],
   'conv.human.loadFullMessageFailed': ['Could not load the full message', '无法加载完整消息'],
   'conv.human.viewSkill': ['View skill: /skill:{skillId}', '查看技能：/skill:{skillId}'],

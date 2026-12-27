@@ -29,6 +29,7 @@ import {
   ENV_BLOCKER_CLEAR,
   attachmentsOfEditTarget,
   draftVersionOf,
+  isHistoricalEdit,
   modelSendBlockerKey,
   normalizeNextTurnOverride,
   resolveComposerCommand,
@@ -82,6 +83,7 @@ export interface ComposerSendInput {
   confirmGroupChange: (question: string) => Promise<boolean>
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
+  onTimelineEditApplied?: () => void
   onSendingChange?: (sending: boolean) => void
   independent?: boolean
   onSubmitted?: () => void
@@ -201,7 +203,7 @@ let uploadTaskSeq = 0
 
 export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessageTranslator) {
   const {
-    conversation, prefill, onSendingChange, onNewThread, textareaRef, slashPluginCommands,
+    conversation, prefill, onTimelineEditApplied, onSendingChange, onNewThread, textareaRef, slashPluginCommands,
     envConfigurable, working, dirtyKey, dirtySink, commandRegistry,
   } = input
   const conversationId = conversation.id
@@ -339,12 +341,13 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     focusEndNextFrame()
   }, [editor, input.staged, recoverableDraft])
 
-  const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
+  const applyHistoryEdit = useCallback((target: EditRequestTarget, onApplied?: () => void) => {
     if (isBusy()) return
     const request = ++editor.historyRequest
     const apply = (full: EditRequestTarget) => {
       replaceFullDraft({ ...editDraft(full), ...(input.independent && { independent: true }) })
       focusEndNextFrame()
+      onApplied?.()
     }
     if (!target.truncated) { apply(target); return }
     const draft = read().draft
@@ -360,7 +363,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (!prefill || prefill === editor.prefill || prefill.tick === editor.prefill?.tick) return
     editor.prefill = prefill
     if (isBusy()) { warnBlocked('composer.draft.handleBeforeStarter'); return }
-    if (prefill.truncated) { applyHistoryEdit(prefill); return }
+    if (prefill.truncated) { applyHistoryEdit(prefill, onTimelineEditApplied); return }
     editor.historyRequest++
     if (prefill.activateTemplate && prefill.onlyIfEmpty) {
       applyStarter(prefill.text, presetOfTemplate(prefill), { onlyIfEmpty: true, ...(prefill.autoSend ? { autoSend: true } : {}) })
@@ -374,7 +377,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     replaceFullDraft(editDraft(prefill))
     focusComposerInput(textareaRef, 'end')
-  }, [prefill, applyHistoryEdit, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
+    if (isHistoricalEdit(prefill)) onTimelineEditApplied?.()
+  }, [prefill, onTimelineEditApplied, applyHistoryEdit, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
 
   const cancelEdit = useCallback(() => {
     if (isBusy()) return

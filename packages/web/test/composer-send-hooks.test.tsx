@@ -374,7 +374,8 @@ test('keeps the temporary model with the draft on failure and on queue withdrawa
 test('editing a history preview loads the original draft and preserves newer typing', async () => {
   const full = '完整历史消息'.repeat(200)
   const attachment = { id: 'history-art', name: 'source.md', mimeType: 'text/markdown', size: 64 }
-  const h = await mount()
+  const onTimelineEditApplied = vi.fn()
+  const h = await mount({ onTimelineEditApplied })
   let gate = deferred<void>()
   conversationsApi.getEntry = async (id, entryId) => {
     assert.equal(id, 1)
@@ -383,15 +384,18 @@ test('editing a history preview loads the original draft and preserves newer typ
   }
   await h.rerender({ prefill: { text: '预览…', entryId: 7, truncated: true, tick: 1 } })
   assert.equal(h.api().text, '')
+  assert.equal(onTimelineEditApplied.mock.calls.length, 0)
   await act(async () => gate.resolve())
+  assert.equal(onTimelineEditApplied.mock.calls.length, 1)
   assert.equal(h.api().text, full)
   assert.equal(h.api().editingEntryId, 7)
   assert.equal(h.api().attachments[0]?.artifactId, attachment.id)
 
   gate = deferred<void>()
-  act(() => h.api().applyHistoryEdit({ text: '另一条预览…', entryId: 8, truncated: true }))
+  await h.rerender({ prefill: { text: '另一条预览…', entryId: 8, truncated: true, tick: 2 } })
   act(() => h.api().setDraftState('编辑中的草稿'))
   await act(async () => gate.resolve())
+  assert.equal(onTimelineEditApplied.mock.calls.length, 1)
   assert.equal(h.api().text, '编辑中的草稿')
   assert.equal(h.api().editingEntryId, 7)
 })

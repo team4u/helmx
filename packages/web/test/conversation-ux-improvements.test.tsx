@@ -19,6 +19,7 @@ import {
   makePlugin,
   makeSkill,
   makeTestStore,
+  makeUserEntry,
   stubStoreActions,
   type TestStoreOverrides,
 } from './helpers/fixtures.js'
@@ -37,6 +38,7 @@ const { StandardCodeBlock } = await import('../src/conversation/StandardCodeBloc
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { ProcessFixture } = await import('./helpers/timeline-fixture.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
+const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { AssistantFixture: AssistantTurnView } = await import('./helpers/timeline-fixture.js')
 const { useComposerShellWiring } = await import('../src/conversation/composer-shell-props.js')
@@ -74,6 +76,44 @@ describe('WebUI conversation UX improvements', () => {
     for (const root of mountedRoots.splice(0)) root.unmount()
     resetStandbyDrafts()
     resetHappyDom()
+  })
+
+  it('points to the composer and highlights it once per desktop timeline edit', async () => {
+    const conv = makeConversation()
+    const entries = [makeUserEntry('请修改会议时间')]
+    let media = ''
+    const mm = mockMatchMedia(query => query === media)
+    try {
+      const { host } = await mountWithStore(e(ConversationPane, { conversationId: conv.id }), {
+        locale: 'zh-CN', conversations: [conv], conversationDetails: { 1: { ...conv, entries } },
+      })
+      const edit = getByLabel(host, '编辑并重发', { exact: true })
+      const box = host.querySelector<HTMLElement>('.composer-box')!
+      const input = box.querySelector('textarea')!
+      const label = () => host.querySelector('.msg-editing-tag')?.textContent
+      await actClick(edit)
+      assert.ok(document.activeElement === input && input.value === '请修改会议时间')
+      assert.equal(label(), '在下方输入框编辑')
+      const [pulse] = box.getAnimations()
+      assert.ok(pulse && box.getAnimations().length === 1)
+      await act(async () => { input.blur(); input.focus() })
+      assert.ok(box.getAnimations()[0] === pulse)
+      await actClick(box.querySelector('.composer-edit-cancel'))
+      assert.ok(!label() && !box.getAnimations().length)
+
+      for (const [query, expected] of [
+        ['(prefers-reduced-motion: reduce)', '在下方输入框编辑'],
+        ['(max-width: 860px)', '正在编辑…'],
+        ['(pointer: coarse)', '正在编辑…'],
+      ] as const) {
+        media = query
+        await act(async () => mm.notify())
+        await actClick(edit)
+        assert.equal(label(), expected)
+        assert.equal(box.getAnimations().length, 0)
+        await actClick(box.querySelector('.composer-edit-cancel'))
+      }
+    } finally { mm.restore() }
   })
 
   it('forks by viewport width, renders GFM tasks/lightbox/soft-wrap/table overflow, and enforces Bash copy gate + clickable tool paths', async () => {

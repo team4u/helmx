@@ -7,6 +7,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { useOptionalPlugins, useOptionalSkills, useStoreActions } from '../lib/store-context.js'
+import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
 import { ContextReferenceChip } from './ContextReferenceChip.js'
@@ -29,6 +30,18 @@ function SkillInvocationChip({ skillId, conversationId }: { skillId: string; con
       <HelmxIcon name="sparkles" size={11} />
       <span className="msg-human-skill-chip-label">{label}</span>
     </button>
+  )
+}
+
+function EditingBadge() {
+  const { t } = useWebLocale()
+  const compact = useHideKeyboardHints()
+  return (
+    <span className="msg-origin-tag msg-editing-tag" role="status">
+      {compact
+        ? <><HelmxIcon name="edit" size={11} />{t('conv.human.editingBadge')}</>
+        : <>{t('conv.human.editBelow')}<HelmxIcon name="arrow-down" size={12} /></>}
+    </span>
   )
 }
 
@@ -157,7 +170,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}${isEditing ? ' msg-human-row-editing' : ''}`}
       {...menu.triggerProps}
     >
-      {isEditing ? <span className="msg-origin-tag msg-editing-tag" role="status"><HelmxIcon name="edit" size={11} />{t('conv.human.editingBadge')}</span> : null}
+      {isEditing ? <EditingBadge /> : null}
       {channelDisplay && channelIcon && channelLabel && channelMeta ? (
         <span className="msg-origin-tag msg-channel-tag" data-msg-menu-surface="true" title={t('conv.origin.channelTitle', { label: channelLabel, pluginId: channelMeta.pluginId })}>
           <HelmxIcon name={channelIcon} size={11} />

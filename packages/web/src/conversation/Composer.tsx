@@ -1,5 +1,5 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_ENV_SLOT,
@@ -33,6 +33,7 @@ import {
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useHideKeyboardHints, useMediaQuery } from '../lib/use-media-query.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useAskDockPendingKey } from './ask-dock-model.js'
@@ -108,6 +109,7 @@ export const Composer = memo(function Composer({
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const { t } = useWebLocale()
+  const collapseRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const panel = isSplit ? 'split' : 'primary'
@@ -139,6 +141,22 @@ export const Composer = memo(function Composer({
     setGroupQuestion(undefined)
   }
   useEffect(() => () => pendingGroupChange.current?.(false), [])
+
+  // Only a successful timeline request moves attention here. Restoring a draft or a tab must stay quiet.
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const canHighlightEdit = staged && !hideKeyboardHints && !reducedMotion
+  const editHighlight = useRef<Animation | null>(null)
+  const onTimelineEditApplied = useStableCallback(() => {
+    if (!canHighlightEdit) return
+    const box = collapseRef.current?.querySelector('.composer-box')
+    if (!box) return
+    editHighlight.current?.cancel()
+    const glow = { borderColor: 'var(--accent)', boxShadow: '0 0 0 3px var(--accent-border), 0 0 14px var(--accent-border)' }
+    const animation = box.animate([{ ...glow, offset: 0.1 }, { ...glow, offset: 0.27, easing: 'ease-out' }], 1500)
+    editHighlight.current = animation
+    const clear = () => { if (editHighlight.current === animation) editHighlight.current = null }
+    void animation.finished.then(clear, clear)
+  })
   const sendState = useComposerSend(
     {
       confirmGroupChange: question => new Promise(resolve => {
@@ -148,6 +166,7 @@ export const Composer = memo(function Composer({
       }),
       conversation,
       prefill,
+      onTimelineEditApplied,
       onSendingChange,
       independent,
       onSubmitted,
@@ -164,6 +183,10 @@ export const Composer = memo(function Composer({
     t,
   )
 
+  const highlightingEdit = canHighlightEdit && sendState.editingEntryId !== null
+  useLayoutEffect(() => {
+    if (highlightingEdit) return () => editHighlight.current?.cancel()
+  }, [highlightingEdit])
   useEffect(() => { onEditingEntryIdChange?.(sendState.editingEntryId) }, [sendState.editingEntryId, onEditingEntryIdChange])
   useEffect(() => () => onEditingEntryIdChange?.(null), [onEditingEntryIdChange])
   const draftModel = sendState.modelOverride
@@ -305,7 +328,6 @@ export const Composer = memo(function Composer({
   const dockPendingKey = useAskDockPendingKey(conversation.id)
   const shortViewport = useMediaQuery(COMPOSER_COLLAPSE_MEDIA_QUERY)
   const collapseRelevant = shortViewport && dockPendingKey !== ''
-  const collapseRef = useRef<HTMLDivElement | null>(null)
   // Focus is read from the DOM at render time so a pending card that arrives mid-typing never folds the composer under the caret;
   // the tick only re-renders on focus changes (portalled popovers count as "inside", ask cards do not).
   const [, bumpFocusTick] = useState(0)
