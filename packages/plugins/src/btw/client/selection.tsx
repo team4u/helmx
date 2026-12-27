@@ -15,7 +15,7 @@ export function BtwSelectionActions({ registerActions, ...source }: SelectionPro
   return editing && <QuestionDialog {...source} label={label} close={navigate => { setEditing(false); source.dismiss(navigate) }} />
 }
 
-function QuestionDialog({ conversationId, text, selection, expectedScope, sourceIssue, mobile, label, close }:
+function QuestionDialog({ conversationId, text, quotes, expectedScope, sourceIssue, mobile, label, close }:
   Omit<SelectionProps, 'registerActions'> & { label: string; close: (navigate?: boolean) => void }) {
   const zh = usePluginLocale() === 'zh-CN'
   const ctx = usePluginContext()
@@ -25,7 +25,7 @@ function QuestionDialog({ conversationId, text, selection, expectedScope, source
   const open = useConversationLink()
   const [parent] = useState(summary)
   const issue = sourceIssue || (!parent || !summary ? zh ? '原会话不可用' : 'Source unavailable' : undefined)
-  return <Draft initial={parent && { profileId: parent.profileId, text: selection ? '' : text, references: selection ? [selection] : [] }} action={{
+  return <Draft initial={parent && { profileId: parent.profileId, text, references: [...quotes] }} action={{
     sourceConversationId: conversationId, label: zh ? '提问' : 'Ask', inheritedEnvironment: true,
     defaults: id => ({
       model: config.model?.trim() || (id === parent?.profileId ? parent.model : undefined),

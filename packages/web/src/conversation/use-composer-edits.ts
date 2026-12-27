@@ -30,7 +30,11 @@ export function useComposerEdits(
   const readLiveDraft = useStableCallback(() => read().text)
   const setDraftState = useStableCallback((text: string) => patch({ text, templateSession: undefined }, 'text'))
   const stageReferences = useStableCallback((incoming: readonly ContextReference[]) => {
-    if (sending()) return
+    if (sending()) {
+      if (incoming.some(ref => ref.quote)) pushNotice({ type: 'notification', level: 'warning',
+        title: locale === 'zh-CN' ? '正在发送，未添加原文。请稍后重新选择。' : 'Sending in progress. Select the passage again when finished.' })
+      return
+    }
     const merged = mergeContextReferences(read().references, incoming)
     const issue = quoteMergeIssue(merged, locale)
     if (issue) { pushNotice({ type: 'notification', level: 'error', title: issue }); return }

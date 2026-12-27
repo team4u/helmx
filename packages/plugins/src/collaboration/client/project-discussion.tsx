@@ -19,7 +19,7 @@ type Props = {
   entryId?: number
   callId?: string
   text?: string
-  selection?: ContextReference
+  quotes?: readonly ContextReference[]
   targetScope?: DraftScope
   targetConversationId?: number
   close: (navigate?: boolean) => void
@@ -27,7 +27,7 @@ type Props = {
 
 type Choice = { scope: DraftScope | null; recipient?: number }
 
-export function DiscussionDialog({ mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', selection: selected,
+export function DiscussionDialog({ mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', quotes = [],
   targetScope, targetConversationId, close }: Props) {
   const t = useText()
   const title = t('Discuss separately', '单独讨论')
@@ -112,12 +112,12 @@ export function DiscussionDialog({ mobile, conversationId, expectedScope, source
   const again = t('Choose again', '重新选择')
   const go = t('Open conversation', '打开会话')
   const loading = registry.status !== 'ready' ? registry : !ready ? directory : !result ? query : undefined
-  const quote = selected?.quote && route.targetScope
-    ? selectionReference(selected.quote.text, { id: 'selection', label: t('Selected text', '选中原文') }) : selected
+  const excerpts = quotes.map((ref, i) => ref.quote && route.targetScope
+    ? selectionReference(ref.quote.text, { id: `selection-${i + 1}`, label: t('Selected text', '选中原文') }) : ref)
   return <Draft onAccepted={setTarget} initial={verified && !defaultsChanged ? {
     destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope ?? undefined,
     nodeId: recipient ? undefined : result.nodeId, cwd: recipient ? undefined : result.cwd,
-    text: quote ? '' : text, references: quote ? [result.reference, quote] : [result.reference],
+    text, references: [result.reference, ...excerpts],
   } : undefined}>
     {(editor, sending, draft) => {
       const locked = sending || draft.anchored || open.pending

@@ -56,19 +56,17 @@ const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = { A: 'ok', U: 'ok', D:
 function closestLineNumber(node: Node | null): number | undefined {
   const el = node instanceof Element ? node : node?.parentElement ?? null
   const rowEl = el?.closest<HTMLElement>('[data-diff-line]')
-  if (!rowEl) return undefined
+  if (!rowEl || rowEl.dataset['diffKind'] === 'remove') return undefined
   const raw = Number(rowEl.dataset['diffLine'])
   return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
 }
 
 function readDiffSelection(container: HTMLElement, selection: Selection, range: Range): { text: string; data: DiffTextSelection } | null {
   if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null
-  const text = selection.toString().trim()
-  if (text === '') return null
+  const text = selection.toString()
+  if (text.trim() === '') return null
   const start = closestLineNumber(range.startContainer), end = closestLineNumber(range.endContainer)
-  const startLine = start !== undefined && end !== undefined ? Math.min(start, end) : (start ?? end)
-  const endLine = start !== undefined && end !== undefined ? Math.max(start, end) : (end ?? start)
-  return { text, data: { text, ...(startLine !== undefined ? { startLine } : {}), ...(endLine !== undefined ? { endLine } : {}) } }
+  return { text, data: start !== undefined && end !== undefined ? { text, startLine: Math.min(start, end), endLine: Math.max(start, end) } : { text } }
 }
 
 export function DiffContent(props: DiffContentProps): ReactNode {

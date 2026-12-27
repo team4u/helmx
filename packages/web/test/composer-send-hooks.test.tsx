@@ -7,7 +7,7 @@ import { beforeEach, test, vi } from 'vitest'
 import { coderConversation as conv } from './helpers/composer-app.js'
 import { conversationHooks } from './helpers/conversation-hooks.js'
 import { act } from 'react'
-import { CORE_CONVERSATION_GROUPS, type ConversationSummary } from '@helmx/protocol'
+import { selectionReference, CORE_CONVERSATION_GROUPS, type ConversationSummary } from '@helmx/protocol'
 import { createComposerCommandRegistry } from '@helmx/plugin-client'
 import { conversationsApi, coreRpc, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
@@ -520,6 +520,27 @@ async function startPending(step: 'upload' | 'submit') {
   })
   return { h, finish, api }
 }
+
+test('quoted handoff merges once with an existing draft and removes only the selected excerpt', async () => {
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const api = stubApi()
+  const h = await mount()
+  const port = createPluginClientHostPort(h.store)
+  const source = { id: 'conversation:2', label: 'Two', target: 'conversation:2' }
+  const first = selectionReference('First passage', source)
+  const second = selectionReference('/clear @agent', source)
+  act(() => { h.api().setDraftState('Local changes'); h.api().stageReference(first) })
+  await act(async () => port.openTarget('conversation:1', { draft: { text: 'Question', references: [second] } }))
+  await h.rerender({ staged: false })
+  await h.rerender({ staged: true })
+  assert.equal(h.api().text, 'Local changes\n\nQuestion')
+  assert.deepEqual(h.api().references, [first, second])
+  assert.equal(h.api().recoverableDraft, null)
+  assert.equal(api.submits.length, 0)
+  act(() => h.api().removeReference(second))
+  await actSend(h)
+  assert.deepEqual(api.submits, [[1, { text: 'Local changes\n\nQuestion', references: [first] }]])
+})
 
 test('a menu can prefill a source reference without text and preserve the target draft without sending', async () => {
   const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')

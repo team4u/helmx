@@ -548,7 +548,9 @@ describe('changes-client-interactions', () => {
       await selectNodeText(mustQuery(host, '.helmx-diff-row-add .helmx-diff-content'))
       await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await clickAndFlush(buttonByText(host, 'Ask AI'))
-      assert.ok(inserted.length === 1 && inserted[0]!.references[0]?.provider === 'core:workspace' && /hello turn diff/.test(inserted[0]!.insertText ?? ''))
+      assert.equal(inserted[0]?.insertText, undefined)
+      assert.equal(inserted[0]?.references[0]?.provider, 'core:selection')
+      assert.match(inserted[0]?.references[0]?.quote?.text ?? '', /hello turn diff/)
 
       const foreignEvent = new CustomEvent('helmx:workbench-composer-insert', { bubbles: true, cancelable: true, detail: { conversationId: 999, insertText: 'cross-session injection' } })
       mustQuery(host, '.workbench-plugin-body').dispatchEvent(foreignEvent)

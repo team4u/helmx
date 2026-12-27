@@ -9,7 +9,7 @@ import {
   useArrowItemNavigation, type LocalizedText, type SelectOption,
 } from '@helmx/ui'
 import type { ContextReference } from '@helmx/protocol/browser'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { selectionReference, selectionSizeIssue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { CHG_COPY, chgCommitsAheadBadge, chgSummaryText, chgUnmergedBadge, chgUnpushedBadge, chgUntrackedBadge } from './copy.ts'
 import { DiffViewer, type DiffTextSelection } from './DiffViewer.tsx'
 import { firstDiffStartLine, joinRepoFilePath, resolveCwdRelativeFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
@@ -48,13 +48,6 @@ function buildWorkspaceContextRef(path: string, startLine?: number, endLine?: nu
   const rangeSuffix = startLine !== undefined ? (multi ? `#L${startLine}-L${endLine}` : `#L${startLine}`) : ''
   const lineText = startLine !== undefined ? (multi ? `L${startLine}-${endLine}` : `L${startLine}`) : undefined
   return { provider: 'core:workspace', id: `${cleanPath}${rangeSuffix}`, label: lineText ? `${cleanPath}:${lineText}` : cleanPath, target: `workspace:${cleanPath}${rangeSuffix}` }
-}
-
-function formatDiffSelectionPrompt(filePath: string, sel: DiffTextSelection, locale: 'en' | 'zh-CN'): string {
-  const lineLabel = sel.startLine !== undefined ? (sel.endLine !== undefined && sel.endLine !== sel.startLine ? `:${sel.startLine}-${sel.endLine}` : `:${sel.startLine}`) : ''
-  const fence = sel.text.includes('```') ? '````' : '```'
-  const intro = locale === 'zh-CN' ? `请结合 \`${filePath}${lineLabel}\` 的以下变更片段回答：` : `Regarding this diff snippet from \`${filePath}${lineLabel}\`:`
-  return `${intro}\n${fence}diff\n${sel.text}\n${fence}\n`
 }
 
 function ChangesSummaryBadges({ model, onLocateTurn }: { model: ChangesInspectorModel; onLocateTurn?: (turnEntryId: number) => void }): ReactNode {
@@ -155,6 +148,10 @@ export function ChangesInspectorStage({
   const dispatchHostInsert = (payload: { references?: ReadonlyArray<ContextReference>; insertText?: string }): void => {
     if (scopedConversationId === undefined) return
     if (!dispatchHostEvent(WORKBENCH_COMPOSER_INSERT_EVENT, { conversationId: scopedConversationId, ...payload, focus: true })) {
+      if (payload.references?.some(r => r.quote)) {
+        ctx.openScreen(`conversation:${scopedConversationId}`, { draft: { text: '', references: payload.references } })
+        return
+      }
       const fallbackText = payload.insertText ?? payload.references?.map((r) => `@${r.id}`).join(' ') ?? ''
       if (fallbackText !== '') {
         void copyToClipboard(fallbackText).then((ok) => {
@@ -187,10 +184,12 @@ export function ChangesInspectorStage({
 
   const handleAskDiffSelection = (sel: DiffTextSelection): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
-    dispatchHostInsert({
-      ...(selectedWorkspaceRefPath !== undefined ? { references: [buildWorkspaceContextRef(selectedWorkspaceRefPath, sel.startLine, sel.endLine)] } : {}),
-      insertText: formatDiffSelectionPrompt(selectedWorkspaceRefPath ?? selectedFileEntry.path, sel, locale),
-    })
+    const source = selectedWorkspaceRefPath === undefined ? { id: selectedFileEntry.path, label: selectedFileEntry.path }
+      : buildWorkspaceContextRef(selectedWorkspaceRefPath, sel.startLine, sel.endLine)
+    const ref = selectionReference(sel.text, { ...source, label: `Diff · ${source.label}` }, scopedConversationId)
+    const issue = selectionSizeIssue(ref, locale)
+    if (issue) { ctx.notify(issue, 'error'); return }
+    dispatchHostInsert({ references: [ref] })
   }
 
   const isSingleFile = activeFiles.length === 1

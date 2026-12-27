@@ -26,5 +26,6 @@ export function extractMessageSelection(container: HTMLElement, selection: Selec
     id = resolveAssistantAnchorEntry(ids, buildActiveEntryIndex(entries))?.id
   }
   const isSplit = container.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') === 'split'
-  return { text: selection.toString(), data: { entryId: id, isSplit, author: turnKey === undefined ? 'user' as const : 'assistant' as const } }
+  const author = turnKey !== undefined ? 'assistant' as const : row.dataset.origin === 'human' ? 'user' as const : undefined
+  return { text: selection.toString(), data: { entryId: id, isSplit, author } }
 }

@@ -41,8 +41,13 @@ export function contextReferenceKey(ref: Pick<ContextReference, 'provider' | 'id
     : `${ref.provider}\u0000${ref.id}`
 }
 
-export function selectionSizeIssue(text: string, locale: string): string | undefined {
-  if (new TextEncoder().encode(text).length <= CONTEXT_REF_MAX_SINGLE_BYTES) return
+export function selectionSizeIssue(ref: ContextReference, locale: string): string | undefined {
+  if (!ref.quote) return
+  if (!TrimmedNoControl.test(ref.id) || ref.id.length > 1024 || !TrimmedNoControl.test(ref.label) || ref.label.length > 256 ||
+    [ref.hint, ref.target].some(value => value !== undefined && (!NoControlChars.test(value) || value.length > 512))) {
+    return locale === 'zh-CN' ? '选区来源过长或包含无效字符，无法引用。' : 'Selection source is too long or contains invalid characters.'
+  }
+  if (new TextEncoder().encode(ref.quote.text).length <= CONTEXT_REF_MAX_SINGLE_BYTES) return
   return locale === 'zh-CN' ? '选区超过 24 KiB，请缩小选区后重试。' : 'Selection exceeds 24 KiB. Select a shorter passage.'
 }
 
@@ -63,6 +68,8 @@ export interface PluginContextResolverInput {
 }
 
 export interface PluginContextResolver {
+  /** Reject the input if truncation would omit required instructions. */
+  requireFullContent?: boolean
   /** Recheck mutable constraints synchronously. May run repeatedly, even for references beyond the byte budget. Throw to reject. */
   assertBeforeCommit?(input: { reference: ContextReference; conversationId: number }): undefined
   resolve(input: PluginContextResolverInput): Promise<ResolvedContextReferenceContent>

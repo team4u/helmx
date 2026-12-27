@@ -43,6 +43,7 @@ export interface SelectionAskBarProps {
   locale?: HelmxLocale
   askLabel?: string
   askTitle?: string
+  issue?: string
   active?: boolean
   /** Omit to build an actions-only bar (e.g. inline formatting without an AI ask target). */
   onAskSelection?: (selectionText: string) => void
@@ -85,7 +86,7 @@ const selectionButtonProps = {
 
 export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
-  askLabel, askTitle, active = true, onAskSelection, actions, showActionLabels, onDismiss, className,
+  askLabel, askTitle, issue, active = true, onAskSelection, actions, showActionLabels, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
   const viewportTop = useWindowControlsBottom()
   const contextLocale = useUiLocale()
@@ -111,7 +112,7 @@ export function SelectionAskBar({
     const width = el.offsetWidth
     const height = el.offsetHeight
     setMeasuredSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
-  }, [visible, needsMeasure, locale, askLabel, actions, showActionLabels, viewportTick])
+  }, [visible, needsMeasure, locale, askLabel, issue, actions, showActionLabels, viewportTick])
 
   useEffect(() => {
     if (!visible || !isTouchPlacement || typeof window === 'undefined') return
@@ -174,7 +175,8 @@ export function SelectionAskBar({
       onKeyDown={nav.onKeyDown}
       onFocusCapture={nav.onFocusCapture}
     >
-      {onAskSelection !== undefined ? (
+      {issue && <span role="alert" className="text-muted">{issue}</span>}
+      {!issue && onAskSelection !== undefined ? (
         <Button
           {...selectionButtonProps} icon="sparkles" className="helmx-selection-ask-button"
           title={askTitle ?? label}
@@ -183,7 +185,7 @@ export function SelectionAskBar({
           {label}
         </Button>
       ) : null}
-      {visibleActions.map((action) => showActionLabels ? (
+      {!issue && visibleActions.map((action) => showActionLabels ? (
         <Button
           key={action.id} {...selectionButtonProps} icon={action.icon} title={action.title ?? action.label}
           data-selection-action={action.id} aria-pressed={action.active}

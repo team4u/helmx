@@ -95,6 +95,20 @@ describe('KernelRuntime unified @ Context References', () => {
     await assertRejectsCode(() => kernel.conversations.submitInput(conv.id, 'Too many', { references: many }), 'validation_error')
   })
 
+  it('rejects a quote that would omit or cut a required provider instruction', async () => {
+    const quotes = ['a', 'b'].map(letter => selectionReference(letter.repeat(CONTEXT_REF_MAX_SINGLE_BYTES), { id: 'doc', label: 'file' }))
+    for (const remaining of [0, 1]) {
+      const tail = selectionReference('c'.repeat(16 * 1024 - remaining), { id: 'doc', label: 'file' })
+      await assertRejectsCode(() => resolveContextReferencesBlock({
+        references: [{ provider: 'ext:guard', id: '1', label: 'scope' }, ...quotes, tail],
+        conversation: makeConversationSummary({ id: 1 }),
+        readWorkspaceFile: async () => assert.fail('must not read files'),
+        resolvePluginContextResolver: () => ({ requireFullContent: true, async resolve() { return { content: 'Use only the supplied context.' } } }),
+        redact: s => s,
+      }), 'validation_error', 400)
+    }
+  })
+
   it('resolves core:workspace line ranges, deduplicates, fallback title, lightweight helmx.input, and /skill ordering', async (t) => {
     const dataDir = useTempDir(t, 'helmx-ctx-data-')
     const workDir = useTempDir(t, 'helmx-ctx-work-')

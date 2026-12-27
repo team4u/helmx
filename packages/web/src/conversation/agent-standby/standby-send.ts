@@ -85,7 +85,8 @@ export async function executeStandbySend(
   const key = standbyDraftKey(coordinate)
   const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
-  const references = mergeContextReferences([], record.references).references
+  const merged = mergeContextReferences([], record.references)
+  const references = merged.references
   const { action } = deps
   if (payload === '' && (action || (!record.localFiles.length && !record.uploaded.length && !references.length))) return 'invalid'
   if (record.sending) return 'busy'
@@ -115,6 +116,10 @@ export async function executeStandbySend(
     return 'sent'
   }
   try {
+    const keys = new Set(references.map(contextReferenceKey))
+    if (merged.overflow || record.references.some(ref => ref.quote && !keys.has(contextReferenceKey(ref)))) {
+      throw new Error(t('composer.standby.invalidReferences'))
+    }
     checkProviders(deps, t, scope, references, record.inputMeta)
     if (stale()) return 'stale'
     if (action) {

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type ReactNode } from 'react'
-import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
+import { PREVIEW_TOOLBAR_SLOT, type ContextReference, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Button,
@@ -58,7 +58,7 @@ export interface PreviewShellProps {
   onLineClick?: (line: number, shiftKey: boolean) => void
   onReferenceToComposer?: () => void
   onAskSelection?: (selection: PreviewSelectionSnapshot) => void
-  selectionReference?: (selection: PreviewSelectionSnapshot) => import('@helmx/protocol/browser').ContextReference
+  selectionReference?: (selection: PreviewSelectionSnapshot) => ContextReference
   onDragStartSource?: (event: DragEvent<HTMLElement>) => void
 }
 

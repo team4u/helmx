@@ -10,12 +10,13 @@ interface PreviewReference extends Pick<ComposerInsertPayload, 'attachments' | '
   outsideCwd?: boolean
 }
 
-export function usePreviewComposer({ conversationId, onClose, reference, title, artifactId, range }: {
+export function usePreviewComposer({ conversationId, onClose, reference, title, artifactId, sourceConversationId, range }: {
   conversationId?: number
   onClose?: () => void
   reference: (start?: number, end?: number) => PreviewReference
   title: string
   artifactId?: string
+  sourceConversationId?: number
   range?: PreviewLineRange
 }) {
   const { t, locale } = useWebLocale()
@@ -28,14 +29,15 @@ export function usePreviewComposer({ conversationId, onClose, reference, title, 
       label: `${title}${formatPreviewDisplayRange(startLine, endLine)}`,
       ...(artifactId && { target: `artifact:${artifactId}` }),
     }
-    return selectionReference(text, source, conversationId)
-  }, [reference, artifactId, title, conversationId])
+    return selectionReference(text, source, artifactId ? sourceConversationId : conversationId)
+  }, [reference, artifactId, sourceConversationId, title, conversationId])
   const insert = useCallback((selection?: PreviewSelectionSnapshot) => {
     if (conversationId === undefined) return
-    const issue = selection && selectionSizeIssue(selection.text, locale)
+    const ref = selection && quote(selection)
+    const issue = ref && selectionSizeIssue(ref, locale)
     if (issue) { pushNotice({ type: 'notification', level: 'error', title: issue }); return }
-    const { fallback, outsideCwd, ...payload }: PreviewReference = selection
-      ? { references: [quote(selection)] } : reference(range?.start, range?.end)
+    const { fallback, outsideCwd, ...payload }: PreviewReference = ref
+      ? { references: [ref] } : reference(range?.start, range?.end)
     const delivered = dispatchComposerInsert({ conversationId, ...payload, insertText: fallback, focus: true })
     if (!delivered) openTarget({ kind: 'conversation', conversationId })
     if (!selection) pushNotice({

@@ -426,8 +426,8 @@ export interface ConversationThreadsSlotProps {
 }
 
 export interface ConversationSelectionSlotProps {
-  /** Present only for highlighted text. The editable body stays separate. */
-  selection?: ContextReference
+  /** Frozen selections from the action or the current draft, separate from the editable body. */
+  quotes: readonly ContextReference[]
   conversationId: number
   text: string
   entryId?: number

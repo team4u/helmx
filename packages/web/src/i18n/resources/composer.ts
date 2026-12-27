@@ -19,6 +19,7 @@ export const composerMessages = defineMessages({
   'composer.standby.setDefaultModel': ['Set default model', '前往设置默认模型'],
   'composer.standby.noModelSelectedTitle': ['Select a model before sending', '请先选择模型再发送'],
   'composer.standby.noModelSelectedError': ['No model is configured for this topic yet. Pick a model below or set a global default in Models.', '当前话题尚未配置模型。请先在左下角选择模型，或前往模型中心设置全局默认模型。'],
+  'composer.standby.invalidReferences': ['Too many references or an invalid source. Review the references and try again.', '引用过多或来源无效，请检查引用后重试。'],
   'composer.standby.inputHandled': ['A plugin handled this input. Send a message to finish setup.', '插件已处理此次输入，请发送消息完成设置。'],
   'composer.standby.sentInBackgroundTitle': ['Sent and conversation created', '已发送并创建会话'],
   'composer.standby.sentInBackgroundBody': ['First message sent to conversation #{id}', '首条消息已发送到会话 #{id}'],

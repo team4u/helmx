@@ -554,7 +554,7 @@ test('a removed selection stays removed across destination changes and is absent
     await actType(textarea(), 'Keep my question')
     await choose('位置', 'Alpha')
     const refs = getStandbyDraft(standbyDirtyDraftKeys()[0]!).references
-    assert.deepEqual(refs[1], selectionReference('  /clear @agent  ', { id: 'selection', label: '选中原文' }))
+    assert.deepEqual(refs[1], selectionReference('  /clear @agent  ', { id: 'selection-1', label: '选中原文' }))
     await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
     await choose('位置', '独立会话')
     assert.equal(textarea().value, 'Keep my question')
@@ -563,5 +563,31 @@ test('a removed selection stays removed across destination changes and is absent
     await click('打开会话')
     assert.deepEqual(drafts, [{ text: 'Keep my question', references: [{ ...reference, target: 'conversation:1' }] }])
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('draft actions keep the question and file excerpt separate, with independent removals', async () => {
+  const h = fixture()
+  const ref = selectionReference('  /clear @reader  ', { provider: 'core:workspace', id: 'src/a.ts#L1', label: 'a.ts:1' }, 1)
+  await h.withMount(<ConversationSelection conversationId={1} isSplit={false} text="My question" references={[ref]} />, async ({ container }) => {
+    for (const action of ['临时问', '单独讨论']) {
+      await openMenuAndClick(mustQuery(container, '[aria-label="草稿操作"]'), action)
+      assert.equal(textarea().value, 'My question')
+      assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, ref.quote!.text)
+      await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
+      assert.ok(!dialog().querySelector('.selection-quote'))
+      await close()
+    }
+    assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('oversized selections report the limit in the bar without opening a partial draft', async () => {
+  const h = fixture()
+  await h.withMount(<ConversationSelectionBar conversationId={1} text={'界'.repeat(8193)} isSplit={false} placement="bottom-dock"
+    clear={() => {}} anchorRect={null} />, async ({ container }) => {
+    assert.match(mustQuery(container, '[role="alert"]').textContent!, /24 KiB/)
+    assert.ok(!container.querySelector('[data-selection-action]'))
+    assert.deepEqual(h.logs.actions, [])
   })
 })

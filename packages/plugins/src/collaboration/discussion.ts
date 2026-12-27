@@ -153,6 +153,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     }
   }, { priority: 100 })
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+    requireFullContent: true,
     assertBeforeCommit({ reference, conversationId }) {
       discussionSource(ctx, conversationId, reference)
     },

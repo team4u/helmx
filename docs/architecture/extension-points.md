@@ -135,6 +135,8 @@ flowchart LR
 
 ### 6.2 输入框资源引用
 
+`CONVERSATION_SELECTION_SLOT` 将可编辑正文 `text` 与选区引用 `quotes` 分开传递。划词时正文为空，草稿操作沿用用户已写的内容和已有选区。插件可用 `@helmx/plugin-client` 的 `selectionReference` 和 `selectionSizeIssue` 创建并检查引用。`core:selection` 随消息保存选中时的文本。来源地址只用于回看，模型直接收到原文，不重新读取整份资源。每段按 UTF-8 限 24 KiB，与其他引用共享 64 KiB 预算。提供方可设置 `requireFullContent`，剩余预算无法容纳必要的上下文时拒绝发送。
+
 插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。`PluginContextResolverInput.purpose` 区分随消息解析的 `input` 和按需查阅已保存指针的 `resource`。查阅资料时不得推断用户本轮点名或授权。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
 
 ```ts
@@ -169,7 +171,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
 | `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。组件声明 `supportsMenuOnly = true` 可在侧栏和总览复用。`menuOnly` 时只提供菜单，在布局效果中用 `retainMenu()` 保持弹窗和在途操作，返回释放函数。导航后调用 `onNavigate?.()` 关闭手机抽屉。 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `ConversationThreadsSlotProps` (`header`, `map`, `inline`) | `required` | 登记关联条目和调用，按位置展示讨论、进展及结论 |
-| `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `ConversationSelectionSlotProps` (`text`, `entryId`, `registerActions`, `dismiss`) | `required` | 为选中文字及会话草稿登记可卸载的操作 |
+| `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `ConversationSelectionSlotProps` (`text`, `quotes`, `entryId`, `registerActions`, `dismiss`) | `required` | 为选中文字及会话草稿登记可卸载的操作 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览通过 `byConversation` 读取跟进状态。`work` 中的 `submissionId`、`resultEntryId` 分别指向目标会话的执行输入和回报引用的结果。只有唯一匹配当前提交或未读结果时，变化面板才合并展示。插件以 `requiresUser: true` 表明需要人工操作，`summary` 可说明具体原因。宿主从实时请求读取提问和审批，不从工作阶段推断用户待办。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。只对仍在跟进且没有活跃执行的会话生效，项目内按实际归属匹配。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 | `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `ReferencePreviewSlotProps` (`reference`, `onClose`, `onOpenInWorkbench?`) | `optional` | 输入框和历史消息中的引用预览。只选择引用提供方的一个启用贡献。 |

@@ -14,7 +14,7 @@ import { composerGroupLabels, readComposerGroups, sameComposerGroups } from './c
 import { useConversationVisibility } from './conversation-visibility-context.js'
 
 type Action = Pick<SelectionAskAction, 'id' | 'label' | 'icon' | 'onSelect'>
-type Source = { conversationId: number; text: string; isSplit: boolean; entryId?: number; selection?: ContextReference }
+type Source = { conversationId: number; text: string; isSplit: boolean; entryId?: number; quotes: readonly ContextReference[] }
 type Bar = Pick<UseSelectionAskResult, 'placement' | 'anchorRect' | 'clear'> & {
   onAskSelection?: () => void
   onNavigate?: () => void
@@ -32,7 +32,7 @@ function SelectionHost({ source, bar, draftGroups }: SelectionProps) {
   }))
   const instances = open.map(item => <SelectionInstance key={item.id} source={item.source} bar={bar}
     draftGroups={item.groups} actionId={item.actionId} onDismiss={() => dismiss(item.id)} />)
-  if (source.text) instances.push(<SelectionInstance key={next} source={source} bar={bar} draftGroups={draftGroups} onSelect={freeze} />)
+  if (source.text || (bar && source.quotes[0]?.quote?.text)) instances.push(<SelectionInstance key={next} source={source} bar={bar} draftGroups={draftGroups} onSelect={freeze} />)
   return instances
 }
 
@@ -52,15 +52,11 @@ function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDis
   // Client modules can finish loading in any order. Preserve the order within each contribution.
   const actions = useMemo(() => groups.toSorted((a, b) => (a[0]?.id ?? '').localeCompare(b[0]?.id ?? '')).flat(), [groups])
   // The range may disappear or move when a dialog takes focus. A draft already has an earlier snapshot.
-  const { conversationId, text, entryId } = source
+  const { conversationId, entryId } = source
+  const text = source.text || source.quotes[0]?.quote?.text
   const original = useMemo(() => draftGroups ?? (text ? readComposerGroups(store, conversationId).groups : []),
     [draftGroups, store, conversationId, text, entryId])
   const select = (action: Action) => {
-    const issue = source.selection && selectionSizeIssue(source.text, locale)
-    if (issue) {
-      store?.actions.pushNotice({ type: 'notification', level: 'error', title: issue })
-      return
-    }
     onSelect?.(action.id, original)
     bar?.clear(true)
     action.onSelect()
@@ -88,8 +84,8 @@ function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDis
   return <>
     <PluginSlot ownerPluginId="builtin:conversation" name={CONVERSATION_SELECTION_SLOT} className="conversation-header-slot" inline
       conversationId={conversationId} slotProps={{ ...source, expectedScope, sourceIssue, mobile, dismiss, registerActions } satisfies ConversationSelectionSlotProps} />
-    {!onSelect ? null : bar ? <SelectionAskBar open={!!source.text} selectionText={source.text} anchorRect={bar.anchorRect}
-      placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
+    {!onSelect ? null : bar ? <SelectionAskBar open={!!text} selectionText={text ?? ''} anchorRect={bar.anchorRect}
+      issue={source.quotes[0] && selectionSizeIssue(source.quotes[0], locale)} placement={bar.placement} locale={locale} onAskSelection={bar.onAskSelection} onDismiss={() => bar.clear(true)}
       showActionLabels actions={actions.map(action => ({ ...action, onSelect: () => select(action) }))} /> : actions.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger asChild><IconButton size="sm" icon="git-branch" label={label} /></DropdownMenuTrigger>
       <DropdownMenuPortal>
@@ -101,17 +97,19 @@ function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDis
   </>
 }
 
-export function ConversationSelection({ conversationId, isSplit, text, draftGroups }: Omit<Source, 'entryId'> & { draftGroups?: readonly DraftScope[] }) {
+export function ConversationSelection({ conversationId, isSplit, text, references, draftGroups }: Omit<Source, 'entryId' | 'quotes'> & { references?: readonly ContextReference[]; draftGroups?: readonly DraftScope[] }) {
   const visibility = useConversationVisibility()
-  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, text: visibility?.staged === false || !text.trim() ? '' : text }} />
+  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, quotes: references?.filter(ref => ref.quote) ?? [], text: visibility?.staged === false || !text.trim() ? '' : text }} />
 }
 
-export function ConversationSelectionBar({ conversationId, text, isSplit, entryId, author, selection, ...bar }: Source & Bar & {
+export function ConversationSelectionBar({ conversationId, text, isSplit, entryId, author, selection, ...bar }: Omit<Source, 'quotes'> & Bar & {
+  selection?: ContextReference
   author?: 'user' | 'assistant'
 }) {
   const zh = useWebLocale().locale === 'zh-CN'
-  const label = author === 'assistant' ? zh ? 'AI 回答' : 'AI reply' : author === 'user' ? zh ? '我的消息' : 'My message' : zh ? '会话' : 'Conversation'
+  const label = author === 'assistant' ? (zh ? 'AI 回答' : 'AI reply')
+    : author === 'user' ? (zh ? '我的消息' : 'My message') : (zh ? '会话' : 'Conversation')
   const target = `conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`
   const quote = selection ?? selectionReference(text, { id: target, label: `${label} · #${conversationId}`, target })
-  return <SelectionHost key={conversationId} source={{ conversationId, text, isSplit, entryId, selection: quote }} bar={bar} />
+  return <SelectionHost key={conversationId} source={{ conversationId, text: '', isSplit, entryId, quotes: [quote] }} bar={bar} />
 }

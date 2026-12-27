@@ -245,7 +245,9 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
         throw new HelmxError('invalid_context_reference_result', `context resolver '${ref.provider}' must check references synchronously without returning a value`, 500)
       }
     })
+    const insufficient = () => new HelmxError('validation_error', 'Insufficient space for required context. Remove some references or shorten the selection.', 400)
     if (budget <= 0) {
+      if (resolver.requireFullContent) throw insufficient()
       consume(ref, '', 0, `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted; inspect '${ref.id}' via '${ref.provider}' directly.`)
       continue
     }
@@ -254,6 +256,7 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     }))
     const redactedContent = deps.redact(resolved.content)
     const redactedBytes = Buffer.byteLength(redactedContent, 'utf8')
+    if (resolver.requireFullContent && (redactedBytes > budget || (resolved.totalBytes ?? 0) > redactedBytes)) throw insufficient()
     const customHint = resolved.readMoreHint !== undefined ? deps.redact(resolved.readMoreHint) : undefined
     const hint = customHint?.trim() ? customHint : `Content truncated to ${budget} bytes; inspect '${ref.id}' via '${ref.provider}' for more.`
     consume(ref, redactedContent, budget, hint, resolved.contextHint, resolved.totalBytes !== undefined && resolved.totalBytes > redactedBytes)
