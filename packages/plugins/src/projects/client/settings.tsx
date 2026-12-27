@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { buildProfileSelectOptions, resolveSchemaFieldCopy, useHostProfiles, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
+import { WorkspaceSelect, buildProfileSelectOptions, resolveSchemaFieldCopy, useHostProfiles, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
 import { Badge, Button, Callout, ConfirmDialog, Field, Input, ModalDialog, MonoId, Select, Stack, Textarea } from '@helmx/ui'
 import type { Project } from '../contracts.ts'
 import { useText } from './project-model.ts'
@@ -68,8 +68,8 @@ export function ProjectSettings({ project, close, saved, deleted }: {
           options={buildProfileSelectOptions(profiles ?? [], profile, resolveSchemaFieldCopy(locale), { unsetLabel: t('Use app default', '使用系统默认角色') })} />
       </Field>
       <Field label={t('Default working directory', '默认工作目录')} hint={!workspaces.length && t('Add a directory in Resources first.', '请先在资料页添加工作目录。')}>
-        <Select value={workspace} disabled={archived || !workspaces.length} searchable onChange={e => setWorkspace(e.target.value)}
-          options={[{ value: '', label: t('Use profile default', '使用角色默认目录') }, ...workspaces.map(w => ({ value: w.id, label: `${w.name} · ${w.nodeId} · ${w.cwd}` }))]} />
+        <WorkspaceSelect value={workspace} workspaces={workspaces} disabled={archived} onChange={setWorkspace}
+          unsetLabel={t('Use profile default', '使用角色默认目录')} />
       </Field>
       {!archived && <div><Button size="sm" icon="archive" disabled={action.pending} onClick={() => setConfirm('archive')}>{archive}</Button></div>}
     </Stack>

@@ -111,3 +111,5 @@ export type { MarkdownViewport, MarkdownViewportBlock } from './markdown-viewpor
 export { nodeIssue, questionLabel, useEnvironmentCheck } from './conversation-context.js'
 export { PresentedCard } from './PresentedCard.js'
 export { CardLayoutPreview, type CardMeasurement } from './ui/CardLayoutPreview.js'
+export { ResourceEditorDialog, type ResourceEditorDialogProps } from './ui/ResourceEditorDialog.js'
+export { ResourceListRow, WorkspaceSelect } from './ui/ResourceFields.js'

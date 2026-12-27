@@ -1,4 +1,4 @@
-import { createTemplateSession, MODEL_THINKING_LEVELS, type PublicArtifactMetadata, type TemplateSessionState, type ContextReference, type ConversationStatus, type PromptModelScope } from '@helmx/protocol/browser'
+import { createTemplateSession, isAbsoluteTargetPath, MODEL_THINKING_LEVELS, type PublicArtifactMetadata, type TemplateSessionState, type ContextReference, type ConversationStatus, type PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, replaceSlashToken, type QualifiedCommand } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
@@ -225,7 +225,7 @@ export const envDraftOnNodeChange = (current: EnvDraft, nextNodeId: string): Env
 export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string | null {
   const cwd = draft.cwd.trim()
   if (cwd === '') return t('composer.env.errorRequired')
-  if (!cwd.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(cwd)) return t('composer.env.errorAbsolute')
+  if (!isAbsoluteTargetPath(cwd)) return t('composer.env.errorAbsolute')
   return null
 }
 

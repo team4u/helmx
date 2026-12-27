@@ -130,12 +130,13 @@ export function StandbyModelPicker({
 export interface StandbyEnvBarProps {
   draftKey: string
   draft: StandbyDraftState
+  resources?: Profile['resources']
   defaultEnv: StandbyDefaultEnv
   disabled: boolean
   onResetToDefault: () => void
 }
 
-export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
+export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
   const nodes = useNodes()
   const { t } = useWebLocale()
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -195,11 +196,12 @@ export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetTo
       <ComposerEnvFields
         nodeId={nodeId}
         cwd={cwd}
-        disabled={disabled || resolving}
+        resolving={resolving} disabled={disabled}
         nodeAriaLabel={t('composer.standby.envNodeAria')}
         cwdAriaLabel={t('composer.standby.envCwdAria')}
         cwdPlaceholder={t('composer.env.cwdPlaceholder')}
         cwdInvalid={!resolving && !!invalid}
+        resources={resources} onWorkspaceChange={next => { cancelPending(); editEnv(next) }}
         onNodeChange={(nextNodeId) => onNodeChange({ nodeId, cwd }, nextNodeId)}
         onCwdChange={(nextCwd) => { clearError(); editEnv({ nodeId, cwd: nextCwd }) }}
         onCwdKeyDown={(e) => {

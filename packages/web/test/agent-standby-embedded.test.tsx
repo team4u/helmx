@@ -158,6 +158,44 @@ test('group host follows changed defaults only after the current draft is clear'
   assert.match(root.host.textContent ?? '', /\/new/)
 })
 
+test('a profile directory overrides the explicit project environment only on selection and keeps the project on first send', async () => {
+  const { store } = await mountProject()
+  await act(async () => {
+    store.patchCatalog({ profiles: [{ id: 'assistant', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
+      { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
+      { kind: 'workspace', id: 'offline', name: 'Staging', nodeId: 'away', cwd: '/offline' },
+      { kind: 'workspace', id: 'gone', name: 'Missing', nodeId: 'gone', cwd: '/gone' },
+      { kind: 'workspace', id: 'remote', name: 'Build', nodeId: 'remote-2', cwd: '/src' },
+      { kind: 'workspace', id: 'local', name: 'Local', nodeId: 'local', cwd: '/src' },
+    ] }] })
+    store.updateLive(live => ({ ...live, nodes: [
+      { id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true },
+      { id: 'remote-2', kind: 'byom', online: true }, { id: 'away', kind: 'byom', online: false },
+    ] }))
+  })
+  await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'Build this')
+  await actClick(q('.agent-standby-env-bar'))
+  assert.equal(q('.agent-standby-env-bar').title, 'remote-1 · /project')
+  const selector = q('button[aria-label="Profile directory"]')
+  await actClick(selector)
+  const options = [...document.querySelectorAll('[role="option"]')]
+  assert.equal(options.length, 4)
+  assert.equal(options[0]?.getAttribute('aria-disabled'), 'true')
+  assert.equal(options[1]?.getAttribute('aria-disabled'), 'true')
+  await actClick(options[0])
+  assert.equal(getStandbyDraft(key).envCustomized, false)
+  await actClick(options.find(o => o.textContent?.includes('Build')))
+  assert.equal(selector.textContent, 'Build · remote-2 · /src')
+  assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input').value, '/src')
+  await actClick(q('.agent-standby-env-actions button:last-child'))
+  assert.deepEqual(store.getPrimaryTarget(), project)
+  assert.equal(q('.agent-standby-env-bar').title, 'remote-2 · /src')
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => state.submitCalls.length === 1)
+  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-2', cwd: '/src' }])
+  assert.deepEqual(state.submitCalls[0], { id: 9, body: { text: 'Build this', meta: { team: { scopeId: 'alpha' } } } })
+})
+
 test('embedded first send leaves focus alone, retains the anchored draft on failure and opens a pinned conversation on retry', async () => {
   const prior = document.body.appendChild(document.createElement('input'))
   prior.focus()
