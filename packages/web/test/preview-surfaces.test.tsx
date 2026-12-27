@@ -332,7 +332,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             await act(async () => { nums[2]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })) })
             await waitForCondition(() => host.textContent?.includes('L1-3') === true)
 
-            const range = document.createRange(); range.selectNodeContents(host.querySelector<HTMLElement>('[data-line="2"]')!)
+            const range = document.createRange(); range.selectNodeContents(host.querySelector<HTMLElement>('[data-line="2"] .code-line-text')!)
             await act(async () => {
               const sel = document.getSelection()!
               sel.removeAllRanges()
@@ -341,8 +341,9 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             })
             await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
             await actClick(host.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!)
-            assert.deepEqual([delivered.length, delivered[0]!.references[0]?.provider, delivered[0]!.references[0]?.id, closes], [1, 'core:workspace', 'src/demo.ts#L2', 1])
-            assert.match(delivered[0]!.insertText ?? '', /const two = 2/)
+            assert.deepEqual([delivered.length, delivered[0]!.references[0]?.provider, delivered[0]!.references[0]?.id, closes], [1, 'core:selection', 'src/demo.ts#L2', 1])
+            assert.equal(delivered[0]!.insertText, undefined)
+            assert.deepEqual(delivered[0]!.references[0]?.quote, { sourceProvider: 'core:workspace', conversationId: 35, text: 'const two = 2' })
           })
           await withStoreRoot(s, e(WorkspaceFileSurface, { conversationId: 35, path: '/etc/hosts' }), async ({ host }) => {
             await waitForCondition(() => host.querySelector('.code-line-num') !== null)

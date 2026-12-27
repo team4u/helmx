@@ -24,16 +24,15 @@ export function extractPreviewSelection(container: HTMLElement | null): PreviewS
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null
   const range = sel.getRangeAt(0)
   if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null
-  const text = sel.toString().trim()
-  if (text === '') return null
+  const text = sel.toString()
+  if (text.trim() === '') return null
   const a = readDataLine(range.startContainer, container)
   const b = readDataLine(range.endContainer, container)
   if (a !== undefined && b !== undefined) {
     const startLine = Math.min(a, b), endLine = Math.max(a, b)
     return { text, startLine, ...(endLine > startLine ? { endLine } : {}) }
   }
-  const single = a ?? b
-  return single !== undefined ? { text, startLine: single } : { text }
+  return { text }
 }
 
 export function computeClickedLineRange(current: PreviewLineRange | undefined, clickedLine: number, shiftKey: boolean): PreviewLineRange | null {
@@ -53,29 +52,6 @@ function formatLineRange(start: number | undefined, end: number | undefined, pre
 
 export const formatPreviewLineSuffix = (start?: number, end?: number): string => formatLineRange(start, end, '#L', '-L')
 export const formatPreviewDisplayRange = (start?: number, end?: number): string => formatLineRange(start, end, ':', '-')
-
-function codeFence(text: string): string {
-  let length = 3
-  for (const match of text.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1)
-  return '`'.repeat(length)
-}
-
-export function formatPreviewSelectionPrompt(input: {
-  title: string; text: string; startLine?: number; endLine?: number; language?: string; isCode?: boolean
-}): string {
-  const cleanTitle = input.title.trim()
-  const header = cleanTitle !== '' ? `\`${cleanTitle}${formatPreviewDisplayRange(input.startLine, input.endLine)}\`` : ''
-  const body = input.text.trim()
-  if (body === '') return header !== '' ? `${header}\n\n` : ''
-  if (input.isCode === true) {
-    const fence = codeFence(body)
-    const lang = input.language?.trim() ?? ''
-    const block = `${fence}${lang}\n${body}\n${fence}`
-    return header !== '' ? `${header}\n${block}\n\n` : `${block}\n\n`
-  }
-  const quoted = body.split(/\r?\n/).map((l) => (l === '' ? '>' : `> ${l}`)).join('\n')
-  return header !== '' ? `${header}\n${quoted}\n\n` : `${quoted}\n\n`
-}
 
 export function buildAuthorizedWorkspaceReference(input: {
   path: string; insideCwd: boolean; startLine?: number; endLine?: number

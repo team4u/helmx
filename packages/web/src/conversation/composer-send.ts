@@ -45,6 +45,7 @@ import {
 import {
   composerGroupLabels, readComposerGroups, sameComposerGroups,
 } from './composer-groups.js'
+import { mergeContextReferences, quoteMergeIssue } from './context-references.js'
 import { useComposerPrompts, useComposerTemplateControls } from './composer-shell-props.js'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
@@ -343,7 +344,24 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   useEffect(() => {
     if (input.staged === false || (recoverableDraft?.kind !== 'withdrawn' && recoverableDraft?.kind !== 'prefill') || recoverableDraft !== getRecoverableDraft(conversationId) ||
-      read().savedSessionDraft !== null || hasDraft(read().draft) || isBusy()) return
+      isBusy()) return
+    const current = read().draft
+    const saved = read().savedSessionDraft
+    if (saved || hasDraft(current)) {
+      // Merge a selected passage once, without replacing a pending edit, template or unrelated draft.
+      if (recoverableDraft.kind !== 'prefill' || !recoverableDraft.references?.some(ref => ref.quote) ||
+        current.templateSession || current.editingEntryId !== null || (saved && hasDraft(current))) return
+      const base = saved ?? current
+      if (!sameComposerGroups(base.groups ?? [], recoverableDraft.groups ?? [])) return
+      const merged = mergeContextReferences(base.references, recoverableDraft.references)
+      const issue = quoteMergeIssue(merged, locale)
+      if (issue) { pushNotice({ type: 'notification', level: 'error', title: issue }); return }
+      consumeRecoverableDraft(conversationId)
+      replaceFullDraft({ ...base, editingEntryId: null, attachments: base.attachments ?? [], references: merged.references,
+        text: [base.text, recoverableDraft.text].filter(Boolean).join('\n\n') })
+      focusEndNextFrame()
+      return
+    }
     const recovered = consumeRecoverableDraft(conversationId)
     if (recovered === null) return
     editor.restore(recovered)

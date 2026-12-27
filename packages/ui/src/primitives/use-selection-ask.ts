@@ -246,8 +246,8 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) { clear(false); return }
 
     const extracted = extractRef.current ? extractRef.current(container, sel, range) : { text: sel.toString() }
-    const text = extracted?.text.trim()
-    if (!extracted || !text) return clear(false)
+    const text = extracted?.text
+    if (!extracted || !text?.trim()) return clear(false)
     const data = 'data' in extracted ? extracted.data : text as unknown as TData
     const anchorRect = readSelectionAnchorRect(range, container)
     const placement = isTouchOrNarrowContext()

@@ -263,8 +263,9 @@ export async function expandSidebarDir(sidebar: ParentNode, name: string): Promi
 export const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-ai-note' | 'note-history', panel: 'primary' | 'split' = 'primary'): void => {
   window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId } }))
 }
-export const makeStandbyCall = (id: string, label: string, hint: string, target: string) => ({
-  profileId: 'notes', options: { split: true, references: [{ provider: 'builtin:notes', id, label, hint, icon: 'file-text', target }] },
+export const makeStandbyCall = (id: string, label: string, hint: string, target: string, text?: string) => ({
+  profileId: 'notes', options: { split: true, references: [{ provider: text ? 'core:selection' : 'builtin:notes', id, label, hint, icon: 'file-text', target,
+    ...(text && { quote: { text, sourceProvider: 'builtin:notes' } }) }] },
 })
 export async function askAboutParagraph(stageHost: HTMLElement, pm: HTMLElement, text: string) {
   const node = pm.querySelector('p')!.firstChild!

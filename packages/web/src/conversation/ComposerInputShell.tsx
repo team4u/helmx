@@ -42,6 +42,7 @@ import { CommandPopover, CompletionPopover, ComposerHistoryPopover, ComposerTemp
 import { focusComposerInput, registerComposerFocusRequestListener } from './composer-focus.js'
 import { resolvePinnedQuickActions, useComposerSlashPrefs } from './composer-slash-prefs.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
+import { SelectionQuote } from './SelectionQuote.js'
 import { ContextReferenceChip } from './ContextReferenceChip.js'
 import { contextReferenceKey, contextReferenceTooltip } from './context-references.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
@@ -367,7 +368,10 @@ export function ComposerInputShell({
           {slots.boxBanner}
           {(references?.length || attachments.length > 0 || uploads?.uploadTasks.length) ? (
             <div className="composer-attachments">
-              {references?.map(({ reference, removeDisabled, onRemove }) => (
+              {references?.map(({ reference, removeDisabled, onRemove }) => reference.quote ? (
+                <SelectionQuote key={contextReferenceKey(reference)} {...referenceContext} surface="composer" reference={reference}
+                  removeDisabled={removeDisabled} onRemove={onRemove} />
+              ) : (
                 <span key={contextReferenceKey(reference)} className="composer-file-ref-chip" title={contextReferenceTooltip(reference)}>
                   <ContextReferenceChip {...referenceContext} surface="composer" reference={reference}>
                     <HelmxIcon name={reference.icon ?? 'file-text'} size={11} />

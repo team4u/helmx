@@ -264,7 +264,7 @@ export function ConversationTimeline({
         <div className="timeline-scroll-anchor" />
       </div>
       {readingActive && <ConversationSelectionBar conversationId={conversation.id} text={selection.text}
-        entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
+        author={selection.data?.author} entryId={selection.data?.entryId} isSplit={selection.data?.isSplit ?? false}
         anchorRect={selection.anchorRect} placement={selection.placement} clear={selection.clear} />}
       {restoring ? <LoadingState label={t('conv.timeline.loadingHistory')} iconSize={14} className="timeline-loading-state timeline-restore-indicator" /> : null}
       {!restoring && scroll.showScrollBottom ? (

@@ -27,5 +27,5 @@ export function readActiveProseSelection(readerRoot: HTMLElement | null): string
   if (!proseHost) return ''
   const sel = (readerRoot!.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null))?.getSelection?.()
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return ''
-  return proseHost.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString().trim() : ''
+  return proseHost.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : ''
 }

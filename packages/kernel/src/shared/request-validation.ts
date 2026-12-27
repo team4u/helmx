@@ -4,6 +4,7 @@
  */
 import type { TSchema } from 'typebox'
 import {
+  contextReferenceKey,
   omitUndefined,
   assertJsonSafe,
   compileValidator,
@@ -155,7 +156,7 @@ export function normalizeInputBody(parsed: Infer<typeof REQUEST_SCHEMAS.conversa
   const meta = parsed.meta === undefined ? undefined : assertJsonSafe(parsed.meta, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
   const seenRefs = new Set<string>()
   const references = parsed.references?.filter((r) => {
-    const key = `${r.provider}\u0000${r.id}`
+    const key = contextReferenceKey(r)
     if (seenRefs.has(key)) return false
     seenRefs.add(key)
     return true

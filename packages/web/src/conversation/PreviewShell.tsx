@@ -58,6 +58,7 @@ export interface PreviewShellProps {
   onLineClick?: (line: number, shiftKey: boolean) => void
   onReferenceToComposer?: () => void
   onAskSelection?: (selection: PreviewSelectionSnapshot) => void
+  selectionReference?: (selection: PreviewSelectionSnapshot) => import('@helmx/protocol/browser').ContextReference
   onDragStartSource?: (event: DragEvent<HTMLElement>) => void
 }
 
@@ -85,7 +86,7 @@ function PreviewModeControls({ preview, html }: { preview: PreviewControllerStat
 
 export function PreviewShell({
   preview, modal, onRestoreRange, highlightLines, headerBadges, active = true, onLineClick,
-  onReferenceToComposer, onAskSelection, onDragStartSource,
+  onReferenceToComposer, onAskSelection, selectionReference, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
   const { document: doc, name } = preview
@@ -325,6 +326,7 @@ export function PreviewShell({
       </div>
       {conversationId !== undefined ? active && loaded && (
         <ConversationSelectionBar key={`${feedbackKey}/${preview.view}`} conversationId={conversationId} isSplit={!modal}
+          selection={selectionAsk.data ? selectionReference?.(selectionAsk.data) : undefined}
           text={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect}
           clear={selectionAsk.clear} onAskSelection={askSelected} onNavigate={modal?.onClose} />
       ) : onAskSelection !== undefined ? (

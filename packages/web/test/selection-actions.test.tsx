@@ -2,6 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
+import { selectionReference } from '@helmx/protocol/browser'
 import { MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
 import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
@@ -109,7 +110,8 @@ test('timeline limits actions to message bodies and anchors the editable draft t
     await select(question)
     assert.deepEqual([...container.querySelectorAll('[data-selection-action]')].map(b => b.textContent), ['临时问', '单独讨论', '交给 AI'])
     await click('单独讨论')
-    assert.equal(textarea().value, 'Question')
+    assert.equal(textarea().value, '')
+    assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, 'Question')
     assert.ok(!container.querySelector('[data-helmx-selection-bar]'))
     await close()
     assert.equal(standbyDirtyDraftKeys().length, 0)
@@ -122,10 +124,12 @@ test('timeline limits actions to message bodies and anchors the editable draft t
     h.state.wrongEntry = false
     await select(answer)
     await click('单独讨论')
-    assert.equal(textarea().value, 'Answer')
+    assert.equal(textarea().value, '')
+    assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, 'Answer')
     assert.deepEqual(h.logs.actions.at(-1), { pluginId: collaboration, actionId: 'discussion_source',
       input: { conversationId: 1, expectedScope: null, sourceEntryId: 8 } })
-    assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).references, [{ ...reference, target: 'conversation:1?entry=8' }])
+    assert.deepEqual(getStandbyDraft(standbyDirtyDraftKeys()[0]!).references, [{ ...reference, target: 'conversation:1?entry=8' },
+      selectionReference('Answer', { id: 'conversation:1?entry=8', label: 'AI 回答 · #1', target: 'conversation:1?entry=8' })])
     assert.deepEqual(h.logs.submissions, [])
   })
 })
@@ -197,13 +201,15 @@ test('preview retains Ask AI, opens native BTW, and removes disabled actions and
     await click('问 AI')
     assert.ok(asked)
     await click('临时问')
-    assert.equal(textarea().value, 'Excerpt')
+    assert.equal(textarea().value, '')
+    assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, 'Excerpt')
     assert.ok(textarea().closest('.agent-standby-embedded'))
     assert.ok(!dialog().querySelector('.agent-standby-env-bar'))
     await actType(textarea(), 'What does it mean?')
     assert.equal(h.logs.actions.length, 0)
     await click('提问')
-    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, profileId: 'author', expectedScope: null, question: 'What does it mean?', keepOpen: true, wait: false } }])
+    assert.deepEqual(h.logs.actions, [{ pluginId: btw, actionId: 'ask', input: { conversationId: 1, profileId: 'author', expectedScope: null, question: 'What does it mean?', keepOpen: true, wait: false,
+      references: [selectionReference('Excerpt', { id: 'conversation:1', label: '会话 · #1', target: 'conversation:1' })] } }])
     assert.deepEqual(h.logs.screens, ['conversation:53'])
     await click('交给 AI')
     await rerender(bar(2))
@@ -312,11 +318,12 @@ test('a long selection opens the real editor once and retries a failed first sen
     clear={() => {}} anchorRect={null} onNavigate={() => assert.fail('Unexpected navigation')} />, async () => {
     await click('单独讨论')
     const window = dialog()
-    assert.ok(textarea().value === `> ${original}`)
+    assert.equal(textarea().value, '')
+    assert.equal(mustQuery(window, '.selection-quote-body').textContent, original)
     assert.equal(standbyState.createCalls.length, 0)
     assert.equal(h.logs.actions.length, 1)
     assert.deepEqual(h.logs.actions[0]?.input, { conversationId: 1, expectedScope: null })
-    const edited = original.slice(1) + 'edited'
+    const edited = 'What does this passage mean?'
     await actType(textarea(), edited)
     standbyState.submitFailures = 1
     await actClick(mustQuery(window, '.btn-send'))
@@ -330,7 +337,8 @@ test('a long selection opens the real editor once and retries a failed first sen
     assert.equal(standbyState.createCalls.length, 1)
     assert.deepEqual(standbyState.submitCalls.map(c => c.id), [9, 9])
     assert.equal(standbyState.submitCalls[1]!.body.text, edited)
-    assert.deepEqual(standbyState.submitCalls[1]!.body.references, [{ ...reference, target: 'conversation:1' }])
+    assert.deepEqual(standbyState.submitCalls[1]!.body.references, [{ ...reference, target: 'conversation:1' },
+      selectionReference(original, { id: 'conversation:1', label: '会话 · #1', target: 'conversation:1' })])
     await close()
     assert.equal(getStandbyDraft(key), prior)
     assert.deepEqual(standbyDirtyDraftKeys(), [key])
@@ -437,7 +445,11 @@ for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch
     const bar = <ConversationSelectionBar conversationId={1} isSplit={false} text={original} placement="bottom-dock" clear={() => {}} anchorRect={null} />
     await h.withMount(bar, async () => {
       await click(label)
-      assert.equal(textarea().value, original)
+      if (actionId === 'ask') {
+        assert.equal(textarea().value, '')
+        assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, original)
+        await actType(textarea(), 'Explain this')
+      }
       const key = standbyDirtyDraftKeys()[0]!
       const invoke = h.port.invokePluginAction
       const sentFiles: (readonly File[] | undefined)[] = []
@@ -452,7 +464,7 @@ for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch
       assert.ok(dialog().textContent?.includes(file.name))
       h.state.fail = true
       await click(submit)
-      assert.equal(textarea().value, original)
+      assert.equal(textarea().value, actionId === 'ask' ? 'Explain this' : original)
       assert.match(dialog().textContent!, /offline/)
       h.state.fail = false
       await click(submit)
@@ -467,7 +479,7 @@ for (const [label, submit, actionId] of [['交给 AI', '确认委托', 'dispatch
       assert.equal(input.thinkingLevel, 'low')
       assert.equal(input.nextTurnModel, 'test/fast')
       assert.equal(input.nextTurnThinkingLevel, 'high')
-      assert.equal(input[actionId === 'ask' ? 'question' : 'text'], original)
+      assert.equal(input[actionId === 'ask' ? 'question' : 'text'], actionId === 'ask' ? 'Explain this' : original)
       assert.equal(input.nodeId, actionId === 'ask' ? undefined : 'local')
       assert.deepEqual(standbyState.uploadCalls, [])
       assert.equal(standbyState.createCalls.length, 0)
@@ -569,6 +581,7 @@ test.each(['交给 AI', '单独讨论'])('%s checks the chosen directory even wh
   ] }))
   await h.withMount(<ConversationSelectionBar conversationId={1} text="Task" isSplit={false} placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
     await click(label)
+    await actType(textarea(), 'Check this')
     const send = () => label === '交给 AI' ? buttonByText(dialog(), '确认委托') : mustQuery<HTMLButtonElement>(dialog(), '.btn-send')
     assert.ok(send().disabled && !textarea().closest('[inert]'))
     assert.match(dialog().textContent!, /节点离线.*away/)
@@ -674,5 +687,29 @@ test('a delayed dispatch receipt cannot open a moved recipient', async () => {
     assert.match(dialog().textContent!, /委托已受理.*归属已变更/)
     assert.ok(!dialog().querySelector('[data-peer]'))
     assert.equal(h.logs.actions.filter(a => a.actionId === 'dispatch').length, 1)
+  })
+})
+
+test('a removed selection stays removed across destination changes and is absent from the handoff', async () => {
+  const h = fixture(false)
+  await h.updateConversation(makeConversation(2, { title: 'Existing topic' }))
+  const drafts: unknown[] = []
+  h.port.openTarget = (_, options) => { drafts.push(options?.draft) }
+  await h.withMount(<ConversationSelectionBar conversationId={1} isSplit={false} text="  /clear @agent  "
+    placement="bottom-dock" clear={() => {}} anchorRect={null} />, async () => {
+    await click('单独讨论')
+    assert.equal(mustQuery(dialog(), '.selection-quote-body').textContent, '  /clear @agent  ')
+    await actType(textarea(), 'Keep my question')
+    await choose('位置', 'Alpha')
+    const refs = getStandbyDraft(standbyDirtyDraftKeys()[0]!).references
+    assert.deepEqual(refs[1], selectionReference('  /clear @agent  ', { id: 'selection', label: '选中原文' }))
+    await actClick(mustQuery(dialog(), '[aria-label="移除原文引用"]'))
+    await choose('位置', '独立会话')
+    assert.equal(textarea().value, 'Keep my question')
+    assert.ok(!dialog().querySelector('.selection-quote'))
+    await choose('会话', 'Existing topic')
+    await click('打开会话')
+    assert.deepEqual(drafts, [{ text: 'Keep my question', references: [{ ...reference, target: 'conversation:1' }] }])
+    assert.deepEqual(h.logs.submissions, [])
   })
 })

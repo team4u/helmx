@@ -40,8 +40,7 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
     return ref ? { references: [ref] } : { outsideCwd: true, fallback: buildOutsideWorkspacePathReference(path, startLine, endLine) }
   }, [path, preview.insideCwd])
   const composer = usePreviewComposer({
-    conversationId, onClose: modal?.onClose, reference, title: path, language: preview.language,
-    isCode: !preview.markdown || preview.view === 'source', range: effectiveHighlightLines,
+    conversationId, onClose: modal?.onClose, reference, title: path, range: effectiveHighlightLines,
   })
   const handleDragStart = useCallback((event: DragEvent<HTMLElement>) => {
     const { start, end } = effectiveHighlightLines ?? {}

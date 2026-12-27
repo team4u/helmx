@@ -132,6 +132,14 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpo
   const topicSlot = embedded && draftScope && !purpose ? agentSlot(target) : undefined
   const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, active && panelOpen && assetsLoaded && humanSelectable)
   const standbyReady = !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
+  useEffect(() => {
+    if (!purpose || !standbyReady || isMobile) return
+    const frame = requestAnimationFrame(() => {
+      const modal = paneRef.current?.closest('[role="dialog"]')
+      if (modal && (document.activeElement === modal || document.activeElement === document.body)) focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [purpose?.key, standbyReady, isMobile, focus])
   // A restored slot template focuses its first field on mount. Only a newly chosen template should do that.
   const [interactiveDraft, setInteractiveDraft] = useState<string | null>(null)
   useEffect(() => {

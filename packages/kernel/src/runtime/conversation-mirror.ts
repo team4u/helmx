@@ -3,6 +3,7 @@
  * so `stopObserving` reclaims all state in a single `Map.delete`.
  */
 import {
+  contextReferenceKey,
   omitUndefined,
   pickDefinedFields,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isJsonObject, isPlainObject,
@@ -204,12 +205,12 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
     if (out.length >= MAX_CONTEXT_REFERENCES_PER_INPUT) break
     if (contextReferenceViolation(item) !== null) continue
     const ref = item as ContextReference
-    const key = `${ref.provider}\u0000${ref.id}`
+    const key = contextReferenceKey(ref)
     if (seen.has(key)) continue
     seen.add(key)
     out.push({
       provider: ref.provider, id: ref.id, label: ref.label,
-      ...pickDefinedFields(ref, 'hint', 'icon', 'target'),
+      ...pickDefinedFields(ref, 'hint', 'icon', 'target', 'quote'),
     })
   }
   return out.length > 0 ? out : undefined

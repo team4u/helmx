@@ -178,7 +178,7 @@ export function SelectionAskBar({
         <Button
           {...selectionButtonProps} icon="sparkles" className="helmx-selection-ask-button"
           title={askTitle ?? label}
-          onClick={() => onAskSelection(trimmed)}
+          onClick={() => onAskSelection(selectionText)}
         >
           {label}
         </Button>

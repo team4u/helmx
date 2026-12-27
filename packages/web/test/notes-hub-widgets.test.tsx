@@ -24,7 +24,6 @@ type SelectionLineRangeResult = { kind: 'exact'; startLine: number; endLine: num
 const mods = await loadBuiltinExports<{
   extractMarkdownHeadings: (md: string) => HeadingItem[]
   locateSelectionLineRange: (raw: string, sel: string) => SelectionLineRangeResult
-  formatSelectionQuote: (sel: string, label?: string) => string
   NoteOutlinePopover: React.ComponentType<Record<string, unknown>>
   NoteBacklinksSection: React.ComponentType<Record<string, unknown>>
   NoteLinkCompleter: React.ComponentType<Record<string, unknown>>
@@ -34,7 +33,6 @@ const mods = await loadBuiltinExports<{
 }>('builtin:notes', {
   extractMarkdownHeadings: 'toc.ts',
   locateSelectionLineRange: 'selection-quote.ts',
-  formatSelectionQuote: 'selection-quote.ts',
   NoteOutlinePopover: 'NoteOutlinePopover.tsx',
   NoteBacklinksSection: 'NoteBacklinksSection.tsx',
   NoteLinkCompleter: 'NoteLinkCompleter.tsx',
@@ -65,7 +63,6 @@ describe('notes-hub-widgets', () => {
       ['Repeated phrase appears here.', { kind: 'excerpt', excerpt: 'Repeated phrase appears here.' }],
       ['Non-existent passage', { kind: 'excerpt', excerpt: 'Non-existent passage' }],
     ] as const) assert.deepEqual(mods.locateSelectionLineRange(raw, sel), expected)
-    assert.equal(mods.formatSelectionQuote('line 1\nline 2'), '> line 1\n> line 2')
   })
 
   test('NoteOutlinePopover hides below threshold, renders a compact sm trigger, filters headings, supports jump & smooth scroll', async () => {

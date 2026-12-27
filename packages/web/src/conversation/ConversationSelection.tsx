@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CONVERSATION_SELECTION_SLOT, type ConversationSelectionSlotProps, type DraftScope } from '@helmx/protocol/browser'
+import { selectionReference, selectionSizeIssue, CONVERSATION_SELECTION_SLOT, type ContextReference, type ConversationSelectionSlotProps, type DraftScope } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
@@ -14,7 +14,7 @@ import { composerGroupLabels, readComposerGroups, sameComposerGroups } from './c
 import { useConversationVisibility } from './conversation-visibility-context.js'
 
 type Action = Pick<SelectionAskAction, 'id' | 'label' | 'icon' | 'onSelect'>
-type Source = { conversationId: number; text: string; isSplit: boolean; entryId?: number }
+type Source = { conversationId: number; text: string; isSplit: boolean; entryId?: number; selection?: ContextReference }
 type Bar = Pick<UseSelectionAskResult, 'placement' | 'anchorRect' | 'clear'> & {
   onAskSelection?: () => void
   onNavigate?: () => void
@@ -56,6 +56,11 @@ function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDis
   const original = useMemo(() => draftGroups ?? (text ? readComposerGroups(store, conversationId).groups : []),
     [draftGroups, store, conversationId, text, entryId])
   const select = (action: Action) => {
+    const issue = source.selection && selectionSizeIssue(source.text, locale)
+    if (issue) {
+      store?.actions.pushNotice({ type: 'notification', level: 'error', title: issue })
+      return
+    }
     onSelect?.(action.id, original)
     bar?.clear(true)
     action.onSelect()
@@ -98,9 +103,15 @@ function SelectionInstance({ source, bar, draftGroups, actionId, onSelect, onDis
 
 export function ConversationSelection({ conversationId, isSplit, text, draftGroups }: Omit<Source, 'entryId'> & { draftGroups?: readonly DraftScope[] }) {
   const visibility = useConversationVisibility()
-  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, text: visibility?.staged === false ? '' : text.trim() }} />
+  return <SelectionHost key={conversationId} draftGroups={draftGroups} source={{ conversationId, isSplit, text: visibility?.staged === false || !text.trim() ? '' : text }} />
 }
 
-export function ConversationSelectionBar({ conversationId, text, isSplit, entryId, ...bar }: Source & Bar) {
-  return <SelectionHost key={conversationId} source={{ conversationId, text, isSplit, entryId }} bar={bar} />
+export function ConversationSelectionBar({ conversationId, text, isSplit, entryId, author, selection, ...bar }: Source & Bar & {
+  author?: 'user' | 'assistant'
+}) {
+  const zh = useWebLocale().locale === 'zh-CN'
+  const label = author === 'assistant' ? zh ? 'AI 回答' : 'AI reply' : author === 'user' ? zh ? '我的消息' : 'My message' : zh ? '会话' : 'Conversation'
+  const target = `conversation:${conversationId}${entryId ? `?entry=${entryId}` : ''}`
+  const quote = selection ?? selectionReference(text, { id: target, label: `${label} · #${conversationId}`, target })
+  return <SelectionHost key={conversationId} source={{ conversationId, text, isSplit, entryId, selection: quote }} bar={bar} />
 }

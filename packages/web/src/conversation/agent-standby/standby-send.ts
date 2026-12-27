@@ -2,7 +2,7 @@ import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { SubmitInputPayload } from '../../lib/api.js'
 import {
   DEFAULT_PROFILE_ID, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER,
-  CORE_WORKSPACE_REF_PROVIDER, type PublicArtifactMetadata, type ContextReference, type ConversationInit,
+  CORE_SELECTION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, type PublicArtifactMetadata, type ContextReference, type ConversationInit,
   type ConversationSummary, type DraftScope, type Profile,
 } from '@helmx/protocol/browser'
 import type { ConversationDraftAction } from '@helmx/plugin-client'
@@ -44,7 +44,7 @@ function checkProviders(
   deps: StandbySendDeps, t: WebMessageTranslator, scope: DraftScope | undefined,
   refs: readonly ContextReference[], meta: StandbyDraftState['inputMeta'],
 ): void {
-  const missing = refs.find(({ provider }) => provider !== CORE_WORKSPACE_REF_PROVIDER
+  const missing = refs.find(({ provider }) => provider !== CORE_SELECTION_REF_PROVIDER && provider !== CORE_WORKSPACE_REF_PROVIDER
     && provider !== CORE_CONVERSATION_REF_PROVIDER && !deps.isProviderActive(provider))
   if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
   if (!scope) return

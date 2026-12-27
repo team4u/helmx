@@ -10,6 +10,7 @@ import { useOptionalPlugins, useOptionalSkills, useStoreActions } from '../lib/s
 import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
+import { SelectionQuote } from './SelectionQuote.js'
 import { ContextReferenceChip } from './ContextReferenceChip.js'
 import { contextReferenceKey } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -190,7 +191,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           {leadingSkillIds.length > 0 || references.length > 0 ? (
             <div className="msg-human-leading-chips">
               {leadingSkillIds.map((id) => <SkillInvocationChip key={id} skillId={id} conversationId={conversation.id} />)}
-              {references.map((ref, idx) => (
+              {references.map((ref, idx) => ref.quote ? (
+                <SelectionQuote key={contextReferenceKey(ref)} reference={ref} surface="message" scope={conversation} />
+              ) : (
                 <ContextReferenceChip key={`${contextReferenceKey(ref)}:${idx}`} surface="message" reference={ref} conversationId={conversation.id} scope={conversation}>
                   <HelmxIcon name={ref.icon ?? 'file-text'} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span>
                 </ContextReferenceChip>

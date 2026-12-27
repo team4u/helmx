@@ -29,8 +29,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
   }, [preview.meta, preview.name, targetConvId, conversations, artifactId])
   const composer = usePreviewComposer({
     conversationId: targetConvId !== undefined && targetConvId > 0 ? targetConvId : undefined,
-    onClose: modal?.onClose, reference, title: preview.name, language: preview.language,
-    isCode: preview.isTextLike && (!preview.markdown || preview.view === 'source'),
+    onClose: modal?.onClose, reference, title: preview.name, artifactId,
   })
 
   const handleDragStart = useCallback((event: DragEvent<HTMLElement>) => {

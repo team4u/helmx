@@ -1,5 +1,5 @@
 import {
-  HelmxError,
+  contextReferenceKey, HelmxError,
   isConversationArchived,
   type ConversationWithdrawResponse,
   type ContextReference,
@@ -36,7 +36,7 @@ type Index = ReturnType<typeof createWorkIndex>
 const conflict = () => new HelmxError('request_id_conflict', 'This request ID was already used with different parameters', 409)
 export function workReferences(...sets: (readonly ContextReference[] | undefined)[]) {
   const records = new Map<string, ContextReference>()
-  for (const refs of sets) for (const ref of refs ?? []) records.set(JSON.stringify([ref.provider, ref.id]), ref)
+  for (const refs of sets) for (const ref of refs ?? []) records.set(contextReferenceKey(ref), ref)
   return [...records.values()]
 }
 

@@ -422,6 +422,8 @@ export interface ConversationThreadsSlotProps {
 }
 
 export interface ConversationSelectionSlotProps {
+  /** Present only for highlighted text. The editable body stays separate. */
+  selection?: ContextReference
   conversationId: number
   text: string
   entryId?: number
@@ -880,7 +882,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationPreview', 'useConversationComparison', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
-  'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
+  'selectionReference', 'selectionSizeIssue', 'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
   'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings', 'readEnumValue',
   'formatErrorMessage', 'utf8ByteLength', 'truncateText', 'pad2',
   'getBoundedCacheEntry', 'putBoundedCacheEntry',

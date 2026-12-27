@@ -295,3 +295,12 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .template-slot-schema-model, .template-slot-schema-node, .template-slot-schema-profile { min-width: 120px; max-width: min(260px, 100%); }
 .template-slot-schema-node .helmx-select, .template-slot-schema-profile .helmx-select { width: 100%; }
 .template-slot-schema.is-optional .helmx-input-wrap, .template-slot-schema.is-optional .helmx-select-trigger { border-style: dashed; }
+
+.selection-quote { flex: 1 0 100%; min-width: 0; max-width: 100%; padding: 0 0 0 10px; border-left: 2px solid var(--border-strong); color: var(--fg-secondary); font-size: 13px; }
+.selection-quote-head { display: flex; align-items: center; gap: 5px; min-height: var(--control-h-xs); font-size: 12px; color: var(--fg-muted); }
+.selection-quote-head > svg, .selection-quote-head > .btn { flex-shrink: 0; }
+.selection-quote-head :is(.composer-file-ref-preview, .msg-human-file-chip) { min-width: 0; padding: 0; border: 0; background: transparent; border-radius: var(--radius-xs); color: inherit; }
+.selection-quote-head .composer-file-ref-preview:focus-visible { box-shadow: 0 0 0 1px var(--border-focus); }
+.selection-quote-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; max-height: min(25dvh, 18em); overflow: auto; overscroll-behavior: contain; }
+.selection-quote-body:not([data-expanded]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: 3em; overflow: hidden; }
+.composer-attachments:has(.selection-quote) { max-height: 33dvh; overflow-y: auto; }

@@ -1,5 +1,6 @@
 /** Unified `@` Context References helpers (pure functions, zero React/DOM deps). */
 import {
+  CORE_SELECTION_REF_PROVIDER, contextReferenceKey, isPlainObject, CONTEXT_REF_MAX_TOTAL_BYTES,
   CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, MAX_CONTEXT_REFERENCES_PER_INPUT,
   isPluginSummaryActive, parseNavigationTarget,
   type ContextReference, type ParsedNavigationTarget, type PluginSummary,
@@ -14,7 +15,7 @@ export interface ParsedWorkspaceReferenceTarget { readonly path: string; readonl
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 const WORKSPACE_LINE_SUFFIX_RE = /#L(\d+)(?:-L?(\d+))?$/i
 
-export const contextReferenceKey = (ref: Pick<ContextReference, 'provider' | 'id'>): string => `${ref.provider}\u0000${ref.id}`
+export { contextReferenceKey }
 
 function readField(v: unknown, maxLen: number, required: boolean): { ok: true; value?: string } | { ok: false } {
   if (v === undefined) return required ? { ok: false } : { ok: true }
@@ -35,7 +36,16 @@ export function normalizeContextReference(raw: unknown): ContextReference | null
   const icon = readField(r['icon'], 64, false)
   const target = readField(r['target'], 512, false)
   if (!provider.ok || !id.ok || !label.ok || !hint.ok || !icon.ok || !target.ok) return null
+  let quote: ContextReference['quote']
+  const q = r['quote']
+  if (provider.value === CORE_SELECTION_REF_PROVIDER) {
+    if (!isPlainObject(q) || typeof q.text !== 'string' || !q.text.trim()) return null
+    const source = readField(q.sourceProvider, 128, false)
+    if (!source.ok || (q.conversationId !== undefined && (typeof q.conversationId !== 'number' || !Number.isSafeInteger(q.conversationId) || q.conversationId < 1))) return null
+    quote = { text: q.text, ...(source.value && { sourceProvider: source.value }), ...(q.conversationId && { conversationId: q.conversationId }) }
+  } else if (q !== undefined) return null
   return {
+    ...(quote && { quote }),
     provider: provider.value!, id: id.value!, label: label.value!,
     ...(hint.value !== undefined ? { hint: hint.value } : {}),
     ...(icon.value !== undefined ? { icon: icon.value } : {}),
@@ -43,25 +53,33 @@ export function normalizeContextReference(raw: unknown): ContextReference | null
   }
 }
 
+export function quoteMergeIssue(merge: ReturnType<typeof mergeContextReferences>, locale: string): string | undefined {
+  if (merge.overflow) return locale === 'zh-CN' ? '引用过多，请先移除部分引用。' : 'Too many references. Remove some first.'
+  const size = merge.references.reduce((bytes, ref) => bytes + (ref.quote ? new TextEncoder().encode(ref.quote.text).length : 0), 0)
+  if (size > CONTEXT_REF_MAX_TOTAL_BYTES) return locale === 'zh-CN' ? '选区总计超过 64 KiB，请先移除部分引用。' : 'Selections exceed 64 KiB in total. Remove some first.'
+}
+
 export function mergeContextReferences(
   existing: ReadonlyArray<ContextReference>, incoming: ReadonlyArray<ContextReference>, max: number = MAX_CONTEXT_REFERENCES_PER_INPUT,
-): { references: ContextReference[]; changed: boolean } {
+): { references: ContextReference[]; changed: boolean; overflow?: boolean } {
   const cap = Math.max(0, Math.trunc(max))
   const next: ContextReference[] = [], seen = new Set<string>()
+  let overflow = false
   const add = (list: ReadonlyArray<ContextReference>): boolean => {
     let added = false
     for (const raw of list) {
-      if (next.length >= cap) break
       const item = normalizeContextReference(raw)
       if (item === null) continue
       const key = contextReferenceKey(item)
       if (seen.has(key)) continue
+      if (next.length >= cap) { overflow = true; break }
       seen.add(key); next.push(item); added = true
     }
     return added
   }
   add(existing)
-  return { references: next, changed: add(incoming) }
+  const changed = add(incoming)
+  return { references: next, changed, ...(overflow ? { overflow } : {}) }
 }
 
 export const removeContextReference = (existing: ReadonlyArray<ContextReference>, target: Pick<ContextReference, 'provider' | 'id'>): ContextReference[] => {

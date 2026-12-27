@@ -1,42 +1,49 @@
 import { useCallback } from 'react'
+import { selectionReference, selectionSizeIssue } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { dispatchComposerInsert, type ComposerInsertPayload } from './composer-inserts.js'
-import { formatPreviewSelectionPrompt, type PreviewLineRange, type PreviewSelectionSnapshot } from './preview-selection-model.js'
+import { formatPreviewDisplayRange, type PreviewLineRange, type PreviewSelectionSnapshot } from './preview-selection-model.js'
 
 interface PreviewReference extends Pick<ComposerInsertPayload, 'attachments' | 'references'> {
   fallback?: string
   outsideCwd?: boolean
 }
 
-/** A selection replaces the plain-text fallback, but keeps any authorized structured reference. */
-export function usePreviewComposer({ conversationId, onClose, reference, title, language, isCode, range }: {
+export function usePreviewComposer({ conversationId, onClose, reference, title, artifactId, range }: {
   conversationId?: number
   onClose?: () => void
   reference: (start?: number, end?: number) => PreviewReference
   title: string
-  language: string
-  isCode: boolean
+  artifactId?: string
   range?: PreviewLineRange
 }) {
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const { openTarget, pushNotice } = useStoreActions()
+  // Highlighted lines can be unrelated to the actual DOM selection.
+  const quote = useCallback(({ text, startLine, endLine }: PreviewSelectionSnapshot) => {
+    const ref = reference(startLine, endLine)
+    const source = ref.references?.[0] ?? {
+      id: artifactId ? `artifact:${artifactId}` : title,
+      label: `${title}${formatPreviewDisplayRange(startLine, endLine)}`,
+      ...(artifactId && { target: `artifact:${artifactId}` }),
+    }
+    return selectionReference(text, source, conversationId)
+  }, [reference, artifactId, title, conversationId])
   const insert = useCallback((selection?: PreviewSelectionSnapshot) => {
     if (conversationId === undefined) return
-    const startLine = selection?.startLine ?? range?.start
-    const endLine = selection?.startLine !== undefined ? selection.endLine : range?.end
-    const { fallback, outsideCwd, ...payload } = reference(startLine, endLine)
-    const insertText = selection
-      ? formatPreviewSelectionPrompt({ title, text: selection.text, startLine, endLine, language, isCode })
-      : fallback
-    const delivered = dispatchComposerInsert({ conversationId, ...payload, insertText, focus: true })
+    const issue = selection && selectionSizeIssue(selection.text, locale)
+    if (issue) { pushNotice({ type: 'notification', level: 'error', title: issue }); return }
+    const { fallback, outsideCwd, ...payload }: PreviewReference = selection
+      ? { references: [quote(selection)] } : reference(range?.start, range?.end)
+    const delivered = dispatchComposerInsert({ conversationId, ...payload, insertText: fallback, focus: true })
     if (!delivered) openTarget({ kind: 'conversation', conversationId })
     if (!selection) pushNotice({
       type: 'notification', level: 'success',
       title: t(outsideCwd ? 'conv.preview.outsideCwdTextRefNotice' : 'conv.preview.referencedNotice'),
     })
     onClose?.()
-  }, [conversationId, onClose, reference, title, language, isCode, range, openTarget, pushNotice, t])
+  }, [conversationId, onClose, reference, quote, range, openTarget, pushNotice, t, locale])
   const onReferenceToComposer = useCallback(() => insert(), [insert])
-  return conversationId === undefined ? {} : { onReferenceToComposer, onAskSelection: insert }
+  return conversationId === undefined ? {} : { onReferenceToComposer, onAskSelection: insert, selectionReference: quote }
 }

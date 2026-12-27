@@ -9,7 +9,6 @@ import {
   buildOutsideWorkspacePathReference,
   computeClickedLineRange,
   extractPreviewSelection,
-  formatPreviewSelectionPrompt,
   writeArtifactDragData,
   writeContextRefDragData,
 } from '../src/conversation/preview-selection-model.js'
@@ -23,7 +22,7 @@ describe('preview-selection-model', () => {
   beforeEach(ensureHappyDom)
   afterEach(resetHappyDom)
 
-  test('line range, authorized workspace refs, prompt formatting, DOM selection & drag MIME payloads', () => {
+  test('line range, authorized workspace refs, DOM selection & drag MIME payloads', () => {
     assert.deepEqual(computeClickedLineRange(undefined, 12, false), { start: 12 })
     assert.deepEqual(computeClickedLineRange({ start: 12 }, 18, true), { start: 12, end: 18 })
     assert.deepEqual(computeClickedLineRange({ start: 12 }, 5, true), { start: 5, end: 12 })
@@ -39,9 +38,6 @@ describe('preview-selection-model', () => {
     assert.equal(buildOutsideWorkspacePathReference('/etc/passwd', 4, 9), '`/etc/passwd:4-9` ')
     assert.equal(buildArtifactTextReference('art-1', 'report.md'), '`artifact:art-1` (report.md) ')
 
-    const codePrompt = formatPreviewSelectionPrompt({ title: 'src/app.ts', text: 'const fence = "```";\nconsole.log(fence)', startLine: 2, endLine: 3, language: 'ts', isCode: true })
-    assert.ok(codePrompt.startsWith('`src/app.ts:2-3`\n````ts\n') && codePrompt.endsWith('\n````\n\n'))
-    assert.equal(formatPreviewSelectionPrompt({ title: 'notes.md', text: 'Line 1\n\nLine 2', isCode: false }), '`notes.md`\n> Line 1\n>\n> Line 2\n\n')
 
     const host = document.createElement('div'), outside = document.createElement('p')
     outside.textContent = 'outside text'

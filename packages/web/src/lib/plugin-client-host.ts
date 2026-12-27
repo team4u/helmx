@@ -5,7 +5,7 @@ import { GroupActivityHost } from '../overview/GroupActivityHost.js'
 import { ConversationDraft, EmbeddedConversation } from '../conversation/EmbeddedConversation.js'
 import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import { mergeContextReferences } from '../conversation/context-references.js'
+import { mergeContextReferences, quoteMergeIssue } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
@@ -189,6 +189,8 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
           const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
           if (hasRefs && options?.references) {
             const m = mergeContextReferences(patch.references ?? cur.references, options.references)
+            const issue = quoteMergeIssue(m, store.getLocale())
+            if (issue) { store.actions.pushNotice({ type: 'notification', level: 'error', title: issue }); return false }
             if (m.changed) patch.references = m.references
           }
           if (hasAppend && options?.appendText !== undefined) {

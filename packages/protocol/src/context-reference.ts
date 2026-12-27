@@ -1,7 +1,8 @@
 /** Unified `@` Context References contract (browser-safe). */
 import type { ConversationSummary } from './conversation.js'
-import { s, type Infer } from './schema-builder.js'
+import { SCHEMA_PRIMITIVES, s, type Infer } from './schema-builder.js'
 
+export const CORE_SELECTION_REF_PROVIDER = 'core:selection' as const
 export const CORE_WORKSPACE_REF_PROVIDER = 'core:workspace' as const
 export const CORE_CONVERSATION_REF_PROVIDER = 'core:conversation' as const
 export const HELMX_CONTEXT_RESOLVER_CAPABILITY_ID = 'helmx.context-resolver' as const
@@ -18,10 +19,32 @@ export const contextReferenceSchema = s.object({
   label: s.string({ pattern: TrimmedNoControl, minLength: 1, maxLength: 256 }),
   hint: s.optional(s.string({ pattern: NoControlChars, maxLength: 512 })),
   icon: s.optional(s.string({ pattern: NoControlChars, maxLength: 64 })),
+  quote: s.optional(s.object({
+    text: s.string({ pattern: /\S/, maxLength: CONTEXT_REF_MAX_SINGLE_BYTES }),
+    sourceProvider: s.optional(s.string({ pattern: TrimmedNoControl, minLength: 1, maxLength: 128 })),
+    conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+  })),
   target: s.optional(s.string({ pattern: NoControlChars, maxLength: 512 })),
 })
 
 export interface ContextReference extends Infer<typeof contextReferenceSchema> {}
+
+/** A quote freezes the selected text. Its source is only a preview address. */
+export function selectionReference(text: string, source: Omit<ContextReference, 'provider' | 'quote'> & { provider?: string }, conversationId?: number): ContextReference {
+  const { provider, ...address } = source
+  return { ...address, provider: CORE_SELECTION_REF_PROVIDER,
+    quote: { text, ...(provider && { sourceProvider: provider }), ...(conversationId && { conversationId }) } }
+}
+
+export function contextReferenceKey(ref: Pick<ContextReference, 'provider' | 'id' | 'quote' | 'target'>): string {
+  return ref.quote ? JSON.stringify([ref.provider, ref.id, ref.target, ref.quote.sourceProvider, ref.quote.conversationId, ref.quote.text])
+    : `${ref.provider}\u0000${ref.id}`
+}
+
+export function selectionSizeIssue(text: string, locale: string): string | undefined {
+  if (new TextEncoder().encode(text).length <= CONTEXT_REF_MAX_SINGLE_BYTES) return
+  return locale === 'zh-CN' ? '选区超过 24 KiB，请缩小选区后重试。' : 'Selection exceeds 24 KiB. Select a shorter passage.'
+}
 
 export interface ResolvedContextReferenceContent {
   content: string

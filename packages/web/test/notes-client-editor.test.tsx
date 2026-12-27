@@ -240,7 +240,7 @@ describe('notes-client-editor', () => {
       await selectNoteText(anchor.firstChild!)
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await act(async () => dispatchNotesCommand('ask-ai-note'))
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md#L3', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md&anchor=L3'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md#L3', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md&anchor=L3', 'Linked Guide'))
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
 
       await act(async () => dispatchNotesCommand('edit-note'))
@@ -774,7 +774,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md&anchor=L5'),
+        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md&anchor=L5', 'Unique caching rule for line five.'),
       ])
 
       // Duplicate text cannot be uniquely located -> falls back to excerpt quote (no auto-send)
@@ -788,8 +788,7 @@ describe('notes-client-editor', () => {
         profileId: 'notes',
         options: {
           split: true,
-          references: [{ provider: 'builtin:notes', id: 'topics/Renamed Overview.md', label: 'Renamed Overview', hint: 'topics/Renamed Overview.md', icon: 'file-text', target: 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md' }],
-          appendText: '> Repeated sentence here.\n\n',
+          references: [{ provider: 'core:selection', quote: { text: 'Repeated sentence here.', sourceProvider: 'builtin:notes' }, id: 'topics/Renamed Overview.md', label: 'Renamed Overview', hint: 'topics/Renamed Overview.md', icon: 'file-text', target: 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md' }],
         },
       })
     })
@@ -867,7 +866,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Final Ask Target.md')
       assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nFreshly typed selected line.')
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md&anchor=L3'),
+        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md&anchor=L3', 'Freshly typed selected line.'),
       ])
 
       // Case 3: Body and title edits made during the handoff save are committed before it opens the assistant.
@@ -887,7 +886,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Latest Title.md')
       assert.equal(mem.noteStore['topics/Latest Title.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       assert.equal(harness.logs.standbyCalls.length, 2)
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md&anchor=L3'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md&anchor=L3', 'Version one during save.'))
     })
   })
 
@@ -928,7 +927,7 @@ describe('notes-client-editor', () => {
         await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
         await waitForReader(stageHost)
         assert.deepEqual(harness.logs.standbyCalls, [
-          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5'),
+          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5', 'Use two-tier lookup for hot keys.'),
         ])
       },
     )

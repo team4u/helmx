@@ -19,7 +19,7 @@ function fingerprintOf(input: DispatchInput, context: PluginActionContext) {
     input.title, input.workspaceId, input.profileId, input.text, input.whenBusy, input.isolation, input.placement, input.sourceEntryId,
     input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
     context.files?.map(f => [f.name, f.mimeType, createHash('sha256').update(f.bytes).digest('hex')]),
-    input.references?.map(r => [r.provider, r.id, r.label, r.hint, r.icon, r.target]),
+    input.references?.map(r => [r.provider, r.id, r.label, r.hint, r.icon, r.target, r.quote]),
     input.expectedScope === undefined ? undefined : [input.expectedScope?.pluginId, input.expectedScope?.id])
 }
 

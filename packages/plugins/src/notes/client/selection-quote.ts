@@ -1,5 +1,5 @@
 /**
- * Reading-selection line-range locator and Markdown quote formatter for `builtin:notes`.
+ * Reading-selection line-range locator for `builtin:notes`.
  */
 import { advanceLiteralFence, type MarkdownFence } from '../text-primitives.js'
 import { extractMarkdownFrontmatter } from '@helmx/ui'
@@ -58,11 +58,4 @@ export function locateSelectionLineRange(rawContent: string, selectedText: strin
   const startLine = spans.find(span => span.end > start)!.line
   const endLine = spans.find(span => span.end >= start + normalizedQuery.length)!.line
   return { kind: 'exact', startLine, endLine }
-}
-
-export function formatSelectionQuote(selectedText: string, sourceLabel?: string): string {
-  const trimmed = selectedText.trim()
-  if (!trimmed) return ''
-  const quoted = trimmed.split(/\r?\n/).map((l) => (l.trim() ? `> ${l}` : '>')).join('\n')
-  return sourceLabel?.trim() ? `${quoted}\n\n— ${sourceLabel.trim()}` : quoted
 }

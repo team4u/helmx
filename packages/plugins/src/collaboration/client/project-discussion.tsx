@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { ContextReference, DraftScope } from '@helmx/protocol/browser'
 import {
-  ConversationPreview, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversations,
+  ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, isPosInt, PluginQueryState, useConversations,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery, type ConversationDraftAction,
 } from '@helmx/plugin-client'
 import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
@@ -21,6 +21,7 @@ type Props = {
   entryId?: number
   callId?: string
   text?: string
+  selection?: ContextReference
   targetScope?: DraftScope
   targetConversationId?: number
   close: (navigate?: boolean) => void
@@ -28,7 +29,7 @@ type Props = {
 
 type Choice = { scope: DraftScope | null; recipient?: number }
 
-export function DiscussionDialog({ delegate, mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '',
+export function DiscussionDialog({ delegate, mobile, conversationId, expectedScope, sourceIssue, entryId, callId, text = '', selection: selected,
   targetScope, targetConversationId, close }: Props) {
   const t = useText()
   const title = delegate ? t('Delegate to AI', '交给 AI') : t('Discuss separately', '单独讨论')
@@ -115,10 +116,12 @@ export function DiscussionDialog({ delegate, mobile, conversationId, expectedSco
   const again = t('Choose again', '重新选择')
   const go = t('Open conversation', '打开会话')
   const loading = registry.status !== 'ready' ? registry : !ready ? directory : !result ? query : undefined
+  const quote = selected?.quote && route.targetScope
+    ? selectionReference(selected.quote.text, { id: 'selection', label: t('Selected text', '选中原文') }) : selected
   return <Draft action={delegate ? action : undefined} onAccepted={setTarget} initial={verified && !defaultsChanged ? {
     destinationKey: JSON.stringify(route), profileId: existing?.profileId ?? result.profileId, draftScope: choice.scope ?? undefined,
     nodeId: recipient ? undefined : result.nodeId, cwd: recipient ? undefined : result.cwd,
-    text: !delegate && text.trimStart().startsWith('/') ? `> ${text}` : text, references: delegate ? [] : [result.reference],
+    text: !delegate && quote ? '' : text, references: delegate ? [] : quote ? [result.reference, quote] : [result.reference],
   } : undefined}>
     {(editor, sending, draft) => {
       const locked = sending || draft.anchored || open.pending

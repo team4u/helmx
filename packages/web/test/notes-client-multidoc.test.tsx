@@ -569,7 +569,7 @@ Unsaved draft`)
       })
       assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall(
         'topics/MultiDoc Ask Final.md#L3', 'MultiDoc Ask Final (L3)', 'topics/MultiDoc Ask Final.md#L3',
-        'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3',
+        'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3', 'Handoff line in renamed multiDoc tab.',
       ))
     })
 

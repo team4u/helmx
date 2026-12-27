@@ -2,6 +2,7 @@ import type { DeleteFolderResult, NoteRenameResult, RenameFolderResult } from '.
 import type { ActionInput, ActionOutput, NoteAction } from '../actions.js'
 import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
+import { selectionReference, selectionSizeIssue } from '@helmx/plugin-client'
 import type { ContextReference } from '@helmx/protocol/browser'
 import { copyToClipboard, resolveLocalizedText } from '@helmx/ui'
 import { formatErrorMessage, parseNavigationTarget, type MarkdownViewProps } from '@helmx/plugin-client'
@@ -72,7 +73,7 @@ import {
   seedNotesDocument,
 } from './notes-cache.ts'
 import { subscribeNotesWatch } from './notes-watch.ts'
-import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
+import { locateSelectionLineRange } from './selection-quote.ts'
 import type { NotesWorkspaceHost } from './useNotesLibraryModel.ts'
 import { captureNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 
@@ -1335,6 +1336,8 @@ export class NotesWorkspaceStore {
     const trimmed = selectionText.trim()
     const session = this.getSession(key)
     if (!trimmed || !session?.note) return
+    const issue = selectionSizeIssue(selectionText, this.host.locale)
+    if (issue) { this.host.ctx.notify(issue, 'error'); return }
     const result = session.editing ? await this.completeEdit(key) : session
     if (!result?.note) return
     const { note, vaultId } = result
@@ -1343,8 +1346,7 @@ export class NotesWorkspaceStore {
     const anchor = location.kind === 'exact' ? noteLineAnchor(location.startLine, location.endLine) : undefined
     this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, {
       split: true,
-      references: [this.buildNoteContextRef(vaultId, path, note.title, anchor, note.sha256)],
-      ...(location.kind === 'excerpt' && { appendText: `${formatSelectionQuote(location.excerpt)}\n\n` }),
+      references: [selectionReference(selectionText, this.buildNoteContextRef(vaultId, path, note.title, anchor, note.sha256))],
     })
   }
 

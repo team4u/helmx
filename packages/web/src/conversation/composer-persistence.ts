@@ -47,6 +47,7 @@ function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null 
   if (containsSensitiveCredentialPattern(rawText)) return null
   const text = rawText.slice(0, MAX_PERSISTED_DRAFT_CHARS)
   const references = mergeContextReferences([], Array.isArray(raw.references) ? raw.references : []).references
+  if (references.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text))) return null
   const fields = raw.modelOverride
   let modelOverride: NextTurnModelOverride | undefined
   if (isRecord(fields)) {
@@ -113,7 +114,7 @@ export function pushSessionInputHistory(
   now: number = Date.now(),
 ): InputHistoryItem[] {
   const text = historyText(rawText)
-  if (!text) return existing
+  if (!text || references?.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text))) return existing
   const next = historyItem('session', `s:${now}`, text, references, now)
   const key = historyKey(next)
   return [next, ...existing.filter(item => historyKey(item) !== key)].slice(0, MAX_INPUT_HISTORY_ITEMS)

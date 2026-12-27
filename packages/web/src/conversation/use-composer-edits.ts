@@ -1,7 +1,9 @@
 import type { ContextReference } from '@helmx/protocol/browser'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { ComposerContent } from './composer-model.js'
-import { mergeContextReferences, removeContextReference } from './context-references.js'
+import { mergeContextReferences, quoteMergeIssue, removeContextReference } from './context-references.js'
 
 function recallComposerHistory(
   draft: { text: string; references: ContextReference[] },
@@ -23,11 +25,15 @@ export function useComposerEdits(
   patch: (change: Partial<ComposerContent>, source: 'text' | 'stage' | 'remove') => void,
   focusHistory: () => void,
 ) {
+  const { locale } = useWebLocale()
+  const { pushNotice } = useStoreActions()
   const readLiveDraft = useStableCallback(() => read().text)
   const setDraftState = useStableCallback((text: string) => patch({ text, templateSession: undefined }, 'text'))
   const stageReferences = useStableCallback((incoming: readonly ContextReference[]) => {
     if (sending()) return
     const merged = mergeContextReferences(read().references, incoming)
+    const issue = quoteMergeIssue(merged, locale)
+    if (issue) { pushNotice({ type: 'notification', level: 'error', title: issue }); return }
     if (merged.changed) patch({ references: merged.references }, 'stage')
   })
   const stageReference = useStableCallback((ref: ContextReference) => stageReferences([ref]))

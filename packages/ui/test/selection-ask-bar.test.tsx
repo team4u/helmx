@@ -95,7 +95,7 @@ test('SelectionAskBar: UI_SHARED_EXPORTS, SSR, floating clamping, bottom-dock di
       act(() => { btn.dispatchEvent(pd); btn.dispatchEvent(md) })
       assert.ok(pd.defaultPrevented && md.defaultPrevented)
     }
-    await actClick(buttons[0]!); assert.deepEqual(asked, ['Important insight'])
+    await actClick(buttons[0]!); assert.deepEqual(asked, ['  Important insight  '])
     await actKey(document, 'Escape'); assert.equal(dismissed, 1)
 
     await rerender(mk({ selectionText: 'Near top-right edge', anchorRect: { top: 20, bottom: 42, left: 980 } }))

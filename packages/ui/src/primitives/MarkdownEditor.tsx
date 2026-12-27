@@ -528,8 +528,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const startEl = range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement
       const endEl = range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement
       if (startEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview') || endEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview')) return null
-      const text = selection.toString().trim()
-      return text !== '' ? { text, data: text } : null
+      const text = selection.toString()
+      return text.trim() !== '' ? { text, data: text } : null
     }, [])
     const selectionAsk = useSelectionAsk({ containerRef: hostRef, enabled: selectionBarEnabled, extract: extractWysiwygSelection })
     const collapseWysiwygSelection = useCallback((): void => {
