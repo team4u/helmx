@@ -1,6 +1,5 @@
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import type { AttentionTreeAggregate } from '../shell/attention-model.js'
-import { overviewTreeBucket } from './overview-model.js'
 
 export type PendingRequests = ReadonlyMap<number, readonly AskSpec[]>
 export const attentionPriority = { question: 0, blocked: 1, error: 2 }
@@ -8,6 +7,7 @@ export interface AttentionItem {
   kind: keyof typeof attentionPriority
   source: ConversationSummary
   ask?: AskSpec
+  tracked?: true
   at: number
 }
 
@@ -18,14 +18,9 @@ export function compareAttention(a: AttentionItem, b: AttentionItem) {
 
 const empty: readonly AttentionItem[] = []
 
-export function needsAttention(tree: AttentionTreeAggregate, asks: PendingRequests, attention: ReadonlySet<number>) {
-  return overviewTreeBucket(tree, attention) === 'needs_attention' || (asks.size > 0 && tree.members.some(c =>
-    asks.get(c.id)?.some(ask => ask.status === 'pending' && ask.conversationId === c.id)))
-}
-
 /** A request can precede its summary over SSE. A waiting summary alone never identifies an approval. */
-export function treeAttention(tree: AttentionTreeAggregate, asks: PendingRequests, attention: ReadonlySet<number>, members = tree.members): readonly AttentionItem[] {
-  if (!needsAttention(tree, asks, attention)) return empty
+export function treeAttention(tree: AttentionTreeAggregate, asks: PendingRequests, members = tree.members): readonly AttentionItem[] {
+  if (tree.bucket !== 'needs_attention') return empty
   const items: AttentionItem[] = []
   const seen = new Set<string>()
   for (const source of members) {
@@ -39,8 +34,8 @@ export function treeAttention(tree: AttentionTreeAggregate, asks: PendingRequest
     if (source.status === 'blocked' || source.pendingAskCount) items.push({ kind: 'blocked', source, at: source.updatedAt })
     else if (source.status === 'error') items.push({ kind: 'error', source, at: source.updatedAt })
   }
-  if (!items.length && members === tree.members && attention.has(tree.root.id) && overviewTreeBucket(tree, attention) === 'needs_attention') {
-    items.push({ kind: 'blocked', source: tree.root, at: tree.root.updatedAt })
+  if (!items.length && members === tree.members && (tree.trackedFailure || tree.trackedAttention)) {
+    items.push({ kind: tree.trackedFailure ? 'error' : 'blocked', source: tree.root, at: tree.root.updatedAt, tracked: true })
   }
   return items.sort(compareAttention)
 }

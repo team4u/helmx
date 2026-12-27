@@ -5,6 +5,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import { conversationIndex } from '../lib/conversation-index.js'
 import { useAuthenticated, usePluginCatalogReady, useSseConnected } from '../lib/store-context.js'
+import { unreadCompletion } from '../shell/conversation-status-model.js'
 import { conversationRootFilter } from './conversation-groups.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from './use-conversation-activity.js'
 
@@ -39,14 +40,16 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
     if (include && !include(tree.root) || !scope.project && tree.root.hasGroupMembership) continue
     const { id } = tree.root
     const items = pending(tree)
-    const targets = items.length ? items.flatMap(({ kind, source, ask, at }) => {
+    const targets = items.length ? items.flatMap(({ kind, source, ask, at, tracked }) => {
+      // A work reminder is not an event from the current execution.
+      if (tracked) return []
       const since = source.id === id ? ask?.createdAt ?? source.pendingAskSince ?? at : branchStart(id, tree.members, source)
       return since === undefined ? [] : { reason: kind, conversationId: source.id, askId: ask?.id, since }
     }) : empty
     const old = previous?.get(id)
     const followUp = tracking.get(id)
-    const hasUnread = tree.members.some(c => c.status === 'done' && c.unread && !viewed.has(c.id))
-    const hasWaiting = tree.hasWaiting || items[0]?.kind === 'question' || items[0]?.kind === 'blocked'
+    const hasUnread = unreadCompletion(tree.root, viewed)
+    const hasWaiting = tree.hasWaiting || !!tree.trackedAttention
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
       && old.hasUnread === hasUnread && old.tracking === followUp && sameTargets(old.targets, targets)) {
       next.set(id, old)

@@ -419,11 +419,18 @@ export interface ConversationThreadAnchors {
 export interface ConversationRelation {
   conversationId: number
   source?: true
-  work?: { pluginId: string; trackingDoc: string; workId: string }
+  /** Only the relationship and exact work references are visible across scopes. */
+  restricted?: true
+  work?: {
+    pluginId: string
+    trackingDoc: string
+    workId: string
+    executionFailed?: true
+    requiresUser?: true
+    ask?: { conversationId: number; askId: string }
+  }
   /** The specific completion already presented by this relation. */
   completionSeq?: number
-  signal?: 'blocked' | 'failed' | 'working' | 'done'
-  tracking?: ConversationTracking
   updatedAt: number
 }
 

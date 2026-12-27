@@ -38,7 +38,7 @@ import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
@@ -684,7 +684,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const rovingContainerRef = useRef<HTMLDivElement | null>(null)
   const { filterOpen, setFilterOpen, searchInputRef, filterToggleRef, focusToggle, toggleFilters } = useSidebarFilterPanel(scopeKey)
   const { search, profileId, setSearch, setProfileId, clearFilters } = useConversationFilters(scopeKey, store.primaryTarget)
-  const { tracking, attention, workLabels } = useConversationTracking(directories, scope)
+  const asks = useHelmxSelector(s => s.pendingAsksByConv)
+  const { tracking, attention, failures, workLabels } = useConversationTracking(directories, scope)
   const { expandedCardIds, toggleCardExpanded } = useExpandedCards('sidebar-expanded-trees', scopeKey)
 
   // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.
@@ -749,8 +750,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
   const baseCards = useMemo(
-    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot, attention }),
-    [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot, attention],
+    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot, attention, failures, asks }),
+    [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot, attention, failures, asks],
   )
   const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示

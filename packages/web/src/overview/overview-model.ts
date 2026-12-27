@@ -1,6 +1,6 @@
 import type { ConversationSummary, ConversationTracking } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { collectAttentionTrees, composeHonestTreeSummary, hasTrackedAttention, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, projectAttentionTree, type CardScope, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import { isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { groupVisibleTrees, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
@@ -52,6 +52,7 @@ export interface OverviewDescendant {
 export interface OverviewCard {
   root: ConversationSummary
   bucket: OverviewCardBucket
+  activeSource?: ConversationSummary
   hasWaiting: boolean
   hasError: boolean
   representative: ConversationSummary
@@ -60,6 +61,7 @@ export interface OverviewCard {
   activeDescendantCount: number
   targetConversationId: number
   trackedAttention?: true
+  trackedFailure?: true
   directOpen?: true
   /** The root still owns the scope, grouping and bucket. Only this child is shown. */
   childMatch?: OverviewDescendant
@@ -212,9 +214,8 @@ const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
   Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
   b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
 
-const orderedCards = new WeakMap<readonly AttentionTreeAggregate[], {
+const orderedCards = new WeakMap<readonly AttentionTreeAggregate[], CardScope & {
   profiles: AttentionTreeInput['profiles']
-  attention?: ReadonlySet<number>
   t: WebMessageTranslator
   cards: OverviewCard[]
 }>()
@@ -234,20 +235,20 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
 export const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
 const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
 
-// The execution tree is shared across scopes. Only an idle tree can be promoted by a scoped blocker.
-export function overviewTreeBucket(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
-  if (hasTrackedAttention(tree, attention)) return 'needs_attention'
-  return tree.bucket ?? 'quiet'
+export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
+  const { root, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId } = tree
+  const bucket: OverviewCardBucket = (viewed ? resolveViewedAttentionBucket(tree, viewed) : tree.bucket) ?? 'quiet'
+  return { root, bucket, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId }
 }
 
-export function buildOverviewCards(input: AttentionTreeInput & {
+export function buildOverviewCards(input: AttentionTreeInput & CardScope & {
   viewedConversationIds?: ReadonlySet<number>
-  attention?: ReadonlySet<number>
   t: WebMessageTranslator
 }): OverviewCard[] {
   const trees = collectAttentionTrees(input)
   const previous = orderedCards.get(trees)
-  if (previous?.profiles === input.profiles && previous.t === input.t && previous.attention === input.attention) {
+  if (previous?.profiles === input.profiles && previous.t === input.t && previous.attention === input.attention
+    && previous.asks === input.asks && previous.failures === input.failures) {
     return input.viewedConversationIds ? projectViewedOverviewCards(previous.cards, input.viewedConversationIds) : previous.cards
   }
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
@@ -264,7 +265,7 @@ export function buildOverviewCards(input: AttentionTreeInput & {
       card = {
         ...summary,
         ...tree,
-        bucket: agg.bucket ?? 'quiet',
+        ...conversationCardState(agg),
         profileLabel,
         summaryText: composeHonestTreeSummary({ ...summary, t: input.t }),
         automated: agg.root.ownedBy === 'helmx',
@@ -273,12 +274,12 @@ export function buildOverviewCards(input: AttentionTreeInput & {
       }
       cardsByTree.set(agg, { t: input.t, card })
     }
-    const bucket = overviewTreeBucket(agg, input.attention)
-    if (card.bucket !== bucket) card = { ...card, bucket, trackedAttention: true }
+    const projected = projectAttentionTree(agg, input)
+    if (projected !== agg) card = { ...card, ...conversationCardState(projected) }
     partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
   }
   const cards = partitions.flat()
-  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, attention: input.attention, t: input.t, cards })
+  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, attention: input.attention, failures: input.failures, asks: input.asks, t: input.t, cards })
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
@@ -506,7 +507,7 @@ interface GroupOptions {
 }
 
 export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
-  cards: readonly T[], t: WebMessageTranslator, tracking?: GroupOptions['tracking'],
+  cards: readonly T[], t: WebMessageTranslator, tracking?: Pick<ReadonlyMap<number, ConversationTracking>, 'get'>,
 ) {
   const groups = new Map<StatusGroup, T[]>()
   for (const card of cards) {

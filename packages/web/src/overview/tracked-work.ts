@@ -33,7 +33,7 @@ export interface TrackedWork extends Pick<Work, 'submissionId' | 'resultEntryId'
 
 interface WorkInputs {
   docs: Readonly<Record<string, unknown>>
-  trees: readonly AttentionTreeAggregate[]
+  byRoot: ReadonlyMap<number, AttentionTreeAggregate>
   directories: readonly ConversationDirectory[]
   asks: PendingRequests
   active: ReadonlySet<string>
@@ -46,26 +46,30 @@ export function globalWork(state: HelmxZustandState, conversationId?: number) {
 }
 
 /** Only the provider can bind work to a request or transfer its recipient. Never guess from a waiting worker. */
-export function trackedWork(store: HelmxExternalStore, { docs, trees, directories, asks, active, conversationId, global }: WorkInputs) {
+export function trackedWork(store: HelmxExternalStore, { docs, byRoot, directories, asks, active, conversationId, global }: WorkInputs) {
   const result = new Map<string, TrackedWork>()
+  const submissions = new Map<string, string | null>()
   const unavailable = new Map<string, Pick<Work, 'workId' | 'title' | 'sourceConversationId' | 'ownerConversationId' | 'targetConversationId' | 'phase' | 'updatedAt'> & { key: string }>()
   const { summaryById } = store.getState()
   const viewer = !global && conversationId !== undefined
     ? projectOf(directories, resolveNotificationRootId(summaryById, conversationId)) : undefined
   const inProject = (scope?: DraftScope) => !!scope && viewer?.directory.pluginId === scope.pluginId && viewer.group?.id === scope.id
-  let roots: Map<number, AttentionTreeAggregate> | undefined
   for (const [docKey, doc] of Object.entries(docs)) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
     for (const work of openWork(doc, directories, summaryById)) {
       const owner = work.ownerConversationId
       const targetId = work.targetConversationId
       const targetScope = work.scope ?? work.targetScope
+      const key = JSON.stringify([docKey, work.workId])
+      // Scope filtering must not make an ambiguous assignment look unique.
+      if (work.submissionId && ['active', 'waiting', 'blocked'].includes(work.phase)) {
+        const claim = `${targetId}/${work.submissionId}`
+        submissions.set(claim, submissions.has(claim) && submissions.get(claim) !== key ? null : key)
+      }
       const direct = global || conversationId === owner || conversationId === targetId
       if (!direct && !inProject(targetScope) && !inProject(work.ownerScope)) continue
-      roots ??= new Map(trees.map(tree => [tree.root.id, tree]))
-      const tree = roots.get(targetId)
+      const tree = byRoot.get(targetId)
       const target = tree?.root ?? summaryById.get(targetId)
-      const key = JSON.stringify([docKey, work.workId])
       if (!tree) {
         // Archived roots still have summaries. Never expose their old requests or links.
         if (target ? isConversationArchived(target) : ['blocked', 'uncertain', 'review'].includes(work.phase)) {
@@ -94,6 +98,9 @@ export function trackedWork(store: HelmxExternalStore, { docs, trees, directorie
       })
     }
   }
+  for (const item of result.values()) {
+    if (item.submissionId && submissions.get(`${item.target.id}/${item.submissionId}`) !== item.key) item.submissionId = undefined
+  }
   const newest = (a: { updatedAt: number; key: string }, b: { updatedAt: number; key: string }) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
   return { work: Array.from(result.values()).sort(newest), unavailable: Array.from(unavailable.values()).sort(newest) }
 }
@@ -109,6 +116,6 @@ function currentWork(store: HelmxExternalStore, docKey: string, conversationId?:
   if (!trackingSources(groupedUi.pluginSlots, live.plugins).has(docKey)) return
   return trackedWork(store, {
     docs: { [docKey]: live.pluginDocs[docKey] }, directories, conversationId, global: globalWork(state, conversationId),
-    trees: selectAttentionTrees(state), asks: state.pendingAsksByConv, active: collectEnabledPluginIds(live.plugins),
+    byRoot: new Map(selectAttentionTrees(state).map(tree => [tree.root.id, tree])), asks: state.pendingAsksByConv, active: collectEnabledPluginIds(live.plugins),
   })
 }

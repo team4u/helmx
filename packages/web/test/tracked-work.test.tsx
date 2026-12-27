@@ -212,6 +212,46 @@ test('archiving the execution keeps work visible without an actionable request o
   })
 })
 
+test('a multi-input turn stays in the same status group in overview, sidebar, related and project without borrowing its activity for a work item', async () => {
+  const { buildOverviewCards, buildSidebarGroupedWorkingSet, groupOverviewCards } = await import('../src/overview/overview-model.js')
+  const store = setup([{ ...quote, phase: 'active', ask: undefined, ownerScope: scope, scope, submissionId: 303423 }], true)
+  const update = (status: 'working' | 'idle', runSubmissionId?: number, quiet = false) => store.updateLive(s => ({ ...s,
+    conversations: [makeConversation(1, { profileId: 'coder' }), makeConversation(2, { profileId: 'coder', status, doing: 'Live build', runSubmissionId, quiet: quiet || undefined })],
+    pendingAsks: [], pluginDocs: { ...s.pluginDocs, 'tasks/live': { ...s.pluginDocs['tasks/live'] as object, byConversation: { 2: 'open' } } },
+  }))
+  update('working')
+  await withStoreRoot(store, hostFor(1), async ({ host }) => {
+    await actClick(changes(host))
+    const check = (expected: string, matched = false) => {
+      const { live, profilesSlice, conversationBackground } = store.getState()
+      const t = store.ttInternal
+      const cards = buildOverviewCards({ conversations: live.conversations, background: conversationBackground.snapshot.byConversation,
+        profiles: profilesSlice.profiles, plugins: live.plugins, t })
+      const tracking = new Map([[2, 'open' as const]])
+      const key = (groups: { key: string; cards: typeof cards }[]) => groups.find(group => group.cards.some(c => c.root.id === 2))?.key
+      assert.equal(key(groupOverviewCards(cards, 'status', t, { tracking })), expected)
+      assert.equal(key(buildSidebarGroupedWorkingSet({ cards, t, tracking }).groups), expected)
+      const card = mustQuery(dialog(), '[data-conversation-id="2"]')
+      assert.equal(card.closest('section')?.dataset.section, expected)
+      assert.equal(!!card.querySelector('.conv-activity-line'), expected === 'bucket:running')
+      assert.equal(!!card.querySelector('.status-dot-working'), expected === 'bucket:running')
+      assert.equal(buttonByText(card, /Quote/).textContent!.includes('Live build'), matched)
+    }
+    check('bucket:running')
+    await actClick(buttonByText(dialog(), /Project/))
+    check('bucket:running')
+    await actClick(buttonByText(dialog(), /This conversation/))
+    act(() => update('working', 303423))
+    check('bucket:running', true)
+    act(() => update('working', 91))
+    check('bucket:running')
+    act(() => update('working', undefined, true))
+    check('bucket:following')
+    act(() => update('idle'))
+    check('bucket:following')
+  })
+})
+
 test('a running project owner sees its delegated worker once, including after marking progress read', async () => {
   const store = setup([{ ...quote, phase: 'active', ask: undefined, ownerScope: scope, scope, submissionId: 25 }], true)
   store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1, { status: 'working' }),
@@ -240,8 +280,8 @@ test('mobile changes show live work phases alongside one copy of the existing ru
   const review = { ...active, workId: 'review', title: 'Guide', phase: 'review', targetConversationId: 6, submissionId: undefined }
   const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70, requiresUser: true as const }
   const store = setup([active, quote, review, blocked])
-  store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.map(c =>
-    c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
+  store.updateLive(s => ({ ...s, pendingAsks: [approval], pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 6: 'open' }, work: [active, quote, review, blocked] } },
+    conversations: s.conversations.map(c => c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     assert.equal(changes(host).title, 'Related · Global · 1 pending, 4 changes in total')
     await actClick(changes(host))

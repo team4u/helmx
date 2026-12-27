@@ -1,10 +1,10 @@
-import type { ConversationSummary, HelmxLocale, ScreenSpec, SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import type { AskSpec, ConversationSummary, HelmxLocale, ScreenSpec, SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type QualifiedUiSpec, type ResolvedTarget, type RightStageState } from '../lib/types.js'
 import { collectAttentionTrees, type AttentionTreeInput } from './attention-tree-index.js'
-import { isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { unreadCompletion, isVisibleRun, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
   collectNavigationDocs,
@@ -29,10 +29,12 @@ export interface AttentionTreeAggregate {
   readonly members: ReadonlyArray<ConversationSummary>
   readonly hasError: boolean
   readonly hasWaiting: boolean
+  readonly activeSource?: ConversationSummary
   readonly hasMachineActive: boolean
   readonly bucket: AttentionBucket | null
   readonly workLabel?: string
   readonly trackedAttention?: true
+  readonly trackedFailure?: true
   readonly representative: ConversationSummary
   readonly backgroundActive: boolean
   readonly backgroundSummary: string
@@ -62,7 +64,7 @@ export type ScreenEntriesAttentionIndicator = MobileNavAttentionIndicator
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
 // The rail excludes viewed members before selecting a tree's signal. A background
 // job wins over unread completion within a tree, even though done wins across trees.
-export function unviewedTreeTone({ root, members, trackedAttention }: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
+export function unviewedTreeTone({ root, members, trackedAttention, trackedFailure }: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
   let tone: 'blocked' | 'working' | 'background' | null = null
   for (const member of members) {
     if (viewed.has(member.id)) continue
@@ -71,8 +73,9 @@ export function unviewedTreeTone({ root, members, trackedAttention }: AttentionT
     else if (isVisibleRun(member) && tone !== 'blocked') tone = 'working'
     else if (!tone && background.get(member.id)?.active) tone = 'background'
   }
+  if (trackedFailure && !viewed.has(root.id)) return 'failed'
   if (trackedAttention && !viewed.has(root.id)) return 'blocked'
-  return tone ?? (root.status === 'done' && root.unread && !viewed.has(root.id) ? 'done' : null)
+  return tone ?? (unreadCompletion(root, viewed) ? 'done' : null)
 }
 
 type AttentionViewInput = AttentionTreeInput & { viewedConversationIds?: ReadonlySet<number> }
@@ -86,6 +89,24 @@ export function aggregateAttentionTrees(input: AttentionViewInput): ReadonlyArra
 // Only promote idle or unread trees. A live execution and native requests keep their own status.
 export function hasTrackedAttention(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
   return (!tree.bucket || tree.bucket === 'unread_done') && attention?.has(tree.root.id)
+}
+
+export interface CardScope {
+  attention?: ReadonlySet<number>
+  failures?: ReadonlySet<number>
+  asks?: ReadonlyMap<number, readonly AskSpec[]>
+}
+
+/** An ask can arrive before its summary. A scoped follow-up only promotes a resting tree. */
+export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, failures, asks }: CardScope): AttentionTreeAggregate {
+  const trackedFailure = failures?.has(tree.root.id) || undefined
+  const hasError = tree.hasError || !!trackedFailure
+  const target = !tree.hasWaiting && asks?.size ? tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)) : undefined
+  if (target || trackedFailure) return { ...tree, bucket: 'needs_attention', hasError, trackedFailure,
+    trackedAttention: target === tree.root || undefined,
+    hasWaiting: tree.hasWaiting || !!target, targetConversationId: target?.id ?? tree.targetConversationId }
+  if (hasTrackedAttention(tree, attention)) return { ...tree, bucket: 'needs_attention', trackedAttention: true }
+  return tree
 }
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {

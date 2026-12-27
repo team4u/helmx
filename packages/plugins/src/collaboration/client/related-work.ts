@@ -24,8 +24,8 @@ export function workTarget(facts: ConversationAttention | undefined | null, work
   if (start === undefined) return
   return facts?.targets.find(target => {
     if (target.since < start) return false
-    // The root may be marked blocked by a different work item in the tracking index.
-    return target.reason !== 'blocked' || target.conversationId !== worker.id || worker.status === 'blocked' || worker.pendingAskCount > 0
+    if (target.conversationId !== worker.id || target.reason === 'question') return true
+    return target.reason === worker.status || target.reason === 'blocked' && worker.pendingAskCount > 0
   })
 }
 
