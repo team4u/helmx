@@ -1392,7 +1392,7 @@ test('project reference preview reads the referenced project and closes before e
     'Needs attention 1', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project memory', 'Recent artifacts']) {
     assert.ok(container.textContent?.includes(content), content)
   }
-  assert.equal(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]'), null)
+  assert.ok(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]') === null)
   assert.doesNotMatch(container.textContent!, /Earlier Alpha label|Project settings|Manage resources|Link conversation/)
 
   await click(/Design/, mustQuery(container, '[aria-label="Recent topics"]'))

@@ -62,8 +62,8 @@ test('A whole note reference previews all saved Markdown and opens its original 
     reference={{ provider: NOTES_PLUGIN_ID, id: note.path, label: note.title }} onClose={() => { events.push('close') }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
     assert.deepEqual(events, [['read_text', { path: note.path }]])
-    assert.equal(container.querySelector('[role="dialog"]'), null)
-    assert.equal(container.querySelector('[aria-label="Open in workbench"]'), null)
+    assert.ok(container.querySelector('[role="dialog"]') === null)
+    assert.ok(container.querySelector('[aria-label="Open in workbench"]') === null)
     await dom.actClick(button(container, 'Open note'))
     assert.deepEqual(events.slice(1), ['close', [note.target, { tabMode: 'pinned' }]])
   })
@@ -104,17 +104,17 @@ test('A changed revision or a shortened file hides the section and leaves the or
     await rerender(host.wrap(null))
     nextRead = updatedRead.promise
     await rerender(render(reviewedSha))
-    assert.equal(container.querySelector('pre'), null)
+    assert.ok(container.querySelector('pre') === null)
     await React.act(async () => updatedRead.resolve({ ...note, sha256: currentSha, content: 'Different text after another edit' }))
     assert.match(container.textContent ?? '', /position is no longer available/)
-    assert.equal(container.querySelector('pre'), null)
+    assert.ok(container.querySelector('pre') === null)
     await dom.actClick(button(container, 'Open note'))
     assert.deepEqual(opened, [note.target])
 
     nextRead = Promise.resolve({ ...note, content: 'Only the start remains', totalLines: 2, endLine: 2, hasMore: false })
     await rerender(render())
     await dom.waitForCondition(() => /position is no longer available/.test(container.textContent ?? ''))
-    assert.equal(container.querySelector('pre'), null)
+    assert.ok(container.querySelector('pre') === null)
   })
 })
 
