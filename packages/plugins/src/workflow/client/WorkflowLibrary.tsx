@@ -10,7 +10,7 @@ import {
   Select, StatusLight, TabCount, Tabs, TabsContent, TabsList, TabsTrigger, formatBytes, formatTime, usePersistedState,
 } from '@helmx/ui'
 import { usePluginContext, useScreenDialog } from '@helmx/plugin-client'
-import type { WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
+import type { WorkflowNotifyPolicy, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { workflowReference } from '../reference-model.js'
 import { WorkflowLaunchForm, type RunTargetMode } from './WorkflowArgsForm.js'
 import { WorkflowPresetDialog, type PresetDraftSeed } from './WorkflowPresetDialog.js'
@@ -52,7 +52,7 @@ function presetTargetSummary(p: WorkflowPresetView): string {
 
 interface WorkflowRunSeed {
   workflowName: string; mode: RunTargetMode; nodeId?: string; cwd?: string; profileId?: string
-  conversationId?: number; args?: Record<string, unknown>; argsRedacted?: boolean; nonce: number
+  conversationId?: number; args?: Record<string, unknown>; argsRedacted?: boolean; notify?: WorkflowNotifyPolicy; nonce: number
 }
 
 const isAlreadyExistsErr = (err: unknown): boolean => {
@@ -66,6 +66,7 @@ const readErrName = (err: unknown): string | undefined => {
 const seedDraft = (seed?: WorkflowRunSeed) => ({
   mode: seed?.mode ?? ('standalone' as RunTargetMode), nodeId: seed?.nodeId ?? 'local',
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
+  notify: seed?.notify ?? 'always',
 })
 
 function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
@@ -188,6 +189,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
               nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
               profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
               cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
+              notify={draft.notify} onNotifyChange={(notify) => patchDraft({ notify: notify ?? 'always' })}
               resetKey={item.name} selectSize="sm" inline={inline} argsState={argsState} browseNodeId={effectiveBrowseNodeId}
               dateRules={dateRules} onDateRulesChange={setDateRules}
             />
@@ -387,7 +389,14 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const extractRunSeed = (run: WorkflowRunSummary) => {
     const rawArgs = !run.argsRedacted ? asPlainRecord(run.args) : undefined
-    return { ...(run.nodeId ? { nodeId: run.nodeId } : {}), ...(run.cwd ? { cwd: run.cwd } : {}), ...(run.profileId ? { profileId: run.profileId } : {}), ...(rawArgs ? { args: rawArgs } : {}), argsRedacted: run.argsRedacted }
+    return {
+      ...(run.nodeId ? { nodeId: run.nodeId } : {}),
+      ...(run.cwd ? { cwd: run.cwd } : {}),
+      ...(run.profileId ? { profileId: run.profileId } : {}),
+      ...(rawArgs ? { args: rawArgs } : {}),
+      argsRedacted: run.argsRedacted,
+      notify: run.notify,
+    }
   }
 
   const statusOptions = useMemo(() => [

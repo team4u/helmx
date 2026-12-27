@@ -11,7 +11,7 @@ import {
   schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import type { WorkflowNodeState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
+import type { WorkflowNodeState, WorkflowNotifyPolicy, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, type WorkflowDateRuleDraft } from './date-rule-model.js'
 import { COPY, dateRuleIssueMessage, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
 import {
@@ -66,7 +66,7 @@ export function buildTargetPayload(input: LaunchTarget & { args?: unknown }): Re
 
 /** Launch, save-as-preset and preset editing must omit the same date-controlled arguments. */
 export function resolveLaunchPayload(
-  target: LaunchTarget, state: WorkflowArgsStateResult, drafts: WorkflowDateRuleDraft[], locale: HelmxLocale, objectOnly: boolean,
+  draft: LaunchTarget & { notify?: WorkflowNotifyPolicy }, state: WorkflowArgsStateResult, drafts: WorkflowDateRuleDraft[], locale: HelmxLocale, objectOnly: boolean,
 ) {
   const built = buildWorkflowDateRules(drafts, collectWorkflowDateFields(state.fields))
   if (!built.ok) {
@@ -76,8 +76,9 @@ export function resolveLaunchPayload(
   const resolved = state.resolveArgs({ objectOnly, omitPaths: [...dateRuleDraftPointers(drafts)] })
   if (!resolved.ok) return undefined
   return {
-    ...buildTargetPayload({ ...target, args: resolved.args }),
+    ...buildTargetPayload({ ...draft, args: resolved.args }),
     ...(built.rules.length ? { dateRules: built.rules } : {}),
+    ...(draft.notify !== undefined ? { notify: draft.notify } : {}),
   }
 }
 
@@ -186,7 +187,8 @@ export function useResumeFailedRuns() {
       onSuccess: (raw) => {
         const parsed = parseResumeFailedResult(raw)
         if (!parsed) { ctx.notify(workbenchResumeInvalidResult(locale), 'error'); return }
-        const { resumedCount, skipped } = parsed
+        const { resumed, skipped } = parsed
+        const resumedCount = resumed.length
         if (skipped.length > 0) {
           const failedCount = skipped.filter((item) => item.kind === 'failed').length
           const body = skipped.map(({ runId, reason, kind }) => {
@@ -195,8 +197,10 @@ export function useResumeFailedRuns() {
           }).join(' · ')
           ctx.notify(workbenchResumeOutcome(resumedCount, skipped.length - failedCount, failedCount, locale),
             resumedCount === 0 && failedCount > 0 ? 'error' : 'warning', { body })
-        } else {
-          ctx.notify(resumedCount > 0 ? workbenchResumeOutcome(resumedCount, 0, 0, locale) : t(COPY.workbenchResumeNone), 'info')
+        } else if (resumedCount === 0) {
+          ctx.notify(t(COPY.workbenchResumeNone), 'info')
+        } else if (resumed.some((run) => run.notify !== 'never')) {
+          ctx.notify(workbenchResumeOutcome(resumedCount, 0, 0, locale), 'info')
         }
         onDone?.()
       },

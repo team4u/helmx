@@ -3,13 +3,29 @@
  * Zero Emoji; concise engineering language.
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import type { WorkflowNonResumableCode } from '../../contracts-types.js'
+import type { WorkflowNonResumableCode, WorkflowNotifyPolicy } from '../../contracts-types.js'
 import type { ExecutionStatus } from '../execution-status.js'
 import type { DateRuleDraftIssue, WorkflowDateRulePreset } from './date-rule-model.js'
 
 const L = (en: string, zhCN: string): LocalizedText => ({ en, 'zh-CN': zhCN })
 const loc = (l: HelmxLocale, en: string, zhCN: string): string => (l === 'zh-CN' ? zhCN : en)
 const D = DEFAULT_HELMX_LOCALE
+
+export const WORKFLOW_NOTIFY_COPY = {
+  always: {
+    label: L('Notify always', '全部通知'),
+    hint: L('Notify when the run starts and when it finishes.', '在运行启动和结算时通知。'),
+  },
+  auto: {
+    label: L('Notify as needed', '按需通知'),
+    hint: L('Notify on failure or abort, or when a successful result includes notify: true.', '仅在失败、中止或成功结果包含 notify: true 时通知。'),
+  },
+  never: {
+    label: L('Run silently', '静默运行'),
+    hint: L('Skip start and finish notifications and leave no unread completion.', '启动和结算时不通知，完成后不留未读。'),
+  },
+} satisfies Record<WorkflowNotifyPolicy, { label: LocalizedText; hint: LocalizedText }>
+export const WORKFLOW_NOTIFY_CHOICES = Object.keys(WORKFLOW_NOTIFY_COPY) as WorkflowNotifyPolicy[]
 
 export const SPIN_CLASS = 'spin-slow'
 export const STATUS_COPY: Record<ExecutionStatus, LocalizedText> = {
@@ -182,6 +198,9 @@ export const COPY = {
   libModeConversation: L('Bind to new conversation', '绑定新会话'),
   libBindConversationHint: L('Open a new conversation draft with this workflow attached. Send it with a question or a request to run.', '打开新会话草稿并附上此工作流。可以发送问题，也可以请求运行。'),
   libBindConversationAction: L('Continue in new conversation', '在新会话中继续'),
+  runNotifyLabel: L('Run notifications', '运行通知'),
+  runNotifyDefault: L('Default', '默认'),
+  runNotifyDefaultHint: L('Notify always for manual runs and as needed for automated runs.', '手动运行时全部通知，自动触发时按需通知。'),
   libTargetNodeLabel: L('Compute node', '执行节点'),
   libTargetCwdLabel: L('Working directory', '工作目录'),
   libTargetCwdPlaceholder: L('Optional absolute path, e.g. /path/to/repo', '可选绝对路径，例如 /path/to/repo'),

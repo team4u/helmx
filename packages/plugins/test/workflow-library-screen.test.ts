@@ -45,6 +45,9 @@ async function selectComboboxOption(scope: ParentNode, trigger: HTMLElement, tex
   await actClick(opt)
 }
 
+const notifyOptions = (scope: ParentNode) => scope.querySelector('[role="tablist"][aria-label="Run notifications"]')
+const selectedNotify = (scope: ParentNode) => notifyOptions(scope)?.querySelector('[aria-selected="true"]')?.textContent
+
 function triggerFileInputChange(input: HTMLInputElement, file: { name: string; size: number; text: () => Promise<string> }): Promise<void> {
   const key = Object.keys(input).find((k) => k.startsWith('__reactProps$'))!
   const fakeTarget = { files: [file], value: file.name }
@@ -184,8 +187,10 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.ok(drawer.querySelectorAll('textarea').length === 0 && !submitRunButton(drawer).disabled)
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
+    assert.equal(selectedNotify(drawer), 'Notify always')
     await actClick(buttonByText(drawer, 'Bind to new conversation'))
     assert.ok(drawer.textContent?.includes('Open a new conversation draft'))
+    assert.ok(notifyOptions(drawer) === null)
     const bindButton = buttonByText(drawer, 'Continue in new conversation')
     await actClick(bindButton)
     await flushAct()
@@ -250,8 +255,11 @@ test.each([
   })
 })
 
-test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实时刷新/Ask 审批/mark_read -> 带结果进对话', async () => {
-  const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
+test.each([
+  { notify: 'always', showUnread: true },
+  { notify: 'never', showUnread: false },
+] as const)('独立运行 $notify 保留即时启动错误、审批和结果查看', async ({ notify, showUnread }) => {
+  const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', notify, nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
   const settledRun: WorkflowRunSummary = { ...initialRun, status: 'completed', updatedAt: 2000, result: 'Audit finished cleanly', hasResult: true, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }] }
   let inspectCalls = 0, createCalls = 0, runCalls = 0
   await mountLibrary({
@@ -275,6 +283,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     },
   }, { wf: 'audit' }, async ({ h, props, ui, rerender }) => {
     const drawer = ui.container.querySelector('.wf-lib-dialog')!
+    if (notify === 'never') await actClick(exactButton(notifyOptions(drawer)!, 'Run silently'))
     await actClick(submitRunButton(drawer))
     assert.ok(h.log.actions.filter((a) => a.actionId === 'run').length === 0 && /branch is required/.test(drawer.textContent!))
     const inputs = [...drawer.querySelectorAll<HTMLInputElement>('input[type="text"]')]
@@ -286,7 +295,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     assert.deepEqual(h.log.notices, [])
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' } })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' }, notify })
     assert.deepEqual([props.params['wf'], props.params['run']], [undefined, undefined])
     assert.deepEqual(h.log.notices, [])
 
@@ -296,10 +305,10 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     await actClick(buttonByText(runDrawer, 'Review & approve'))
     assert.deepEqual(h.log.drawers, [42])
 
-    h.setPluginDoc('builtin:workflow/runs-signal', { rev: 2, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', updatedAt: 2000, activityItems: [{ id: 'wf_std_1', title: 'audit', subtitle: 'Audit finished cleanly', statusTone: 'done', statusLabel: { en: 'Completed', 'zh-CN': '已完成' } }] })
+    h.setPluginDoc('builtin:workflow/runs-signal', { rev: 2, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', updatedAt: 2000, activityItems: showUnread ? [{ id: 'wf_std_1', title: 'audit', subtitle: 'Audit finished cleanly', statusTone: 'done', statusLabel: { en: 'Completed', 'zh-CN': '已完成' } }] : [] })
     await flushAct()
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
-    assert.deepEqual(h.log.actions.filter((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'mark_read').map((a) => a.input), [{ runId: 'wf_std_1' }])
+    assert.deepEqual(h.log.actions.filter((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'mark_read').map((a) => a.input), showUnread ? [{ runId: 'wf_std_1' }] : [])
 
     const discuss = buttonByText(runDrawer, 'Discuss result')
     await actClick(discuss)
@@ -318,7 +327,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
 
 test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、RunDrawer 共享详情与 skillSource', async () => {
   const runsPayload: WorkflowRunSummary[] = [
-    makeWfRun('wf_old_fail', 'release', { savedName: 'release', status: 'failed', resumable: true, error: 'step 1 failed', createdAt: 100, updatedAt: 200 }),
+    makeWfRun('wf_old_fail', 'release', { savedName: 'release', status: 'failed', resumable: true, notify: 'never', error: 'step 1 failed', createdAt: 100, updatedAt: 200 }),
     makeWfRun('wf_new_done', 'release', { savedName: 'release', conversationId: 3, status: 'completed', createdAt: 300, updatedAt: 400, phases: [{ title: '构建' }], nodes: [{ id: 'n1', kind: 'agent', status: 'done', phaseTitle: '构建', label: '编译', output: 'ok' }], hasResult: true, result: '## 发布成功\n\n已部署至生产环境' }),
     makeWfRun('wf_running', 'release', { savedName: 'release', status: 'running', createdAt: 250, updatedAt: 350, skillSource: { skillId: 'code-review', path: 'workflows/review.js' } }),
     makeWfRun('wf_blocked', 'release', { savedName: 'release', conversationId: 2, status: 'running', createdAt: 50, updatedAt: 90, nodes: [{ id: 'n_ask', kind: 'agent', status: 'running', conversationId: 41, label: '人工审批' }] }),
@@ -334,7 +343,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
         return { runs, total: runs.length, version: 'current', resumableStandaloneCount: 1, runningCount: runs.filter(run => run.status === 'running').length }
       })()
       : id === 'inspect' ? (() => { const f = runsPayload.find((r) => r.id === (input as { runId?: string } | undefined)?.runId); return f ? { run: f } : undefined })()
-      : id === 'resume_failed' ? { resumed: [{ id: 'wf_new_1' }], skipped: [] } : undefined,
+      : id === 'resume_failed' ? { resumed: [{ id: 'wf_new_1', notify: 'never' }], skipped: [] } : undefined,
   }, {}, async ({ h, props, ui, rerender }) => {
     await actClick(buttonByText(ui.container, 'Runs'))
     await rerender()
@@ -348,6 +357,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     await actClick(buttonByText(filterBar, 'Resume failed (1)'))
     await flushAct()
     assert.deepEqual(h.log.actions.find((a) => a.actionId === 'resume_failed')?.input, { standalone: true })
+    assert.deepEqual(h.log.notices, [])
 
     await rerender({ tab: undefined, wf: 'release' })
     const libDrawer = ui.container.querySelector('.wf-lib-dialog')!
@@ -436,7 +446,7 @@ test('工作流启动表单保留 JSON 中显式传入的 false，并显示对�
     await actSetValue(label, '手动执行')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'branch', args: { auto: false, label: '手动执行' } })
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'branch', args: { auto: false, label: '手动执行' }, notify: 'always' })
   })
 })
 
@@ -475,7 +485,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     assert.ok(drawer.querySelector('.wf-lib-args-input') === null)
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'rich-wf', args: { model: 'openai/gpt-5', targetNode: 'gpu-1', targetProfile: 'ops', scopes: ['test', 'build'], paths: ['packages/plugins', 'packages/web'], retries: 3 } })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'rich-wf', args: { model: 'openai/gpt-5', targetNode: 'gpu-1', targetProfile: 'ops', scopes: ['test', 'build'], paths: ['packages/plugins', 'packages/web'], retries: 3 }, notify: 'always' })
   })
 
   const dirCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
@@ -512,7 +522,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     await pick(drawer, drawer.querySelector<HTMLButtonElement>('.wf-args-form-fields button.cwd-picker-trigger')!, '/srv/gpu-repo', 'gpu-1')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'dir-wf', nodeId: 'gpu-1', cwd: '/srv/gpu-repo', args: { repoDir: '/srv/gpu-repo' } })
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'dir-wf', nodeId: 'gpu-1', cwd: '/srv/gpu-repo', args: { repoDir: '/srv/gpu-repo' }, notify: 'always' })
 
     await actClick(exactButton(ui.container, '关闭'))
     await flushAct()
@@ -551,7 +561,7 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     assert.equal(fileInput.value, '/srv/gpu-repo/config.yaml')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'file-wf', nodeId: 'gpu-1', args: { configFile: '/srv/gpu-repo/config.yaml' } })
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'file-wf', nodeId: 'gpu-1', args: { configFile: '/srv/gpu-repo/config.yaml' }, notify: 'always' })
   })
 })
 
@@ -609,8 +619,8 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
       if (actionId === 'list') return LIST_RAW
       if (actionId === 'preset_list') return {
         presets: [
-          makeWfPreset('preset_stage', 'Deploy Staging', 'release', { description: 'Pull latest image and rebuild staging', nodeId: 'gpu-1', cwd: '/srv/staging', args: { env: 'staging' }, lastRun: { id: 'wf_old', status: 'completed', createdAt: 1500, updatedAt: 1800 } }),
-          makeWfPreset('preset_prod', 'Deploy Prod', 'release', { nodeId: 'local', cwd: '/srv/docker/prod-app', confirmBeforeRun: true, args: { env: 'prod' }, updatedAt: 1900 }),
+          makeWfPreset('preset_stage', 'Deploy Staging', 'release', { description: 'Pull latest image and rebuild staging', notify: 'never', nodeId: 'gpu-1', cwd: '/srv/staging', args: { env: 'staging' }, lastRun: { id: 'wf_old', status: 'completed', createdAt: 1500, updatedAt: 1800 } }),
+          makeWfPreset('preset_prod', 'Deploy Prod', 'release', { nodeId: 'local', cwd: '/srv/docker/prod-app', notify: 'auto', confirmBeforeRun: true, args: { env: 'prod' }, updatedAt: 1900 }),
           makeWfPreset('preset_broken', 'Broken Preset', 'deleted_wf', { updatedAt: 1800, health: { status: 'missing_workflow', message: 'Workflow deleted_wf missing' } }),
         ],
       }
@@ -662,6 +672,78 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
     assert.deepEqual([ui.container.querySelector('[data-preset-id="preset_ok"] .helmx-list-row-desc')?.textContent, ui.container.querySelector('[data-preset-id="preset_fail"] .helmx-list-row-desc')?.textContent], ['Synced 12 rows cleanly', 'Disk full on /mnt/backup'])
     await rerender({ tab: 'runs' }, 2)
     assert.deepEqual([ui.container.querySelector('[data-run-id="wf_run_ok"] .helmx-list-row-desc')?.textContent, ui.container.querySelector('[data-run-id="wf_run_fail"] .helmx-list-row-desc')?.textContent], ['Synced 12 rows cleanly', 'Disk full on /mnt/backup'])
+  })
+})
+
+test('定义页单次选择运行通知，保存为预设时沿用表单策略', async () => {
+  const workflowActions = singleWorkflowActions('audit', 'Run audit', { type: 'object' }, 'wf_audit')
+  const actions = (_plugin: string, action: string) => {
+    if (action === 'preset_list') return { presets: [] }
+    if (action === 'preset_save') return { created: true, preset: makeWfPreset('audit_auto', 'audit', 'audit', { notify: 'auto' }) }
+    return workflowActions(_plugin, action)
+  }
+  await mountLibrary({ onAction: actions }, { wf: 'audit' }, async ({ h, props, ui, rerender }) => {
+    const dialog = () => ui.container.querySelector('.wf-lib-dialog')!
+    assert.deepEqual([...notifyOptions(dialog())!.querySelectorAll('[role="tab"]')].map((option) => option.textContent), [
+      'Notify always', 'Notify as needed', 'Run silently',
+    ])
+    await actClick(exactButton(notifyOptions(dialog())!, 'Run silently'))
+    await actClick(submitRunButton(dialog()))
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'audit', notify: 'never' })
+    assert.deepEqual(h.log.notices, [])
+
+    await rerender()
+    await rerender({ wf: 'audit' })
+    assert.equal(selectedNotify(dialog()), 'Notify always')
+    await actClick(exactButton(notifyOptions(dialog())!, 'Notify as needed'))
+    await actClick(exactButton(dialog(), 'Save as preset'))
+    assert.equal(props.params['preset'], '__new__')
+    await rerender()
+    assert.equal(selectedNotify(dialog()), 'Notify as needed')
+    await actClick(exactButton(dialog(), 'Save'))
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'preset_save')?.input, {
+      name: 'audit', workflowName: 'audit', notify: 'auto', confirmBeforeRun: false, pinned: false,
+    })
+  })
+})
+
+test('快捷预设区分默认和显式全部通知，编辑保存后能恢复默认', async () => {
+  let preset = makeWfPreset('audit_preset', 'Nightly Audit', 'audit')
+  await mountLibrary({
+    onAction: (_plugin, action, input) => {
+      if (action === 'list') return LIST_RAW
+      if (action === 'preset_list') return { presets: [preset] }
+      if (action === 'preset_save') {
+        const { notify, description } = input as Pick<WorkflowPresetView, 'notify' | 'description'>
+        preset = makeWfPreset(preset.id, preset.name, preset.workflowName, { notify, description })
+        return { created: false, preset }
+      }
+    },
+  }, { preset: preset.id }, async ({ h, ui, navigate }) => {
+    const dialog = () => ui.container.querySelector('.wf-lib-dialog')!
+    const save = async () => {
+      await actClick(exactButton(dialog(), 'Save'))
+      const saved = h.log.actions.filter((action) => action.actionId === 'preset_save').at(-1)?.input
+      assert.ok(saved && typeof saved === 'object')
+      await navigate({})
+      await navigate({ preset: preset.id })
+      return saved
+    }
+    assert.equal(selectedNotify(dialog()), 'Default')
+    assert.match(dialog().textContent ?? '', /Notify always for manual runs and as needed for automated runs/)
+    await actSetValue(dialog().querySelector<HTMLInputElement>('input[placeholder="Short note about what this preset runs"]')!, 'Updated description')
+    assert.deepEqual(await save(), {
+      id: preset.id, overwrite: true, name: preset.name, workflowName: 'audit', description: 'Updated description', confirmBeforeRun: false, pinned: false,
+    })
+    assert.equal(selectedNotify(dialog()), 'Default')
+
+    await actClick(exactButton(notifyOptions(dialog())!, 'Notify always'))
+    assert.equal((await save() as WorkflowPresetView).notify, 'always')
+    assert.equal(selectedNotify(dialog()), 'Notify always')
+
+    await actClick(exactButton(notifyOptions(dialog())!, 'Default'))
+    assert.equal(Object.hasOwn(await save(), 'notify'), false)
+    assert.equal(selectedNotify(dialog()), 'Default')
   })
 })
 
@@ -779,8 +861,42 @@ test('Workflow run mutation settlement follows the originating window and run', 
   })
 })
 
+test.each([
+  { button: 'Re-run', inputKey: 'rerunFromRunId', feedback: 'Fresh re-run started' },
+  { button: 'Resume', inputKey: 'resumeFromRunId', feedback: 'Resume initiated' },
+])('静默运行执行 $button 后保留当前抽屉反馈，关闭后不弹出成功通知', async ({ button, inputKey, feedback }) => {
+  const source = makeWfRun('wf_silent', 'Silent audit', { status: 'failed', resumable: true, notify: 'never' })
+  const nextRun = makeWfRun('wf_silent_next', 'Silent audit', { notify: 'never' })
+  let pending = deferred<{ run: WorkflowRunSummary }>()
+  await mountLibrary({
+    onAction: (_plugin, action, input) => {
+      if (action === 'list') return LIST_RAW
+      if (action === 'preset_list') return { presets: [] }
+      if (action === 'inspect') return { run: (input as { runId: string }).runId === source.id ? source : nextRun }
+      if (action === 'run') return pending.promise
+    },
+  }, { run: source.id }, async ({ h, props, ui, rerender }) => {
+    const launch = () => actClick(exactButton(ui.container.querySelector('.wf-run-dialog')!, button))
+    await launch()
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { [inputKey]: source.id })
+    await act(async () => { pending.resolve({ run: nextRun }) })
+    assert.equal(props.params['run'], nextRun.id)
+    await rerender()
+    assert.ok(ui.container.querySelector('.wf-run-dialog [role="status"]')?.textContent?.includes(feedback))
+
+    pending = deferred()
+    await rerender({ run: source.id })
+    await launch()
+    await actClick(ui.container.querySelector<HTMLButtonElement>('.wf-run-dialog button[aria-label="Close"]')!)
+    await rerender()
+    await act(async () => { pending.resolve({ run: nextRun }) })
+    assert.equal(props.params['run'], undefined)
+    assert.deepEqual(h.log.notices, [])
+  })
+})
+
 test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置顶/改参重跑/同名覆盖确认）与 mark_read 边界', async () => {
-  const normalRun = makeWfRun('wf_hist_1', 'Deploy Staging', { runtime: 'node', savedName: 'release', presetId: 'preset_stage', presetName: 'Deploy Staging', nodeId: 'gpu-1', cwd: '/srv/staging', status: 'completed', updatedAt: 1500, hasResult: true, result: { ok: true }, liveOutput: 'Pulling image...\nHealthy after 2 checks', args: { env: 'staging', tag: 'v1.2.3' } })
+  const normalRun = makeWfRun('wf_hist_1', 'Deploy Staging', { runtime: 'node', savedName: 'release', presetId: 'preset_stage', presetName: 'Deploy Staging', nodeId: 'gpu-1', cwd: '/srv/staging', status: 'completed', notify: 'never', updatedAt: 1500, hasResult: true, result: { ok: true }, liveOutput: 'Pulling image...\nHealthy after 2 checks', args: { env: 'staging', tag: 'v1.2.3' } })
   const freshRerun = { ...normalRun, id: 'wf_fresh_2', status: 'running' as const, createdAt: 2000, updatedAt: 2000 }
   const redactedRun = makeWfRun('wf_secret_1', 'release', { savedName: 'release', status: 'completed', updatedAt: 1200, args: { env: 'prod', token: '[REDACTED]' }, argsRedacted: true })
 
@@ -788,12 +904,15 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
   await mountLibrary({
     onAction: (_p, id, input) => {
       if (id === 'run' && (input as Record<string, unknown>)['resumeFromRunId'] && ++replayCalls === 1) throw new Error('Checkpoint unavailable')
+      if (id === 'preset_save') return { created: true, preset: makeWfPreset('stage_copy', 'Deploy Staging', 'release', { notify: 'never' }) }
       return id === 'list' ? LIST_RAW : id === 'preset_list' ? { presets: [] } : id === 'run' ? { run: freshRerun }
         : id === 'inspect' ? { run: (input as Record<string, unknown>)['runId'] === redactedRun.id ? redactedRun : (input as Record<string, unknown>)['runId'] === freshRerun.id ? freshRerun : normalRun } : undefined
     },
   }, { run: normalRun.id }, async ({ h, props, ui, rerender }) => {
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
     for (const re of [/Node script/, /Output log/, /Pulling image\.\.\./, /Arguments/, /v1\.2\.3/, /Preset/]) assert.match(runDrawer.textContent ?? '', re)
+    const notifyRow = [...runDrawer.querySelectorAll('.kv-key')].find((key) => key.textContent === 'Run notifications')
+    assert.equal(notifyRow?.nextElementSibling?.textContent, 'Run silently')
     assert.ok(Boolean(runDrawer.querySelector('.wf-result-box')!.compareDocumentPosition(runDrawer.querySelector('.wf-args-disclosure')!) & 4))
     const argsToggle = runDrawer.querySelector<HTMLButtonElement>('.wf-args-disclosure button[aria-expanded]')!
     assert.ok(argsToggle.getAttribute('aria-expanded') === 'false' && runDrawer.querySelector('.wf-args-disclosure .wf-pre') === null)
@@ -817,6 +936,14 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.ok(menuItems.some((el) => el.textContent?.includes('Checkpoint replay')))
     await actClick(menuItems.find((el) => el.textContent?.includes('Save as preset'))!)
     assert.deepEqual([props.params['preset'], props.params['run']], ['__new__', undefined])
+    await rerender()
+    const presetDialog = ui.container.querySelector('.wf-lib-dialog')!
+    assert.equal(selectedNotify(presetDialog), 'Run silently')
+    await actClick(exactButton(presetDialog, 'Save'))
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'preset_save')?.input, {
+      name: 'Deploy Staging', workflowName: 'release', nodeId: 'gpu-1', cwd: '/srv/staging', args: { env: 'staging', tag: 'v1.2.3' },
+      notify: 'never', confirmBeforeRun: false, pinned: false,
+    })
 
     await rerender({ run: normalRun.id, preset: undefined })
     await clickOverflowMenuItem(ui.container.querySelector('.wf-run-dialog')!, ui.container, 'More actions', 'Checkpoint replay')
@@ -908,7 +1035,7 @@ test('已保存工作流：未完成的日期分组可切换为 JSON 并继续�
     assert.equal(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')?.value, '2026-03-01')
     await actClick(submitRunButton(drawer))
     assert.deepEqual(h.log.actions.find(({ actionId }) => actionId === 'run')?.input, {
-      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } },
+      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } }, notify: 'always',
     })
   })
 })

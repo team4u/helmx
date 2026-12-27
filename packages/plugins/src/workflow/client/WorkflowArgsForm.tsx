@@ -6,7 +6,8 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Callout, Field, SegmentedControl, Select, Textarea, resolveLocalizedText } from '@helmx/ui'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { DirectoryInput, SchemaForm } from '@helmx/plugin-client'
-import { COPY } from './copy.js'
+import type { WorkflowNotifyPolicy } from '../../contracts-types.js'
+import { COPY, WORKFLOW_NOTIFY_CHOICES, WORKFLOW_NOTIFY_COPY } from './copy.js'
 import { dateRuleDraftPointers, dateRulePointer, type WorkflowDateRuleDraft } from './date-rule-model.js'
 import type { ArgsFormFieldSpec } from './models.js'
 import { useT, useWorkflowTargetOptions, type WorkflowArgsStateResult } from './hooks.js'
@@ -86,8 +87,28 @@ export function WorkflowTargetFields({ nodeId, onNodeIdChange, profileId, onProf
   )
 }
 
+function WorkflowNotifyField({ value, allowDefault, onChange }: {
+  value?: WorkflowNotifyPolicy; allowDefault: boolean; onChange: (value: WorkflowNotifyPolicy | undefined) => void
+}): ReactNode {
+  const { t } = useT()
+  const label = t(COPY.runNotifyLabel)
+  const selected = value ?? (allowDefault ? 'default' : 'always')
+  const hint = selected === 'default' ? COPY.runNotifyDefaultHint : WORKFLOW_NOTIFY_COPY[selected].hint
+  const items = WORKFLOW_NOTIFY_CHOICES.map((policy) => ({ value: policy, label: t(WORKFLOW_NOTIFY_COPY[policy].label) }))
+  return (
+    <Field htmlFor={false} label={label} hint={t(hint)}>
+      <SegmentedControl<WorkflowNotifyPolicy | 'default'>
+        size="md" aria-label={label} value={selected}
+        onValueChange={(next) => onChange(next === 'default' ? undefined : next)}
+        items={allowDefault ? [{ value: 'default', label: t(COPY.runNotifyDefault) }, ...items] : items}
+      />
+    </Field>
+  )
+}
+
 export interface WorkflowLaunchFormProps extends WorkflowTargetFieldsProps {
   argsState: WorkflowArgsStateResult; browseNodeId?: string; mode?: RunTargetMode; onModeChange?: (mode: RunTargetMode) => void
+  notify?: WorkflowNotifyPolicy; allowDefaultNotify?: boolean; onNotifyChange: (value: WorkflowNotifyPolicy | undefined) => void
   conversationId?: string; onConversationIdChange?: (id: string) => void; conversationOptions?: ReadonlyArray<{ value: string; label: string }>
   conversationContent?: ReactNode; showArgsInConversation?: boolean; sectioned?: boolean
   /** 相对日期规则草稿；两者同时提供时才渲染规则编辑器。 */
@@ -96,9 +117,18 @@ export interface WorkflowLaunchFormProps extends WorkflowTargetFieldsProps {
 
 export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
   const { t } = useT()
-  const { argsState, browseNodeId, mode = 'standalone', onModeChange, conversationId = '', onConversationIdChange, conversationOptions = [], conversationContent, showArgsInConversation = true, sectioned = false, dateRules, onDateRulesChange, ...targetProps } = props
+  const {
+    argsState, browseNodeId, mode = 'standalone', onModeChange, notify, allowDefaultNotify = false, onNotifyChange,
+    conversationId = '', onConversationIdChange, conversationOptions = [], conversationContent, showArgsInConversation = true,
+    sectioned = false, dateRules, onDateRulesChange, ...targetProps
+  } = props
   const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules ?? []), [dateRules])
-  const targetBlock = mode === 'standalone' ? <WorkflowTargetFields {...targetProps} /> : conversationContent ?? (
+  const targetBlock = mode === 'standalone' ? (
+    <>
+      <WorkflowTargetFields {...targetProps} />
+      <WorkflowNotifyField value={notify} allowDefault={allowDefaultNotify} onChange={onNotifyChange} />
+    </>
+  ) : conversationContent ?? (
     <Field label={t(COPY.libRunSelectAria)}>
       <Select
         size={targetProps.selectSize ?? 'sm'} inline={targetProps.inline} value={conversationId} options={conversationOptions}

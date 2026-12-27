@@ -56,8 +56,9 @@ test('纯逻辑：Phase 分组 / 日志 / 统计 / 模型聚合 / 恢复与重�
   assert.deepEqual([m.canReplayWorkflowRun(run({ status: 'completed', kind: 'workflow' })), m.canReplayWorkflowRun(run({ status: 'completed', kind: 'subagent' })), m.canReplayWorkflowRun(run({ status: 'failed' }))], [true, false, false])
 
   const skipped = [{ runId: 'wf_3', reason: 'workflow_action_uncertain', kind: 'not_resumable' }, { runId: 'wf_4', reason: 'node offline', kind: 'failed' }]
-  assert.deepEqual(m.parseResumeFailedResult({ resumed: [{ id: 'wf_1' }, { id: 'wf_2' }], skipped }), { resumedCount: 2, skipped })
-  assert.deepEqual(m.parseResumeFailedResult({ resumed: [], skipped: [] }), { resumedCount: 0, skipped: [] })
+  const resumed = [{ id: 'wf_1', notify: 'never' }, { id: 'wf_2' }]
+  assert.deepEqual(m.parseResumeFailedResult({ resumed, skipped }), { resumed, skipped })
+  assert.deepEqual(m.parseResumeFailedResult({ resumed: [], skipped: [] }), { resumed: [], skipped: [] })
   for (const bad of [undefined, { resumed: [] }, { resumed: [{ name: 'no-id' }], skipped: [] }, { resumed: [], skipped: [{ runId: 'wf_x' }] }, { resumed: [], skipped: [{ ...skipped[0], kind: 'unknown' }] }]) assert.equal(m.parseResumeFailedResult(bad), undefined)
 
   const t0 = 1_700_000_000_000
@@ -122,6 +123,27 @@ test('DOM：同源有效状态不假完成、零 Emoji 无分屏按钮；瘦身 
     await actClick(findButtonByText(ui.container, 'Collapse'))
     await actClick(findButtonByText(ui.container.querySelector('.wf-result-box')!, 'Expand'))
     assert.ok(ui.container.textContent!.includes('完整结果数据') && inspectCount() === 2)
+  })
+})
+
+test('工作台的静默续跑和断点重放保留执行请求，成功后不弹通知', async () => {
+  const owner = summary(1, 'idle')
+  const failed = run({ id: 'wf_silent_failed', kind: 'workflow', conversationId: owner.id, status: 'failed', resumable: true, notify: 'never' })
+  const completed = run({ id: 'wf_silent_completed', kind: 'workflow', conversationId: owner.id, status: 'completed', notify: 'never' })
+  const h = createWorkflowHostHarness({
+    conversationId: owner.id, conversations: [owner], runsByConversation: { [owner.id]: [failed, completed] }, locale: 'en',
+    onAction: (_plugin, action) => action === 'run' ? { run: { id: 'wf_silent_new', notify: 'never' } } : undefined,
+  })
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: owner }), async ({ container }) => {
+    await actClick(container.querySelector<HTMLButtonElement>('[data-run-id="wf_silent_failed"] button[aria-label="Resume"]')!)
+    await actClick(container.querySelector<HTMLButtonElement>('[data-run-id="wf_silent_completed"] button[aria-label="Checkpoint replay"]')!)
+    await waitFor(() => document.querySelector('.wf-replay-popover') !== null)
+    await actClick(findExactButton(document.querySelector('.wf-replay-popover')!, 'Start replay'))
+    assert.deepEqual(h.log.actions.filter(({ actionId }) => actionId === 'run').map(({ input }) => input), [
+      { resumeFromRunId: failed.id, conversationId: owner.id },
+      { resumeFromRunId: completed.id, conversationId: owner.id },
+    ])
+    assert.deepEqual(h.log.notices, [])
   })
 })
 
