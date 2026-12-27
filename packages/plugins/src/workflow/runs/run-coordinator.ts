@@ -598,6 +598,13 @@ export class RunCoordinatorCore {
         run.settleError ??= settledError
       }
     }
+    if (run.header.kind === 'workflow' && run.header.trigger !== undefined) {
+      try {
+        if (await this.notifyAutomationSettlement(run.runId, getSummary)) await repo.flush()
+      } catch (error) {
+        writeRedactedStderr(redact, `workflow ${run.runId}: automation settlement notification failed`, error)
+      }
+    }
     if (!this.closed && !this.isHostClosing()) {
       try {
         if (await this.notifyParent(run.header, run.detail, getSummary, () => this.headerWithProgress(run))) await repo.flush()
@@ -605,6 +612,16 @@ export class RunCoordinatorCore {
         writeRedactedStderr(redact, `workflow ${run.runId}: onBackgroundAgentSettled failed`, error)
       }
     }
+  }
+
+  async notifyAutomationSettlement(runId: string, getSummary: () => WorkflowRunSummary): Promise<boolean> {
+    const { host, repo } = this
+    if (this.closed || this.isHostClosing() || host.notifyAutomationSettlement === undefined) return false
+    const header = repo.tryGetHeader(runId)
+    if (header?.phase !== 'settled' || header.notifiedAt !== undefined) return false
+    if (!(await host.notifyAutomationSettlement(getSummary()))) return false
+    repo.confirmParentNotification(runId)
+    return true
   }
 
   async notifyParent(

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
+import type { NotificationEvent } from '@helmx/protocol'
 import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation, type WorkflowTrigger } from '../src/workflow-automation.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { createTempDir, openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { createTempDir, deferred, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
@@ -50,6 +51,97 @@ test.for([
   for (const key of Object.keys(badgeEntry)) {
     assert.ok(key === 'count' || key === 'tone' || key === 'footerText', `unexpected badge key ${key}`)
   }
+})
+
+
+test('restarts reconcile interrupted automation notices and retry failed emissions', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-workflow-notice-recovery-')
+  const first = await openWorkflowRuntime({ t, autoStart: true, dataDir })
+  const presetId = 'notice-recovery'
+  const script = `export const meta = {
+    name: 'notice-recovery', description: 'Settlement notice recovery',
+    inputSchema: { type: 'object', properties: { webhook: { type: 'object' } } },
+  }
+  if (args.webhook?.fail) throw new Error('trigger failure')
+  return args.webhook`
+  const action = (id: string, input: Record<string, unknown>) => first.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, id, input)
+  await action('save', { script })
+  await action('preset_save', { id: presetId, name: 'Notice recovery', workflowName: presetId, cwd: dataDir })
+  const automation = first.kernel.plugins.consumeCapability<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID)[0]!.impl
+  const launch = (deliveryId: string, notify: WorkflowTrigger['notify'], payload: object) => automation.run({
+    presetId, fingerprint: automation.bind(presetId, true), payload,
+    trigger: { kind: 'webhook', id: 'incoming', rev: 'rev-1', deliveryId, notify },
+  })
+  const release = deferred()
+  const settled = new Set<string>()
+  // Hold the settlement event after its checkpoint and before the notice can be emitted.
+  first.kernel.onEvent('workflow.settled', async (payload) => {
+    settled.add((payload as WorkflowRunSummary).id)
+    await release.promise
+  })
+
+  const firstNotices: NotificationEvent[] = []
+  const secondNotices: NotificationEvent[] = []
+  const thirdNotices: NotificationEvent[] = []
+  const noticeTag = (id: string) => `helmx-wf-run-${id}`
+  first.kernel.onEvent('notification', (event) => { firstNotices.push(event as NotificationEvent) })
+  const [always, failed, proactive, quiet, manual] = await (async () => {
+    try {
+      const runs = await Promise.all([
+        launch('always', 'always', {}),
+        launch('failed', 'auto', { fail: true }),
+        launch('proactive', 'auto', { notify: true, message: 'Custom reminder' }),
+        launch('quiet', 'auto', {}),
+        action('run', { preset: presetId }).then(result => (result as { run: WorkflowRunSummary }).run),
+      ] as const)
+      await waitFor(() => runs.every(({ id }) => settled.has(id)))
+      const closing = first.close()
+      release.resolve()
+      await closing
+      return runs
+    } finally { release.resolve() }
+  })()
+  assert.deepEqual(firstNotices.filter(event => event.tag?.startsWith('helmx-wf-run-')).map(event => [event.tag, event.browser]), [
+    [noticeTag(manual.id), false],
+  ])
+
+  const second = await openWorkflowRuntime({ t, dataDir })
+  for (const { id } of [always, failed, proactive, quiet, manual]) {
+    const header = readPersistedHeader(second.kernel, id)
+    assert.equal(header.phase, 'settled')
+    assert.equal(header.status, id === failed.id ? 'failed' : 'completed')
+    assert.equal(header.notifiedAt, undefined)
+  }
+  const emit = second.kernel.emitHostEvent.bind(second.kernel)
+  let failedEmissions = 0
+  second.kernel.emitHostEvent = (type, payload, options) => {
+    if (type === 'notification' && (payload as NotificationEvent).tag === noticeTag(failed.id)) {
+      failedEmissions++
+      throw new Error('notification emission failed')
+    }
+    return emit(type, payload, options)
+  }
+  second.kernel.onEvent('notification', (event) => { secondNotices.push(event as NotificationEvent) })
+  const replayedSettlements: unknown[] = []
+  second.kernel.onEvent('workflow.settled', (event) => { replayedSettlements.push(event) })
+  await second.kernel.start()
+  assert.deepEqual(replayedSettlements, [])
+  const notices = secondNotices.filter(event => event.tag?.startsWith('helmx-wf-run-'))
+  assert.deepEqual(new Set(notices.map(event => event.tag)), new Set([noticeTag(always.id), noticeTag(proactive.id)]))
+  assert.equal(notices.length, 2)
+  assert.match(String(notices.find(event => event.tag === noticeTag(proactive.id))?.body), /^Custom reminder( · .+)?$/)
+  for (const { id } of [always, proactive, quiet]) assert.equal(typeof readPersistedHeader(second.kernel, id).notifiedAt, 'number')
+  assert.equal(failedEmissions, 1)
+  assert.equal(readPersistedHeader(second.kernel, failed.id).notifiedAt, undefined)
+  await second.close()
+
+  const third = await openWorkflowRuntime({ t, dataDir })
+  third.kernel.onEvent('notification', (event) => { thirdNotices.push(event as NotificationEvent) })
+  await third.kernel.start()
+  assert.deepEqual(thirdNotices.filter(event => event.tag?.startsWith('helmx-wf-run-')).map(event => [event.tag, event.level]), [
+    [noticeTag(failed.id), 'error'],
+  ])
+  assert.equal(typeof readPersistedHeader(third.kernel, failed.id).notifiedAt, 'number')
 })
 
 

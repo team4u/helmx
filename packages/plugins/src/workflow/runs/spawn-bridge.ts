@@ -314,12 +314,15 @@ export function createWorkflowEngineHost(deps: {
     }
     await host.abortConversationGuarded(id, guard)
   }
-  const emitStandaloneNotice = async (kind: 'launch' | 'settlement', summary: WorkflowRunSummary, notice: NotificationEvent | null): Promise<void> => {
-    if (projection.isStopping() || host.isClosing || notice === null) return
+  const emitStandaloneNotice = async (kind: 'launch' | 'settlement', summary: WorkflowRunSummary, notice: NotificationEvent | null): Promise<boolean> => {
+    if (notice === null) return true
+    if (projection.isStopping() || host.isClosing) return false
     try {
       await host.emitEvent('notification', notice)
+      return true
     } catch (err) {
       process.stderr.write(`builtin:workflow: standalone ${kind} notification failed (${summary.id}): ${errorMessageOf(err)}\n`)
+      return false
     }
   }
 
@@ -377,12 +380,15 @@ export function createWorkflowEngineHost(deps: {
         }
       }
     },
-    onRunStarted: (summary) => emitStandaloneNotice('launch', summary, buildStandaloneLaunchNotification(summary)),
+    onRunStarted: async (summary) => {
+      await emitStandaloneNotice('launch', summary, buildStandaloneLaunchNotification(summary))
+    },
     onRunSettled: async (summary) => {
       projection.upsertRun(summary)
       await host.emitEvent('workflow.settled', summary, { broadcast: false })
-      await emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary))
+      if (summary.trigger === undefined) await emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary))
     },
+    notifyAutomationSettlement: (summary) => emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary)),
     onBackgroundAgentSettled: async (summary, info) => {
       projection.upsertRun(summary)
       if (!projection.isStopping()) await deps.deliverBackgroundReport(summary, info)

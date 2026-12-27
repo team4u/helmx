@@ -312,7 +312,7 @@ export class StartupRecoveryCoordinator {
   private initPromise?: Promise<void>
   private plannedItems: RecoveryPlanItem[] = []
   private readonly pendingSettlementChildIds = new Set<number>()
-  private pendingOutboxNotifies: RunHeader[] = []
+  private pendingOutboxNotifies: Array<{ header: RunHeader; settledDuringRecovery: boolean }> = []
 
   constructor(
     private readonly core: RunCoordinatorCore,
@@ -475,9 +475,11 @@ export class StartupRecoveryCoordinator {
     if (this.initPromise !== undefined) return this.initPromise
     this.initPromise = (async () => {
       const { repo, redact } = this.core
-      const maybeQueueOutbox = (header: RunHeader): void => {
-        if (header.conversationId !== undefined && header.notifyParentOnSettle === true && header.notifiedAt === undefined) {
-          this.pendingOutboxNotifies.push(header)
+      const maybeQueueOutbox = (header: RunHeader, settledDuringRecovery = false): void => {
+        if (header.notifiedAt !== undefined) return
+        if ((header.kind === 'workflow' && header.trigger !== undefined) ||
+          (header.conversationId !== undefined && header.notifyParentOnSettle === true)) {
+          this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
         }
       }
       try {
@@ -547,8 +549,7 @@ export class StartupRecoveryCoordinator {
               saved = repo.checkpointHeader({ ...header, nodes: settle(header.nodes, header.error) })
             }
             changed = true
-            if (saved.kind === 'workflow' && saved.trigger !== undefined) this.pendingOutboxNotifies.push(saved)
-            else maybeQueueOutbox(saved)
+            maybeQueueOutbox(saved, true)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
             continue
           }
@@ -626,22 +627,34 @@ export class StartupRecoveryCoordinator {
     }
   }
 
-  private async notifyOutbox(header: RunHeader): Promise<void> {
-    const { host, repo } = this.core
-    if (header.kind === 'workflow' && header.trigger !== undefined) {
-      await host.onRunSettled?.(repo.summaryOfHeader(header))
-      return
-    }
-    const parentConversationId = header.conversationId
-    if (parentConversationId === undefined || host.onBackgroundAgentSettled === undefined) return
-    let detail: RunDetail
+  private loadOutboxDetail(header: RunHeader): RunDetail {
     try {
-      detail = repo.loadDetail(header)
+      return this.core.repo.loadDetail(header)
     } catch (error) {
       if (!(error instanceof HelmxError) || !isUnreadableDetail(error)) throw error
       writeRedactedStderr(this.core.redact, `workflow ${header.id}: outbox detail unavailable`, error)
-      detail = { id: header.id }
+      return { id: header.id }
     }
+  }
+
+  private async notifyOutbox(header: RunHeader, settledDuringRecovery: boolean): Promise<void> {
+    const { host, repo } = this.core
+    if (header.kind === 'workflow' && header.trigger !== undefined) {
+      const { notify } = header.trigger
+      const summary = repo.summaryOfHeader(header)
+      if (settledDuringRecovery) await host.onRunSettled?.(summary)
+      await this.core.notifyAutomationSettlement(header.id, () => {
+        if (header.status !== 'completed' || !header.hasResult || notify === 'never') return summary
+        const { result } = this.loadOutboxDetail(header)
+        if (result === undefined && notify === 'auto') {
+          throw new HelmxError('workflow_record_corrupt', `workflow ${header.id}: outbox result unavailable`, 500)
+        }
+        return { ...summary, result }
+      })
+      return
+    }
+    if (header.conversationId === undefined || host.onBackgroundAgentSettled === undefined) return
+    const detail = this.loadOutboxDetail(header)
     await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail))
   }
 
@@ -650,9 +663,9 @@ export class StartupRecoveryCoordinator {
     const notifies = this.pendingOutboxNotifies
     this.pendingOutboxNotifies = []
     if (notifies.length === 0) return
-    for (const header of notifies) {
+    for (const { header, settledDuringRecovery } of notifies) {
       try {
-        await this.notifyOutbox(header)
+        await this.notifyOutbox(header, settledDuringRecovery)
       } catch (error) {
         writeRedactedStderr(redact, 'workflow outbox notify failed', error)
       }
