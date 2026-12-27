@@ -45,7 +45,7 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
     const live = verified && !restricted && work.phase === 'active' && !work.requiresUser && !work.executionFailed
       && unique(worker.id, worker.runSubmissionId, work.workId) && worker.runSubmissionId === work.submissionId
     const ask = verified && work.phase === 'waiting' && work.ask && previewConversation(work.ask.conversationId, worker, get) ? work.ask : undefined
-    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.unread
+    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.status === 'done' && peer.unread
       && work.completionSeq && peer.completionSeq === work.completionSeq ? work.completionSeq : undefined
     const executionFailed = ready ? work.executionFailed : undefined
     const change = {
@@ -77,31 +77,35 @@ export function workRowStatus(work: WorkView, worker: ConversationSummary | unde
 
 
 type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
-export function groupAssignments(rows: AssignmentRow[]) {
-  const groups = new Map<number, { row: AssignmentRow; rank: number; items: WorkView[]; urgent: number }>()
+function priority({ change, live, branch: { work } }: AssignmentRow) {
+  if (change.work.ask) return 0
+  if (change.work.executionFailed || change.work.requiresUser || live?.status === 'error' || live?.status === 'blocked' || live?.pendingAskCount) return 1
+  if (change.completionSeq) return 2
+  if (live?.status === 'working' && !live.quiet || work.phase === 'active' && work.runIds?.length) return 3
+  if (['review', 'completed', 'blocked', 'uncertain'].includes(work.phase)) return 4
+  return work.phase === 'cancelled' ? 6 : 5
+}
+
+export function groupAssignments(rows: AssignmentRow[], current: number) {
+  const groups = new Map<number, { row: AssignmentRow; items: WorkView[]; transfers: WorkView[]; urgent: number; transferUrgent: number; unread?: string }>()
   for (const row of rows) {
-    const { branch: { peer, work }, live, change } = row
-    const ask = !!change.work.ask
-    const error = change.work.executionFailed || live?.status === 'error'
-    const required = change.work.requiresUser || live?.status === 'blocked' || live?.pendingAskCount
-    const active = live?.status === 'working' && !live.quiet || work.phase === 'active' && work.runIds?.length
-    const rank = ask ? 0 : error || required ? 1 : change.completionSeq ? 2 : active ? 3
-      : work.phase === 'review' || work.phase === 'completed' || work.phase === 'blocked' || work.phase === 'uncertain' ? 4
-        : work.phase === 'cancelled' ? 6 : 5
-    const group = groups.get(peer.id)
+    const { peer, work } = row.branch
+    let group = groups.get(peer.id)
     if (!group) {
-      groups.set(peer.id, { row, rank, items: [work], urgent: Number(rank < 2) })
-      continue
+      group = { row, items: [], transfers: [], urgent: 0, transferUrgent: 0 }
+      groups.set(peer.id, group)
     }
-    // Keep actionable entries together even if a request surfaced after the last ledger update.
-    if (rank < 2) group.items.splice(group.urgent, 0, work)
-    else group.items.push(work)
-    if (rank < 2) group.urgent++
-    const current = group.row.branch.work
-    if (rank < group.rank || rank === group.rank && (work.updatedAt > current.updatedAt || work.updatedAt === current.updatedAt && row.key < group.row.key)) {
-      group.row = row
-      group.rank = rank
-    }
+    // Taking responsibility does not rewrite the endpoints of the original request.
+    const transferred = current !== work.sourceConversationId && current !== work.targetConversationId
+    const list = transferred ? group.transfers : group.items
+    const rank = priority(row)
+    if (rank < 2) {
+      list.splice(transferred ? group.transferUrgent++ : group.urgent++, 0, work)
+    } else list.push(work)
+    if (row.change.completionSeq) group.unread = work.workId
+    const prior = group.row.branch.work
+    const previous = priority(group.row)
+    if (rank < previous || rank === previous && (work.updatedAt > prior.updatedAt || work.updatedAt === prior.updatedAt && row.key < group.row.key)) group.row = row
   }
   return groups
 }

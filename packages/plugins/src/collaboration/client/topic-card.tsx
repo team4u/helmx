@@ -20,7 +20,7 @@ import { previewConversation, type Branch, type DiscussionTopic } from './topic-
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
-type Change = { outlet?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; urgent?: number; showAll?: () => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
+type Change = { outlet?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
 type Props = Branch & WorkProps & { conversation: ConversationSummary; change?: Change; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
 
 export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, change, revision, mobile, ready, restricted, refresh }: Props) {
@@ -104,7 +104,8 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const { label, run } = primaryAction()
   const short = work ? shortWorkTitle(name) || kind : name
   const state = workStatus?.label ?? (!change ? attention?.label ?? topicStatus?.label : undefined)
-  const multiple = change?.total && change.total > 1
+  const mixed = !!change?.transfers && !!change.total
+  const multiple = (change?.total ?? 0) + (change?.transfers ?? 0) > 1
   const reminder = !action?.askId && work && phase !== 'completed' && phase !== 'active' && !signal ? state : undefined
   const warning = (phase === 'review' || phase === 'completed' || phase === 'blocked') && delivery === 'stored' && deliveryLabel({ delivery }, t)
   const returned = showConclusion && (conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回'))
@@ -120,9 +121,13 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
         </Button>
         {reminder && <span className="collab-state">{reminder}</span>}
         {original && <Button size="sm" variant="inline" aria-haspopup="dialog" onClick={() => setPreview({ id: peer.id, entryId: original, view: 'chat' })}>{t('Original question', '原问题')}</Button>}
-        {multiple && <Button className="collab-all" size="sm" variant="inline" aria-haspopup="dialog" onClick={change.showAll}>
+        {multiple && !!change.total && <Button className="collab-all" size="sm" variant="inline" aria-haspopup="dialog" onClick={() => change.showAll?.(false)}>
           {change.urgent && change.urgent > 1 ? t(`${change.urgent} need attention · `, `${change.urgent} 项需处理 · `) : null}
-          {t(`All ${change.total} items`, `全部 ${change.total} 项`)}<HelmxIcon name="chevron-right" size={13} />
+          {mixed ? t(`${change.total} direct`, `双方 ${change.total} 项`) : t(`All ${change.total} items`, `全部 ${change.total} 项`)}<HelmxIcon name="chevron-right" size={13} />
+        </Button>}
+        {multiple && !!change.transfers && <Button className="collab-all" size="sm" variant="inline" aria-haspopup="dialog" onClick={() => change.showAll?.(true)}>
+          {change.transferUrgent && change.transferUrgent > 1 ? t(`${change.transferUrgent} need attention · `, `${change.transferUrgent} 项需处理 · `) : null}
+          {t(`${change.transfers} taken over`, `接手 ${change.transfers} 项`)}<HelmxIcon name="chevron-right" size={13} />
         </Button>}
         {shortcut && !hasAskRow && (!multiple || action?.askId || phase === 'review' || signal === 'failed') && <Button size="sm" variant="inline" onClick={run}>{label}</Button>}
         {hint && <span className="collab-change-summary" title={hint}>{hint}</span>}

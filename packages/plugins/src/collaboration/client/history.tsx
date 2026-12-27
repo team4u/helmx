@@ -3,7 +3,7 @@ import type { DraftScope } from '@helmx/protocol/browser'
 import { type PluginQuery, PluginQueryState, useConversationPreview, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
 import type { DispatchList, WorkView } from '../work-view.ts'
-import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useText } from './model.ts'
+import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useRootSummary, useText } from './model.ts'
 import { WorkDetail, WorkLookup, WorkWarning } from './work-detail.tsx'
 import { currentReport, phaseStatus, workMeta, type WorkPage } from './work-model.ts'
 import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
@@ -22,7 +22,7 @@ export function DispatchHistory({ targetConversationId, scope, directoryDoc, jum
 }
 
 export function DispatchDialog({ conversationId, related, peer, revision: ledger, mobile, close, onNavigate }: {
-  peer?: { id: number; items: WorkView[] }
+  peer?: { id: number; items: WorkView[]; transfers: boolean; unread?: string }
   revision: QueryRevision
   conversationId: number; related: PluginQuery<WorkPage>; mobile: boolean; close: () => void; onNavigate?: () => void
 }) {
@@ -52,12 +52,13 @@ export function DispatchDialog({ conversationId, related, peer, revision: ledger
   const total = shared && peer ? items?.length : data?.total
   const rows = shared ? items?.slice(page * limit, (page + 1) * limit) : items
   const work = workId && (!peer || peer.items.some(w => w.workId === workId)) ? data?.items.find(w => w.workId === workId) : undefined
+  const source = useRootSummary(work?.sourceConversationId, summary => summary.id)
   const peers = new Set(work && [work.sourceConversationId, work.targetConversationId])
   if (work?.ownerConversationId) peers.add(work.ownerConversationId)
   peers.delete(conversationId)
   useEffect(() => { if (!workId && page && total !== undefined && page * limit >= total) setPage(0) }, [page, workId, total])
-  const title = t('Work history', '工作记录')
-  return <ModalDialog open sheet={mobile} allowFullscreen title={work?.title || title} meta={<MonoId value={peer && peer.id !== conversationId ? `#${conversationId} ↔ #${peer.id}` : `#${conversationId}`} />} onClose={close}>
+  const title = peer?.transfers ? t('Work taken over', '接手的工作') : t('Work history', '工作记录')
+  return <ModalDialog open sheet={mobile} allowFullscreen title={work?.title || title} meta={<MonoId value={peer?.transfers ? `#${peer.id}` : peer && peer.id !== conversationId ? `#${conversationId} ↔ #${peer.id}` : `#${conversationId}`} />} onClose={close}>
     {changes.status !== 'ready' ? <PluginQueryState query={changes} /> : <Stack gap="md">
       {workId ? <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => select(undefined)}>{t('Back to history', '返回工作记录')}</Button>
         : <Stack direction="horizontal" align="center" gap="sm" wrap>
@@ -69,20 +70,20 @@ export function DispatchDialog({ conversationId, related, peer, revision: ledger
             onChange={value => { search(value.slice(0, 500)); setPage(0) }} />
         </Stack>}
       <PluginQueryState query={list} />
-      {data && <WorkWarning unavailable={data.unavailable} />}
+      {data && !peer && <WorkWarning unavailable={data.unavailable} />}
       {workId && work && <>
         <WorkLookup work={work} conversationId={conversationId} jump={jump} close={leave}
-          showQuestion={entry => jump(`conversation:${work.sourceConversationId}?entry=${entry}`)} ready={history.ready} refresh={history.retry} revision={`${revision}/${work.updatedAt}`} />
+          showQuestion={source ? entry => jump(`conversation:${source}?entry=${entry}`) : undefined} ready={history.ready} refresh={history.retry} revision={`${revision}/${work.updatedAt}`} />
         <Stack direction="horizontal" wrap gap="sm">
           {[...peers].map(id =>
             <PeerLink key={id} id={id} jump={jump} />)}
         </Stack>
       </>}
       {data && !workId && <>
-        <List label={title} density="compact">{rows?.map(w => <WorkRow key={w.workId} work={w} select={select} leave={leave} />)}</List>
+        <List label={title} density="compact">{rows?.map(w => <WorkRow key={w.workId} work={w} unread={w.workId === peer?.unread} select={select} leave={leave} />)}</List>
         <DispatchPager page={page} more={(page + 1) * limit < (total ?? 0)} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} />
       </>}
-      {data && !(workId ? work : total) && !data.unavailable.length && <EmptyState compact title={workId ? t('Work unavailable', '工作不可用') : t('No work found', '暂无工作记录')} />}
+      {data && !(workId ? work : total) && (peer || !data.unavailable.length) && <EmptyState compact title={workId ? t('Work unavailable', '工作不可用') : t('No work found', '暂无工作记录')} />}
     </Stack>}
   </ModalDialog>
 }
@@ -105,10 +106,10 @@ function RequestLink({ worker, work, leave, open }: { worker: NonNullable<Return
   return action?.askId && <Button size="xs" onClick={() => { leave(); open(action.route, { askId: action.askId }) }}>{action.label}</Button>
 }
 
-function WorkRow({ work, select, leave }: { work: WorkView; select: (id: string) => void; leave: () => void }) {
+function WorkRow({ work, select, leave, unread }: { unread: boolean; work: WorkView; select: (id: string) => void; leave: () => void }) {
   const t = useText()
   const kind = work.local ? t('Local work', '本地工作') : `#${work.sourceConversationId} → #${work.targetConversationId}`
-  return <ListRow title={work.title} meta={`${kind} · ${phaseStatus(work, t).label} · ${workMeta(work, t)}`}
+  return <ListRow title={work.title} meta={`${kind} · ${unread ? t('Unread completion', '未读完成') : phaseStatus(work, t).label} · ${workMeta(work, t)}`}
     description={work.summary} trailing={work.ask ? <WorkRequest work={work} leave={leave} /> : <span className="tabular-nums">{formatTime(work.updatedAt)}</span>} onSelect={() => select(work.workId)} />
 }
 

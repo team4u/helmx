@@ -29,7 +29,7 @@ const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet appro
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
 const task = { ...topic, revision: 1, ownerConversationId: 1, dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
-  const state = { topics, tasks, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
+  const state = { topics, tasks, unavailable: [] as string[], onPage: (_offset: number) => {}, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false, failIncoming: false,
     incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
@@ -59,6 +59,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
       if (action === 'work') {
         await state.incomingDelay
         if (state.failIncoming) throw new Error('Incoming unavailable')
+        state.onPage(Number(input.offset ?? 0))
         const items = state.tasks.map(row => {
           const d = row as Omit<typeof task, 'reports'> & { phase?: string; executionFailed?: true; requiresUser?: true; sourceEntryId?: number; runIds?: string[]; completionSeq?: number; operations?: string[]; targetScope?: typeof scope; title?: string; ask?: object; local?: true; reports: { summary: string; reportId: string; createdAt: number; delivery: string }[] }
           const r = d.reports.at(-1)
@@ -69,7 +70,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
         }).filter(w => (!input.workId || w.workId === input.workId) && (!input.q || w.title.includes(String(input.q)) || w.summary.includes(String(input.q))))
         const offset = Number(input.offset ?? 0)
-        return { total: items.length, items: items.slice(offset, offset + Number(input.limit)), unavailable: [] }
+        return { total: items.length, items: items.slice(offset, offset + Number(input.limit)), unavailable: state.unavailable }
       }
       if (action === 'dispatches') {
         if (input.dispatchId) {
@@ -1206,5 +1207,37 @@ test('a compact card counts both directions beyond page one and searches only it
     const short = rowFor(container, '统一会话状态')
     assert.match(short.textContent!, /全部 103 项/)
     assert.doesNotMatch(short.textContent!, /核对执行状态/)
+  })
+})
+
+test('pair history isolates transferred work and unavailable IDs, and identifies the exact unread result behind a failure', async () => {
+  const h = fixture([], [{ ...result(1), title: '更早的结果' }, { ...result(2), title: '最新的结果' },
+    { ...result(3), title: '失败任务', phase: 'blocked', executionFailed: true },
+    { ...result(4), sourceConversationId: 3, sourceEntryId: 44, ownerConversationId: 1, title: '第三方交接' }])
+  h.state.unavailable = ['unrelated-id']
+  h.setConversationSummary(makeConversation(4, { status: 'done', unread: true, completionSeq: 2 }))
+  await h.withMount(<Related />, async ({ container }) => {
+    const card = rowFor(container, '失败任务')
+    await actClick(buttonByText(card, '双方 3 项'))
+    assert.match(dialog().textContent!, /更早的结果.*已完成.*最新的结果.*未读完成/)
+    assert.doesNotMatch(dialog().textContent!, /第三方交接|unrelated-id/)
+    await actType(dialog().querySelector('input')!, '第三方')
+    await waitForCondition(() => !!dialog().textContent?.includes('暂无工作记录'))
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+    await actClick(buttonByText(card, '接手 1 项'))
+    await actClick(buttonByText(dialog(), '第三方交接'))
+    assert.ok(buttonByText(dialog(), '原问题'))
+    await act(async () => h.setConversationSummary(undefined, 3))
+    assert.doesNotMatch(dialog().textContent!, /原问题|打开会话 #3/)
+  })
+})
+
+test('a changing page count restarts the summary scan and omits vanished matches', async () => {
+  const h = fixture([], Array.from({ length: 101 }, (_, i) => ({ ...result(i + 1), title: `编号 ${i + 1}` })))
+  h.state.onPage = offset => { if (offset === 100) h.state.tasks.shift() }
+  await h.withMount(<Related />, async ({ container }) => {
+    assert.equal(rows(container).length, 1)
+    assert.match(rowFor(container, '编号 101').textContent!, /全部 100 项/)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work').map(a => a.input.offset), [undefined, 100, undefined])
   })
 })

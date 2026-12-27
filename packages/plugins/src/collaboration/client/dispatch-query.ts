@@ -62,7 +62,7 @@ export function useSharedQuery<T>(action: string, input: object | null, revision
       query.snapshot = snapshot
       notify()
     }
-    const load = async () => {
+    const load = async (restart = true): Promise<unknown> => {
       const args = JSON.parse(body)
       const first = await callAction(action, args, { intent: 'query' })
       if (id || action !== 'work') return first
@@ -70,12 +70,19 @@ export function useSharedQuery<T>(action: string, input: object | null, revision
       const all = new Map<string, WorkView>()
       const unavailable = new Set<string>()
       let page = first as WorkPage
+      const total = page.total
       let offset = 0
       while (true) {
         for (const issue of page.unavailable) unavailable.add(issue)
         for (const row of page.items) all.set(row.workId, row)
         offset += page.items.length
-        if (!page.items.length || offset >= page.total || !query.listeners.size || query.snapshot !== pending) break
+        if (!query.listeners.size || query.snapshot !== pending) return
+        // A conversation rename can change full-text matches without advancing the work ledger.
+        if (page.total !== total || offset < total && !page.items.length || offset > args.limit && all.size !== offset) {
+          if (restart) return load(false)
+          throw new Error('Work changed while loading. Retry the query.')
+        }
+        if (offset >= total) break
         page = await callAction(action, { ...args, offset }, { intent: 'query' }) as WorkPage
       }
       return { total: all.size, items: [...all.values()], unavailable: [...unavailable] }

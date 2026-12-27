@@ -197,6 +197,17 @@ dispatchTest('membership changing during peer preparation leaves no creation int
   assert.equal(h.createdConversations.length, 1)
 })
 
+dispatchTest('a live submission cannot claim an effect approval addressed to a different assignment', async ({ h }) => {
+  const { dispatchId } = await h.dispatch(request)
+  await h.upsert(2, { status: 'working', runSubmissionId: 1, pendingAskCount: 1 })
+  const ask = { id: 'effect', conversationId: 2, status: 'pending', kind: 'approval', title: 'Confirm', ownerPluginId: COLLABORATION_PLUGIN_ID }
+  await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask })
+  const read = async () => (await h.query({ workId: dispatchId })).items[0]!
+  assert.equal((await read()).ask, undefined)
+  await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask: { ...ask, id: 'native', ownerPluginId: undefined } })
+  assert.deepEqual((await read()).ask, { conversationId: 2, askId: 'native' })
+})
+
 dispatchTest('dispatch links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
   const action = { ...request, targetConversationId: 1, sourceEntryId: 10 }
   const { dispatchId } = await h.dispatch(action, 2)

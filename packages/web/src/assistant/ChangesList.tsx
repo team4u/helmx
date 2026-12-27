@@ -65,6 +65,7 @@ function ChangesCard({ card, actions, viewed }: { card: ChangeCard; actions: Act
     const text = resultPreview(preview, tail)?.text
     return text && stripInlineMarkdown(text.slice(0, 640))
   }, [preview, tail])
+  const time = (done || bucket === 'quiet') && <ConversationUpdatedTime updatedAt={card.visible ? source.updatedAt : card.at} />
   const jump = () => {
     const entry = done?.work?.resultEntryId ?? target?.highlightEntryId
     onLeave()
@@ -78,11 +79,11 @@ function ChangesCard({ card, actions, viewed }: { card: ChangeCard; actions: Act
   return <ConversationCard conversationId={root.id} bucket={bucket} title={title} data-conversation-id={root.id}
     triggerProps={{ title: `${copy.preview} · ${title}`, 'aria-haspopup': 'dialog' }}
     onActivate={() => onPreview(root.id)} onSplitOpen={() => open(true)}
-    actions={<IconButton size="sm" variant="ghost" icon="arrow-up-right" label={`${copy.open} · #${root.id}`} onClick={() => open(false)} />}
+    actions={<>{!summary && time}<IconButton size="sm" variant="ghost" icon="arrow-up-right" label={`${copy.open} · #${root.id}`} onClick={() => open(false)} /></>}
     status={status.hasLight && <ConversationStatusLight {...status} />}
-    subtitle={active ? <ConversationLiveSummary conversationId={live.id} /> : card.backgroundActive && bucket === 'running' ? card.backgroundSummary : done || bucket === 'quiet' ? <>
-      {summary && <span className="overview-card-sub-summary" title={summary}>{summary}</span>}
-      <ConversationUpdatedTime updatedAt={card.visible ? source.updatedAt : card.at} />
+    subtitle={active ? <ConversationLiveSummary conversationId={live.id} /> : card.backgroundActive && bucket === 'running' ? card.backgroundSummary : summary ? <>
+      <span className="overview-card-sub-summary" title={summary}>{summary}</span>
+      {time}
     </> : undefined}>
     {readTarget && <ConversationReadActions onJump={jump}
       hasResult={!!done?.work?.resultEntryId || target?.hasAssistantResult} pending={read.pending === root.id}

@@ -109,7 +109,7 @@ type WithEditor = Context & { editor: { workReady: boolean; refreshWork: () => v
 type RelatedProps = WithEditor & { topics: Branch<DiscussionTopic>[]; read: ReturnType<typeof useSharedQuery> }
 
 // A pending request may resolve before the next ledger revision arrives.
-function useRegisteredChanges(rows: ReturnType<typeof relatedRows>, register: Props['registerChanges']) {
+function useRegisteredChanges(rows: ReturnType<typeof relatedRows>, register: Props['registerChanges'], current: number) {
   const host = usePluginClientHost()
   const { discussions, assignments } = rows
   const ids = JSON.stringify([...new Set(assignments.flatMap(({ change }) => change.work?.ask?.conversationId ?? []))])
@@ -127,7 +127,7 @@ function useRegisteredChanges(rows: ReturnType<typeof relatedRows>, register: Pr
   }
   const signature = JSON.stringify(changes)
   useLayoutEffect(() => register?.(JSON.parse(signature)), [signature, register])
-  return groupAssignments(assignments)
+  return groupAssignments(assignments, current)
 }
 
 function RelatedItems({ topics, read, ...props }: RelatedProps) {
@@ -141,19 +141,20 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
   const ready = read.ready && query.ready
   const rows = relatedRows(topics, work, conversation, pluginId, ready, host.getConversationSummary, projection.data?.work)
   const { registerChanges, actionsOutlet, outlets, onNavigate, representedAsks } = props
-  const [history, setHistory] = useState<number | 'all'>()
-  const groups = useRegisteredChanges(rows, registerChanges)
+  const [history, setHistory] = useState<{ id: number; transfers: boolean } | 'all'>()
+  const groups = useRegisteredChanges(rows, registerChanges, conversation.id)
   const [preview, setPreview] = useState<string>()
   // Keep a mounted preview on the selected work when a newer request takes over the card.
   const visible = rows.assignments.filter(({ key, branch }) => key === preview || groups.get(branch.peer.id)?.row.key === key)
   const editor = { ...props.editor, workReady: ready, refreshWork: query.retry }
-  const selected = typeof history === 'number' ? groups.get(history) : undefined
+  const selected = typeof history === 'object' ? groups.get(history.id) : undefined
+  const transfers = typeof history === 'object' && history.transfers
   return <>
     {actionsOutlet && createPortal(<Button size="sm" variant="ghost" icon="history" aria-haspopup="dialog" onClick={() => setHistory('all')}>
       {t('Work history', '工作记录')}
     </Button>, actionsOutlet)}
     {(history === 'all' || selected) && <DispatchDialog conversationId={conversation.id} related={query} mobile={props.mobile}
-      revision={revision} peer={selected && { id: selected.row.branch.peer.id, items: selected.items }}
+      revision={revision} peer={selected && { id: selected.row.branch.peer.id, items: transfers ? selected.transfers : selected.items, transfers, unread: selected.unread }}
       close={() => setHistory(undefined)} onNavigate={onNavigate} />}
     {query.error && <PluginQueryState query={query} />}
     {!query.data && !query.error && <LoadingState label={t('Loading…', '加载中…')} />}
@@ -165,7 +166,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
       const group = groups.get(id)!
       return <BranchCard key={key} {...branch} {...editor} mobile={props.mobile} conversation={conversation} revision={revision}
         change={{ outlet: group.row.key === key ? outlets?.get(id) : undefined, live, ask: change.work.ask, completionSeq: change.completionSeq,
-          total: group.items.length, urgent: group.urgent, showAll: () => setHistory(id), setPreview, representedAsks, onNavigate }} />
+          total: group.items.length, transfers: group.transfers.length, urgent: group.urgent, transferUrgent: group.transferUrgent, showAll: transfers => setHistory({ id, transfers }), setPreview, representedAsks, onNavigate }} />
     })}
   </>
 }
