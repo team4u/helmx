@@ -1561,7 +1561,6 @@
         "nextTurnThinkingLevel",
         "nodeId",
         "parentWorkId",
-        "placement",
         "profileId",
         "references",
         "requestId",

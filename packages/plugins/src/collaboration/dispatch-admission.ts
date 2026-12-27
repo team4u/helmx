@@ -16,7 +16,7 @@ const closed = () => new HelmxError('dispatch_closed', 'This request has already
 
 function fingerprintOf(input: DispatchInput, context: PluginActionContext) {
   return keyOf(input.parentWorkId, input.targetScope?.pluginId, input.targetScope?.id, input.targetConversationId,
-    input.title, input.workspaceId, input.profileId, input.text, input.whenBusy, input.isolation, input.placement, input.sourceEntryId,
+    input.title, input.workspaceId, input.profileId, input.text, input.whenBusy, input.isolation, input.sourceEntryId,
     input.nodeId, input.cwd, input.model, input.thinkingLevel, input.nextTurnModel, input.nextTurnThinkingLevel, input.attachments,
     context.files?.map(f => [f.name, f.mimeType, createHash('sha256').update(f.bytes).digest('hex')]),
     input.references?.map(r => [r.provider, r.id, r.label, r.hint, r.icon, r.target]),
@@ -79,7 +79,6 @@ function planDispatch(
       ...(destination && { bindingPending: true as const }),
       ...(defaults && { projectDefaults: defaults, ...pickDefinedFields(input, 'workspaceId') }),
     } }),
-    ...(input.placement && { placement: input.placement }),
     ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
     ...(independent && { independent: true }),
     ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
@@ -196,14 +195,13 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
       throw closed()
     }
     if (input.sourceEntryId !== undefined && !previous) {
-      if (!input.placement) throw new HelmxError('validation_error', 'sourceEntryId requires inline placement', 400)
       await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
     }
     assertCanDispatch(ctx, source.id)
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
       if (status(previous) === 'closed') throw closed()
       topLevel(ctx, previous.targetConversationId)
-      if (input.placement && input.expectedScope !== undefined) {
+      if (input.expectedScope !== undefined) {
         request.assertSource()
         selectTarget(ctx, input, previous, provider, origin)
       }
