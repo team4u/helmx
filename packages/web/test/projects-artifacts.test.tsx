@@ -100,7 +100,10 @@ test('artifact pagination and filtering are server-owned and failed refresh clea
     await actType(mustQuery<HTMLInputElement>(container, 'input'), '')
     h.state.fail = true
     await h.updateConversation(makeConversation(9, { parentConversationId: 1, completionSeq: 27 }))
-    assert.match(container.textContent!, /project_membership_changed/)
+    assert.match(container.textContent!, /Could not load project artifacts/)
+  assert.doesNotMatch(container.textContent!, /project_membership_changed/)
+  await click('Error details')
+  assert.match(container.textContent!, /project_membership_changed/)
     assert.doesNotMatch(container.textContent!, /report\.md/)
     h.state.fail = false
     await click('Retry')

@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { formatErrorMessage, isConversationArchived, useConversations, useEnvironmentCheck, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
+import { formatErrorMessage, isConversationArchived, useConversations, useEnvironmentCheck, usePluginContext, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
 import { isConsultation } from '../visibility.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
@@ -8,6 +8,7 @@ export const projectsTarget = 'screen:builtin:projects/projects'
 export const projectTarget = (id: string) => `${projectsTarget}?projectId=${encodeURIComponent(id)}`
 export const projectHomeTarget = (id: string, dialog?: 'settings' | 'attach' | `conversation-${number}`) =>
   `${projectTarget(id)}&tab=home${dialog ? `&dialog=${dialog}` : ''}`
+export const projectResourcesTarget = (id: string) => `${projectTarget(id)}&tab=resources`
 export const projectConversationsTarget = (id: string, bucket?: 'needs_attention' | 'running') =>
   `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1${bucket ? `&bucket=${bucket}&source=all` : ''}`
 
@@ -24,12 +25,24 @@ export function useProjectLink() {
   return useScreenParams()?.isSplit ? ctx.openSplitScreen : ctx.openScreen
 }
 
+export function useProjectDetails(projectId: string, revision?: number) {
+  const query = usePluginQuery<Project>('get', { projectId }, { revision })
+  const project = query.data?.id === projectId && Array.isArray(query.data.resources) ? query.data : undefined
+  return query.ready && !project ? {
+    ...query, data: undefined, error: 'invalid_plugin_output: projects.get did not return the requested project with a resource list.',
+  } : { ...query, data: project }
+}
+
+export function defaultProjectWorkspace(project?: Project) {
+  return project?.resources.find((r): r is Workspace => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)
+}
+
 export function useProjectStandby(project: Project | undefined, selected?: Workspace) {
   const ctx = usePluginContext()
   const t = useText()
   const split = useScreenParams()?.isSplit
   const check = useEnvironmentCheck()
-  const workspace = selected ?? project?.resources.find((r): r is Workspace => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)
+  const workspace = selected ?? defaultProjectWorkspace(project)
   let issue: string | undefined
   if (!project || project.archivedAt !== undefined) issue = t('Archived', '已归档')
   else if (project.defaultWorkspaceId && !workspace) issue = t('Default directory unavailable', '默认工作目录不可用')

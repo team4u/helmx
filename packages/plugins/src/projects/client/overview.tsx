@@ -11,6 +11,7 @@ import type { CurrentProject } from '../actions.js'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { ProjectAssignment } from './assignment.tsx'
 import { ProjectHistory, ProjectProgress } from './activity.tsx'
+import { ProjectDetailState } from './detail-state.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
@@ -120,7 +121,7 @@ export function ProjectOverview(props: OverviewProps) {
   return <Stack gap="sm">
     {directory.error && !independent && <PluginQueryState query={directory} />}
     {membership.error && <PluginQueryState query={membership} />}
-    <PluginQueryState query={current} />
+    <ProjectDetailState query={current} />
     {current.ready && !matches && !independent && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}

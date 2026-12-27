@@ -1,18 +1,19 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  GroupComposer, PluginQueryState, PluginSlot, usePluginDocState, usePluginQuery,
+  GroupComposer, PluginQueryState, PluginSlot, usePluginDocState,
   useScreenDialog, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, ConfirmDialog, IconButton, Screen, ScreenSection, ScreenToolbar,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, SearchBox, Stack, useScreenTabHost,
 } from '@helmx/ui'
-import type { Project, ProjectDirectory } from '../contracts.ts'
+import type { ProjectDirectory } from '../contracts.ts'
 import { AttachConversation, ProjectConversationActivity, ProjectHistory, ProjectResults } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { ProjectList } from './catalog.tsx'
-import { projectConversationsTarget, useProjectLink, useProjectStandby, useText } from './project-model.ts'
+import { ProjectDetailState } from './detail-state.tsx'
+import { projectConversationsTarget, useProjectDetails, useProjectLink, useProjectStandby, useText } from './project-model.ts'
 import { ProjectResourceLinks, ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
 
@@ -25,7 +26,7 @@ interface PageProps {
 function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { projectId: string }) {
   const t = useText()
   const { params, setParams } = scope
-  const result = usePluginQuery<Project>('get', { projectId }, { revision: directory?.revision })
+  const result = useProjectDetails(projectId, directory?.revision)
   const { data: project, retry } = result
   const standby = useProjectStandby(project)
   const [linked, setLinked] = useState(0)
@@ -107,7 +108,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
     toolbar={project && showSearch && <ScreenToolbar label={search} actions={<SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
       inputRef={focusSearch} value={q} onChange={changeQuery} />} />}>
     <Stack gap="md">
-      <PluginQueryState query={result} />
+      <ProjectDetailState query={result} />
       {archived && <div><Badge>{t('Archived', '已归档')}</Badge></div>}
       {project && showHome && <>
         {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
@@ -125,8 +126,8 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
         <ProjectArtifacts projectId={project.id} compact={false} />
       </>}
       {project && (showHome || selectedId !== undefined) && <ProjectConversationActivity
-        preview={showHome} project={project} directory={directory} refresh={retry} revision={revision}
-        selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog()} />}
+        preview={showHome} project={project} directory={directory} revision={revision}
+        details={{ refresh: retry, selectedId, select: id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog() }} />}
       {project && showHome && <>
         <ProjectResults projectId={project.id} jump={openLink} dialog={dialog} />
         <ProjectArtifacts compact projectId={project.id} />
@@ -157,3 +158,4 @@ export function ProjectsScreen(props: ScreenProps) {
 }
 
 export { ProjectsPanel } from './overview.tsx'
+export { ProjectReferencePreview } from './reference-preview.tsx'
