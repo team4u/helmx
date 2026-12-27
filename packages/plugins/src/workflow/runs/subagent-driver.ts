@@ -189,27 +189,23 @@ export class SubagentRunDriver {
       throw new HelmxError('not_found', `会话 ${replayHeader.conversationId} 不存在`, 404)
     }
 
-    this.core.resumingLocks.add(replayHeader.id)
-    try {
-      const started = await this.launchBackgroundAgent(
-        {
-          parentConversationId: replayHeader.conversationId,
-          prompt: SUBAGENT_RESUME_PROMPT,
-          resume: verdict.resumeRef,
-          ...baseSpawnFromSpec(verdict.spec),
-        },
-        compactObj({
-          work: opts.work,
-          parentToolCallId: opts.parentToolCallId,
-          label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),
-          notifyParentOnSettle: opts.notifyParentOnSettle ?? true,
-          replayedFrom: replayHeader.id,
-        }),
-      )
-      return started.run
-    } finally {
-      this.core.resumingLocks.delete(replayHeader.id)
-    }
+    using _resume = this.core.acquireResume(replayHeader.id)
+    const started = await this.launchBackgroundAgent(
+      {
+        parentConversationId: replayHeader.conversationId,
+        prompt: SUBAGENT_RESUME_PROMPT,
+        resume: verdict.resumeRef,
+        ...baseSpawnFromSpec(verdict.spec),
+      },
+      compactObj({
+        work: opts.work,
+        parentToolCallId: opts.parentToolCallId,
+        label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),
+        notifyParentOnSettle: opts.notifyParentOnSettle ?? true,
+        replayedFrom: replayHeader.id,
+      }),
+    )
+    return started.run
   }
 
   reattachSubagentRun(header: SubagentRunHeader, detail: RunDetail): Promise<void> | undefined {
@@ -233,15 +229,15 @@ export class SubagentRunDriver {
       ? compactObj({ ...existingNode, status: 'running' as const, model: existingNode.model ?? (specModel || undefined) })
       : subagentNode(header.name, header.createdAt, { ...spec, model: specModel || undefined })
     run.progress.setNode(0, node, true)
-    this.core.live.set(header.id, run)
+    this.core.registerActiveRun(run)
 
     const { ready } = this.driveSubagentRun(run, node, resumedSpec)
-    return (run.header as SubagentRunHeader).execution?.conversationId !== undefined ? ready : undefined
+    return run.header.execution?.conversationId !== undefined ? ready : undefined
   }
 
-  private driveSubagentRun(run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, request?: AgentSpawnRequest) {
+  private driveSubagentRun(run: ActiveRun<SubagentRunHeader>, node: WorkflowNodeState, spec: PersistedSubagentSpec, request?: AgentSpawnRequest) {
     const { host, redact } = this.core
-    const header = run.header as SubagentRunHeader
+    const { header } = run
     const state: SpawnState = { execution: header.execution }
     let stage: 'starting' | 'running' | 'settled' | 'timedOut' = 'starting'
     const terminal = () => stage === 'settled' || stage === 'timedOut'
@@ -437,7 +433,7 @@ export class SubagentRunDriver {
   }
 
   private async settleSubagent(
-    run: ActiveRun, node: WorkflowNodeState, spec: PersistedSubagentSpec, state: SpawnState,
+    run: ActiveRun<SubagentRunHeader>, node: WorkflowNodeState, spec: PersistedSubagentSpec, state: SpawnState,
     outcome: SpawnOutcome, rejectedBeforeSetup: boolean,
   ): Promise<void> {
     const { redact } = this.core
@@ -467,7 +463,7 @@ export class SubagentRunDriver {
         const resolved = model === undefined ? undefined : redact(model)
         applyNodeModelSpec(node, resolved, thinkingLevel)
         // An idle switch can change node.model before delivery or a retry after restart.
-        if (!suspending && run.header.kind === 'subagent' && run.header.notifyParentOnSettle && resolved && resolved.length <= 200) {
+        if (!suspending && run.header.notifyParentOnSettle && resolved && resolved.length <= 200) {
           run.header.settledModel = compactObj({
             model: resolved,
             thinkingLevel: MODEL_THINKING_LEVELS.find(level => level === thinkingLevel),

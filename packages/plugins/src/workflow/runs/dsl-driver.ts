@@ -2,9 +2,10 @@
  * runs/dsl-driver.ts — Unified DSL workflow & target-native Node.js script driver:
  * live throttled event dispatch, progress/journal bridge, in-place reattach, and settlement.
  */
+import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import { deferredTask } from '../../task-lifetime.js'
 import { HelmxError, errorMessageOf, type ConversationSummary } from '@helmx/protocol'
-import type { WorkflowNodeState } from '../../contracts.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts.js'
 import {
   JournalWriter,
   redactJournalEntry,
@@ -35,7 +36,7 @@ export interface NodeScriptLaunchParams {
 export class DslRunDriver {
   constructor(private readonly core: RunCoordinatorCore) {}
 
-  private scheduleLiveEvent(run: ActiveRun, immediate: boolean): void {
+  private scheduleLiveEvent(run: ActiveRun<DslWorkflowRunHeader>, immediate: boolean): void {
     const publish = (): void => {
       run.lastEventAt = Date.now()
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
@@ -56,6 +57,45 @@ export class DslRunDriver {
     }
   }
 
+  private createJournal(path: string, replay?: RecoveryJournal) {
+    mkdirSync(this.core.repo.runsDir(), { recursive: true })
+    const fd = openSync(path, 'wx')
+    try { fsyncSync(fd) } finally { closeSync(fd) }
+    const writer = new JournalWriter(path, true, 0, replay === undefined ? undefined : {
+      maxBytes: MAX_JOURNAL_BYTES - replay.historyBytes,
+      maxRows: MAX_JOURNAL_ROWS - replay.historyRows,
+    })
+    return {
+      writer,
+      onRollback: async (headerSaved: boolean) => {
+        await writer.close().catch(() => {})
+        if (!headerSaved) {
+          try { unlinkSync(path) } catch { /* best-effort */ }
+        }
+      },
+    }
+  }
+
+  async launch(
+    header: DslWorkflowRunHeader,
+    detail: RunDetail,
+    parent: ConversationSummary | undefined,
+    params: NodeScriptLaunchParams & { replay?: RecoveryJournal; retryFailedCalls: boolean },
+  ): Promise<WorkflowRunSummary> {
+    const journal = header.runtime === 'node' ? undefined : this.createJournal(header.journalPath, params.replay)
+    const run = await this.core.registerAndPersistActiveRun(header, detail, journal)
+    const started = this.core.liveSummaryOf(run)
+    if (journal !== undefined) this.core.emitEventSafe('workflow.updated', { run: started })
+    // SSE publishes immediately. Internal listeners may wait for this run to settle.
+    void this.core.notifyRunStarted(started)
+    if (journal === undefined) {
+      this.driveNodeScriptRun(run, params)
+      return this.core.liveSummaryOf(run)
+    }
+    this.driveWorkflowRun(run, parent, journal.writer, { ...params, inPlaceResume: false })
+    return started
+  }
+
   reattachWorkflowRun(
     header: DslWorkflowRunHeader,
     detail: RunDetail,
@@ -70,7 +110,7 @@ export class DslRunDriver {
       maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
     const run = this.core.createActiveRun(header, detail)
-    this.core.live.set(header.id, run)
+    this.core.registerActiveRun(run)
 
     const horizon = deferredTask()
     this.driveWorkflowRun(run, parent, writer, {
@@ -85,7 +125,7 @@ export class DslRunDriver {
   }
 
   /** Single-flight lazy creation of a hidden `ownedBy: 'helmx'` carrier conversation when a standalone run first calls `agent()`. */
-  private async ensureSpawnParentConversation(run: ActiveRun): Promise<number> {
+  private async ensureSpawnParentConversation(run: ActiveRun<DslWorkflowRunHeader>): Promise<number> {
     if (run.conversationId !== undefined) return run.conversationId
     if (run.carrierConversationId !== undefined) return run.carrierConversationId
     if (run.carrierCreatePromise !== undefined) return run.carrierCreatePromise
@@ -98,7 +138,7 @@ export class DslRunDriver {
       if (createConversation === undefined) {
         throw new HelmxError('not_supported', '当前工作流宿主不支持创建独立运行的载体会话', 501)
       }
-      const header = run.header as DslWorkflowRunHeader
+      const { header } = run
       const created = await createConversation(
         compactObj({
           title: `[workflow] ${header.name}`,
@@ -125,8 +165,8 @@ export class DslRunDriver {
     }
   }
 
-  driveWorkflowRun(
-    run: ActiveRun,
+  private driveWorkflowRun(
+    run: ActiveRun<DslWorkflowRunHeader>,
     parent: ConversationSummary | undefined,
     writer: JournalWriter,
     opts: {
@@ -219,8 +259,8 @@ export class DslRunDriver {
   }
 
   /** Drive a target-native Node.js script (`meta.runtime: "node"`) with live redacted output & settlement. */
-  driveNodeScriptRun(run: ActiveRun, params: NodeScriptLaunchParams): void {
-    const header = run.header as DslWorkflowRunHeader
+  private driveNodeScriptRun(run: ActiveRun<DslWorkflowRunHeader>, params: NodeScriptLaunchParams): void {
+    const { header } = run
     const startedAt = Date.now()
     const scriptNode: WorkflowNodeState = compactObj({
       id: 'script-0',

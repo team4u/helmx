@@ -35,6 +35,7 @@ import type {
   WorkflowSaveResult,
 } from '../../contracts.js'
 import { listAllKvEntries } from '../../shared-helpers.js'
+import { readSavedScript } from './script-source.js'
 import { materializeWorkflowDateRules } from '../date-rules.js'
 import {
   assertBoundarySafe,
@@ -159,9 +160,8 @@ export class WorkflowLibrary {
   }
 
   get(name: string): SavedWorkflowDetail {
-    const path = this.resolveSavedName(name)
-    const source = this.readScriptFile(path)
-    return { ...summaryFromSource(name, path, source, fileStatsOf(path)), script: source }
+    const { scriptPath, script } = readSavedScript(this, name)
+    return { ...summaryFromSource(name, scriptPath, script, fileStatsOf(scriptPath)), script }
   }
 
   save(request: { script: string; name?: string; overwrite?: boolean }): WorkflowSaveResult {

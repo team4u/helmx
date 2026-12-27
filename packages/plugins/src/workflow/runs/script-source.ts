@@ -309,20 +309,7 @@ export interface ResolvedWorkflowScriptSource {
   skillSource?: WorkflowSkillRef
 }
 
-export async function resolveWorkflowScriptSource(params: {
-  source: WorkflowScriptSourceInput
-  allowSavedName: boolean
-  conversationId?: number
-  nodeId: string
-  cwd?: string
-  profileId?: string
-  restrictToCwd?: boolean
-  host: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline' | 'readSkillFile'>
-  library: Pick<WorkflowLibrary, 'resolveSavedName' | 'resolveExplicitPath' | 'readScriptFile'>
-  redact: (text: string) => string
-  signal?: AbortSignal
-}): Promise<ResolvedWorkflowScriptSource> {
-  const { source, allowSavedName } = params
+export function assertSingleScriptSource(source: WorkflowScriptSourceInput, allowSavedName: boolean): void {
   const provided = [allowSavedName ? source.name : undefined, source.script, source.scriptPath, source.skill].filter(
     (v) => v !== undefined,
   )
@@ -341,7 +328,28 @@ export async function resolveWorkflowScriptSource(params: {
       { provided: provided.length },
     )
   }
+}
 
+export function readSavedScript(library: Pick<WorkflowLibrary, 'resolveSavedName' | 'readScriptFile'>, savedName: string) {
+  const scriptPath = library.resolveSavedName(savedName)
+  return { savedName, scriptPath, script: library.readScriptFile(scriptPath) }
+}
+
+export async function resolveWorkflowScriptSource(params: {
+  source: WorkflowScriptSourceInput
+  allowSavedName: boolean
+  conversationId?: number
+  nodeId: string
+  cwd?: string
+  profileId?: string
+  restrictToCwd?: boolean
+  host: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline' | 'readSkillFile'>
+  library: Pick<WorkflowLibrary, 'resolveSavedName' | 'resolveExplicitPath' | 'readScriptFile'>
+  redact: (text: string) => string
+  signal?: AbortSignal
+}): Promise<ResolvedWorkflowScriptSource> {
+  const { source, allowSavedName } = params
+  assertSingleScriptSource(source, allowSavedName)
   if (source.script !== undefined) {
     if (typeof source.script !== 'string') throw new HelmxError('validation_error', 'script 必须为字符串', 400)
     if (source.script.length > MAX_SCRIPT_LENGTH) {
@@ -353,8 +361,7 @@ export async function resolveWorkflowScriptSource(params: {
     if (typeof source.name !== 'string' || source.name.trim() === '') {
       throw new HelmxError('validation_error', 'name 必须为非空字符串', 400)
     }
-    const path = params.library.resolveSavedName(source.name)
-    return { script: params.library.readScriptFile(path), savedName: source.name, scriptPath: path }
+    return readSavedScript(params.library, source.name)
   }
   if (source.scriptPath !== undefined) {
     const { script, resolvedPath } = await readNodeScriptFile({ ...params, rawPath: source.scriptPath })

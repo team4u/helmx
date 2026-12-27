@@ -1,6 +1,6 @@
 /** WorkflowService / RunRepository / DSL Journal / SpawnBridge 核心回归测试。 */
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, test, type TestContext } from 'vitest'
@@ -316,6 +316,44 @@ test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变�
   assert.equal(repo.fullSummaryOf(newest).nodes?.[0]?.model, 'provider/new')
 })
 
+test.for([false, true])('详情写入失败时按检查点顺序保留执行句柄，移除失败缓存并允许重试（headerFirst=%s）', async (headerFirst, t) => {
+  const { repo, dataDir, kv, open } = checkpointRepo(t)
+  const header: RunHeader = {
+    id: 'wf_write_retry', kind: 'subagent', name: 'retry', conversationId: 1,
+    createdAt: 1, updatedAt: 1, status: 'running', phase: 'running',
+  }
+  const detail: RunDetail = { id: header.id, subagentMeta: { execution: { conversationId: 42 } } }
+  const path = runDetailPath(dataDir, header.id)
+  mkdirSync(path, { recursive: true })
+  await assertRejectsCode(() => repo.checkpointRun(header, detail, headerFirst), 'io_error')
+  await repo.flush()
+  const saved = kv.get(header.id)
+  if (headerFirst) assert.ok(saved?.kind === 'subagent' && saved.execution?.conversationId === 42)
+  else assert.equal(saved, undefined)
+  rmdirSync(path)
+  assert.deepEqual(repo.loadDetail(saved ?? header), { id: header.id })
+  const retry = await repo.checkpointRun(header, detail, headerFirst)
+  assert.ok((retry.snapshotSeq ?? 0) > (saved?.snapshotSeq ?? 0))
+  assert.equal(open().loadDetail(retry).subagentMeta?.execution?.conversationId, 42)
+})
+
+test('清理终态运行时等待已排队的详情写入，缓存、文件和账本一起移除', async (t) => {
+  const { repo, dataDir, kv } = checkpointRepo(t)
+  const id = 'wf_pending_purge'
+  const { journalPath } = seedRun(dataDir, kv, { runId: id, conversationId: 1, status: 'completed' })
+  const header = repo.getHeader(id)
+  const first = repo.saveDetail({ id, result: 'first' })
+  const last = repo.saveDetail({ id, result: 'last' })
+  assert.equal(repo.loadDetail(header).result, 'last')
+  const purge = repo.purgeConversationTerminalRuns(1, new Set())
+  await Promise.all([first, last])
+  assert.deepEqual(await purge, [id])
+  assert.equal(kv.get(id), undefined)
+  assert.deepEqual(repo.loadDetail(header), { id })
+  assert.equal(existsSync(runDetailPath(dataDir, id)), false)
+  assert.equal(existsSync(journalPath), false)
+})
+
 test('检查点与通知确认的两种写入顺序都保留确认和最新节点', async (t) => {
   const { repo, dataDir, kv } = checkpointRepo(t)
   for (const confirmationFirst of [true, false]) {
@@ -377,6 +415,50 @@ test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume
   const restarted = openTestService(t, { dataDir, kv, host })
   assert.equal(restarted.getRun(first.id).resumedByRunId, second.id)
   await assertRejectsCode(() => restarted.run({ resumeFromRunId: first.id }), 'conflict')
+})
+
+test('续跑在读取替换脚本后重新检查接管，较晚返回的请求不注册运行', async (t) => {
+  const entered = deferred(), source = deferred<string>()
+  const { service } = makeEnv(t, undefined, {
+    readSkillFile: async () => { entered.resolve(); return source.promise },
+  })
+  const first = await runAndWait(service, { script: `${META('original')}return 1` })
+  const slow = service.run({ resumeFromRunId: first.id, skill: { skillId: 'sample', path: 'script.js' } })
+  await entered.promise
+  const winner = await runAndWait(service, { resumeFromRunId: first.id })
+  source.resolve(`${META('replacement')}return 2`)
+  await assertRejectsCode(() => slow, 'conflict', 409, winner.id)
+  assert.deepEqual(service.listRuns().map(run => run.id).sort(), [first.id, winner.id].sort())
+})
+
+test.for(['workflow', 'subagent'] as const)('续跑注册失败会释放接管锁和活动条目，允许再次续跑（%s）', async (kind, t) => {
+  const kv = createMemoryKvStore<RunHeader>()
+  let rejectedId: string | undefined
+  const { service, dataDir } = makeEnv(t, async () => 'ok', undefined, {
+    kv: {
+      ...kv,
+      set(id, header) {
+        if (header.replayedFrom && !rejectedId) {
+          rejectedId = id
+          throw new Error('registration failed')
+        }
+        kv.set(id, header)
+      },
+    },
+  })
+  const runId = 'wf_retry_takeover'
+  seedRun(dataDir, kv, { runId, kind, conversationId: 1, status: 'failed', script: `${META('retry')}return 1` })
+  if (kind === 'subagent') {
+    kv.set(runId, { ...kv.get(runId)!, kind, conversationId: 1, execution: { conversationId: 2 } })
+    writeFileSync(runDetailPath(dataDir, runId), JSON.stringify({ id: runId, subagentSpec: { agentId: 'a', requestId: 'r', prompt: 'p' } }))
+  }
+  await assert.rejects(service.run({ resumeFromRunId: runId }), /registration failed/)
+  assert.ok(rejectedId)
+  assert.equal(existsSync(join(dataDir, 'runs', `${rejectedId}.jsonl`)), false)
+  assert.deepEqual(service.listActiveRuns(), [])
+  assert.equal(service.getRun(runId).resumedByRunId, undefined)
+  const next = await runAndWait(service, { resumeFromRunId: runId })
+  assert.equal(service.getRun(runId).resumedByRunId, next.id)
 })
 
 // --- 失败保留 executionInfo/gate、timeoutMs 并发、非法 timeout + resumeAgent requestId ---
@@ -1143,6 +1225,30 @@ test('超限 action 保留失败终态，拒绝重新执行已产生副作用的
   assert.equal(journal.actionUncertain, true)
   await assertRejectsCode(() => env.service.run({ resumeFromRunId: run.id }), 'workflow_action_uncertain', 409)
   assert.equal(calls, 1)
+})
+
+test('准备恢复后账本丢失时，先中止子会话再持久化失败，待对账后通知父会话', async (t) => {
+  const order: string[] = []
+  const { service, dataDir, kv } = makeEnv(t, async () => { order.push('spawn') }, {
+    async abortConversationGuarded(id) { order.push(`abort:${id}`) },
+    emitEvent(type) { order.push(type) },
+    onBackgroundAgentSettled(summary) { order.push(`notify:${summary.errorCode}`) },
+  }, { deferReconcile: true })
+  const runId = 'wf_missing_after_prepare'
+  const { journalPath } = seedRun(dataDir, kv, {
+    runId, conversationId: 1, status: 'running', childConversationIds: [42], notifyParentOnSettle: true,
+    script: `${META('missing-after-prepare')}return await agent("task")`,
+  })
+  await service.prepareRecovery()
+  assert.deepEqual(order, [])
+  unlinkSync(journalPath)
+  await service.init()
+  assert.deepEqual(order, ['abort:42', 'workflow.updated'])
+  const saved = kv.get(runId)
+  assert.deepEqual([saved?.phase, saved?.status, saved?.errorCode, saved?.notifiedAt], ['settled', 'failed', 'journal_read_failed', undefined])
+  await service.reconcile()
+  assert.deepEqual(order, ['abort:42', 'workflow.updated', 'abort:42', 'notify:journal_read_failed'])
+  assert.equal(typeof kv.get(runId)?.notifiedAt, 'number')
 })
 
 test('恢复所有可续接运行，超大历史显式收口并保留原始文件', async (t) => {
