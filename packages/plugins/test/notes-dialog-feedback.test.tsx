@@ -5,12 +5,14 @@ import { afterEach, test } from 'vitest'
 import { createProxyMock, deferred } from '@helmx/test-kit'
 import { createReactDomHarness, ensureHappyDom, mustQuery, resetHappyDom } from '@helmx/test-kit/dom'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
-import type { PluginClientContext as PluginContext, UiNoticeLevel } from '@helmx/protocol/browser'
+import type { ContextReference, PluginClientContext as PluginContext, UiNoticeLevel } from '@helmx/protocol/browser'
+import { buildNoteTarget, NOTES_PLUGIN_ID } from '../src/notes/navigation.ts'
 import type { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.ts'
 import type { NoteReadResult, NotesVaultInfo } from '../src/notes/client/models.ts'
 
 ensureHappyDom()
 const { NoteInternalLinkPreview } = await import('../src/notes/client/NoteInternalLinkPreview.tsx')
+const { NoteReferencePreview } = await import('../src/notes/client/NoteReferencePreview.tsx')
 const { VaultManagerDialog } = await import('../src/notes/client/VaultManagerDialog.tsx')
 const { MoveNoteDialog } = await import('../src/notes/client/NoteOrganizeDialogs.tsx')
 const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
@@ -24,9 +26,12 @@ const button = (host: ParentNode, text: string): HTMLButtonElement => {
   return match
 }
 
-function createNotesDialogHost(overrides: Partial<PluginClientHostPort> = {}) {
+function createNotesDialogHost(overrides: Partial<PluginClientHostPort> = {}, contextOverrides: Partial<PluginContext> = {}) {
   const notices: Array<{ message: string; tone?: UiNoticeLevel }> = []
-  const ctx = createProxyMock<PluginContext>({ pluginId: 'builtin:notes', locale: 'en', notify: (message: string, tone?: UiNoticeLevel) => notices.push({ message, tone }) })
+  const ctx = createProxyMock<PluginContext>({
+    pluginId: NOTES_PLUGIN_ID, locale: 'en', theme: 'dark', conversationId: undefined,
+    notify: (message: string, tone?: UiNoticeLevel) => notices.push({ message, tone }), ...contextOverrides,
+  })
   const port = createProxyMock<PluginClientHostPort>({ subscribePrefs: () => noop, subscribeNodes: () => noop, ...overrides })
   return {
     notices,
@@ -37,6 +42,92 @@ function createNotesDialogHost(overrides: Partial<PluginClientHostPort> = {}) {
     ),
   }
 }
+
+const reviewedSha = 'a'.repeat(64)
+const currentSha = 'b'.repeat(64)
+const markdown: PluginClientHostPort['markdown'] = { view: ({ text }) => <pre>{text}</pre>, codeBlock: () => null }
+const referenceNote = (location: Pick<NoteReadResult, 'vault' | 'path' | 'startLine' | 'endLine'>, content: string): NoteReadResult => ({
+  ...location, content, totalLines: 5, sha256: reviewedSha, hasMore: location.endLine < 5,
+  nodeId: 'local', target: buildNoteTarget(location.path, location.vault), title: 'Review', modifiedAt: 0, size: content.length,
+})
+
+test('A whole note reference previews all saved Markdown and opens its original note', async () => {
+  const note = referenceNote({ vault: 'default', path: 'inbox/Review.md', startLine: 1, endLine: 5 }, '# Start\n\nFirst paragraph\n\nLast paragraph')
+  const events: unknown[] = []
+  const host = createNotesDialogHost({ markdown }, {
+    callAction: async (id, input) => { events.push([id, input]); return note },
+    openScreen: (target, options) => { events.push([target, options]) },
+  })
+  await dom.withMountedRoot(host.wrap(<NoteReferencePreview
+    reference={{ provider: NOTES_PLUGIN_ID, id: note.path, label: note.title }} onClose={() => { events.push('close') }} />), async ({ container }) => {
+    await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
+    assert.deepEqual(events, [['read_text', { path: note.path }]])
+    assert.equal(container.querySelector('[role="dialog"]'), null)
+    assert.equal(container.querySelector('[aria-label="Open in workbench"]'), null)
+    await dom.actClick(button(container, 'Open note'))
+    assert.deepEqual(events.slice(1), ['close', [note.target, { tabMode: 'pinned' }]])
+  })
+})
+
+test('A section reference reads its exact range from the selected vault and offers both open actions', async () => {
+  const note = referenceNote({ vault: 'work', path: 'docs/Project review.md', startLine: 2, endLine: 4 }, '## Decisions\n\nKeep this section')
+  const reference: ContextReference = {
+    provider: NOTES_PLUGIN_ID, id: `${note.vault}:${note.path}#L2-L4`, label: 'Decisions',
+    target: buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha),
+  }
+  const events: unknown[] = []
+  const host = createNotesDialogHost({ markdown }, {
+    callAction: async (id, input) => { events.push([id, input]); return note },
+    openScreen: target => { events.push(target) },
+  })
+  await dom.withMountedRoot(host.wrap(<NoteReferencePreview reference={reference}
+    onClose={() => { events.push('close') }} onOpenInWorkbench={() => { events.push('workbench') }} />), async ({ container }) => {
+    await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
+    assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, offset: 2, limit: 3 }]])
+    await dom.actClick(button(container, 'Open note'))
+    await dom.actClick(button(container, 'Open in workbench'))
+    assert.deepEqual(events.slice(1), ['close', reference.target, 'close', 'workbench'])
+  })
+})
+
+test('A changed revision or a shortened file hides the section and leaves the original note available', async () => {
+  const note = referenceNote({ vault: 'default', path: 'Review.md', startLine: 2, endLine: 4 }, '## Reviewed section')
+  const updatedRead = deferred<NoteReadResult>()
+  let nextRead = Promise.resolve(note)
+  const opened: string[] = []
+  const host = createNotesDialogHost({ markdown }, { callAction: () => nextRead, openScreen: target => opened.push(target) })
+  const render = (revision?: string) => host.wrap(<NoteReferencePreview onClose={noop} reference={{
+    provider: NOTES_PLUGIN_ID, id: 'Review.md#L2-L4', label: 'Review', target: buildNoteTarget(note.path, note.vault, 'L2-L4', revision),
+  }} />)
+  await dom.withMountedRoot(render(reviewedSha), async ({ container, rerender }) => {
+    await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
+    await rerender(host.wrap(null))
+    nextRead = updatedRead.promise
+    await rerender(render(reviewedSha))
+    assert.equal(container.querySelector('pre'), null)
+    await React.act(async () => updatedRead.resolve({ ...note, sha256: currentSha, content: 'Different text after another edit' }))
+    assert.match(container.textContent ?? '', /position is no longer available/)
+    assert.equal(container.querySelector('pre'), null)
+    await dom.actClick(button(container, 'Open note'))
+    assert.deepEqual(opened, [note.target])
+
+    nextRead = Promise.resolve({ ...note, content: 'Only the start remains', totalLines: 2, endLine: 2, hasMore: false })
+    await rerender(render())
+    await dom.waitForCondition(() => /position is no longer available/.test(container.textContent ?? ''))
+    assert.equal(container.querySelector('pre'), null)
+  })
+})
+
+test('A conflicting target cannot redirect the note reference read', async () => {
+  const calls: string[] = []
+  const host = createNotesDialogHost({ markdown }, { callAction: async id => calls.push(id) })
+  await dom.withMountedRoot(host.wrap(<NoteReferencePreview onClose={noop} reference={{
+    provider: NOTES_PLUGIN_ID, id: 'work:Review.md#L2', label: 'Review', target: buildNoteTarget('Review.md', 'personal', 'L2', reviewedSha),
+  }} />), ({ container }) => {
+    assert.match(container.textContent ?? '', /note reference is invalid/)
+    assert.deepEqual(calls, [])
+  })
+})
 
 test('Vault manage results stay with their window and concurrent vault actions keep their own feedback', async () => {
   const host = createNotesDialogHost()
