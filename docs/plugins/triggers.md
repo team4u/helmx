@@ -54,9 +54,10 @@ helmx workflows runs --trigger-kind cron --trigger-id daily-ci --json
 ```
 
 - **绑定与更新**。保存 `workflowPresetId` 会绑定当前预设的执行配置和工作流源码。影响执行的内容变更后，触发器会提示重新绑定。核对改动后在管理页重新保存绑定，或通过 `cron update` / `webhook update` 再次提交 `--workflow-preset-id`。仅修改通知设置无需重新绑定。
+- **并发编辑**。管理页提交编辑时带上打开表单时的 `rev`。如果其他窗口先保存，旧表单会提示重新打开。通过 API 或 CLI 更新时，也可以将列表返回的 `rev` 传给 `expectedRev` 或 `--expected-rev`，版本不匹配会返回 `409 trigger_revision_conflict`。
 - **Webhook 载荷**。默认使用预设参数，签名请求正文只用来触发。设置 `--pass-payload` 后，正文必须是有效 JSON，并按工作流显式声明的 `meta.inputSchema.properties.webhook` 校验后作为 `args.webhook` 传入。预设自身应省略 `webhook` 参数，并提供其余运行所需参数。若 Schema 把 `webhook` 声明为必填项，需提供合法默认值，让预设能独立校验。日期规则的起止字段应独立于 `webhook`。外部请求无需携带节点、目录和其他预设参数。
 - **嵌套工作流**。自动运行时使用 `workflow({ script })` 将子脚本放入授权的定义。
-- **运行通知**。新建时默认「跟随预设」(`inherit`)。如果预设也未指定，则按需通知 (`auto`)。可单独指定 `always`、`auto` 或 `never`，含义见[独立运行通知](workflow.md#独立运行通知)。自动触发均不发送启动通知。成功时可返回 `{ notify: true, message: '检测到异常' }` 请求按需提醒。审批请求始终提醒。
+- **运行通知**。新建时默认「跟随预设」(`inherit`)。如果预设也未指定，则按需通知 (`auto`)。可单独指定 `always`、`auto` 或 `never`，含义见[独立运行通知](workflow.md#独立运行通知)。自动触发均不发送启动通知。成功时可返回 `{ notify: true, message: '检测到异常' }` 请求按需提醒。审批请求始终提醒。静默策略也适用于已确定策略的启动失败。最近错误仍保留在触发器详情里，直接调用方仍收到错误响应。
 - **恢复跟随**。更新触发器时省略 `notify` 会保留原设置。执行 `helmx cron update --id daily-ci --notify inherit` 可移除覆盖。修改预设或触发器的通知策略无需重新授权工作流。
 - **运行追踪**。工作流 Webhook 返回 `202` 和 `{ accepted: true, runId }`，表示已启动或已接收过该投递。到工作流运行记录查看最终结果。有效窗口内，同一端点版本、同一投递 ID 返回原运行 ID，Hub 重启后也可查回。不同投递 ID 可以并发。Cron 上一次工作流在途时跳过计划触发并记录原因，「立即触发」会返回在途错误。
 
@@ -134,7 +135,7 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 | `cron_create` | `helmx cron create` | 必填 `--id`（`1..64` 位 `[A-Za-z0-9_-]`）、`--schedule`，会话目标另需 `--text`，工作流目标用 `--workflow-preset-id`；可选 `--timezone`、`--description`、`--enabled`、`--catch-up`、`--mode isolated\|dedicated`、`--profile-id`、`--keep-last`（`1..100`）或互斥的 `--target-conversation-id` |
 | `cron_update` | `helmx cron update` | 必填 `--id` 与至少一项可更新字段（`--description ""` 可清空）；换代 `rev`、重算 `nextRunAt` 并重排定时器，完整保留运行诊断历史 |
 | `cron_delete` | `helmx cron delete --id <id>` | 删除定时任务；已发起的在途投递自然结束，不会复活 |
-| `cron_trigger` | `helmx cron trigger --id <id>` | 手动立即触发一次投递并返回 `{ triggered, conversationId }`（失败抛错，不影响后续调度） |
+| `cron_trigger` | `helmx cron trigger --id <id>` | 立即触发一次。工作流目标返回 `{ triggered, runId }`，会话目标返回 `{ triggered, conversationId }`。失败时返回错误，后续调度不变 |
 | `webhook_list` | `helmx webhook list` | 列出所有 Webhook 端点元数据（不含密钥，`idempotent: true`） |
 | `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。工作流目标可传 `--workflow-preset-id`、`--notify` 和 `--pass-payload`。**严禁在会话上下文调用**（`run_action` / Workflow 调用报 `403 webhook_secret_context_forbidden`） |
 | `webhook_update` | `helmx webhook update` | 必填 `--id` 与至少一项可更新字段（支持 `--description ""` 清空及切换投递模式/目标）；换代 `rev` 且不触碰已存密钥（禁止传入 `secret`），可在会话内 via `run_action` 安全调用 |

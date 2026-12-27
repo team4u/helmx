@@ -4,7 +4,7 @@ import { openHelmxDatabase } from '@helmx/kernel/testing'
 import type { NotificationEvent } from '@helmx/protocol'
 import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from '../src/workflow-automation.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
-import type { WorkflowRunSummary, WorkflowNotifyPolicy, WorkflowTrigger } from '../src/contracts.js'
+import type { WorkflowRunSummary, WorkflowNotifyPolicy, WorkflowRunsSignalDocState, WorkflowTrigger } from '../src/contracts.js'
 import { createTempDir, deferred, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
@@ -53,6 +53,35 @@ test.for([
   }
 })
 
+
+test('恢复时才失败的独立运行按启动策略发出一次结算事件、通知和未读', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-wf-interrupted-notice-')
+  const first = await openWorkflowRuntime({ t, autoStart: true, dataDir, cwd: dataDir })
+  const script = `export const meta = { name: 'interrupted', description: 'Recovery notices', runtime: 'node' }
+    export default async function () { await new Promise(() => {}) }`
+  const start = async (notify: WorkflowNotifyPolicy) => {
+    const { run } = await first.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { script, cwd: dataDir, notify }) as { run: WorkflowRunSummary }
+    return run.id
+  }
+  const always = await start('always'), auto = await start('auto'), silent = await start('never')
+  await first.close()
+  for (const ids of [[always, auto], []]) {
+    const next = await openWorkflowRuntime({ t, dataDir, cwd: dataDir })
+    const settled: string[] = [], notices: string[] = []
+    next.kernel.onEvent('workflow.settled', value => { settled.push((value as WorkflowRunSummary).id) })
+    next.kernel.onEvent('notification', value => {
+      const tag = (value as NotificationEvent).tag
+      if (tag?.startsWith('helmx-wf-run-')) notices.push(tag)
+    })
+    await next.kernel.start()
+    for (const id of [always, auto, silent]) assert.equal(readPersistedHeader(next.kernel, id).status, 'failed')
+    assert.deepEqual(settled.sort(), ids.length ? [always, auto, silent].sort() : [])
+    assert.deepEqual(notices.sort(), ids.map(id => `helmx-wf-run-${id}`).sort())
+    const signal = next.kernel.plugins.getPublicDoc(WORKFLOW_PLUGIN_ID, 'runs-signal').value as WorkflowRunsSignalDocState
+    assert.deepEqual(signal.activityItems.map(item => item.id).sort(), ids.sort())
+    await next.close()
+  }
+})
 
 test('restarts reconcile interrupted automation notices and retry failed emissions', async (t) => {
   const dataDir = createTempDir(t, 'helmx-workflow-notice-recovery-')
@@ -130,10 +159,10 @@ test('restarts reconcile interrupted automation notices and retry failed emissio
   await second.kernel.start()
   assert.deepEqual(replayedSettlements, [])
   const notices = secondNotices.filter(event => event.tag?.startsWith('helmx-wf-run-'))
-  assert.deepEqual(new Set(notices.map(event => event.tag)), new Set([noticeTag(always.id), noticeTag(proactive.id)]))
-  assert.equal(notices.length, 2)
+  assert.deepEqual(new Set(notices.map(event => event.tag)), new Set([noticeTag(always.id), noticeTag(proactive.id), noticeTag(manual.id)]))
+  assert.equal(notices.length, 3)
   assert.match(String(notices.find(event => event.tag === noticeTag(proactive.id))?.body), /^Custom reminder( · .+)?$/)
-  for (const { id } of [always, proactive, quiet, silent]) assert.equal(typeof readPersistedHeader(second.kernel, id).notifiedAt, 'number')
+  for (const { id } of [always, proactive, quiet, silent, manual]) assert.equal(typeof readPersistedHeader(second.kernel, id).notifiedAt, 'number')
   assert.equal(failedEmissions, 1)
   assert.equal(readPersistedHeader(second.kernel, failed.id).notifiedAt, undefined)
   await second.close()

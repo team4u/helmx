@@ -27,6 +27,14 @@ export const TRIGGER_ID_INPUT = s.object({ id: TRIGGER_ID_SCHEMA })
 export const replyAddress = s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
   description: 'Optional return address paired with targetConversationId. Resubmit the target alone to remove the address.' }))
 const NOTIFY_OPTIONS = ['inherit', ...WORKFLOW_NOTIFY_POLICIES] as const
+export const EXPECTED_TRIGGER_REV = s.optional(s.string({ minLength: 1, description: 'Update only if the current trigger revision still matches this rev from the list action.' }))
+
+export function assertTriggerRevision(current: { id: string; rev: string }, expectedRev?: string): void {
+  if (expectedRev !== undefined && expectedRev !== current.rev) {
+    throw new HelmxError('trigger_revision_conflict', `Trigger ${current.id} has changed. Reopen it before saving.`, 409, { id: current.id })
+  }
+}
+
 export const WORKFLOW_TARGET_INPUT = {
   workflowPresetId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Bind the current workflow preset and definition for standalone execution. Mutually exclusive with conversation settings and cron text. Resubmit to reauthorize after changes.' })),
   notify: s.optional(s.enum(NOTIFY_OPTIONS, { description: 'Workflow settlement notifications. inherit (default) follows the preset or uses auto. Override with auto (failure, abort or result.notify=true), always or never. Approvals still notify.' })),

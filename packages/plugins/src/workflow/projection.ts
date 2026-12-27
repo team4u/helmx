@@ -57,7 +57,7 @@ export interface WorkflowLocalizedBadgesDocState {
 export interface RunsProjection {
   sync(): void
   taskPage(conversationId: number, limit: number, before?: string, focusRunId?: string): ReturnType<typeof workflowTaskPage> & { resumableCount: number }
-  upsertRun(run: WorkflowRunSummary): void
+  upsertRun(run: WorkflowRunSummary, event?: 'settled'): void
   beginStopping(): void
   isStopping(): boolean
   refreshRunsSignal(): void
@@ -216,9 +216,10 @@ export function createRunsProjection(deps: {
   const isEligibleUnreadStandaloneRun = (run: WorkflowRunSummary | undefined): boolean =>
     run !== undefined && run.conversationId === undefined && run.resumedByRunId === undefined && (run.status === 'completed' || run.status === 'failed')
 
-  function updateUnreadStandaloneRun(prev: WorkflowRunSummary | undefined, run: WorkflowRunSummary): boolean {
+  function updateUnreadStandaloneRun(run: WorkflowRunSummary, settled: boolean): boolean {
     if (!isEligibleUnreadStandaloneRun(run)) return unreadStandaloneRunIds.delete(run.id)
-    if (prev?.status !== 'running' || !shouldNotifyStandaloneSettlement(run)) return false
+    // Recovery can hydrate the terminal header before its first settlement event.
+    if (!settled || !shouldNotifyStandaloneSettlement(run)) return false
     const had = unreadStandaloneRunIds.delete(run.id)
     unreadStandaloneRunIds.add(run.id)
     if (unreadStandaloneRunIds.size > MAX_UNREAD_STANDALONE_RUNS) {
@@ -486,13 +487,13 @@ export function createRunsProjection(deps: {
       historyRev++
       publishRunsSignal(true)
     },
-    upsertRun(run) {
+    upsertRun(run, event) {
       if (stopping) return
       const initial = !hydrated
       if (initial) hydrateFromListRuns()
       const prev = runsById.get(run.id)
       const prevConvId = indexRun(run)
-      const unreadChanged = updateUnreadStandaloneRun(prev, run)
+      const unreadChanged = updateUnreadStandaloneRun(run, event === 'settled')
       if (initial) project()
       else {
         if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) refreshConversationTree()

@@ -328,7 +328,7 @@ test('检查点与通知确认的两种写入顺序都保留确认和最新节�
     const updated = { ...header, nodes: [{ ...header.nodes![0]!, model: 'provider/new' }] }
     const saved = repo.checkpointRun(updated, { id: header.id, nodes: updated.nodes })
     if (!confirmationFirst) await saved
-    repo.confirmParentNotification(header.id)
+    repo.confirmSettlementNotification(header.id)
     assert.equal(typeof kv.get(header.id)?.notifiedAt, 'number')
     const confirmed = kv.get(header.id)?.notifiedAt
     await saved

@@ -19,7 +19,7 @@ import {
   type CronDoc,
   type CronJob,
 } from '../src/triggers/cron.js'
-import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from '../src/workflow-automation.js'
+import { AUTOMATION_CAPABILITY_ID, WorkflowLaunchError, type WorkflowAutomation } from '../src/workflow-automation.js'
 import type { TriggerDeliveryTarget, TriggerDispatchResult, TriggerPayload } from '../src/triggers/delivery.js'
 import { FakeClock, MemoryDocStore, assertRejectsCode, createTempDir, deferred, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
 
@@ -555,7 +555,7 @@ test('绑定预设的 Cron 定时独立运行，跳过未结束的工作流，�
   const h = makeHarness(t, T0, undefined, { workflow: {
     bind: () => definition,
     run: async input => {
-      if (input.fingerprint !== definition) throw new HelmxError('workflow_binding_changed', 'Rebind the workflow', 409)
+      if (input.fingerprint !== definition) throw new WorkflowLaunchError(new HelmxError('workflow_binding_changed', 'Rebind the workflow', 409), input.notify ?? 'never')
       launched.push(input)
       active = `run-${launched.length}`
       return { id: active }
@@ -565,8 +565,9 @@ test('绑定预设的 Cron 定时独立运行，跳过未结束的工作流，�
   } })
   await h.registration
   const created = await cron<{ job: CronJob }>(h, 'cron_create', {
-    id: 'preset-cron', schedule: '*/5 * * * *', workflowPresetId: 'nightly', notify: 'never',
+    id: 'preset-cron', schedule: '*/5 * * * *', workflowPresetId: 'nightly',
   })
+  assert.equal(created.job.notify, 'inherit')
   assert.equal(created.job.text, undefined)
   assert.equal(created.job.mode, undefined)
   await expectErr(cron(h, 'cron_update', { id: 'preset-cron', text: 'invalid' }), 'validation_error')
@@ -582,6 +583,9 @@ test('绑定预设的 Cron 定时独立运行，跳过未结束的工作流，�
   assert.match(h.runtime.getJob('preset-cron')?.lastError ?? '', /Rebind/)
   assert.equal(h.events.some(e => e.type === 'notification'), false)
   assert.equal(launched.length, 1)
+  await cron(h, 'cron_update', { id: 'preset-cron', notify: 'auto' })
+  await advance(h, 5 * MIN)
+  assert.equal(h.events.filter(e => e.type === 'notification').length, 1)
   await cron(h, 'cron_update', { id: 'preset-cron', workflowPresetId: 'nightly' })
   await advance(h, 5 * MIN)
   assert.equal(launched[1]?.fingerprint, definition)

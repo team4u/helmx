@@ -85,7 +85,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     void ctxRef.current.callAction('mark_read', { runId }).catch(() => { if (ackedRef.current === runId) ackedRef.current = undefined })
   }, [hasUnread, runId, ctxRef])
 
-  const actionCtl = useWorkflowRunMutation(true)
+  const actionCtl = useWorkflowRunMutation('callbacks')
   const ownerConvId = displayRun?.conversationId ?? displayRun?.carrierConversationId
 
   const { childrenByNodeId, descendantNodes } = useMemo(() => {

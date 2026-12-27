@@ -67,6 +67,7 @@ export function buildTargetPayload(input: LaunchTarget & { args?: unknown }): Re
 /** Launch, save-as-preset and preset editing must omit the same date-controlled arguments. */
 export function resolveLaunchPayload(
   draft: LaunchTarget & { notify?: WorkflowNotifyPolicy }, state: WorkflowArgsStateResult, drafts: WorkflowDateRuleDraft[], locale: HelmxLocale, objectOnly: boolean,
+  unchangedPreset?: { args?: Record<string, unknown> },
 ) {
   const built = buildWorkflowDateRules(drafts, collectWorkflowDateFields(state.fields))
   if (!built.ok) {
@@ -76,7 +77,7 @@ export function resolveLaunchPayload(
   const resolved = state.resolveArgs({ objectOnly, omitPaths: [...dateRuleDraftPointers(drafts)] })
   if (!resolved.ok) return undefined
   return {
-    ...buildTargetPayload({ ...draft, args: resolved.args }),
+    ...buildTargetPayload({ ...draft, args: unchangedPreset && !state.edited ? unchangedPreset.args : resolved.args }),
     ...(built.rules.length ? { dateRules: built.rules } : {}),
     ...(draft.notify !== undefined ? { notify: draft.notify } : {}),
   }
@@ -127,9 +128,8 @@ export function usePersistedIdList(key: string, options: { scopeKey: string | un
 
 type WorkflowRunMutationOptions = Pick<RunPluginActionOptions<unknown>, 'key' | 'onError' | 'onSuccess'>
 
-// Run details can disappear while a mutation is pending. The dialog's callbacks
-// still need the outcome to decide where to surface it.
-export function useWorkflowRunMutation(reportAfterUnmount: boolean) {
+// Once the form closes, failed launches have no run record or mounted field to show the error.
+export function useWorkflowRunMutation(afterUnmount: 'ignore' | 'errors' | 'callbacks') {
   const ctx = usePluginContext(), { locale, t } = useT()
   const mounted = useRef(false)
   const inFlight = useRef(false)
@@ -147,10 +147,13 @@ export function useWorkflowRunMutation(reportAfterUnmount: boolean) {
     try {
       result = await ctx.callAction(actionId, input)
     } catch (err) {
-      if (mounted.current || reportAfterUnmount) {
-        const label = t(actionId === 'abort' ? COPY.abort : options.key?.startsWith('rerun:') ? COPY.rerun : options.key?.startsWith('replay:') ? COPY.replay : COPY.resume)
+      if (mounted.current || afterUnmount !== 'ignore') {
+        const label = t(actionId === 'abort' ? COPY.abort
+          : options.key?.startsWith('rerun:') ? COPY.rerun
+          : options.key?.startsWith('replay:') ? COPY.replay
+          : options.key?.startsWith('resume:') ? COPY.resume : COPY.run)
         const message = actionFailedNotice(label, err instanceof Error ? err.message : String(err), locale)
-        if (options.onError) options.onError(message, err)
+        if (options.onError && (mounted.current || afterUnmount === 'callbacks')) options.onError(message, err)
         else ctx.notify(message, 'error')
       }
       return
@@ -158,7 +161,7 @@ export function useWorkflowRunMutation(reportAfterUnmount: boolean) {
       inFlight.current = false
       setPendingKey(undefined)
     }
-    if (mounted.current || reportAfterUnmount) options.onSuccess?.(result)
+    if (mounted.current || afterUnmount === 'callbacks') options.onSuccess?.(result)
   }
   return { pendingKey, pending: pendingKey !== undefined, run }
 }
@@ -187,8 +190,7 @@ export function useResumeFailedRuns() {
       onSuccess: (raw) => {
         const parsed = parseResumeFailedResult(raw)
         if (!parsed) { ctx.notify(workbenchResumeInvalidResult(locale), 'error'); return }
-        const { resumed, skipped } = parsed
-        const resumedCount = resumed.length
+        const { resumedCount, skipped } = parsed
         if (skipped.length > 0) {
           const failedCount = skipped.filter((item) => item.kind === 'failed').length
           const body = skipped.map(({ runId, reason, kind }) => {
@@ -199,7 +201,7 @@ export function useResumeFailedRuns() {
             resumedCount === 0 && failedCount > 0 ? 'error' : 'warning', { body })
         } else if (resumedCount === 0) {
           ctx.notify(t(COPY.workbenchResumeNone), 'info')
-        } else if (resumed.some((run) => run.notify === undefined || run.notify === 'always')) {
+        } else if (input.standalone !== true) {
           ctx.notify(workbenchResumeOutcome(resumedCount, 0, 0, locale), 'info')
         }
         onDone?.()
@@ -323,7 +325,7 @@ export function useWorkflowTargetOptions(selectedNodeId?: string) {
 }
 
 export interface WorkflowArgsStateResult {
-  fields: ReadonlyArray<ArgsFormFieldSpec>; supported: boolean; mode: 'form' | 'json'; jsonDraft: string
+  edited: boolean; fields: ReadonlyArray<ArgsFormFieldSpec>; supported: boolean; mode: 'form' | 'json'; jsonDraft: string
   formValues: Record<string, ArgsFormValue>; touched: Record<string, boolean>; fieldErrors: Record<string, string>; error: string | undefined
   setError: (error: string | undefined) => void; applyServerError: (message: string, error: unknown) => void; onModeChange: (next: 'form' | 'json', omitPaths?: readonly string[]) => void
   onJsonDraftChange: (next: string) => void; onFieldChange: (key: string, value: ArgsFormValue | undefined) => void
@@ -350,7 +352,7 @@ function hydrateArgsInit(schema: Record<string, unknown> | undefined, initialArg
 export function useWorkflowArgsState(schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>): WorkflowArgsStateResult {
   const { locale, t } = useT()
   const extracted = useMemo(() => extractSchemaFormFields(schema, { locale }), [schema, locale])
-  const [state, setState] = useState(() => hydrateArgsInit(schema, initialArgs))
+  const [state, setState] = useState(() => ({ ...hydrateArgsInit(schema, initialArgs), edited: false }))
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | undefined>(undefined)
 
@@ -365,7 +367,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
   }, [])
 
   const reset = useCallback((nextSchema: Record<string, unknown> | undefined, nextArgs?: Record<string, unknown>) => {
-    setState(hydrateArgsInit(nextSchema, nextArgs))
+    setState({ ...hydrateArgsInit(nextSchema, nextArgs), edited: false })
     setFormError(undefined)
   }, [setFormError])
   const mergeDefaults = useCallback((nextSchema: Record<string, unknown> | undefined) => {
@@ -405,7 +407,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     setState((p) => ({ ...p, mode: 'form', formValues: hydrated.values, touched: hydrated.touched }))
   }, [extracted.fields, locale, setFormError, state, t])
   const onJsonDraftChange = useCallback((next: string) => {
-    setState((p) => ({ ...p, jsonDraft: next }))
+    setState((p) => ({ ...p, jsonDraft: next, edited: true }))
     setError(undefined)
   }, [])
   const onFieldChange = useCallback((key: string, value: ArgsFormValue | undefined) => {
@@ -413,7 +415,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       const formValues = { ...p.formValues }
       if (value === undefined) delete formValues[key]
       else formValues[key] = value
-      return { ...p, formValues, touched: { ...p.touched, [key]: true } }
+      return { ...p, edited: true, formValues, touched: { ...p.touched, [key]: true } }
     })
     setFieldErrors((p) => {
       const prefix = schemaValuePath('', key)
@@ -450,5 +452,5 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     return { ok: true, args: parsed.args }
   }, [extracted.fields, extracted.supported, locale, setFormError, state.formValues, state.jsonDraft, state.mode, state.touched])
 
-  return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError: setFormError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
+  return { edited: state.edited, fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError: setFormError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
 }

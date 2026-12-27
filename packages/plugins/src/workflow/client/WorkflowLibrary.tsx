@@ -25,7 +25,7 @@ import {
 import type { WorkflowDateRuleDraft } from './date-rule-model.js'
 import {
   resolveLaunchPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
-  useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsSignal,
+  useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunMutation, useWorkflowRunsSignal,
 } from './hooks.js'
 import { useWorkflowHistoryQuery } from './pagination.js'
 import { executionLightStatus, extractSchemaFormFields, statusFromRun } from './models.js'
@@ -92,7 +92,7 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   const argsState = useWorkflowArgsState(detail?.inputSchema ?? item.inputSchema)
   const { conversationsById } = useConversationsById()
   const currentConversation = ctx.conversationId !== undefined ? conversationsById.get(ctx.conversationId) : undefined
-  const runCtl = useWorkflowAction(() => COPY.run, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
+  const runCtl = useWorkflowRunMutation('errors'), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const itemSchemaRef = useLatestRef(item.inputSchema), seedRef = useLatestRef(initialRunSeed), clearDelErrRef = useLatestRef(deleteCtl.clearError)
 
   const applySeed = useCallback((seed: WorkflowRunSeed | undefined, schema: Record<string, unknown> | undefined) => {
@@ -300,7 +300,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     ...(runsStatusFilter !== 'all' ? { status: runsStatusFilter } : {}),
     enabled: activeTab === 'runs',
   })
-  const batchResume = useResumeFailedRuns(), importCtl = useWorkflowAction(() => COPY.libImportScript, false), quickRunCtl = useWorkflowAction(() => COPY.run)
+  const batchResume = useResumeFailedRuns(), importCtl = useWorkflowAction(() => COPY.libImportScript, false), quickRunCtl = useWorkflowRunMutation('errors')
 
   const importError = localImportError ?? importCtl.error
   const clearImportErr = () => {
@@ -570,7 +570,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         />
       ) : null}
       {selectedItem ? (
-        <WorkflowLibraryDialog
+        <WorkflowLibraryDialog key={selectedItem.name}
           item={selectedItem} importNotice={importedWorkflow === selectedItem.name ? libImportSavedNotice(selectedItem.name, locale) : undefined} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDialog}
           onClose={() => { setRunDraftSeed(undefined); drawer.close() }}
           onDeleted={() => { void reload(); void presetsQuery.reload(); drawer.close() }}

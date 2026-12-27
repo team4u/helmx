@@ -551,7 +551,8 @@ export class PresetStore {
       cwd,
       profileId,
       args: normalizedArgs,
-      dateRules: payload.dateRules?.map((rule) => ({ ...rule })),
+      dateRules: payload.dateRules?.length ? payload.dateRules.map(({ preset, timezone, start, end, days }) =>
+        compactObj({ preset, timezone, start, end, days })) : undefined,
       notify: payload.notify,
       confirmBeforeRun: payload.confirmBeforeRun === true ? true : undefined,
       pinned: payload.pinned === true ? true : undefined,

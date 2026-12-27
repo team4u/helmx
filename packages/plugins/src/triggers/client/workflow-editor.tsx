@@ -20,10 +20,14 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
   onSaved: (creating: boolean) => void
 }): ReactNode {
   const t = usePluginTranslator()
-  const job = editor.kind === 'cron' ? editor.job : undefined
-  const webhook = editor.kind === 'webhook' ? editor.webhook : undefined
+  // Compare changes to the version the user opened. A live refresh must never turn a settings edit into a rebind.
+  const [original] = useState(editor)
+  const job = original.kind === 'cron' ? original.job : undefined
+  const webhook = original.kind === 'webhook' ? original.webhook : undefined
+  const current = editor.kind === 'cron' ? editor.job : editor.webhook
   const existing = job ?? webhook
   const creating = existing === undefined
+  const stale = current?.rev !== existing?.rev || current?.workflowPresetId !== existing?.workflowPresetId
   const isCron = editor.kind === 'cron'
   const boundPresetId = existing?.workflowPresetId
   const [id, setId] = useState(existing?.id ?? '')
@@ -70,7 +74,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
     } : payloadChanged || (presetChanged && passPayload) ? { passPayload } : {}),
   }
   const needsSecret = creating && !isCron
-  const ready = !actions.pending && TRIGGER_ID.test(id.trim()) && Object.keys(patch).length > 0
+  const ready = !stale && !actions.pending && TRIGGER_ID.test(id.trim()) && Object.keys(patch).length > 0
     && (!isCron || (schedule.trim() !== '' && timezone.trim() !== '')) && (!needsSecret || hasSecret)
     && (!authorize || (catalogReady && eligiblePreset)) && (!needsPayloadCheck || (!payload.loading && !payload.error && acceptsWebhook))
   const action = `${editor.kind}_${creating ? 'create' : 'update'}`
@@ -78,7 +82,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
     if (!ready) return
     const value = secret.current?.value
     if (needsSecret && !value) return
-    void actions.run(action, { id: id.trim(), ...patch, ...(needsSecret ? { secret: value } : {}) }, {
+    void actions.run(action, { id: id.trim(), ...(existing && { expectedRev: existing.rev }), ...patch, ...(needsSecret ? { secret: value } : {}) }, {
       onSuccess: () => onSaved(creating),
     })
   }
@@ -100,6 +104,7 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
       )}
     >
       <Stack gap="md">
+        {stale && <Callout tone="warn"><span role="alert">{t(C.editConflict)}</span></Callout>}
         {actions.error && <Callout tone="err"><span role="alert">{actions.error}</span></Callout>}
         {creating && (
           <Field label={t(C.idField)} hint={t(C.idHint)} required>

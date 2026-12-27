@@ -349,7 +349,7 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     await workflow('save', { script: definition })
     const preset = { workflowName: 'automated-check', id: 'check', name: 'Check', nodeId: 'local', cwd: dataDir, args: { scope: 'preset-only' } }
     await workflow('preset_save', preset)
-    await trigger('cron_create', { id: 'preset-cron', schedule: '0 0 * * *', enabled: false, workflowPresetId: 'check' })
+    const { job } = await trigger<{ job: { rev: string } }>('cron_create', { id: 'preset-cron', schedule: '0 0 * * *', enabled: false, workflowPresetId: 'check' })
     const cronRun = await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })
     assert.deepEqual((await settled(cronRun.runId)).result, { scope: 'preset-only', count: 0, notify: false })
     assert.equal((await runs('cron', 'preset-cron')).runs[0]?.id, cronRun.runId)
@@ -362,16 +362,18 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     const runCron = async () => settled((await trigger<{ runId: string }>('cron_trigger', { id: 'preset-cron' })).runId)
     await workflow('preset_save', { ...preset, overwrite: true, notify: 'never' })
     assert.equal((await runCron()).notify, 'never')
-    await trigger('cron_update', { id: 'preset-cron', notify: 'always' })
+    await trigger('cron_update', { id: 'preset-cron', expectedRev: job.rev, notify: 'always' })
+    await assert.rejects(trigger('cron_update', { id: 'preset-cron', expectedRev: job.rev, notify: 'never' }), { code: 'trigger_revision_conflict' })
     const forced = await runCron()
     assert.equal(forced.notify, 'always')
     await waitFor(() => JSON.stringify(notices).includes(forced.id))
     await trigger('cron_update', { id: 'preset-cron', notify: 'inherit' })
     assert.equal((await runCron()).notify, 'never')
 
-    await trigger('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
+    const { webhook } = await trigger<{ webhook: { rev: string } }>('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
     for (const invalid of ['broken', '{"count":"invalid"}', '{"count":1,"scope":"override"}']) assert.equal((await send(invalid)).status, 400)
-    await trigger('webhook_update', { id: 'preset-hook', notify: 'auto' })
+    await trigger('webhook_update', { id: 'preset-hook', expectedRev: webhook.rev, notify: 'auto' })
+    await assert.rejects(trigger('webhook_update', { id: 'preset-hook', expectedRev: webhook.rev, workflowPresetId: 'check' }), { code: 'trigger_revision_conflict' })
     const replies = await Promise.all([send(body, headers), send(body, headers)])
     const accepted = await Promise.all(replies.map(async r => {
       assert.equal(r.status, 202)
@@ -386,9 +388,19 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     assert.equal((await runs('webhook', 'preset-hook')).runs.length, 1)
     assert.equal((await runs('webhook', 'other')).runs.length, 0)
     assert.equal(app.kernel.conversations.listConversations().length, conversationsBefore)
+    await trigger('webhook_create', { id: 'quiet-hook', secret, workflowPresetId: 'check' })
     await workflow('save', { script: definition.replace('webhook:', 'changedParameter:'), overwrite: true })
     await assert.rejects(() => trigger('cron_trigger', { id: 'preset-cron' }), { status: 409 })
+    const count = notices.length
+    const rejected = await createHubHandler(app.kernel)(new Request(`http://127.0.0.1:3202${WEBHOOK_BASE}/quiet-hook`, {
+      method: 'POST', headers: signedHeaders(secret, body), body,
+    }))
+    assert.equal(rejected.status, 409)
+    const { webhooks } = await trigger<{ webhooks: Array<{ id: string; lastError?: string }> }>('webhook_list', {})
+    assert.ok(webhooks.find(hook => hook.id === 'quiet-hook')?.lastError)
+    assert.equal(notices.length, count)
     assert.equal((await send(body)).status, 409)
+    await waitFor(() => notices.length === count + 1)
     const getHookError = async () => (await trigger<{ webhooks: Array<{ id: string; lastError?: string }> }>('webhook_list', {})).webhooks.find(hook => hook.id === 'preset-hook')?.lastError
     const errorBeforeRetry = await getHookError()
     assert.ok(errorBeforeRetry)

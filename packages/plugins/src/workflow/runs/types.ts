@@ -57,7 +57,7 @@ export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | '
   onRunStarted?(summary: WorkflowRunSummary): Promise<void> | void
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
   /** True once the host has emitted the notice or the run's policy suppresses it. */
-  notifyAutomationSettlement?(summary: WorkflowRunSummary): Promise<boolean>
+  notifyStandaloneSettlement?(summary: WorkflowRunSummary): Promise<boolean>
   onBackgroundAgentSettled?(
     summary: WorkflowRunSummary,
     info: BackgroundReportInfo,
@@ -93,7 +93,7 @@ interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
   /** Sequence of the progress snapshot, shared by its KV and detail projections. */
   snapshotSeq?: number
   notifyParentOnSettle?: boolean
-  /** Settlement outbox acknowledgement, including automation notices suppressed by policy. */
+  /** Settlement outbox acknowledgement, including standalone notices suppressed by policy. */
   notifiedAt?: number
   crashRecoveries?: number
   childConversationIds?: number[]

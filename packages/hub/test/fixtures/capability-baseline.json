@@ -2938,6 +2938,7 @@
         "catchUp",
         "description",
         "enabled",
+        "expectedRev",
         "id",
         "keepLast",
         "mode",
@@ -2985,6 +2986,7 @@
       "visibility": "public",
       "inputFields": [
         "description",
+        "expectedRev",
         "id",
         "keepLast",
         "mode",

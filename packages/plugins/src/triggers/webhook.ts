@@ -12,12 +12,12 @@ import {
   TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, hasTargetPatch, triggerActions,
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
-  replyAddress, WORKFLOW_TARGET_INPUT, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
+  EXPECTED_TRIGGER_REV, assertTriggerRevision, replyAddress, WORKFLOW_TARGET_INPUT, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
   triggerRequestPrefix, webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
 import { assertTriggerProfileExists, buildTriggerDeliveryTarget, runOnce, type DispatchTriggerHelper } from './delivery.js'
-import { bindWorkflow, launchWorkflow, workflowProvider } from './workflow.js'
+import { bindWorkflow, launchWorkflow, shouldNotifyLaunchFailure, workflowProvider } from './workflow.js'
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 export const STOP_REQUEST_WAIT_MS = 10_000
@@ -36,7 +36,7 @@ const DELIVERY_ID_FORMAT_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const WEBHOOK_RECORD_OUTPUT_SCHEMA = s.object({
   webhook: s.object({ id: s.string(), rev: s.string(), hasSecret: s.boolean(), createdAt: s.number() }, { additionalProperties: true }),
 })
-const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
+const WEBHOOK_BASE_INPUT_SCHEMA = s.object({
   id: TRIGGER_ID_SCHEMA,
   description: s.optional(s.string({ maxLength: MAX_DESCRIPTION })),
   mode: s.optional(s.enum(['isolated', 'dedicated'] as const)),
@@ -47,7 +47,8 @@ const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
   passPayload: s.optional(s.boolean({ description: 'Pass signed JSON as args.webhook. Requires a workflow with a declared webhook input. Default: false.' })),
   replyToConversationId: replyAddress,
 })
-const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
+const WEBHOOK_UPDATE_INPUT_SCHEMA = s.extend(WEBHOOK_BASE_INPUT_SCHEMA, { expectedRev: EXPECTED_TRIGGER_REV })
+const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_BASE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
 const WEBHOOK_LIST_OUTPUT_SCHEMA: Schema<{ webhooks: object[] }> = s.object({ webhooks: s.array(s.anyObject()) })
 
 type CreateWebhookInput = Infer<typeof WEBHOOK_CREATE_INPUT_SCHEMA>
@@ -362,6 +363,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
         assertActive()
         const current = readDoc()
         const prev = requireWebhook(id, current)
+        assertTriggerRevision(prev, input.expectedRev)
         const nextDesc = description === undefined ? prev.description : description === '' ? undefined : description
         const target = mergeTriggerTargetPatch(prev, input)
         bindWorkflow(ctx, target)
@@ -494,7 +496,7 @@ function createWebhookRequestHandler(
         if (!invalidPayload) {
           try {
             if (await store.updateLaunchError(metaAtDispatch, message)) {
-              reportPluginError(host, { logTag: 'triggers', title: `Webhook ${id} could not start its workflow`, detail: message, notify: metaAtDispatch.notify !== 'never' })
+              reportPluginError(host, { logTag: 'triggers', title: `Webhook ${id} could not start its workflow`, detail: message, notify: shouldNotifyLaunchFailure(metaAtDispatch, err) })
             }
           } catch (writeErr) {
             console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, writeErr)}`)

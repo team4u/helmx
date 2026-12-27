@@ -642,7 +642,7 @@ export class RunRepository {
     return this.commitHeader(compactHeader(header, this.redact))
   }
 
-  confirmParentNotification(runId: string, getSettledHeader?: () => RunHeader): void {
+  confirmSettlementNotification(runId: string, getSettledHeader?: () => RunHeader): void {
     const header = this.tryGetHeader(runId)
     if (header === undefined || header.notifiedAt !== undefined) return
     const notifiedAt = Date.now()

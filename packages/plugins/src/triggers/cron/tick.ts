@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf } from '../../shared-helpers.js'
+import { shouldNotifyLaunchFailure } from '../workflow.js'
 import { triggerRequestPrefix } from '../contracts.js'
 import type { TriggerPayload } from '../delivery.js'
 import { DECISION_RETRY_FLOOR_MS, type CronClock, type CronDeps, type CronJob } from './contracts.js'
@@ -137,6 +138,6 @@ async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number
     } catch (writeErr) {
       log(`cron job ${job.id} lastError flush also failed: ${errorMessageOf(writeErr)}`)
     }
-    if (!overlap) emitError(`cron job ${job.id} delivery failed`, err, job.notify !== 'never')
+    if (!overlap) emitError(`cron job ${job.id} delivery failed`, err, shouldNotifyLaunchFailure(job, err))
   }
 }

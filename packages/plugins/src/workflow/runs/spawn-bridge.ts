@@ -384,11 +384,10 @@ export function createWorkflowEngineHost(deps: {
       await emitStandaloneNotice('launch', summary, buildStandaloneLaunchNotification(summary))
     },
     onRunSettled: async (summary) => {
-      projection.upsertRun(summary)
+      projection.upsertRun(summary, 'settled')
       await host.emitEvent('workflow.settled', summary, { broadcast: false })
-      if (summary.trigger === undefined) await emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary))
     },
-    notifyAutomationSettlement: (summary) => emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary)),
+    notifyStandaloneSettlement: (summary) => emitStandaloneNotice('settlement', summary, buildStandaloneSettlementNotification(summary)),
     onBackgroundAgentSettled: async (summary, info) => {
       projection.upsertRun(summary)
       if (!projection.isStopping()) await deps.deliverBackgroundReport(summary, info)

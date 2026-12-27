@@ -75,7 +75,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     if (next && !standalone && hasSlimmedOutput) onRequestInspect?.()
   }
 
-  const actionCtl = useWorkflowRunMutation(onActionFeedback !== undefined)
+  const actionCtl = useWorkflowRunMutation(onActionFeedback ? 'callbacks' : 'ignore')
   const onActionError = onActionFeedback ? (message: string) => onActionFeedback(message, 'err') : undefined
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: isAction ? 'action' : 'agent', conversationId: convId, summary, run: standalone ? run : undefined, runNode: node }, locale), [isAction, convId, summary, standalone, run, node, locale])
   const activity = !statusDiffers && !isAction && convId !== undefined && (status === 'working' || status === 'blocked')

@@ -343,7 +343,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
         return { runs, total: runs.length, version: 'current', resumableStandaloneCount: 1, runningCount: runs.filter(run => run.status === 'running').length }
       })()
       : id === 'inspect' ? (() => { const f = runsPayload.find((r) => r.id === (input as { runId?: string } | undefined)?.runId); return f ? { run: f } : undefined })()
-      : id === 'resume_failed' ? { resumed: [{ id: 'wf_new_1', notify: 'never' }], skipped: [] } : undefined,
+      : id === 'resume_failed' ? { resumed: [{ id: 'wf_new_1', notify: 'never' }, { id: 'wf_new_2', notify: 'auto' }, { id: 'wf_new_3', notify: 'always' }], skipped: [] } : undefined,
   }, {}, async ({ h, props, ui, rerender }) => {
     await actClick(buttonByText(ui.container, 'Runs'))
     await rerender()
@@ -704,6 +704,34 @@ test('定义页单次选择运行通知，保存为预设时沿用表单策略',
     assert.deepEqual(h.log.actions.find((action) => action.actionId === 'preset_save')?.input, {
       name: 'audit', workflowName: 'audit', notify: 'auto', confirmBeforeRun: false, pinned: false,
     })
+  })
+})
+
+test('仅改预设通知保留原始参数顺序与未填写的默认字段', async () => {
+  const args = { tag: 'release', env: 'staging' }
+  const preset = makeWfPreset('nightly', 'Nightly', 'release', { args })
+  await mountLibrary({
+    onAction: (_plugin, action) => action === 'list' ? LIST_RAW : action === 'preset_list' ? { presets: [preset] } : { created: false, preset },
+  }, { preset: preset.id }, async ({ h, ui }) => {
+    const dialog = ui.container.querySelector('.wf-lib-dialog')!
+    await actClick(exactButton(notifyOptions(dialog)!, 'Silent'))
+    await actClick(exactButton(dialog, 'Save'))
+    const saved = h.log.actions.find(action => action.actionId === 'preset_save')?.input as WorkflowPresetView
+    assert.equal(saved.notify, 'never')
+    assert.equal(JSON.stringify(saved.args), JSON.stringify(args))
+  })
+})
+
+test('独立运行关闭表单后仍报告迟到的启动错误', async () => {
+  const pending = deferred<never>()
+  const actions = singleWorkflowActions('audit', 'Run audit', { type: 'object' }, 'wf_audit')
+  await mountLibrary({ onAction: (plugin, action) => action === 'run' ? pending.promise : actions(plugin, action) }, { wf: 'audit' }, async ({ h, ui, navigate }) => {
+    const dialog = ui.container.querySelector('.wf-lib-dialog')!
+    await actClick(exactButton(notifyOptions(dialog)!, 'Silent'))
+    await actClick(submitRunButton(dialog))
+    await navigate({})
+    await act(async () => { pending.reject(new Error('Target node is offline')) })
+    assert.deepEqual(h.log.notices, [{ tone: 'error', message: 'Run failed: Target node is offline' }])
   })
 })
 

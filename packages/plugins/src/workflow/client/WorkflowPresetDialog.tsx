@@ -40,6 +40,7 @@ const buildPresetDraft = (preset: WorkflowPresetView | undefined, seed: PresetDr
   confirmBeforeRun: preset?.confirmBeforeRun ?? seed?.confirmBeforeRun ?? false,
   pinned: preset?.pinned ?? seed?.pinned ?? false,
   notify: preset ? preset.notify : seed?.notify,
+  inputsChanged: false,
   dateRules: toDateRuleDrafts(preset?.dateRules ?? seed?.dateRules),
 })
 
@@ -89,7 +90,8 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
     const trimmedName = draft.name.trim()
     if (!trimmedName) return argsState.setError(t(COPY.presetsNameRequired))
     if (!draft.workflowName.trim()) return argsState.setError(t(COPY.presetsWorkflowRequired))
-    const payload = resolveLaunchPayload(draft, argsState, draft.dateRules, locale, true)
+    // Settings-only edits must not reorder arguments or pin defaults in the approved preset.
+    const payload = resolveLaunchPayload(draft, argsState, draft.dateRules, locale, true, draft.inputsChanged ? undefined : preset)
     if (!payload) return
     const desc = draft.description.trim()
     void saveCtl.run('preset_save', {
@@ -124,7 +126,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
             placeholder={t(COPY.presetsFieldWorkflowPlaceholder)}
             onChange={(e) => {
               const nextSchema = savedWorkflows.find((w) => w.name === e.target.value)?.inputSchema
-              patchDraft({ workflowName: e.target.value, dateRules: pruneDateRuleDrafts(draft.dateRules, collectWorkflowDateFields(extractSchemaFormFields(nextSchema).fields)) })
+              patchDraft({ inputsChanged: true, workflowName: e.target.value, dateRules: pruneDateRuleDrafts(draft.dateRules, collectWorkflowDateFields(extractSchemaFormFields(nextSchema).fields)) })
               argsState.reset(nextSchema, undefined)
             }}
           />
@@ -135,7 +137,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
           notify={draft.notify} allowDefaultNotify onNotifyChange={(notify) => patchDraft({ notify })}
           showUnknownNode resetKey={resetIdentity} selectSize="md" inline={inline} argsState={argsState}
-          dateRules={draft.dateRules} onDateRulesChange={(dateRules: WorkflowDateRuleDraft[]) => patchDraft({ dateRules })}
+          dateRules={draft.dateRules} onDateRulesChange={(dateRules: WorkflowDateRuleDraft[]) => patchDraft({ inputsChanged: true, dateRules })}
         />
         <SwitchField label={t(COPY.presetsFieldConfirm)} hint={t(COPY.presetsFieldConfirmHint)} checked={draft.confirmBeforeRun} onChange={(confirmBeforeRun) => patchDraft({ confirmBeforeRun })} />
         <SwitchField label={t(COPY.presetsFieldPinned)} hint={t(COPY.presetsFieldPinnedHint)} checked={draft.pinned} onChange={(pinned) => patchDraft({ pinned })} rowClass="wf-preset-confirm-row" />

@@ -17,7 +17,7 @@ import {
   type ConversationSummary,
   type ContextReference,
 } from '@helmx/protocol'
-import type { WorkflowAutomation } from '../../workflow-automation.js'
+import { WorkflowLaunchError, type WorkflowAutomation } from '../../workflow-automation.js'
 import { automationSourceHash, automationTarget, bindingPassesPayload, prepareAutomationBinding } from '../automation.js'
 import type { RunRuntimeCaps, WorkflowMeta } from '../dsl/types.js'
 import { WORKFLOW_NOTIFY_SCHEMA, workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
@@ -598,11 +598,11 @@ export class RunCoordinatorCore {
         run.settleError ??= settledError
       }
     }
-    if (run.header.kind === 'workflow' && run.header.trigger !== undefined) {
+    if (run.header.kind === 'workflow' && run.header.notify !== undefined) {
       try {
-        if (await this.notifyAutomationSettlement(run.runId, getSummary)) await repo.flush()
+        if (await this.notifyStandaloneSettlement(run.runId, getSummary)) await repo.flush()
       } catch (error) {
-        writeRedactedStderr(redact, `workflow ${run.runId}: automation settlement notification failed`, error)
+        writeRedactedStderr(redact, `workflow ${run.runId}: standalone settlement notification failed`, error)
       }
     }
     if (!this.closed && !this.isHostClosing()) {
@@ -614,13 +614,13 @@ export class RunCoordinatorCore {
     }
   }
 
-  async notifyAutomationSettlement(runId: string, getSummary: () => WorkflowRunSummary): Promise<boolean> {
+  async notifyStandaloneSettlement(runId: string, getSummary: () => WorkflowRunSummary): Promise<boolean> {
     const { host, repo } = this
-    if (this.closed || this.isHostClosing() || host.notifyAutomationSettlement === undefined) return false
+    if (this.closed || this.isHostClosing() || host.notifyStandaloneSettlement === undefined) return false
     const header = repo.tryGetHeader(runId)
     if (header?.phase !== 'settled' || header.notifiedAt !== undefined) return false
-    if (!(await host.notifyAutomationSettlement(getSummary()))) return false
-    repo.confirmParentNotification(runId)
+    if (!(await host.notifyStandaloneSettlement(getSummary()))) return false
+    repo.confirmSettlementNotification(runId)
     return true
   }
 
@@ -642,7 +642,7 @@ export class RunCoordinatorCore {
       nodeCount: header.kind === 'workflow' ? header.settledNodeCount : undefined,
       execution: subagent !== undefined ? subagentExecutionOf(subagent, detail) : undefined,
     }))
-    repo.confirmParentNotification(header.id, getSettledHeader)
+    repo.confirmSettlementNotification(header.id, getSettledHeader)
     return true
   }
 }
@@ -878,7 +878,7 @@ export class WorkflowService {
     },
     run: async (input) => {
       this.core.assertNotClosed()
-      const { presetId, trigger, fingerprint, notify, payload } = parseOrThrow(AUTOMATION_RUN_SCHEMA, input, 'Invalid workflow automation launch')
+      const { presetId, trigger, fingerprint, notify: override, payload } = parseOrThrow(AUTOMATION_RUN_SCHEMA, input, 'Invalid workflow automation launch')
       if ([trigger.id, trigger.rev, trigger.deliveryId].some(value => this.core.redact(value) !== value)) {
         throw new HelmxError('validation_error', '触发来源标识不得包含已登记的机密', 400)
       }
@@ -895,10 +895,13 @@ export class WorkflowService {
         }
         payloadSnapshot = JSON.parse(encodeBoundedJson(payload, MAX_WORKER_MESSAGE_BYTES, 'workflow webhook payload')!)
       }
+      const notify = override ?? this.presets.getRaw(presetId).notify ?? 'auto'
       this.pendingAutomationLaunches++
       try {
         const { id } = await this.launch({ preset: presetId }, undefined, { fingerprint, trigger: triggerSnapshot, notify, payload: payloadSnapshot })
         return { id }
+      } catch (error) {
+        throw new WorkflowLaunchError(error, notify)
       } finally {
         this.pendingAutomationLaunches--
       }
@@ -1564,7 +1567,7 @@ export class WorkflowService {
       presetName: resolvedPreset?.name ?? rerunHeader?.presetName,
       trigger: automation?.trigger,
       notify: conversationId === undefined
-        ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? (automation ? 'auto' : 'always')
+        ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? 'always'
         : undefined,
       automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
       skillSource,

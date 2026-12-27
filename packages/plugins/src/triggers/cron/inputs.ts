@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { pickDefinedFields, HelmxError, s, type Infer } from '@helmx/protocol'
 import {
-  replyAddress, WORKFLOW_TARGET_INPUT, TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
+  EXPECTED_TRIGGER_REV, assertTriggerRevision, replyAddress, WORKFLOW_TARGET_INPUT, TRIGGER_DELETE_OUTPUT, TRIGGER_ID_INPUT, TRIGGER_ID_SCHEMA, hasTargetPatch,
   DEFAULT_TRIGGER_KEEP_LAST, MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST,
   assertTriggerTargetPatchSyntax, mergeTriggerTargetPatch, pickTriggerTarget,
 } from '../contracts.js'
@@ -53,6 +53,7 @@ export const CRON_CREATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, { sched
 export type CronCreateInput = Infer<typeof CRON_CREATE_INPUT_SCHEMA>
 
 export const CRON_UPDATE_INPUT_SCHEMA = s.extend(CRON_BASE_INPUT_SCHEMA, {
+  expectedRev: EXPECTED_TRIGGER_REV,
   schedule: s.optional(schedule),
   text,
 })
@@ -82,6 +83,7 @@ export function buildUpdatedCronJob(
   now: number,
   redact: (text: string) => string = (t) => t,
 ): CronJob {
+  assertTriggerRevision(prevJob, input.expectedRev)
   const nextScheduleRaw = input.schedule ?? prevJob.schedule
   const nextTimezone = input.timezone ?? prevJob.timezone
   assertValidSchedule(nextScheduleRaw, nextTimezone)

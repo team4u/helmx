@@ -56,9 +56,8 @@ test('纯逻辑：Phase 分组 / 日志 / 统计 / 模型聚合 / 恢复与重�
   assert.deepEqual([m.canReplayWorkflowRun(run({ status: 'completed', kind: 'workflow' })), m.canReplayWorkflowRun(run({ status: 'completed', kind: 'subagent' })), m.canReplayWorkflowRun(run({ status: 'failed' }))], [true, false, false])
 
   const skipped = [{ runId: 'wf_3', reason: 'workflow_action_uncertain', kind: 'not_resumable' }, { runId: 'wf_4', reason: 'node offline', kind: 'failed' }]
-  const resumed = [{ id: 'wf_1', notify: 'never' }, { id: 'wf_2' }]
-  assert.deepEqual(m.parseResumeFailedResult({ resumed, skipped }), { resumed, skipped })
-  assert.deepEqual(m.parseResumeFailedResult({ resumed: [], skipped: [] }), { resumed: [], skipped: [] })
+  assert.deepEqual(m.parseResumeFailedResult({ resumed: [{ id: 'wf_1' }, { id: 'wf_2' }], skipped }), { resumedCount: 2, skipped })
+  assert.deepEqual(m.parseResumeFailedResult({ resumed: [], skipped: [] }), { resumedCount: 0, skipped: [] })
   for (const bad of [undefined, { resumed: [] }, { resumed: [{ name: 'no-id' }], skipped: [] }, { resumed: [], skipped: [{ runId: 'wf_x' }] }, { resumed: [], skipped: [{ ...skipped[0], kind: 'unknown' }] }]) assert.equal(m.parseResumeFailedResult(bad), undefined)
 
   const t0 = 1_700_000_000_000

@@ -477,7 +477,7 @@ export class StartupRecoveryCoordinator {
       const { repo, redact } = this.core
       const maybeQueueOutbox = (header: RunHeader, settledDuringRecovery = false): void => {
         if (header.notifiedAt !== undefined) return
-        if ((header.kind === 'workflow' && header.trigger !== undefined) ||
+        if ((header.kind === 'workflow' && header.notify !== undefined) ||
           (header.conversationId !== undefined && header.notifyParentOnSettle === true)) {
           this.pendingOutboxNotifies.push({ header, settledDuringRecovery })
         }
@@ -639,11 +639,11 @@ export class StartupRecoveryCoordinator {
 
   private async notifyOutbox(header: RunHeader, settledDuringRecovery: boolean): Promise<void> {
     const { host, repo } = this.core
-    if (header.kind === 'workflow' && header.trigger !== undefined) {
+    if (header.kind === 'workflow' && header.notify !== undefined) {
       const { notify } = header
       const summary = repo.summaryOfHeader(header)
       if (settledDuringRecovery) await host.onRunSettled?.(summary)
-      await this.core.notifyAutomationSettlement(header.id, () => {
+      await this.core.notifyStandaloneSettlement(header.id, () => {
         if (header.status !== 'completed' || !header.hasResult || notify === 'never') return summary
         const { result } = this.loadOutboxDetail(header)
         if (result === undefined && notify === 'auto') {

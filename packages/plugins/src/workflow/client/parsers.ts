@@ -243,10 +243,7 @@ export function parseResumeFailedResult(raw: unknown) {
   if (!r) return undefined
   const resumed = parseStrictArray(r['resumed'], (i) => {
     const o = rec(i)
-    const id = o && nonEmpty(o, 'id')
-    if (!o || id === undefined) return undefined
-    const notify = enm(o['notify'], VALID_NOTIFY_POLICIES)
-    return o['notify'] === undefined || notify !== undefined ? { id, ...opt('notify', notify) } : undefined
+    return o && nonEmpty(o, 'id') ? true : undefined
   })
   const skipped = parseStrictArray(r['skipped'], (i) => {
     const o = rec(i)
@@ -255,7 +252,7 @@ export function parseResumeFailedResult(raw: unknown) {
     if (runId === undefined || reason === undefined || (kind !== 'not_resumable' && kind !== 'failed')) return undefined
     return { runId, reason, kind }
   })
-  return resumed && skipped ? { resumed, skipped } : undefined
+  return resumed && skipped ? { resumedCount: resumed.length, skipped } : undefined
 }
 
 function parseRunIdentity(r: Rec) {

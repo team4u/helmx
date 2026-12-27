@@ -231,11 +231,11 @@ const presets = [
 ]
 const workflowTriggers = {
   docs: {
-    crons: { jobs: [{ id: 'report', schedule: '0 9 * * *', timezone: 'UTC', catchUp: false, enabled: true, workflowPresetId: 'daily-preset', workflowFingerprint: 'first' }] },
-    webhooks: { webhooks: [{ id: 'report', hasSecret: true, createdAt: 1, workflowPresetId: 'daily-preset', lastError: 'Binding changed' }] },
+    crons: { jobs: [{ id: 'report', rev: 'cron-a', schedule: '0 9 * * *', timezone: 'UTC', catchUp: false, enabled: true, workflowPresetId: 'daily-preset', workflowFingerprint: 'first' }] },
+    webhooks: { webhooks: [{ id: 'report', rev: 'hook-a', hasSecret: true, createdAt: 1, workflowPresetId: 'daily-preset', lastError: 'Binding changed' }] },
   },
   conversations: [makeConversation({ id: 98, title: 'Unrelated conversation', tags: ['cron:report'] })],
-  plugins: [makePlugin({ id: workflowPluginId })],
+  plugins: [makePlugin({ id: workflowPluginId }), makePlugin({ id: 'builtin:triggers' })],
   pluginDocs: { [`${workflowPluginId}/runs-signal`]: { rev: 1, activityItems: [] } },
 }
 
@@ -345,14 +345,14 @@ describe('workflow trigger bindings', () => {
       assert.match(dialog.textContent ?? '', /keeps the existing authorization/)
       await actClick(findTab(dialog, 'Silent'))
       await actClick(buttonByText(dialog, /^Save$/))
-      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', notify: 'never' } })
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', expectedRev: 'cron-a', notify: 'never' } })
       assert.equal(patches.at(-1)?.patch.trigger, 'cron:report')
 
       await actClick(buttonByText(currentDialog(host), 'Edit binding'))
       dialog = currentDialog(host)
       await actClick(mustQuery(dialog, '[aria-label="Rebind to the current version"]'))
       await actClick(buttonByText(dialog, 'Authorize and save'))
-      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', workflowPresetId: 'daily-preset' } })
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', expectedRev: 'cron-a', workflowPresetId: 'daily-preset' } })
 
       setParams({ tab: 'webhook', trigger: 'webhook:report' })
       assert.match(host.textContent ?? '', /Binding changed/)
@@ -361,20 +361,45 @@ describe('workflow trigger bindings', () => {
       assert.ok(!dialog.querySelector('input[type="password"]'))
       await actClick(findTab(dialog, 'Use preset'))
       await actClick(buttonByText(dialog, /^Save$/))
-      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', notify: 'inherit' } })
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', expectedRev: 'hook-a', notify: 'inherit' } })
       await actClick(buttonByText(currentDialog(host), 'Edit binding'))
       dialog = currentDialog(host)
       await actClick(mustQuery(dialog, '[aria-label="Pass signed JSON"]'))
       await actClick(buttonByText(dialog, 'Authorize and save'))
-      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', workflowPresetId: 'webhook-preset', passPayload: false } })
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', expectedRev: 'hook-a', workflowPresetId: 'webhook-preset', passPayload: false } })
 
       await actClick(buttonByText(currentDialog(host), 'Edit binding'))
       dialog = currentDialog(host)
       await actClick(mustQuery(dialog, '[aria-label="Pass signed JSON"]'))
       await choosePreset(dialog, 'Daily shortcuts')
       await actClick(buttonByText(dialog, 'Authorize and save'))
-      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', workflowPresetId: 'daily-preset', notify: 'always', passPayload: false } })
+      assert.deepEqual(writeCalls().at(-1), { actionId: 'webhook_update', input: { id: 'report', expectedRev: 'hook-a', workflowPresetId: 'daily-preset', notify: 'always', passPayload: false } })
     }, { trigger: 'cron:report' })
+  })
+
+  test('a concurrent rebind cannot turn a notification edit into an authorization', async () => {
+    let store: ReturnType<typeof useHelmxExternalStore>
+    function ManagerWithStore({ scope }: { scope: Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'> }) {
+      store = useHelmxExternalStore()
+      return managerEl({ ...scope, inlineDialog: true })
+    }
+    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : {})
+    await withBuiltinScreen(workflowTriggers, spy, scope => e(ManagerWithStore, { scope }), async ({ host }) => {
+      const dialog = currentDialog(host)
+      await actClick(findTab(dialog, 'Silent'))
+      const save = buttonByText(dialog, /^Save$/)
+      assert.ok(!save.disabled)
+      const changed = { ...workflowTriggers.docs.crons.jobs[0], rev: 'cron-b', workflowPresetId: 'webhook-preset' }
+      await act(async () => {
+        store.updateLive(prev => applyEventFrame({ ...prev, seq: 0 }, { seq: 1, event: {
+          type: 'plugin.doc.updated', doc: { pluginId: 'builtin:triggers', name: 'crons', value: { jobs: [changed] } },
+        } }))
+      })
+      assert.match(dialog.textContent ?? '', /changed while you were editing/)
+      assert.ok(save.disabled)
+      await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ctrlKey: true, key: 'Enter' })) })
+      assert.ok(!spy.actionCalls.some(call => call.actionId === 'cron_update'))
+    }, { trigger: 'edit:cron:report' })
   })
 
   test('triggering a workflow from the list leaves notifications to the run', async () => {
