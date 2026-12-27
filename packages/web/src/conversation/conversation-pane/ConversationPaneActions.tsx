@@ -1,16 +1,17 @@
-/** Action cluster of the conversation top bar: outline, workbench toggle, more menu (new topic leads). */
+/** Action cluster of the conversation top bar: changes, outline, workbench toggle, more menu (new topic leads). */
 import { useRef } from 'react'
 import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, useScreenTopbarNavigation, useScreenTopbarTrailing,
 } from '@helmx/ui'
+import { ChangesButton } from '../../assistant/AssistantActivity.js'
 import { ConversationMenuGroups } from '../../ui/ConversationMenuGroups.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
 import { useHelmxSelector, useStoreActions } from '../../lib/store-context.js'
 import { RIGHT_STAGE_INLINE_MIN_WIDTH } from '../../lib/types.js'
-import { useMinWidthMediaQuery } from '../../lib/use-media-query.js'
+import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../../lib/use-media-query.js'
 import { canCompareConversations } from '../../lib/workbench-navigation.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
@@ -35,7 +36,7 @@ function CompareConversationItem({ conversationId, onSelect }: { conversationId:
 export interface ConversationPaneActionsProps {
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
   actionPending: string | null; archived: boolean; canManageArchive: boolean
-  outline: ConversationPaneOutline; showOutline?: boolean; timelineHasItems: boolean
+  outline: ConversationPaneOutline; timelineHasItems: boolean
   workbench: { tabs: ReadonlyArray<WorkbenchTab>; active?: boolean }
   menuGroups?: readonly (readonly ConversationMenuItem[])[]
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
@@ -46,12 +47,14 @@ export interface ConversationPaneActionsProps {
 
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
-  outline, showOutline = true, timelineHasItems, workbench, menuGroups, moreOpen, onMoreOpenChange,
+  outline, timelineHasItems, workbench, menuGroups, moreOpen, onMoreOpenChange,
   runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
   const hostNavigation = useScreenTopbarNavigation()
+  // Reserve title space when the tab switcher or focus controls join the top bar.
+  const restoreInMenu = useMaxWidthMediaQuery(360) && !!hostTopbarTrailing
   const moreButtonRef = useRef<HTMLButtonElement | null>(null)
   const moreInteractedOutsideRef = useRef(false)
   const suppressCloseFocusRef = useRef(false)
@@ -64,10 +67,11 @@ export function ConversationPaneActions({
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
   const workbenchLabel = workbenchPanels === '' ? t('common.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
-  const showOutlineEntry = showOutline && (timelineHasItems || outline.paged)
+  const showOutlineEntry = timelineHasItems || outline.paged
 
   return (
     <div className="pane-actions">
+      {conversation.parentConversationId === undefined && <ChangesButton conversationId={conversation.id} />}
       {showOutlineEntry ? (
         <ConversationOutlinePopover
           open={outline.open} onOpenChange={outline.onOpenChange} hasItems={showOutlineEntry}
@@ -77,7 +81,7 @@ export function ConversationPaneActions({
           source={outline.source} onSelectTarget={outline.onSelectTarget}
         />
       ) : null}
-      {onRestoreRightStage !== undefined ? (
+      {onRestoreRightStage && !restoreInMenu ? (
         <IconButton size="sm" icon="panel-right-open" className="conv-right-stage-restore-btn" label={t('conv.pane.restoreRightStage')} onClick={onRestoreRightStage} />
       ) : null}
       {onOpenWorkbench !== undefined ? (
@@ -108,6 +112,11 @@ export function ConversationPaneActions({
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onNewThread() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="plus" size={13} />{t('conv.pane.newTopicCmd')}</span>
               </DropdownMenuItem>
+              {onRestoreRightStage && restoreInMenu && (
+                <DropdownMenuItem icon="panel-right-open" onSelect={() => { suppressCloseFocusRef.current = true; onRestoreRightStage() }}>
+                  {t('conv.pane.restoreRightStage')}
+                </DropdownMenuItem>
+              )}
               {!isSplit && <CompareConversationItem conversationId={conversation.id} onSelect={prepareDialog} />}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>

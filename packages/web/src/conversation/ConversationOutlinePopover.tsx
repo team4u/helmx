@@ -355,7 +355,7 @@ export function ConversationOutlinePopover({
         <Button
           ref={triggerRef}
           size="sm"
-          icon={<HelmxIcon name="list-tree" size={12} />}
+          icon="list-tree"
           className={`conversation-outline-trigger${open ? ' is-open' : ''}`}
           aria-label={t('conv.outline.nav', { label: effectiveAccessibilityLabel })}
           title={effectiveAccessibilityLabel}

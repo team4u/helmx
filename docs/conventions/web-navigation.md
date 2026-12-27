@@ -31,7 +31,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 | Hash 路径形态 | 目标视图说明 | 支持的专用路径段 / 查询参数 |
 | :--- | :--- | :--- |
 | `#/assistant` | 我的助手 | 无可恢复场景时的快捷入口。打开最近更新的独立、未归档的 `@assistant` 顶层人类会话，时间相同时选 ID 较大者。没有候选时进入标准新话题待命页。已有会话复用 `#/c/<id>` 的标签、草稿和工作台。置顶只影响列表位置。 |
-| `#/c/<id>` | 已落库会话 | `?entry=<entryId>` 定位条目（严格正整数），优先于 `?view=map` 脉络视图。对话和脉络共用标签及输入框。 |
+| `#/c/<id>` | 已落库会话 | `?entry=<entryId>` 定位时间线条目（严格正整数）。工作区只保存会话路径 `c/<id>`。 |
 | `#/a/<profileId>` 或 `#/a/<profileId>/scope/<pluginId>/<id>` | Agent 新建待命页 | `?node=<nodeId>&cwd=<dir>`（草稿执行环境绑定） |
 | `#/overview` | 多智能体任务总览 | `sp.*` 筛选条件参数 |
 | `#/settings/profiles[/<profileId>]` | Profile 管理中心（默认根路由） | 可选当前选中 Profile |
@@ -226,7 +226,7 @@ flowchart LR
   - **`Alt+W` / `Alt+Shift+T`（关闭 / 恢复最近关闭标签）**：`Alt+W` 关闭当前聚焦的主标签或工作台标签（避开浏览器 `Mod+W`，兼顾 macOS `Option+W` 物理键码 `KeyW`）；`Alt+Shift+T` 恢复最近关闭的主标签（`recentlyClosed`）；
   - **`Alt+↑` / `Alt+↓`（工作集相邻会话扫读）**：按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析、不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；
   - **裸 `/`（当前面板工具栏检索聚焦）**：焦点不在可编辑控件且无打开浮层时，依次命中：当前聚焦面板内 `<ScreenToolbar>` 的可见 `<SearchBox>` 输入框 → 本栏折叠搜索的切换按钮（`.screen-toolbar [data-search-toggle]:not([disabled])`，点击展开并聚焦，不借用另一栏）→ 可见侧栏过滤输入框或筛选切换按钮；
-  - **`Mod+G`（大纲浮层切换）**：只对当前聚焦面板生效——宿主向激活面板**单次**派发可取消的 `helmx:shortcut`（`action: 'toggle-outline'`，窄屏覆盖层固定派发给 `split`），由该面板内挂载且可见的大纲认领（会话大纲、Markdown 文件/制品预览大纲与经 `usePanelShortcut` 配合 `[data-helmx-outline-popover="true"]` 的插件视图共用同一认领契约：处理后 `preventDefault`，已被认领的事件其他消费者跳过），宿主仅在认领后消费原始按键；无大纲的面板（如工作台）不跨面板回退、不劫持浏览器快捷键；会话大纲在窄容器（`<= 680px`）下把顶栏触发器收进 `···` 菜单（无内容时顶栏与菜单都不占位），浮层改锚定该菜单按钮，`Mod+G` 仍经其可见性认领，`Esc`/快捷键关闭后焦点回到菜单按钮，而指针点选外部控件（如输入框）关闭时不抢回焦点；大纲里的单笔工具失败只投影为左侧 `--err` 的 `×`（读屏播报「失败」），标题与耗时保持中性、整行不染红，回合级失败仍由助手行的状态徽标表达；
+  - **`Mod+G`（大纲浮层切换）**。宿主向当前聚焦面板派发一次可取消的 `helmx:shortcut`（`action: 'toggle-outline'`），窄屏覆盖层打开时派发给 `split`。会话、Markdown 文件与产物预览、插件视图通过 `usePanelShortcut` 认领可见的大纲，插件浮层标注 `[data-helmx-outline-popover="true"]`。处理后调用 `preventDefault`，其他消费者跳过。无人认领时保留浏览器快捷键。会话大纲始终锚定顶栏的大纲按钮。按 `Esc` 或快捷键关闭后焦点回到该按钮，点选外部控件时焦点留在所选控件。
   - **`Mod+K` / `Mod+/` / `Mod+B` / `Mod+J` / `Mod+I` / `Mod+Shift+O` / `Ctrl+L` / `Ctrl+;` / `Ctrl+O`**：分别对应命令面板、快捷键总览、折叠侧栏、展开/收起右侧舞台（右舞台为空且主屏为会话时默认打开工作台，非会话页打开分屏模式命令面板 `splitMode: true`）、聚焦输入框（先向当前聚焦的 `screen` / `workbench` 面板派发可取消的 `focus-composer` 事件以允许终端等交互式画布认领焦点，未被认领时回落至当前会话/待命页对话框；Linux/Windows 终端已聚焦时原始 `Ctrl+I` 仍由 xterm 直达 PTY）、新建话题/待命页切角色、模型切换器、输入框 `+` 菜单与过程分组折叠。
 - **统一 `Escape` 分层退出栈**：自顶向下按确定优先级消费，任一层命中即停止向下泄漏——① IME 组合态 / 已被子组件 `defaultPrevented` / 已打开模态与弹层（`hasAnyOpenOverlay`）/ 顶栏行内重命名输入（`isInlineInputEscapeTarget`）仅清空 `Esc × 2` 预备态而不穿透；② 右侧舞台放大态（`rightMaximized`，且焦点不在右侧可编辑控件内）优先还原分屏；③ 焦点在工作台面板标签或斜体预览标签（且非右侧可编辑控件）时关闭该右侧标签；④ 当前聚焦面板为运行中/阻塞/压缩中的会话时触发 `Esc × 2` 两次确认中止；⑤ 主舞台聚焦但右侧存在斜体预览标签（且非右侧可编辑控件）时关闭该预览标签；⑥ 处于专注模式（`focusMode`）且焦点不在可编辑控件、当前无对话弹出时退出专注模式。
 - **作用域化插件命令（`CommandSpec`）与 `ShortcutsModal` 当前视图投影**：
