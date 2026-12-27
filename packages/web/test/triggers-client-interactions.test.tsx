@@ -391,6 +391,7 @@ describe('workflow trigger bindings', () => {
       assert.ok(!save.disabled)
       const changed = { ...workflowTriggers.docs.crons.jobs[0], rev: 'cron-b', workflowPresetId: 'webhook-preset' }
       await act(async () => {
+        assert.ok(store)
         store.updateLive(prev => applyEventFrame({ ...prev, seq: 0 }, { seq: 1, event: {
           type: 'plugin.doc.updated', doc: { pluginId: 'builtin:triggers', name: 'crons', value: { jobs: [changed] } },
         } }))
