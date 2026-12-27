@@ -65,3 +65,19 @@ export function validateProfileResources(raw: unknown): ProfileResource[] {
   if (issue) invalid(issue)
   return normalizeResources(raw as ProfileResource[])
 }
+
+export function suggestResourceNames(existing: readonly string[], labels: readonly string[]): string[] {
+  const used = new Set(existing.map(resourceNameKey))
+  return labels.map(label => {
+    const title = Array.from(label.trim())
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '' : ` (${n})`
+      const name = title.slice(0, 120 - suffix.length).join('').trimEnd() + suffix
+      const key = resourceNameKey(name)
+      if (!used.has(key)) {
+        used.add(key)
+        return name
+      }
+    }
+  })
+}

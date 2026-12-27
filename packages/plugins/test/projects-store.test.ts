@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { PluginActionContext, PluginDefinition } from '@helmx/protocol'
+import { suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import {
   PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
   PROJECTS_PLUGIN_ID as pluginId, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
-import { suggestResourceNames } from '../src/projects/resource-names.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import {
   MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,

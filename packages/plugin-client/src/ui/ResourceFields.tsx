@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
-import type { ProfileResource } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, type ProfileResource } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, ListRow, Select } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
 import { usePluginLocale } from '../i18n.js'
-import type { WorkspaceResource } from './resource-model.js'
+
+type WorkspaceResource = Extract<ProfileResource, { kind: 'workspace' }>
 
 export function WorkspaceSelect({ workspaces, value, onChange, disabled, unsetLabel, label, requireOnline, className, size }: {
   workspaces: readonly WorkspaceResource[]; value: string; onChange: (id: string) => void
@@ -29,7 +30,7 @@ export function ResourceListRow({ resource, actions, disabled, onOpen, onEdit }:
   const nodes = useHostNodes()
   const { plugins } = usePlugins()
   const issue = resource.kind !== 'reference' ? nodeIssue(nodes, resource.nodeId, t)
-    : !plugins.some(p => p.id === resource.reference.provider && p.enabled)
+    : !plugins.some(p => p.id === resource.reference.provider && isPluginSummaryActive(p))
       ? t(`Provider unavailable · ${resource.reference.provider}`, `提供方不可用 · ${resource.reference.provider}`) : undefined
   const path = resource.kind === 'reference' ? resource.reference.hint ?? resource.reference.id
     : resource.kind === 'file' ? resource.path : resource.cwd

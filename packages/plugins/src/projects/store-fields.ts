@@ -1,11 +1,10 @@
 import {
-  HelmxError, assertProfileId, isAbsoluteTargetPath, normalizeResources,
+  HelmxError, assertProfileId, isAbsoluteTargetPath, normalizeResources, resourceNameKey,
   type HelmxPluginContext,
 } from '@helmx/protocol'
 import { NOTES_PLUGIN_ID } from '../notes/navigation.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../notes/scope-contract.js'
 import { assertProfileActive, hasControlChar } from '../shared-helpers.js'
-import { nameKey } from './resource-names.js'
 import type { Project, ProjectResource } from './contracts.js'
 
 function invalid(message: string): never {
@@ -42,7 +41,7 @@ async function validateNoteScopes(ctx: HelmxPluginContext, resources: ProjectRes
 export async function validateProject(ctx: HelmxPluginContext, project: Project, projects: Project[], previous?: Project): Promise<void> {
   project.name = project.name.trim()
   if (!project.name) invalid('Project name cannot be blank')
-  if (projects.some(other => other.id !== project.id && nameKey(other.name) === nameKey(project.name))) {
+  if (projects.some(other => other.id !== project.id && resourceNameKey(other.name) === resourceNameKey(project.name))) {
     throw new HelmxError('project_name_conflict', `Project name '${project.name}' is already in use`, 409)
   }
   project.resources = normalizeResources(project.resources)

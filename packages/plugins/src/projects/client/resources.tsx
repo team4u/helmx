@@ -45,6 +45,7 @@ function ResourceEditor({ project, item, close, saved }: {
   const action = usePluginAction({ onSuccess: saved })
   const isDefault = !!original && original.id === base.defaultWorkspaceId
   return <ResourceEditorDialog<ScopeResource, NoteScopeChoice> resources={base.resources} item={original} extra={scopeEditor}
+    picker={{ target: `${notesId}/picker`, label: t('Note', '笔记'), unavailable: t('Notes is unavailable.', '笔记插件不可用。') }}
     pending={action.pending} error={action.error} closeWatcher={false} onClose={close}
     removeDescription={isDefault ? t('This also clears the default working directory. Files stay on disk.', '同时清除默认工作目录，磁盘文件会保留。') : undefined}
     onChange={resources => void action.run('update', {

@@ -151,7 +151,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
           await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
         }
         await actClick(host.querySelector('button[aria-label="Edit Guide"]'))
-        assert.match(dialog().textContent!, /Notes is unavailable/)
+        assert.match(dialog().textContent!, /Reference picker unavailable/)
         await actType(dialog().querySelector('input'), 'Handbook')
         await actClick(buttonByText(dialog(), 'Apply'))
         await actClick(host.querySelector('button[aria-label="Edit Docs"]'))

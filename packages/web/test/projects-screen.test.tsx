@@ -27,6 +27,7 @@ const slot = (pluginId: string, id: string, target: string, module: string, comp
   pluginId, surface: 'plugin.slot' as const, spec: { id, target, client: { module, export: component } },
 })
 const slots = [
+  slot('builtin:notes', 'notes-profile-picker', 'builtin:profile/resource-picker', 'notes-picker.tsx', 'NotesPicker'),
   slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
   slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
@@ -766,7 +767,7 @@ test('profile editor reuses the Notes picker for individual references without p
     <ProfileResourcesCard disabled={false} resources={[]} onChange={next => { saved = next }} />
   </PluginClientContext.Provider>, async ({ container }) => {
     await click('Add resource', container)
-    await click('Note', dialog())
+    await click('Reference', dialog())
     await click('Research', dialog())
     assert.ok(!dialog().querySelector('[aria-label="Select Work"]'))
     await actClick(labeled(folder))

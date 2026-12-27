@@ -1,23 +1,23 @@
 import { useMemo, useState } from 'react'
-import { isAbsoluteTargetPath, type ContextReference, type ProfileResource } from '@helmx/protocol/browser'
+import { PROFILE_RESOURCE_PICKER_SLOT, RESOURCE_MAX_ITEMS, resourceNameKey, suggestResourceNames, isAbsoluteTargetPath, type ContextReference, type ProfileResource } from '@helmx/protocol/browser'
 import { Button, Callout, ConfirmDialog, Field, Input, ModalDialog, SegmentedControl, Select, Stack } from '@helmx/ui'
 import { nodeIssue } from '../conversation-context.js'
 import { useHostNodes, usePlugins } from '../conversation-hooks.js'
 import { usePluginLocale } from '../i18n.js'
 import { PluginSlot } from '../plugin-slot.js'
 import { DirectoryInput } from './DirectoryInput.js'
-import { resourceNameKey, suggestResourceNames } from './resource-model.js'
+import { usePluginClientHost } from '../host-port.js'
 import { buildNodeSelectOptions, resolveSchemaFieldCopy } from './schema-field-model.js'
 
 type Named = { id: string; name: string }
 type ReferenceChoice = { reference: ContextReference }
-const notesId = 'builtin:notes'
 const newId = () => crypto.getRandomValues(new Uint32Array(4)).join('-')
 
 /** The picker can contribute additional selection types without adding them to profile resources. */
 export interface ResourceEditorDialogProps<R extends Named = never, C extends object = never> {
   resources: readonly (ProfileResource | NoInfer<R>)[]
   item?: ProfileResource | NoInfer<R>
+  picker?: { target: string; label: string; unavailable: string }
   extra?: {
     is: (item: ProfileResource | R) => item is R
     choice: (item: R) => C
@@ -35,12 +35,15 @@ export interface ResourceEditorDialogProps<R extends Named = never, C extends ob
 }
 
 export function ResourceEditorDialog<R extends Named = never, C extends object = never>({
-  resources, item, extra, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
+  resources, item, extra, picker, pending, error, removeDescription, closeWatcher, submitLabel, onClose, onChange,
 }: ResourceEditorDialogProps<R, C>) {
   const locale = usePluginLocale()
   const t = (en: string, zh: string) => locale === 'zh-CN' ? zh : en
   const nodes = useHostNodes()
-  const { plugins } = usePlugins()
+  const host = usePluginClientHost()
+  usePlugins()
+  const target = picker?.target ?? PROFILE_RESOURCE_PICKER_SLOT
+  const provider = host.slots.collectItems(target, undefined)[0]?.pluginId
   const common = (r: ProfileResource | R): r is ProfileResource => !extra?.is(r)
   const original = item && common(item) ? item : undefined
   const [kind, setKind] = useState<ProfileResource['kind']>(original?.kind ?? (item ? 'reference' : 'workspace'))
@@ -51,15 +54,15 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
     : original?.kind === 'reference' ? [{ reference: original.reference }] : [])
   const others = useMemo(() => resources.filter(r => r.id !== item?.id), [resources, item])
   const [selectionValid, setSelectionValid] = useState(false)
-  const disabledIds = useMemo(() => others.flatMap(r => !extra?.is(r) && 'reference' in r && r.reference.provider === notesId
-    ? [r.reference.id] : []), [extra, others])
+  const disabledIds = useMemo(() => others.flatMap(r => !extra?.is(r) && 'reference' in r && r.reference.provider === provider
+    ? [r.reference.id] : []), [extra, others, provider])
   const pickerProps = useMemo(() => extra?.pickerProps(others.filter(extra.is).map(extra.choice)), [extra, others])
   const [removing, setRemoving] = useState(false)
   const workspace = kind === 'workspace'
   const reference = kind === 'reference'
   const issue = !reference && node ? nodeIssue(nodes, node, t) : undefined
   const choice = choices.length === 1 ? choices[0] : undefined
-  const available = 64 - resources.length
+  const available = RESOURCE_MAX_ITEMS - resources.length
   const remaining = Math.max(0, available - choices.length)
   const overLimit = !item && (reference ? choices.length : 1) > available
   const existing = others.map(r => r.name)
@@ -73,10 +76,11 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
   const selectionChanged = choice && originalChoice && describe(choice).key !== describe(originalChoice).key
   const changed = !item || display !== item.name || (original && original.kind !== 'reference'
     ? node !== original.nodeId || path.trim() !== (original.kind === 'workspace' ? original.cwd : original.path) : selectionChanged)
-  const notesEnabled = plugins.some(p => p.id === notesId && p.enabled)
+  const compatible = provider && choices.every(c => !('reference' in c) || c.reference.provider === provider)
+  const canPick = compatible && (!original || original.kind !== 'reference' || original.reference.provider === provider)
   const invalidPath = !!path.trim() && (!isAbsoluteTargetPath(path.trim()) || path.split(/[\\/]/).includes('..') || path.trim().length > 2048)
   const valid = !!display && !!changed && !overLimit && !duplicate && (reference
-    ? (item ? !!choice : choices.length > 0) && (notesEnabled ? selectionValid : !!item && !selectionChanged)
+    ? (item ? !!choice : choices.length > 0) && (canPick ? selectionValid : !!item && !selectionChanged)
     : !!node && !issue && !!path.trim() && !invalidPath)
   const submit = () => {
     if (!valid || pending || !display) return
@@ -103,7 +107,7 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
       {!item && <SegmentedControl<ProfileResource['kind']> value={kind} aria-label={t('Resource type', '资料类型')}
         onValueChange={next => { setKind(next); setName(''); setPath(''); setChoices([]) }} items={[
           { value: 'workspace', label: t('Directory', '工作目录') }, { value: 'file', label: t('File', '文件') },
-          { value: 'reference', label: t('Note', '笔记') },
+          ...(provider ? [{ value: 'reference' as const, label: picker?.label ?? t('Reference', '引用') }] : []),
         ]} />}
       {!reference && <>
         <Field required label={t('Node', '节点')} error={issue}>
@@ -116,8 +120,8 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
           <DirectoryInput key={node} value={path} onChange={setPath} nodeId={node} mode={workspace ? 'directory' : 'file'} disabled={!node || !!issue} />
         </Field>
       </>}
-      {reference && <PluginSlot ownerPluginId={notesId} name="picker" mode="single"
-        fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
+      {reference && !canPick && <Callout tone="warn">{picker?.unavailable ?? t('Reference picker unavailable.', '引用选择器不可用。')}</Callout>}
+      {reference && canPick && <PluginSlot key={provider} ownerPluginId={target.split('/')[0]} name={target} mode="single"
         slotProps={{
           ...pickerProps, multiple: !item, disabledIds, disabledReason: t('Already added', '已添加'), value: choices,
           onValidityChange: setSelectionValid,
@@ -127,7 +131,7 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
         <span className="text-muted tabular-nums flex-1" role="status">{t(`${choices.length} selected · ${remaining} remaining`, `已选 ${choices.length} 项 · 剩余 ${remaining} 项`)}</span>
         {!!choices.length && <Button size="xs" variant="ghost" onClick={() => { setChoices([]); setName('') }}>{t('Clear selection', '清空选择')}</Button>}
       </div>}
-      {overLimit && <Callout tone="warn"><span role="alert">{t(`Limit of 64 resources. You can add ${available} more.`, `资料最多 64 项，还可添加 ${available} 项。`)}</span></Callout>}
+      {overLimit && <Callout tone="warn"><span role="alert">{t(`Limit of ${RESOURCE_MAX_ITEMS} resources. You can add ${available} more.`, `资料最多 ${RESOURCE_MAX_ITEMS} 项，还可添加 ${available} 项。`)}</span></Callout>}
       {(!reference || choice) && <Field label={t('Display name', '显示名称')} hint={choice && describe(choice).hint}
         error={duplicate ? t('This name is already in use.', '该名称已被使用。') : undefined}>
         <Input value={name} maxLength={120} placeholder={display} onChange={e => setName(e.target.value)} />
