@@ -12,6 +12,7 @@ import { clearComposerDirty, setComposerDirty } from '../src/conversation/compos
 import {
   getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/agent-standby/standby-drafts.js'
+import { changeSummary } from '../src/lib/conversation-index.js'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
@@ -289,6 +290,43 @@ describe('workspace-tabs-model (pure controller)', () => {
       [['c/1', false, 'Topic 1'], ['settings:models', true, 'Models & credentials'], ['c/2', false, 'Topic 2'], ['c/3', false, 'Topic 3'], ['c/4', false, 'Topic 4'], ['c/99', false, 'Fresh Thread']],
     )
     assert.equal(state.strip.activeKey, 'c/99')
+  })
+
+  test('a seeded preview ignores ongoing activity until the first new completion or update', () => {
+    const working = makeConv(1, { status: 'working' })
+    const catalog = makeCatalog({ conversations: [working] })
+    const seeded = seedSinglePreviewWorkspaceTab(convT(1), catalog)
+    const stable = reconcileWorkspaceTabsCatalog(seeded, catalog)
+    assert.equal(stable, seeded)
+    assert.deepEqual(tabPairs(stable), [['c/1', true]])
+    for (const progress of [{ completionSeq: working.completionSeq + 1 }, { updatedAt: working.updatedAt + 1 }]) {
+      const advanced = makeCatalog({ conversations: [{ ...working, ...progress }] })
+      const pinned = reconcileWorkspaceTabsCatalog(stable, advanced)
+      assert.deepEqual(tabPairs(pinned), [['c/1', false]])
+      assert.deepEqual(pinned.suppressedAutoPinKeys, [])
+      assert.equal(reconcileWorkspaceTabsCatalog(pinned, advanced), pinned)
+    }
+  })
+
+  test('a directory preview opens its existing document without replacing another family or recording a close', () => {
+    const groupedUi = groupUiContributions(makeMultiDocUi('builtin:notes', 'library', 'Notes'))
+    const catalog = makeCatalog({ groupedUi })
+    const doc = notes({ path: 'a.md' })
+    const key = targetToWorkspaceTabKey(doc, groupedUi.screens)
+    let state = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), doc, catalog)
+    state = syncWorkspacePrimaryTarget(state, { kind: 'models' }, catalog)
+    state = syncWorkspacePrimaryTarget(state, notes(), catalog)
+    const merged = syncWorkspacePrimaryTarget(state, doc, catalog, { mode: 'preview' })
+    assert.deepEqual(tabPairs(merged), [[key, false], ['settings:models', true]])
+    assert.deepEqual(merged.strip.mru, [key, 'settings:models'])
+    assert.deepEqual(merged.recentlyClosed, [])
+    assert.equal(merged.lastReplacedTab, undefined)
+
+    const dirty = new Map([[state.strip.activeKey, { dirty: true }]])
+    state = applyWorkspaceTabDynamicMeta(state, state.strip.activeKey, { dirty: true }, catalog)
+    const kept = syncWorkspacePrimaryTarget(state, doc, catalog, { dynamicMetaByKey: dirty })
+    assert.deepEqual(tabPairs(kept), [[key, false], ['settings:models', true], ['screen:builtin:notes/library', false]])
+    assert.equal(kept.strip.tabs[2]?.dirty, true)
   })
 
   test('live conversation status lights precedence & right-stage alignment', () => {
@@ -1329,6 +1367,46 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.dispose()
   })
 
+  test('leaving a pending replacement cancels it even if the conversation arrives later', () => {
+    const store = chatStore([1, 2])
+    try {
+      store.actions.openTarget(convT(2))
+      store.actions.openTarget(convT(3), { tabMode: 'pinned', replaceTarget: convT(2) })
+      store.actions.openTarget(convT(1))
+      store.updateLive(live => ({ ...live, conversations: changeSummary(live.conversations, 3, makeConv(3)) }))
+      assert.deepEqual(tabKeys(store), ['c/1', 'c/2'])
+      assert.deepEqual(store.getPrimaryTarget(), convT(1))
+      store.actions.openTarget(convT(3))
+      assert.deepEqual(tabKeys(store), ['c/1', 'c/3', 'c/2'])
+    } finally { store.dispose() }
+  })
+
+  test('single and batched catalog changes prune only deleted companions, including remembered stages', () => {
+    const store = chatStore([1, 2, 3])
+    try {
+      const change = (id: number, after?: ConversationSummary) => store.updateLive(live => ({
+        ...live, conversations: changeSummary(live.conversations, id, after),
+      }))
+      store.actions.openRightConversation(2)
+      change(4, makeConv(4))
+      store.actions.openRightConversation(4)
+      store.actions.openTarget(convT(3))
+      store.actions.openRightConversation(2)
+      const stage = store.getRightStage()
+      change(2, makeConv(2, { title: 'Renamed' }))
+      assert.equal(store.getRightStage(), stage)
+      change(4)
+      assert.deepEqual(store.getRightTarget(), convT(2))
+      store.runInBatch(() => {
+        change(2)
+        change(5, makeConv(5))
+      })
+      assert.deepEqual(store.getRightStage().tabs, [])
+      store.actions.activateWorkspaceTab('c/1')
+      assert.deepEqual(store.getRightStage().tabs, [])
+    } finally { store.dispose() }
+  })
+
   test('a conversation created in another window cannot replace the draft or inherit its workbench', () => {
     const store = chatStore([1])
     store.actions.openTarget(agentT('assistant'))
@@ -1783,6 +1861,36 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     reStore.actions.openFilePreview({ conversationId: 1, path: 'README.md', mode: 'preview' })
     reStore.actions.reorderRightTab('file:1:README.md', 0)
     assert.deepEqual([reStore.getNavSlice().rightStage.tabs.map(rightStageFrameKey), reStore.getNavSlice().rightStage.previewKey], [['file:1:README.md', 'wb:1:artifacts', 'c:2'], 'file:1:README.md'])
+  })
+
+  test('fresh navigation survives rekey and initial directory hydration, then follows real deletions', () => {
+    const store = chatStore([1], { plugins: [mkPlugin('ext:term')], uiContributions: [] })
+    const uiContributions = makeMultiDocUi('ext:term', 'workspace', 'Terminals', {
+      titleParam: 'id', itemStatus: { doc: 'summary', keyParam: 'id', pruneMissing: true },
+    })
+    const target = screenT('ext:term', 'workspace', { id: 'late' })
+    const key = 'screen:ext:term/workspace?id=late'
+    const updateDirectory = (items: { id: string; title: string }[]) => store.updateLive(live => ({
+      ...live, uiContributions, pluginDocs: { 'ext:term/summary': { items } },
+    }))
+    try {
+      store.actions.openTarget(target)
+      assert.equal(stripOf(store).activeKey, 'screen:ext:term/workspace')
+      updateDirectory([])
+      assert.equal(stripOf(store).activeKey, key)
+      assert.deepEqual(store.getPrimaryTarget(), target)
+      updateDirectory([{ id: 'late', title: 'Late terminal' }])
+      assert.equal(getTab(store, key)?.label, 'Late terminal')
+      const before = store.getNotices().length
+      updateDirectory([])
+      assert.deepEqual(tabKeys(store), ['c/1'])
+      assert.deepEqual(store.getPrimaryTarget(), convT(1))
+      assert.equal(store.pendingHistoryMode, 'replace')
+      assert.equal(store.getNotices().length, before + 1)
+      assert.ok(store.getNotices().at(-1)?.title.includes('Late terminal'))
+      updateDirectory([])
+      assert.equal(store.getNotices().length, before + 1)
+    } finally { store.dispose() }
   })
 
   test('pruneMissing (live + cold-boot hydration) and deleted profile pruning with dirty/error protection', () => {
