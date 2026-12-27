@@ -5,7 +5,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import { conversationIndex } from '../lib/conversation-index.js'
 import { useAuthenticated, usePluginCatalogReady, useSseConnected } from '../lib/store-context.js'
-import { unreadCompletion } from '../shell/conversation-status-model.js'
+import { unreadResultTarget } from './overview-actions-model.js'
 import { conversationRootFilter } from './conversation-groups.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from './use-conversation-activity.js'
 
@@ -48,7 +48,7 @@ function snapshot({ scope, directories, directoryIssue, trees, tracking, viewed,
     }) : empty
     const old = previous?.get(id)
     const followUp = tracking.get(id)
-    const hasUnread = unreadCompletion(tree.root, viewed)
+    const hasUnread = !!unreadResultTarget(tree, viewed)
     const hasWaiting = tree.hasWaiting || !!tree.trackedAttention
     if (old && old.hasRunning === tree.hasMachineActive && old.hasError === tree.hasError && old.hasWaiting === hasWaiting
       && old.hasUnread === hasUnread && old.tracking === followUp && sameTargets(old.targets, targets)) {

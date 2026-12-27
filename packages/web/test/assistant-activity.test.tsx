@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { createViewport } from './helpers/shell-viewport.js'
@@ -298,12 +298,12 @@ test('concurrent descendants retain their own cards, exact read receipts and app
     makeConversation(2, { parentConversationId: 1, status: 'working', ownedBy: 'helmx', doing: 'Exporting' }),
     makeConversation(3, { parentConversationId: 2, status: 'blocked', pendingAskCount: 2 }),
     makeConversation(4, { parentConversationId: 1, status: 'error', lastError: 'Invalid file' }),
-    makeConversation(5, { parentConversationId: 2, status: 'done', unread: true, stateChangeSeq: 72 }),
+    makeConversation(5, { parentConversationId: 2, ownedBy: 'helmx', status: 'done', unread: true, stateChangeSeq: 72 }),
     makeConversation(6, { parentConversationId: 1, status: 'working', ownedBy: 'helmx', tags: [ARCHIVED_TAG] }),
   ], pendingAsks: [makeAsk({ conversationId: 3, id: 'first' }), makeAsk({ conversationId: 3, id: 'second' })] })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(makeConversation(5))
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
-    await actClick(mustQuery(host, '[aria-label="Related · This conversation 5"]'))
+    await actClick(mustQuery(host, '[aria-label="Related · This conversation 4"]'))
     const sheet = mustQuery(document, '.helmx-mobile-sheet')
     const ids = () => Array.from(sheet.querySelectorAll('article[data-conversation-id]'), el => el.getAttribute('data-conversation-id')).sort()
     assert.deepEqual(ids(), ['2', '3', '4', '5'])
@@ -311,7 +311,7 @@ test('concurrent descendants retain their own cards, exact read receipts and app
     assert.equal(mustQuery(sheet, '[data-section="bucket:needs_attention"] .screen-section-count').textContent, '2')
     await actClick(mustQuery(sheet, '[data-conversation-id="5"] .overview-unread-mark-btn'))
     assert.deepEqual(patch.mock.calls, [[5, { unread: false, expectedStateSeq: 72 }]])
-    await actClick(mustQuery(sheet, '[data-conversation-id="2"] .overview-unread-mark-btn'))
+    assert.ok(!mustQuery(sheet, '[data-section="bucket:running"]').querySelector('.overview-mark-all-read-btn'))
     assert.deepEqual(ids(), ['2', '3', '4', '5'])
     assert.ok(!sheet.querySelector('[data-conversation-id="2"] .overview-unread-mark-btn'))
     await actClick(mustQuery(sheet, '[data-conversation-id="3"] [data-request-key="ask:second"] button'))
@@ -476,12 +476,14 @@ test('a plugin-rendered completion keeps the host read actions without a second 
 
 test('work-only peers keep native receipts and requests in scope, an exact external receipt never reveals sibling activity', async () => {
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, completionSeq: 12 })
-  const remote = makeConversation(4, { title: 'External', status: 'done', unread: true, completionSeq: 9 })
+  const remote = makeConversation(4, { title: 'External', status: 'done', unread: true, completionSeq: 9, stateChangeSeq: 19 })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...remote, unread: false })
   const task = { pluginId, trackingDoc: 'tasks', workId: 'build' }
   function Threads({ registerChanges }: ConversationThreadsSlotProps) {
     useLayoutEffect(() => registerChanges?.([
       { conversationId: 3, updatedAt: 1, work: task },
       { conversationId: 4, updatedAt: 2, restricted: true, completionSeq: 9, work: { ...task, workId: 'external' } },
+      { conversationId: 4, updatedAt: 1, restricted: true, completionSeq: 8, work: { ...task, workId: 'old' } },
     ]), [registerChanges])
     return null
   }
@@ -507,8 +509,12 @@ test('work-only peers keep native receipts and requests in scope, an exact exter
       makeAsk({ conversationId: 4, id: 'remote', title: 'Unrelated approval' })] })))
     assert.ok(card(3).querySelector('[data-request-key="ask:native"]'))
     assert.doesNotMatch(dialog.textContent!, /Hidden work|Unrelated approval/)
+    assert.ok(!card(3).querySelector('.overview-unread-mark-btn'))
+    await actClick(buttonByText(dialog, 'Mark all read (1)'))
+    assert.deepEqual(patch.mock.calls, [[4, { unread: false, expectedStateSeq: 19 }]])
     act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 4 ? { ...c, completionSeq: 10 } : c) })))
     assert.ok(!card(4).querySelector('.overview-unread-mark-btn, .helmx-status-light'))
+    assert.ok(!dialog.querySelector('.overview-mark-all-read-btn'))
   })
 })
 
@@ -542,28 +548,166 @@ test('related read actions apply to one card or only the eligible cards in the c
     ])
     assert.match(mustQuery(sheet, '[role="alert"]').textContent!, /New completion/)
     assert.ok(buttonByText(group, 'Mark all read (1)'))
-    assert.ok(mustQuery(sheet, '[data-conversation-id="4"] .overview-unread-mark-btn'))
+    assert.ok(!mustQuery(sheet, '[data-conversation-id="4"]').querySelector('.overview-unread-mark-btn'))
     assert.ok(mustQuery(sheet, '[data-request-key="ask:confirm"]'))
-    assert.ok(host.querySelector('[aria-label="Related · Global 3"]'))
+    assert.ok(host.querySelector('[aria-label="Related · Global 2"]'))
   })
 })
 
-test('run receipts are shared across scopes and ignore tool traffic, while a new run counts again', async () => {
-  const run = makeConversation(2, { status: 'working', runStartedAt: 12, doing: 'Checking types', lastEntryId: 4 })
-  const store = makeTestStore({ conversations: [run] })
-  const call = vi.spyOn(coreRpc, 'call')
-  await withStoreRoot(store, <><ChangesButton /><ChangesButton conversationId={2} /></>, async ({ host }) => {
-    await actClick(mustQuery(host, 'button'))
-    const dialog = mustQuery(document, '[role="dialog"]')
-    assert.match(dialog.textContent!, /Checking types/)
+test.each([390, 1280])('overview, sidebar and related share completion eligibility through another run at %ipx', async width => {
+  viewport.set(width)
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const runs = [2, 3, 4].map(id => makeConversation(id, { status: 'working', unread: false, runStartedAt: 12, doing: `Checking ${id}` }))
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: runs })
+  const update = (patch: Partial<typeof runs[number]>) => store.updateLive(s => ({ ...s,
+    conversations: s.conversations.map(c => c.id === 2 ? { ...c, ...patch } : c),
+  }))
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
+    update({ unread: false })
+    return store.getConversationSummary(id)!
+  })
+  await withStoreRoot(store, <><Sidebar /><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    const trigger = mustQuery(host, '.conversation-changes-trigger')
+    await actClick(trigger)
+    const panel = () => mustQuery(document, width === 390 ? '.helmx-mobile-sheet' : '[role="dialog"]')
+    const dialog = panel()
+    const check = (bucket: string) => {
+      const unread = bucket === 'unread_done'
+      assert.equal(trigger.getAttribute('aria-label'), unread ? 'Related · Global 1' : 'Related · Global')
+      assert.ok(host.querySelector(`.sidebar-overview-item-${bucket}[data-conversation-id="2"]`))
+      for (const surface of [host, panel()]) {
+        assert.equal(surface.querySelectorAll('.overview-unread-mark-btn').length, Number(unread))
+        assert.equal(surface.querySelectorAll('.overview-mark-all-read-btn').length, Number(unread))
+        assert.equal(surface.querySelectorAll('.overview-card-running').length, bucket === 'running' ? 3 : 2)
+        if (unread) assert.ok(buttonByText(surface, 'Mark all read (1)'))
+      }
+    }
+    check('running')
+    assert.equal(mustQuery(dialog, '.screen-section-toggle').textContent, 'Running3')
+    act(() => update({ lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }))
+    check('running')
+    act(() => update({ status: 'done', unread: true, stateChangeSeq: 10, completionSeq: 1, lastEntryId: undefined }))
+    check('unread_done')
+    assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, 'Mark read'))
-    await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, lastEntryId: 5, updatedAt: 24, stateChangeSeq: 9 }] })))
-    assert.equal(host.querySelectorAll('[aria-label="Related · Global"]').length, 2)
-    assert.match(dialog.textContent!, /Running1/)
-    assert.ok(!dialog.textContent!.includes('Mark read'))
-    await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...run, runStartedAt: 25 }] })))
-    assert.equal(host.querySelectorAll('[aria-label="Related · Global 1"]').length, 2)
-    assert.equal(call.mock.calls.length, 0)
+    check('quiet')
+    act(() => update({ status: 'working', runStartedAt: 25 }))
+    check('running')
+    act(() => update({ status: 'done', unread: true, completionSeq: 2, stateChangeSeq: 15 }))
+    check('unread_done')
+    await actClick(mustQuery(dialog, '[aria-label="Close"]'))
+    await actClick(buttonByText(host, 'Mark all read (1)'))
+    await actClick(trigger)
+    check('quiet')
+    assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 10 }], [2, { unread: false, expectedStateSeq: 15 }]])
+  }, { tooltip: true })
+})
+
+test('mixed unread flags only offer the same settled result to related, overview and select all', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const { setOverviewBatchMode } = await import('./helpers/overview-harness.js')
+  const done = makeConversation(1, { status: 'done', unread: true, stateChangeSeq: 15 })
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, conversations: [done,
+    { ...done, id: 2, status: 'working' }, { ...done, id: 3 }, makeConversation(31, { parentConversationId: 3, status: 'working' }),
+    { ...done, id: 4, contextUsage: { tokens: 42, compacting: true } }, { ...done, id: 5 },
+    { ...done, id: 6, status: 'error', lastError: 'No output' }, { ...done, id: 7, status: 'idle' },
+    { ...done, id: 8, status: 'blocked' }, { ...done, id: 9 },
+  ], pendingAsks: [makeAsk({ id: 'publish', conversationId: 5 })] })
+  store.actions.openTarget('conversation:9', { split: true })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue({ ...done, unread: false })
+  await withStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Related · Global 4"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    assert.ok(dialog.querySelector('[data-request-key="ask:publish"]'))
+    assert.ok(dialog.querySelector('[data-conversation-id="4"] .status-dot-background'))
+    assert.ok(!dialog.querySelector('[data-conversation-id="3"] .status-dot-done'))
+    for (const surface of [host, dialog]) {
+      assert.equal(surface.querySelectorAll('.overview-unread-mark-btn').length, 1)
+      assert.ok(buttonByText(surface, 'Mark all read (1)'))
+    }
+    await actClick(buttonByText(dialog, 'Mark all read (1)'))
+    await actClick(mustQuery(dialog, '[aria-label="Close"]'))
+    await setOverviewBatchMode(host, true)
+    const bar = mustQuery(host, '.overview-batch-bar')
+    await actClick(buttonByText(bar, 'Select all'))
+    await actClick(buttonByText(bar, 'Mark selected read (1)'))
+    assert.deepEqual(patch.mock.calls, Array(2).fill([1, { unread: false, expectedStateSeq: 15 }]))
+  })
+})
+
+test('source and local work outlets suppress duplicate progress and follow-ups but preserve requests and native results', async () => {
+  const store = setup()
+  const owner = makeConversation(1, { profileId: 'coder', status: 'working' })
+  const peer = makeConversation(3, { title: 'Upstream', status: 'working', doing: 'Checking output' })
+  const work = { pluginId, trackingDoc: 'follow', workId: 'release' }
+  function Threads({ registerChanges, outlets }: ConversationThreadsSlotProps) {
+    useLayoutEffect(() => registerChanges?.([
+      { conversationId: 3, updatedAt: 1, source: true, work },
+      { conversationId: 1, updatedAt: 2, work: { ...work, workId: 'local' } },
+    ]), [registerChanges])
+    return <>{[1, 3].map(id => outlets?.has(id) && createPortal(<span>Job {id}</span>, outlets.get(id)!, id))}</>
+  }
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [owner, peer, makeConversation(2, { parentConversationId: 1, status: 'working' })],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+    pluginDocs: { ...s.pluginDocs, 'team/follow': { byConversation: { 3: 'open' }, work: [
+      { workId: 'local', sourceConversationId: 1, ownerConversationId: 1, targetConversationId: 1, phase: 'review', title: 'Internal', updatedAt: 33,
+        scope: { pluginId, id: 'one' }, ownerScope: { pluginId, id: 'one' } },
+    ] } },
+  }))
+  const patch = vi.spyOn(conversationsApi, 'patch')
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="关联 · 整个项目"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await waitForCondition(() => dialog.querySelectorAll('.assistant-relations span').length === 2)
+    const source = () => mustQuery(dialog, '[data-section="source"]')
+    assert.ok(dialog.querySelector('section') === source())
+    assert.ok(dialog.querySelector('[data-conversation-id="2"]'))
+    assert.match(dialog.textContent!, /Job 3.*本会话工作.*Job 1/)
+    assert.equal(source().querySelectorAll('.conv-activity-line').length, 1)
+    assert.ok(!source().querySelector('.assistant-list'))
+    assert.ok(!dialog.querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
+    const change = (status: 'idle' | 'done', ask = false) => act(() => store.updateLive(s => ({ ...s,
+      conversations: s.conversations.map(c => c.id === 3 ? { ...peer, status, unread: status === 'done', lastEntryId: 32 } : c),
+      pendingAsks: ask ? [makeAsk({ id: 'allow', conversationId: 3 })] : [],
+    })))
+    change('idle')
+    assert.ok(!source().querySelector('.assistant-list'))
+    change('done', true)
+    assert.ok(source().querySelector('[data-request-key="ask:allow"]'))
+    assert.ok(!dialog.querySelector('.overview-unread-mark-btn'))
+    change('done')
+    assert.ok(buttonByText(source(), '全部标已读 (1)'))
+    assert.equal(dialog.querySelectorAll('.overview-unread-mark-btn').length, 1)
+    await actClick(buttonByText(source(), '直达结果'))
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 3, entryId: 32 })
+    assert.equal(patch.mock.calls.length, 0)
+  })
+})
+
+test('a late project receipt cannot change a new result or the active related range', async () => {
+  const store = setup()
+  const first = deferred<void>()
+  const patch = vi.spyOn(conversationsApi, 'patch').mockImplementationOnce(async () => {
+    await first.promise
+    throw new Error('Old result conflict')
+  })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, '.conversation-changes-trigger'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await actClick(buttonByText(dialog, '整个项目 3'))
+    await actClick(buttonByText(dialog, '标为已读'))
+    await actClick(buttonByText(dialog, /本会话关联/))
+    act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 3 ? { ...c, completionSeq: 9, stateChangeSeq: 21 } : c) })))
+    await act(async () => first.resolve())
+    assert.ok(!dialog.querySelector('[role="alert"], .overview-unread-mark-btn'))
+    await actClick(buttonByText(dialog, '整个项目 3'))
+    assert.ok(!dialog.querySelector('[role="alert"]'))
+    assert.ok(!mustQuery<HTMLButtonElement>(dialog, '.overview-unread-mark-btn').disabled)
+    assert.equal(store.getConversationSummary(3)?.unread, true)
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 14 }]])
   })
 })
 
@@ -622,7 +766,7 @@ test('an independent child only sees its own execution subtree, even when siblin
     makeConversation(4, { parentConversationId: 2, status: 'working', doing: 'Validating export' }),
   ] })
   await withStoreRoot(store, <ChangesButton conversationId={2} />, async ({ host }) => {
-    await actClick(mustQuery(host, '[aria-label="Related · This conversation 1"]'))
+    await actClick(mustQuery(host, '[aria-label="Related · This conversation"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
     assert.match(dialog.textContent!, /Validating export/)
     assert.doesNotMatch(dialog.textContent!, /Unrelated/)

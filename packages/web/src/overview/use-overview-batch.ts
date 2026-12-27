@@ -11,14 +11,14 @@ import { markConversationsRead, markReadBatchNotice, setConversationsPinned } fr
 
 type Patch = 'read' | 'pin'
 
-export function useOverviewBatch(roots: readonly ConversationSummary[], archived: boolean, scopeKey?: string) {
+export function useOverviewBatch(roots: readonly ConversationSummary[], readTargets: readonly ConversationSummary[], archived: boolean, scopeKey?: string) {
   const { t } = useWebLocale()
   const { pushNotice } = useStoreActions()
   const checkScope = useConversationScopeCheck(scopeKey)
   const batch = useBulkArchive({ renderedRoots: roots, targetArchived: !archived, pushNotice, t, checkScope })
   const [patching, setPatching] = useState<Patch>()
   const busy = !!patching || batch.deleting || batch.archiving
-  const { selectable, selected, archivable } = batch
+  const { selectable, selectedIds, archivable } = batch
   const anchor = useRef<number | null>(null)
   useEffect(() => {
     if (!batch.selectedIds.size || (anchor.current !== null && !selectable.has(anchor.current))) anchor.current = null
@@ -34,8 +34,8 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
 
   const { unread, pin, pinTargets } = useMemo(() => {
     const pin = archivable.some(root => !root.pinned)
-    return { unread: selected.filter(root => root.unread), pin, pinTargets: archivable.filter(root => Boolean(root.pinned) !== pin) }
-  }, [selected, archivable])
+    return { unread: readTargets.filter(root => selectedIds.has(root.id) && selectable.has(root.id)), pin, pinTargets: archivable.filter(root => Boolean(root.pinned) !== pin) }
+  }, [readTargets, selectedIds, selectable, archivable])
   const patch = async (action: Patch) => {
     if (busy) return
     setPatching(action)

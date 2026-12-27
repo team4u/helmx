@@ -252,7 +252,7 @@ test('a multi-input turn stays in the same status group in overview, sidebar, re
   })
 })
 
-test('a running project owner sees its delegated worker once, including after marking progress read', async () => {
+test('a running project owner sees its delegated worker once without a reminder in either scope', async () => {
   const store = setup([{ ...quote, phase: 'active', ask: undefined, ownerScope: scope, scope, submissionId: 25 }], true)
   store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1, { status: 'working' }),
     makeConversation(2, { status: 'working', runSubmissionId: 25, doing: 'Checking' })] }))
@@ -260,13 +260,13 @@ test('a running project owner sees its delegated worker once, including after ma
     await actClick(changes(host))
     const ids = () => Array.from(dialog().querySelectorAll('article[data-conversation-id]'), el => el.getAttribute('data-conversation-id')).sort()
     assert.deepEqual(ids(), ['2'])
-    assert.ok(buttonByText(dialog(), 'This conversation 1'))
+    assert.ok(!dialog().querySelector('.overview-card-unread-actions, .overview-mark-all-read-btn'))
     assert.equal(mustQuery(dialog(), '.screen-section-count').textContent, '1')
-    await actClick(buttonByText(dialog(), 'Mark all read (1)'))
     assert.ok(buttonByText(dialog(), 'This conversation 0'))
-    assert.deepEqual(ids(), ['2'])
     await actClick(buttonByText(dialog(), /Project/))
     assert.deepEqual(ids(), ['1', '2'])
+    assert.ok(buttonByText(dialog(), 'Project 0'))
+    assert.ok(!dialog().querySelector('.overview-card-unread-actions, .overview-mark-all-read-btn'))
     await actClick(buttonByText(dialog(), /This conversation/))
     assert.deepEqual(ids(), ['2'])
     await actClick(mustQuery(dialog(), '[aria-label="Open conversation · #2"]'))
@@ -283,7 +283,7 @@ test('mobile changes show live work phases alongside one copy of the existing ru
   store.updateLive(s => ({ ...s, pendingAsks: [approval], pluginDocs: { ...s.pluginDocs, 'tasks/live': { byConversation: { 6: 'open' }, work: [active, quote, review, blocked] } },
     conversations: s.conversations.map(c => c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
-    assert.equal(changes(host).title, 'Related · Global · 1 pending, 4 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
     await actClick(changes(host))
     assert.ok(!dialog().querySelector('form.ask-dock'))
     assert.match(dialog().textContent!, /Send quote/)
@@ -291,14 +291,11 @@ test('mobile changes show live work phases alongside one copy of the existing ru
     assert.deepEqual(Array.from(dialog().querySelectorAll('.screen-section-toggle'), el => el.textContent), ['Needs attention2', 'Running1', 'Following1'])
     assert.match(dialog().textContent!, /Guide.*Awaiting review/)
     assert.match(dialog().textContent!, /Device.*Blocked/)
-    await actClick(buttonByText(mustQuery(dialog(), '[data-section="bucket:running"]'), 'Mark read'))
-    assert.equal(changes(host).title, 'Related · Global · 1 pending, 3 changes in total')
-    await actClick(buttonByText(mustQuery(dialog(), '[data-section="bucket:following"]'), 'Mark all read (1)'))
-    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
+    assert.ok(!dialog().querySelector('.overview-card-unread-actions, .overview-mark-all-read-btn'))
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
       'tasks/live': { byConversation: {}, work: [active, quote, { ...review, phase: 'paused', updatedAt: 200 }, blocked] } } })))
     assert.match(dialog().textContent!, /Guide.*Paused/)
-    assert.equal(changes(host).title, 'Related · Global · 1 pending, 3 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
   })
 })
 
@@ -379,7 +376,7 @@ test('open work without execution and external waits stay in follow-up, quiet pr
   })
 })
 
-test('a blocker keeps its own work title when the same worker has a newer review, even after marking read', async () => {
+test('a blocker keeps its own work title and reminder when the same worker has a newer review', async () => {
   const blocked = { ...quote, phase: 'uncertain', ask: undefined, requiresUser: true as const }
   const review = { ...bill, targetConversationId: 2, phase: 'review', ask: undefined }
   const store = setup([blocked, review])
@@ -392,7 +389,7 @@ test('a blocker keeps its own work title when the same worker has a newer review
     assert.equal(dialog().querySelectorAll('article').length, 1)
     assert.match(rows()[0]!, /Refund.*Awaiting review/)
     assert.match(rows()[0]!, /Needs attention1.*Quote.*Needs verification/)
-    await actClick(buttonByText(dialog(), 'Mark read'))
+    assert.ok(!dialog().querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
     assert.equal(changes(host).title, 'Related · Global · 0 pending, 1 change in total')
   })
 })
@@ -413,7 +410,7 @@ test('work waiting for an external event never claims an unrelated active child 
   })
 })
 
-test('marking one review read never acknowledges a different provider with the same work ID and timestamp', async () => {
+test('provider reviews with identical IDs remain visible in their own conversation without a reminder', async () => {
   const review = { ...quote, phase: 'review', ask: undefined }
   const store = setup([review])
   store.updateLive(s => ({ ...s, pendingAsks: [], plugins: [...s.plugins, makePlugin({ id: 'other' })],
@@ -422,10 +419,11 @@ test('marking one review read never acknowledges a different provider with the s
   }))
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host, rerender }) => {
     await actClick(changes(host))
-    await actClick(buttonByText(dialog(), 'Mark read'))
+    assert.ok(mustQuery(dialog(), '[data-conversation-id="2"]'))
     assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 0 changes in total')
     await rerender(<ChangesButton conversationId={6} />)
-    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 1 change in total')
+    assert.ok(mustQuery(dialog(), '[data-conversation-id="5"]'))
+    assert.equal(changes(host).title, 'Related · This conversation · 0 pending, 0 changes in total')
   })
 })
 
@@ -450,7 +448,7 @@ test('progress belongs only to a unique matching submission on the target, never
       assert.match(dialog().textContent!, /Quote.*Open/)
     }
     separate()
-    await actClick(buttonByText(dialog(), 'Mark read'))
+    assert.ok(!dialog().querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
     assert.match(dialog().textContent!, /Running1/)
     act(() => update(2))
     separate()
@@ -563,7 +561,7 @@ test('unrelated native blockers, errors and pending approvals keep their own det
       pendingAsks: [{ ...approval, conversationId: 2 }],
     })))
     unbound()
-    assert.equal(changes(host).title, 'Related · Global · 1 pending, 2 changes in total')
+    assert.equal(changes(host).title, 'Related · Global · 1 pending, 1 change in total')
     assert.ok(!dialog().querySelector('form'))
     await actClick(buttonByText(dialog(), /Send quote/))
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: approval.id })

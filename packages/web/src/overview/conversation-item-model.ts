@@ -1,8 +1,9 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { hasConversationStatusLight, type StatusAggregateCounts } from '../shell/background-activity-model.js'
-import type { ConversationBackgroundActivity } from '../shell/conversation-status-model.js'
+import { unreadCompletion, type ConversationBackgroundActivity } from '../shell/conversation-status-model.js'
 import { isConversationArchivable, isConversationBulkSelectable, isConversationDeletable } from '../shell/sidebar-model.js'
+import { unreadResultTarget } from './overview-actions-model.js'
 import type { OverviewCard, OverviewDescendant } from './overview-model.js'
 import { resolveOverviewCardRunStartedAt, resolveOverviewCardWaitingSince, resolveOverviewDescendantChipAnchor } from './overview-timing.js'
 
@@ -32,20 +33,8 @@ export interface ConversationStatusIndication {
   hasLight: boolean
 }
 
-export function resolveConversationStatusIndication(input: {
-  conv: ConversationSummary
-  background?: ConversationBackgroundActivity
-  aggregate?: StatusAggregateCounts
-  viewedConversationIds: ReadonlySet<number>
-}): ConversationStatusIndication {
-  const showDone = input.conv.unread && !input.viewedConversationIds.has(input.conv.id)
-  return {
-    conv: input.conv,
-    background: input.background,
-    aggregate: input.aggregate,
-    showDone,
-    hasLight: hasConversationStatusLight({ conv: input.conv, background: input.background, aggregate: input.aggregate, showDone }),
-  }
+function resolveConversationStatusIndication(input: Omit<ConversationStatusIndication, 'hasLight'>): ConversationStatusIndication {
+  return { ...input, hasLight: hasConversationStatusLight(input) }
 }
 
 export interface ConversationTreeItemModel {
@@ -59,13 +48,13 @@ export interface ConversationTreeItemModel {
   status: ConversationStatusIndication
 }
 
-export function conversationCardStatus(card: Pick<OverviewCard, 'root' | 'trackedFailure' | 'trackedAttention' | 'backgroundActive' | 'backgroundSummary'>,
+export function conversationCardStatus(card: Pick<OverviewCard, 'root' | 'bucket' | 'trackedFailure' | 'trackedAttention' | 'backgroundActive' | 'backgroundSummary'>,
   viewedConversationIds: ReadonlySet<number>) {
   return resolveConversationStatusIndication({
     conv: card.root,
     aggregate: card.trackedFailure ? { errorCount: 1 } : card.trackedAttention ? { needsAttention: true } : undefined,
     background: { active: card.backgroundActive, summary: card.backgroundSummary },
-    viewedConversationIds,
+    showDone: !!unreadResultTarget(card, viewedConversationIds),
   })
 }
 
@@ -109,6 +98,6 @@ export const buildConversationDescendantModel = (
       errorCount: descendant.subtreeErrorCount,
       waitingCount: descendant.subtreeWaitingCount,
     },
-    viewedConversationIds,
+    showDone: unreadCompletion(descendant.conv, viewedConversationIds),
   }),
 })
