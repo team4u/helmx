@@ -5,7 +5,7 @@ import { errorText } from '../lib/error-text.js'
 
 export interface ResourceEditorLoad<TItem, TDraft> {
   fetch: (item: TItem) => Promise<TItem>
-  merge: (current: TDraft, initial: TDraft, loaded: TDraft) => TDraft
+  merge: (current: TDraft, baseline: TDraft, loaded: TDraft) => TDraft
 }
 
 export interface ResourceEditorSpec<TItem, TDraft> {
@@ -13,7 +13,7 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   isNew: boolean
   open: boolean
   scopeKey: string
-  toDraft: (item: TItem | null) => TDraft
+  toDraft: (item: TItem | null, baseline?: TDraft) => TDraft
   load?: ResourceEditorLoad<TItem, TDraft>
   refresh?: (current: TDraft, baseline: TDraft, refreshed: TDraft) => TDraft
   isDirty: (draft: TDraft, baseline: TDraft, isNew: boolean) => boolean
@@ -50,7 +50,7 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
     setConfirm(null)
   } else if (spec.refresh && open && !isNew && item !== null && item !== form.item) {
     // Same-item authoritative refresh: fold refreshed fields while preserving active edits & in-flight work.
-    const refreshed = spec.toDraft(item)
+    const refreshed = spec.toDraft(item, baseline)
     setForm({ scope, item, draft: spec.refresh(draft, baseline, refreshed), baseline: refreshed })
   }
 
@@ -61,9 +61,13 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
     void load.fetch(target).then(
       (detail) => {
         if (!current()) return
-        const loaded = currentSpec().toDraft(detail)
-        setForm((prev) => prev.scope !== scope ? prev : {
-          ...prev, draft: load.merge(prev.draft, baseline, loaded), baseline: loaded,
+        const { toDraft } = currentSpec()
+        const loaded = toDraft(detail)
+        setForm((prev) => {
+          if (prev.scope !== scope) return prev
+          // A newer catalog entry wins over a late GET, which can still supply detail-only fields.
+          const next = prev.item === target ? loaded : toDraft(prev.item, loaded)
+          return { ...prev, draft: load.merge(prev.draft, prev.baseline, next), baseline: next }
         })
       },
       (err: unknown) => { if (current()) setError(errorText(err)) },
@@ -94,6 +98,7 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
         setError(null)
         const saved = await spec.save(draft, item)
         if (!current()) return
+        reads.invalidate()
         setForm((prev) => ({
           ...prev,
           baseline: settle ? settle(draft, saved, draft) : draft,

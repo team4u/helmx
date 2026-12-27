@@ -29,14 +29,14 @@ const nextStarterFormItem = (draft: StarterDraft): StarterFormItem => ({ ...draf
 export const toStarterFormItems = (starters: Profile['starters']): StarterFormItem[] => startersToDrafts(starters).map(nextStarterFormItem)
 export const newStarterItem = (): StarterFormItem => nextStarterFormItem({ label: '', prompt: '' })
 
-export function createInitialForm(profile: Profile | null, isNew: boolean): ProfileFormState {
+export function createInitialForm(profile: Profile | null, isNew: boolean, baseline?: ProfileFormState): ProfileFormState {
   if (isNew || !profile) {
     return { id: '', name: '', model: '', thinkingLevel: '', nodeId: '', cwd: '', restrictToCwd: false, system: '', systemEdited: false, useAllSkills: true, resources: [], selectedSkillIds: [], starters: [], source: null }
   }
   return {
     id: profile.id, name: profile.name ?? '', model: resolveProfileModel(profile) ?? '',
     thinkingLevel: profile.thinkingLevel ?? '', nodeId: profile.nodeId ?? '', cwd: profile.cwd ?? '',
-    restrictToCwd: profile.restrictToCwd === true, system: profile.system ?? '', systemEdited: false,
+    restrictToCwd: profile.restrictToCwd === true, system: profile.system ?? baseline?.system ?? '', systemEdited: false,
     useAllSkills: profile.skills === undefined, selectedSkillIds: Array.isArray(profile.skills) ? [...profile.skills] : [],
     resources: profile.resources ?? [], starters: toStarterFormItems(profile.starters), source: profile,
   }
@@ -65,7 +65,9 @@ export function mergeHydratedDetailPreservingEdits(prev: ProfileFormState, initi
     systemEdited: prev.systemEdited,
     selectedSkillIds: sortedSkillsKey(prev.selectedSkillIds) === sortedSkillsKey(initial.selectedSkillIds) ? hydrated.selectedSkillIds : prev.selectedSkillIds,
     resources: sameResources(prev.resources, initial.resources) ? hydrated.resources : prev.resources,
-    starters: sameStartersDraft(prev.starters, initial.starters) ? hydrated.starters : prev.starters,
+    // Keep editor keys and expansion state when only other settings changed.
+    starters: sameStartersDraft(prev.starters, initial.starters) && !sameStartersDraft(prev.starters, hydrated.starters)
+      ? hydrated.starters : prev.starters,
     source: hydrated.source,
   }
 }
@@ -99,7 +101,8 @@ export function saveProfileForm(form: ProfileFormState, isNew: boolean): Promise
 }
 
 export const settleProfileForm = (submitted: ProfileFormState, saved: Profile, current: ProfileFormState): ProfileFormState => ({
-  ...current, source: saved, systemEdited: current.system === submitted.system ? false : current.systemEdited,
+  ...current, source: saved,
+  ...(current.system === submitted.system ? { system: saved.system ?? submitted.system, systemEdited: false } : {}),
 })
 
 export function buildProfileNodeSelectOptions(input: { nodes: ReadonlyArray<NodeInfo>; selectedNodeId: string; t: WebMessageTranslator }): SelectOption<string>[] {
