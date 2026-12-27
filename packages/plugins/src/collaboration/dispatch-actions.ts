@@ -1,4 +1,5 @@
-import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, errorMessageOf, SCHEMA_PRIMITIVES, pickDefinedFields, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { DISPATCH_TOOLS_CAPABILITY_ID, HelmxError, errorMessageOf, SCHEMA_PRIMITIVES, pickDefinedFields, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { roleDispatchTools } from '../contracts.js'
 import { draftInputFields } from '../draft-input.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
@@ -90,9 +91,11 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   close(input: CloseDispatchInput, context: PluginActionContext): Promise<{ closed: true }>
   list(input: DispatchQuery): DispatchList
 }) {
-  ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['collaboration_dispatch'] })
+  ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools({
+    collaboration_dispatch: { parameter: 'profileId', purpose: 'new conversation for an authorized independent assignment with review' },
+  }))
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate authorized work. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. targetConversationId pins an existing conversation. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns revision and next actor. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first and amend corrections. Questions alone never authorize action. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Reuse requestId on retry. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
       if (input.targetConversationId !== undefined) assertExistingTargetInput(input, context)

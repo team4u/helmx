@@ -25,7 +25,7 @@ import {
 } from '@helmx/protocol'
 import { boundMentionContent, buildMentionCompletion, parseMentionReferenceId } from '../mention-reference.js'
 import {
-  describeHint,
+  describeHint, describeDispatch, type RoleDispatchTool,
   describePosition,
   activeOwners,
   describeProfile,
@@ -47,7 +47,7 @@ export interface ProfileContextResolverHost {
   getProfile(profileId: string): Promise<Profile | undefined>
   getProfileSystem(profileId: string): Promise<string>
   listPlugins(): MaybePromise<ReadonlyArray<PluginSummary>>
-  collectDispatchToolNames(activePluginIds: ReadonlySet<string>): string[]
+  collectDispatchTools(activePluginIds: ReadonlySet<string>): RoleDispatchTool[]
   redact: (text: string) => string
 }
 
@@ -76,19 +76,6 @@ export function toProfileCompletionItem(
     target: `agent:${entry.id.trim()}`,
     redact,
   })
-}
-
-function formatDispatchToolGuidance(profileId: string, dispatchToolNames: readonly string[]): string {
-  const parts: string[] = []
-  const agents = ['subagent', 'SubagentWorkflow'].filter(name => dispatchToolNames.includes(name))
-  if (agents.length) parts.push(`${agents.join(' / ')} with agentType="${profileId}"`)
-  if (dispatchToolNames.includes('swarm_dispatch_worker')) parts.push(`swarm_dispatch_worker with profileId="${profileId}"`)
-  for (const name of dispatchToolNames) {
-    if (name !== 'subagent' && name !== 'SubagentWorkflow' && name !== 'swarm_dispatch_worker') {
-      parts.push(`${name} targeting "${profileId}"`)
-    }
-  }
-  return parts.join(' or ')
 }
 
 export async function resolveProfileContextReference(options: {
@@ -149,14 +136,14 @@ export async function resolveProfileContextReference(options: {
       `- @${safeId} is this conversation's own active profile; handle the user's request directly rather than delegating to yourself.`,
     )
   } else {
-    const provided = host.collectDispatchToolNames(activePluginIds)
-    const dispatchTools = toolPolicy ? provided.filter(name => toolPolicy.allowsTool(name)) : provided
-    const dispatchHint = formatDispatchToolGuidance(safeId, dispatchTools)
+    const provided = host.collectDispatchTools(activePluginIds)
+    const dispatchTools = toolPolicy ? provided.filter(({ name }) => toolPolicy.allowsTool(name)) : provided
+    const dispatchHint = dispatchTools.map(tool => describeDispatch(tool, safeId)).join(' or ')
     lines.push(
       `- The user explicitly selected @${safeId} via the @ completion menu (intentional structured mention, not incidental text).`,
       ...(dispatchHint !== ''
         ? [
-            `- If the user is asking @${safeId} to perform or review a task and a dispatch tool is available in this turn, delegate via ${dispatchHint}; do NOT impersonate @${safeId} or answer on its behalf without delegating.`,
+            `- When the user asks @${safeId} for work or advice, choose a matching tool available this turn: ${dispatchHint}. A question alone never authorizes changes or a formal assignment. In all cases do NOT impersonate @${safeId}.`,
             '- Provide self-contained context and relevant artifact IDs when delegating (subagents do not inherit full parent history or target MEMORY.md automatically, and cross-node/cwd files do not auto-sync).',
             '- If dispatch tools are stripped in this turn (e.g. read-only /plan mode or subagent depth limit), do NOT fabricate delegation; handle honestly within the current mode (e.g. planning only) or explain the restriction.',
           ]

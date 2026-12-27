@@ -22,7 +22,7 @@
 请用只读视角审查当前分支的并发安全边界，重点检查文件锁与超时取消路径。
 ```
 
-3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），引导模型通过 `subagent` / `SubagentWorkflow`（`agentType`）或 `swarm_dispatch_worker`（`profileId`）发起真实委派，并在 `/plan` 等无派工工具回合内诚实保持规划约束。
+3. 系统会在发送时解析 `profile:reviewer` 引用并注入目标角色元数据、执行位置与明确委派规约（同时按当前可用派工工具注入 `<available_profiles>` 目录），点名只指定角色。单次分析可用 `subagent`，固定流程内的代理步骤用 `SubagentWorkflow`，二者使用 `agentType`。持续协同用 `swarm_dispatch_worker`，独立委托新建会话用 `collaboration_dispatch`，二者使用 `profileId`。已有会话按编号选择，沿用该会话角色。提问不授权正式委托。
 
 ### 2. 在输入框中 `@` 引用工作区文件
 
@@ -55,7 +55,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 ### 1. `before_turn` 协作目录注入（`priority: -100`）
 
 - **低优先级对齐工具裁剪**：钩子以 `priority: -100` 运行（低于默认优先级 `0`），确保先等待 `/plan` 只读守卫或深度限制守卫完成工具裁剪，再读取真实留存的 `turn.tools`。
-- **动态消费派工能力**：通过 `ctx.consume('helmx.dispatch-tools')` 收集活跃插件声明的派工工具名（如 `builtin:workflow` 提供的 `subagent` / `SubagentWorkflow`、`builtin:swarm` 提供的 `swarm_dispatch_worker`），并与当前回合真实保留的 `turn.tools` 取交集。
+- **动态消费派工能力**：通过 `ctx.consume('helmx.dispatch-tools')` 收集活跃插件声明的工具名，与当前回合保留的 `turn.tools` 取交集。提供方在 `roleTargets` 中按工具名声明角色参数 `parameter` 和用途 `purpose`，目录与点名引用共用。未声明时只列工具名。
 - **剥离与条件注入**：每回合先剥离历史残留的 `mentions.catalog` 段落；若本回合无任何可用派工工具或无合规候选角色，则不再注入。
 - **候选过滤（`isCollaborationCandidate`）**：
   - 自动排除当前会话自身所在的 `profileId`；

@@ -243,7 +243,10 @@ export interface ToolNamesCapability {
   readonly toolNames: readonly string[]
 }
 export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
-export type DispatchToolsCapability = ToolNamesCapability
+export interface DispatchToolsCapability extends ToolNamesCapability {
+  /** Per-tool hints for choosing a role. A provider may also expose tools without a role selector. */
+  readonly roleTargets?: Readonly<Record<string, { parameter: string; purpose: string }>>
+}
 /** Interactive prompts and persistent task UI, including action-backed tool aliases. */
 export const INTERACTION_TOOLS_CAPABILITY_ID = 'helmx.interaction-tools' as const
 

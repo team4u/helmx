@@ -29,6 +29,7 @@ import {
   rankWorkspaceFiles, renderProfileCatalogSection, scanWorkspaceFiles, toArtifactCompletionItem,
   toCatalogEntry, toWorkspaceFileCompletionItem, truncateCodePoints, workspaceFileIcon,
 } from '../src/mentions.js'
+import { createCollaborationPlugin } from '../src/collaboration.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { assertRejectsCode, createTempDir, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
@@ -97,9 +98,9 @@ test('pure helpers: extractSystemSummary, catalog rendering, workspace-files ran
   assert.equal(describePosition(toCatalogEntry({ id: 'ops', name: 'Ops', nodeId: 'node-a', cwd: '/top' } as Profile)), 'node-a · /top')
   assert.equal(describePosition(toCatalogEntry({ id: 'n', name: 'N', nodeId: 'node-b' } as Profile)), 'node-b · 继承当前会话目录')
   assert.ok(describeHint({ id: 'p', name: 'P', summary: undefined }).includes('继承当前会话节点与目录'))
-  const sec = renderProfileCatalogSection([{ id: 'coder', name: 'C&A<>"', summary: '专&注<迁移>' }, { id: 'ops', name: 'Ops', nodeId: 'node-a', cwd: '/ws' }], { dispatchToolNames: ['subagent'] })
+  const sec = renderProfileCatalogSection([{ id: 'coder', name: 'C&A<>"', summary: '专&注<迁移>' }, { id: 'ops', name: 'Ops', nodeId: 'node-a', cwd: '/ws' }], [{ name: 'subagent' }])
   for (const s of ['id="coder" name="C&amp;A&lt;&gt;&quot;"', '专&amp;注&lt;迁移&gt;', 'at="node-a · /ws"', '不自动读取对方 SYSTEM/MEMORY 全文', '没有自动文件同步']) assert.ok(sec.includes(s))
-  assert.ok(!/\p{Extended_Pictographic}/u.test(sec) && renderProfileCatalogSection([{ id: 'x', name: 'X' }], { dispatchToolNames: [] }).includes('本回合无派工工具'))
+  assert.ok(!/\p{Extended_Pictographic}/u.test(sec) && renderProfileCatalogSection([{ id: 'x', name: 'X' }], []).includes('本回合无派工工具'))
 
   // Workspace files helpers & cache
   assert.equal(normalizeWorkspaceRelPath('src\\mentions\\catalog.ts'), 'src/mentions/catalog.ts')
@@ -190,6 +191,22 @@ test('before_turn catalog injection, live reload, tool stripping, managed/failed
     await e2.host.disable(pid)
     assert.equal(sectionsOf(await e2.host.runHook('before_turn', makeTurn({ tools: [] }) as never), makeTurn()).some((s) => s.id === MENTIONS_CATALOG_SECTION_ID), false)
   }
+})
+
+test('角色点名与本轮可用的派工参数一致，正式委托使用 profileId', async t => {
+  const env = await makeEnv(t, { extraPlugins: [createWorkflowPlugin(), createCollaborationPlugin()] })
+  await env.seedProfile({ id: 'reviewer' })
+  const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === MENTIONS_PLUGIN_ID)!.impl
+  const mention = async () => (await resolver.resolve({ conversation: env.conversations.get(1)!, maxBytes: 4096,
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' } })).content
+  const turn = makeTurn({ tools: [tool('collaboration_dispatch')] })
+  const catalog = sectionsOf(await env.host.runHook('before_turn', turn as never), turn).find(s => s.id === MENTIONS_CATALOG_SECTION_ID)!.text
+  assert.match(catalog, /collaboration_dispatch \(profileId/)
+  assert.doesNotMatch(catalog, /agentType|subagent/)
+  assert.match(await mention(), /subagent \(agentType="reviewer"/)
+  assert.match(await mention(), /collaboration_dispatch \(profileId="reviewer"/)
+  await env.host.disable('builtin:collaboration')
+  assert.doesNotMatch(await mention(), /collaboration_dispatch/)
 })
 
 test('list_mentionable, composerCompleter lifecycle, and list_conversations redaction', async (t) => {
