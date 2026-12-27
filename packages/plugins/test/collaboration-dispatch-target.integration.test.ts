@@ -113,12 +113,15 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
     const amendments = entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).meta?.reason === 'amend')
     return { view, amendments }
   }
-  const assertBlocked = async () => {
+  const assertNotDelivered = async () => {
     const { view, amendments } = await amend()
-    assert.equal(view.phase, 'blocked', view.summary)
+    assert.equal(view.phase, 'active', view.summary)
+    assert.equal(view.notification?.reason, 'amend')
+    assert.ok(view.notification?.error)
+    assert.equal(view.next, 'owner')
     assert.equal(amendments.length, 0)
   }
-  return { root, repo, git, conversations, plugins, profiles, source, id, current, attach, detach, amend, assertBlocked }
+  return { root, repo, git, conversations, plugins, profiles, source, id, current, attach, detach, amend, assertNotDelivered }
 }
 
 test('派工后进入自己的受管树，未指定的模型与思考等级可变，树内及清理后各收到一次修订', async t => {
@@ -153,84 +156,84 @@ test('受管树内的普通子目录允许修订，嵌套仓库拒绝修订', as
   assert.equal((await amend()).amendments.length, 1)
   git.cloneTo(cwd)
   const nested = await amend(2)
-  assert.equal(nested.view.phase, 'blocked')
+  assert.equal(nested.view.notification?.reason, 'amend')
   assert.equal(nested.amendments.length, 1)
 })
 
 test('解绑后手动回到派工时的同一工作树路径不再有绑定凭据', async t => {
-  const { id, current, plugins, conversations, assertBlocked } = await workFixture(t, 'attached')
+  const { id, current, plugins, conversations, assertNotDelivered } = await workFixture(t, 'attached')
   const cwd = current().cwd
   await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {}, { conversationId: id })
   await conversations.updateConversation(id, { cwd })
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('显式隔离的委托不能跟随 detach 回到原目录', async t => {
-  const { detach, assertBlocked } = await workFixture(t, 'isolated')
+  const { detach, assertNotDelivered } = await workFixture(t, 'isolated')
   await detach()
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test.for(['model', 'thinkingLevel'] as const)('进入受管树后仍核对委托显式指定的 %s', async (field, t) => {
-  const { attach, id, conversations, assertBlocked } = await workFixture(t, 'configured')
+  const { attach, id, conversations, assertNotDelivered } = await workFixture(t, 'configured')
   await attach(id)
   await conversations.updateConversation(id, field === 'model' ? { model: 'faux/faux-2' } : { thinkingLevel: 'high' })
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('进入其他会话的受管树不投递修订', async t => {
-  const { source, id, conversations, attach, assertBlocked } = await workFixture(t)
+  const { source, id, conversations, attach, assertNotDelivered } = await workFixture(t)
   await attach(source.id)
   await conversations.updateConversation(id, { cwd: conversations.getConversation(source.id).cwd })
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('同仓手动工作树没有会话绑定，不投递修订', async t => {
-  const { root, repo, conversations, id, assertBlocked } = await workFixture(t)
+  const { root, repo, conversations, id, assertNotDelivered } = await workFixture(t)
   const cwd = join(root, 'linked')
   execFileSync('git', ['worktree', 'add', '--detach', cwd], { cwd: repo, stdio: 'pipe' })
   await conversations.updateConversation(id, { cwd })
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('换仓后取得自己的受管树仍拒绝原委托的修订', async t => {
-  const { root, git, conversations, id, attach, assertBlocked } = await workFixture(t)
+  const { root, git, conversations, id, attach, assertNotDelivered } = await workFixture(t)
   await conversations.updateConversation(id, { cwd: git.cloneTo(join(root, 'other')) })
   await attach(id)
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('原来的子目录变成独立仓库后，即使从同一路径取得受管树也拒绝修订', async t => {
-  const { git, current, id, attach, assertBlocked } = await workFixture(t)
+  const { git, current, id, attach, assertNotDelivered } = await workFixture(t)
   git.cloneTo(current().cwd)
   await attach(id)
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('绑定与 Git 登记仍在，树目录被另一仓库替换时拒绝修订', async t => {
-  const { root, git, current, id, attach, assertBlocked } = await workFixture(t)
+  const { root, git, current, id, attach, assertNotDelivered } = await workFixture(t)
   await attach(id)
   renameSync(current().cwd, join(root, 'moved'))
   git.cloneTo(current().cwd)
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('清理后原来的子目录变成独立仓库时拒绝修订', async t => {
-  const { git, current, detach, assertBlocked } = await workFixture(t, 'attached')
+  const { git, current, detach, assertNotDelivered } = await workFixture(t, 'attached')
   await detach()
   git.cloneTo(current().cwd)
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test.for(['角色变更', '节点变更', '插件停用'])('受管树内%s时拒绝修订', async (change, t) => {
-  const { id, conversations, profiles, plugins, current, attach, assertBlocked } = await workFixture(t)
+  const { id, conversations, profiles, plugins, current, attach, assertNotDelivered } = await workFixture(t)
   await attach(id)
   if (change === '角色变更') {
     await profiles.save({ id: 'reviewer', name: 'Reviewer' })
     await conversations.updateConversation(id, { profileId: 'reviewer' })
   } else if (change === '节点变更') await conversations.updateConversation(id, { nodeId: 'other', cwd: current().cwd })
   else await plugins.disable(WORKTREE_PLUGIN_ID)
-  await assertBlocked()
+  await assertNotDelivered()
 })
 
 test('真实内核在范围插件复启后唤醒发件箱，只向发起会话投递一次', async t => {

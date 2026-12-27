@@ -139,6 +139,7 @@ export function attentionTarget(facts: ConversationAttention, worker: Conversati
 }
 
 export function requestStatus(task: Request, worker: ConversationSummary | undefined, t: Text): Status {
+  if (task.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' }
   if (task.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' }
   if (task.status === 'failed' && task.phase === 'blocked') return { label: t('Dispatch failed', '委托失败'), tone: 'err', progress: task.error }
   if (task.phase && task.phase !== 'active') return phaseStatus(task.phase, t)

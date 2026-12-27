@@ -25,13 +25,14 @@ const reason = s.enum(['amend', 'resume', 'wait', 'nudge', 'report'])
 const notification = s.optional(s.object({ id: workId, reason, error: s.string() }))
 const deliveryIssue = s.object({
   revision: cid, reason, error: s.string(), attempts: cid, firstAt: cid, lastAt: cid,
-  outcome: s.enum(['pending', 'delivered', 'acknowledged', 'withdrawn', 'stored']),
+  outcome: s.enum(['pending', 'delivered', 'acknowledged', 'queued', 'withdrawn', 'stored']),
 })
 export type DeliveryIssue = Infer<typeof deliveryIssue>
 export const workDetail = {
   next: s.optional(nextActor),
   notification,
   requiresUser: s.optional(s.literal(true)),
+  executionFailed: s.optional(s.literal(true)),
   deliveryIssues: s.optional(s.array(deliveryIssue)),
   summary: s.optional(s.string()),
   ask: workAsk,
@@ -69,6 +70,7 @@ export const workView = s.object({
   next: nextActor,
   notification,
   requiresUser: s.optional(s.literal(true)),
+  executionFailed: s.optional(s.literal(true)),
   updatedAt: cid,
   scope: s.optional(scopeSchema),
   sourceScope: s.optional(scopeSchema),

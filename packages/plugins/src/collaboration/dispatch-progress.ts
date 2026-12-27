@@ -98,7 +98,7 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
       if (outcome === 'completed') {
         await markTurnEnded(task)
         schedule(task)
-      } else await block(task, interrupted(task), `Turn ${outcome}`)
+      } else await block(task, interrupted(task), `Turn ${outcome}`, undefined, outcome === 'failed')
     }
   }
 
@@ -122,7 +122,7 @@ export function createDispatchProgress(ctx: HelmxPluginContext, ledger: Dispatch
     }
     const summary = waiting ? `Conversation #${target.id} is waiting for an answer.`
       : `Dispatch to #${target.id} was interrupted without an answer.`
-    await block(task, requestId, summary, waiting ? requestId : undefined)
+    await block(task, requestId, summary, waiting ? requestId : undefined, failed && !waiting)
   }
 
   ctx.hook.onTurnSettled(payload => {

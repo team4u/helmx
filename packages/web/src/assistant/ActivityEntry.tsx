@@ -114,7 +114,7 @@ function Entry({ item, assistantId, expanded, onToggle, onLeave, detail, entryId
   const excerpt = text && stripInlineMarkdown(text.slice(0, 640).replace(/^#{1,6}\s+/, ''))
   const duplicate = ask && text && (text.trim() === title.trim() || (text.length <= 640 && excerpt === title.trim()))
   const description = duplicate ? undefined : text
-  const phase = !ask && kind !== 'running' && work?.phase
+  const phase = !ask && kind !== 'running' && kind !== 'error' && !(work?.requiresUser && work.summary) && work?.phase
   const label = phase && Object.hasOwn(copy.phases, phase) ? copy.phases[phase]! : copy.labels[kind]
   const stamp = formatMessageTime(at)
   const targetEntry = work ? (kind === 'done' ? work.resultEntryId : undefined)

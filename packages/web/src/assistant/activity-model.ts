@@ -28,6 +28,7 @@ type ActivityInput = Omit<ConversationActivity, 'directoryIssue' | 'ready' | 'gl
 function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, source: ConversationSummary) {
   if (!rows || isQuiet(source)) return
   const matches = rows.filter(row => {
+    if (needsWorkAttention(row) && kind !== 'blocked') return false
     if (kind === 'done') return row.phase === 'review' && !!row.resultEntryId && row.resultEntryId === source.lastEntryId
     if (!row.submissionId || row.submissionId !== source.runSubmissionId) return false
     if (kind === 'running') return row.phase === 'active' && isVisibleRun(source)
@@ -121,8 +122,8 @@ export function collectChanges({ trees, directories, scope, pending, background,
       items.push(item)
       continue
     }
-    const kind = needsWorkAttention(row) ? 'blocked' : 'following'
-    const progressKey = kind === 'blocked' ? undefined : workProgressKey(row)
+    const kind = row.executionFailed ? 'error' : needsWorkAttention(row) ? 'blocked' : 'following'
+    const progressKey = kind === 'following' ? workProgressKey(row) : undefined
     items.push({
       key: `work:${row.key}`, work: row, kind, root, source, project, detail: row.summary, at: updatedAt, progressKey,
       seen: !!progressKey && (viewed.has(source.id) || seen.has(progressKey)),

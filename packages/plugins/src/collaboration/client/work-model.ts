@@ -10,6 +10,7 @@ type Text = ReturnType<typeof useText>
 
 export function phaseStatus(work: WorkView | WorkPhase, t: Text) {
   const phase = typeof work === 'string' ? work : work.phase
+  if (typeof work !== 'string' && work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
   if (typeof work !== 'string' && work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
   if (phase === 'active' && typeof work !== 'string' && work.runIds?.length) return { label: t('In progress', '进行中'), tone: 'accent' } as const
   return ({

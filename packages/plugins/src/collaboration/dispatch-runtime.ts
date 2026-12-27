@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { HelmxError, isConversationArchived, type ConversationLive, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
+import { WORKTREE_ATTACHMENT_CAPABILITY_ID } from '../contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider } from './contracts.js'
@@ -107,9 +108,12 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
         changed(task.dispatchId)
       }
     }
-    if ((pendingAskCount || status === 'error' || queued.size) && outstanding(id).length) return background(async () => {
+    if ((pendingAskCount || status === 'error' || [...queued].some(t => t.targetConversationId === id)) && outstanding(id).length) return background(async () => {
       // Re-read after acquiring the writer. A withdrawal or report may have won the race.
-      for (const task of outstanding(id)) await checkBlocker(task)
+      for (const task of outstanding(id)) {
+        if (task.wake && (!pendingAskCount || task.wake.queued)) await work.flush(task)
+        await checkBlocker(task)
+      }
       if (!pendingAskCount) for (const task of ledger.outbox) if (recipient(task) === id) await drain(task)
     })
     if (!pendingAskCount) return retry(id)
@@ -119,9 +123,12 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
     const idle = !live.queuedInputs?.length && hasPendingReports() && getConversationOrUndefined(host, live.conversationId)
     const delivery = idle && idle.status !== 'working' && !idle.pendingAskCount ? retry(live.conversationId) : undefined
     if (!queued.size) return delivery
-    const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId))
+    const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId || i.meta?.workId === t.dispatchId))
     if (removed.length) return background(async () => {
-      for (const task of removed) if (queued.has(task)) await checkBlocker(task)
+      for (const task of removed) if (queued.has(task)) {
+        if (task.wake?.queued) await work.flush(task)
+        await checkBlocker(task)
+      }
     })
     return delivery
   }
@@ -150,6 +157,7 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
           directoryChanged()
           void retry()
         }),
+        ctx.onCapabilityChanged(WORKTREE_ATTACHMENT_CAPABILITY_ID, () => { if (ledger.wakes.size) void retry() }),
         ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, () => {
           if (!running() || host.isClosing || !ledger.records.size) return
           if (scopeProvider(ctx)) void background(reconcile)

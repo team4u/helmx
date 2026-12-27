@@ -61,7 +61,7 @@ function DeliveryDetails({ task, conversationId, ready, refresh }: Pick<DetailPr
   const { notification, deliveryIssues, dispatchId: workId, revision: expectedRevision } = task
   const participant = conversationId === task.ownerConversationId || conversationId === task.targetConversationId
   const outcomes = {
-    pending: t('Pending', '等待投递'), delivered: t('Delivered', '已送达'), acknowledged: t('Confirmed by worker', '执行方已确认'),
+    queued: t('Queued', '已入队'), pending: t('Pending', '等待投递'), delivered: t('Delivered', '已送达'), acknowledged: t('Confirmed by worker', '执行方已确认'),
     withdrawn: t('Withdrawn', '已撤回'), stored: t('Stored', '已留存'),
   }
   const reasons = { amend: t('Amendment', '追加要求'), wait: t('Wake', '等待唤醒'), resume: t('Resume', '恢复工作'),
@@ -105,7 +105,7 @@ export function WorkInfo({ task, work, receiptId, children, ...props }: Pick<Det
     {item.phase === 'waiting' && item.next === 'event' && <Callout title={t('Waiting for an event', '等待外部条件')}>
       <div>{item.summary}</div>{t('The worker will check again when the event occurs or the wait expires.', '条件触发或等待超时后，系统会唤醒执行方复核。')}
     </Callout>}
-    {item.phase === 'blocked' && <Callout tone={task.status === 'failed' ? 'err' : 'info'} title={t('What stopped progress', '受阻原因')}>
+    {item.phase === 'blocked' && <Callout tone={item.executionFailed || task.status === 'failed' ? 'err' : 'info'} title={t('What stopped progress', '受阻原因')}>
       <ToolDetailText text={task.error ?? blocker?.summary ?? item.summary ?? t('Check the worker’s latest message.', '请查看执行会话的最新消息。')} />
       {ownerId && <div>{t(`Owner #${ownerId} needs to check the cause and decide how to continue.`, `由负责人 #${ownerId} 核查原因，决定如何继续。`)}</div>}
     </Callout>}

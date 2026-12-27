@@ -157,7 +157,7 @@ export function createWorkIndex(
     if (phase === 'completed' || phase === 'cancelled') next = 'none'
     else if (ask || phase === 'paused' || !ownerConversationId) next = 'user'
     else if (waiting && phase === 'waiting') next = 'event'
-    else next = phase === 'active' && !task.wake?.issue ? 'worker' : 'owner'
+    else next = phase === 'active' && (!task.wake?.issue || task.wake.queued) ? 'worker' : 'owner'
     const choices = operations(task, ownerConversationId, phase, executions.length > 0)
     const detail =
       task.stopping?.error ??
@@ -179,9 +179,10 @@ export function createWorkIndex(
       targetConversationId,
       phase,
       operations: choices,
+      ...(phase === 'blocked' && (task.state === 'failed' || report?.executionFailed) && { executionFailed: true as const }),
       ...(next === 'user' && phase !== 'paused' && !ask && choices.includes('takeover') && { requiresUser: true as const }),
       next,
-      ...(task.wake?.issue ? { notification: { id: keyOf(task.wake.key), reason: task.wake.reason, error: task.wake.issue.error } }
+      ...(task.wake?.issue && !task.wake.queued ? { notification: { id: keyOf(task.wake.key), reason: task.wake.reason, error: task.wake.issue.error } }
         : report?.delivery === 'pending' && report.error && { notification: { id: report.reportId, reason: 'report' as const, error: report.error } }),
       ...pickDefinedFields(task, 'local', 'scope', 'sourceScope', 'targetScope', 'parentWorkId'),
       ...responsible,

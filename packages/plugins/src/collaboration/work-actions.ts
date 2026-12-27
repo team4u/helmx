@@ -2,6 +2,7 @@ import {
   HelmxError,
   isConversationArchived,
   type ConversationWithdrawResponse,
+  type ConversationSubmissionInfo,
   type ContextReference,
   pickDefinedFields,
   s,
@@ -52,6 +53,7 @@ export function registerWorkActions(
   index: Index,
   ports: {
     exclusive<T>(fn: () => Promise<T>, recovery?: boolean): Promise<T>
+    closeTask(task: Dispatch): Promise<void>
     onSubmission: ReturnType<typeof createDispatchProgress>['onSubmission']
     changed(id: string): void
     allowed(task: Dispatch): boolean
@@ -159,6 +161,7 @@ export function registerWorkActions(
       const target = topLevel(ctx, id)
       let receipt = await host.getConversationSubmission(id, wake.key)
       if (!receipt) {
+        if (wake.queued) throw invalidWork('Missing queued notification receipt. Inspect before continuing.')
         if (target.pendingAskCount || target.status === 'blocked') return
         const busy = target.status === 'working'
         if (busy && wake.reason !== 'amend') return
@@ -185,18 +188,8 @@ export function registerWorkActions(
         )
         receipt = await host.getConversationSubmission(id, wake.key)
       }
-      if (!receipt || receipt.unplaced) throw invalidWork('Work notification not placed. Inspect before continuing.')
-      const priorInputs = []
-      for (const prior of inputsOf(t)) {
-        if (prior.key === wake.key) continue
-        const prev = await host.getConversationSubmission(id, prior.key)
-        if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
-      }
-      const next = { ...t, priorInputs, inputKey: wake.key }
-      recordSubmission(next, receipt)
-      clearWake(next, 'delivered')
-      await save(next)
-      ports.onSubmission(t, receipt)
+      if (!receipt) throw invalidWork('Work notification not placed. Inspect before continuing.')
+      await confirmWake(t, wake, receipt)
     } catch (e) {
       if (t.wake !== wake) throw e
       const error = dispatchDiagnostic(ctx, e)
@@ -207,6 +200,26 @@ export function registerWorkActions(
     } finally {
       flushing.delete(wake.key)
     }
+  }
+  async function confirmWake(t: Dispatch, wake: Wake, receipt: ConversationSubmissionInfo) {
+    if (receipt.unplaced) return ports.closeTask(t)
+    if (receipt.status === 'queued') {
+      ledger.queued.add(t)
+      if (!wake.queued) await save({ ...t, wake: { ...wake, queued: true } })
+      return
+    }
+    const id = wake.recipient
+    const priorInputs = []
+    for (const prior of inputsOf(t)) {
+      if (prior.key === wake.key) continue
+      const prev = await host.getConversationSubmission(id, prior.key)
+      if (prev?.status === 'queued' || prev?.status === 'placed') priorInputs.push(prior)
+    }
+    const next = { ...t, priorInputs, inputKey: wake.key }
+    recordSubmission(next, receipt)
+    clearWake(next, 'delivered')
+    await save(next)
+    ports.onSubmission(t, receipt)
   }
   function inputsOf(t: Dispatch) {
     return [...(t.priorInputs ?? []), ...(t.submissionId ? [{ key: submissionKey(t), id: t.submissionId }] : [])]
@@ -554,5 +567,5 @@ export function registerWorkActions(
         return index.view(task)
       }),
   })
-  return { assertNewRequest, validateParent, waits, flush, schedule, children, withdraw }
+  return { assertNewRequest, validateParent, waits, flush, confirmWake, schedule, children, withdraw }
 }

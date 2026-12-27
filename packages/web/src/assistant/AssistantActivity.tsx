@@ -97,7 +97,7 @@ function ChangesDialog({ activity, label, close }: { activity: Activity; label: 
     const titles = { question: copy.attention, blocked: copy.attention, error: copy.attention, done: copy.completed, following: copy.following }
     for (const item of items) {
       if (isPending(item)) continue
-      const name = item.work?.phase === 'review' ? copy.phases.review!
+      const name = item.work?.phase === 'review' && !item.work.requiresUser ? copy.phases.review!
         : item.kind === 'running' ? (item.seen ? copy.ongoing : copy.progress) : titles[item.kind]
       const section = sections.get(name)
       if (section) section.push(item)

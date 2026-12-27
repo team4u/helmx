@@ -530,3 +530,28 @@ test('unrelated native blockers, errors and pending approvals keep their own det
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: approval.id })
   })
 })
+
+test('a handoff stays actionable after the worker’s exact result is marked read', async () => {
+  const review: Work = { ...quote, ask: undefined, phase: 'review', requiresUser: true, ownerConversationId: undefined,
+    summary: 'Choose a new owner', resultEntryId: 40 }
+  const store = setup([review])
+  store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: true, lastEntryId: 40 })], pendingAsks: [] }))
+  await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner.*Completed 1/)
+    assert.doesNotMatch(dialog().textContent!, /Awaiting review/)
+    act(() => store.updateLive(s => ({ ...s, conversations: [makeConversation(1), makeConversation(2, { status: 'done', unread: false, lastEntryId: 40 })] })))
+    assert.match(dialog().textContent!, /Needs attention 1.*Choose a new owner/)
+    assert.doesNotMatch(dialog().textContent!, /Completed 1|Mark as read/)
+  })
+})
+
+test('cross-project execution failures reach the owner, ordinary blocker reports stay in follow-up', async () => {
+  const failure: Work = { ...bill, ask: undefined, phase: 'blocked', ownerScope: scope, executionFailed: true, summary: 'Turn failed' }
+  const store = setup([failure, { ...failure, workId: 'info', executionFailed: undefined, summary: 'Owner checking' }], true)
+  store.updateLive(s => ({ ...s, pendingAsks: [] }))
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(changes(host))
+    assert.match(dialog().textContent!, /Needs attention 1.*Failed.*Turn failed.*Following 1.*Owner checking/)
+  })
+})

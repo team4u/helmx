@@ -899,6 +899,8 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   const report = (await h.list({ dispatchId })).dispatches[0]!.reports[0]!
   assert.equal(report.kind, 'blocked')
   assert.equal(report.entryId, undefined)
+  assert.equal(h.coordination.projection()?.[0]?.executionFailed, true)
+  assert.equal((await h.query()).items[0]?.executionFailed, true)
   assert.doesNotMatch(report.summary, /private context/)
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
 })
@@ -2204,9 +2206,84 @@ dispatchTest('待负责人排障、暂停与无人可处理的工作只有最后
   assert.equal((await h.query()).items[0]?.requiresUser, undefined)
   await h.upsert(1, { tags: ['helmx:archived'] })
   assert.equal(h.coordination.requiresUser(2, scope), true)
+  assert.equal(h.coordination.projection()?.[0]?.executionFailed, undefined)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, true)
   await h.upsert(1, { tags: [] })
   await h.work('update', { workId, operation: 'pause', expectedRevision: 1, requestId: 'pause' })
   assert.equal(h.coordination.requiresUser(2, scope), false)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, undefined)
+})
+
+dispatchTest('修订已入队但响应丢失时先等输入落入会话，再按原回执确认交付', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async () => { throw new Error('response lost') }
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'amend', operation: 'amend', text: '补充要求' })
+  const key = `2/${f.sent[1]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  f.submissions.set(key, { ...receipt, status: 'queued' })
+  const report = () => h.report(workId, '完成', { revision: 2 })
+  await assertRejectsCode(report, 'work_conflict')
+  f.submissions.set(key, receipt)
+  f.options.after = async () => {}
+  assert.equal((await report()).delivery, 'delivered')
+  const task = (await h.list()).dispatches[0]!
+  assert.equal(task.submissionId, receipt.id)
+  assert.equal(task.deliveryIssues?.[0]?.outcome, 'delivered')
+  assert.equal(f.sent.length, 3)
+})
+
+dispatchTest('已确认回报写入后中断，重启以回报为准清除修订异常，不重复投递', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.before = async () => { throw new Error('delivery failed') }
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '补充要求' })
+  const head = f.kv.getParsed(COLLABORATION_PLUGIN_ID, 'dispatches', workId)
+  await h.upsert(1, { status: 'working' })
+  await h.report(workId, '确认交付', { revision: 2 })
+  await h.host.dispose()
+  f.kv.setParsed(COLLABORATION_PLUGIN_ID, 'dispatches', workId, head)
+  f.options.before = async () => {}
+  const next = await f.boot()
+  await next.upsert(1, { status: 'idle' })
+  assert.deepEqual(f.sent.map(s => s.id), [2, 1])
+  const row = (await next.list()).dispatches[0]!
+  assert.equal(row.notification, undefined)
+  assert.equal(row.phase, 'review')
+  assert.equal(row.reports[0]?.delivery, 'delivered')
+  assert.equal(row.deliveryIssues?.[0]?.outcome, 'acknowledged')
+})
+
+for (const inspectQueue of [true, false]) dispatchTest(`排队通知撤回后终止投递，重启不再唤醒，先检查队列 ${inspectQueue}`, async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async () => { throw new Error('response lost') }
+  const work = await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '修订' })
+  const key = `2/${f.sent[1]!.opts.requestId}`
+  const receipt = f.submissions.get(key)!
+  if (inspectQueue) {
+    f.submissions.set(key, { ...receipt, status: 'queued' })
+    await h.work('retry_notification', { workId, expectedRevision: 2, notificationId: work.notification!.id })
+    assert.equal((await h.list()).dispatches[0]?.deliveryIssues?.[0]?.outcome, 'queued')
+  }
+  f.submissions.set(key, { ...receipt, status: 'unanswered', unplaced: true })
+  await h.upsert(2, { status: 'idle' })
+  const next = await f.restart(h)
+  const row = (await next.list()).dispatches[0]!
+  assert.equal(row.phase, 'cancelled')
+  assert.equal(row.deliveryIssues?.[0]?.outcome, 'withdrawn')
+  assert.equal(row.notification, undefined)
+  assert.equal(f.sent.length, 2)
+})
+
+dispatchTest('另一个会话的排队委托不影响修订随目标恢复自动补投', async ({ h, f }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  f.options.after = async d => {
+    const key = `${d.id}/${d.opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
+  f.options.after = async () => {}
+  await h.upsert(2, { cwd: '/other' })
+  await h.work('update', { workId, expectedRevision: 1, requestId: 'edit', operation: 'amend', text: '补充' })
+  await h.upsert(2, { cwd: '/repo' })
+  assert.deepEqual(f.sent.map(s => s.id), [2, 3, 2])
+  assert.equal((await h.query({ workId })).items[0]?.notification, undefined)
 })
