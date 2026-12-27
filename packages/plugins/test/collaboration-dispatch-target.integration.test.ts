@@ -84,7 +84,7 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
   }, {
     id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
       registerCoordination(ctx, {
-        get: id => tracking.get(id), refresh() {},
+        get: id => tracking.get(id),
         async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
       }, createLedger(ctx), () => {})
     },

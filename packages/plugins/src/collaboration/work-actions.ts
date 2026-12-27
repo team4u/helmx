@@ -19,10 +19,11 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import { active, clearWaitAndPause, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionKey, unfinished, type Dispatch, type createLedger, type Wake } from './dispatch-ledger.js'
+import { dispatchDiagnostic } from './dispatch-actions.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import { caller, topLevel } from './member.js'
-import { mutation, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
+import { mutation, retryNotification, workCreate, workId, workUpdate, workView, type WorkChange, type WorkUpdate } from './work-contracts.js'
 import { assertRevision, invalidWork, workExecutions, type createWorkIndex } from './work-index.js'
 import { createWorkWaits, waitDependencies, workWaitSchema } from './work-wait.js'
 import { readEntry } from './anchors.js'
@@ -193,15 +194,16 @@ export function registerWorkActions(
       }
       const next = { ...t, priorInputs, inputKey: wake.key }
       recordSubmission(next, receipt)
-      delete next.wake
+      clearWake(next, 'delivered')
       await save(next)
       ports.onSubmission(t, receipt)
     } catch (e) {
-      const diagnostic = host.redact(String(e)).slice(0, 300)
-      if (t.wake && wake.error !== diagnostic) {
-        wake.error = diagnostic
-        await save(t)
-      }
+      if (t.wake !== wake) throw e
+      const error = dispatchDiagnostic(ctx, e)
+      const issue = deliveryFailure(wake.issue, t.revision, wake.reason, error)
+      const failed = { ...t, wake: { ...wake, issue } }
+      if (wake.issue?.error === error) await ledger.save(failed)
+      else await save(failed)
     } finally {
       flushing.delete(wake.key)
     }
@@ -259,7 +261,7 @@ export function registerWorkActions(
       }
       await ports.cancelEffect(t.dispatchId)
       await withdraw(t, true, bound ? actor : undefined)
-      delete t.wake
+      clearWake(t)
       const targets = new Set([t.targetConversationId])
       for (const { impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
         const revs = new Set(
@@ -375,7 +377,7 @@ export function registerWorkActions(
       if (missing.length) throw invalidWork(`Cannot verify active executions: ${missing.join(', ')}`)
       if (children(t).length || runs.has(t.dispatchId) || index.view(t).ask) throw invalidWork('Related work is still running')
       t.decision = { actor, reportId: report.reportId, revision: t.revision, at: Date.now(), reason: host.redact(text ?? '') }
-      delete t.wake
+      clearWake(t)
     } else if (operation === 'cancel' || operation === 'pause') {
       if (operation === 'cancel' && !owns) throw invalidWork('Only the owner can cancel work')
       if (operation === 'pause') {
@@ -474,6 +476,23 @@ export function registerWorkActions(
     inputSchema: workUpdate,
     outputSchema: workView,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),
+  })
+  ctx.action({
+    id: 'work_retry_notification', exposeToPrompt: false,
+    description: 'Recheck a failed work notification and retry with its original delivery key. Never reruns the work or changes the revision.',
+    inputSchema: retryNotification, outputSchema: workView,
+    handler: (input: Infer<typeof retryNotification>, context) => exclusive(async () => {
+      const actor = caller(input.conversationId, context)
+      topLevel(ctx, actor)
+      const task = index.resolve(input.workId)
+      assertRevision(task, input.expectedRevision)
+      if (actor !== index.ownerOf(task) && actor !== task.targetConversationId) throw invalidWork('Only a participant may retry delivery')
+      if (!unfinished(task) || task.paused || task.stopping || !allowed(task) || index.view(task).notification?.id !== input.notificationId)
+        throw invalidWork('Notification changed or no longer pending')
+      if (task.wake) await flush(task)
+      else await drain(task)
+      return index.view(task)
+    }),
   })
   ctx.action({
     id: 'work_wait',

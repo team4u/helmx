@@ -248,7 +248,7 @@ test('mobile changes show live work phases alongside one copy of the existing ru
   viewport.set(390)
   const active = { ...bill, phase: 'active', ask: undefined, submissionId: 50 }
   const review = { ...active, workId: 'review', title: 'Guide', phase: 'review', targetConversationId: 6, submissionId: undefined }
-  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70 }
+  const blocked = { ...active, workId: 'qa', title: 'Device', phase: 'blocked', targetConversationId: 7, submissionId: 70, requiresUser: true as const }
   const store = setup([active, quote, review, blocked])
   store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.map(c =>
     c.id === 5 ? { ...c, status: 'working', runSubmissionId: 50 } : c.id === 7 ? { ...c, status: 'blocked', runSubmissionId: 70 } : c) }))
@@ -342,7 +342,7 @@ test('open work without execution and external waits stay in follow-up, quiet pr
 })
 
 test('a blocker keeps its own work title when the same worker has a newer review, even after marking read', async () => {
-  const blocked = { ...quote, phase: 'uncertain', ask: undefined }
+  const blocked = { ...quote, phase: 'uncertain', ask: undefined, requiresUser: true as const }
   const review = { ...bill, targetConversationId: 2, phase: 'review', ask: undefined }
   const store = setup([blocked, review])
   store.updateLive(s => ({ ...s, pendingAsks: [], conversations: [makeConversation(1), makeConversation(2)],
@@ -441,7 +441,7 @@ test('ordinary unread results keep their preview, anchor and receipt apart from 
   await withStoreRoot(store, <ChangesButton />, async ({ host }) => {
     await actClick(changes(host))
     assert.equal(dialog().querySelectorAll('[role="listitem"]').length, 7)
-    assert.match(dialog().textContent!, /Awaiting review 1.*Needs attention 2.*Completed 1.*Following 3/)
+    assert.match(dialog().textContent!, /Awaiting review 1.*Completed 1.*Following 5/)
     for (const row of work) {
       const trigger = buttonByText(dialog(), new RegExp(row.title))
       await actClick(trigger)

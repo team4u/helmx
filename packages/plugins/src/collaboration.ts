@@ -113,7 +113,7 @@ export function createCollaborationPlugin(): PluginDefinition {
         }))
       }
       const ledger = createLedger(ctx)
-      const followUps = registerTracking(ctx, changed, ledger.blockedScopes)
+      const followUps = registerTracking(ctx, changed)
       const { projection, ...work } = registerCoordination(ctx, followUps, ledger, changed)
       updateWork = () => followUps.publishWork(projection())
       ctx.service({id:'work-projection', start() {}, reconcile:updateWork, stop() {} })

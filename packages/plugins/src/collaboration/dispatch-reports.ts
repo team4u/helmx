@@ -1,10 +1,10 @@
 import { HelmxError, pickDefinedFields, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../contracts.js'
 import { dispatchRoute, requestConflict, type ReportInput } from './dispatch-actions.js'
-import { active, keyOf, reportView, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
+import { active, clearWake, keyOf, reportView, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
 import type { DispatchScope } from './dispatch-scope.js'
-import { scopeChanged } from './dispatch-target.js'
+import { scopeChanged, verifyEnvironment } from './dispatch-target.js'
 import { caller, topLevel } from './member.js'
 import type { registerWorkEffects } from './work-effect.js'
 import { assertRevision, invalidWork, type createWorkIndex } from './work-index.js'
@@ -37,7 +37,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
 
   function assertReportable(task: Dispatch, input: ReportInput) {
     assertRevision(task, input.revision)
-    if (task.waiting || task.wake || task.stopping || (input.kind === 'result' && (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)))) {
+    if (task.waiting || task.stopping || (input.kind === 'result' && (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)))) {
       throw invalidWork('Work has unresolved commitments')
     }
     if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
@@ -57,6 +57,19 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
     if (!historical) assertReportable(task, input)
     if (directory.placement(task) === 'moved') throw scopeChanged()
     await verifyEvidence(ctx, task, input)
+    if (!historical && task.wake) {
+      // Only the assigned worker's explicit, current report can confirm an independently received amendment.
+      // An existing receipt belongs to the outbox. Never acknowledge over a queued or withdrawn input.
+      if (askKey || task.wake.reason !== 'amend' || !task.wake.issue || !directory.allowed(task)
+        || await ctx.host.getConversationSubmission(task.targetConversationId, task.wake.key)) {
+        throw invalidWork('Work has an unresolved notification')
+      }
+      verifyEnvironment(task, topLevel(ctx, task.targetConversationId))
+      const next = { ...task }
+      clearWake(next, 'acknowledged')
+      await ledger.save(next)
+      changed(task.dispatchId)
+    }
     const report: Report = {
       ...dispatchRoute(task), reportId, kind: input.kind, summary, createdAt: ledger.nextReportAt(task),
       revision: input.revision, ...pickDefinedFields(input, 'entryId', 'evidence'),

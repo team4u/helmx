@@ -1360,7 +1360,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.actions.openTarget(convT(2), { split: true })
     const update = (...phases: string[]) => actDo(() => store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: {
       type: 'plugin.doc.updated', doc: { pluginId, name: 'work', value: { byConversation: {}, work: phases.map((phase, i) => ({
-        phase, sourceConversationId: 3, ownerConversationId: 3, targetConversationId: i + 1, workId: `w${i}`, title: 'Task', updatedAt: 1,
+        ...(phase === 'assign' && { requiresUser: true }), phase: phase === 'assign' ? 'blocked' : phase, sourceConversationId: 3, ownerConversationId: 3, targetConversationId: i + 1, workId: `w${i}`, title: 'Task', updatedAt: 1,
       })) } },
     } })))
     function OpenTabs() {
@@ -1373,15 +1373,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(light('c/1', 'done'))
       assert.deepEqual(blocked(), [undefined, undefined])
       await update('blocked', 'uncertain')
+      assert.deepEqual(blocked(), [undefined, undefined])
+      assert.ok(light('c/1', 'done'))
+      await update('assign', 'assign')
       assert.deepEqual(blocked(), ['Needs attention', 'Needs attention'])
       assert.equal(host.querySelector('output')?.textContent, 'blocked')
-      await update('blocked', 'review')
+      await update('assign', 'review')
       assert.deepEqual(blocked(), ['Needs attention', undefined])
       assert.equal(host.querySelector('output')?.textContent, '')
-      await update('review', 'blocked')
+      await update('review', 'assign')
       assert.ok(light('c/1', 'done'))
       assert.deepEqual(blocked(), [undefined, 'Needs attention'])
-      await update('uncertain', 'blocked')
+      await update('assign', 'assign')
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [{ ...first, status: 'working' }, { ...second, status: 'error' }, makeConv(3)] })))
       assert.ok(light('c/1', 'working') && light('c:2', 'failed'))
       await actDo(() => store.updateLive(s => ({ ...s, conversations: [first, second, makeConv(3)] })))

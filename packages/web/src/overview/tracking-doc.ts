@@ -11,6 +11,8 @@ function isWork(row: unknown): row is Work {
     && (row.ownerConversationId === undefined || positive(row.ownerConversationId))
     && (row.submissionId === undefined || positive(row.submissionId))
     && (row.resultEntryId === undefined || positive(row.resultEntryId))
+    && (row.requiresUser === undefined || row.requiresUser === true)
+    && (row.summary === undefined || text(row.summary))
     && text(row.title) && text(row.phase) && Number.isSafeInteger(row.updatedAt) && Number(row.updatedAt) >= 0
     && (ask === undefined || isPlainObject(ask) && positive(ask.conversationId) && text(ask.askId))
     && [row.scope, row.sourceScope, row.targetScope, row.ownerScope].every(scope =>
@@ -19,7 +21,7 @@ function isWork(row: unknown): row is Work {
     && (!row.ownerScope || positive(row.ownerConversationId))
 }
 
-export const needsWorkAttention = (phase: string) => phase === 'blocked' || phase === 'uncertain'
+export const needsWorkAttention = (work: Pick<Work, 'requiresUser'>) => work.requiresUser === true
 
 // The tracking document and project directory arrive independently over SSE.
 export function* openWork(doc: Record<string, unknown>, directories: readonly ConversationDirectory[], byId: ReadonlyMap<number, ConversationSummary>) {

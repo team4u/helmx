@@ -63,7 +63,9 @@ export function createDispatchQueries(
     const dispatches = page.map(task => {
       const details = executions && index.view(task, executions.get(task.dispatchId) ?? [])
       const owner = details || index.ownership(task)
-      const reports = (results ? task.reports.slice(-1) : ledger.history(task)).map(report => ({
+      const history = results ? task.reports.slice(-1) : ledger.history(task)
+      const issues = !results && ledger.deliveryIssues(task, history)
+      const reports = history.map(report => ({
         ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),
         ...(preview && { summary: compactOneLine(report.summary, 180) ?? '' }),
       }))
@@ -71,7 +73,8 @@ export function createDispatchQueries(
         ...identity(task), revision: task.revision, text: preview ? compactOneLine(task.text, 100) ?? '' : task.text, createdAt: task.createdAt,
         ...pickDefinedFields(task, 'local', 'parentWorkId', 'decision', 'sourceScope', 'targetScope', 'placement', 'sourceEntryId', 'independent', 'submissionId', 'turnEnded', 'error'),
         ownerVersion: owner.ownerVersion, ...pickDefinedFields(owner, 'ownerConversationId', 'ownerScope'),
-        ...(details && { changes: ledger.changes(task), ...pickDefinedFields(details, 'phase', 'operations', 'ask') }),
+        ...(details && { changes: ledger.changes(task), ...pickDefinedFields(details, 'phase', 'operations', 'ask', 'next', 'notification', 'summary', 'requiresUser') }),
+        ...(issues && issues.length && { deliveryIssues: issues }),
         status: ledger.visibleStatus(task), reports,
       }
     })
@@ -93,11 +96,20 @@ export function createDispatchQueries(
         const result = phase === 'review' ? latestReport(t) : undefined
         return {
           workId, title, sourceConversationId, targetConversationId, phase, updatedAt,
-          ...pickDefinedFields(rest, 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope'),
-          ...(active(t) && !t.turnEnded && !t.wake && !t.waiting && t.submissionId && { submissionId: t.submissionId }),
+          ...((rest.requiresUser || phase === 'blocked' || phase === 'uncertain' || phase === 'waiting' && !rest.ask) && { summary: rest.summary }),
+          ...pickDefinedFields(rest, 'requiresUser', 'ownerConversationId', 'ask', 'scope', 'sourceScope', 'targetScope', 'ownerScope'),
+          ...(active(t) && !t.turnEnded && (!t.wake || t.wake.reason === 'amend') && !t.waiting && t.submissionId && { submissionId: t.submissionId }),
           ...(result?.kind === 'result' && result.entryId && { resultEntryId: result.entryId }),
         }
       })
+    },
+    requiresUser(id, scope) {
+      assertRunning()
+      for (const task of ledger.byTarget.get(id) ?? []) {
+        if (!unfinished(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
+        if (!directory.recipient(task) && index.view(task).requiresUser) return true
+      }
+      return false
     },
     pending(id) {
       assertRunning()

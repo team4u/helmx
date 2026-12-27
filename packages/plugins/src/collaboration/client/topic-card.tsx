@@ -48,7 +48,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const action = attention?.action
   const worker = incoming ? conversation : live && attention !== null ? peer : undefined
   const progressStatus = task ? requestStatus(task, worker, t) : conversationStatus(peer, t, facts)
-  const status = !work || (task && work.phase === 'active' && !work.runIds?.length) ? progressStatus : phaseStatus(work, t)
+  const status = !work || (!work.requiresUser && task && (task.status === 'failed' || (work.phase === 'active' && (!work.runIds?.length || progressStatus.tone !== 'neutral')))) ? progressStatus : phaseStatus(work, t)
   const name = work?.title || peer.title || `#${peer.id}`
   const delegated = task && !['preparing', 'sending', 'failed'].includes(task.status)
   const local = item?.local
@@ -99,7 +99,8 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const { label, run } = primaryAction()
   const tone = attention ? attention.failed ? 'err' : 'warn' : status.tone
   const unread = (topic || trackCompletion) && (peer.unread || facts?.hasUnread)
-  const light = tone === 'err' ? 'failed' : tone === 'warn' ? 'blocked' : tone === 'accent' ? 'working' : unread ? 'done' : undefined
+  const background = work?.runIds?.length && progressStatus.tone !== 'accent' || topic && facts?.hasRunning && (peer.status !== 'working' || peer.quiet)
+  const light = tone === 'err' ? 'failed' : tone === 'warn' ? 'blocked' : tone === 'accent' ? background ? 'background' : 'working' : unread ? 'done' : undefined
   const childUnread = topic && light === 'done' && !peer.unread && facts?.hasUnread
   const state = childUnread ? t('Unread child result', '子会话未读') : attention?.label ?? status.label
   const unreadLabel = light === 'done' ? t('Unread completion', '未读完成') : undefined
@@ -109,9 +110,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
         description={<>
           <span className={summary && !incoming && !handoff ? 'helmx-sr-only' : 'collab-meta'}>{relationLabel}</span>
           {summary && <span className="truncate">{summary}</span>}
-          {delivery && (delivery !== 'delivered' || report?.error) && <span className={report?.error || delivery === 'pending' ? 'collab-delivery' : 'collab-meta'}>
-            {report?.error ? t('Report not delivered', '回报未送达') : deliveryLabel({ delivery }, t)}
-          </span>}
+          {delivery === 'stored' && <span className="collab-meta">{deliveryLabel({ delivery }, t)}</span>}
           {showConclusion && <span className="collab-meta">{conclusion.remembered ? t('Saved as a project decision', '已记为项目约定') : t('Brought back', '已带回')}</span>}
           {provenance && <span className="collab-meta tabular-nums">{provenance}</span>}
         </>}

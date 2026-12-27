@@ -3,7 +3,7 @@ import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, reportMeta } from './dispatch-actions.js'
-import { active, keyOf, latestReport, unfinished, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
+import { active, deliveryFailure, keyOf, latestReport, unfinished, type Dispatch, type DispatchLedger, type Report } from './dispatch-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertAvailable, assertOnline, scopeChanged } from './dispatch-target.js'
 import { topLevel } from './member.js'
@@ -91,7 +91,13 @@ export function createReportOutbox(
       } else {
         await send(task, report, id)
       }
-    } catch (error) { report.error = dispatchDiagnostic(ctx, error) }
+    } catch (error) {
+      // A busy reviewer is ordinary backpressure, not a failed notification.
+      if (!(error instanceof HelmxError && (error.code === 'conversation_busy' || error.code === 'ask_pending'))) {
+        report.error = dispatchDiagnostic(ctx, error)
+        report.issue = deliveryFailure(report.issue, report.revision, 'report', report.error)
+      }
+    }
     await ledger.saveReport(task, report)
     if (report.delivery !== 'pending' || report.error !== previousError) changed(task.dispatchId)
   }
@@ -142,7 +148,10 @@ export function createReportOutbox(
       })
     } catch (error) {
       // Individual drain rechecks the batch receipt even after an ambiguous transport error.
-      for (const { report } of rows) report.error = dispatchDiagnostic(ctx, error)
+      for (const { report } of rows) {
+        report.error = dispatchDiagnostic(ctx, error)
+        report.issue = deliveryFailure(report.issue, report.revision, 'report', report.error)
+      }
     }
   }
   return { drain, verifyReports, batchResults }

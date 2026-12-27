@@ -94,7 +94,7 @@ const reportId = 'c'.repeat(32)
 const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 'run-42' }]
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
-  const state = { phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
+  const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, delay: undefined as Promise<void> | undefined, unavailable: [] as string[] }
   const h = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
@@ -107,9 +107,10 @@ function historyFixture() {
         : Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })) }
       if (action === 'dispatches') {
         assert.deepEqual(input, { dispatchId: task.dispatchId, limit: 1 })
-        return { total: 1, dispatches: [{ ...task, operations, ownerConversationId, ownerVersion, revision, phase, reports,
+        return { total: 1, dispatches: [{ ...task, notification: state.notification, operations, ownerConversationId, ownerVersion, revision, phase, reports,
           changes: [{ operation: 'amend', revision: 2, actor: 1, text: 'Include tablet', createdAt: 35 }] }] }
       }
+      if (action === 'work_retry_notification') { state.notification = undefined; return work }
       assert.equal(action, 'work_update')
       if (state.fail) throw new Error('Lost response')
       if (state.delay) return state.delay
@@ -446,5 +447,24 @@ test('an open work record without runs stays neutral in history and details', as
     assert.doesNotMatch(dialog().textContent!, /In progress/)
     await h.open()
     assert.doesNotMatch(dialog().textContent!, /In progress/)
+  })
+})
+
+
+test('retry in work details rechecks only the failed notification and restores the existing work view', async () => {
+  const h = historyFixture()
+  const notificationId = 'd'.repeat(32)
+  h.state.phase = 'active'
+  h.state.reports = []
+  h.state.notification = { id: notificationId, reason: 'amend', error: 'target offline' }
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    assert.match(dialog().textContent!, /Notification pending.*target offline/)
+    await actClick(buttonByText(dialog(), 'Retry notification'))
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work_retry_notification').map(a => a.input), [
+      { notificationId, workId: task.dispatchId, conversationId: 1, expectedRevision: 2 },
+    ])
+    assert.doesNotMatch(dialog().textContent!, /Retry notification|target offline/)
+    assert.deepEqual(h.writes(), [])
   })
 })

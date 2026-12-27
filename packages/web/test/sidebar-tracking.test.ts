@@ -126,9 +126,9 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
   const { seedPluginClientModule, resetPluginClientCache } = await import('../src/lib/plugin-client.js')
   seedPluginClientModule('tasks', 'index.tsx', { Badge: () => null })
   t.onTestFinished(resetPluginClientCache)
-  const work = ['blocked', 'uncertain', 'review', 'active', 'waiting', 'blocked'].map((phase, i) => ({
+  const work = ['blocked', 'uncertain', 'review', 'blocked', 'waiting', 'blocked'].map((phase, i) => ({
     workId: `job-${i}`, title: `Job ${i}`, phase, updatedAt: 100, sourceConversationId: 7, targetConversationId: i + 1,
-    ownerConversationId: 7, ...(i === 5 && { targetScope: { pluginId: 'other', id: 'missing' } }),
+    ownerConversationId: 7, ...(i === 1 && { requiresUser: true, summary: 'Choose an owner' }), ...(i === 5 && { targetScope: { pluginId: 'other', id: 'missing' } }),
   }))
   const store = makeTestStore({ primaryTarget: { kind: 'overview' },
     plugins: [makePlugin({ id: 'tasks', clientHashes: { 'index.tsx': 'seeded' } })],
@@ -145,6 +145,7 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
     return createElement('output', { title: activity.items.find(i => i.conversationId === 3)?.detail }, JSON.stringify([indicator.totalCount, activity.items.map(i => [i.conversationId, i.statusTone]).sort()]))
   }
   await withOverview(store, ({ container }) => {
+    assert.match(cardById(container, 2)!.textContent!, /Choose an owner/)
     assert.match(cardById(container, 3)!.textContent!, /Awaiting review/)
     assert.deepEqual(work.map(({ targetConversationId: id }) => cardById(container, id)?.querySelector('.overview-card-status-slot [data-tone]')?.getAttribute('data-tone') ?? null), tones)
   })
