@@ -1,4 +1,3 @@
-import { previewIntent } from '../lib/preview-model.js'
 /** Human / queued / external-origin input pill row for ConversationTimeline. */
 import { memo, useEffect, useId, useState, type ReactNode } from 'react'
 import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
@@ -7,12 +6,12 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
-import { useOptionalGroupedUi, useOptionalPlugins, useOptionalSkills, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
+import { useOptionalPlugins, useOptionalSkills, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
-import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
+import { ContextReferenceChip } from './ContextReferenceChip.js'
+import { contextReferenceKey } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
-import { useOpenWorkspaceFile } from './preview-blob-hooks.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
 import { useQueuedInputFull } from './use-queued-input-full.js'
@@ -58,12 +57,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openArtifactPreview, openRightWorkbench, openTarget, pushNotice } = useStoreActions()
-  const openFile = useOpenWorkspaceFile()
+  const { pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
-  const groupedUi = useOptionalGroupedUi()
-  const pluginCatalogReady = usePluginCatalogReady()
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [loadingFullMessage, setLoadingFullMessage] = useState(false)
@@ -181,40 +177,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           {leadingSkillIds.length > 0 || references.length > 0 ? (
             <div className="msg-human-leading-chips">
               {leadingSkillIds.map((id) => <SkillInvocationChip key={id} skillId={id} conversationId={conversation.id} />)}
-              {references.map((ref, idx) => {
-                const tooltip = contextReferenceTooltip(ref)
-                const label = <><HelmxIcon name={ref.icon ?? 'file-text'} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span></>
-                const key = `${contextReferenceKey(ref)}:${idx}`
-                const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
-                if ((action.kind === 'target' || action.kind === 'workbench') && action.availability !== 'available') {
-                  const pending = action.availability === 'pending'
-                  return (
-                    <span key={key} className="msg-human-file-chip msg-human-file-chip-static msg-human-file-chip-unavailable" role="link" aria-disabled="true" aria-busy={pending || undefined} title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: action.target })}>
-                      {label}
-                    </span>
-                  )
-                }
-                if (action.kind === 'static') {
-                  return <span key={key} className="msg-human-file-chip msg-human-file-chip-static" title={tooltip}>{label}</span>
-                }
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className="msg-human-file-chip"
-                    title={tooltip}
-                    onClick={(ev) => {
-                      const pinned = ev.metaKey || ev.ctrlKey
-                      if (action.kind === 'workspace') void openFile({ conversationId: conversation.id, ...action.file, ...previewIntent(ev) })
-                      else if (action.kind === 'artifact') openArtifactPreview({ artifactId: action.artifactId, conversationId: conversation.id, ...previewIntent(ev) })
-                      else if (action.kind === 'workbench') openRightWorkbench({ tab: action.target, conversationId: conversation.id })
-                      else openTarget(action.target, pinned ? { tabMode: 'pinned', history: 'push' } : { split: true })
-                    }}
-                  >
-                    {label}
-                  </button>
-                )
-              })}
+              {references.map((ref, idx) => (
+                <ContextReferenceChip key={`${contextReferenceKey(ref)}:${idx}`} surface="message" reference={ref} conversationId={conversation.id} scope={conversation}>
+                  <HelmxIcon name={ref.icon ?? 'file-text'} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span>
+                </ContextReferenceChip>
+              ))}
             </div>
           ) : null}
           {bodyContent}
