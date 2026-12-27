@@ -31,6 +31,8 @@ export interface ResolvedContextReferenceContent {
 }
 
 export interface PluginContextResolverInput {
+  /** Persisted resource reads must not imply a new user request. */
+  purpose: 'input' | 'resource'
   reference: ContextReference
   conversation: ConversationSummary
   maxBytes: number

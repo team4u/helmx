@@ -197,7 +197,7 @@ test('角色点名与本轮可用的派工参数一致，正式委托使用 prof
   const env = await makeEnv(t, { extraPlugins: [createWorkflowPlugin(), createCollaborationPlugin()] })
   await env.seedProfile({ id: 'reviewer' })
   const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === MENTIONS_PLUGIN_ID)!.impl
-  const mention = async () => (await resolver.resolve({ conversation: env.conversations.get(1)!, maxBytes: 4096,
+  const mention = async () => (await resolver.resolve({ purpose: 'input', conversation: env.conversations.get(1)!, maxBytes: 4096,
     reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' } })).content
   const turn = makeTurn({ tools: [tool('collaboration_dispatch')] })
   const catalog = sectionsOf(await env.host.runHook('before_turn', turn as never), turn).find(s => s.id === MENTIONS_CATALOG_SECTION_ID)!.text
@@ -370,7 +370,7 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
   const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === MENTIONS_PLUGIN_ID)!.impl
   const conv1 = env.conversations.get(1)!
   const resolve = (id: string, conv = conv1, maxBytes = 4096, signal?: AbortSignal) =>
-    resolver.resolve({ reference: { provider: MENTIONS_PLUGIN_ID, id, label: id }, conversation: conv, maxBytes, ...(signal ? { signal } : {}) })
+    resolver.resolve({ purpose: 'input', reference: { provider: MENTIONS_PLUGIN_ID, id, label: id }, conversation: conv, maxBytes, ...(signal ? { signal } : {}) })
 
   // Artifact resolution: text, line slice, clamp, truncation, binary/huge/stale/EIO, lineage, cross-conv 404
   assert.equal((await resolve('artifact:art-text')).content, 'line1\nsecret=[REDACTED]\nline3\nline4')

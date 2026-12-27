@@ -254,7 +254,7 @@ export class HookBridge {
 
     let preparedTurn: PreparedTurnContext | undefined
     const buildPayload = async (): Promise<BeforeTurnHookPayload> => {
-      preparedTurn = !inherit && this.options.turnContext ? await this.options.turnContext.prepare(summary) : undefined
+      preparedTurn = !inherit && this.options.turnContext ? await this.options.turnContext.prepare(summary, policy?.readOnlyActions) : undefined
       return {
         conversation: summary,
         inputs: structuredClone(this.options.currentRunInputs(conversationId)),
@@ -317,15 +317,18 @@ export class HookBridge {
     if (host && requestNames.has('run_action') && finalNames.has('run_action')) {
       const entries: ActionDirectoryEntry[] = []
       const recall = new Set(['grep', 'get', 'entry'])
+      const profileActions = new Set<string>()
       for (const m of host.listActions(conversationId)) {
         if (m.visibility === 'ui' || m.visibility === 'internal' || !matchesConversationScope(m.scope, summary)) continue
         if (m.pluginId === 'core:conversations') recall.delete(m.id)
+        if (m.pluginId === 'core:profiles') profileActions.add(m.id)
         if (m.exposeAsTool === true || m.exposeToPrompt === false) continue
         entries.push({ manifest: m, cliCommand: actionCliCommand(m) })
       }
       const hints = recall.size === 0 ? [HISTORY_RECALL_SNIPPET] : []
       if (postSkillSections.some(s => s.id === 'profile.resources')) {
-        hints.push('Use run_action with core:profiles.get {id} for all resource pointers and core:profiles.read_resource {id, resourceId} for a file or reference. Pass nextOffset as offset to continue.')
+        if (profileActions.has('get')) hints.push('Use core:profiles.get {id} for all resource pointers.')
+        if (profileActions.has('read_resource')) hints.push('Use core:profiles.read_resource {id, resourceId} for a file or reference. Pass nextOffset as offset to continue.')
       }
       if (hints.length) activeTools.push({ name: 'run_action', promptSnippet: hints.join('\n') })
       actionDir = renderAvailableActionsSection(entries)

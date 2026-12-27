@@ -60,7 +60,7 @@ export async function readResourcePage(
   const provider = host.resolver(reference.provider)
   if (!provider) throw new HelmxError('reference_provider_unavailable', `资料提供方 ${reference.provider} 不可用`, 409)
   if (!conversationId) throw new HelmxError('validation_error', '引用资料需指定解析会话 conversationId', 400)
-  const result = await provider.resolve({ reference, conversation: host.getConversation(conversationId), maxBytes: MAX_FILE_BYTES, signal: caller.signal })
+  const result = await provider.resolve({ purpose: 'resource', reference, conversation: host.getConversation(conversationId), maxBytes: MAX_FILE_BYTES, signal: caller.signal })
   if (host.resolver(reference.provider) !== provider) throw new HelmxError('reference_provider_unavailable', `资料提供方 ${reference.provider} 已更改`, 409)
   provider.assertBeforeCommit?.({ reference, conversationId })
   const truncated = result.totalBytes !== undefined && result.totalBytes > Buffer.byteLength(result.content)

@@ -34,9 +34,10 @@ test('queries with explicit roots require a bounded set of existing roots, inclu
 test('全局活动发现未登记的执行、待处理和未读结果，跳过静默与已归档会话', async t => {
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [
-      makeConversationSummary({ id: 1 }),
+      makeConversationSummary({ id: 1, status: 'done', unread: true }),
       makeConversationSummary({ id: 2, status: 'working', parentConversationId: 1 }),
-      makeConversationSummary({ id: 3, status: 'done', unread: true }),
+      makeConversationSummary({ id: 3, status: 'done', unread: true, quiet: true }),
+      makeConversationSummary({ id: 10, status: 'working', ownedBy: 'helmx' }),
       makeConversationSummary({ id: 4, status: 'done', unread: false }),
       makeConversationSummary({ id: 5, status: 'working', quiet: true }),
       makeConversationSummary({ id: 6, status: 'done', unread: true, tags: ['helmx:archived'] }),
@@ -50,6 +51,7 @@ test('全局活动发现未登记的执行、待处理和未读结果，跳过�
   assert.deepEqual(items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
     [8, 'attention', 9], [3, 'recent', 3], [1, 'running', 1],
   ])
+  assert.ok(items[1]?.conversation.unread && items[2]?.conversation.unread)
   assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
   assert.deepEqual((await query({ limit: 1, offset: 2 })).items, items.slice(2))
   await assertRejectsCode(() => query({ conversationIds: [1] }), 'validation_error')

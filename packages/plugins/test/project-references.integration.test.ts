@@ -76,7 +76,7 @@ test('项目归档、删除、停用与提交前变化均显式拒绝', async t 
   const reference = (await complete())[0]!.reference!
   const submit = () => conversations.submitInput(id, 'compare', { references: [reference] })
   const resolver = plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === provider)!.impl
-  const resolve = (maxBytes: number) => resolver.resolve({ reference, conversation: conversations.getConversation(id), maxBytes })
+  const resolve = (maxBytes: number) => resolver.resolve({ purpose: 'input', reference, conversation: conversations.getConversation(id), maxBytes })
   assert.doesNotMatch(JSON.stringify(await resolve(2000)), /targetScope|builtin:collaboration|builtin:projects.activity/)
   const tiny = await resolve(25)
   assert.ok(Buffer.byteLength(tiny.content) <= 25 && tiny.totalBytes! > 25)

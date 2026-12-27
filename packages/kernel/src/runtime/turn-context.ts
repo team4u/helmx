@@ -87,7 +87,7 @@ export class TurnContextAssembler {
     }
   }
 
-  async prepare(conversation: ConversationSummary): Promise<PreparedTurnContext> {
+  async prepare(conversation: ConversationSummary, readOnlyActions = false): Promise<PreparedTurnContext> {
     const profileId = conversation.profileId
     const profilePromise = this.deps.profiles.get(profileId)
     const [rawSystem, skillCatalog, agentsMd, profileRecord] = await Promise.all([
@@ -111,7 +111,7 @@ export class TurnContextAssembler {
     ]
     if (profileRecord?.resources?.length) {
       const resources = profileRecord.resources
-      const listed = resources.slice(0, 12)
+      const listed = readOnlyActions ? resources : resources.slice(0, 12)
       const safe = (value: string) => escapeXml(this.deps.redact(value))
       preSections.push({
         id: 'profile.resources',

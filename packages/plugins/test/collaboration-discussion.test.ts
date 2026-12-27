@@ -45,7 +45,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], withProvide
       ...(scopeId !== undefined && { meta: { [providerId]: { scopeId } } }) },
   })
   const resolve = (id: number, reference: ContextReference) => h.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)[0]!.impl
-    .resolve({ conversation: h.conversations.get(id)!, reference, maxBytes: 1024 })
+    .resolve({ purpose: 'input', conversation: h.conversations.get(id)!, reference, maxBytes: 1024 })
   return { ...h, act, group, other, members, joins, receive, resolve }
 }
 

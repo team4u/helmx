@@ -84,8 +84,9 @@ export function readActivity<T extends object>(
     const visible = roots === 'global' ? members.filter(c => !c.quiet || c.pendingAskCount || c.status !== 'working' || byConversation.has(c.id)) : members
     const tree = summarizeConversationActivity(root, visible, (id) => byConversation.get(id)?.some((e) => e.status === 'running') === true)
     const unresolvedBlock = report?.kind === 'blocked' && tracking === 'open' && !tree.hasMachineActive
-    const unread = roots === 'global' && root.status === 'done' && root.unread && !root.quiet
-    const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : unread ? 'recent' : tree.hasMachineActive ? 'running'
+    if (roots === 'global' && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !unresolvedBlock) continue
+    const unread = roots === 'global' && root.status === 'done' && root.unread
+    const bucket = tree.hasWaiting || tree.hasError || unresolvedBlock ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
     if (roots === 'global' && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
     const targetConversationId = !tree.hasWaiting && tree.hasError ? members.find((c) => c.status === 'error')!.id : tree.targetConversationId

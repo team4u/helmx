@@ -15,8 +15,7 @@ import {
   HelmxError,
   isProfileOwnerActive,
   type ComposerCompletionItem,
-  type ContextReference,
-  type ConversationSummary,
+  type ContextReference, type PluginContextResolverInput,
   type ConversationToolPolicy,
   type MaybePromise,
   type PluginSummary,
@@ -78,11 +77,7 @@ export function toProfileCompletionItem(
   })
 }
 
-export async function resolveProfileContextReference(options: {
-  reference: ContextReference
-  conversation: ConversationSummary
-  maxBytes: number
-  signal?: AbortSignal
+export async function resolveProfileContextReference(options: PluginContextResolverInput & {
   host: ProfileContextResolverHost
   toolPolicy?: ConversationToolPolicy
 }): Promise<ResolvedContextReferenceContent> {
@@ -122,14 +117,15 @@ export async function resolveProfileContextReference(options: {
     position !== undefined
       ? host.redact(position)
       : 'inherits current conversation node and cwd'
+  const resource = options.purpose === 'resource'
   const lines = [
-    `Explicitly Mentioned Role: @${safeId}${safeName !== safeId ? ` (${safeName})` : ''}`,
+    `${resource ? 'Linked role' : 'Explicitly Mentioned Role'}: @${safeId}${safeName !== safeId ? ` (${safeName})` : ''}`,
     `Profile ID: ${safeId}`,
     `Execution Location: ${locationLine}`,
     ...(entry.summary !== undefined ? [`Summary: ${host.redact(entry.summary)}`] : []),
-    '',
-    'Collaboration Directive:',
   ]
+  if (resource) return boundMentionContent(host.redact(lines.join('\n')), maxBytes, 'Inspect the linked role in Profiles.')
+  lines.push('', 'Collaboration Directive:')
 
   if (profile.id === conversation.profileId) {
     lines.push(
