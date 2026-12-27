@@ -1430,6 +1430,62 @@ dispatchTest('已绑定的新目标迁出后重启不抢回，失败请求不能
   assert.equal(f.sent.length, 0)
 })
 
+dispatchTest('独立会话的内联委托在选择、提交和重试时都拒绝已加入项目的收件人', async ({ h, f }) => {
+  f.members.delete(1)
+  const input = { ...request, placement: 'inline', expectedScope: null }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  f.members.delete(2)
+  f.options.before = async () => { f.members.set(2, f.group) }
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  assert.equal(f.sent.length, 0)
+  f.members.delete(2)
+  f.options.before = async () => {}
+  await h.dispatch(input)
+  f.members.set(2, f.group)
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_scope_changed')
+  assert.equal(f.sent.length, 1)
+})
+
+dispatchTest('选定项目但未指定目录时，内联草稿不会沿用发送方的临时目录', async ({ h, f }) => {
+  const project = otherProject(f)
+  delete project.defaultWorkspaceId
+  await h.upsert(1, { nodeId: 'local', cwd: '/source/transient' })
+  const send = (nodeId: string) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', {
+    ...projectRequest, placement: 'inline', expectedScope: scope, nodeId, profileId: 'assistant',
+  }, { conversationId: 1 }, { surface: 'http', authKind: 'user' }) as Promise<DispatchIdentity>
+  await assertRejectsCode(() => send('remote'), 'validation_error')
+  const created = await send('local')
+  assert.notEqual(h.conversations.get(created.targetConversationId)?.cwd, '/source/transient')
+})
+
+dispatchTest('人工跨项目委托允许新建草稿配置，已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
+  const group = otherProject(f)
+  const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
+  const input = { ...projectRequest, placement: 'inline', expectedScope: scope }
+  const send = (patch: object, authKind: 'user' | 'process' = 'user') => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch',
+    { ...input, ...patch }, { conversationId: 1, files }, { surface: 'http', authKind }) as Promise<DispatchIdentity>
+  const config = { profileId: 'reviewer', nodeId: 'remote', cwd: '/other/selected', model: 'faux/base' }
+  await assertRejectsCode(() => send(config, 'process'), 'validation_error')
+  const created = await send(config)
+  assert.equal(f.members.get(created.targetConversationId), group)
+  assert.equal(h.conversations.get(created.targetConversationId)?.cwd, config.cwd)
+  const references = [{ provider: 'core:workspace', id: 'selected', label: 'selected' }]
+  const pinned = { targetConversationId: 5, requestId: 'pinned', references }
+  await assertRejectsCode(() => send(pinned, 'process'), 'validation_error')
+  for (const patch of [config, { model: config.model }, { nextTurnThinkingLevel: 'high' }]) {
+    await assertRejectsCode(() => send({ ...pinned, ...patch }), 'validation_error')
+  }
+  const before = structuredClone(h.conversations.get(5))
+  const existing = await send(pinned)
+  assert.deepEqual(await send(pinned), existing)
+  assert.equal(existing.targetConversationId, 5)
+  assert.deepEqual(h.conversations.get(5), before)
+  assert.equal(f.sent.length, 2)
+  assert.deepEqual(f.sent[1]?.opts.references, references)
+  assert.equal(f.sent[1]?.opts.attachments?.length, 1)
+  assert.equal(h.createdConversations.length, 1)
+})
+
 dispatchTest('跨项目只复制人工明确选择的资料，模型和进程不能借内联标记授权', async ({ h, f }) => {
   otherProject(f)
   const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new TextEncoder().encode('brief') })

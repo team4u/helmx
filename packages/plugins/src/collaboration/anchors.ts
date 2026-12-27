@@ -14,15 +14,14 @@ export type Anchor = Pick<Infer<typeof schema>, keyof typeof anchorFields>
 const invalid = () => new HelmxError('discussion_anchor_invalid', '无法核实来源位置，请重新选择讨论建议。', 409)
 
 export function referenceId(base: string, { sourceEntryId, sourceCallId, targetScope, recipientId }: Infer<typeof schema>) {
-  return sourceEntryId || sourceCallId || targetScope ? `${base}/${JSON.stringify({ sourceEntryId, sourceCallId, targetScope, recipientId })}` : base
+  return sourceEntryId || sourceCallId || targetScope || recipientId ? `${base}/${JSON.stringify({ sourceEntryId, sourceCallId, targetScope, recipientId })}` : base
 }
 
 export function readAnchor(base: string, id: string): Infer<typeof schema> {
   if (id === base) return {}
   let anchor: unknown
   try { anchor = JSON.parse(id.slice(base.length + 1)) } catch { throw invalid() }
-  if (!checkSchema(schema, anchor) || (anchor.recipientId && !anchor.targetScope)
-    || id !== referenceId(base, anchor)) throw invalid()
+  if (!checkSchema(schema, anchor) || id !== referenceId(base, anchor)) throw invalid()
   return anchor
 }
 

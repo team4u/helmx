@@ -3,7 +3,7 @@ import type { DraftScope, ToolViewProps } from '@helmx/protocol/browser'
 import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { ActionCard, Button, HelmxIcon, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
-import { ProjectDiscussion } from './project-discussion.tsx'
+import { DiscussionDialog } from './project-discussion.tsx'
 import type { Directory } from './topic-model.ts'
 import { sameScope, useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
 import './discussion.css'
@@ -139,7 +139,7 @@ function DiscussionActions({ entryId, callId, proposal, detail, group, directory
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
   return <div className="collaboration-discussion" data-multiple={multiple || undefined} role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
-    {choice?.targetScope && binding && <ProjectDiscussion binding={binding} conversationId={conversationId} entryId={entryId} callId={callId}
+    {choice?.targetScope && binding && <DiscussionDialog conversationId={conversationId} entryId={entryId} callId={callId}
       expectedScope={scope} text={choice.draft} targetScope={choice.targetScope} targetConversationId={choice.targetConversationId}
       close={() => selectProject(undefined)} />}
     {suggestions.map((item, index) => <TopicRow key={index} item={item} multiple={multiple} showTarget={!!members} detail={multiple ? undefined : detail}
@@ -174,7 +174,7 @@ function TopicRow({ item, project, discuss, multiple, detail, showTarget, canRes
       {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
     </>}
     actions={item.targetScope ? <Button size="xs" variant="inline" aria-haspopup="dialog" disabled={pending || !project} onClick={discuss}>
-      {t('Continue in a project', '到项目中继续讨论')}<HelmxIcon name="arrow-right" size={13} />
+      {t('Discuss separately', '单独讨论')}<HelmxIcon name="arrow-right" size={13} />
     </Button> : <>
       <Button size="xs" variant={canResume ? 'ghost' : 'inline'} disabled={pending} pending={pendingKey === 'new'} onClick={() => open(false)}>
         <span>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</span>

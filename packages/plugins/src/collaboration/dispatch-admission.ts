@@ -31,14 +31,14 @@ function dispatchRequest(ctx: HelmxPluginContext, ledger: DispatchLedger, params
   const origin = provider?.impl.resolve(source.id)
   assertActive(source)
   if (origin?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
-  if (!provider && hiddenMembership(ctx, source.id)) throw scopeChanged()
+  if (provider?.impl.rootScopeId(source.id) !== origin?.id || (!provider && hiddenMembership(ctx, source.id))) throw scopeChanged()
   if (!matchesSourceScope(ctx, source.id, input.expectedScope, provider, origin)) throw scopeChanged()
   const assertSource = () => {
     const current = scopeProvider(ctx)
     const group = current?.impl.resolve(source.id)
     const sender = topLevel(ctx, source.id)
     assertActive(sender)
-    if (current?.impl !== provider?.impl || group?.id !== origin?.id || group?.archived || (!current && hiddenMembership(ctx, source.id))) throw scopeChanged()
+    if (current?.impl !== provider?.impl || current?.impl.rootScopeId(source.id) !== origin?.id || group?.id !== origin?.id || group?.archived || (!current && hiddenMembership(ctx, source.id))) throw scopeChanged()
     if (sender.stateChangeSeq !== source.stateChangeSeq) {
       throw new HelmxError('conversation_state_conflict', 'Source changed during dispatch preparation', 409)
     }
@@ -203,6 +203,10 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
       if (status(previous) === 'closed') throw closed()
       topLevel(ctx, previous.targetConversationId)
+      if (input.placement && input.expectedScope !== undefined) {
+        request.assertSource()
+        selectTarget(ctx, input, previous, provider, origin)
+      }
       if (input.targetScope && (!directory.allowed(previous) || !sameScope(previous.scope ?? previous.targetScope, input.targetScope))) throw scopeChanged()
       return receipt(previous)
     }
