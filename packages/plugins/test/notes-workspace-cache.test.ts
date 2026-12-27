@@ -261,3 +261,26 @@ test('a delayed creation refreshes only the original vault and leaves the curren
   await refreshing
   assert.equal(store.getSnapshot().refreshing, false)
 })
+
+test('a synchronous save listener joins the registered document write', async t => {
+  const response = deferred<unknown>()
+  const saved: unknown[] = []
+  const { store, key, note, current } = editingWorkspace(t, async (id, input) => {
+    assert.equal(id, 'save')
+    saved.push(input.expectedSha256)
+    return response.promise
+  })
+  store.setDraftContent(key, 'changed')
+  let joined: Promise<void> | undefined
+  const unsubscribe = store.subscribe(() => {
+    if (!current().saving) return
+    unsubscribe()
+    joined = store.saveEdit(key)
+  })
+  const initial = store.saveEdit(key)
+  response.resolve({ ...note, content: 'changed', sha256: 'v2' })
+  await initial
+  assert.ok(joined)
+  await joined
+  assert.deepEqual(saved, ['v1'])
+})

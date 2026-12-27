@@ -574,15 +574,21 @@ export class NotesWorkspaceStore {
   }
 
   // --- Editor Autosave, Live Sync, Rename, Complete, Reload ---
-  private trackWrite<T>(doc: DocumentResources, operation: Promise<T>): Promise<T> {
-    const result = operation.finally(() => {
+  private async trackWrite<T>(doc: DocumentResources, operation: () => Promise<T>): Promise<T> {
+    // Publish the writer before saving notifies synchronous subscribers. Only the caller needs the original error.
+    let release!: (succeeded: boolean) => void
+    doc.write = new Promise(resolve => { release = resolve })
+    let succeeded = false
+    try {
+      const result = await operation()
+      succeeded = result !== false
+      return result
+    } finally {
       doc.write = undefined
+      release(succeeded)
       this.syncAutoSave(doc)
       this.drainRecheck(doc)
-    })
-    // Dialogs need the original result or exception. Other writers only need to know if they may continue.
-    doc.write = result.then(value => value !== false, () => false)
-    return result
+    }
   }
 
   // One writer per open document. Re-read the session after each disk operation:
@@ -598,13 +604,13 @@ export class NotesWorkspaceStore {
       if (!session?.editing || !session.note || session.error || doc.reloading || doc.composing) return false
       this.clearAutoSaveTimer(doc)
       if (isNoteContentDirty(session) || (overwriteSha256 && session.saveConflict)) {
-        if (!await this.trackWrite(doc, this.saveDraft(session, overwriteSha256))) return false
+        if (!await this.trackWrite(doc, () => this.saveDraft(session, overwriteSha256))) return false
         overwriteSha256 = undefined
         continue
       }
       if (!rename || !hasPendingTitleRename(session)) return true
       if (session.saveConflict || ++renames >= 10) return false
-      if (!await this.trackWrite(doc, this.writeTitle(session, rename))) return false
+      if (!await this.trackWrite(doc, () => this.writeTitle(session, rename))) return false
       if (!doc.completion) return true
     }
     return false
@@ -1181,11 +1187,12 @@ export class NotesWorkspaceStore {
     if (!ready || !this.currentVersion(source) || doc.reloading || doc.completion || doc.write) {
       throw new Error(notesFolderRenameDirtyBlockedError(this.host.locale))
     }
-    return this.trackWrite(doc, move().then(result => {
+    return this.trackWrite(doc, async () => {
+      const result = await move()
       const current = this.currentVersion(source)
       if (current) apply(current, result)
       return result
-    }))
+    })
   }
 
   renameFolder = async (oldFolderPath: string, newFolderPath: string): Promise<RenameFolderResult> => {
