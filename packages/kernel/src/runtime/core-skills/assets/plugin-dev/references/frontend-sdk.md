@@ -13,7 +13,7 @@
 Example `client/index.tsx`
 
 ```tsx
-import { Button, Screen } from '@helmx/ui'
+import { Button, Card, Screen } from '@helmx/ui'
 import { usePluginAction, usePluginDoc } from '@helmx/plugin-client'
 
 export function CounterScreen() {
@@ -23,7 +23,7 @@ export function CounterScreen() {
     <Button variant="primary" size="sm" icon="plus" pending={pending}
       onClick={() => void run('increment', {})}>Increment</Button>
   }>
-    <span className="tabular-nums">{state?.count}</span>
+    <Card title="Total"><span className="tabular-nums">{state?.count}</span></Card>
   </Screen>
 }
 ```
