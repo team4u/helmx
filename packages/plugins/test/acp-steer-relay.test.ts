@@ -179,6 +179,25 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     assert.ok(next.text.includes('turn=2') && next.text.includes('steered follow-on instruction'))
   })
 
+  test('pre-dispatch steer keeps the slot ahead of a queued opener until the provider releases it', async () => {
+    const { pool, agent, openSlot } = await makePool()
+    agent.maxConcurrentSessions = 1
+    const slot = await openSlot(1)
+    const waiting = openSlot(2)
+    const result = await pool.runSessionPrompt({
+      slot, agent, promptBlocks: [], steerCancelSignal: AbortSignal.abort(),
+      onPromptDispatched: () => assert.fail('pre-cancelled steer must not dispatch'),
+    })
+    assert.equal(result.slotSurvived, true)
+    assert.ok(pool.getConversationSlot(1) === slot)
+    assert.equal(slot.status, 'idle')
+    pool.markSlotIdle(slot)
+    const next = await waiting
+    assert.equal(slot.transport.isClosed, true)
+    assert.ok(pool.getConversationSlot(2) === next)
+    assert.deepEqual(pool.counts(), { active: 1, idle: 0 })
+  })
+
   test('a pre-aborted turn never dispatches an ACP prompt', async () => {
     const { pool, agent, openSlot } = await makePool()
     const slot = await openSlot(3)
@@ -386,6 +405,30 @@ describe('builtin:acp provider in-run steer relay loop', () => {
 
     assert.equal((await st2.result()).stopReason, 'aborted')
     assert.equal(h2.getTurns()!.turns[0]!.status, 'aborted')
+  })
+
+  test('failure after a warm relay archives both segments once and clears the dispatched cursor', async () => {
+    const h = await setupHarness()
+    const gate = join(h.tmp, 'second-segment.txt')
+    const { stream, steerSim } = await h.startSteeredTurn('relay-failure', 801, 'first task', { FAKE_ACP_LIVE_GATE_FILE: gate })
+    await waitFor(() => h.getRuntime()?.activeTurn?.toolSteps.length === 1)
+    steerSim.enqueue('second task')
+    await waitFor(() => h.getRuntime()?.activeTurn?.toolSteps.length === 2)
+    const live = h.getRuntime()!.activeTurn!
+    assert.deepEqual(live.toolSteps.map(step => step.status), ['error', 'running'])
+    assert.equal(h.getBinding()?.inFlight, true)
+    writeFileSync(gate, 'FAIL')
+    assert.equal((await stream.result()).stopReason, 'error')
+    const [trace] = h.getTurns()!.turns
+    assert.deepEqual(trace!.toolSteps.map(step => [step.callId, step.status, step.afterContentIndex]),
+      live.toolSteps.map(step => [step.callId, 'error', step.afterContentIndex]))
+    assert.equal(trace!.toolSteps[1]!.callId, 'seg1:tc_live_1')
+    assert.equal(trace!.usage?.totalTokens, 20)
+    assert.deepEqual(trace!.steeredInputs, live.steeredInputs)
+    const binding = h.getBinding()!
+    assert.deepEqual([binding.inFlight, binding.syncedNonSystemCount, binding.syncedNonSystemHash], [false, 0, ''])
+    assert.equal(h.getRuntime()?.activeTurn, null)
+    assert.equal((await h.listStatus()).activeExecutions, 0)
   })
 
   test('awaiting_ask + steer supersedes ask cleanly; Plan Mode mid-turn syncs session/set_mode and injects <read_only_mode>', async () => {

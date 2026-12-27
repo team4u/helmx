@@ -16,7 +16,7 @@ import { EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, type ExternalMcpExtraActionsC
 import { synthesizeExternalProfileAllowActions } from '../external-mcp-allowlist.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
-import { handleAcpInboundRequest } from './ask-bridge.js'
+import { handleAcpInboundRequest, isDisguisedInteractionQuestion, type AcpPermissionRequestParams } from './ask-bridge.js'
 import {
   ACP_CANCEL_DRAIN_MS,
   ACP_IDLE_SWEEP_INTERVAL_MS,
@@ -55,6 +55,7 @@ import {
   resolveDefaultSessionModeId,
   settleAcpUsage,
   type AcpConfigOptionsState,
+  type AcpInitializeOptions,
   type AcpSessionModeOption,
   type ParsedInitializeInfo,
   type ParsedSessionCatalog,
@@ -147,6 +148,21 @@ export interface AcpConversationMcpPlan {
   allowActionsKey: string
   hubUrlMissing: boolean
   hadExtraMcpActions: boolean
+}
+
+interface ConnectOptions extends AcpInitializeOptions {
+  nodeId: string
+  cwd: string
+  timeoutMs: number
+  signal?: AbortSignal
+  onNotification: (method: string, params: unknown) => void
+}
+
+interface AcpConnection {
+  transport: AcpJsonRpcTransport
+  initInfo: ParsedInitializeInfo
+  cwd: string
+  requestOptions: { timeoutMs: number; signal?: AbortSignal }
 }
 
 interface AcpCapacityWaiter {
@@ -382,19 +398,21 @@ export class AcpProcessPool {
   }
 
   claimWarmSlot(slot: AcpSessionSlot): void {
-    slot.status = 'running'
-    slot.lastActiveAt = Date.now()
-    this.publishStatus()
+    this.setSlotActivity(slot, 'running')
+  }
+
+  private isLiveSlot(slot: AcpSessionSlot): boolean {
+    return !slot.transport.isClosed && this.slots.get(slot.conversationId) === slot
   }
 
   markSlotIdle(slot: AcpSessionSlot): void {
-    if (this.slots.get(slot.conversationId) !== slot || slot.transport.isClosed) return
-    this.setSlotIdle(slot)
+    if (!this.isLiveSlot(slot)) return
+    this.setSlotActivity(slot, 'idle')
     this.notifyCapacityWaiters(slot.agentId)
   }
 
-  private setSlotIdle(slot: AcpSessionSlot): void {
-    slot.status = 'idle'
+  private setSlotActivity(slot: AcpSessionSlot, status: 'running' | 'idle'): void {
+    slot.status = status
     slot.lastActiveAt = Date.now()
     this.publishStatus()
   }
@@ -467,20 +485,20 @@ export class AcpProcessPool {
       })
 
       const probeDeadline = Date.now() + this.probeTimeoutMs
-      const transport = await this.openAcpTransport(resources, launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
       let probedContextSize: number | undefined
       let captureInitialContextSize = true
-      transport.setHandlers({
+      const connection = await this.connect(resources, launch, {
+        nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal,
         onNotification: (method, params) => {
           if (!captureInitialContextSize) return
           const size = extractUsageUpdateSize(method, params)
           if (size !== undefined) probedContextSize = size
         },
       })
-      const initInfo = await this.initializeTransport(transport, this.probeTimeoutMs, signal)
+      const { transport, initInfo } = connection
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
-      const sessionRaw = await this.openSession(transport, initInfo, cwd, [], { timeoutMs: this.probeTimeoutMs, signal })
+      const sessionRaw = await this.openSession(connection, [])
       captureInitialContextSize = false
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
       const refinedModels = await this.probePerModelCapabilities({
@@ -719,13 +737,10 @@ export class AcpProcessPool {
 
   async runSessionPrompt(opts: AcpTurnRunOptions): Promise<AcpTurnRunResult> {
     const { slot, agent } = opts
-    const slotIsLive = () => !slot.transport.isClosed && this.slots.get(slot.conversationId) === slot
     const executionId = conversationSlotExecutionId(slot.conversationId)
     this.claimWarmSlot(slot)
 
-    let assistantText = ''
-    const toolCallsById = new Map<string, AcpRawToolCallState>()
-    let settledUsage: AcpUsage | undefined
+    const output = this.createPromptOutput(opts)
     const { signal, steerCancelSignal } = opts
     const cancellation = deferredTask()
     let cancelKind: 'abort' | 'steer' | undefined
@@ -741,66 +756,7 @@ export class AcpProcessPool {
     using _steer = watchTask({ signal: steerCancelSignal, onAbort: () => requestCancellation('steer') })
 
     slot.transport.setHandlers({
-      onNotification: (method, params) => {
-        const env = extractSessionUpdateEnvelope(method, params, slot.acpSessionId)
-        if (!env) return
-        const meta = isJsonObject(env.obj['_meta']) ? env.obj['_meta'] : undefined
-        if (meta?.['isReplay'] === true) return
-        const { update, kind } = env
-
-        if (kind === 'agent_message_chunk' || kind === 'message_chunk') {
-          const text = extractChunkText(update)
-          if (text !== '' && !isAcpRetryNoiseChunk(text)) {
-            assistantText += text
-            slot.lastActiveAt = Date.now()
-            opts.onTextDelta?.(text)
-          }
-        } else if (kind === 'agent_thought_chunk' || kind === 'thought_chunk') {
-          const text = extractChunkText(update)
-          if (text !== '') {
-            slot.lastActiveAt = Date.now()
-            opts.onThinkingDelta?.(text)
-          }
-        } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-          const toolCallId =
-            typeof update['toolCallId'] === 'string'
-              ? update['toolCallId']
-              : typeof update['id'] === 'string'
-                ? update['id']
-                : `tc_${toolCallsById.size + 1}`
-          const prev = toolCallsById.get(toolCallId)
-          const now = Date.now()
-          const rawInput = update['rawInput'] !== undefined ? update['rawInput'] : update['input']
-          const rawOutput = update['rawOutput'] !== undefined ? update['rawOutput'] : update['output']
-          toolCallsById.set(toolCallId, {
-            toolCallId,
-            title: typeof update['title'] === 'string' ? update['title'] : prev?.title,
-            kind: typeof update['kind'] === 'string' ? update['kind'] : prev?.kind,
-            toolName: extractAcpToolName(update) ?? prev?.toolName,
-            status: typeof update['status'] === 'string' ? update['status'] : prev?.status ?? 'running',
-            startedAt: prev?.startedAt ?? now,
-            updatedAt: now,
-            inputPreview: truncatePreview(rawInput) ?? prev?.inputPreview,
-            outputPreview: truncatePreview(rawOutput ?? update['content']) ?? prev?.outputPreview,
-            rawInput: rawInput !== undefined ? rawInput : prev?.rawInput,
-            rawOutput: rawOutput !== undefined ? rawOutput : prev?.rawOutput,
-            content: update['content'] !== undefined ? update['content'] : prev?.content,
-            locations: update['locations'] !== undefined ? update['locations'] : prev?.locations,
-          })
-          slot.lastActiveAt = now
-          opts.onToolCallUpdate?.([...toolCallsById.values()])
-        } else {
-          if (kind !== '') slot.lastActiveAt = Date.now()
-          this.applySlotUpdate(slot, env)
-          if (isUsageUpdate(env)) {
-            const parsed = settleAcpUsage(update['usage'] ?? update)
-            if (parsed) {
-              settledUsage = parsed
-              opts.onUsageUpdate?.(parsed)
-            }
-          }
-        }
-      },
+      onNotification: output.onNotification,
       onRequest: (method, params) => {
         slot.lastActiveAt = Date.now()
         return handleAcpInboundRequest(method, params, {
@@ -810,7 +766,7 @@ export class AcpProcessPool {
           approvalMode: agent.approvalMode,
           ...(opts.isReadOnly !== undefined ? { isReadOnly: opts.isReadOnly } : {}),
           onEnterAsk: (permissionReq) => {
-            if (permissionReq?.toolCallId && !permissionReq.toolCallId.startsWith('interaction_')) {
+            if (permissionReq?.toolCallId && !isDisguisedInteractionQuestion(permissionReq)) {
               opts.onPermissionToolCall?.(permissionReq.toolCallId)
             }
             slot.status = 'awaiting_ask'
@@ -824,21 +780,7 @@ export class AcpProcessPool {
             }
             opts.onAskStateChange?.(false)
           },
-          onRecordAutoApproval: (req, optionId) => {
-            const tcId = req.toolCallId || `perm_${toolCallsById.size + 1}`
-            const existing = toolCallsById.get(tcId)
-            const now = Date.now()
-            toolCallsById.set(tcId, {
-              ...existing,
-              toolCallId: tcId,
-              title: existing?.title ?? req.title,
-              kind: existing?.kind ?? 'permission',
-              status: existing?.status ?? `approved:${optionId}`,
-              startedAt: existing?.startedAt ?? now,
-              updatedAt: now,
-            })
-            opts.onToolCallUpdate?.([...toolCallsById.values()])
-          },
+          onRecordAutoApproval: output.onRecordAutoApproval,
         })
       },
       onClose: (error) => {
@@ -852,7 +794,7 @@ export class AcpProcessPool {
       if (signal?.aborted) throw abortError()
       if (steerCancelSignal?.aborted) {
         requestCancellation('steer')
-        return { text: '', rawToolCalls: [], cancelledForSteer: true, slotSurvived: slotIsLive() }
+        return { text: '', rawToolCalls: [], cancelledForSteer: true, slotSurvived: this.isLiveSlot(slot) }
       }
 
       const prompt = slot.transport.request('session/prompt', { sessionId: slot.acpSessionId, prompt: opts.promptBlocks }).then(
@@ -868,30 +810,14 @@ export class AcpProcessPool {
           outcome = await drainUntil(prompt, this.cancelDrainMs)
         }
         if (cancelKind === 'abort') throw abortError()
-        if (outcome === undefined || !slotIsLive()) this.destroySlot(slot)
+        if (outcome === undefined || !this.isLiveSlot(slot)) this.destroySlot(slot)
       } else if (outcome && !outcome.ok) {
         throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
       }
-      const resp = outcome?.ok ? outcome.response : undefined
-      const respObj = isJsonObject(resp) ? resp : {}
-      const respUsage =
-        settleAcpUsage(respObj['usage']) ?? (isJsonObject(respObj['_meta']) ? settleAcpUsage(respObj['_meta']['usage']) : undefined)
-      if (respUsage) settledUsage = respUsage
+      const result = output.finish(outcome?.ok ? outcome.response : undefined)
+      if (cancelKind === 'steer') return { ...result, cancelledForSteer: true, slotSurvived: outcome !== undefined && this.isLiveSlot(slot) }
 
-      if (assistantText === '') {
-        if (typeof respObj['text'] === 'string') {
-          assistantText = respObj['text']
-        } else if (Array.isArray(respObj['content'])) {
-          for (const block of respObj['content']) {
-            if (isJsonObject(block) && block['type'] === 'text' && typeof block['text'] === 'string') assistantText += block['text']
-          }
-        }
-      }
-
-      const result = { text: assistantText, rawToolCalls: [...toolCallsById.values()], usage: settledUsage }
-      if (cancelKind === 'steer') return { ...result, cancelledForSteer: true, slotSurvived: outcome !== undefined && slotIsLive() }
-
-      const softErr = classifyAcpSoftError(assistantText, settledUsage, slot.logFilePath, (t) => this.ctx.host.redact(t))
+      const softErr = classifyAcpSoftError(result.text, result.usage, slot.logFilePath, (t) => this.ctx.host.redact(t))
       if (softErr) {
         throw new HelmxError(softErr.errorCode, softErr.message, softErr.errorCode === 'acp_auth_required' ? 401 : 502, {
           executionId,
@@ -907,10 +833,11 @@ export class AcpProcessPool {
       }
       throw err
     } finally {
-      if (slotIsLive()) this.setSlotIdle(slot)
+      if (this.isLiveSlot(slot)) this.setSlotActivity(slot, 'idle')
       else this.publishStatus()
       if (!slot.transport.isClosed) {
         this.installIdleSlotHandlers(slot)
+        // A pending steer gets first chance to reclaim this slot before FIFO eviction.
         if (!isSlotActive(slot) && cancelKind !== 'steer') this.notifyCapacityWaiters(slot.agentId)
       }
     }
@@ -920,27 +847,104 @@ export class AcpProcessPool {
   // Internal Helpers
   // -------------------------------------------------------------------------
 
+  private createPromptOutput(opts: AcpTurnRunOptions) {
+    const { slot } = opts
+    const calls = new Map<string, AcpRawToolCallState>()
+    let text = ''
+    let usage: AcpUsage | undefined
+
+    // Permissions and tool frames may arrive in either order for the same call.
+    const recordCall = (toolCallId: string, fields: Partial<AcpRawToolCallState>, now: number) => {
+      const prev = calls.get(toolCallId)
+      calls.set(toolCallId, { ...prev, ...fields, toolCallId, startedAt: prev?.startedAt ?? now, updatedAt: now })
+      opts.onToolCallUpdate?.([...calls.values()])
+    }
+    const onRecordAutoApproval = (req: AcpPermissionRequestParams, optionId: string) => {
+      const id = req.toolCallId || `perm_${calls.size + 1}`
+      const prev = calls.get(id)
+      recordCall(id, {
+        title: prev?.title ?? req.title,
+        kind: prev?.kind ?? 'permission',
+        status: prev?.status ?? `approved:${optionId}`,
+      }, Date.now())
+    }
+    const onNotification = (method: string, params: unknown) => {
+      const env = extractSessionUpdateEnvelope(method, params, slot.acpSessionId)
+      if (!env || (isJsonObject(env.obj['_meta']) && env.obj['_meta']['isReplay'] === true)) return
+      const { kind, update } = env
+      const thought = kind === 'agent_thought_chunk' || kind === 'thought_chunk'
+      if (thought || kind === 'agent_message_chunk' || kind === 'message_chunk') {
+        const delta = extractChunkText(update)
+        if (!delta || (!thought && isAcpRetryNoiseChunk(delta))) return
+        slot.lastActiveAt = Date.now()
+        if (thought) opts.onThinkingDelta?.(delta)
+        else {
+          text += delta
+          opts.onTextDelta?.(delta)
+        }
+        return
+      }
+      if (kind !== '') slot.lastActiveAt = Date.now()
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        const id = typeof update.toolCallId === 'string' ? update.toolCallId : typeof update.id === 'string' ? update.id : `tc_${calls.size + 1}`
+        const prev = calls.get(id)
+        const rawInput = update.rawInput !== undefined ? update.rawInput : update.input
+        const rawOutput = update.rawOutput !== undefined ? update.rawOutput : update.output
+        recordCall(id, {
+          title: typeof update.title === 'string' ? update.title : prev?.title,
+          kind: typeof update.kind === 'string' ? update.kind : prev?.kind,
+          toolName: extractAcpToolName(update) ?? prev?.toolName,
+          status: typeof update.status === 'string' ? update.status : prev?.status ?? 'running',
+          inputPreview: truncatePreview(rawInput) ?? prev?.inputPreview,
+          outputPreview: truncatePreview(rawOutput ?? update.content) ?? prev?.outputPreview,
+          rawInput: rawInput !== undefined ? rawInput : prev?.rawInput,
+          rawOutput: rawOutput !== undefined ? rawOutput : prev?.rawOutput,
+          content: update.content !== undefined ? update.content : prev?.content,
+          locations: update.locations !== undefined ? update.locations : prev?.locations,
+        }, slot.lastActiveAt)
+        return
+      }
+      this.applySlotUpdate(slot, env)
+      if (isUsageUpdate(env)) {
+        const parsed = settleAcpUsage(update.usage ?? update)
+        if (parsed) {
+          usage = parsed
+          opts.onUsageUpdate?.(parsed)
+        }
+      }
+    }
+    const finish = (response: unknown): AcpTurnRunResult => {
+      const result = isJsonObject(response) ? response : {}
+      const meta = isJsonObject(result._meta) ? result._meta : undefined
+      // The response can repeat streamed text and give a more accurate final token count.
+      return {
+        text: text || promptResponseText(result),
+        rawToolCalls: [...calls.values()],
+        usage: settleAcpUsage(result.usage) ?? settleAcpUsage(meta?.usage) ?? usage,
+      }
+    }
+    return { onNotification, onRecordAutoApproval, finish }
+  }
+
   // Probe, fresh start and cold recovery all retry the same operation once after authentication.
   private async openSession(
-    transport: AcpJsonRpcTransport,
-    init: ParsedInitializeInfo,
-    cwd: string,
+    connection: AcpConnection,
     mcpServers: AcpMcpServerHttpSpec[],
-    options: { timeoutMs: number; signal?: AbortSignal },
     resume?: { sessionId: string; executionId: string },
   ): Promise<unknown> {
+    const { transport, initInfo, cwd, requestOptions } = connection
     const open = () => resume
-      ? this.resumeOrLoadSession(transport, resume, cwd, init, mcpServers, options)
-      : transport.request('session/new', { cwd, mcpServers }, options)
+      ? this.resumeOrLoadSession(connection, resume, mcpServers)
+      : transport.request('session/new', { cwd, mcpServers }, requestOptions)
     try {
       return await open()
     } catch (err) {
-      if (!init.authMethods.length || !isAuthRequiredRpcError(err)) throw err
+      if (!initInfo.authMethods.length || !isAuthRequiredRpcError(err)) throw err
     }
     let lastErr: unknown
-    for (const method of orderAuthMethodsForHeadless(init.authMethods)) {
+    for (const method of orderAuthMethodsForHeadless(initInfo.authMethods)) {
       try {
-        await transport.request('authenticate', { methodId: method.id }, options)
+        await transport.request('authenticate', { methodId: method.id }, requestOptions)
       } catch (err) {
         lastErr = err
         continue
@@ -989,16 +993,11 @@ export class AcpProcessPool {
         dataDir: this.ctx.dataDir,
         logKey: executionId,
       })
-      const transport = await this.openAcpTransport(resources, launch, {
-        nodeId,
-        cwd,
-        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        signal,
-      })
-
       let openOccupancy: AcpContextOccupancy | undefined
       let openConfigOptionsRaw: unknown[] | undefined
-      transport.setHandlers({
+      const connection = await this.connect(resources, launch, {
+        nodeId, cwd, timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal,
+        enableFormElicitation: params.enableFormElicitation,
         onNotification: (method, notifParams) => {
           const update = extractSessionUpdateEnvelope(method, notifParams)
           const configRaw = configOptionsOf(update)
@@ -1011,9 +1010,7 @@ export class AcpProcessPool {
         },
       })
 
-      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, signal, {
-        enableFormElicitation: params.enableFormElicitation === true,
-      })
+      const { transport, initInfo } = connection
       if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
         throw new HelmxError(
           'acp_mcp_http_unsupported',
@@ -1042,10 +1039,7 @@ export class AcpProcessPool {
           { executionId, agentId: agent.id },
         )
       }
-      const raw = await this.openSession(
-        transport, initInfo, cwd, useMcp ? mcpServers : [], { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-        sessionId ? { sessionId, executionId } : undefined,
-      )
+      const raw = await this.openSession(connection, useMcp ? mcpServers : [], sessionId ? { sessionId, executionId } : undefined)
       const catalog = parseSessionOpenResult(raw, initInfo.initModels)
       const acpSessionId = catalog.sessionId || sessionId
       if (!acpSessionId) {
@@ -1095,39 +1089,34 @@ export class AcpProcessPool {
     }
   }
 
-  private async openAcpTransport(
-    resources: DisposableStack,
-    launch: PreparedLaunchSpec,
-    opts: { nodeId: string; cwd: string; timeoutMs: number; signal?: AbortSignal },
-  ): Promise<AcpJsonRpcTransport> {
+  private async connect(resources: DisposableStack, launch: PreparedLaunchSpec, opts: ConnectOptions): Promise<AcpConnection> {
+    // Let an already settled pipe exit close the transport before the first RPC.
+    const transport = await this.openAcpTransport(resources, launch, opts)
+    transport.setHandlers({ onNotification: opts.onNotification })
+    const requestOptions = { timeoutMs: opts.timeoutMs, signal: opts.signal }
+    const init = await transport.request('initialize', buildInitializeParams(opts), requestOptions)
+    return { transport, initInfo: parseInitializeResult(init), cwd: opts.cwd, requestOptions }
+  }
+
+  private async openAcpTransport(resources: DisposableStack, launch: PreparedLaunchSpec, opts: ConnectOptions): Promise<AcpJsonRpcTransport> {
+    const { nodeId, cwd, signal, timeoutMs } = opts
     if (launch.cleanupLogFile) resources.defer(launch.cleanupLogFile)
     const pipe = await this.ctx.host.openPipeProcess(
-      opts.nodeId,
-      { command: launch.command, args: launch.args, cwd: opts.cwd, env: launch.env, detachable: true, timeoutMs: opts.timeoutMs },
-      opts.signal,
+      nodeId,
+      { command: launch.command, args: launch.args, cwd, env: launch.env, detachable: true, timeoutMs },
+      signal,
     )
     const transport = new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
     resources.defer(() => transport.close())
     return transport
   }
 
-  private async initializeTransport(
-    transport: AcpJsonRpcTransport,
-    timeoutMs: number,
-    signal?: AbortSignal,
-    opts?: { enableFormElicitation?: boolean },
-  ): Promise<ParsedInitializeInfo> {
-    return parseInitializeResult(await transport.request('initialize', buildInitializeParams(opts), { timeoutMs, signal }))
-  }
-
   private async resumeOrLoadSession(
-    transport: AcpJsonRpcTransport,
+    connection: AcpConnection,
     target: { executionId: string; sessionId: string },
-    cwd: string,
-    initInfo: ParsedInitializeInfo,
     mcpServers: AcpMcpServerHttpSpec[],
-    requestOpts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<unknown> {
+    const { transport, initInfo, cwd, requestOptions } = connection
     const session = { sessionId: target.sessionId, cwd, mcpServers }
     let lastError: unknown
     for (const [enabled, method] of [
@@ -1136,7 +1125,7 @@ export class AcpProcessPool {
     ] as const) {
       if (!enabled) continue
       try {
-        return await transport.request(method, session, requestOpts)
+        return await transport.request(method, session, requestOptions)
       } catch (err) {
         if (isAuthRequiredRpcError(err)) throw err
         lastError = err
@@ -1408,6 +1397,16 @@ function extractAcpToolName(update: Record<string, unknown>): string | undefined
     if (typeof val === 'string' && val.trim() !== '') return val.trim()
   }
   return undefined
+}
+
+function promptResponseText(result: Record<string, unknown>): string {
+  if (typeof result.text === 'string') return result.text
+  if (!Array.isArray(result.content)) return ''
+  let text = ''
+  for (const block of result.content) {
+    if (isJsonObject(block) && block.type === 'text' && typeof block.text === 'string') text += block.text
+  }
+  return text
 }
 
 function extractChunkText(update: Record<string, unknown>): string {
