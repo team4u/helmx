@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
+  errorMessageOf,
   computeCrossOsPosixRelative,
   omitUndefined,
   HelmxError,
@@ -56,7 +57,7 @@ async function assertNodesDirsCwdScope(
     restricted = (await deps.profiles.get(conv.profileId))?.restrictToCwd === true
   } catch (error) {
     failOutside(
-      `cannot verify restrictToCwd for profile '${conv.profileId}' of conversation ${conversationId}: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot verify restrictToCwd for profile '${conv.profileId}' of conversation ${conversationId}: ${errorMessageOf(error)}`,
       { conversationId, profileId: conv.profileId },
     )
   }

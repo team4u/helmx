@@ -7,6 +7,7 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-durable'
 import { NodeForwardService, type NodeControlPort } from '@helmx/envfabric'
 import {
+  errorMessageOf,
   HelmxError,
   isPluginSummaryActive,
   parseSkillFrontmatter,
@@ -322,7 +323,7 @@ export class KernelRuntime {
     } catch (error) {
       throw new HelmxError(
         'invalid_plugin_skill',
-        `Managed skill '${asset.id}' for plugin '${pluginId}' has invalid SKILL.md frontmatter: ${error instanceof Error ? error.message : String(error)}`,
+        `Managed skill '${asset.id}' for plugin '${pluginId}' has invalid SKILL.md frontmatter: ${errorMessageOf(error)}`,
         400,
         { pluginId, skillId: asset.id },
       )

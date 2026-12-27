@@ -7,7 +7,7 @@ import { definePlainJsonProperty } from './json-safe.js'
 import type { JsonSchema } from './plugin-dto.js'
 import type { Schema } from './schema-builder.js'
 import { activeSchemaFieldBranch, readSchemaFieldCondition, resolveLocalSchemaReference } from './schema-form-contract.js'
-import { isPlainObject } from './utils.js'
+import { errorMessageOf, isPlainObject } from './utils.js'
 
 export interface ValidationIssue {
   instancePath?: string
@@ -81,7 +81,7 @@ function assertValidRegex(root: JsonSchema, pattern: unknown, label: string): vo
   try {
     new RegExp(pattern)
   } catch (error) {
-    throw invalidSchemaError(root, `${label} invalid regex: ${error instanceof Error ? error.message : String(error)}`)
+    throw invalidSchemaError(root, `${label} invalid regex: ${errorMessageOf(error)}`)
   }
 }
 
@@ -207,7 +207,7 @@ function compile(schema: JsonSchema | TSchema, references?: SchemaReferences): C
     try {
       Check(context, schema as never, {})
     } catch (error) {
-      throw invalidSchemaError(schema, error instanceof Error ? error.message : String(error))
+      throw invalidSchemaError(schema, errorMessageOf(error))
     }
     validator = {
       check: (value) => Check(context, schema as never, value),
@@ -261,7 +261,7 @@ export function compileValidator<T = unknown>(schema: Schema<T> | JsonSchema | T
       try {
         ok = compiled.check(value)
       } catch (error) {
-        throw invalidSchemaError(schema, error instanceof Error ? error.message : String(error))
+        throw invalidSchemaError(schema, errorMessageOf(error))
       }
       if (!ok) {
         const issues = compiled.errors(value)

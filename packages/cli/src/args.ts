@@ -1,4 +1,5 @@
 /** Command-level argument parser driven by a flag spec table; rejects unknown flags. */
+import { errorMessageOf } from '@helmx/protocol'
 import { CliError } from './errors.js'
 
 export type FlagType = 'string' | 'number' | 'boolean' | 'json'
@@ -41,7 +42,7 @@ export function parseValue(raw: string, type: FlagType, label: string, positiona
     return JSON.parse(raw)
   } catch (err) {
     const hint = positional ? ' (schema type object/array/untyped)' : ''
-    throw new CliError(`${label} requires valid JSON${hint}: ${err instanceof Error ? err.message : String(err)}`, 'invalid_flag_value')
+    throw new CliError(`${label} requires valid JSON${hint}: ${errorMessageOf(err)}`, 'invalid_flag_value')
   }
 }
 

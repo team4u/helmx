@@ -4,7 +4,7 @@
  */
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { obj, opt, str } from '@earendil-works/pi-schema'
-import { HelmxError, MAX_SKILL_FILE_BYTES, formatSkillFilesIndex } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, MAX_SKILL_FILE_BYTES, formatSkillFilesIndex } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { toolTextError } from './tool-target.js'
 
@@ -48,7 +48,7 @@ export function createLoadSkillTool(
       } catch (error) {
         throwIfToolAborted(context.abortSignal)
         const code = error instanceof HelmxError ? error.code : 'load_skill_failed'
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessageOf(error)
         return toolTextError(`${code}: ${deps.redact(message)}`)
       }
     },

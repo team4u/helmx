@@ -6,7 +6,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
-import { HelmxError } from '@helmx/protocol'
+import { errorMessageOf, HelmxError } from '@helmx/protocol'
 import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import type { NodeControlPort } from '@helmx/envfabric'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
@@ -125,7 +125,7 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
       if (err instanceof HelmxError) throw err
       throw new HelmxError(
         'web_dist_invalid',
-        `static hosting directory unavailable: ${webDistDir} (${err instanceof Error ? err.message : String(err)})`,
+        `static hosting directory unavailable: ${webDistDir} (${errorMessageOf(err)})`,
         500,
         { dir: webDistDir },
       )

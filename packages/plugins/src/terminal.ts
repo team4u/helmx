@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  errorMessageOf,
   pickDefinedFields,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
@@ -133,7 +134,7 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
       })
     } catch (err) {
       if (err instanceof HelmxError && PROPAGATED_EXEC_ERROR_CODES.has(err.code)) throw err
-      return { stdout: '', stderr: err instanceof Error ? err.message : String(err), exitCode: 127 }
+      return { stdout: '', stderr: errorMessageOf(err), exitCode: 127 }
     }
 
     // The child can exit before the last transport frame. Start the drain budget at exit.
@@ -160,7 +161,7 @@ export function createHostTerminalPipeProvider(ctx: HelmxPluginContext): Termina
         stderr: timedOut ? `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() : stderr,
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessageOf(error)
       return { stdout: out.text(), stderr: [err.text(), message].filter(Boolean).join('\n'), exitCode: null }
     } finally {
       clearTimeout(timer)
@@ -253,7 +254,7 @@ export function createTerminalPlugin(): PluginDefinition {
         try {
           profile = await ctx.host.profiles.get(conv.profileId)
         } catch (err) {
-          throw new HelmxError('path_outside_workspace', `path_outside_workspace: failed to load profile '${conv.profileId}' for conversation #${conv.id}; refusing to operate with an unverified scope (${err instanceof Error ? err.message : String(err)})`, 403, { conversationId: conv.id, profileId: conv.profileId })
+          throw new HelmxError('path_outside_workspace', `path_outside_workspace: failed to load profile '${conv.profileId}' for conversation #${conv.id}; refusing to operate with an unverified scope (${errorMessageOf(err)})`, 403, { conversationId: conv.id, profileId: conv.profileId })
         }
         if (profile === undefined) {
           throw new HelmxError('path_outside_workspace', `path_outside_workspace: profile '${conv.profileId}' for conversation #${conv.id} no longer exists; refusing to operate with an unverified scope`, 403, { conversationId: conv.id, profileId: conv.profileId })

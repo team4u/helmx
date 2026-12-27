@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { errorMessageOf } from '@helmx/protocol'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startHub } from '@helmx/hub-http'
@@ -42,7 +43,7 @@ const shutdown = createHubShutdownCoordinator({
   closeHub: () => hub?.close(),
   stopUpdater: () => updater?.stop(),
   closeControl: () => control?.close(),
-  onError: (err) => { process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`) },
+  onError: (err) => { process.stderr.write(`${errorMessageOf(err)}\n`) },
   onFailure: () => { process.exitCode = 1 },
 })
 try {
@@ -78,7 +79,7 @@ try {
     snapshot: () => app.kernel.activitySnapshot(),
     subscribeBusyEntered: (listener) => app.kernel.onActivityBusyEntered(listener),
     onWriteError: (err) => {
-      process.stderr.write(`[hub] activity heartbeat write failed: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.stderr.write(`[hub] activity heartbeat write failed: ${errorMessageOf(err)}\n`)
     },
   })
   control = await startHubControlServer({

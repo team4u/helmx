@@ -1,4 +1,5 @@
 /** `helmx start` (foreground): bootstrap/start Hub, stream logs, and handle SIGINT/SIGTERM gracefully. */
+import { errorMessageOf } from '@helmx/protocol'
 import type { ChildProcess } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import process from 'node:process'
@@ -77,7 +78,7 @@ async function stopHubOnShutdown(state: FollowState, options: RunHubOptions, isA
       if (record && record.pid === state.pid) await removeHubPidRecordIfMatch(options.root, record)
       return { exitCode: 0, exitMessage: `hub pid ${state.pid} stopped` }
     } catch (error) {
-      return { exitCode: 1, exitMessage: `failed to stop hub pid ${state.pid}: ${error instanceof Error ? error.message : String(error)}` }
+      return { exitCode: 1, exitMessage: `failed to stop hub pid ${state.pid}: ${errorMessageOf(error)}` }
     }
   }
   const stop = await stopHubGraceful(options.root, options.io, {

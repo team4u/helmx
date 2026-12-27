@@ -19,7 +19,7 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { nativeRealpathSync, sameCanonicalPath } from '@helmx/env-io'
-import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue, validateOrThrow } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isPlainObject, isValidNodeId, redactJsonValue, validateOrThrow } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
@@ -102,7 +102,7 @@ function summaryFromSource(
       path,
       updatedAt: stats.updatedAt,
       size: stats.size,
-      metadataError: error instanceof Error ? error.message : String(error),
+      metadataError: errorMessageOf(error),
       canRunWithoutArgs: false,
     }
   }
@@ -176,7 +176,7 @@ export class WorkflowLibrary {
     try {
       meta = precheckScriptSyntax(script).meta
     } catch (error) {
-      throw new HelmxError('workflow_script_invalid', `workflow script validation failed: ${error instanceof Error ? error.message : String(error)}`, 400)
+      throw new HelmxError('workflow_script_invalid', `workflow script validation failed: ${errorMessageOf(error)}`, 400)
     }
 
     const name = request.name ?? meta.name
@@ -528,7 +528,7 @@ export class PresetStore {
         cloned = JSON.parse(JSON.stringify(payload.args)) as Record<string, unknown>
         assertBoundarySafe(cloned, 'preset.args')
       } catch (error) {
-        throw new HelmxError('validation_error', `预设 args 必须是合法的 JSON 数据：${error instanceof Error ? error.message : String(error)}`, 400)
+        throw new HelmxError('validation_error', `预设 args 必须是合法的 JSON 数据：${errorMessageOf(error)}`, 400)
       }
       if (JSON.stringify(redactJsonValue(cloned, this.redact)) !== JSON.stringify(cloned)) {
         throw new HelmxError('validation_error', '预设 args 禁止包含已登记的明文机密；请改用凭据或运行时注入', 400)

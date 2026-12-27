@@ -20,8 +20,12 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 export function errorMessageOf(err: unknown): string {
-  if (err instanceof Error) return err.message
-  try { return String(err) } catch { return Object.prototype.toString.call(err) }
+  try {
+    return err instanceof Error ? err.message : String(err)
+  } catch {
+    // Even reading Symbol.toStringTag can throw on a revoked proxy.
+    try { return Object.prototype.toString.call(err) } catch { return 'Unprintable error' }
+  }
 }
 
 export function formatModelShortName(modelRef: string | undefined): string {

@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   HelmxError,
   compareCodeUnit,
   isPlainObject,
@@ -95,7 +96,7 @@ export class PluginDocRegistry {
       const maxBytes = this.options.maxDocJsonBytes ?? PLUGIN_DOC_MAX_JSON_BYTES
       let json: string | undefined
       try { json = JSON.stringify(value) }
-      catch (error) { throw new HelmxError('invalid_json_value', `${label} value cannot be serialized to JSON: ${error instanceof Error ? error.message : String(error)}`, 400, details) }
+      catch (error) { throw new HelmxError('invalid_json_value', `${label} value cannot be serialized to JSON: ${errorMessageOf(error)}`, 400, details) }
       if (json === undefined) throw new HelmxError('invalid_doc_value', `${label} value cannot be serialized to JSON (top-level undefined or function)`, 400, details)
       const bytes = Buffer.byteLength(json, 'utf8')
       if (bytes > maxBytes) throw new HelmxError('plugin_doc_too_large', `${label} JSON payload is ${bytes} bytes, exceeding limit of ${maxBytes} bytes (write rejected; previous value unchanged)`, 413, { ...details, bytes, maxBytes })

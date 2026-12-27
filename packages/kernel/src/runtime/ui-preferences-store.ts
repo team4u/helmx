@@ -7,6 +7,7 @@
  * only when the effective preferences actually change.
  */
 import {
+  errorMessageOf,
   areUiPreferencesEqual,
   cloneUiPreferences,
   createDefaultUiPreferences,
@@ -48,7 +49,7 @@ export class UiPreferencesStore {
       try {
         next = parseUiPreferencesStrict(rawPrefs)
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessageOf(err)
         throw new HelmxError('config_corrupt', `config.json.uiPreferences is invalid: ${message}`, 500)
       }
     }

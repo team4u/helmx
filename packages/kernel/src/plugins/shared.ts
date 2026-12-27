@@ -1,7 +1,7 @@
 /**
  * Shared utilities and validation helpers for the plugin host.
  */
-import { HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol';
+import { errorMessageOf, HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol';
 
 /**
  * JSON-safe deep clone reusing `redact.ts` structural validation (rejects cycles, `undefined`,
@@ -92,7 +92,7 @@ export function toJsonSafeError(err: unknown): JsonSafeErrorInfo {
   if (err instanceof Error) {
     return { name: err.name, message: err.message };
   }
-  return { name: 'NonError', message: String(err) };
+  return { name: 'NonError', message: errorMessageOf(err) };
 }
 
 /** Strictly decodes a single URL path segment; invalid percent-encoding fails explicitly at registration. */

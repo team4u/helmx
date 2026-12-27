@@ -1,4 +1,5 @@
 /** Node gateway: one birpc instance per `/ws/node` connection, shared by control plane and env RPC. */
+import { errorMessageOf } from '@helmx/protocol'
 import type { Server as HttpServer } from 'node:http'
 import type { WebSocket } from 'ws'
 import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws'
@@ -61,7 +62,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
 
     const toSendError = (err: unknown): Error =>
       ws.readyState !== ws.OPEN
-        ? new NodeTransportClosedError(ws.readyState, err instanceof Error ? err.message : String(err))
+        ? new NodeTransportClosedError(ws.readyState, errorMessageOf(err))
         : err instanceof Error ? err : new Error(String(err))
 
     const terminateIfClosed = () => {
@@ -133,7 +134,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
         maxBytes: () => registered ? undefined : PRE_REGISTER_MAX_BYTES,
         onDispatchError(err) {
           if (err instanceof NodeTransportClosedError) return
-          log(`node RPC dispatch failed: ${err instanceof Error ? err.message : String(err)}`)
+          log(`node RPC dispatch failed: ${errorMessageOf(err)}`)
         },
       }),
       onGeneralError: (error, functionName) => {

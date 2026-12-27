@@ -3,7 +3,7 @@
  * override path validation, and managed `psmux.conf` generator.
  */
 import { Buffer } from 'node:buffer'
-import { HelmxError } from '@helmx/protocol'
+import { errorMessageOf, HelmxError } from '@helmx/protocol'
 import {
   PSMUX_DEFAULT_UNSET_ENV,
   WINDOWS_ABSOLUTE_PATH_RE,
@@ -281,7 +281,7 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
   try {
     parsed = JSON.parse(line) as Record<string, unknown>
   } catch (err) {
-    return probeError(unprobed, 'terminal_probe_failed', `Windows terminal probe returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`)
+    return probeError(unprobed, 'terminal_probe_failed', `Windows terminal probe returned invalid JSON: ${errorMessageOf(err)}`)
   }
 
   const arch = parseProbeArchitecture(parsed['arch'])

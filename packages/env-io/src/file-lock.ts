@@ -2,6 +2,7 @@
  * In-process (`withFileLock`) and cross-process (`withProcessFileLock`) file serialization
  * keyed by canonical real path (always acquire in-process before cross-process; non-reentrant).
  */
+import { errorMessageOf } from '@helmx/protocol'
 import fsp from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { createKeyedMutex } from './keyed-mutex.js'
@@ -49,6 +50,6 @@ export async function withProcessFileLock<T>(
     onError: (lockFile, error, phase) =>
       phase === 'read' && error instanceof Error
         ? error
-        : new Error(`failed to create lock file (${lockFile}): ${error instanceof Error ? error.message : String(error)}`),
+        : new Error(`failed to create lock file (${lockFile}): ${errorMessageOf(error)}`),
   })
 }

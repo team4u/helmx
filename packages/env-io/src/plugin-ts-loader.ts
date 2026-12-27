@@ -21,7 +21,7 @@ import { registerHooks, type ModuleHooks, type ResolveFnOutput, type ResolveHook
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
+import { errorMessageOf, HelmxError, type PluginBuildProvider } from '@helmx/protocol';
 import { nativeRealpathSync } from './path-containment.js';
 
 /** Transpilation function signature (`PluginBuildProvider.transformBackendTs`). */
@@ -367,7 +367,7 @@ function resolveHelmxSpecifier(specifier: string, parent: string): ResolveFnOutp
   } catch (err) {
     throw new HelmxError(
       'plugin_load_failed',
-      `external plugin failed to resolve public host package "${specifier}" (from ${parent}): ${err instanceof Error ? err.message : String(err)}`,
+      `external plugin failed to resolve public host package "${specifier}" (from ${parent}): ${errorMessageOf(err)}`,
       500,
       { specifier, parent },
     );
@@ -456,7 +456,7 @@ function transpileError(file: string, err: unknown): HelmxError {
   const first = (err as { errors?: Array<{ text?: string; location?: { line: number; column: number } }> }).errors?.[0];
   const location = first?.location;
   const position = location ? `${location.line}:${location.column}` : '';
-  const detail = first?.text ?? (err instanceof Error ? err.message : String(err));
+  const detail = first?.text ?? (errorMessageOf(err));
   return new HelmxError(
     'plugin_load_failed',
     `External plugin TypeScript transpilation failed: ${file}${position ? `:${position}` : ''} (${detail})`,

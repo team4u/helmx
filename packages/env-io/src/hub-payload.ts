@@ -2,6 +2,7 @@
  * Hub payload staging (`./hub-payload` subpath, isolated so `tar` stays out of `dist-node`):
  * safe npm-pack unpacking, program/data isolation, release staging + self-check, and `update-ready.json`.
  */
+import { errorMessageOf } from '@helmx/protocol';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -33,8 +34,6 @@ export const NPM_INSTALL_TIMEOUT_MS = 300_000;
 export const PAYLOAD_CHECK_TIMEOUT_MS = 120_000;
 const NODE_ENGINES_PATTERN = /^>=\s*(\d+)\.(\d+)\.(\d+)$/;
 const MAX_ISOLATION_SYMLINK_HOPS = 40;
-
-const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function tarPathViolation(name: string): string | null {
   if (name.includes('\\')) return `entry "${name}" contains a backslash`;
@@ -72,7 +71,7 @@ export async function unpackPayloadTarball(tarballPath: string, destDir: string)
       onwarn: (code, message) => { warnings.push(`${code}: ${message}`); },
     });
   } catch (error) {
-    throw new Error(`payload tarball is unreadable (${tarballPath}): ${msgOf(error)}`);
+    throw new Error(`payload tarball is unreadable (${tarballPath}): ${errorMessageOf(error)}`);
   }
   if (warnings.length > 0) {
     throw new Error(`payload tarball raised parser warnings and is refused: ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`);
@@ -95,7 +94,7 @@ export async function unpackPayloadTarball(tarballPath: string, destDir: string)
       onwarn: (code, message) => { extractWarnings.push(`${code}: ${message}`); },
     });
   } catch (error) {
-    throw new Error(`payload tarball failed to extract into ${destDir}: ${msgOf(error)}`);
+    throw new Error(`payload tarball failed to extract into ${destDir}: ${errorMessageOf(error)}`);
   }
   if (extractWarnings.length > 0) throw new Error(`payload extraction raised parser warnings and is refused: ${extractWarnings[0]}`);
   await assertTreeIsPlainFiles(destDir);
@@ -190,7 +189,7 @@ async function runPayloadSelfCheck(entry: string, timeoutMs: number): Promise<vo
       cwd: path.dirname(entry), timeoutMs, maxOutputChars: CHECK_OUTPUT_LIMIT,
     });
   } catch (error) {
-    throw new Error(`payload self-check failed to run (${entry}): ${msgOf(error)}`);
+    throw new Error(`payload self-check failed to run (${entry}): ${errorMessageOf(error)}`);
   }
   if (result.timedOut) {
     throw new Error(`payload self-check failed to run (${entry}): payload self-check timed out (${timeoutMs}ms) and was terminated`);
@@ -221,7 +220,7 @@ async function readCheckedJson(file: string, label: string, pkgName: string, ver
   try {
     parsed = JSON.parse(await fsp.readFile(file, 'utf8')) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`unpacked payload ${label} unreadable (${file}): ${msgOf(error)}`);
+    throw new Error(`unpacked payload ${label} unreadable (${file}): ${errorMessageOf(error)}`);
   }
   if (parsed.name !== pkgName || parsed.version !== version) {
     throw new Error(`unpacked payload ${label === 'package.json' ? 'package' : 'manifest'} mismatch: expected ${pkgName}@${version}, got ${String(parsed.name)}@${String(parsed.version)} (${file})`);
@@ -260,7 +259,7 @@ export async function stageHubRelease(options: StageHubOptions): Promise<StagedH
         if (!(await fsp.stat(resolved)).isFile()) throw new Error('not a regular file');
         await fsp.copyFile(resolved, dest);
       } catch (error) {
-        throw new Error(`invalid --tarball path ${resolved}: ${msgOf(error)}`);
+        throw new Error(`invalid --tarball path ${resolved}: ${errorMessageOf(error)}`);
       }
     } else {
       await core.downloadVerifiedTarball(registryUrl, pkgName, version, dest, options.fetchFn);

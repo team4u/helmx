@@ -5,7 +5,7 @@ import rawFs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { isStrictSemver, type NodeInstallMode, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol';
+import { errorMessageOf, isStrictSemver, type NodeInstallMode, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol';
 import {
   checkForUpdate,
   performUpdate,
@@ -43,7 +43,7 @@ export function getNodeVersion(): string {
       }
       cachedPackageVersion = parsed.version;
     } catch (error) {
-      throw new Error(`failed to read node package version (${pkgPath}): ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`failed to read node package version (${pkgPath}): ${errorMessageOf(error)}`);
     }
   }
   return cachedPackageVersion;

@@ -1,4 +1,5 @@
 /** CLI login state: `<dataDir>/cli-token` (0600 JSON `{ hubUrl, token }`) with locked atomic writes. */
+import { errorMessageOf } from '@helmx/protocol'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -11,8 +12,6 @@ export interface CliCredential {
   token?: string
 }
 
-const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-
 export const dataDirFor = (env: NodeJS.ProcessEnv): string => env['HELMX_DATA_DIR']?.trim() || path.join(os.homedir(), '.helmx')
 export const credentialsPath = (dataDir: string): string => path.join(dataDir, 'cli-token')
 
@@ -21,7 +20,7 @@ function parseCliTokenFile(text: string, file: string): CliCredential {
   try {
     parsed = JSON.parse(text)
   } catch (err) {
-    throw new CliError(`CLI credentials file is corrupt (${file}): ${errMsg(err)}`, 'credentials_unreadable')
+    throw new CliError(`CLI credentials file is corrupt (${file}): ${errorMessageOf(err)}`, 'credentials_unreadable')
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new CliError(`Invalid CLI credentials file format (${file}): top-level value must be an object`, 'credentials_unreadable')
@@ -42,7 +41,7 @@ export async function loadCliCredential(dataDir: string): Promise<CliCredential>
   } catch (err) {
     if (err instanceof CliError) throw err
     if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') return {}
-    throw new CliError(`failed to read CLI credentials file (${file}): ${errMsg(err)}`, 'credentials_unreadable')
+    throw new CliError(`failed to read CLI credentials file (${file}): ${errorMessageOf(err)}`, 'credentials_unreadable')
   }
 }
 
@@ -55,11 +54,11 @@ export async function updateCliCredentials(dataDir: string, cli: CliCredential):
       try {
         await atomicWriteFile(file, `${JSON.stringify(cli, null, 2)}\n`)
       } catch (err) {
-        throw new CliError(`failed to write CLI credentials file (${file}): ${errMsg(err)}`, 'credentials_write_failed')
+        throw new CliError(`failed to write CLI credentials file (${file}): ${errorMessageOf(err)}`, 'credentials_write_failed')
       }
       if (process.platform !== 'win32' && ((await fsp.stat(file)).mode & 0o777) !== 0o600) {
         await fsp.chmod(file, 0o600).catch((err) => {
-          throw new CliError(`failed to fix CLI credentials file permissions (expected 0600) on ${file}: ${errMsg(err)}`, 'credentials_write_failed')
+          throw new CliError(`failed to fix CLI credentials file permissions (expected 0600) on ${file}: ${errorMessageOf(err)}`, 'credentials_write_failed')
         })
       }
     },
@@ -70,7 +69,7 @@ export async function updateCliCredentials(dataDir: string, cli: CliCredential):
       onBusy: (f) => new CliError(`timed out waiting for CLI credentials lock (${f})`, 'credentials_lock_timeout'),
       onCorrupt: (f) => new CliError(`CLI credentials lock file is corrupt (${f}): cannot determine owner`, 'credentials_lock_broken'),
       onError: (f, err, phase) =>
-        new CliError(`cannot ${phase === 'create' ? 'create' : 'read'} CLI credentials lock file (${f}): ${errMsg(err)}`, 'credentials_lock_failed'),
+        new CliError(`cannot ${phase === 'create' ? 'create' : 'read'} CLI credentials lock file (${f}): ${errorMessageOf(err)}`, 'credentials_lock_failed'),
     },
   )
 }

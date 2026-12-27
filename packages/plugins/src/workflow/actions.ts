@@ -2,6 +2,7 @@
  * builtin:workflow 统一动作注册（HTTP / CLI / run_action / Workflow / Web UI 五端复用）。
  */
 import {
+  errorMessageOf,
   HelmxError,
   SCHEMA_PRIMITIVES,
   s,
@@ -483,7 +484,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
           resumed.push(await workflows.run({ resumeFromRunId: item.id }, { inputIds: turnInputIds(context), turnReferences: context.turnReferences, signal: context.signal }))
         } catch (error) {
-          skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error), kind: 'failed' })
+          skipped.push({ runId: item.id, reason: errorMessageOf(error), kind: 'failed' })
         }
       }
       return { resumed, skipped }

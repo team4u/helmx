@@ -3,6 +3,7 @@
  * and full-chain `Profile.restrictToCwd` boundary enforcement.
  */
 import {
+  errorMessageOf,
   HelmxError,
   omitUndefined,
   isAbsoluteTargetPath,
@@ -597,7 +598,7 @@ function checkWindowsScopePaths(a: string, b: string, rawTarget: string): void {
     assertValidWindowsPathInput(a)
     assertValidWindowsPathInput(b)
   } catch (err) {
-    throw scopeError(`path_outside_workspace: ${err instanceof Error ? err.message : String(err)}`, { cwd: rawTarget })
+    throw scopeError(`path_outside_workspace: ${errorMessageOf(err)}`, { cwd: rawTarget })
   }
 }
 
@@ -668,7 +669,7 @@ export async function assertCreateAllowedByScope(params: {
         canonTarget = normalizeWindowsRealPath(canonTarget)
       }
     } catch (err) {
-      throw scopeError(`path_outside_workspace: failed to verify canonical containment for '${params.cwd}': ${err instanceof Error ? err.message : String(err)}`, { cwd: params.cwd })
+      throw scopeError(`path_outside_workspace: failed to verify canonical containment for '${params.cwd}': ${errorMessageOf(err)}`, { cwd: params.cwd })
     }
     if (!isEqualOrInsideDirectory(canonTarget, canonRoot, shape)) {
       throw scopeError(`path_outside_workspace: '${params.cwd}' canonically resolves to '${canonTarget}', outside conversation cwd (${canonRoot})`, { cwd: params.cwd, canonicalTarget: canonTarget, canonicalRoot: canonRoot })

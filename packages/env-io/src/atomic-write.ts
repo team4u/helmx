@@ -2,6 +2,7 @@
  * Atomic file writes (async/sync) and directory swaps with bounded transient-lock retry.
  * Temp file (`0600` default) -> fsync -> chmod (POSIX) -> atomic rename with exponential backoff.
  */
+import { errorMessageOf } from '@helmx/protocol'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -296,8 +297,8 @@ export async function swapDirectoryAtomically(
         if (options?.formatRestoreError !== undefined) {
           throw options.formatRestoreError({ swapError, restoreError, targetDir, backupDir })
         }
-        const swapMsg = swapError instanceof Error ? swapError.message : String(swapError)
-        const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        const swapMsg = errorMessageOf(swapError)
+        const restoreMsg = errorMessageOf(restoreError)
         throw new Error(
           `failed to swap ${targetDir} (${swapMsg}) and failed to restore backup at ${backupDir} (${restoreMsg})`,
         )

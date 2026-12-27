@@ -4,6 +4,7 @@
  */
 import { createKeyedMutex } from '@helmx/env-io';
 import {
+  errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   CORE_CONVERSATION_GROUPS,
@@ -347,7 +348,7 @@ export class PluginHost {
           const trimmed = reason.trim();
           if (trimmed.length > 0) reasons.push(this.redactProjectionText(trimmed));
         } catch (err) {
-          const msg = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${err instanceof Error ? err.message : String(err)}`;
+          const msg = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${errorMessageOf(err)}`;
           emit({ level: 'error', source: 'plugins.node_busy', message: msg, error: err });
           reasons.push(this.redactProjectionText(msg));
         }
@@ -382,7 +383,7 @@ export class PluginHost {
           }
           if (!invalid) for (const id of collected) out.add(id);
         } catch (err) {
-          emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${err instanceof Error ? err.message : String(err)}`), error: err });
+          emit({ level: 'error', source: 'plugins.recovery_nodes', message: this.redactProjectionText(`Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${errorMessageOf(err)}`), error: err });
         }
       }
     }

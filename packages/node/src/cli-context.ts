@@ -1,6 +1,7 @@
 /**
  * Shared CLI primitives: I/O injection (`NodeCliIo`), `UsageError`, and PID/log file helpers.
  */
+import { errorMessageOf } from '@helmx/protocol';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { NodeInstallMode } from '@helmx/protocol';
@@ -48,9 +49,9 @@ export async function readPidRecord(dataDir: string): Promise<PidRecord | null> 
   const parsed = await readJsonFileOptional(file).catch((error: unknown) => {
     if (error instanceof FileParseError) {
       const cause = error.cause;
-      throw new Error(`pid file is corrupt (${file}): ${cause instanceof Error ? cause.message : String(cause)}; confirm no stray process remains before removing it`);
+      throw new Error(`pid file is corrupt (${file}): ${errorMessageOf(cause)}; confirm no stray process remains before removing it`);
     }
-    throw new Error(`failed to read pid file (${file}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to read pid file (${file}): ${errorMessageOf(error)}`);
   });
   if (parsed === undefined) return null;
   const r = parsed as Partial<PidRecord>;
@@ -65,7 +66,7 @@ export async function writePidRecord(dataDir: string, record: PidRecord): Promis
   try {
     await atomicWriteJson(target, record, { mode: 0o600 });
   } catch (error) {
-    throw new Error(`failed to write pid file (${target}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to write pid file (${target}): ${errorMessageOf(error)}`);
   }
 }
 
@@ -73,7 +74,7 @@ export async function removePidFile(dataDir: string): Promise<void> {
   try {
     await fsp.rm(pidPath(dataDir), { force: true });
   } catch (error) {
-    throw new Error(`failed to remove pid file (${pidPath(dataDir)}): ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`failed to remove pid file (${pidPath(dataDir)}): ${errorMessageOf(error)}`);
   }
 }
 

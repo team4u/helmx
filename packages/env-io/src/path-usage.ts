@@ -1,7 +1,7 @@
 /**
  * Fail-closed Linux `/proc` process-usage scanner for a target path (cwd + open fds, read-only).
  */
-import { targetPathShape, type NodePathUsage, type NodePathUsageProcess } from '@helmx/protocol'
+import { errorMessageOf, targetPathShape, type NodePathUsage, type NodePathUsageProcess } from '@helmx/protocol'
 
 export interface PathUsageIo {
   readlink(path: string): Promise<string>
@@ -28,7 +28,6 @@ export interface ScanPathUsageOptions {
 
 const PID_BATCH_SIZE = 16
 const errCode = (e: unknown): string | undefined => (e as { code?: string } | null)?.code
-const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const isGoneCode = (code: string | undefined): boolean => code === 'ENOENT' || code === 'ESRCH'
 
 /** Validate a POSIX absolute scan path (non-empty, <=4096 chars, no NUL/empty/`.`/`..` segments). */
@@ -89,10 +88,10 @@ export async function scanPathUsage(target: string, options: ScanPathUsageOption
   } catch (error) {
     const code = errCode(error)
     if (code === 'EACCES' || code === 'EPERM') {
-      return { ok: false, error: { code: 'permission_denied', message: `permission denied resolving target realpath (${code}: ${errMsg(error)}); match bases incomplete, scan rejected` } }
+      return { ok: false, error: { code: 'permission_denied', message: `permission denied resolving target realpath (${code}: ${errorMessageOf(error)}); match bases incomplete, scan rejected` } }
     }
     if (code !== 'ENOENT') {
-      return { ok: false, error: { code: 'unknown', message: `failed to resolve target realpath (${code ?? 'UNKNOWN'}: ${errMsg(error)}), scan rejected` } }
+      return { ok: false, error: { code: 'unknown', message: `failed to resolve target realpath (${code ?? 'UNKNOWN'}: ${errorMessageOf(error)}), scan rejected` } }
     }
   }
 
@@ -105,7 +104,7 @@ export async function scanPathUsage(target: string, options: ScanPathUsageOption
       ok: false,
       error: {
         code: code === 'EACCES' || code === 'EPERM' ? 'not_supported' : 'unknown',
-        message: `failed to list ${procRoot} (${code ?? 'UNKNOWN'}: ${errMsg(error)})`,
+        message: `failed to list ${procRoot} (${code ?? 'UNKNOWN'}: ${errorMessageOf(error)})`,
       },
     }
   }

@@ -1,6 +1,7 @@
 /**
  * Hub-side verified control channel (UDS / Windows named pipe + `<dataDir>/hub-control.json`).
  */
+import { errorMessageOf } from '@helmx/protocol'
 import { randomBytes } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import process from 'node:process'
@@ -51,7 +52,7 @@ export async function startHubControlServer(options: {
   try {
     await server.listening
   } catch (error) {
-    throw new Error(`cannot listen on the Hub control endpoint ${endpoint}: ${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`cannot listen on the Hub control endpoint ${endpoint}: ${errorMessageOf(error)}`)
   }
   const record: HubControlRecord = {
     instanceId, endpoint, pid: process.pid, version: options.version, port: options.port, startedAt: new Date().toISOString(),

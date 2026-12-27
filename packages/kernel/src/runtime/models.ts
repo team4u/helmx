@@ -22,6 +22,7 @@ import {
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
+  errorMessageOf,
   omitUndefined,
   HelmxError,
   isModelQuotaExhausted,
@@ -346,7 +347,7 @@ export function wrapModelsForCompaction(
                 ref = parseModelRef(compactionRef)
               }
             } catch (err) {
-              return compactionError(model, model.provider, model.id, err instanceof Error ? err.message : String(err))
+              return compactionError(model, model.provider, model.id, errorMessageOf(err))
             }
             if (executionMode === 'agent_turn') {
               return compactionError(model, ref.provider, ref.modelId, `Compaction model ${ref.provider}/${ref.modelId} uses executionMode 'agent_turn' and does not support stateless summarization`)
@@ -377,7 +378,7 @@ export function wrapModelsForCompaction(
           }
           emitDiagnostic?.({ level: 'warn', source: 'models.compaction', message: `Compaction on ${from} failed. Trying the session model ${to} once`, error: primary.errorMessage })
           const fallback = await target.completeSimple(model, context, fallbackOptions).catch((error: unknown) => (
-            compactionError(model, model.provider, model.id, error instanceof Error ? error.message : String(error))
+            compactionError(model, model.provider, model.id, errorMessageOf(error))
           ))
           if (options?.signal?.aborted || fallback.stopReason === 'aborted') return fallback
           if (fallback.stopReason === 'stop' && fallback.content.some((block) => block.type === 'text' && block.text.trim() !== '') &&

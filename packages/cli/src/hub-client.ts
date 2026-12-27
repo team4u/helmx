@@ -1,5 +1,5 @@
 /** Hub HTTP client: the CLI's sole network boundary, composed over `@helmx/protocol`'s `createCoreRpcClient`. */
-import { createCoreRpcClient, CoreRpcError, type ApiErrorBody, type ArtifactMetadata, type CoreHttpRouteDescriptor } from '@helmx/protocol'
+import { errorMessageOf, createCoreRpcClient, CoreRpcError, type ApiErrorBody, type ArtifactMetadata, type CoreHttpRouteDescriptor } from '@helmx/protocol'
 import { CliError } from './errors.js'
 import type { Io } from './options.js'
 
@@ -88,7 +88,7 @@ export class HubClient {
       if (err.name === 'TimeoutError') throw new CliError(`request timed out (${opts.timeoutMs ?? this.timeoutMs}ms): ${where}`, 'timeout')
       throw new CliError(`request cancelled: ${where}`, 'aborted')
     }
-    throw new CliError(`cannot connect to Hub (${this.endpoint.baseUrl}): ${err instanceof Error ? err.message : String(err)}`, 'hub_unreachable')
+    throw new CliError(`cannot connect to Hub (${this.endpoint.baseUrl}): ${errorMessageOf(err)}`, 'hub_unreachable')
   }
 
   private async fetchRaw(
@@ -109,7 +109,7 @@ export class HubClient {
     try { text = await response.text() } catch (err) {
       if (err instanceof Error && err.name === 'TimeoutError') throw new CliError(`request timed out reading response body (${this.timeoutMs}ms): ${where}`, 'timeout')
       if (err instanceof Error && err.name === 'AbortError') throw new CliError(`response body aborted: ${where}`, 'aborted')
-      throw new CliError(`failed to read Hub response body (${where}): ${err instanceof Error ? err.message : String(err)}`, 'invalid_response')
+      throw new CliError(`failed to read Hub response body (${where}): ${errorMessageOf(err)}`, 'invalid_response')
     }
     if (!response.ok) {
       let message = text || `${where} returned HTTP ${response.status}`

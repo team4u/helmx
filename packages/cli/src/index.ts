@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** helmx CLI main entry point: static core commands first, dynamic /api/actions fallback. */
+import { errorMessageOf } from '@helmx/protocol'
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -194,6 +195,6 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
 if (isDirectRun()) {
   runCli(process.argv.slice(2)).then(
     (code) => { process.exitCode = code },
-    (err) => { process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`); process.exitCode = 1 },
+    (err) => { process.stderr.write(`error: ${errorMessageOf(err)}\n`); process.exitCode = 1 },
   )
 }

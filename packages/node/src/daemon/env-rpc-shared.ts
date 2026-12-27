@@ -1,3 +1,4 @@
+import { errorMessageOf } from '@helmx/protocol';
 import type { Duplex } from 'node:stream';
 import type { RpcEnvError, RpcResult } from '@helmx/protocol';
 
@@ -17,7 +18,7 @@ export const toRpcError = (error: unknown): RpcEnvError => {
       ...(anyError.spillPath !== undefined ? { spillPath: anyError.spillPath } : {}),
     };
   }
-  return { code: 'unknown', message: error instanceof Error ? error.message : String(error) };
+  return { code: 'unknown', message: errorMessageOf(error) };
 };
 
 export const rpcFail = <T>(error: unknown): RpcResult<T> => ({ ok: false, error: toRpcError(error) });

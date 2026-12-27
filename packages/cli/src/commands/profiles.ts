@@ -1,5 +1,5 @@
 /** Profile commands: list / get / read-resource / create / update / delete. */
-import { PROFILE_STARTERS_MAX_ITEMS, validateProfileResources, validateProfileStarters, type Profile } from '@helmx/protocol'
+import { errorMessageOf, PROFILE_STARTERS_MAX_ITEMS, validateProfileResources, validateProfileStarters, type Profile } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
@@ -24,7 +24,7 @@ async function buildProfilePayload(
   }
   if (fields.resources !== undefined) {
     try { fields.resources = validateProfileResources(fields.resources) }
-    catch (error) { throw new CliError(`--resources: ${error instanceof Error ? error.message : String(error)}`, 'invalid_flag_value') }
+    catch (error) { throw new CliError(`--resources: ${errorMessageOf(error)}`, 'invalid_flag_value') }
   }
   if (starters !== undefined) {
     if (!Array.isArray(starters)) throw new CliError(`--starters must be a JSON array (at most ${PROFILE_STARTERS_MAX_ITEMS} items)`, 'invalid_flag_value')

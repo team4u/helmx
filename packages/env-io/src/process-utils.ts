@@ -3,6 +3,7 @@
  * process liveness, Linux `/proc/<pid>/stat` parsing, UTF-8-safe bounded log readers,
  * and marker-guarded cross-process file locks (`withCrossProcessFileLock`).
  */
+import { errorMessageOf } from '@helmx/protocol';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import type { Stats } from 'node:fs';
@@ -23,7 +24,6 @@ const IO_BUSY_INITIAL_POLL_MS = 5;
 const IO_BUSY_MAX_POLL_MS = 50;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const errnoCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
 
 function annotateError(error: unknown, diagnostic: string): void {
@@ -234,7 +234,7 @@ async function removeFileWithRetry(file: string, totalMs: number = IO_BUSY_TOTAL
     await retryLockIo(totalMs, () => fsp.rm(file, { force: true }));
     return undefined;
   } catch (error) {
-    return error instanceof Error ? error : new Error(describeError(error));
+    return error instanceof Error ? error : new Error(errorMessageOf(error));
   }
 }
 
@@ -299,7 +299,7 @@ async function readLockFile(attempt: LockAttempt): Promise<string | undefined> {
     return await retryLockIo(attempt.ioRetryMs, () => fsp.readFile(attempt.lockPath, 'utf8'));
   } catch (error) {
     if (errnoCode(error) === 'ENOENT') return undefined;
-    throw lockIoError(attempt, error, 'read', `failed to read lock file (${attempt.lockPath}): ${describeError(error)}`);
+    throw lockIoError(attempt, error, 'read', `failed to read lock file (${attempt.lockPath}): ${errorMessageOf(error)}`);
   }
 }
 
@@ -311,7 +311,7 @@ async function listLiveBreakMarkers(attempt: LockAttempt): Promise<Array<{ marke
     names = await fsp.readdir(dir);
   } catch (error) {
     if (errnoCode(error) === 'ENOENT') return [];
-    throw lockIoError(attempt, error, 'read', `failed to list the lock directory (${dir}): ${describeError(error)}`);
+    throw lockIoError(attempt, error, 'read', `failed to list the lock directory (${dir}): ${errorMessageOf(error)}`);
   }
   const live: Array<{ markerPath: string; pid: number }> = [];
   for (const name of names) {
@@ -366,14 +366,14 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
     if (cleanupFailure !== undefined) {
       annotateError(
         error,
-        `; removing the partially created break marker also failed (${marker}: ${describeError(cleanupFailure)}); acquirers will keep waiting for that marker while pid ${process.pid} is alive, remove it manually`,
+        `; removing the partially created break marker also failed (${marker}: ${errorMessageOf(cleanupFailure)}); acquirers will keep waiting for that marker while pid ${process.pid} is alive, remove it manually`,
       );
     }
     throw lockIoError(
       attempt,
       error,
       'create',
-      `failed to create stale-lock break marker (${marker}): ${describeError(error)}${cleanupFailure === undefined ? ' (no marker left behind)' : ''}`,
+      `failed to create stale-lock break marker (${marker}): ${errorMessageOf(error)}${cleanupFailure === undefined ? ' (no marker left behind)' : ''}`,
     );
   }
   let staleRemoved = false;
@@ -390,7 +390,7 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
         await attempt.hooks.beforeStaleRemoval?.(attempt.lockPath, currentPid);
         const removalFailure = await removeFileWithRetry(attempt.lockPath, attempt.ioRetryMs);
         if (removalFailure !== undefined) {
-          throw lockIoError(attempt, removalFailure, 'create', `failed to clear stale lock (${attempt.lockPath}): ${describeError(removalFailure)}`);
+          throw lockIoError(attempt, removalFailure, 'create', `failed to clear stale lock (${attempt.lockPath}): ${errorMessageOf(removalFailure)}`);
         }
         staleRemoved = true;
       }
@@ -402,10 +402,10 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
   if (markerFailure !== undefined) {
     const consequence = `acquirers will keep waiting for it while pid ${process.pid} is alive; remove it manually`;
     if (bodyError !== undefined) {
-      annotateError(bodyError, `; removing the break marker also failed (${marker}: ${describeError(markerFailure)}); ${consequence}`);
+      annotateError(bodyError, `; removing the break marker also failed (${marker}: ${errorMessageOf(markerFailure)}); ${consequence}`);
     } else {
       const headline = `${staleRemoved ? 'stale lock removed but the' : 'the'} break marker cannot be deleted`;
-      const cause = describeError(markerFailure);
+      const cause = errorMessageOf(markerFailure);
       annotateError(markerFailure, `; ${headline} (${marker}); ${consequence}`);
       bodyError = lockIoError(attempt, markerFailure, 'create', `${headline} (${marker}: ${cause}); ${consequence}`);
     }
@@ -429,7 +429,7 @@ async function inspectHeldLock(attempt: LockAttempt): Promise<LockDecision> {
       mtimeMs = (await retryLockIo(attempt.ioRetryMs, () => fsp.stat(attempt.lockPath))).mtimeMs;
     } catch (error) {
       if (errnoCode(error) === 'ENOENT') return RETRY_NOW;
-      throw lockIoError(attempt, error, 'read', `failed to stat lock file (${attempt.lockPath}): ${describeError(error)}`);
+      throw lockIoError(attempt, error, 'read', `failed to stat lock file (${attempt.lockPath}): ${errorMessageOf(error)}`);
     }
     if (Date.now() - mtimeMs < attempt.settleGraceMs && Date.now() < attempt.deadline) {
       return { kind: 'wait', delayMs: attempt.pollMs * 4 };
@@ -450,7 +450,7 @@ async function releaseLock(attempt: LockAttempt): Promise<Error | undefined> {
     current = await retryLockIo(attempt.ioRetryMs, () => fsp.readFile(attempt.lockPath, 'utf8'));
   } catch (error) {
     if (errnoCode(error) === 'ENOENT') return undefined;
-    return error instanceof Error ? error : new Error(describeError(error));
+    return error instanceof Error ? error : new Error(errorMessageOf(error));
   }
   if (current.trim() !== attempt.owner) return undefined;
   return await removeFileWithRetry(attempt.lockPath, attempt.ioRetryMs);
@@ -484,7 +484,7 @@ export async function withCrossProcessFileLock<T>(
     try {
       published = await publishLockOwner(attempt);
     } catch (error) {
-      throw lockIoError(attempt, error, 'create', `failed to create lock file (${attempt.lockPath}): ${describeError(error)}`);
+      throw lockIoError(attempt, error, 'create', `failed to create lock file (${attempt.lockPath}): ${errorMessageOf(error)}`);
     }
     if (published) {
       try {
@@ -494,7 +494,7 @@ export async function withCrossProcessFileLock<T>(
         if (releaseFailure !== undefined) {
           annotateError(
             error,
-            `; releasing the published lock also failed (${attempt.lockPath} may still carry pid ${process.pid}: ${describeError(releaseFailure)})`,
+            `; releasing the published lock also failed (${attempt.lockPath} may still carry pid ${process.pid}: ${errorMessageOf(releaseFailure)})`,
           );
         }
         throw error;

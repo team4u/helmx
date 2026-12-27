@@ -6,7 +6,7 @@
  * merged, head + tail first. Omissions, failed turns and pending tails are reported explicitly so the
  * distiller neither fabricates verification nor presents a superseded claim as the current state.
  */
-import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
 import { formatEvidenceUnitHeader, selectConversationEvidence, type ConversationEvidenceSelection, type ConversationEvidenceUnit } from '../conversation-evidence.js'
 import { normalizeVaultIdParam } from './sources.js'
 
@@ -235,7 +235,7 @@ export function parseCaptureModelOutput(rawText: string, options: { allowedEntry
   try {
     parsed = JSON.parse(fence ? fence[1]!.trim() : trimmed)
   } catch (err) {
-    throw new HelmxError('invalid_model_output', `Model returned invalid JSON for conversation capture: ${err instanceof Error ? err.message : String(err)}`, 502)
+    throw new HelmxError('invalid_model_output', `Model returned invalid JSON for conversation capture: ${errorMessageOf(err)}`, 502)
   }
   if (!isPlainObject(parsed)) throw new HelmxError('invalid_model_output', 'Model output for conversation capture must be a JSON object', 502)
   const rawTitle = typeof parsed.title === 'string' ? parsed.title.replace(/[\r\n]+/g, ' ').trim() : ''

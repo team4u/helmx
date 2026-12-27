@@ -94,7 +94,7 @@ export class ScopedSkillService {
     if (nodeId !== 'local') {
       let registered: boolean
       try { registered = this.deps.isNodeRegistered(nodeId) } catch (err) {
-        throw new HelmxError('validation_error', `cannot verify node '${nodeId}' registration (${err instanceof HelmxError ? err.code : 'unknown'}): ${err instanceof Error ? err.message : String(err)}`, 400, { nodeId })
+        throw new HelmxError('validation_error', `cannot verify node '${nodeId}' registration (${err instanceof HelmxError ? err.code : 'unknown'}): ${errorMessageOf(err)}`, 400, { nodeId })
       }
       if (!registered) {
         throw new HelmxError('validation_error', `node '${nodeId}' is not currently registered on this Hub (unknown id); refusing to target an arbitrary coordinate`, 400, { nodeId })
@@ -383,13 +383,13 @@ export class ScopedSkillService {
   async readForHost(skillId: string, path?: string, options?: HostSkillReadOptions): Promise<string> {
     if (typeof skillId !== 'string') throw new HelmxError('validation_error', 'skillId must be a non-empty string', 400)
     try { assertSkillId(skillId) } catch (err) {
-      throw new HelmxError('validation_error', `Invalid skill id: ${err instanceof Error ? err.message : String(err)}`, 400, { skillId })
+      throw new HelmxError('validation_error', `Invalid skill id: ${errorMessageOf(err)}`, 400, { skillId })
     }
     let normalizedPath: string | undefined
     if (path !== undefined) {
       if (typeof path !== 'string') throw new HelmxError('validation_error', 'skill file path must be a string', 400, { skillId })
       try { normalizedPath = assertSafeSkillRelativePath(path) } catch (err) {
-        throw new HelmxError('validation_error', `Invalid skill-relative path: ${err instanceof Error ? err.message : String(err)}`, 400, { skillId, path })
+        throw new HelmxError('validation_error', `Invalid skill-relative path: ${errorMessageOf(err)}`, 400, { skillId, path })
       }
     }
     if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {

@@ -4,6 +4,7 @@
  */
 import { posix, win32 } from 'node:path'
 import {
+  errorMessageOf,
   HelmxError,
   assertSafeSkillRelativePath,
   assertSkillId,
@@ -50,12 +51,12 @@ export function validateWorkflowSkillRef(raw: unknown): WorkflowSkillRef {
   try {
     assertSkillId(skillId)
   } catch (err) {
-    throw new HelmxError('validation_error', `skill.skillId 非法：${err instanceof Error ? err.message : String(err)}`, 400, { skillId })
+    throw new HelmxError('validation_error', `skill.skillId 非法：${errorMessageOf(err)}`, 400, { skillId })
   }
   try {
     return { skillId, path: assertSafeSkillRelativePath(path) }
   } catch (err) {
-    throw new HelmxError('validation_error', `skill.path 非法：${err instanceof Error ? err.message : String(err)}`, 400, {
+    throw new HelmxError('validation_error', `skill.path 非法：${errorMessageOf(err)}`, 400, {
       skillId,
       path,
     })
@@ -238,7 +239,7 @@ export async function readNodeScriptFile(params: {
         path: safeResolvedPath,
       })
     }
-    const msg = redact(error instanceof Error ? error.message : String(error))
+    const msg = redact(errorMessageOf(error))
     throw new HelmxError('io_error', `读取工作流脚本失败（node=${nodeId}）：${safeResolvedPath}（${msg}）`, nodeId === 'local' ? 500 : 502, {
       nodeId,
       path: safeResolvedPath,

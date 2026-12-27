@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { spawnPipeChild, signalPipeChild, destroyPipeChild } from '@helmx/env-io/internal/pipe'
 import { randomUUID } from 'node:crypto'
 import { applyUnsetEnv, normalizePipeProcessInput, prependEnvPath, setEnvEntry, type NormalizedPipeProcessInput } from '@helmx/env-io'
-import { HelmxError, type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
 import { composeExecutionEnv } from './scoped-env.js'
 
 export interface NormalizedOpenPipeProcessInput extends Omit<NormalizedPipeProcessInput, 'pipeId'> {}
@@ -43,7 +43,7 @@ export async function openLocalPipeProcess(input: OpenPipeProcessInput, options:
     await once(child, 'spawn', { signal: abort })
   } catch (error) {
     if (!(error instanceof Error && error.name === 'AbortError' && abort.aborted)) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessageOf(error)
       throw new HelmxError('node_pipe_spawn_failed', `local pipe spawn failed (${normalized.command}): ${message}`, 502, { ...details, command: normalized.command })
     }
     destroyPipeChild(child, true)

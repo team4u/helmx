@@ -3,6 +3,7 @@
  */
 import { PassThrough, Writable, type Duplex } from 'node:stream'
 import {
+  errorMessageOf,
   HelmxError,
   NODE_PIPE_FRAME,
   NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES,
@@ -128,7 +129,7 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
     }
     failTransport(pipeErr('node_pipe_protocol_error', `node ${nodeId} pipe ${pipeId} received unexpected inbound frame type 0x${frame.type.toString(16)}`, { frameType: frame.type }))
   }, err => failTransport(err instanceof HelmxError ? err : pipeErr('node_pipe_protocol_error',
-    `node ${nodeId} pipe ${pipeId} protocol error: ${err instanceof Error ? err.message : String(err)}`)))
+    `node ${nodeId} pipe ${pipeId} protocol error: ${errorMessageOf(err)}`)))
 
   const normalizeCloseError = (err?: unknown): HelmxError => {
     if (err instanceof HelmxError && (err.code === 'node_pipe_closed' || err.code === 'node_pipe_protocol_error')) return err

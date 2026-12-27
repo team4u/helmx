@@ -4,7 +4,7 @@
 import net from 'node:net'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { HelmxError, type NodeForwardEvent, type NodeForwardInput, type NodeForwardSession } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, type NodeForwardEvent, type NodeForwardInput, type NodeForwardSession } from '@helmx/protocol'
 import type { Duplex } from 'node:stream'
 import type { ExecutionPort } from './fabric.js'
 
@@ -70,7 +70,7 @@ export class NodeForwardService {
           tunnel = await this.#fabric.openTunnel(nodeId, { host: targetHost, port: input.targetPort }, controller.signal)
         } catch (error) {
           if (!socketGone) {
-            const message = error instanceof Error ? error.message : String(error)
+            const message = errorMessageOf(error)
             session.lastError = message
             events.emit('event', { type: 'error', message } satisfies NodeForwardEvent)
           }

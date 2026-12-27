@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   CONVERSATION_DTO_SCHEMAS, HelmxError, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
   type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
@@ -47,7 +48,7 @@ function executionsFor(ctx: HelmxPluginContext, ids: ReadonlySet<number>, strict
         byConversation.set(conversationId, items)
       }
     } catch (error) {
-      const reason = `${pluginId}: ${ctx.host.redact(error instanceof Error ? error.message : String(error)).slice(0, 240)}`
+      const reason = `${pluginId}: ${ctx.host.redact(errorMessageOf(error)).slice(0, 240)}`
       if (strict) throw new HelmxError('activity_unavailable', `无法核实在途工作 (${reason})`, 409)
       unavailable.push(reason)
     }

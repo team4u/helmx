@@ -4,7 +4,7 @@
  * scopes selectors under `:where([data-plugin-id="<id>"])`, and prefixes `@keyframes`
  * names and matching `animation` / `animation-name` declarations per plugin.
  */
-import { HelmxError } from '@helmx/protocol';
+import { errorMessageOf, HelmxError } from '@helmx/protocol';
 import postcss, { type AnyNode, type AtRule, type ChildNode, type Root, type Rule } from 'postcss';
 
 export const PLUGIN_CSS_SCOPE_ATTR = 'data-plugin-id' as const;
@@ -208,7 +208,7 @@ export function scopePluginCss(css: string, pluginId: string): string {
   } catch (err) {
     throw new HelmxError(
       'client_compile_failed',
-      `plugin ${pluginId} stylesheet cannot be scoped: ${err instanceof Error ? err.message : String(err)}`,
+      `plugin ${pluginId} stylesheet cannot be scoped: ${errorMessageOf(err)}`,
       422,
       { pluginId },
     );

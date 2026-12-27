@@ -2,6 +2,7 @@
  * Binary, streaming, upload, and SSE special routes outside declarative `CORE_OPERATIONS`.
  */
 import {
+  errorMessageOf,
   buildSafeContentDisposition,
   compileValidator,
   formatValidationIssues,
@@ -167,7 +168,7 @@ export async function getConversationFile(
           type: 'error',
           error: {
             code: error instanceof HelmxError ? error.code : 'file_watch_failed',
-            message: error instanceof Error ? error.message : String(error),
+            message: errorMessageOf(error),
           },
         }
         write(redactor ? JSON.parse(redactor(frame)) : frame)
@@ -272,7 +273,7 @@ export async function handleEnvExecDomain(
       if (signal.aborted) return
       send(err instanceof HelmxError
         ? { type: 'error', error: { code: err.code, message: redact(err.message), ...(err.details !== undefined ? { details: redactJsonValue(err.details, redact) } : {}) } }
-        : { type: 'error', error: { code: 'internal_error', message: redact(err instanceof Error ? err.message : String(err)) } })
+        : { type: 'error', error: { code: 'internal_error', message: redact(errorMessageOf(err)) } })
     }
   })
 }

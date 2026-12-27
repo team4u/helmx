@@ -4,7 +4,7 @@
  */
 import type { Api, AuthResult, Model, Models, Provider, RefreshModelsContext } from '@earendil-works/pi-ai'
 import type { ModelProviderTestResult, ProviderConfig } from '@helmx/protocol'
-import { HelmxError, readBody } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, readBody } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000
@@ -232,7 +232,7 @@ async function probeDynamicProvider(
     }
     return make({ ok: true, status: 'ok', reachable: true, authenticated, modelCount: unique.length, discoveredModels: unique.slice(0, MAX_DISCOVERED_MODELS), message: `Connected; ${unique.length} dynamic models available.` })
   } catch (err) {
-    const message = redactDiagnostic(err instanceof Error ? err.message : String(err), stash, extraSecrets)
+    const message = redactDiagnostic(errorMessageOf(err), stash, extraSecrets)
     if (isTimeoutOrAbort(err, signal) || isNetworkUnreachable(err)) {
       return make({ ok: false, status: 'unreachable', reachable: false, authenticated: null, message })
     }
@@ -261,7 +261,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
   try {
     authResult = await raceWithSignal(models.getAuth(cleanId, { signal }), signal)
   } catch (err) {
-    const message = redactDiagnostic(err instanceof Error ? err.message : String(err), stash, [])
+    const message = redactDiagnostic(errorMessageOf(err), stash, [])
     const net = isTimeoutOrAbort(err, signal) || isNetworkUnreachable(err)
     return make(customConfig?.protocol ?? cleanId, { ok: false, status: net ? 'unreachable' : 'auth_failed', reachable: false, authenticated: net ? null : false, message })
   }
@@ -284,7 +284,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
   try {
     response = await raceWithSignal(fetchImpl(spec.url, { method: 'GET', headers: spec.headers, redirect: 'manual', signal }), signal)
   } catch (err) {
-    return make(spec.protocol, { ok: false, status: 'unreachable', reachable: false, authenticated: null, message: redactDiagnostic(err instanceof Error ? err.message : String(err), stash, extraSecrets) })
+    return make(spec.protocol, { ok: false, status: 'unreachable', reachable: false, authenticated: null, message: redactDiagnostic(errorMessageOf(err), stash, extraSecrets) })
   }
 
   if ((response.status >= 300 && response.status < 400) || response.type === 'opaqueredirect') {
@@ -300,7 +300,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
     })
     bodyText = new TextDecoder().decode(bytes)
   } catch (err) {
-    const message = redactDiagnostic(err instanceof Error ? err.message : String(err), stash, extraSecrets)
+    const message = redactDiagnostic(errorMessageOf(err), stash, extraSecrets)
     const tooLarge = err instanceof HelmxError && err.code === 'probe_payload_too_large'
     const net = !tooLarge && (isTimeoutOrAbort(err, signal) || isNetworkUnreachable(err))
     return make(spec.protocol, { ok: false, status: net ? 'unreachable' : 'endpoint_error', reachable: !net, authenticated: null, message })

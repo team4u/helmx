@@ -3,7 +3,7 @@
  */
 import type { Models, ModelsStore, ModelsStoreEntry } from '@earendil-works/pi-ai'
 import { atomicWriteJson, withFileLock } from '@helmx/env-io'
-import { HelmxError } from '@helmx/protocol'
+import { errorMessageOf, HelmxError } from '@helmx/protocol'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -22,7 +22,7 @@ async function loadRaw(path: string): Promise<StoreShape> {
   try {
     parsed = JSON.parse(text)
   } catch (err) {
-    throw new HelmxError('models_store_corrupted', `models-store.json is not valid JSON (${path}): ${err instanceof Error ? err.message : String(err)}`, 500)
+    throw new HelmxError('models_store_corrupted', `models-store.json is not valid JSON (${path}): ${errorMessageOf(err)}`, 500)
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new HelmxError('models_store_corrupted', `models-store.json top-level value must be an object (providerId -> catalog entry): ${path}`, 500)
