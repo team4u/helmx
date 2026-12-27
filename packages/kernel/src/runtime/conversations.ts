@@ -14,7 +14,7 @@ import {
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
 import {
-  ConversationMirror, emptyActivity, isQuietTurn, type InboxItemShape, type LiveStateShape,
+  ConversationMirror, emptyActivity, isBackgroundInput, isQuietTurn, type InboxItemShape, type LiveStateShape,
 } from './conversation-mirror.js'
 import { historyPages } from './conversation-pagination.js'
 import {
@@ -262,7 +262,7 @@ export class ConversationTracker {
     const first = live.run.first !== undefined ? Number(live.run.first) : undefined
     mirror.runTaskId = live.run.taskId
     mirror.consumedInputs = new Set<string>()
-    if (first !== undefined) mirror.runFirstEntry = first
+    if (first !== undefined) mirror.runFirstEntry = mirror.readingTurnId = first
     const loaded = await loadRunInputEntriesFromSdk(this.o.harness, id, live.run.inputs)
     if (this.mirrors.get(id)?.observeGeneration !== generation) return
     if (loaded.hasContinueSubmission && first !== undefined) {
@@ -337,7 +337,7 @@ export class ConversationTracker {
     const hasNewSteer = inboxItems.some((item) => item.mode === 'steer' && !prevSteers.has(item.id))
     mirror.adoptInbox(inboxItems)
     const previousWatermark = mirror.lastEmittedEntry
-    this.emitNewEntries(id, appended)
+    this.emitNewEntries(id, appended, live?.run?.first)
     const { latestVisible, newCompaction } = windowWatermarks(appended, previousWatermark)
 
     // Only the transition to an idle, empty compaction set without a new entry needs reconciliation.
@@ -381,14 +381,25 @@ export class ConversationTracker {
     })
   }
 
-  private emitNewEntries(id: number, entries: ReadonlyArray<EntryRecordLike>): void {
+  private emitNewEntries(id: number, entries: readonly EntryRecord[], first?: number): void {
     const sink = this.o.events.onEntryCommitted
     const mirror = this.mirrors.get(id)
     let watermark = mirror?.lastEmittedEntry ?? 0
     for (const raw of entries) {
       const numeric = Number(raw.id)
       if (!Number.isFinite(numeric) || numeric <= watermark) continue
-      sink?.(id, toConversationEntry(raw))
+      const entry = toConversationEntry(raw)
+      if (mirror) {
+        if (endsAssistantHistory(raw)) mirror.readingTurnId = undefined
+        if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
+          // A steer joins the SDK run already in progress. A queued follow-up starts a new one.
+          if (!mirror.readingTurnId || (!isBackgroundInput(entry.data) && (!first || numeric === first))) {
+            mirror.readingTurnId = first ?? numeric
+          }
+        }
+        if (mirror.readingTurnId) entry.readingTurnId = mirror.readingTurnId
+      }
+      sink?.(id, entry)
       watermark = numeric
     }
     if (mirror && watermark > mirror.lastEmittedEntry) mirror.lastEmittedEntry = watermark

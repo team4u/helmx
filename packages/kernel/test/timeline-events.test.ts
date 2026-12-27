@@ -316,7 +316,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
     const live = await committed.promise
     const history = (await kernel.conversations.getConversationDetail(1)).entries.find(entry => entry.id === live.id)
-    assert.deepEqual(live, history)
+    assert.deepEqual(live, { ...history, readingTurnId: live.id })
     const liveModel = (live.model?.[0] as { content: Array<Record<string, unknown>> }).content
     assert.deepEqual(liveModel.map(block => block['type']), ['text'])
     assert.deepEqual((live.data as { attachments: unknown }).attachments, [{ id, name, mimeType, size }])

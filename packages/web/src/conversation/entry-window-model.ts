@@ -15,7 +15,7 @@ import { isJsonObject, type ConversationDetail, type ConversationEntry } from '@
 
 export function entryEnd(entry: ConversationEntry): number {
   if (entry.kind === 'helmx.process' && isJsonObject(entry.data) && typeof entry.data.throughEntryId === 'number') return entry.data.throughEntryId
-  return entry.id
+  return entry.process?.throughEntryId ?? entry.id
 }
 
 export function hasDialogueEntry(entries: readonly ConversationEntry[] | undefined, id: number) {

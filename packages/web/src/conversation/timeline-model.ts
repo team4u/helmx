@@ -2,7 +2,7 @@
 import {
   isJsonObject, omitUndefined, TURN_FAILURE_ENTRY_KIND, type ContextReference, type ConversationAttachmentRef,
   type ConversationEntry, type ConversationInputChannel, type ConversationLive, type ExternalTurnTrace,
-  type InputOrigin, type TimelineRendererProps, type ToolResultTruncation,
+  type ConversationProcessData, type InputOrigin, type TimelineRendererProps, type ToolResultTruncation,
 } from '@helmx/protocol/browser'
 import { isQuiet } from '../lib/quiet-turn.js'
 import { filterRewoundEntries, parseProcessRange, readPositiveTs } from './timeline-entries.js'
@@ -61,15 +61,10 @@ export interface AssistantResponse {
   readonly stopReason?: string
   readonly taskId?: number
 }
-export interface ProcessRange {
+export interface ProcessRange extends ConversationProcessData {
   kind: 'range'
   key: string
   fromEntryId: number
-  throughEntryId: number
-  toolCount: number
-  thinkingCount: number
-  startedAt?: number
-  endedAt?: number
   toolViews?: readonly QualifiedToolView[]
 }
 export type AssistantSegment =
@@ -243,6 +238,7 @@ export function buildSettledTimelinePrefix(
       const modelId = parseAssistantModelIdentity(entry)
       if (turn?.prepareAssistant(modelId)) closeTurn()
       turn ??= new HistoryTurn(lookupToolView)
+      if (entry.process) turn.process(parseProcessRange(entry, options.toolViews), true)
       turn.assistant(entry, modelId, matches, deferredSteered, steerTimes)
     } else if (entry.kind === 'pi.tool-result') {
       turn ??= new HistoryTurn(lookupToolView)

@@ -126,7 +126,7 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
   const loadConversationDetail = async (
     id: number,
     force = false,
-    opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean },
+    opts?: { silent?: boolean; turns?: number; latest?: boolean },
   ): Promise<ConversationDetail | undefined> => {
     const key = `conversation:${id}`
     if (opts?.latest) requests.abortRequestKey(`history:${id}`)
@@ -136,10 +136,10 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
       if (!isConversationTailTrimmed(cached) || opts?.latest !== true) return existing as Promise<ConversationDetail | undefined>
       requests.abortRequestKey(key)
     }
-    const rebase = readEntryWindow(cached).overflow && opts?.latest !== true
+    const rebase = readEntryWindow(cached).overflow
     if (cached && (!force || (isConversationTailTrimmed(cached) && !rebase && opts?.latest !== true))) return cached
     const silent = opts?.silent === true
-    const query = opts?.limit !== undefined ? { limit: opts.limit } : { turns: opts?.turns ?? defaultConversationDetailTurns() }
+    const query = { turns: opts?.turns ?? defaultConversationDetailTurns() }
     return requests.runControlled({
       key,
       onStart: () => { if (!silent || !cached) store.reportLoad(key) },
@@ -153,7 +153,11 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
           store.updateLive(s => {
             const window = readEntryWindow(s.conversationDetails[id])
             if (opts?.latest !== true && window.newerTrimmed && (!window.overflow || store.isReadingTimeline(id))) return clearPendingEntries(s, id)
-            return mergeConversationDetail(s, detail, { replaceWindow: opts?.latest === true || window.overflow })
+            return mergeConversationDetail(s, detail, {
+              replaceWindow: opts?.latest === true || window.overflow,
+              requestTailId: cached?.entries.at(-1)?.id,
+              reading: opts?.latest !== true && store.isReadingTimeline(id),
+            })
           })
         })
         return detail
@@ -166,25 +170,30 @@ export function createStoreRequestActions(store: HelmxExternalStore) {
   ): Promise<'ready' | 'missing' | 'unavailable'> => {
     const current = () => !opts?.signal?.aborted && opts?.isCurrent?.() !== false
       && (store.getConversationSummary(id) !== undefined || store.getConversationDetail(id) !== undefined)
-    for (let attempt = 0; attempt < 2 && current(); attempt += 1) {
+    const key = `history:${id}`
+    for (let attempt = 0; attempt < 2 && current(); attempt++) {
       const epoch = requests.sessionEpoch
-      try {
-        const page = await conversationsApi.getDetail(id, { turns: defaultConversationDetailTurns(), aroundEntryId: entryId, signal: opts?.signal })
-        if (!current()) break
-        // The initial SSE snapshot can replace the catalog while history is loading.
-        if (epoch !== requests.sessionEpoch) continue
-        if (opts?.savedAtEntryId !== undefined && (page.latestResetEntryId ?? 0) > opts.savedAtEntryId) return 'missing'
-        if (!hasDialogueEntry(page.entries, entryId)) return 'missing'
-        requests.abortRequestKey(`history:${id}`)
-        requests.abortRequestKey(`conversation:${id}`)
-        store.updateLive((s) => mergeConversationDetail(s, page, { replaceWindow: true }))
-        return 'ready'
-      } catch (error) {
-        if (!current()) break
-        if (epoch !== requests.sessionEpoch) continue
-        if (error instanceof CoreRpcError && error.status === 404) return 'missing'
-        break
-      }
+      requests.abortRequestKey(key)
+      let missing = false
+      const result = await requests.runControlled<'ready' | 'missing'>({
+        key,
+        onError: error => { missing = error instanceof CoreRpcError && error.status === 404 },
+        exec: async ({ signal, isStale }) => {
+          const requestTailId = store.getConversationDetail(id)?.entries.at(-1)?.id
+          const page = await conversationsApi.getDetail(id, {
+            turns: defaultConversationDetailTurns(), aroundEntryId: entryId, signal: opts?.signal ?? signal,
+          })
+          if (isStale() || !current()) return
+          if ((opts?.savedAtEntryId !== undefined && (page.latestResetEntryId ?? 0) > opts.savedAtEntryId) ||
+              !hasDialogueEntry(page.entries, entryId)) return 'missing'
+          requests.abortRequestKey(`conversation:${id}`)
+          store.updateLive(s => mergeConversationDetail(s, page, { replaceWindow: true, requestTailId }))
+          return 'ready'
+        },
+        onSettled: () => store.updateLive(s => clearPendingEntries(s, id)),
+      })
+      // The initial SSE snapshot can replace the catalog while history is loading.
+      if (epoch === requests.sessionEpoch) return result ?? (missing ? 'missing' : 'unavailable')
     }
     return 'unavailable'
   }

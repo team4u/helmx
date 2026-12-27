@@ -81,7 +81,7 @@ export function useTimelineScroll({
   const cancelJump = useStableCallback(() => {
     session.seek?.abort()
     session.seek = undefined
-    if (highlightedEntry && session.jump === highlightedEntry.entryId) store?.navActions.cancelHighlightedEntry(highlightedEntry)
+    if (highlightedEntry) store?.navActions.cancelHighlightedEntry(highlightedEntry)
     session.jump = undefined
   })
   const interrupt = useStableCallback(() => {
@@ -155,6 +155,7 @@ export function useTimelineScroll({
   const followLatest = useStableCallback(() => {
     if (loading === 'latest') return
     cancelJump()
+    store?.requests.abortRequestKey(`history:${id}`)
     reading.clear()
     setReadingFirst(false)
     viewport.followLatest()
@@ -238,7 +239,8 @@ export function useTimelineScroll({
     if (tracking) onActiveOutlineChange?.(anchor)
     setReadingFirst(!viewport.following && !!anchor && navigation.previous(anchor.entryId) === undefined)
   })
-  const trackPrevious = navigation.previous() !== undefined && !hasOlder
+  const canSeek = !!hasOlder && atStart !== (navigation.first ?? detailEntries[0]?.id)
+  const trackPrevious = navigation.previous() !== undefined && !canSeek
   useLayoutEffect(() => viewport.trackOutline(tracking || trackPrevious ? publish : undefined), [viewport, tracking, trackPrevious, publish])
 
   useLayoutEffect(() => {
@@ -310,10 +312,11 @@ export function useTimelineScroll({
   return {
     scrollRef, innerRef, forkBoundaryRef, errorNoticeRef, charsPerLine, loading, restoringEntryId: pending?.entryId,
     highlightEntryId: (highlight && entryAnchorId(visibleItems, Number(highlight.entryId))) ?? highlight?.entryId ?? linkedRow,
-    processEntryId: highlight ? parseCanonicalId(highlight.entryId) : highlightId,
+    processEntryId: highlight ? (highlight.cardId || highlight.headingIndex !== undefined ? undefined : parseCanonicalId(highlight.entryId)) : highlightId,
+    explicitProcessEntryId: highlight?.processEntryId,
     showScrollBottom: bottom.visible,
     previousTurn, seeking: seeking === session,
-    hasPrevious: (!readingFirst && navigation.previous() !== undefined) || (!!hasOlder && atStart !== (navigation.first ?? detailEntries[0]?.id)),
+    hasPrevious: (!readingFirst && navigation.previous() !== undefined) || canSeek,
     hasUnreadScrollUpdates: bottom.unread !== null, unreadMessageCount: bottom.unread ?? 0,
     followLatest, pauseFollowingForInspection, pageHistory, toggleForkContext,
     captureBeforeEntriesCommit: (previous: readonly ConversationEntry[]) => viewport.captureBeforeCommit(prependsHistory(previous, detailEntries)),

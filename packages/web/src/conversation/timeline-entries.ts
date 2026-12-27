@@ -14,7 +14,9 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-export function parseProcessRange({ id, data }: ConversationEntry, toolViews?: readonly QualifiedToolView[]): ProcessRange {
+export function parseProcessRange(entry: ConversationEntry, toolViews?: readonly QualifiedToolView[]): ProcessRange {
+  const { id } = entry
+  const data = entry.kind === 'helmx.process' ? entry.data : entry.process
   if (!isSafePositiveInt(id) || !isJsonObject(data) || !isSafePositiveInt(data.throughEntryId) || data.throughEntryId < id ||
       !isCount(data.toolCount) || !isCount(data.thinkingCount)) throw new Error(`Invalid process summary at entry ${id}`)
   return {

@@ -64,8 +64,10 @@ function expandRange(entries: ConversationEntry[], order: Map<number, number>, t
   for (const item of items) {
     if (item.kind !== 'assistant') continue
     for (const record of turnRecords(item)) {
-      if (record.kind === 'range') continue
-      if (record.kind === 'failure') { records.push(record); continue }
+      // The dialogue already owns the answer, cards and retry notices in mixed entries.
+      if (record.kind === 'range' || record.kind === 'failure') continue
+      if (record.kind === 'tool' && !isStepPlacement(record.placement) && record.placement !== 'process') continue
+      if (record.kind === 'text' && record.response.state !== 'tool') continue
       // Use whichever half was loaded first. The call ID alone may be reused by later tasks.
       let id: number | undefined
       if (record.kind === 'tool') {
@@ -112,8 +114,12 @@ export function projectProcess(
   const visible: VisibleRecord[] = []
   const first = pages[0], last = pages.at(-1)
   let older: PageBoundary | undefined, newer: PageBoundary | undefined
+  let through = 0
   for (const record of records) {
+    // File receipts retained for the footer are read in full from their process page.
+    if (record.kind === 'tool' && record.tool.inputEntryId && record.tool.inputEntryId <= through) continue
     if (record.kind !== 'range') { visible.push(record); continue }
+    through = record.throughEntryId
     if (!first || !last || record.fromEntryId < first.fromEntryId || record.fromEntryId > last.fromEntryId) continue
     if (first.fromEntryId === record.fromEntryId) {
       const request = adjacentPage(ranges, first, 'older')

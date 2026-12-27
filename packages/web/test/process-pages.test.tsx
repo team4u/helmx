@@ -21,6 +21,7 @@ const summary = (id: number, throughEntryId: number): ConversationEntry => ({
   id, kind: 'helmx.process', data: { throughEntryId, toolCount: 2, thinkingCount: 1, startedAt: 1000, endedAt: 4000 },
 })
 const note = (id: number, text: string) => assistantEntry(id, [{ type: 'text', text }])
+const narration = (id: number, text: string): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text }] }] })
 const page = (entries: ConversationEntry[], nextCursor?: string, newerCursor?: string): ConversationDetail =>
   ({ ...conversation, entries, nextCursor, newerCursor })
 const dialogue = [humanEntry(1, 'request'), summary(2, 10), assistantEntry(11, [toolCall('card', 'chart', {})]),
@@ -56,11 +57,32 @@ test('稀疏过程与常显卡片、文件和回答同轮，锚点包含区间�
   assert.throws(() => assemble([summary(3, 2)]), /Invalid process/)
 })
 
+test('同一记录内的思考、变更摘要、卡片和正式回答只展示一次', async () => {
+  const raw = [assistantEntry(2, [toolCall('file', 'write', { path: '/repo/demo.md' }), toolCall('c', 'chart', {})]),
+    toolRes(3, 'file', 'write'), toolRes(4, 'c', 'chart'),
+    assistantEntry(5, [{ type: 'thinking', thinking: 'example thought' }, { type: 'text', text: 'Done.' }])]
+  const entries = [{ ...raw[0]!, process: { throughEntryId: 5, toolCount: 1, thinkingCount: 1 } }, raw[1]!, raw[2]!, note(5, 'Done.')]
+  const { turn } = assemble(entries)
+  const view = presentAssistantTurn(turn)
+  assert.deepEqual(view.answer.map(b => b.kind), ['tool', 'text'])
+  assert.equal(summarizeProcess(view.process).toolCount, 1)
+  const get = vi.spyOn(conversationsApi, 'getDetail').mockResolvedValue(page(raw))
+  await withStoreRoot(makeTestStore(), render(undefined, turn), async ({ host }) => {
+    assert.equal(get.mock.calls.length, 0)
+    await actClick(toggle(host))
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.equal(body.querySelectorAll('[data-activity="tool"]').length, 1)
+    assert.equal(body.querySelectorAll('[data-activity="thinking"]').length, 1)
+    assert.ok(!body.textContent?.includes('Done.'))
+    assert.equal(host.querySelectorAll('[data-answer-block="tool:c"]').length, 1)
+  })
+})
+
 test('只加载最新区间，详情翻页合并调用和回执，跨区间保留卡片，收起释放页面', async () => {
   const get = vi.spyOn(conversationsApi, 'getDetail')
     .mockResolvedValueOnce(page([toolRes(100, 'j', 'job', { text: 'job output' })], 'before'))
     .mockResolvedValueOnce(page([assistantEntry(13, [{ type: 'thinking', thinking: 'job reasoning' }, toolCall('j', 'job', { name: 'job input' })])], undefined, 'after'))
-    .mockResolvedValueOnce(page([note(10, 'Earlier note')]))
+    .mockResolvedValueOnce(page([narration(10, 'Earlier note')]))
   await withStoreRoot(makeTestStore(), render(), async ({ host }) => {
     const card = host.querySelector('[data-answer-block="tool:card"]')!
     const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
@@ -93,12 +115,12 @@ test('只加载最新区间，详情翻页合并调用和回执，跨区间保�
 
 test('定位自动展开，局部失败保留当前页，双向分页按相反方向淘汰最远一页', async () => {
   const get = vi.spyOn(conversationsApi, 'getDetail')
-    .mockResolvedValueOnce(page([note(60, 'target')], '50', '70'))
+    .mockResolvedValueOnce(page([narration(60, 'target')], '50', '70'))
     .mockRejectedValueOnce(new Error('temporary error'))
-    .mockResolvedValueOnce(page([note(50, 'previous')], '40', '60'))
-    .mockResolvedValueOnce(page([note(70, 'following')], '60', '80'))
-    .mockResolvedValueOnce(page([note(80, 'latest')], '70'))
-    .mockResolvedValueOnce(page([note(50, 'previous')], '40', '60'))
+    .mockResolvedValueOnce(page([narration(50, 'previous')], '40', '60'))
+    .mockResolvedValueOnce(page([narration(70, 'following')], '60', '80'))
+    .mockResolvedValueOnce(page([narration(80, 'latest')], '70'))
+    .mockResolvedValueOnce(page([narration(50, 'previous')], '40', '60'))
   await withStoreRoot(makeTestStore(), render(60), async ({ host, rerender }) => {
     const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
     assert.ok(!body.hidden && body.querySelector('[data-process-entry-id="60"]')?.textContent === 'target')
@@ -120,21 +142,21 @@ test('定位自动展开，局部失败保留当前页，双向分页按相反�
 test('定位切换和收起中止请求，迟到响应不复活，跨会话页面被拒绝', async () => {
   const old = deferred<ConversationDetail>(), pending = deferred<ConversationDetail>()
   const get = vi.spyOn(conversationsApi, 'getDetail').mockReturnValueOnce(old.promise)
-    .mockResolvedValueOnce({ ...page([note(8, 'wrong conversation')]), id: 77 })
-    .mockResolvedValueOnce(page([note(8, 'correct note')]))
+    .mockResolvedValueOnce({ ...page([narration(8, 'wrong conversation')]), id: 77 })
+    .mockResolvedValueOnce(page([narration(8, 'correct note')]))
     .mockReturnValueOnce(pending.promise)
   await withStoreRoot(makeTestStore(), render(60), async ({ host, rerender }) => {
     await rerender(render(8))
     assert.ok(get.mock.calls[0]?.[1]?.signal?.aborted)
     assert.ok(!host.textContent?.includes('wrong conversation') && host.querySelector('[role=alert]'))
     await actClick(button(host, 'Retry'))
-    await act(async () => old.resolve(page([note(60, 'stale note')])))
+    await act(async () => old.resolve(page([narration(60, 'stale note')])))
     assert.match(host.textContent ?? '', /correct note/)
     assert.doesNotMatch(host.textContent ?? '', /stale note/)
     await rerender(render(75))
     await actClick(toggle(host))
     assert.ok(get.mock.calls[3]?.[1]?.signal?.aborted)
-    await act(async () => pending.resolve(page([note(75, 'late note')])))
+    await act(async () => pending.resolve(page([narration(75, 'late note')])))
     assert.doesNotMatch(host.textContent ?? '', /late note|correct note/)
   })
 })
@@ -142,7 +164,7 @@ test('定位切换和收起中止请求，迟到响应不复活，跨会话页�
 test('实时步骤并入摘要时保留已显示高度和打开状态，区间增长不重启在途分页，卸载中止读取', async () => {
   const pending = deferred<ConversationDetail>(), earlier = deferred<ConversationDetail>()
   const get = vi.spyOn(conversationsApi, 'getDetail').mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce(page([note(20, 'existing'), note(21, 'appended')], 'before'))
+    .mockResolvedValueOnce(page([narration(20, 'existing'), narration(21, 'appended')], 'before'))
     .mockReturnValueOnce(earlier.promise)
   const live = (end: number) => {
     const items = buildTimelineItems([humanEntry(1, 'request'), summary(2, end)], { working: true,
@@ -156,7 +178,7 @@ test('实时步骤并入摘要时保留已显示高度和打开状态，区间�
     await actClick(toggle(host))
     await rerender(live(21))
     assert.ok(!get.mock.calls[0]?.[1]?.signal?.aborted && get.mock.calls.length === 1)
-    await act(async () => pending.resolve(page([note(20, 'existing')], 'older')))
+    await act(async () => pending.resolve(page([narration(20, 'existing')], 'older')))
     const settled = render(undefined, assemble([summary(2, 21), note(22, 'finished')]).turn)
     await rerender(settled)
     assert.equal(toggle(host).getAttribute('aria-expanded'), 'true')

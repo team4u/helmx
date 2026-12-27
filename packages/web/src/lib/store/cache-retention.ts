@@ -172,8 +172,7 @@ export class StoreCacheRetentionController {
       modalConversationId(nav.activeModal) === id ||
       nav.highlightedEntry?.conversationId === id ||
       this.store.hasDetailListeners(id) ||
-      this.store.requests.loadingDetailIds.has(id) ||
-      this.store.requests.inFlight(`history:${id}`) !== undefined
+      this.store.requests.loadingDetailIds.has(id)
     )
   }
 

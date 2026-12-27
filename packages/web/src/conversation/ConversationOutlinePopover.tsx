@@ -271,7 +271,7 @@ export function ConversationOutlinePopover({
       const durationText = node.durationMs !== undefined && node.durationMs > 0 ? formatDurationMs(node.durationMs) : ''
       body = (
         <>
-          <HelmxIcon name={node.live ? 'loader' : 'sparkles'} size={11} className={node.live ? 'spin-slow' : undefined} />
+          <HelmxIcon name={node.processEntryId ? 'list' : node.live ? 'loader' : 'sparkles'} size={11} className={node.live ? 'spin-slow' : undefined} />
           <span className="conversation-outline-item-label">{node.label}</span>
           {node.status === 'failed' ? <span className="conversation-outline-status-badge">{t('status.failed')}</span> : null}
           {durationText !== '' || timeText !== '' ? (

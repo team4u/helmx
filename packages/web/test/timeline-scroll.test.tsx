@@ -9,7 +9,7 @@ import { useTimelineView } from '../src/conversation/use-timeline-view.js'
 import { useTimelineScroll } from '../src/conversation/use-timeline-scroll.js'
 import { withEntryWindow } from '../src/conversation/entry-window-model.js'
 import { actClick, makeRect, stubScrollIntoView } from './helpers/dom-harness.js'
-import { withFetchJson } from './helpers/fetch-stub.js'
+import { withFetchJson, withFetchStub, jsonOk, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -67,7 +67,7 @@ describe('timeline-scroll', () => {
       return <ConversationTimeline conversation={conv} detailEntries={detail.entries} onRequestEdit={() => {}} />
     }
     const host = await mount(<HostStoreProviders value={store}><Timeline /></HostStoreProviders>)
-    await withFetchJson({ 'GET /api/conversations/10': call => {
+    await withFetchJson({ 'GET /api/conversations/10': (call: RecordedFetchCall) => {
       const query = new URLSearchParams(call.search)
       if (query.get('view') === 'outline') return { ...conv, entries: [], outline: [
         { entryId: 285539, origin: 'human', question: '你派子代理实现', answerEntryId: 287388, answer: '已修复。' },
@@ -83,6 +83,44 @@ describe('timeline-scroll', () => {
       }), [['outline', '287434'], ['dialogue', '285539']])
       assert.deepEqual(scrolls.map(el => el.dataset.entryId), ['285539'])
       assert.ok(host.textContent?.includes('已修复。最终结果。'))
+    })
+  })
+
+  test('回到最新时取消向上预取，迟到的旧页不改变窗口', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10)
+    const entries = [hEntry(10, '当前的问题'), aEntry(11, '最新回复')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries, nextCursor: 'earlier' } } })
+    const host = await mount(<HostStoreProviders value={store}>
+      <ConversationTimeline conversation={conv} detailEntries={entries} readingActive onRequestEdit={() => {}} />
+    </HostStoreProviders>)
+    const geometry = setupClampedScroll(host.querySelector<HTMLElement>('.timeline-scroll')!)
+    exhaustInitial(raf)
+    const page = deferred<Response>()
+    await withFetchStub(() => page.promise, async () => {
+      geometry.wheelTo(100)
+      assert.ok(store.requests.inFlight('history:10'))
+      await actClick(host.querySelector('.timeline-scroll-bottom-btn'))
+      await act(async () => page.resolve(jsonOk({ ...conv, entries: [hEntry(1, 'old')] })))
+      assert.ok(store.getConversationDetail(10)?.entries === entries)
+    })
+  })
+
+  test('从深链跳回首问后，较早历史只有自动汇报时隐藏上一轮', async () => {
+    stubScrollIntoView()
+    const conv = makeConv(10)
+    const entries = [hEntry(10, 'first'), aEntry(11, 'first result'), hEntry(20, 'last')]
+    const store = makeTestStore({ conversations: [conv], highlightedEntry: { conversationId: 10, entryId: 20 },
+      conversationDetails: { 10: { ...conv, entries, nextCursor: 'earlier' } } })
+    const host = await mount(<HostStoreProviders value={store}>
+      <ConversationTimeline conversation={conv} detailEntries={entries} readingActive onRequestEdit={() => {}} />
+    </HostStoreProviders>)
+    const prev = () => host.querySelector('.timeline-previous-turn')
+    await actClick(prev())
+    assert.ok(!store.getNavSlice().highlightedEntry)
+    await withFetchJson({ 'GET /api/conversations/10': { ...conv, entries: [], outline: [{ entryId: 1, origin: 'agent' }] } }, async () => {
+      await actClick(prev())
+      assert.ok(!prev())
     })
   })
 

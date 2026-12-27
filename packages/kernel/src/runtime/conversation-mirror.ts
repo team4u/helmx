@@ -56,6 +56,7 @@ export class ConversationMirror {
   trackedInputs = new Map<string, ConversationInput>()
   readonly submissionIndex = new Map<number, string>()
   runFirstEntry: number | undefined
+  readingTurnId: number | undefined
   consumedInputs: Set<string> | undefined
   stagedContinueInputs: ConversationInput[] | undefined
   runTaskId: number | undefined
@@ -212,6 +213,11 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
     })
   }
   return out.length > 0 ? out : undefined
+}
+
+export function isBackgroundInput(data: unknown) {
+  return isPlainObject(data) && data.origin === 'agent' && (data.quiet === true ||
+    (isPlainObject(data.meta) && typeof data.meta.renderer === 'string'))
 }
 
 export function publicInputOrigin(value: unknown): InputOrigin {

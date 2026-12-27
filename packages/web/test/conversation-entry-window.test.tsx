@@ -16,7 +16,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ENTRY_WINDOW_MAX_ENTRIES, readEntryWindow, type EntryWindowState, type WindowedConversationDetail } from '../src/conversation/entry-window-model.js'
-import { applyConversationEntry, emptyLiveState, mergeConversationDetail, type LiveState } from '../src/lib/live-state.js'
+import { applyConversationEntry, applyEventFrame, emptyLiveState, mergeConversationDetail, type LiveState } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 
@@ -69,6 +69,58 @@ describe('conversation-entry-window', () => {
     const fresh = mergeConversationDetail(history, { ...detail, entries: [entries[0]!, range, entries[3]!] })
     assert.deepEqual(fresh.conversationDetails[1]!.entries.map(e => e.kind), ['helmx.input', 'helmx.process', 'pi.assistant'])
     assert.ok(applyConversationEntry(fresh, 1, entries[2]!) === fresh)
+  })
+
+  test('a refresh cannot split a newer local process summary or lose the following live entries', () => {
+    const question = makeUserEntry('start', { id: 1 })
+    const range = (end: number) => ({ id: 2, kind: 'helmx.process', data: { throughEntryId: end, toolCount: (end - 1) / 2, thinkingCount: 0 } })
+    const entries = [question, range(65), ...turns(66, 6)]
+    const current = mergeConversationDetail(emptyLiveState(), { ...conv(), entries })
+    const refreshed = mergeConversationDetail(current, { ...conv(), entries: [question, range(63)] }, { requestTailId: 63 })
+    assert.deepEqual(refreshed.conversationDetails[1]!.entries, entries)
+  })
+
+  test('a refresh that would trim the reading position keeps the current window and marks the gap', async () => {
+    const rows = turns(1, 31).map(e => ({ ...e, readingTurnId: e.id % 2 === 0 ? e.id - 1 : e.id }))
+    const entries = rows.slice(0, 60)
+    const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries } } })
+    const stop = store.watchTimeline(1, () => true)
+    await withFetchJson({ [detailPath]: { ...conv(), entries: rows.slice(-20), nextCursor: 'older' } }, async () => {
+      await store.actions.loadConversationDetail(1, true, { silent: true })
+      assert.ok(detailOf(store).entries === entries && readEntryWindow(detailOf(store)).newerTrimmed)
+    })
+    stop()
+  })
+
+  test('loading the last forward page reconciles SSE received while waiting for HTTP', async () => {
+    const store = makeTestStore({ conversations: [conv()] })
+    store.updateLive(s => mergeConversationDetail({ ...s, seq: 0 }, { ...conv(), entries: turns(1, 5), newerCursor: 'forward' }))
+    const gate = deferred<Response>()
+    const receive = (id: number) => store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: {
+      type: 'conversation.entry', conversationId: 1, entry: { id, kind: 'pi.assistant' },
+    } }, { pendingDetailIds: store.requests.loadingDetailIds }))
+    await withFetchStub(() => gate.promise, async () => {
+      const request = store.actions.loadNewerEntries(1)
+      receive(21)
+      gate.resolve(jsonOk({ ...conv(), entries: turns(11, 5), nextCursor: 'older' }))
+      await request
+      receive(22)
+      assert.deepEqual(detailOf(store).entries.map(e => e.id), Array.from({ length: 22 }, (_, i) => i + 1))
+      assert.ok(!readEntryWindow(detailOf(store)).newerTrimmed && !store.getLiveState().pendingEntries[1])
+    })
+  })
+
+  test('a reset or rewrite that reloads the latest window invalidates a delayed entry jump', async () => {
+    const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries: turns(1, 3) } } })
+    const gate = deferred<Response>()
+    const rewritten = [...turns(1, 1), makeUserEntry('rewritten', { id: 8 })]
+    await withFetchStub(input => String(input).includes('aroundEntryId') ? gate.promise : Promise.resolve(jsonOk({ ...conv(), entries: rewritten })), async () => {
+      const jump = store.actions.loadConversationAroundEntry(1, 4)
+      await store.actions.loadConversationDetail(1, true, { latest: true })
+      gate.resolve(jsonOk({ ...conv(), entries: turns(1, 3) }))
+      assert.equal(await jump, 'unavailable')
+      assert.deepEqual(detailOf(store).entries, rewritten)
+    })
   })
 
   test('turn limit protects the reading window and keeps forward paging available', () => {

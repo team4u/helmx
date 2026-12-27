@@ -5,6 +5,7 @@ export const FAILED_DOC_RETRY_COOLDOWN_MS = 30_000
 export const isAbortError = (err: unknown): boolean => err !== null && typeof err === 'object' && (err as { name?: string }).name === 'AbortError'
 
 function parseConversationDetailKey(key: string): number | undefined {
+  if (key.startsWith('history:')) return parseCanonicalId(key.slice('history:'.length))
   if (!key.startsWith('conversation:')) return undefined
   return parseCanonicalId(key.slice('conversation:'.length))
 }
@@ -32,7 +33,7 @@ export class StoreRequestManager {
   failedDocRetryCooldownMs = FAILED_DOC_RETRY_COOLDOWN_MS
   readonly artifactsWatermarks = new Map<number, ConversationWatermark>()
   private readonly prevVisibleConversationIds = new Set<number>()
-  readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined }
+  readonly loadingDetailIds = { has: (id: number) => this.inFlight(`conversation:${id}`) !== undefined || this.inFlight(`history:${id}`) !== undefined }
   onDetailLoadCleared?: (conversationId: number) => void
   private assetsController?: AbortController
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()

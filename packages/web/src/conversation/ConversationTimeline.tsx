@@ -17,7 +17,7 @@ import { StarterPromptList } from './StarterPromptList.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
-import { timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
+import { containsProcessEntry, timelineAnchorId, timelineEntryIds } from './timeline-entries.js'
 import { resolveContainmentClass, supportsTimelineContainment, type ContainmentExclusions } from './timeline-containment-model.js'
 import { collectToolCallsByName } from './timeline-plugins.js'
 import { lastEditableHumanInput, type EditRequestTarget } from './timeline-input.js'
@@ -186,6 +186,12 @@ export function ConversationTimeline({
       </div>
     )
     const modelBoundary = view.modelLabels.boundaries.get(item.key)
+    const presentation = view.presentationFor(item)
+    const target = highlighted ? scroll.processEntryId : undefined
+    // A single SDK record can carry both the final answer and a hidden thought.
+    const processEntryId = target && containsProcessEntry(item, target) && !presentation.answer.some(block =>
+      block.kind === 'text' ? block.entryId === target : block.kind === 'tool' &&
+        (block.tool.inputEntryId === target || block.tool.resultEntryId === target)) ? target : undefined
     return (
       <div
         key={item.key === view.initialLiveTurn ? 'initial-live' : item.key}
@@ -197,8 +203,8 @@ export function ConversationTimeline({
       >
         {modelBoundary ? <AssistantModelBoundary model={modelBoundary.model} label={modelBoundary.label} /> : null}
         <AssistantTurnView
-          turn={item} presentation={view.presentationFor(item)}
-          processEntryId={highlighted ? scroll.processEntryId : undefined}
+          turn={item} presentation={presentation}
+          processEntryId={highlighted ? scroll.explicitProcessEntryId ?? processEntryId : undefined}
           activeFailure={activeFailureSegment && item === view.failureTurn ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}

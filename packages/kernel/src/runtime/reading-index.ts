@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord, Storage, SubmissionId } from '@earendil-works/pi-durable'
 import { createKeyedMutex } from '@helmx/env-io'
 import { HelmxError, isPlainObject, type InputOrigin } from '@helmx/protocol'
-import { publicInputOrigin } from './conversation-mirror.js'
+import { isBackgroundInput, publicInputOrigin } from './conversation-mirror.js'
 import { classifyDescendingEntry, historyPages, type RewindInterval } from './conversation-pagination.js'
 import { textContentOf } from './entries.js'
 import { asEntryId, scanSdkEntriesSince } from './sdk-ids.js'
@@ -44,7 +44,7 @@ async function describe(raw: EntryRecord, storage: Submissions, tools: ReadingTo
   if (raw.kind === 'helmx.input' || raw.kind === 'pi.user') {
     row.origin = publicInputOrigin(data?.origin)
     row.quiet = row.origin === 'agent' && data?.quiet === true
-    row.background = row.origin === 'agent' && (row.quiet || (isPlainObject(data?.meta) && typeof data.meta.renderer === 'string'))
+    row.background = isBackgroundInput(data)
     if (typeof data?.id === 'string') {
       // Inherited entries belong to the original conversation, even after a fork.
       const sub = await storage.submissionByRequest(raw.conversationId, data.id, BACKGROUND_CONTEXT)

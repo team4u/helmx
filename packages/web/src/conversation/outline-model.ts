@@ -18,7 +18,7 @@ export interface OutlineHumanNode {
 export type OutlineAssistantStatus = 'generating' | 'failed' | 'no-content'
 export interface OutlineAssistantNode {
   kind: 'assistant'; key: string; entryId: string; label: string; fullText: string; live: boolean
-  processBlock?: number; status?: OutlineAssistantStatus; createdAt?: number; durationMs?: number; parentHumanKey?: string
+  processEntryId?: number; processBlock?: number; status?: OutlineAssistantStatus; createdAt?: number; durationMs?: number; parentHumanKey?: string
 }
 export interface OutlineHeadingNode {
   kind: 'heading'; key: string; entryId: string; headingIndex: number; level: number; text: string
@@ -34,7 +34,7 @@ export interface OutlineCardNode {
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
 // Reply headings span answer cards. Each progress update has its own Markdown body.
-export interface OutlineAnchor { entryId: string; headingIndex?: number; processBlock?: number; cardId?: string }
+export interface OutlineAnchor { entryId: string; processEntryId?: number; headingIndex?: number; processBlock?: number; cardId?: string }
 export interface BuildConversationOutlineOptions { presentationFor?: typeof presentAssistantTurn; latestAssistantTurnFailed?: boolean; locale?: HelmxLocale }
 export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
 export interface FilterOutlineOptions { query?: string; mode?: OutlineFilterMode }
@@ -157,6 +157,12 @@ function appendAssistantNodes(
   }
 
   // TurnProcess renders each text record independently, even when its container is hidden.
+  const lastRange = process.findLast(block => block.kind === 'range')
+  if (lastRange) {
+    const label = tt('conv.turn.process')
+    out.push({ kind: 'assistant', key: `outline:process:${turn.key}`, entryId: String(lastRange.fromEntryId),
+      processEntryId: lastRange.throughEntryId, ...parent, label, fullText: label, live: false })
+  }
   let processBlock = 0
   for (const block of process) {
     if (block.kind === 'tool' && !isProcessStep(block)) appendCard(block.tool)
@@ -294,6 +300,7 @@ export function filterOutlineNodes(nodes: ReadonlyArray<OutlineNode>, options: F
 
 export function outlineNodeAnchor(node: OutlineNode): OutlineAnchor {
   const { entryId } = node
+  if (node.kind === 'assistant' && node.processEntryId) return { entryId, processEntryId: node.processEntryId }
   if (node.kind === 'card' && node.cardId !== undefined) return { entryId, cardId: node.cardId }
   const index = node.kind === 'heading' ? node.headingIndex : undefined
   if (isProcessText(node)) {
@@ -304,7 +311,7 @@ export function outlineNodeAnchor(node: OutlineNode): OutlineAnchor {
 
 export function sameOutlineAnchor(a: OutlineAnchor | undefined, b: OutlineAnchor | undefined): boolean {
   if (!a || !b) return a === b
-  return a.entryId === b.entryId && a.headingIndex === b.headingIndex && a.processBlock === b.processBlock && a.cardId === b.cardId
+  return a.entryId === b.entryId && a.processEntryId === b.processEntryId && a.headingIndex === b.headingIndex && a.processBlock === b.processBlock && a.cardId === b.cardId
 }
 
 export function resolveOutlineNodeKey(nodes: ReadonlyArray<OutlineNode>, anchor: OutlineAnchor): string | undefined {
@@ -325,7 +332,7 @@ export function outlinePageNode(row: NonNullable<ConversationDetail['outline']>[
     matchEntryId: row.matchEntryId === undefined ? undefined : String(row.matchEntryId),
     answer: !row.answer || !row.answerEntryId ? undefined : {
       kind: 'assistant', key: `${key}:answer`, entryId: String(row.answerEntryId), parentHumanKey: key,
-      label: row.answer, fullText: row.answer, live: false,
+      label: stripInlineMarkdown(row.answer), fullText: row.answer, live: false,
     },
   }
 }
@@ -351,7 +358,7 @@ export function indexOutlineTurns(
     const anchor = timelineAnchorId(item)
     const ids = timelineEntryIds(item)
     const group = ids.length ? byId.get(ids[0]!)?.readingTurnId : undefined
-    if (item.kind === 'divider' || (group !== undefined && String(group) !== root?.entryId)) root = undefined
+    if ((item.kind === 'divider' && (item.divider === 'reset' || !group)) || (group !== undefined && String(group) !== root?.entryId)) root = undefined
     const input = item.kind === 'plugin-card' && group === item.entryId && group !== undefined && item.entry.kind === 'helmx.input'
       ? parseHelmxInputData(item.entry.data) : undefined
     const question = item.kind === 'plugin-card' && input ? inputItem(item.entry, input, undefined) : item
@@ -385,9 +392,9 @@ export function indexOutlineTurns(
     }
     root.hasExtras ||= answer.some(block => block.kind === 'tool') ||
       process.some(block => block.kind === 'text' || (block.kind === 'tool' && !isProcessStep(block)))
-    root.hasChildren ||= /^(?:[ \t>]*#{1,3}\s|[ \t>]*(?:=+|-+)\s*$)/m.test(copyText)
+    root.hasChildren ||= process.some(block => block.kind === 'range') || /^(?:[ \t>]*#{1,3}\s|[ \t>]*(?:=+|-+)\s*$)/m.test(copyText)
   }
-  return { roots, turns, owner, sparse: entries.some(e => e.kind === 'helmx.process') }
+  return { roots, turns, owner, sparse: entries.some(e => e.kind === 'helmx.process' || e.process) }
 }
 
 /** A fetched turn has its own timeline keys. Attach its children to the summary row shown in this page. */
@@ -395,7 +402,7 @@ export function outlineBranch(nodes: readonly OutlineNode[], root: OutlineHumanN
   const children: OutlineNode[] = []
   for (const node of nodes) {
     if (node.kind === 'human' || node.kind === 'divider') continue
-    if (node.kind === 'assistant' && !isProcessText(node) && (root.answer || node.status === 'no-content')) continue
+    if (node.kind === 'assistant' && !isProcessText(node) && !node.processEntryId && (root.answer || node.status === 'no-content')) continue
     children.push({ ...node, parentHumanKey: root.key })
   }
   return children

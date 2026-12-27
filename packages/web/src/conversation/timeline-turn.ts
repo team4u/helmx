@@ -97,10 +97,9 @@ export class HistoryTurn {
     this.pending = { at, partial: [] }
   }
 
-  process(range: ProcessRange) {
+  process(range: ProcessRange, shared = false) {
     this.retry()
-    this.entryIds.push(range.fromEntryId)
-    if (range.throughEntryId !== range.fromEntryId) this.entryIds.push(range.throughEntryId)
+    if (!shared) this.entryIds.push(range.fromEntryId)
     this.timing.message(range.startedAt)
     this.timing.advance(range.endedAt)
     this.output.segments.push(range)

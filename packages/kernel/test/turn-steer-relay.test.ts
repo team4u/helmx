@@ -202,6 +202,9 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     assert.deepEqual(settled[0]!.inputs.map((i) => [i.text, i.origin]), [['initial task', 'human'], ['steer now', 'human'], ['promote me later', 'trigger']])
     assert.deepEqual(settled[1]!.inputs.map((i) => [i.text, i.origin]), [['stay as followup', 'agent']])
     assert.equal(committedEntries.find((e) => e.id === batch1[0]!.entryId)?.kind, 'helmx.input')
+    const inputs = committedEntries.filter(entry => entry.kind === 'helmx.input')
+    const first = inputs[0]!.id
+    assert.deepEqual(inputs.map(entry => entry.readingTurnId), [first, first, first, inputs[3]!.id])
     const fork = await kernel.conversations.forkConversation(conv.id)
     for (const { id } of [conv, fork]) {
       const page = await kernel.conversations.getConversationDetail(id, { view: 'outline' })

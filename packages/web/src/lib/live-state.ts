@@ -240,6 +240,8 @@ export interface MergeConversationDetailOptions {
   readonly olderPage?: boolean
   readonly newerPage?: boolean
   readonly replaceWindow?: boolean
+  readonly reading?: boolean
+  readonly requestTailId?: number
   /** Cursor the page was fetched with (recorded so head trims keep `nextCursor` exact). */
   readonly cursor?: string
 }
@@ -260,11 +262,24 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   // HTTP is authoritative for every ID covered by a projection, including the steps
   // omitted inside each process range. Only keep events received beyond its watermark.
   const first = detail.entries[0]?.id
-  const last = detail.entries.at(-1)
-  const through = last ? entryEnd(last) : 0
+  let through = 0
   const pageEntries = new Map<number, ConversationEntry>()
-  for (const e of detail.entries) pageEntries.set(e.id, e)
+  for (const e of detail.entries) {
+    through = Math.max(through, entryEnd(e))
+    pageEntries.set(e.id, e)
+  }
   for (const e of pending) if (e.id > through) pageEntries.set(e.id, e)
+  // A refresh can be overtaken by SSE, even when the server returned its entire history.
+  // Keep a local process range intact when it crosses the page watermark.
+  if (current && !olderPage && !detail.newerCursor && !prevWindow.newerTrimmed) {
+    for (const entry of current.entries) {
+      if (entryEnd(entry) <= through) continue
+      if (entry.id <= through) {
+        for (const id of pageEntries.keys()) if (id >= entry.id && id <= through) pageEntries.delete(id)
+      } else if (entry.id <= (opts.requestTailId ?? Infinity)) continue
+      pageEntries.set(entry.id, entry)
+    }
+  }
   const entries = new Map(pageEntries)
   if (preserveWindow && current) {
     for (const e of current.entries) {
@@ -290,6 +305,12 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
     headFallbackCursor: !olderPage && preserveWindow && current !== undefined ? current.nextCursor : detail.nextCursor,
   })
   nextEntries = fit.entries as ConversationEntry[]
+  const head = current?.entries[0]
+  if (opts.reading && current && head && !nextEntries.some(e => e.id === head.id) &&
+      (detail.latestResetEntryId ?? 0) <= (current.latestResetEntryId ?? 0) && !detail.entries.some(e => e.kind === 'helmx.rewind')) {
+    const frozen = withEntryWindow(current, { ...prevWindow, newerTrimmed: true, overflow: false })
+    return { ...clearPendingEntries(state, detail.id), conversationDetails: { ...state.conversationDetails, [detail.id]: frozen } }
+  }
   const tailWasTrimmed = olderPage && nextEntries.at(-1)?.id !== sorted.at(-1)?.id
   const newerCursor = olderPage ? (tailWasTrimmed ? undefined : current?.newerCursor) : detail.newerCursor
   const summary = conversationIndex(state.conversations).get(detail.id)
@@ -365,7 +386,7 @@ export function applyConversationEntry(state: LiveState, conversationId: number,
     if (known && detail.entries[idx]!.kind === 'helmx.process') return state
     if (!known && tail && entry.id <= entryEnd(tail)) return state
     const appended = known ? detail.entries.toSpliced(idx, 1, entry) : [...detail.entries, entry]
-    const entries = entry.kind === 'pi.tool-result' && !known ? compactLiveProcess(appended, state.uiContributions) : appended
+    const entries = entry.kind === 'pi.tool-result' && !known && !opts?.reading ? compactLiveProcess(appended, state.uiContributions) : appended
     const next = withLiveWindow(detail, entries, window, opts?.reading)
     return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: next } }
   }

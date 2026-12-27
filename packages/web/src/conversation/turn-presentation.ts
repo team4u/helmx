@@ -148,8 +148,10 @@ export interface ProcessSummary {
 export function summarizeProcess(records: readonly ProcessRecord[]): ProcessSummary {
   let thinkingCount = 0, toolCount = 0, errorCount = 0, runningCount = 0, modelSum = 0
   const timing = new ToolTiming()
+  let through = 0
   for (const step of records) {
     if (step.kind === 'range') {
+      through = step.throughEntryId
       toolCount += step.toolCount
       thinkingCount += step.thinkingCount
       continue
@@ -161,6 +163,7 @@ export function summarizeProcess(records: readonly ProcessRecord[]): ProcessSumm
       if (typeof m === 'number' && Number.isFinite(m) && m > 0) modelSum += m
       continue
     }
+    if (step.tool.inputEntryId && step.tool.inputEntryId <= through) continue
     toolCount += 1
     if (isToolFailed(step.tool)) errorCount += 1
     if (step.tool.status === 'running') runningCount += 1
