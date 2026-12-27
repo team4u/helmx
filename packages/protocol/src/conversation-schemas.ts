@@ -1,22 +1,11 @@
 /** Server-only runtime wire-shape schemas for conversation DTOs (never exported from `@helmx/protocol/browser`). */
 import { s, type Infer } from './schema-builder.js'
-import { MAX_CONTEXT_REFERENCES_PER_INPUT } from './context-reference.js'
+import { MAX_CONTEXT_REFERENCES_PER_INPUT, contextReferenceSchema } from './context-reference.js'
 import { CONVERSATION_STATUSES } from './conversation.js'
 import { field, openObject, patternMap } from './wire.js'
 
 const BoundedNonWhitespace = s.string({ pattern: /\S/.source, maxLength: 256 })
-const TrimmedNoControl = /^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$/
-const NoControlChars = /^[^\x00-\x1f\x7f]*$/
-
 const attachmentRef = openObject({ id: field.nonWhitespace, name: field.nonEmpty, mimeType: field.nonEmpty, size: field.safeNonNegInt })
-const contextReference = s.object({
-  provider: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 128 }),
-  id: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 1024 }),
-  label: field.pattern(TrimmedNoControl, { minLength: 1, maxLength: 256 }),
-  hint: s.optional(field.pattern(NoControlChars, { maxLength: 512 })),
-  icon: s.optional(field.pattern(NoControlChars, { maxLength: 64 })),
-  target: s.optional(field.pattern(NoControlChars, { maxLength: 512 })),
-})
 
 const entry = s.object({
   id: field.safePosInt,
@@ -39,7 +28,7 @@ const entry = s.object({
 export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   entry,
   attachmentRef,
-  contextReference,
+  contextReference: contextReferenceSchema,
   input: openObject({
     id: field.nonEmpty,
     text: field.str,
@@ -51,7 +40,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     createdAt: field.safeNonNegInt,
     meta: s.optional(patternMap('^.*$', field.unk)),
     attachments: s.optional(s.array(attachmentRef)),
-    references: s.optional(s.array(contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
+    references: s.optional(s.array(contextReferenceSchema, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
     channel: s.optional(s.object({
       pluginId: field.nonWhitespace,
       externalMessageId: s.optional(BoundedNonWhitespace),

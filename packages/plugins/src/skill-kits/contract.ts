@@ -21,7 +21,7 @@ export type SkillKitPluginExportMode = (typeof SKILL_KIT_PLUGIN_MODES)[number]
 export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
 
-export const SKILL_KIT_FORBIDDEN_PROFILE_FIELDS = ['nodeId', 'cwd', 'managedByPlugin', 'system'] as const
+export const SKILL_KIT_FORBIDDEN_PROFILE_FIELDS = ['nodeId', 'cwd', 'resources', 'managedByPlugin', 'system'] as const
 
 export type SkillKitPluginEntry =
   | { id: string; source: string; path?: never }

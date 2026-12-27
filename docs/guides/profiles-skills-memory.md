@@ -67,6 +67,30 @@ helmx profiles update code-reviewer --all-skills
 
 更多模型档位与模板复用技巧，参见 [Model Tiers 插件](../plugins/tiers.md)。
 
+<a id="profile-resources"></a>
+
+### 4. 让角色关联多个工作目录和资料
+
+即使没有加入项目，角色也可以关联多台节点上的工作目录、文件和插件引用。角色和[项目](../plugins/projects.md)使用相同的三种资源格式，各自保存列表。停用 Projects 后，角色资源仍可用。`noteScope` 只适用于项目。
+
+例如，给上面的 `code-reviewer` 关联本机仓库、远端仓库和一份本机评审指南。
+
+```bash
+helmx profiles update code-reviewer --resources '[
+  {"id":"app","kind":"workspace","name":"应用仓库","nodeId":"local","cwd":"/root/code/my-app"},
+  {"id":"api","kind":"workspace","name":"接口仓库","nodeId":"build","cwd":"/srv/api"},
+  {"id":"guide","kind":"file","name":"评审指南","nodeId":"local","path":"/root/code/my-app/REVIEW.md"}
+]'
+helmx profiles get code-reviewer --json
+helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
+```
+
+- **默认环境**仍由角色的 `nodeId` 和 `cwd` 指定。新建会话时显式传入的节点和目录优先。要在远端仓库工作，可用 `helmx conversations create --profile-id code-reviewer --node build --cwd /srv/api`。保存或读取资源都不会改变当前会话环境。
+- **插件引用**使用 `{"id":"spec","kind":"reference","name":"接口说明","reference":{"provider":"…","id":"…","label":"…"}}`。将 `reference` 换成提供方返回的完整引用。命令行读取时用 `--conversation <会话编号>` 指定解析会话，在受管会话中可用 `--current`。
+- **修改列表**时先查看已有配置。`--resources` 整组替换，`--resources '[]'` 清空指针，源文件和笔记会保留。每个角色最多关联 64 项。资源 ID 由 1 到 80 个英文字母、数字或连字符组成。名称去掉首尾空白后不得为空，最多 120 个字符。ID 和名称分别唯一，名称忽略大小写。目录和文件使用目标节点上的绝对路径，禁止 `..` 路径段。
+- **按需读取**时，Agent 先看到前 12 项的名称、类型、ID 和适用的节点，调用 `core:profiles.get` 获取完整列表，再用 `core:profiles.read_resource` 读取文件或引用。文件必须是 UTF-8 文本，最大 2 MiB。将返回的 `nextOffset` 作为下一次的 `offset`。正文不会自动载入角色提示词或写入记忆。
+- **访问范围**沿用调用会话的限制。启用 `restrictToCwd` 后，角色文件只能从当前节点的会话工作目录内读取。指定其他会话编号无法扩大范围。节点离线会返回 `node_offline`，引用提供方停用会返回 `reference_provider_unavailable`。
+
 ---
 
 ## 二、跨角色 `@` 点名协作（`builtin:mentions`）
@@ -181,7 +205,7 @@ helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo -
 ├── workflows/                      # 可选：伴生工作流脚本（免安装直接运行）
 └── helmx/
     ├── kit.json                    # 伴生套件清单（schemaVersion: 1）
-    ├── profiles/<profileId>/       # 便携 profile.json + SYSTEM.md（无 nodeId/cwd/MEMORY.md）
+    ├── profiles/<profileId>/       # 便携 profile.json + SYSTEM.md（无 nodeId/cwd/resources/MEMORY.md）
     ├── templates/templates.json    # { "templates": [...] }
     └── plugins/<pluginId>/         # 可选：bundle 单产物或 source 源码目录
 ```

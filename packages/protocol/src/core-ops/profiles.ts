@@ -1,4 +1,6 @@
 /** Core Operation specifications for the `profiles` domain. */
+import { resourcePageSchema, resourceReadFields } from '../resources.js'
+import { s } from '../schema-builder.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
@@ -28,6 +30,14 @@ export const PROFILE_CORE_OPERATIONS = [
     http: ID_PATH,
     cli: { positional: reqPos('id') },
     action: { idempotent: true },
+  }),
+  defineCoreOp('profiles.read_resource', {
+    description: 'Read a Profile file or provider reference by resourceId. Supply conversationId for references outside a conversation. Page by line using offset (starts at 1) and limit.',
+    inputSchema: s.object({ id: CORE_ID_SCHEMA, ...resourceReadFields }),
+    outputSchema: resourcePageSchema,
+    http: { ...ID_PATH, strictQuery: true },
+    cli: { positional: [...reqPos('id'), ...reqPos('resourceId')], flagAliases: { conversationId: 'conversation' } },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('profiles.create', {
     description: 'Create a new Profile (rejects managedByPlugin spoofing and disabled models)',

@@ -1,11 +1,11 @@
-/** Profile commands: list / get / create / update / delete. */
-import { PROFILE_STARTERS_MAX_ITEMS, validateProfileStarters, type Profile } from '@helmx/protocol'
+/** Profile commands: list / get / read-resource / create / update / delete. */
+import { PROFILE_STARTERS_MAX_ITEMS, validateProfileResources, validateProfileStarters, type Profile } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { type OperationCommands, requestCoreRoute } from './from-operations.js'
 import type { CommandContext } from './shared.js'
-import { coerceMetaFlag, coerceTags, readLocalTextFile } from './shared.js'
+import { CURRENT_CONVERSATION_FLAG, coerceMetaFlag, coerceTags, readLocalTextFile, resolveConversationFlag } from './shared.js'
 
 const PROFILE_EXTRA_FLAGS: readonly FlagSpec[] = [
   { name: 'input', type: 'json', help: 'Profile JSON (alone on update = full replacement; with semantic flags = merge layer)' },
@@ -22,6 +22,10 @@ async function buildProfilePayload(
   if (skills !== undefined && (!Array.isArray(skills) || !skills.every((item) => typeof item === 'string'))) {
     throw new CliError('--skills must be a JSON string array (e.g. --skills \'["git-commit"]\', empty array [] disables all skills)', 'invalid_flag_value')
   }
+  if (fields.resources !== undefined) {
+    try { fields.resources = validateProfileResources(fields.resources) }
+    catch (error) { throw new CliError(`--resources: ${error instanceof Error ? error.message : String(error)}`, 'invalid_flag_value') }
+  }
   if (starters !== undefined) {
     if (!Array.isArray(starters)) throw new CliError(`--starters must be a JSON array (at most ${PROFILE_STARTERS_MAX_ITEMS} items)`, 'invalid_flag_value')
     fields.starters = validateProfileStarters(starters, { prefix: '--', fail: (msg) => { throw new CliError(msg, 'invalid_flag_value') } })
@@ -32,7 +36,7 @@ async function buildProfilePayload(
   const hasSemantic = Object.keys(fields).length > 0 || systemFile !== undefined || flags.has('all-skills')
   if (!hasInput && !hasSemantic) {
     throw new CliError(
-      `no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--restrict-to-cwd) (profiles ${mode})`,
+      `no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--resources/--restrict-to-cwd) (profiles ${mode})`,
       'missing_update_fields',
     )
   }
@@ -78,6 +82,14 @@ const mutation = (mode: 'create' | 'update') => ({
 })
 
 export const profiles = {
+  'profiles.read_resource': {
+    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    validateInput: (input, ctx) => {
+      const conversationId = resolveConversationFlag(ctx.flags, ctx.env)
+      return conversationId === undefined ? input : { ...input, conversationId }
+    },
+    validateResponse: 'Hub returned an invalid resource page',
+  },
   'profiles.create': mutation('create'),
   'profiles.update': mutation('update'),
   'profiles.list': {

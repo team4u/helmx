@@ -1,4 +1,5 @@
 /** Static cognitive asset contracts: profiles, templates, skills, models, tiers, and providers (browser-safe). */
+import type { ProfileResource } from './resources.js'
 import { isValidCoreOwnerId } from './namespace.js'
 
 export const PROMPT_MODEL_SCOPES = ['nextTurn', 'session'] as const
@@ -49,6 +50,7 @@ export interface Profile {
   thinkingLevel?: string
   nodeId?: string
   cwd?: string
+  resources?: ProfileResource[]
   tags?: string[]
   skills?: string[]
   managedByPlugin?: string

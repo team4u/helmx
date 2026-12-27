@@ -374,7 +374,15 @@ test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际�
   await assertRejectsCode(() => plugins.invokeAction(pluginId, 'read_resource', reference), 'validation_error')
   const preview = await plugins.invokeAction(pluginId, 'read_resource', { ...reference, conversationId }) as { content: string }
   assert.match(preview.content, /来自共享笔记/)
+  await plugins.invokeAction('core:profiles', 'update', { id: 'assistant', resources: [
+    { kind: 'reference', name: 'Specs', id: 'specs', reference: items[0]!.reference },
+  ] })
+  const readProfile = () => plugins.invokeAction('core:profiles', 'read_resource', { id: 'assistant', resourceId: 'specs' }, { conversationId }) as Promise<{ content: string }>
+  await plugins.disable(pluginId)
+  assert.equal((await readProfile()).content, preview.content)
+  await plugins.enable(pluginId)
   await plugins.disable('builtin:notes')
+  await assertRejectsCode(readProfile, 'reference_provider_unavailable')
   await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
 })
 

@@ -110,7 +110,7 @@ describe('KitSyncEngine manifest boundaries, symlink escape defense, and corrupt
       ['kit-dup-profile', manifest({ profiles: [{ id: 'dup-p', path: 'helmx/profiles/a' }, { id: 'dup-p', path: 'helmx/profiles/b' }] }), 'kit_duplicate_asset_id'],
       ['kit-dup-plugin', manifest({ plugins: [{ id: 'dup-plug', source: 'npm:pkg-a' }, { id: 'dup-plug', source: 'npm:pkg-b' }] }), 'kit_duplicate_asset_id'],
       ['kit-dup-template', { ...manifest({ templates: 'helmx/templates/templates.json' }), 'helmx/templates/templates.json': j({ templates: [{ id: 'dup-t', label: 'One', prompt: 'One' }, { id: 'dup-t', label: 'Two', prompt: 'Two' }] }) }, 'kit_duplicate_asset_id'],
-      ...(['nodeId', 'cwd', 'managedByPlugin', 'system'] as const).map((field): [string, Record<string, string>, string] => [
+      ...(['nodeId', 'cwd', 'resources', 'managedByPlugin', 'system'] as const).map((field): [string, Record<string, string>, string] => [
         `kit-forbidden-${field}`,
         { 'helmx/kit.json': j({ schemaVersion: 1, profiles: [{ id: 'bad-prof', path: 'helmx/profiles/bad-prof' }] }), 'helmx/profiles/bad-prof/profile.json': j({ name: 'Bad', [field]: 'forbidden-val' }), 'helmx/profiles/bad-prof/SYSTEM.md': '# Body\n' },
         'kit_manifest_invalid',
@@ -275,6 +275,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, si
     await skills.ensureSkill({ id: 'core-demo', skillMd: '---\nname: core-demo\ndescription: Managed\nmanagedByPlugin: core:skills\n---\n# Core\n', references: {} })
     await profiles.save({
       id: 'reviewer', name: 'Reviewer', model: 'openai/gpt-5', thinkingLevel: 'medium', nodeId: 'workstation', cwd: '/Users/alice/secret-repo',
+      resources: [{ id: 'guide', name: 'Local guide', kind: 'file', nodeId: 'private', path: '/private/guide.md' }],
       tags: ['review'], skills: ['helper-skill', 'core-demo'], restrictToCwd: true,
       starters: [{ label: 'Concrete', prompt: 'Check PR', model: 'openai/gpt-5', modelScope: 'nextTurn' }, { label: 'Tiered', prompt: 'Fast', autoSend: true, model: 'tier/fast', modelScope: 'session' }],
       system: '# Reviewer\r\nBe thorough.\r\n',
@@ -320,7 +321,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, si
     assert.ok(exp.warnings.some((w) => w.includes('exceeds 512 KiB')))
 
     const revJson = JSON.parse(exp.files['helmx/profiles/reviewer/profile.json']!) as Record<string, unknown>
-    for (const k of ['nodeId', 'cwd', 'managedByPlugin', 'system', 'model']) assert.equal(revJson[k], undefined, k)
+    for (const k of ['nodeId', 'cwd', 'resources', 'managedByPlugin', 'system', 'model']) assert.equal(revJson[k], undefined, k)
     assert.deepEqual([revJson['modelHint'], revJson['restrictToCwd']], ['openai/gpt-5', true])
     const st = revJson['starters'] as Array<Record<string, unknown>>
     assert.deepEqual([st[0]?.['model'], st[0]?.['modelScope'], st[0]?.['autoSend'], st[1]?.['autoSend'], st[1]?.['model'], st[1]?.['modelScope']], [undefined, undefined, undefined, true, 'tier/fast', 'session'])

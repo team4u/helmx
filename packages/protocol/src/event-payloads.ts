@@ -1,5 +1,6 @@
 /** Ordinary event envelopes and inferred DTO types. */
 import type { AskAnswers, AskSpec } from './ask.js'
+import { profileResourcesSchema } from './resources.js'
 import type { Profile, PromptTemplate } from './assets.js'
 import type { ConversationEntry, ConversationSummary } from './conversation.js'
 import type { NodeInfo } from './env-rpc.js'
@@ -62,6 +63,7 @@ export function defineEventPayloads(nested: {
         cwd: s.optional(str),
         tags: s.optional(s.array(str)),
         skills: s.optional(s.array(str)),
+        resources: s.optional(profileResourcesSchema),
         managedByPlugin: s.optional(str),
         restrictToCwd: s.optional(bool),
       })),
