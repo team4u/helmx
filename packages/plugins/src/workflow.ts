@@ -237,8 +237,8 @@ export function createWorkflowPlugin(): PluginDefinition {
       const readMaxSubagentDepth = () => readIntConfig(ctx, 'maxSubagentDepth', 1, HARD_MAX_SUBAGENT_DEPTH, DEFAULT_MAX_SUBAGENT_DEPTH)
       // A worker can finish after host disposal starts but before this service enters its stop window.
       let recoverOnRestart = readAutoRecoverOnRestart(ctx)
-      ctx.host.onEvent('plugin.changed', () => {
-        if (!ctx.host.isClosing) recoverOnRestart = readAutoRecoverOnRestart(ctx)
+      ctx.host.onEvent('plugin.changed', event => {
+        if (!ctx.host.isClosing && event.plugin.id === WORKFLOW_PLUGIN_ID) recoverOnRestart = readAutoRecoverOnRestart(ctx)
       })
       const isEffectiveAutoRecover = () => recoverOnRestart && !isAutoRecoverEnvDisabled()
       readMaxSubagentDepth()

@@ -139,6 +139,7 @@ test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重
   const off = app.kernel.onEvent('plugin.changed', (p) => { const pl = (p as { plugin?: PluginSummary }).plugin; if (pl?.id === TOKEN_SPEED_PLUGIN_ID) changed.push(pl) })
   try {
     await app.kernel.plugins.setConfig(TOKEN_SPEED_PLUGIN_ID, { slidingWindowMs: 2_500 })
+    await waitFor(() => changed.length > 0, { message: '等待配置变更事件依次送达插件监听器' })
     assert.deepEqual([app.kernel.plugins.get(TOKEN_SPEED_PLUGIN_ID)?.publicConfig, changed.at(-1)?.publicConfig], [{ slidingWindowMs: 2_500 }, { slidingWindowMs: 2_500 }])
   } finally { off() }
 
