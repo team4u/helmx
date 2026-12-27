@@ -12,7 +12,7 @@ import { useRelationOutlets } from '../src/assistant/related-conversations.js'
 import { OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -31,7 +31,7 @@ const task = { ...topic, revision: 1, ownerConversationId: 1, dispatchId: 'a'.re
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
   const state = { topics, tasks, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false, failIncoming: false,
-    outgoingDelay: undefined as Promise<void> | undefined, incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
+    incomingDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
     conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
@@ -67,7 +67,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
             ownerConversationId: d.ownerConversationId, revision: d.revision, local: d.local, ask: d.ask, operations: d.operations, phase, workId: d.dispatchId,
             executionFailed: d.executionFailed, requiresUser: d.requiresUser, runIds: d.runIds, completionSeq: d.completionSeq, submissionId: d.submissionId, delivery: r?.delivery, reportId: r?.reportId, next: d.ask ? 'user' : 'none', title: d.title ?? 'Work',
             summary: r?.summary ?? d.text, updatedAt: r?.createdAt ?? d.createdAt }
-        })
+        }).filter(w => (!input.workId || w.workId === input.workId) && (!input.q || w.title.includes(String(input.q)) || w.summary.includes(String(input.q))))
         const offset = Number(input.offset ?? 0)
         return { total: items.length, items: items.slice(offset, offset + Number(input.limit)), unavailable: [] }
       }
@@ -76,7 +76,6 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
           const dispatches = state.tasks.filter(d => 'dispatchId' in d && d.dispatchId === input.dispatchId)
           return { total: dispatches.length, dispatches }
         }
-        if (input.sourceConversationId) await state.outgoingDelay
         const offset = Number(input.offset ?? 0)
         return { total: state.tasks.length, dispatches: state.tasks.slice(offset, offset + Number(input.limit)) }
       }
@@ -192,7 +191,7 @@ test('changes follows direct edges only, shows delivery separately from status a
     assert.match(container.textContent!, /Saved as a project decision.*Tablet approved/)
     assert.match(container.textContent!, /Report saved.*Ready to ship/)
     assert.doesNotMatch(container.textContent!, /Desktop/)
-    assert.equal(h.logs.actions.length, 3)
+    assert.equal(h.logs.actions.length, 2)
     await actClick(rowFor(container, 'Upstream').querySelector('button'))
     assert.ok(dialog().querySelector('[data-reader="3"]'))
     assert.deepEqual(h.logs.splitScreens, [])
@@ -510,18 +509,16 @@ test('one worker can have a live submission, a queued request, paused and waitin
     await act(async () => delayed.resolve())
     assert.deepEqual(sections(container), ['需处理1', '未读完成1', '空闲1'])
     assert.equal(container.querySelectorAll('article').length, 3)
-    assert.equal(container.querySelector('article[data-conversation-id="2"]')?.querySelectorAll('[role=article]').length, 8)
-    assert.deepEqual(rows(container).filter(row => tone(row) === 'working').map(row => row.getAttribute('aria-label')), ['Live', 'Background'])
-    for (const name of ['Queue', 'Pause', 'Wait', 'Read']) assert.equal(tone(container.querySelector(`[role=article][aria-label="${name}"]`)!), undefined)
+    assert.equal(container.querySelector('article[data-conversation-id="2"]')?.querySelectorAll('[role=article]').length, 1)
     assert.equal(tone(rowFor(container, 'Broken')), 'failed')
-    assert.equal(tone(rowFor(container, 'Review')), undefined)
     assert.equal(tone(rowFor(container, 'Unread')), 'done')
     assert.equal(container.querySelectorAll('[data-conversation-id="2"] .helmx-status-light').length, 1)
-    for (const [name, status] of [['Live', '进行中'], ['Background', '进行中'], ['Pause', '已暂停'], ['Wait', '等待中'], ['Review', '待验收']] as const) {
-      assert.ok(rowFor(container, name).textContent?.includes(status))
-    }
-    assert.equal(rows(container).length, 10)
-    assert.equal(h.logs.actions.length, 3)
+    assert.equal(rows(container).length, 3)
+    assert.equal(h.logs.actions.length, 2)
+    await actClick(buttonByText(container, '全部 8 项'))
+    for (const name of ['Live', 'Queue', 'Pause', 'Wait', 'Read', 'Background', 'Review', 'Broken']) assert.ok(dialog().textContent!.includes(name))
+    assert.doesNotMatch(dialog().textContent!, /Unread/)
+    assert.equal(h.logs.actions.length, 2)
   })
 })
 
@@ -533,19 +530,17 @@ test('unread belongs to the matching completion, even when another submission us
     assert.equal(tone(rowFor(container, '[1]')), 'done')
     const checkUnread = (unread: number, read: number) => {
       assert.equal(container.querySelectorAll('.overview-card .helmx-status-light').length, 1)
-      assert.match(rowFor(container, `[${unread}]`).textContent!, /未读/)
-      assert.doesNotMatch(rowFor(container, `[${read}]`).textContent!, /未读/)
+      assert.equal(rows(container).length, 1)
+      assert.match(rowFor(container, `[${unread}]`).textContent!, /全部 3 项/)
+      assert.ok(!container.textContent!.includes(`[${read}]`))
       assert.match(stateOf(rowFor(container, `[${unread}]`)), /未读完成/)
-      assert.equal(stateOf(rowFor(container, `[${read}]`)), '已完成')
     }
     checkUnread(1, 2)
-    assert.equal(tone(rowFor(container, '[2]')), undefined)
     await h.updateConversation({ ...worker, completionSeq: 2 })
-    assert.equal(tone(rowFor(container, '[1]')), undefined)
     assert.equal(tone(rowFor(container, '[2]')), 'done')
     checkUnread(2, 1)
     await h.updateConversation({ ...worker, completionSeq: 3 })
-    assert.equal(rows(container, 'unread_done').length, 3)
+    assert.equal(rows(container, 'unread_done').length, 1)
     assert.ok(rows(container).every(row => !tone(row)))
   })
 })
@@ -565,9 +560,13 @@ test('all results remain reachable, cross-scope requests never read an unrelated
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-    assert.equal(rows(container, 'resolved').length, 7)
+    assert.equal(rows(container, 'resolved').length, 1)
     assert.equal(tone(rowFor(container, '[11]')), undefined)
-    for (const n of [7, 2, 5, 3, 10, 11, 12, 14, 15]) assert.ok(rowFor(container, `[${n}]`))
+    await actClick(buttonByText(container, '全部 7 项'))
+    assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
+    for (const n of [7, 2, 5, 3, 10, 11, 12]) assert.ok(dialog().textContent!.includes(`[${n}]`))
+    assert.doesNotMatch(dialog().textContent!, /\[14\]|\[15\]/)
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     await actClick(toggle)
     assert.equal(rows(container, 'resolved').length, 0)
   })
@@ -580,6 +579,7 @@ test('a visible preview follows its work through a collapsed section and a parti
   await h.withMount(relatedView(), async ({ container }) => {
     const trigger = buttonByText(container, 'Ready')
     await actClick(trigger)
+    await actClick(buttonByText(dialog(), 'Conversation'))
     const reader = dialog().querySelector('[data-reader="4"]')
     assert.ok(reader)
     h.state.failIncoming = true
@@ -588,8 +588,8 @@ test('a visible preview follows its work through a collapsed section and a parti
     assert.ok(dialog().contains(reader))
     h.state.failIncoming = false
     const gate = deferred<void>()
-    h.state.outgoingDelay = gate.promise
-    h.state.tasks = [result(6), result(5)]
+    h.state.incomingDelay = gate.promise
+    h.state.tasks = [result(7), result(6), result(5)]
     act(() => h.track({ 4: 'resolved' }))
     await h.revise()
     assert.ok(dialog().contains(reader))
@@ -599,7 +599,7 @@ test('a visible preview follows its work through a collapsed section and a parti
     await actClick(buttonByText(dialog(), 'Artifacts'))
     await actClick(buttonByText(dialog(), /Preview.html/))
     await actClick(buttonByText(container, 'Resolved'))
-    assert.equal(rows(container, 'resolved').length, 2)
+    assert.equal(rows(container, 'resolved').length, 1)
   })
 })
 
@@ -614,7 +614,8 @@ test('a failed work lookup stays explicit and retry recovers the actual count', 
     await actClick(buttonByText(container, '重试'))
     assert.deepEqual(sections(container), ['进行中1', '已解决3'])
     await actClick(buttonByText(container, '已解决'))
-    assert.equal(rows(container).length, 6)
+    assert.equal(rows(container).length, 4)
+    assert.ok(buttonByText(container, '全部 3 项'))
   })
 })
 
@@ -639,7 +640,7 @@ test('an expanded conclusion editor keeps both draft and identity as a discussio
     assert.ok(rows(container, 'running').includes(rowFor(container, 'Desktop')))
     await h.updateConversation(makeConversation(5, { title: 'Desktop' }))
     await rerender(view(quiet))
-    assert.equal(rows(container, 'resolved').length, 5)
+    assert.equal(rows(container, 'resolved').length, 2)
     assert.ok(text() === editor)
     assert.equal(editor.value, 'In progress')
   })
@@ -666,16 +667,17 @@ test('only current outgoing records link a verified descendant ask and release i
     assert.doesNotMatch(discussion.textContent!, /Tablet approved|Testing on iPad/)
     assert.doesNotMatch(request.textContent!, /Testing on iPad|Test the layout|Previous question/)
     assert.match(request.textContent!, /前往回答.*Which release/)
-    assert.doesNotMatch(rowFor(container, 'Older').textContent!, /Which release|前往回答/)
+    assert.match(request.textContent!, /全部 2 项/)
+    assert.doesNotMatch(container.textContent!, /Older/)
     await actClick(discussion.querySelector('button'))
     await actClick(buttonByText(request, '前往回答'))
     assert.deepEqual(jumps, [['conversation:21', undefined, 'earlier'], ['conversation:22', true, 'ask']])
-    h.state.outgoingDelay = gate.promise
+    h.state.incomingDelay = gate.promise
     h.state.tasks = [{ ...task, status: 'closed' }]
     await h.revise()
     assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
     await act(async () => gate.resolve())
-    assert.match(rowFor(container, 'Test the layout').textContent!, /已取消/)
+    assert.match(rowFor(container, 'Work').textContent!, /已取消/)
     assert.doesNotMatch(request.textContent!, /Which release|前往回答/)
     await act(async () => h.store.updateLive(live => ({ ...live, pendingAsks: [makeAsk({ conversationId: 22 })] })))
     assert.ok(!container.querySelector('[data-request-key="ask:earlier"]'))
@@ -832,11 +834,11 @@ test('a new ledger generation and a failed page refresh do not erase folded resu
   await h.withMount(relatedView(new Map([[4, quiet]])), async ({ container }) => {
     assert.equal(buttonByText(container, '已解决').getAttribute('aria-expanded'), 'false')
     const gate = deferred<void>()
-    h.state.outgoingDelay = gate.promise
+    h.state.incomingDelay = gate.promise
     await act(async () => h.publishDoc('revision', { generation: 'two', revision: 0, recent: [] }))
     await act(async () => gate.reject(new Error('Connection interrupted')))
     assert.match(container.textContent!, /Connection interrupted/)
-    h.state.outgoingDelay = undefined
+    h.state.incomingDelay = undefined
     await actClick(buttonByText(container, '重试'))
     assert.equal(buttonByText(container, '已解决').getAttribute('aria-expanded'), 'false')
   })
@@ -866,7 +868,10 @@ test('changes merges local and delegated work by ID, keeping pending review visi
     assert.deepEqual(sections(container), ['跟进中1'])
     assert.ok(!container.querySelector('[data-conversation-id="1"]'))
     assert.match(container.textContent!, /本会话工作.*核对账单.*已暂停/)
-    assert.match(container.textContent!, /待复核的交付.*查看结果/)
+    assert.ok(buttonByText(container, '全部 4 项'))
+    await actClick(buttonByText(container, '全部 4 项'))
+    assert.match(dialog().textContent!, /待复核的交付.*待验收/)
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     await actClick(buttonByText(container, /核对账单/))
     assert.match(dialog().textContent!, /保留跨月退款/)
     assert.ok(!dialog().querySelector('[data-reader]'))
@@ -1005,7 +1010,7 @@ test('progress opens the worker, while review opens the current evidence and kee
     h.state.tasks = [review]
     await h.revise()
     card = rows(container)[0]!
-    assert.match(card.textContent!, /待验收.*查看结果并验收.*Tablet OK/)
+    assert.match(card.textContent!, /待验收.*查看结果并验收/)
     assert.doesNotMatch(card.textContent!, /查看进展|原问题|验收通过|查看原文/)
     await actClick(buttonByText(card, '查看结果并验收'))
     assert.match(dialog().textContent!, /验收通过.*Tablet OK.*查看原文.*证据 #2 · 消息 71.*原问题/)
@@ -1098,8 +1103,16 @@ test('verified sources precede status groups, merge work and discussion, and ret
     const sources = container.querySelector('[data-section=source]')!
     assert.equal(sources.querySelectorAll('article').length, 2)
     assert.equal(container.querySelectorAll('article[data-conversation-id="3"]').length, 1)
-    assert.match(sources.textContent!, /收到委托 #3 · 负责人 #4/)
+    assert.match(sources.textContent!, /负责人 #4/)
+    assert.ok(sources.querySelector('[aria-label^="收到委托 #3"]'))
     for (const [name, entry] of [['First request', 88], ['Second request', 89], ['Upstream', 5]] as const) {
+      if (entry === 88) {
+        await actClick(buttonByText(sources, '全部 2 项'))
+        await actClick(buttonByText(dialog(), name))
+        assert.ok(buttonByText(dialog(), '原问题'))
+        await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
+        continue
+      }
       const row = rowFor(sources, name)
       await actClick(buttonByText(row, '原问题'))
       assert.ok(dialog().querySelector(`[data-reader="3"][data-entry="${entry}"]`))
@@ -1120,8 +1133,11 @@ test('an earlier work failure does not become a new submission’s execution err
   h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ ...failure, workId: 'failed', ownerScope: scope, updatedAt: 80 }] })
   await h.withMount(<Related />, async ({ container }) => {
     assert.equal(tone(rowFor(container, 'Earlier')), 'failed')
+    assert.doesNotMatch(rowFor(container, 'Earlier').textContent!, /Current progress/)
+    h.state.tasks = [h.state.tasks[1]!]
+    await h.revise()
     assert.equal(tone(rowFor(container, 'Current')), 'working')
-    assert.match(rowFor(container, 'Current').textContent!, /Current progress/)
+    assert.doesNotMatch(rowFor(container, 'Current').textContent!, /Earlier|查看原因/)
   })
 })
 
@@ -1134,8 +1150,9 @@ test('internal notifications, owner blockers and reviews stay neutral while a fa
   await h.withMount(relatedView(), async ({ container }) => {
     assert.deepEqual(sections(container), ['跟进中1'])
     assert.ok(!container.querySelector('[data-tone=blocked],[data-tone=failed]'))
-    assert.ok(buttonByText(rowFor(container, 'Blocked'), '查看原因'))
-    assert.ok(buttonByText(rowFor(container, 'Review'), '查看结果'))
+    await actClick(buttonByText(rowFor(container, 'Checking'), '全部 3 项'))
+    assert.match(dialog().textContent!, /Blocked.*待负责人排障.*Review.*待验收/)
+    await actClick(dialog().querySelector('[aria-label="Close"],[aria-label="关闭"]'))
     const approval = makeAsk({ id: 'review-now', kind: 'approval', conversationId: 2, title: 'Approve?' })
     act(() => h.store.updateLive(s => ({ ...s, pendingAsks: [approval] })))
     act(() => h.publishDoc('tracking-index', { byConversation: { 2: 'open' }, work: [{ workId: task.dispatchId, sourceConversationId: 1, targetConversationId: 2, title: 'Blocked', scope, phase: 'blocked', executionFailed: true, updatedAt: 120 }] }))
@@ -1144,5 +1161,50 @@ test('internal notifications, owner blockers and reviews stay neutral while a fa
     assert.deepEqual(sections(container), ['需处理1'])
     assert.ok(container.querySelector('.overview-card-status-slot [data-tone=failed]'))
     assert.ok(buttonByText(container, '前往审批'))
+  })
+})
+
+test('a compact card counts both directions beyond page one and searches only its own history', async () => {
+  const long = '统一会话状态，' + '核对执行状态和确认位置。'.repeat(10)
+  const items = Array.from({ length: 103 }, (_, i) => ({ ...result(i + 1), title: i === 100 ? '远端匹配' : long }))
+  const request = (id: string) => ({ ...task, dispatchId: id, title: `请求 ${id}`, targetConversationId: 4,
+    phase: 'waiting', ask: { conversationId: 4, askId: id } })
+  const h = fixture([], [{ ...result(400, 3), title: '其他会话匹配' }, ...items,
+    { ...result(104), sourceConversationId: 4, targetConversationId: 1, title: '收到的匹配' }, request('A'), request('B')])
+  const asks = ['A', 'B'].map(id => makeAsk({ id, conversationId: 4, kind: 'approval', title: `审批 ${id}` }))
+  h.store.updateLive(s => ({ ...s, pendingAsks: asks }))
+  const jumps: unknown[] = []
+  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  await h.withMount(<Related mobile />, async ({ container }) => {
+    const card = container.querySelector('[data-conversation-id="4"]')!
+    assert.ok(card.closest('[data-section="source"]'))
+    assert.equal(rows(card).length, 1)
+    assert.match(rowFor(card, '请求 A').textContent!, /2 项需处理.*全部 106 项/)
+    assert.doesNotMatch(card.textContent!, /核对执行状态|其他会话匹配/)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'work').map(a => a.input.offset), [undefined, 100])
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'dispatches'))
+    await actClick(buttonByText(card, '全部 106 项'))
+    assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
+    assert.match(dialog().textContent!, /#1 ↔ #4.*请求 A.*请求 B/)
+    assert.doesNotMatch(dialog().textContent!, /其他会话匹配|全部会话/)
+    assert.equal(dialog().querySelectorAll('.helmx-list-row-trigger').length, 10)
+    await actClick(dialog().querySelector('[aria-label="下一页"]'))
+    assert.match(dialog().textContent!, /Ready \[9\]/)
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'work').length, 2)
+    await actType(dialog().querySelector('input')!, '匹配')
+    await waitForCondition(() => !!dialog().textContent?.includes('远端匹配'))
+    assert.match(dialog().textContent!, /远端匹配.*收到的匹配/)
+    assert.doesNotMatch(dialog().textContent!, /其他会话匹配|请求 A/)
+    await actType(dialog().querySelector('input')!, '')
+    const actions = Array.from(dialog().querySelectorAll('button')).filter(el => el.textContent === '前往审批')
+    assert.equal(actions.length, 2)
+    await actClick(actions[1])
+    assert.deepEqual(jumps, [['conversation:4', 'B']])
+    assert.ok(!dialog())
+    h.state.tasks = items
+    await h.revise()
+    const short = rowFor(container, '统一会话状态')
+    assert.match(short.textContent!, /全部 103 项/)
+    assert.doesNotMatch(short.textContent!, /核对执行状态/)
   })
 })

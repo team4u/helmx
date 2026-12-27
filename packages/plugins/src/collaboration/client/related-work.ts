@@ -1,6 +1,6 @@
 import type { ConversationSummary, ConversationTrackingDoc } from '@helmx/protocol/browser'
 import type { ConversationAttention } from '@helmx/plugin-client'
-import { monitorsRequest, previewConversation, requestStatus, topicKey, type Branch, type DiscussionTopic, type Request, type WorkBranch } from './topic-model.ts'
+import { previewConversation, topicKey, type Branch, type DiscussionTopic, type WorkBranch } from './topic-model.ts'
 import { phaseStatus, type WorkView } from './work-model.ts'
 import type { useText } from './model.ts'
 import type { useAttentionTarget } from './use-attention-target.ts'
@@ -39,33 +39,30 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
     return { branch, key: topicKey(relation), change, live: undefined }
   })
   const assignments = workBranches.map(branch => {
-    const { peer, incoming, relation, work, restricted } = branch
-    const task = 'dispatchId' in relation ? relation : undefined
+    const { peer, incoming, work, restricted } = branch
     const worker = incoming ? current : peer
     const verified = ready && worker.id === work.targetConversationId
     const live = verified && !restricted && work.phase === 'active' && !work.requiresUser && !work.executionFailed
       && unique(worker.id, worker.runSubmissionId, work.workId) && worker.runSubmissionId === work.submissionId
-      && (!task || monitorsRequest(task, worker))
     const ask = verified && work.phase === 'waiting' && work.ask && previewConversation(work.ask.conversationId, worker, get) ? work.ask : undefined
     const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.unread
       && work.completionSeq && peer.completionSeq === work.completionSeq ? work.completionSeq : undefined
-    const executionFailed = ready && (work.executionFailed || task?.status === 'failed') ? true as const : undefined
+    const executionFailed = ready ? work.executionFailed : undefined
     const change = {
       conversationId: peer.id, restricted, completionSeq,
-      source: incoming && peer.id !== current.id && peer.id === relation.sourceConversationId ? true as const : undefined,
+      source: incoming && peer.id !== current.id && peer.id === work.sourceConversationId ? true as const : undefined,
       updatedAt: work.updatedAt,
       work: { pluginId, trackingDoc: 'tracking-index', workId: work.workId, executionFailed,
         requiresUser: ready ? work.requiresUser : undefined, ask },
     }
     return { branch, key: work.workId, change, live: live ? worker : undefined }
   })
-  return [...discussions, ...assignments]
+  return { discussions, assignments }
 }
 
-export function workRowStatus(work: WorkView, task: Request | undefined, worker: ConversationSummary | undefined,
+export function workRowStatus(work: WorkView, worker: ConversationSummary | undefined,
   attention: ReturnType<typeof useAttentionTarget>, completionSeq: number | undefined, t: ReturnType<typeof useText>) {
   if (work.executionFailed) return { label: phaseStatus(work, t).label, signal: 'failed' }
-  if (task?.status === 'failed') return { label: requestStatus(task, t).label, signal: 'failed' }
   if (attention) return { label: attention.label, signal: attention.failed ? 'failed' : 'blocked' }
   if (work.requiresUser) return { label: phaseStatus(work, t).label, signal: 'blocked' }
   if (worker?.status === 'error') return { label: t('Error', '出错'), signal: 'failed', progress: worker.lastError }
@@ -75,6 +72,44 @@ export function workRowStatus(work: WorkView, task: Request | undefined, worker:
   }
   if (work.phase === 'active' && work.runIds?.length) return { label: phaseStatus(work, t).label, signal: 'working' }
   if (completionSeq) return { label: t('Unread completion', '未读完成'), signal: 'done' }
-  const status = task && work.phase === 'active' ? requestStatus(task, t) : phaseStatus(work, t)
-  return { label: status.label }
+  return { label: phaseStatus(work, t).label }
+}
+
+
+type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
+export function groupAssignments(rows: AssignmentRow[]) {
+  const groups = new Map<number, { row: AssignmentRow; rank: number; items: WorkView[]; urgent: number }>()
+  for (const row of rows) {
+    const { branch: { peer, work }, live, change } = row
+    const ask = !!change.work.ask
+    const error = change.work.executionFailed || live?.status === 'error'
+    const required = change.work.requiresUser || live?.status === 'blocked' || live?.pendingAskCount
+    const active = live?.status === 'working' && !live.quiet || work.phase === 'active' && work.runIds?.length
+    const rank = ask ? 0 : error || required ? 1 : change.completionSeq ? 2 : active ? 3
+      : work.phase === 'review' || work.phase === 'completed' || work.phase === 'blocked' || work.phase === 'uncertain' ? 4
+        : work.phase === 'cancelled' ? 6 : 5
+    const group = groups.get(peer.id)
+    if (!group) {
+      groups.set(peer.id, { row, rank, items: [work], urgent: Number(rank < 2) })
+      continue
+    }
+    // Keep actionable entries together even if a request surfaced after the last ledger update.
+    if (rank < 2) group.items.splice(group.urgent, 0, work)
+    else group.items.push(work)
+    if (rank < 2) group.urgent++
+    const current = group.row.branch.work
+    if (rank < group.rank || rank === group.rank && (work.updatedAt > current.updatedAt || work.updatedAt === current.updatedAt && row.key < group.row.key)) {
+      group.row = row
+      group.rank = rank
+    }
+  }
+  return groups
+}
+
+/** Existing titles may be excerpts of a dispatch rather than a short subject. */
+export function shortWorkTitle(title: string) {
+  const text = title.replace(/(?:artifact:)?[a-f\d]{24,}(?:-[a-f\d-]+)?/gi, '').replace(/#?\b\d{6,}\b/g, '').replace(/\s+/g, ' ').trim()
+  const first = text.length > 28 ? text.split(/[。；，!?！？]/, 1)[0]!.trim() : text
+  const chars = Array.from(first || text)
+  return chars.length > 28 ? chars.slice(0, 27).join('') + '…' : chars.join('')
 }
