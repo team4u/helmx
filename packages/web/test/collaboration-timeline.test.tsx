@@ -75,8 +75,8 @@ test('dispatch details separate verified progress and delivery from the initial 
   const closedAt: number[] = []
   const close = () => { closedAt.push(h.logs.splitScreens.length + h.logs.previews.length) }
   await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} onClose={close} />, async ({ container }) => {
-    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', doing: 'Running device tests' }))
-    assert.match(container.textContent!, /Tablet.*Check release/)
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, title: 'Tablet', model: 'test/reviewer', doing: 'Running device tests' }))
+    assert.match(container.textContent!, /Tablet.*目标会话当前模型 · test\/reviewer.*Check release/)
     assert.match(container.textContent!, /进行中.*Running device tests/)
     h.state.task = { ...dispatch, scope, phase: 'waiting' }
     await h.revise()

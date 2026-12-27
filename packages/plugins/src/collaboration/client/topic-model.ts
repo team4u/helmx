@@ -89,8 +89,8 @@ export function previewConversation(id: number, peer: ConversationSummary, get: 
   }
 }
 
-export function matchesAnchor(topic: Relation, entries?: readonly number[], calls?: readonly string[]) {
-  if ('sourceCallId' in topic && topic.sourceCallId) return calls?.includes(topic.sourceCallId) ?? false
+export function matchesAnchor(topic: DiscussionTopic, entries?: readonly number[], calls?: readonly string[]) {
+  if (topic.sourceCallId) return calls?.includes(topic.sourceCallId) ?? false
   if (topic.sourceEntryId) return entries?.includes(topic.sourceEntryId) ?? false
   return entries === undefined && calls === undefined
 }

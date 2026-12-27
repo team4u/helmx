@@ -233,6 +233,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
   const preview = useConversationPreview()
   const jump = useConversationLink()
   const worker = useRootTitle(target)
+  const model = useRootSummary(report ? undefined : target, summary => summary.model)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? recipient : target
   const other = useRootTitle(peer !== target && peer && (peer !== source || !task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
@@ -262,6 +263,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
       {navigation && <Button size="sm" onClick={navigation.onClick}>{navigation.label}</Button>}
       {!evidence?.automaticAsk && sourceAction(evidence?.entryId)}
     </>}>
+      {model && <span className="text-muted">{t('Current conversation model', '目标会话当前模型')} · {model}</span>}
       <ToolDetailText text={text} />
     </ToolDetailSection>
     <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={row.refresh} />

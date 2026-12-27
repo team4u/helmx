@@ -25,7 +25,7 @@ const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Design' }], byC
 const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100, scope, canRemember: true }
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
-const task = { ...topic, revision: 1, ownerConversationId: 1, placement: 'inline', dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
+const task = { ...topic, revision: 1, ownerConversationId: 1, dispatchId: 'a'.repeat(32), text: 'Test the layout', reports: [], status: 'pending', submissionId: 15 }
 function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
   const state = { topics, tasks, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false, failIncoming: false,
@@ -101,7 +101,7 @@ function fixture(topics: object[], tasks: object[] = [], locale: 'en' | 'zh-CN' 
 test('header anchors and inline cards share reads, partition by call or entry and exclude rendered delegations', async () => {
   const h = fixture([returned, { ...topic, sourceCallId: 'c2', targetConversationId: 4 }, { ...topic, targetConversationId: 5 }, incoming],
     [{ ...task, sourceEntryId: 11 }, { ...task, dispatchId: 'manual', submissionId: 12, text: 'From editor' },
-      { ...task, placement: undefined, dispatchId: 'other', text: 'Already rendered' }])
+      { ...task, dispatchId: 'other', text: 'Already rendered' }])
   const registered: Anchors[] = []
   let released = 0
   const registerAnchors = (anchors: Anchors) => { registered.push(anchors); return () => { released++ } }
@@ -113,18 +113,17 @@ test('header anchors and inline cards share reads, partition by call or entry an
     <div id="other"><View {...props} mode="inline" entryIds={[5]} /></div>
     <div id="tail"><View {...props} mode="inline" /></div>
   </>, async ({ container }) => {
-    assert.deepEqual(registered, [{ entryIds: [8, 11], callIds: ['c2'] }])
-    assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['dispatches', 'topics'])
+    assert.deepEqual(registered, [{ entryIds: [8], callIds: ['c2'] }])
+    assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['topics'])
     assert.match(container.querySelector('#entry')!.textContent!, /Testing on iPad/)
     assert.doesNotMatch(container.querySelector('#entry')!.textContent!, /Tablet approved|已记为项目约定/)
     assert.match(container.querySelector('#call')!.textContent!, /Phone.*独立讨论.*讨论详情/)
     assert.equal(container.querySelector('#other')!.textContent, '')
     const tail = container.querySelector('#tail')!
-    assert.match(container.querySelector('#manual')!.textContent!, /已委托.*Testing on iPad/)
-    assert.doesNotMatch(container.querySelector('#manual')!.textContent!, /Test the layout/)
-    assert.match(tail.textContent!, /Desktop.*已委托.*From editor/)
+    assert.equal(container.querySelector('#manual')!.textContent, '')
+    assert.match(tail.textContent!, /Desktop/)
     assert.equal([...container.querySelectorAll('button')].filter(button => button.textContent === '带回').length, 1)
-    assert.doesNotMatch(tail.textContent!, /Tablet approved|Already rendered|Phone|Test the layout/)
+    assert.doesNotMatch(tail.textContent!, /Tablet approved|From editor|Already rendered|Phone|Test the layout/)
     await actClick(buttonByText(container.querySelector('#entry')!, '讨论详情'))
     await actClick(buttonByText(dialog(), '查看原文'))
     assert.ok(dialog().querySelector('[data-reader="2"][data-entry="72"]'))
@@ -132,14 +131,14 @@ test('header anchors and inline cards share reads, partition by call or entry an
     await actClick(dialog().querySelector('[aria-label="在工作台打开"]'))
     await actClick(buttonByText(container.querySelector('#call')!, /Phone/))
     assert.ok(dialog().querySelector('[data-reader="4"]'))
-    assert.equal(h.logs.actions.length, 3)
+    assert.equal(h.logs.actions.length, 2)
     await actClick(dialog().querySelector('[aria-label="打开会话"]'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=72'])
     assert.deepEqual(h.logs.screens, ['conversation:4'])
     await h.revise()
     assert.equal(registered.length, 1)
     assert.equal(released, 0)
-    assert.equal(h.logs.actions.length, 5)
+    assert.equal(h.logs.actions.length, 3)
   })
   assert.equal(released, 1)
 })
@@ -295,24 +294,21 @@ test('membership changes remove stale links, dialogs and late results', async ()
   })
 })
 
-test('a single shared page walk registers older manual requests and deduplicates entry and call anchors', async () => {
-  const history = Array.from({ length: 100 }, (_, i) => ({ ...task, placement: undefined, dispatchId: String(i) }))
+test('discussion anchors deduplicate entries and calls without paging through work history', async () => {
+  const history = Array.from({ length: 100 }, (_, i) => ({ ...task, dispatchId: String(i) }))
   const h = fixture([returned, { ...topic, targetConversationId: 5, sourceEntryId: 8 },
     { ...topic, sourceCallId: 'same', targetConversationId: 4 }, { ...topic, sourceCallId: 'same', targetConversationId: 3 }],
     [...history, { ...task, sourceEntryId: 12 }])
   let anchors: Anchors | undefined
   await h.withMount(<>
     <View {...props} mode="header" registerAnchors={a => { anchors = a; return () => { anchors = undefined } }} />
-    <View {...props} mode="inline" entryIds={[12]} />
+    <View {...props} mode="inline" entryIds={[8, 12]} />
     <View {...props} mode="inline" />
   </>, async ({ container }) => {
-    assert.deepEqual(anchors, { entryIds: [8, 12], callIds: ['same'] })
-    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'dispatches').map(a => a.input.offset), [undefined, 100])
-    assert.equal(container.textContent!.split('Testing on iPad').length, 2)
-    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 16, doing: 'Different task' }))
-    assert.doesNotMatch(container.textContent!, /Different task/)
-    assert.match(container.textContent!, /Test the layout/)
-    assert.match(container.textContent!, /等待回报/)
+    assert.deepEqual(anchors, { entryIds: [8], callIds: ['same'] })
+    assert.deepEqual(h.logs.actions.map(a => a.actionId), ['topics'])
+    assert.match(container.textContent!, /Testing on iPad/)
+    assert.doesNotMatch(container.textContent!, /Test the layout/)
   })
 })
 
@@ -374,14 +370,14 @@ function result(n: number, targetConversationId = 4, delivery = 'delivered') {
 const cards = (container: Element) => Array.from(container.querySelectorAll('article'),
   el => el.textContent!.match(/\[(\w+)\]/)?.[1] ?? el.getAttribute('aria-label'))
 
-test('inline and map cards distinguish unread and read completions and keep delivery details off the card', async () => {
+test('map cards distinguish unread and read completions and keep delivery details off the card', async () => {
   const completed = result(1)
   const h = fixture([], [{ ...completed, reports: [{ ...completed.reports[0], recipientConversationId: 1 }] }])
   const peer = makeConversation(4, { title: 'Phone', status: 'done', unread: true })
   h.setConversationSummary(peer)
   await h.withMount(<>{mapView(new Map([[4, quiet]]))}<View {...props} mode="inline" /></>, async ({ container }) => {
     const rows = Array.from(container.querySelectorAll('article'))
-    assert.equal(rows.length, 2)
+    assert.equal(rows.length, 1)
     for (const row of rows) {
       assert.equal(row.querySelectorAll('button').length, 2)
       assert.match(row.textContent!, /Ready .*已完成/)
@@ -871,7 +867,7 @@ test('a standalone owner sees the original project request and follows only the 
   })
 })
 
-test('inline and map cards use the exact cross-project approval and omit stored automatic notices after resolution', async () => {
+test('map cards use the exact cross-project approval and omit stored automatic notices after resolution', async () => {
   const targetScope = { ...scope, id: 'delivery' }
   const approval = makeAsk({ id: 'current', kind: 'approval', conversationId: 2, title: 'Allow quote?' })
   const automatic = { ...result(1).reports[0], revision: 1, kind: 'blocked', automaticAsk: true, delivery: 'stored' }
@@ -884,13 +880,13 @@ test('inline and map cards use the exact cross-project approval and omit stored 
   const jumps: unknown[] = []
   h.port.openTarget = (route, options) => jumps.push([route, options?.askId])
   await h.withMount(<>{mapView()}<View {...props} mode="inline" /></>, async ({ container }) => {
-    assert.equal(container.querySelectorAll('article').length, 2)
+    assert.equal(container.querySelectorAll('article').length, 1)
     for (const row of container.querySelectorAll('article')) {
       assert.match(row.textContent!, /Allow quote.*待审批/)
       assert.doesNotMatch(row.textContent!, /Unrelated|回报已保存|Testing on iPad/)
       await actClick(buttonByText(row, '前往审批'))
     }
-    assert.deepEqual(jumps, [['conversation:2', 'current'], ['conversation:2', 'current']])
+    assert.deepEqual(jumps, [['conversation:2', 'current']])
     h.state.tasks = [{ ...request, ask: undefined, phase: 'active', status: 'pending' }]
     await h.revise()
     assert.doesNotMatch(container.textContent!, /前往审批|Allow quote|回报已保存|发起了答复请求/)

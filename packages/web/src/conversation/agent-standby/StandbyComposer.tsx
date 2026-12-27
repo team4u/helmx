@@ -188,7 +188,6 @@ export function StandbyComposer({
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps} />
     ),
-    requireModifierToSubmit: action?.confirm,
     onSubmitEnter: handleSend,
   })
 
@@ -250,9 +249,9 @@ export function StandbyComposer({
           ) : undefined,
         templateEditor:
           draft.templateSession !== undefined ? (
-            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} requireModifierToSubmit={action?.confirm} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
+            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />
           ) : undefined,
-        modelPicker: !action?.fixedConfiguration && (
+        modelPicker: (
           <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
         ),
         history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: edits.applyHistoryRecall },
